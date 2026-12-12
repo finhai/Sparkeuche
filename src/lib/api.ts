@@ -422,7 +422,13 @@ export const api = {
   // Offers & Custom Store Sources
   startOfferFetch: (
     stores?: string[],
-    options?: { includeSnacks?: boolean; includeNonFood?: boolean; fetchAllCatalog?: boolean }
+    options?: {
+      includeSnacks?: boolean;
+      includeNonFood?: boolean;
+      fetchAllCatalog?: boolean;
+      appendReport?: boolean;
+      notifyOnComplete?: boolean;
+    }
   ) =>
     requestJson<{ jobId: string; alreadyRunning?: boolean }>('/api/offers/fetch/start', {
       method: 'POST',
@@ -431,6 +437,8 @@ export const api = {
         includeSnacks: options?.includeSnacks ?? null,
         includeNonFood: options?.includeNonFood ?? null,
         fetchAllCatalog: Boolean(options?.fetchAllCatalog),
+        appendReport: Boolean(options?.appendReport),
+        notifyOnComplete: options?.notifyOnComplete ?? true,
       }),
     }),
   getOfferFetchStatus: (jobId: string) =>
@@ -446,40 +454,118 @@ export const api = {
       includeNonFood?: boolean;
       fetchAllCatalog?: boolean;
       onProgress?: (message: string) => void;
+      signal?: AbortSignal;
     }
   ): Promise<OfferFetchReport> => {
-    const started = await api.startOfferFetch(stores, options);
-    const jobId = started.jobId;
-    let consecutivePollErrors = 0;
-    while (true) {
-      await new Promise((resolve) => window.setTimeout(resolve, 1100));
-      let st: OfferFetchJobStatus;
+    const runBatch = async (
+      batchStores: string[] | undefined,
+      batchOpts: {
+        includeSnacks?: boolean;
+        includeNonFood?: boolean;
+        fetchAllCatalog?: boolean;
+        appendReport?: boolean;
+        notifyOnComplete?: boolean;
+        prefix?: string;
+      }
+    ): Promise<OfferFetchReport> => {
+      if (options?.signal?.aborted) {
+        throw new Error('Angebotsabruf abgebrochen.');
+      }
+      const started = await api.startOfferFetch(batchStores, {
+        includeSnacks: batchOpts.includeSnacks,
+        includeNonFood: batchOpts.includeNonFood,
+        fetchAllCatalog: batchOpts.fetchAllCatalog,
+        appendReport: batchOpts.appendReport,
+        notifyOnComplete: batchOpts.notifyOnComplete,
+      });
+      const jobId = started.jobId;
+      let cancelSent = false;
+      const onAbort = () => {
+        if (!cancelSent) {
+          cancelSent = true;
+          void api.cancelOfferFetch(jobId).catch(() => {});
+        }
+      };
+      options?.signal?.addEventListener('abort', onAbort, { once: true });
+      let consecutivePollErrors = 0;
       try {
-        st = await api.getOfferFetchStatus(jobId);
-        consecutivePollErrors = 0;
-      } catch (err) {
-        if (err instanceof ApiError && (err.status === 401 || err.status === 403 || err.status === 404)) {
-          throw err;
+        while (true) {
+          if (options?.signal?.aborted && !cancelSent) {
+            cancelSent = true;
+            await api.cancelOfferFetch(jobId).catch(() => {});
+          }
+          await new Promise((resolve) => window.setTimeout(resolve, 1100));
+          let st: OfferFetchJobStatus;
+          try {
+            st = await api.getOfferFetchStatus(jobId);
+            consecutivePollErrors = 0;
+          } catch (err) {
+            if (err instanceof ApiError && (err.status === 401 || err.status === 403 || err.status === 404)) {
+              throw err;
+            }
+            consecutivePollErrors += 1;
+            if (consecutivePollErrors >= 5) {
+              throw err;
+            }
+            continue;
+          }
+          if (st.message) {
+            options?.onProgress?.(batchOpts.prefix ? `${batchOpts.prefix} ${st.message}` : st.message);
+          }
+          if (st.done) {
+            if (st.error) {
+              throw new Error(st.error);
+            }
+            if (st.report) {
+              return st.report;
+            }
+            throw new Error('Angebotsabruf beendet, aber kein Bericht erhalten.');
+          }
         }
-        consecutivePollErrors += 1;
-        if (consecutivePollErrors >= 5) {
-          throw err;
-        }
-        continue;
+      } finally {
+        options?.signal?.removeEventListener('abort', onAbort);
       }
-      if (st.message) {
-        options?.onProgress?.(st.message);
+    };
+
+    const BATCH_SIZE = 5;
+    if (stores && stores.length > BATCH_SIZE) {
+      const chunks: string[][] = [];
+      for (let i = 0; i < stores.length; i += BATCH_SIZE) {
+        chunks.push(stores.slice(i, i + BATCH_SIZE));
       }
-      if (st.done) {
-        if (st.error) {
-          throw new Error(st.error);
+      let latestReport: OfferFetchReport | null = null;
+      for (let i = 0; i < chunks.length; i += 1) {
+        if (options?.signal?.aborted) {
+          throw new Error('Angebotsabruf abgebrochen.');
         }
-        if (st.report) {
-          return st.report;
+        const isLast = i === chunks.length - 1;
+        const prefix = `Paket ${i + 1}/${chunks.length}:`;
+        options?.onProgress?.(`${prefix} Starte ${chunks[i].join(', ')} …`);
+        latestReport = await runBatch(chunks[i], {
+          includeSnacks: options?.includeSnacks,
+          includeNonFood: options?.includeNonFood,
+          fetchAllCatalog: Boolean(options?.fetchAllCatalog),
+          appendReport: i > 0,
+          notifyOnComplete: isLast,
+          prefix,
+        });
+        if (!isLast) {
+          await new Promise((resolve) => window.setTimeout(resolve, 500));
         }
-        throw new Error('Angebotsabruf beendet, aber kein Bericht erhalten.');
       }
+      if (latestReport) {
+        return latestReport;
+      }
+      throw new Error('Angebotsabruf beendet, aber kein Bericht erhalten.');
     }
+
+    return runBatch(stores, {
+      includeSnacks: options?.includeSnacks,
+      includeNonFood: options?.includeNonFood,
+      fetchAllCatalog: Boolean(options?.fetchAllCatalog),
+      appendReport: false,
+      notifyOnComplete: true,
+    });
   },
   listCustomStores: () => requestJson<{ stores: CustomStoreSource[] }>('/api/stores/custom'),
   createCustomStore: (payload: { name: string; flyerUrl?: string; searchQuery?: string; enabled?: boolean }) =>

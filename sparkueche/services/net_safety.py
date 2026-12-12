@@ -22,6 +22,9 @@ _CACHED_SSL_CONTEXT: ssl.SSLContext | None = None
 _SCOPED_HTTP_CLIENT: contextvars.ContextVar[Any] = contextvars.ContextVar(
     "sparkueche_scoped_http_client", default=None
 )
+_SCOPED_DNS_CACHE: contextvars.ContextVar[dict[tuple[str, int], bool] | None] = contextvars.ContextVar(
+    "sparkueche_scoped_dns_cache", default=None
+)
 _RESOLVED_DEFAULT_DATA_DIR: Path | None = None
 
 
@@ -53,17 +56,20 @@ def http_client_session(
         max_connections=max(1, int(max_connections)),
     )
     req_timeout = httpx.Timeout(connect=5.0, read=float(timeout), write=5.0, pool=5.0)
+    dns_cache: dict[tuple[str, int], bool] = {}
     with httpx.Client(
         follow_redirects=False,
         timeout=req_timeout,
         verify=_get_ssl_context(),
         limits=limits,
     ) as client:
-        token = _SCOPED_HTTP_CLIENT.set(client)
+        client_token = _SCOPED_HTTP_CLIENT.set(client)
+        dns_token = _SCOPED_DNS_CACHE.set(dns_cache)
         try:
             yield
         finally:
-            _SCOPED_HTTP_CLIENT.reset(token)
+            _SCOPED_DNS_CACHE.reset(dns_token)
+            _SCOPED_HTTP_CLIENT.reset(client_token)
 
 
 def _is_forbidden_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -100,8 +106,13 @@ def validate_public_http_url(url: str, *, allow_private: bool = False) -> str:
             if _is_forbidden_ip(literal_ip):
                 raise ValueError(f"Nicht-öffentliche IP nicht erlaubt: {hostname}")
             return cleaned
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        dns_cache = _SCOPED_DNS_CACHE.get()
+        cache_key = (hostname, port)
+        if dns_cache is not None and dns_cache.get(cache_key) is True:
+            return cleaned
         try:
-            infos = socket.getaddrinfo(hostname, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+            infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
         except socket.gaierror as exc:
             raise ValueError(f"Hostname konnte nicht aufgelöst werden: {hostname}") from exc
         if not infos:
@@ -111,6 +122,8 @@ def validate_public_http_url(url: str, *, allow_private: bool = False) -> str:
             ip_obj = ipaddress.ip_address(addr.split("%", 1)[0])
             if _is_forbidden_ip(ip_obj):
                 raise ValueError(f"DNS-Ziel zeigt auf nicht-öffentliche IP: {addr}")
+        if dns_cache is not None and len(dns_cache) < 256:
+            dns_cache[cache_key] = True
     return cleaned
 
 

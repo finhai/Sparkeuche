@@ -35,17 +35,28 @@ from services.net_safety import (
 )
 
 
+_MALLOC_TRIM_INITIALIZED = False
+_MALLOC_TRIM_FN: Any = None
+
+
 def trim_process_heap() -> None:
     """Gibt unter Linux/glibc freigegebene C-Heap-Arenen (Pillow/libwebp/OpenSSL) ans OS zurück."""
+    global _MALLOC_TRIM_INITIALIZED, _MALLOC_TRIM_FN
     try:
-        import ctypes
+        if not _MALLOC_TRIM_INITIALIZED:
+            import ctypes
 
-        libc = ctypes.CDLL("libc.so.6")
-        malloc_trim = getattr(libc, "malloc_trim", None)
-        if malloc_trim is not None:
-            malloc_trim(0)
+            libc = ctypes.CDLL("libc.so.6")
+            fn = getattr(libc, "malloc_trim", None)
+            if fn is not None:
+                fn.argtypes = [ctypes.c_size_t]
+                fn.restype = ctypes.c_int
+                _MALLOC_TRIM_FN = fn
+            _MALLOC_TRIM_INITIALIZED = True
+        if _MALLOC_TRIM_FN is not None:
+            _MALLOC_TRIM_FN(0)
     except Exception:
-        pass
+        _MALLOC_TRIM_INITIALIZED = True
 
 
 def _has_raster_image_magic(data: bytes) -> bool:

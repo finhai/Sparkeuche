@@ -128,6 +128,12 @@ from services.recipe_verifier import find_direct_recipe_match, search_grounded_r
 from services.shopping_replan import apply_queued_shopping_actions
 
 logger = logging.getLogger("sparkueche.server")
+_SERVICES_LOGGER = logging.getLogger("services")
+if not _SERVICES_LOGGER.handlers and not logging.getLogger().handlers:
+    _srv_handler = logging.StreamHandler()
+    _srv_handler.setFormatter(logging.Formatter("%(levelname)s:     %(message)s"))
+    _SERVICES_LOGGER.addHandler(_srv_handler)
+_SERVICES_LOGGER.setLevel(logging.INFO)
 
 SESSION_COOKIE_NAME = "sk_session"
 FRONTEND_DIST = (config.BASE_DIR / "frontend_dist").resolve()
@@ -744,6 +750,8 @@ class OfferFetchBody(BaseModel):
     includeSnacks: bool | None = None
     includeNonFood: bool | None = None
     fetchAllCatalog: bool = False
+    appendReport: bool = False
+    notifyOnComplete: bool = True
 
 
 class CustomStoreCreateBody(BaseModel):
@@ -2023,11 +2031,11 @@ def _resolve_offer_fetch_params(body: OfferFetchBody, uid: int) -> dict[str, Any
     target_stores: list[str] = []
     if body.stores:
         target_stores.extend(str(s).strip()[:60] for s in body.stores[:50] if str(s).strip())
-    if body.fetchAllCatalog:
+    elif body.fetchAllCatalog:
         target_stores.extend(config.get_configured_stores())
         for cfg in custom_map.values():
             target_stores.append(cfg["name"])
-    elif not target_stores:
+    else:
         raw_stores = preferences_repo.get_pref("selected_stores", "", user_id=uid)
         if raw_stores:
             try:
@@ -2036,6 +2044,7 @@ def _resolve_offer_fetch_params(body: OfferFetchBody, uid: int) -> dict[str, Any
                     target_stores = [str(s).strip()[:60] for s in parsed[:50] if str(s).strip()]
             except ValueError:
                 target_stores = []
+    is_bulk = bool(body.fetchAllCatalog or len(target_stores) > 6)
     return {
         "stores": target_stores or None,
         "include_snacks": include_snacks,
@@ -2046,8 +2055,26 @@ def _resolve_offer_fetch_params(body: OfferFetchBody, uid: int) -> dict[str, Any
         "city": city,
         "rewe_market_id": rewe_market_id or config.DEFAULT_REWE_MARKET_ID,
         "custom_store_configs": custom_map,
-        "bulk_mode": bool(body.fetchAllCatalog or len(target_stores) > 12),
+        "use_llm_refiner": (not is_bulk) and len(target_stores) == 1,
+        "bulk_mode": is_bulk,
     }
+
+
+def _finalize_offer_fetch_report(
+    summary: dict[str, Any],
+    *,
+    uid: int,
+    append_report: bool,
+    notify_on_complete: bool,
+) -> dict[str, Any]:
+    final_report = summary
+    if append_report:
+        prev = stores_repo.load_last_offer_fetch_report(user_id=uid)
+        final_report = stores_repo.merge_offer_fetch_reports(prev, summary)
+    stores_repo.save_last_offer_fetch_report(final_report, user_id=uid)
+    if notify_on_complete:
+        _notify_all_offers_changed("offers")
+    return final_report
 
 
 @app.post("/api/offers/fetch")
@@ -2064,9 +2091,12 @@ async def api_offers_fetch(body: OfferFetchBody, user: dict[str, Any] = Depends(
     finally:
         trim_process_heap()
         _OFFER_FETCH_LOCK.release()
-    stores_repo.save_last_offer_fetch_report(summary, user_id=uid)
-    _notify_all_offers_changed("offers")
-    return summary
+    return _finalize_offer_fetch_report(
+        summary,
+        uid=uid,
+        append_report=bool(body.appendReport),
+        notify_on_complete=bool(body.notifyOnComplete),
+    )
 
 
 @app.post("/api/offers/fetch/start")
@@ -2074,6 +2104,8 @@ def api_offers_fetch_start(body: OfferFetchBody, user: dict[str, Any] = Depends(
     global _ACTIVE_OFFER_JOB_ID
     uid = int(user["id"])
     params = _resolve_offer_fetch_params(body, uid)
+    append_report = bool(body.appendReport)
+    notify_on_complete = bool(body.notifyOnComplete)
     if not _OFFER_FETCH_LOCK.acquire(blocking=False):
         with _ACTIVE_OFFER_JOB_LOCK:
             existing_id = _ACTIVE_OFFER_JOB_ID
@@ -2092,9 +2124,12 @@ def api_offers_fetch_start(body: OfferFetchBody, user: dict[str, Any] = Depends(
                 progress_cb=progress_cb,
                 cancel_check=cancel_check,
             )
-            stores_repo.save_last_offer_fetch_report(summary, user_id=uid)
-            _notify_all_offers_changed("offers")
-            return summary
+            return _finalize_offer_fetch_report(
+                summary,
+                uid=uid,
+                append_report=append_report,
+                notify_on_complete=notify_on_complete,
+            )
         finally:
             trim_process_heap()
             with _ACTIVE_OFFER_JOB_LOCK:

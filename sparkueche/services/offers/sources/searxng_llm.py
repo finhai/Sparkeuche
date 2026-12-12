@@ -66,7 +66,7 @@ def fetch(
 
     clean_snippets = [
         {"title": s["title"], "content": s["content"], "thumbnail": s["thumbnail"]}
-        for s in snippets[:16]
+        for s in snippets[:10]
     ]
     try:
         parsed = ollama_chat_json(
@@ -83,6 +83,8 @@ def fetch(
                 {"role": "user", "content": json.dumps(clean_snippets, ensure_ascii=False)},
             ],
             task_label="Angebots-Bereinigung",
+            retries=0,
+            cooldown_s=2.5,
             progress_cb=progress_cb,
             cancel_check=cancel_check,
         )

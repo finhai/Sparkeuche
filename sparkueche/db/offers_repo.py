@@ -83,7 +83,14 @@ def prune_old_offer_weeks(*, keep_weeks: int = 2, db_path: str | Path | None = N
         return int(cur.rowcount or 0)
 
 
-def save_offers(offers: list[dict[str, Any]], *, week_key: str | None = None, replace_store: str | None = None, db_path: str | Path | None = None) -> int:
+def save_offers(
+    offers: list[dict[str, Any]],
+    *,
+    week_key: str | None = None,
+    replace_store: str | None = None,
+    prune_weeks: bool = True,
+    db_path: str | Path | None = None,
+) -> int:
     wk = week_key or current_week_key()
     inserted = 0
     with get_connection(db_path) as conn:
@@ -147,7 +154,7 @@ def save_offers(offers: list[dict[str, Any]], *, week_key: str | None = None, re
                 ),
             )
             inserted += 1
-    if replace_store:
+    if replace_store and prune_weeks:
         prune_old_offer_weeks(keep_weeks=2, db_path=db_path)
     return inserted
 

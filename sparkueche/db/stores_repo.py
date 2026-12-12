@@ -191,3 +191,45 @@ def load_last_offer_fetch_report(
         return parsed if isinstance(parsed, dict) else None
     except ValueError:
         return None
+
+
+def merge_offer_fetch_reports(existing: dict[str, Any] | None, incoming: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(existing, dict) or not existing:
+        return dict(incoming)
+    counts: dict[str, int] = {}
+    for k, v in (existing.get("counts") or {}).items():
+        counts[str(k)] = int(v or 0)
+    for k, v in (incoming.get("counts") or {}).items():
+        counts[str(k)] = int(v or 0)
+
+    by_store: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    for src in (existing.get("storeReports") or [], incoming.get("storeReports") or []):
+        if not isinstance(src, list):
+            continue
+        for rep in src:
+            if not isinstance(rep, dict):
+                continue
+            name = str(rep.get("store") or "").strip()
+            if not name:
+                continue
+            key = name.casefold()
+            if key not in by_store:
+                order.append(key)
+            by_store[key] = dict(rep)
+
+    merged_reports = [by_store[k] for k in order]
+    errors = list(existing.get("errors") or [])
+    for err in incoming.get("errors") or []:
+        if err not in errors:
+            errors.append(err)
+
+    return {
+        "week_key": str(incoming.get("week_key") or existing.get("week_key") or ""),
+        "fetchedAt": str(incoming.get("fetchedAt") or existing.get("fetchedAt") or ""),
+        "counts": counts,
+        "total": sum(counts.values()),
+        "cached_images": int(existing.get("cached_images") or 0) + int(incoming.get("cached_images") or 0),
+        "errors": errors[:80],
+        "storeReports": merged_reports,
+    }

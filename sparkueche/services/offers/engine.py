@@ -6,6 +6,7 @@ import gc
 import json
 import logging
 import os
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -84,12 +85,20 @@ def fetch_weekly_offers(
     }
     cached_total = 0
     total_stores = len(dedup_stores)
+    logger.info(
+        "[offers] Abruf gestartet: %d Markt/Märkte (bulk=%s, images=%s, llm=%s)",
+        total_stores,
+        effective_bulk,
+        should_cache_images,
+        bool(use_llm_refiner and not effective_bulk),
+    )
 
     with http_client_session(timeout=10.0, max_connections=16, max_keepalive_connections=8):
         for idx, store in enumerate(dedup_stores, start=1):
             if cancel_check and cancel_check():
                 summary["errors"].append("Abruf vorzeitig abgebrochen.")
                 break
+            logger.info("[offers] (%d/%d) Lade %s …", idx, total_stores, store)
             emit_progress(
                 progress_cb,
                 f"Lade Angebote ({idx}/{total_stores}): {store} …",
@@ -145,8 +154,8 @@ def fetch_weekly_offers(
                         collected.extend(rewe_items)
                         sources_used.append("REWE direkt")
 
-                # Im Katalog-Massenabruf keine dutzenden langsamen Ollama-Fallbacks pro leerem Spezialmarkt erzwingen
-                allow_searxng_llm = (not effective_bulk) or bool(search_query)
+                # Im Katalog-/Massenabruf strikt ohne Ollama/SearXNG-LLM laufen (GPU/RAM/PSU-Schutz)
+                allow_searxng_llm = (not effective_bulk) and bool(use_llm_refiner)
                 if allow_searxng_llm and (not collected or (search_query and len(collected) < 3)):
                     sx_items = searxng_llm.fetch(
                         store,
@@ -166,7 +175,7 @@ def fetch_weekly_offers(
                     collected,
                     include_snacks=True if store_all_categories else include_snacks,
                     include_non_food=True if store_all_categories else include_non_food,
-                    use_llm=use_llm_refiner and not effective_bulk,
+                    use_llm=bool(use_llm_refiner) and (not effective_bulk),
                     progress_cb=progress_cb,
                     cancel_check=cancel_check,
                 )
@@ -196,9 +205,23 @@ def fetch_weekly_offers(
                                 entry["image_url"] = resolved_path
                                 cached_total += 1
                                 store_images += 1
-                saved = save_offers(refined, week_key=wk, replace_store=store)
+                saved = save_offers(
+                    refined,
+                    week_key=wk,
+                    replace_store=store,
+                    prune_weeks=(idx == total_stores),
+                )
                 summary["counts"][store] = saved
                 summary["total"] += saved
+                logger.info(
+                    "[offers] (%d/%d) %s: %d Angebote gespeichert (roh=%d, quellen=%s)",
+                    idx,
+                    total_stores,
+                    store,
+                    saved,
+                    raw_count,
+                    ",".join(sources_used) or "-",
+                )
                 if saved == 0 and not notes:
                     notes.append("Keine aktuellen Treffer — ggf. Prospekt-URL hinterlegen.")
                 if truncated:
@@ -238,9 +261,20 @@ def fetch_weekly_offers(
             finally:
                 collected.clear()
                 refined.clear()
-                gc.collect()
-                trim_process_heap()
+                if idx % 5 == 0 or idx == total_stores:
+                    gc.collect()
+                    trim_process_heap()
+                if total_stores > 1 and idx < total_stores and not (cancel_check and cancel_check()):
+                    time.sleep(0.15)
+    gc.collect()
+    trim_process_heap()
     summary["cached_images"] = cached_total
+    logger.info(
+        "[offers] Abruf beendet: %d Angebote über %d Märkte (%d Fehler)",
+        summary["total"],
+        total_stores,
+        len(summary["errors"]),
+    )
     return summary
 
 

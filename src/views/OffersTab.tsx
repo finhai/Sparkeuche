@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ClipboardList,
@@ -76,7 +76,12 @@ interface OffersTabProps {
   onDeleteCustomStore?: (storeId: number, name: string) => Promise<void>;
   onFetchWeeklyOffers?: (
     store: string,
-    options?: { fetchAllCatalog?: boolean; allStoreNames?: string[]; onProgress?: (message: string) => void }
+    options?: {
+      fetchAllCatalog?: boolean;
+      allStoreNames?: string[];
+      onProgress?: (message: string) => void;
+      signal?: AbortSignal;
+    }
   ) => Promise<void>;
   onEnrichImages?: () => Promise<string>;
 }
@@ -186,6 +191,7 @@ export const OffersTab: React.FC<OffersTabProps> = ({
   const [fetching, setFetching] = useState(false);
   const [enriching, setEnriching] = useState(false);
   const [visibleLimit, setVisibleLimit] = useState(OFFERS_PAGE_SIZE);
+  const fetchAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     setVisibleLimit(OFFERS_PAGE_SIZE);
@@ -495,16 +501,22 @@ export const OffersTab: React.FC<OffersTabProps> = ({
               type="button"
               disabled={fetching}
               onClick={async () => {
+                const ctrl = new AbortController();
+                fetchAbortRef.current = ctrl;
                 setFetching(true);
                 setAddedHint('Lade aktuelle Wochenangebote …');
                 try {
                   await onFetchWeeklyOffers(storeFilter, {
                     onProgress: (msg) => setAddedHint(msg),
+                    signal: ctrl.signal,
                   });
                   setAddedHint('Wochenangebote wurden aktualisiert.');
                 } catch (err) {
                   setAddedHint(err instanceof Error ? err.message : 'Abruf fehlgeschlagen.');
                 } finally {
+                  if (fetchAbortRef.current === ctrl) {
+                    fetchAbortRef.current = null;
+                  }
                   setFetching(false);
                 }
               }}
@@ -513,8 +525,26 @@ export const OffersTab: React.FC<OffersTabProps> = ({
               {fetching ? 'Lade Angebote …' : storeFilter === 'Alle' ? 'Alle abrufen' : `${storeFilter} abrufen`}
             </button>
           )}
+          {fetching && (
+            <button
+              type="button"
+              onClick={() => fetchAbortRef.current?.abort()}
+              className="h-9 px-3 rounded-lg bg-[#2A1E2E] hover:bg-[#3A283F] border border-[#F5EFF3]/15 text-xs font-medium text-[#F5EFF3] cursor-pointer"
+            >
+              Abbrechen
+            </button>
+          )}
         </div>
       </div>
+
+      {fetching && addedHint && (
+        <div
+          role="status"
+          className="rounded-lg bg-[#1D1620] border border-[#C94B82]/35 px-3 py-2 flex items-center justify-between gap-2 text-xs text-[#F5EFF3]"
+        >
+          <span className="truncate">{addedHint}</span>
+        </div>
+      )}
 
       <SubTabBar<OffersSubTab>
         ariaLabel="Angebote Unterbereiche"
@@ -867,19 +897,25 @@ export const OffersTab: React.FC<OffersTabProps> = ({
                   type="button"
                   disabled={fetching}
                   onClick={async () => {
+                    const ctrl = new AbortController();
+                    fetchAbortRef.current = ctrl;
                     setFetching(true);
-                    setAddedHint(`Lade Angebote für alle ${allSelectableStores.length} Märkte …`);
+                    setAddedHint(`Lade Angebote für alle ${allSelectableStores.length} Märkte in Paketen …`);
                     try {
                       await onFetchWeeklyOffers('Alle', {
                         fetchAllCatalog: true,
                         allStoreNames: allSelectableStores,
                         onProgress: (msg) => setAddedHint(msg),
+                        signal: ctrl.signal,
                       });
                       setShowFetchReport(true);
                       setAddedHint('Komplett-Abruf abgeschlossen.');
                     } catch (err) {
                       setAddedHint(err instanceof Error ? err.message : 'Komplett-Abruf fehlgeschlagen.');
                     } finally {
+                      if (fetchAbortRef.current === ctrl) {
+                        fetchAbortRef.current = null;
+                      }
                       setFetching(false);
                     }
                   }}
