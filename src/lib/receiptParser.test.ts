@@ -150,3 +150,29 @@ test('prepareOptimizedPlanContext and validateProposedPlanDays enforce calendar 
   assert.equal(validated[1].mealTitle, '');
   assert.deepEqual(validated[1].buyItems, []);
 });
+
+test('parseGermanReceiptText strips inline unit-price tails like 0,89 € x and classifies Mozzarella, Bacon, and Joghurt Eis cleanly', () => {
+  const text = `
+    Rewe
+    Müller MÖZZARELLI 0,89 € x   1,78 A
+    Müller Bacon 1,19 € x        2,38 A
+    Joghurt Eis 470g             2,49 A
+    SUMME EUR                    6,65
+  `;
+  const parsed = parseGermanReceiptText(text);
+  const mozz = parsed.items.find((it) => it.name.toLowerCase().includes('mozzarella'));
+  const bacon = parsed.items.find((it) => it.name.toLowerCase().includes('bacon'));
+  const eis = parsed.items.find((it) => it.name.toLowerCase().includes('joghurt eis'));
+
+  assert.equal(mozz?.name, 'Müller Mozzarella');
+  assert.equal(mozz?.amount, '1 Stk.');
+  assert.equal(mozz?.category, 'Kühlung (Milch/Fleisch/Tofu)');
+
+  assert.equal(bacon?.name, 'Müller Bacon');
+  assert.equal(bacon?.amount, '1 Stk.');
+  assert.equal(bacon?.category, 'Kühlung (Milch/Fleisch/Tofu)');
+
+  assert.equal(eis?.category, 'Tiefkühl');
+  assert.equal(eis?.amount, '470 g');
+});
+

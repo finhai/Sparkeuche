@@ -5,8 +5,12 @@ import {
   detectKnownBrands,
   findMatchingStudioPhotos,
   getPackagingLabel,
+  isNonFoodDrugstoreOrPetText,
+  isNonFoodLightingOrHardwareText,
   resolveIngredientIconKey,
   resolveProductPhotoUrl,
+  sanitizeAmountLabel,
+  sanitizeProductName,
   scorePhotoCandidate,
   stripStoreLinePrefix,
 } from './domain';
@@ -143,7 +147,8 @@ function buildFoodSearchFallbacks(rawQuery: string): {
   brandedVariants: string[];
   coreTerms: string[];
 } {
-  const cleanTerm = rawQuery
+  const sanitized = sanitizeProductName(rawQuery) || rawQuery || '';
+  const cleanTerm = sanitized
     .replace(/[\u2010-\u2015\u2212]/g, '-')
     .replace(/\([^)]*\)/g, '')
     .replace(/\b\d+(?:[.,]\d+)?\s*(?:g|kg|ml|l|stk\.?|stück)\b/gi, '')
@@ -264,10 +269,18 @@ async function fetchOpenFactsCandidates(
   ): PhotoCandidate | null => {
     const imgUrl = raw.image_front_small_url || raw.image_front_url || raw.image_url;
     if (!isSafeHttpImageUrl(imgUrl) || seenUrls.has(imgUrl)) return null;
-    const title = (raw.product_name_de || raw.product_name || query).trim();
+    const title = (raw.product_name_de || raw.product_name || '').trim();
     if (!title) return null;
-    seenUrls.add(imgUrl);
     const brandStr = (raw.brands || '').split(',')[0]?.trim() || '';
+    const qIsHardware = isNonFoodLightingOrHardwareText(scoringTarget);
+    const qIsDrugstore = isNonFoodDrugstoreOrPetText(scoringTarget);
+    if (!qIsHardware && isNonFoodLightingOrHardwareText(`${brandStr} ${title} ${imgUrl}`)) {
+      return null;
+    }
+    if (!qIsHardware && !qIsDrugstore && !isDrugstoreOrHousehold && isNonFoodDrugstoreOrPetText(`${brandStr} ${title}`)) {
+      return null;
+    }
+    seenUrls.add(imgUrl);
     const pkgRaw = `${raw.packaging || ''} ${title}`.trim();
     const detectedPkg = detectContainerKind(pkgRaw, false);
     const pkgLabel = getPackagingLabel(detectedPkg);
@@ -291,6 +304,9 @@ async function fetchOpenFactsCandidates(
       source,
       ean: normalizeEan(raw.code) || undefined,
     });
+    if (scored.score <= 0.12) {
+      return null;
+    }
     const finalBrandConflict = allowGenericBrandFallback ? false : scored.brandConflict || competingBrand;
     const cappedScore =
       maxScoreCap !== undefined ? Math.min(maxScoreCap, scored.score) : scored.score;
@@ -473,6 +489,12 @@ async function fetchWikipediaFoodPhotoCandidates(
       const title = (page.title || '').trim();
       if (!imgUrl || !title || !isSafeHttpImageUrl(imgUrl) || seenUrls.has(imgUrl)) continue;
       if ((page.thumbnail?.width ?? 0) < 80 || (page.thumbnail?.height ?? 0) < 80) continue;
+      if (
+        (!isNonFoodLightingOrHardwareText(query) && isNonFoodLightingOrHardwareText(`${title} ${imgUrl}`)) ||
+        (!isNonFoodDrugstoreOrPetText(query) && isNonFoodDrugstoreOrPetText(title))
+      ) {
+        continue;
+      }
       seenUrls.add(imgUrl);
 
       const overlap = tokenMatchScore(term, title);
@@ -487,7 +509,7 @@ async function fetchWikipediaFoodPhotoCandidates(
         imageUrl: imgUrl,
         source: 'openfoodfacts',
       });
-      if (overlap >= 0.45 || scored.score >= 0.58) {
+      if ((overlap >= 0.45 || scored.score >= 0.58) && scored.score > 0.22) {
         results.push({
           ...scored,
           brandConflict: false,
@@ -524,19 +546,24 @@ async function fetchWikipediaFoodPhotoCandidates(
  * Open*Facts DE, Wikipedia-Echtfotos und den lokalen Studio-Fotos.
  */
 export async function searchClientPhotoCandidates(
-  query: string,
+  rawQuery: string,
   opts: SearchPhotoOptions = {}
 ): Promise<PhotoCandidate[]> {
+  const query = sanitizeProductName(rawQuery) || (rawQuery || '').trim();
   const packaging = opts.packaging ?? 'auto';
   const cleanEan = normalizeEan(opts.ean);
   const effectiveQuery =
-    packaging !== 'auto' ? applyPackagingTagToName(query, packaging) : query.trim();
+    packaging !== 'auto' ? applyPackagingTagToName(query, packaging) : query;
   const iconKey = resolveIngredientIconKey(effectiveQuery);
   const candidates: PhotoCandidate[] = [];
+  const qIsHardware = isNonFoodLightingOrHardwareText(effectiveQuery);
+  const qIsDrugstore = isNonFoodDrugstoreOrPetText(effectiveQuery);
 
   // 1. Lokaler Produktkatalog (bereits bestätigte Artikel)
   for (const cat of searchLocalCatalog(cleanEan || query)) {
     if (!isSafeHttpImageUrl(cat.imageUrl)) continue;
+    if (!qIsHardware && isNonFoodLightingOrHardwareText(`${cat.name} ${cat.brand} ${cat.imageUrl}`)) continue;
+    if (!qIsHardware && !qIsDrugstore && isNonFoodDrugstoreOrPetText(`${cat.name} ${cat.brand}`)) continue;
     const pkgLabel = getPackagingLabel(cat.packaging);
     const scored = scorePhotoCandidate(effectiveQuery, {
       id: `cat-${cat.id}`,
@@ -550,6 +577,7 @@ export async function searchClientPhotoCandidates(
       source: 'catalog',
       ean: cat.ean || undefined,
     });
+    if (scored.score <= 0.12) continue;
     candidates.push({
       ...scored,
       score: Math.min(1, Math.round((scored.score + 0.1) * 1000) / 1000),
@@ -561,22 +589,25 @@ export async function searchClientPhotoCandidates(
   if (Array.isArray(opts.existingOffers)) {
     for (const off of opts.existingOffers) {
       if (!isSafeHttpImageUrl(off.imageUrl)) continue;
+      if (!qIsHardware && isNonFoodLightingOrHardwareText(`${off.product} ${off.imageUrl}`)) continue;
+      if (!qIsHardware && !qIsDrugstore && isNonFoodDrugstoreOrPetText(off.product)) continue;
       if (tokenMatchScore(query, off.product) < 0.5) continue;
       const pkg = detectContainerKind(`${off.product} ${off.unit}`, true);
       const pkgLabel = getPackagingLabel(pkg);
-      candidates.push(
-        scorePhotoCandidate(effectiveQuery, {
-          id: `offer-${off.id}`,
-          title: off.product,
-          brand: off.store,
-          packaging: pkgLabel,
-          packagingLabel: pkgLabel,
-          quantity: off.unit,
-          iconKey: off.iconKey || iconKey,
-          imageUrl: off.imageUrl,
-          source: 'offer_db',
-        })
-      );
+      const scored = scorePhotoCandidate(effectiveQuery, {
+        id: `offer-${off.id}`,
+        title: off.product,
+        brand: off.store,
+        packaging: pkgLabel,
+        packagingLabel: pkgLabel,
+        quantity: off.unit,
+        iconKey: off.iconKey || iconKey,
+        imageUrl: off.imageUrl,
+        source: 'offer_db',
+      });
+      if (scored.score > 0.12) {
+        candidates.push(scored);
+      }
     }
   }
 
@@ -654,15 +685,21 @@ export async function searchClientPhotoCandidates(
  * (Katalog -> Angebot -> Open*Facts DE / Wikipedia-Foto -> Studio-Foto).
  */
 export async function autoAssociatePhotoForProduct(
-  name: string,
+  rawName: string,
   opts: SearchPhotoOptions & { amount?: string } = {}
 ): Promise<AutoPhotoResult> {
+  const name = sanitizeProductName(rawName) || (rawName || '').trim();
   const iconKey = resolveIngredientIconKey(name);
   const cleanEan = normalizeEan(opts.ean);
 
   // Sofort-Treffer aus lokalem Katalog
   const localHit = findLocalCatalogMatch(name, cleanEan);
-  if (localHit && isSafeHttpImageUrl(localHit.imageUrl)) {
+  if (
+    localHit &&
+    isSafeHttpImageUrl(localHit.imageUrl) &&
+    (isNonFoodLightingOrHardwareText(name) ||
+      !isNonFoodLightingOrHardwareText(`${localHit.name} ${localHit.brand} ${localHit.imageUrl}`))
+  ) {
     return {
       imageUrl: localHit.imageUrl,
       iconKey: localHit.iconKey || iconKey,
@@ -746,23 +783,39 @@ export async function enrichInventoryPhotosClient(
 
   const updatedItems = await Promise.all(
     items.map(async (item) => {
+      const cleanName = sanitizeProductName(item.name) || item.name.trim();
+      const cleanAmount = sanitizeAmountLabel(item.amount || '', cleanName);
       const curUrl = (item.customImageDataUrl || '').trim();
-      const hasRealPhoto = Boolean(curUrl && !curUrl.startsWith('/product-photos/'));
+      const isDmForFood =
+        (curUrl.toLowerCase().includes('dm-static.com') || curUrl.toLowerCase().includes('dmtech')) &&
+        !isNonFoodDrugstoreOrPetText(cleanName) &&
+        !['Haushalt & Drogerie', 'Küche & Non-Food', 'Technik, Freizeit & Sonstiges'].includes(item.category);
+      const isBadLightingUrl =
+        !isNonFoodLightingOrHardwareText(cleanName) && isNonFoodLightingOrHardwareText(curUrl);
+      const hasRealPhoto =
+        Boolean(curUrl && !curUrl.startsWith('/product-photos/')) &&
+        !isDmForFood &&
+        !isBadLightingUrl &&
+        !(cleanName !== item.name && !curUrl.startsWith('data:image/'));
       if (hasRealPhoto && item.photoVerified) {
-        return item;
+        return cleanName !== item.name || cleanAmount !== item.amount
+          ? { ...item, name: cleanName, amount: cleanAmount, iconKey: resolveIngredientIconKey(cleanName) }
+          : item;
       }
 
-      const found = await autoAssociatePhotoForProduct(item.name, {
+      const found = await autoAssociatePhotoForProduct(cleanName, {
         ...opts,
         ean: item.barcode,
         category: item.category,
-        amount: item.amount,
+        amount: cleanAmount,
       });
 
       if (found.source !== 'studio' && found.imageUrl) {
         realUpdatedCount += 1;
         return {
           ...item,
+          name: cleanName,
+          amount: cleanAmount,
           customImageDataUrl: found.imageUrl,
           barcode: found.ean || item.barcode,
           iconKey: found.iconKey || item.iconKey,
@@ -770,10 +823,12 @@ export async function enrichInventoryPhotosClient(
         };
       }
 
-      if (!curUrl && found.imageUrl) {
+      if ((!curUrl || isDmForFood || isBadLightingUrl) && found.imageUrl) {
         studioAssignedCount += 1;
         return {
           ...item,
+          name: cleanName,
+          amount: cleanAmount,
           customImageDataUrl: found.imageUrl,
           iconKey: found.iconKey || item.iconKey,
         };
@@ -848,7 +903,8 @@ interface LazyCacheEntry {
 }
 
 const _LAZY_MISS_TTL_MS = 35_000;
-const _LAZY_STORAGE_KEY = 'sparkueche_lazy_photo_hits_v1';
+const _LAZY_STORAGE_KEY = 'sparkueche_lazy_photo_hits_v2';
+const _LEGACY_LAZY_STORAGE_KEY = 'sparkueche_lazy_photo_hits_v1';
 const _lazyPhotoCache = new Map<string, LazyCacheEntry>();
 const _lazyPhotoInflight = new Map<string, Promise<string | null>>();
 const _lazyWaitQueue: Array<() => void> = [];
@@ -858,11 +914,17 @@ const _LAZY_MAX_CONCURRENT = 6;
 function readPersistedLazyHit(key: string): string | null {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return null;
+    if (window.localStorage.getItem(_LEGACY_LAZY_STORAGE_KEY) !== null) {
+      window.localStorage.removeItem(_LEGACY_LAZY_STORAGE_KEY);
+    }
     const raw = window.localStorage.getItem(_LAZY_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Record<string, string>;
     const val = parsed[key];
-    return isSafeHttpImageUrl(val) && !val.startsWith('/product-photos/') ? val : null;
+    if (!isSafeHttpImageUrl(val) || val.startsWith('/product-photos/') || isNonFoodLightingOrHardwareText(val)) {
+      return null;
+    }
+    return val;
   } catch {
     return null;
   }
@@ -915,7 +977,7 @@ export async function resolveLazyRealPhotoUrl(
   name: string,
   opts: SearchPhotoOptions & { amount?: string } = {}
 ): Promise<string | null> {
-  const cleanName = (name || '').trim();
+  const cleanName = sanitizeProductName(name || '') || (name || '').trim();
   if (!cleanName) return null;
   const key = `${cleanName.toLowerCase()}::${normalizeEan(opts.ean)}::${opts.packaging ?? 'auto'}`;
   const cached = _lazyPhotoCache.get(key);

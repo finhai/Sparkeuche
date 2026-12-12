@@ -14,6 +14,7 @@ import {
   deriveOfferCategory,
   detectAldiRegion,
   detectContainerKind,
+  detectKnownBrands,
   evaluateOfferExclusion,
   getStoreEmptyBadgeMeta,
   isNonFoodOfferCategory,
@@ -22,9 +23,12 @@ import {
   parseGermanFloat,
   previewInventoryCleanup,
   rankRescueRecipes,
+  repairInventoryItem,
   resolveAccurateProductPhotoUrl,
   resolveIngredientIconKey,
   resolveProductPhotoUrl,
+  sanitizeAmountLabel,
+  sanitizeProductName,
   scorePhotoCandidate,
   storeMatches,
   stripStoreLinePrefix,
@@ -548,4 +552,75 @@ test('receipt sanitization strips cashier/EC slip noise, infers Edeka/Rewe from 
     'Pfand 0,50 €'
   );
 });
+
+test('sanitizeProductName, brand masking, scoring and repairInventoryItem prevent Müller-Licht bulb mismatches and receipt noise', () => {
+  assert.equal(sanitizeProductName('Müller MÖZZARELLI 0,89 € x'), 'Müller Mozzarella');
+  assert.equal(sanitizeProductName('Müller Bacon 1,19 € x'), 'Müller Bacon');
+  assert.equal(
+    sanitizeProductName('Joghurt Eis mit Fruchtgeschmack -Milchpulver 470g COCON COCON'),
+    'Joghurt Eis mit Fruchtgeschmack, Milchpulver 470 g Cocon'
+  );
+  assert.equal(sanitizeAmountLabel('1.78', 'Müller MÖZZARELLI 0,89 € x'), '1 Stk.');
+  assert.equal(sanitizeAmountLabel('2.38', 'Müller Bacon 1,19 € x'), '1 Stk.');
+  assert.equal(sanitizeAmountLabel('0,482 kg'), '0,482 kg');
+
+  assert.deepEqual(detectKnownBrands('Müller-Licht LED Lampe E27 806 Lumen'), []);
+  assert.equal(resolveIngredientIconKey('Joghurt Eis mit Fruchtgeschmack 470 g'), 'frozen');
+  assert.equal(resolveProductPhotoUrl('Joghurt Eis mit Fruchtgeschmack 470 g'), '/product-photos/frozen_box.jpg');
+  assert.equal(resolveProductPhotoUrl('Müller Mozzarella'), '/product-photos/cheese_wedge.jpg');
+  assert.equal(resolveProductPhotoUrl('Müller Bacon'), '/product-photos/meat_pack.jpg');
+
+  const bulbForMozzarella = scorePhotoCandidate('Müller Mozzarella', {
+    id: 'bulb-1',
+    title: 'Müller-Licht LED Leuchtmittel E27 warmweiß',
+    brand: 'Müller-Licht',
+    packaging: 'Karton',
+    quantity: '1 Stk.',
+    imageUrl: 'https://products.dm-static.com/images/f_auto/v123/mueller-licht-led.jpg',
+    iconKey: 'electronics',
+    source: 'openproductsfacts',
+  });
+  assert.equal(bulbForMozzarella.autoVerify, false);
+  assert.equal(bulbForMozzarella.brandConflict, true);
+  assert.equal(bulbForMozzarella.nonFoodMismatch, true);
+  assert.ok(bulbForMozzarella.score <= 0.08);
+
+  const repairedMozzarella = repairInventoryItem({
+    id: 'inv-bad-1',
+    name: 'Müller MÖZZARELLI 0,89 € x',
+    quantity: 1,
+    amount: '1.78',
+    category: 'Frisch & Gemüse',
+    status: 'Bald (diese Woche)',
+    shelfLifeDays: 6,
+    expiresAt: '2026-12-17',
+    iconKey: 'fruit',
+    customImageDataUrl: 'https://products.dm-static.com/images/f_auto/mueller-licht-led.jpg',
+    photoVerified: true,
+    addedAt: '2026-12-12',
+  });
+  assert.equal(repairedMozzarella.name, 'Müller Mozzarella');
+  assert.equal(repairedMozzarella.amount, '1 Stk.');
+  assert.equal(repairedMozzarella.category, 'Kühlung (Milch/Fleisch/Tofu)');
+  assert.equal(repairedMozzarella.iconKey, 'cheese');
+  assert.equal(repairedMozzarella.customImageDataUrl, undefined);
+
+  const repairedIceCream = repairInventoryItem({
+    id: 'inv-bad-2',
+    name: 'Joghurt Eis mit Fruchtgeschmack -Milchpulver 470g COCON COCON',
+    quantity: 1,
+    amount: 'voll',
+    category: 'Snacks & Süßes',
+    status: 'Bald (diese Woche)',
+    shelfLifeDays: 10,
+    expiresAt: '2026-12-16',
+    iconKey: 'snack',
+    photoVerified: true,
+    addedAt: '2026-12-12',
+  });
+  assert.equal(repairedIceCream.name, 'Joghurt Eis mit Fruchtgeschmack, Milchpulver 470 g Cocon');
+  assert.equal(repairedIceCream.category, 'Tiefkühl');
+  assert.equal(repairedIceCream.iconKey, 'frozen');
+});
+
 

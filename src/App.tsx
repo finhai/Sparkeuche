@@ -53,7 +53,10 @@ import {
   getPackagingLabel,
   mergeShoppingItems,
   normalizeAmountWithFillTag,
+  repairInventoryItem,
   resolveIngredientIconKey,
+  sanitizeAmountLabel,
+  sanitizeProductName,
   sanitizeReceiptExcludedNote,
   sanitizeReceiptStoreLabel,
   statusFromExpiry,
@@ -336,9 +339,13 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
     rawMobileStart === 'camera'
       ? rawMobileStart
       : base.preferences.mobileStartTab ?? 'shopping';
+  const cleanedInventory = Array.isArray(incoming.inventory)
+    ? incoming.inventory.map((it) => repairInventoryItem(it))
+    : base.inventory.map((it) => repairInventoryItem(it));
   return {
     ...base,
     ...incoming,
+    inventory: cleanedInventory,
     calendarDays: Array.isArray(incoming.calendarDays) ? incoming.calendarDays : base.calendarDays,
     cookedComponents: Array.isArray(incoming.cookedComponents) ? incoming.cookedComponents : base.cookedComponents,
     appliances: Array.isArray(incoming.appliances) ? incoming.appliances : base.appliances,
@@ -1389,20 +1396,27 @@ export default function App() {
         const qty = Math.max(1, it.quantity || 1);
         const shelfDays = it.shelfLifeDays || 14;
         const exp = computeExpiresAt(shelfDays, new Date(`${todayIso}T12:00:00Z`));
-        const parsed = parsePackSpec(it.amount || '');
+        const cleanName = sanitizeProductName(it.name) || it.name.trim();
+        const cleanAmount = sanitizeAmountLabel(it.amount || '', cleanName);
+        const parsed = parsePackSpec(cleanAmount || cleanName);
+        const repairedCat =
+          it.category === 'Frisch & Gemüse' &&
+          /\b(?:mozzarella|käse|gouda|bacon|schinken|speck|milch|joghurt|quark)\b/i.test(cleanName)
+            ? 'Kühlung (Milch/Fleisch/Tofu)'
+            : it.category;
         const baseItem: InventoryItem = {
           id: `inv-${Date.now()}-${idx}`,
-          name: it.name,
+          name: cleanName,
           quantity: qty,
-          amount: normalizeAmountWithFillTag(it.amount || '', it.isOpened ? '¾ voll' : undefined),
-          category: it.category,
+          amount: normalizeAmountWithFillTag(cleanAmount, it.isOpened ? '¾ voll' : undefined, cleanName),
+          category: repairedCat,
           status: statusFromExpiry(exp, todayIso),
           shelfLifeDays: shelfDays,
           expiresAt: exp,
           store: detectedStore,
           priceEur: it.priceEur > 0 ? it.priceEur : undefined,
-          iconKey: resolveIngredientIconKey(it.name),
-          photoVerified: detectKnownBrands(it.name).length === 0,
+          iconKey: resolveIngredientIconKey(cleanName),
+          photoVerified: detectKnownBrands(cleanName).length === 0,
           addedAt: todayIso,
         };
         if (it.isOpened) {
@@ -1923,12 +1937,21 @@ export default function App() {
 
   async function handleAddFromBarcodeServer(payload: BarcodeConfirmPayload): Promise<void> {
     if (applyBarcodeQuickInventoryAction(payload)) return;
+    const cleanPayloadName = sanitizeProductName(payload.name) || payload.name.trim();
+    const cleanQtyLabel = sanitizeAmountLabel(payload.quantityLabel || '', cleanPayloadName);
+    const fixedCategory =
+      payload.category === 'Frisch & Gemüse' &&
+      /\b(?:mozzarella|käse|gouda|bacon|schinken|speck|milch|joghurt|quark)\b/i.test(cleanPayloadName)
+        ? 'Kühlung (Milch/Fleisch/Tofu)'
+        : /\b(?:joghurt\s*eis|joghurteis|fruchteis|milcheis|speiseeis|eiscreme)\b/i.test(cleanPayloadName)
+          ? 'Tiefkühl'
+          : payload.category;
     const saved = await api.upsertCatalogEntry({
       ean: payload.ean,
-      name: payload.name,
+      name: cleanPayloadName,
       brand: payload.brand,
-      quantityLabel: payload.quantityLabel,
-      category: payload.category,
+      quantityLabel: cleanQtyLabel,
+      category: fixedCategory,
       store: payload.store,
       defaultShelfLifeDays: payload.shelfLifeDays,
       imageUrl: payload.uploadedFile ? '' : payload.imageUrl,
@@ -1940,10 +1963,10 @@ export default function App() {
     }
     const expiresAt = computeExpiresAt(payload.shelfLifeDays, new Date(`${todayIso}T12:00:00Z`));
     await api.createInventoryItem({
-      name: payload.name,
+      name: cleanPayloadName,
       quantity: 1,
-      amount: normalizeAmountWithFillTag(payload.quantityLabel || ''),
-      category: payload.category,
+      amount: normalizeAmountWithFillTag(cleanQtyLabel),
+      category: fixedCategory,
       status: statusFromExpiry(expiresAt, todayIso),
       shelfLifeDays: payload.shelfLifeDays,
       expiresAt,
@@ -1957,11 +1980,13 @@ export default function App() {
   async function handleAddFromBarcodeLocal(payload: BarcodeConfirmPayload): Promise<void> {
     if (applyBarcodeQuickInventoryAction(payload)) return;
     const savedImg = payload.uploadedFile ? await readFileAsDataUrl(payload.uploadedFile) : payload.imageUrl;
+    const cleanPayloadName = sanitizeProductName(payload.name) || payload.name.trim();
+    const cleanQtyLabel = sanitizeAmountLabel(payload.quantityLabel || '', cleanPayloadName);
     const entry = upsertLocalCatalogEntry({
       ean: payload.ean,
-      name: payload.name,
+      name: cleanPayloadName,
       brand: payload.brand,
-      quantityLabel: payload.quantityLabel,
+      quantityLabel: cleanQtyLabel,
       category: payload.category,
       store: payload.store,
       defaultShelfLifeDays: payload.shelfLifeDays,
@@ -1975,7 +2000,7 @@ export default function App() {
       id: `inv-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       name: entry.name,
       quantity: 1,
-      amount: normalizeAmountWithFillTag(entry.quantityLabel || ''),
+      amount: normalizeAmountWithFillTag(entry.quantityLabel || '', undefined, entry.name),
       category: entry.category,
       status: statusFromExpiry(expiresAt, todayIso),
       shelfLifeDays: days,

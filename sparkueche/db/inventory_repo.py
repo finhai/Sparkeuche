@@ -9,12 +9,22 @@ from typing import Any
 
 from config import FILL_LEVEL_TAGS, URGENCY_STATUSES
 from db.connection import get_connection
+from services.ingredient_icons import is_non_food_lighting_or_hardware, sanitize_product_name
 
 _FILL_TAG_PATTERN = re.compile(
     r"(?:\s*[·,|(/\-]\s*|\s+|^)(?:voll|¾\s*voll|3/4\s*voll|½\s*voll|1/2\s*voll|¼\s*voll|1/4\s*voll|kleiner\s*rest|angebrochen|offen)(?:\s*\))?",
     re.IGNORECASE,
 )
 _NUMERIC_UNIT_RE = re.compile(r"(?P<val>\d+(?:[.,]\d+)?)\s*(?P<unit>kg|g|ml|l|stk\.?|stück|scheiben?|becher|dosen?|tuben?|gläser|glas|pack(?:ung)?)\b", re.IGNORECASE)
+_PACK_FROM_NAME_RE = re.compile(
+    r"\b(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l|stk\.?|st\.?|stück|pack|beutel|dose|glas|flasche|tube|becher)\b",
+    re.IGNORECASE,
+)
+_BARE_DECIMAL_RE = re.compile(r"^\d{1,4}[.,]\d{1,3}$")
+_DAIRY_MEAT_CATEGORY_FIX_RE = re.compile(
+    r"\b(?:mozzarella|käse|gouda|bacon|schinken|speck|milch|joghurt|quark)\b",
+    re.IGNORECASE,
+)
 _WHITESPACE_RE = re.compile(r"\s+")
 
 
@@ -44,16 +54,48 @@ def strip_fill_tags(amount: str) -> str:
     return _WHITESPACE_RE.sub(" ", cleaned).strip()
 
 
-def normalize_amount_with_fill_tag(amount: str, new_fill_tag: str | None = None) -> str:
-    """Normalisiert Mengenangaben und verhindert doppelte Füllstands-Tags."""
+def extract_pack_amount_from_name(name: str) -> str:
+    m = _PACK_FROM_NAME_RE.search(name or "")
+    if not m:
+        return ""
+    unit_raw = m.group(2).lower().rstrip(".")
+    unit = "Stk." if unit_raw in ("st", "stk", "stück") else unit_raw
+    return f"{m.group(1)} {unit}"
+
+
+def sanitize_amount_label(amount: str, fallback_name: str = "") -> str:
+    existing_tag = extract_fill_tag(amount or "")
+    base = strip_fill_tags(amount or "")
+    base = re.sub(r"(?:€|eur|euro)\s*[x×*]?", " ", base, flags=re.IGNORECASE)
+    base = _WHITESPACE_RE.sub(" ", base).strip(" ·,|/-")
+    base = re.sub(r"(\d)\s*(G|KG|ML|L)\b", lambda m: f"{m.group(1)} {m.group(2).lower()}", base)
+    base = re.sub(r"(\d)(g|kg|ml|l)\b", r"\1 \2", base)
+    if _BARE_DECIMAL_RE.fullmatch(base):
+        base = extract_pack_amount_from_name(fallback_name) or ("" if existing_tag else "1 Stk.")
+    if base and existing_tag:
+        return f"{base} ({existing_tag})"
+    return base or existing_tag
+
+
+def normalize_amount_with_fill_tag(
+    amount: str,
+    new_fill_tag: str | None = None,
+    *,
+    fallback_name: str = "",
+) -> str:
+    """Normalisiert Mengenangaben und verhindert doppelte Füllstands-Tags sowie durchgerutschte Bon-Preise."""
     existing_tag = extract_fill_tag(amount)
     base = strip_fill_tags(amount)
+    base = re.sub(r"(?:€|eur|euro)\s*[x×*]?", " ", base, flags=re.IGNORECASE)
+    base = _WHITESPACE_RE.sub(" ", base).strip(" ·,|/-")
     tag = existing_tag if new_fill_tag is None else new_fill_tag.strip()
     if tag and tag not in FILL_LEVEL_TAGS:
         tag = extract_fill_tag(tag) or tag
     # Einheitliche Kleinschreibung für Basiseinheiten
     base = re.sub(r"(\d)\s*(G|KG|ML|L)\b", lambda m: f"{m.group(1)} {m.group(2).lower()}", base)
     base = re.sub(r"(\d)(g|kg|ml|l)\b", r"\1 \2", base)
+    if _BARE_DECIMAL_RE.fullmatch(base):
+        base = extract_pack_amount_from_name(fallback_name) or ("" if tag else "1 Stk.")
     if base and tag:
         return f"{base} ({tag})"
     return base or tag
@@ -174,11 +216,15 @@ def add_inventory_item(
     barcode: str = "",
     db_path: str | Path | None = None,
 ) -> int:
-    clean_name = _WHITESPACE_RE.sub(" ", name.strip())
+    clean_name = sanitize_product_name(name) or _WHITESPACE_RE.sub(" ", name.strip())
     if not clean_name:
         raise ValueError("Produktname darf nicht leer sein.")
     clean_stock = (stock_json or "").strip()
-    clean_amount = (amount or "").strip()[:160] if clean_stock else normalize_amount_with_fill_tag(amount)
+    clean_amount = (
+        (amount or "").strip()[:160]
+        if clean_stock
+        else normalize_amount_with_fill_tag(amount, fallback_name=clean_name)
+    )
     exp = expires_at.strip() or compute_expires_at(shelf_life_days)
     derived_status = status or status_from_expiry(exp) or URGENCY_STATUSES[2]
     clean_price = round(max(0.0, float(price_eur)), 2) if price_eur is not None else None
@@ -245,9 +291,14 @@ def update_inventory_item(
         if key not in allowed:
             continue
         if key == "amount":
-            updates[key] = str(val or "").strip()[:160] if has_structured_stock else normalize_amount_with_fill_tag(str(val or ""))
+            updates[key] = (
+                str(val or "").strip()[:160]
+                if has_structured_stock
+                else normalize_amount_with_fill_tag(str(val or ""), fallback_name=str(fields.get("name") or ""))
+            )
         elif key == "name":
-            updates[key] = _WHITESPACE_RE.sub(" ", str(val or "").strip())
+            raw_n = str(val or "").strip()
+            updates[key] = sanitize_product_name(raw_n) or _WHITESPACE_RE.sub(" ", raw_n)
         elif key == "quantity":
             updates[key] = round(max(0.01, float(val)), 2)
         elif key == "price_eur":
@@ -321,27 +372,100 @@ def mark_item_opened(
         )
 
 
+_FROZEN_ICE_CREAM_RE = re.compile(
+    r"\b(?:joghurt\s*eis|joghurteis|fruchteis|milcheis|speiseeis|eiscreme)\b",
+    re.IGNORECASE,
+)
+_RECEIPT_PRICE_NOISE_RE = re.compile(
+    r"(?:€|\beur\b|\beuro\b|\d{1,4}[.,]\d{2}\s*[x×*])",
+    re.IGNORECASE,
+)
+
+
 def preview_inventory_cleanup(*, user_id: int = 1, db_path: str | Path | None = None) -> dict[str, Any]:
     items = list_inventory(user_id=user_id, db_path=db_path)
     normalized_changes: list[tuple[int, str, str]] = []
+    name_changes: list[tuple[int, str, str, str, str]] = []
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for item in items:
-        norm_amt = normalize_amount_with_fill_tag(item["amount"])
+        orig_name = str(item.get("name") or "")
+        clean_name = sanitize_product_name(orig_name) or _WHITESPACE_RE.sub(" ", orig_name.strip())
+        norm_amt = normalize_amount_with_fill_tag(str(item.get("amount") or ""), fallback_name=clean_name)
+        orig_cat = str(item.get("category") or "")
+        if _FROZEN_ICE_CREAM_RE.search(clean_name) and orig_cat in (
+            "Frisch & Gemüse",
+            "Snacks & Süßes",
+            "Kühlung (Milch/Fleisch/Tofu)",
+        ):
+            next_cat = "Tiefkühl"
+        elif orig_cat == "Frisch & Gemüse" and _DAIRY_MEAT_CATEGORY_FIX_RE.search(clean_name):
+            next_cat = "Kühlung (Milch/Fleisch/Tofu)"
+        else:
+            next_cat = orig_cat
+        if clean_name != orig_name or next_cat != orig_cat:
+            name_changes.append((int(item["id"]), orig_name, clean_name, orig_cat, next_cat))
         if norm_amt != item["amount"]:
-            normalized_changes.append((item["id"], item["amount"], norm_amt))
-        key = (normalize_name_key(item["name"]), norm_amt.lower())
+            normalized_changes.append((int(item["id"]), str(item["amount"]), norm_amt))
+        key = (normalize_name_key(clean_name), norm_amt.lower())
         groups.setdefault(key, []).append(item)
     duplicate_groups = [grp for grp in groups.values() if len(grp) > 1]
     return {
-        "normalized_count": len(normalized_changes),
+        "normalized_count": len(normalized_changes) + len(name_changes),
         "normalized_changes": normalized_changes,
+        "name_changes": name_changes,
         "duplicate_groups": duplicate_groups,
         "merge_remove_count": sum(len(grp) - 1 for grp in duplicate_groups),
     }
 
 
+def repair_corrupted_inventory_items(*, user_id: int = 1, db_path: str | Path | None = None) -> int:
+    """Repariert verrauschte Kassenbon-/Barcode-Namen, durchgerutschte Preis-Mengen und falsche dm/Licht-Fotos."""
+    uid = int(user_id)
+    items = list_inventory(user_id=uid, db_path=db_path)
+    repaired = 0
+    with get_connection(db_path) as conn:
+        for item in items:
+            orig_name = str(item.get("name") or "")
+            clean_name = sanitize_product_name(orig_name) or _WHITESPACE_RE.sub(" ", orig_name.strip())
+            orig_amt = str(item.get("amount") or "")
+            clean_amt = (
+                orig_amt
+                if str(item.get("stock_json") or "").strip()
+                else normalize_amount_with_fill_tag(orig_amt, fallback_name=clean_name)
+            )
+            orig_cat = str(item.get("category") or "")
+            if _FROZEN_ICE_CREAM_RE.search(clean_name) and orig_cat in (
+                "Frisch & Gemüse",
+                "Snacks & Süßes",
+                "Kühlung (Milch/Fleisch/Tofu)",
+            ):
+                next_cat = "Tiefkühl"
+            elif orig_cat == "Frisch & Gemüse" and _DAIRY_MEAT_CATEGORY_FIX_RE.search(clean_name):
+                next_cat = "Kühlung (Milch/Fleisch/Tofu)"
+            else:
+                next_cat = orig_cat
+            raw_img = str(item.get("image_url") or "").strip()
+            name_changed = clean_name != orig_name
+            had_receipt_noise = bool(_RECEIPT_PRICE_NOISE_RE.search(orig_name))
+            is_dm_url = "dm-static.com" in raw_img.lower()
+            clear_img = bool(raw_img) and (
+                (name_changed and (had_receipt_noise or not raw_img.startswith("data/user_")))
+                or (is_dm_url and not is_non_food_lighting_or_hardware(clean_name))
+                or (not is_non_food_lighting_or_hardware(clean_name) and is_non_food_lighting_or_hardware(raw_img))
+            )
+            next_img = "" if clear_img else raw_img
+            if name_changed or clean_amt != orig_amt or next_cat != orig_cat or next_img != raw_img:
+                conn.execute(
+                    "UPDATE inventory SET name = ?, amount = ?, category = ?, image_url = ? WHERE id = ? AND user_id = ?",
+                    (clean_name, clean_amt, next_cat, next_img, int(item["id"]), uid),
+                )
+                repaired += 1
+    return repaired
+
+
 def apply_inventory_cleanup(*, user_id: int = 1, db_path: str | Path | None = None) -> dict[str, int]:
     uid = int(user_id)
+    repaired = repair_corrupted_inventory_items(user_id=uid, db_path=db_path)
     plan = preview_inventory_cleanup(user_id=uid, db_path=db_path)
     with get_connection(db_path) as conn:
         for item_id, _, norm_amt in plan["normalized_changes"]:
@@ -359,7 +483,7 @@ def apply_inventory_cleanup(*, user_id: int = 1, db_path: str | Path | None = No
             for dup in ordered[1:]:
                 conn.execute("DELETE FROM inventory WHERE id = ? AND user_id = ?", (int(dup["id"]), uid))
                 merged += 1
-    return {"normalized": len(plan["normalized_changes"]), "merged": merged}
+    return {"normalized": len(plan["normalized_changes"]) + repaired, "merged": merged}
 
 
 def apply_recipe_pantry_updates(

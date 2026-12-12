@@ -398,12 +398,12 @@ const CONTAINER_KEYWORDS: Record<KnownPackagingKind, string[]> = {
 const DEFAULT_CONTAINER_RULES: Array<[string[], KnownPackagingKind]> = [
   [['tomatenmark', 'tomato paste', 'wasabi', 'zahnpasta', 'knoblauchpaste', 'ingwerpaste', 'senf', 'remoulade'], 'tube'],
   [['kokosmilch', 'kokosnuss-milch', 'kokosnussmilch', 'kokosnuss milch', 'thunfisch', 'dosentomaten', 'gehackte tomaten', 'stückige tomaten', 'geschälte tomaten', 'polpa', 'pizzatomaten', 'mais', 'kidney'], 'can'],
-  [['tiefkühl', 'tiefkuehl', 'tk-', 'pizza', 'fischstäbchen', 'speiseeis', 'eiscreme'], 'frozen'],
+  [['tiefkühl', 'tiefkuehl', 'tk-', 'pizza', 'fischstäbchen', 'speiseeis', 'eiscreme', 'joghurt eis', 'joghurteis', 'fruchteis', 'milcheis'], 'frozen'],
   [['passata', 'passierte tomaten', 'sojasauce', 'sojasoße', 'teriyaki', 'essig', 'balsamico', 'sriracha', 'ketchup', 'bbq sauce', 'sweet chili', 'olivenöl', 'rapsöl', 'sonnenblumenöl', 'sesamöl', 'bratöl', 'cola', 'fanta', 'sprite', 'limo', 'saft', 'wasser', 'sprudel', 'bier', 'wein', 'duschgel', 'shampoo', 'spülung', 'spülmittel', 'waschmittel', 'weichspüler'], 'bottle'],
   [['tomatensauce', 'tomatensoße', 'nudelsauce', 'bolognese', 'sugo', 'marinara', 'arrabbiata', 'erdnussbutter', 'erdnussmus', 'mandelmus', 'tahini', 'pesto', 'honig', 'marmelade', 'konfitüre', 'chiliöl', 'chilioel', 'currypaste', 'paprikapulver', 'gewürz'], 'jar'],
   [['hafermilch', 'haferdrink', 'sojamilch', 'mandelmilch', 'milch', 'eier', 'freilandeier', 'bio-eier', 'spaghetti'], 'carton'],
   [['frischkäse', 'frischkaese', 'hüttenkäse', 'huettenkaese', 'ricotta', 'mascarpone', 'schmand', 'crème fraîche', 'creme fraiche', 'quark', 'joghurt', 'skyr', 'sahne'], 'cup'],
-  [['butter', 'margarine', 'tofu', 'tempeh', 'käse', 'kaese', 'gouda', 'parmesan', 'cheddar', 'feta', 'brot', 'schokolade'], 'block'],
+  [['butter', 'margarine', 'tofu', 'tempeh', 'käse', 'kaese', 'gouda', 'parmesan', 'mozzarella', 'mözzarelli', 'mozzarelli', 'cheddar', 'feta', 'brot', 'schokolade', 'bacon', 'speck'], 'block'],
   [['reis', 'basmati', 'jasminreis', 'linse', 'mehl', 'haferflocken', 'zucker', 'müsli', 'penne', 'fusilli', 'rigatoni', 'kartoffel', 'zwiebel', 'chips', 'nachos', 'kaffee', 'kaffeebohnen', 'spülmaschinentabs', 'geschirrspültabs'], 'bag'],
   [['spinat', 'brokkoli', 'paprika', 'karotte', 'möhre', 'moehre', 'knoblauch', 'frühlingszwiebel', 'gurke', 'zucchini', 'champignon', 'pilz', 'cherrytomate', 'rispentomate', 'tomate', 'avocado', 'apfel', 'banane', 'zitrone', 'lachs'], 'fresh'],
 ];
@@ -560,6 +560,7 @@ const COMPOUND_ICON_RULES: Array<[string[], string]> = [
   [['tomatensauce', 'tomatensoße', 'nudelsauce', 'bolognese', 'sugo', 'passata', 'passierte tomaten'], 'sauce_pot'],
   [['chiliöl', 'chilioel', 'knoblauchöl', 'kräuteröl', 'sesamöl', 'olivenöl', 'rapsöl', 'sonnenblumenöl'], 'oil'],
   [['paprikapulver', 'knoblauchpulver', 'chilipulver', 'chiliflocken', 'currypulver', 'salz', 'pfeffer', 'brühe', 'gewürz'], 'salt'],
+  [['joghurt eis', 'joghurteis', 'fruchteis', 'milcheis', 'speiseeis', 'eiscreme'], 'frozen'],
   [['frischkäse', 'hüttenkäse', 'ricotta', 'mascarpone', 'schmand', 'crème fraîche', 'quark', 'sahne', 'joghurt', 'skyr'], 'cream_dairy'],
   [['erdnussbutter', 'erdnussmus', 'mandelmus', 'tahini', 'nüsse', 'mandeln', 'cashews', 'walnüsse'], 'nuts'],
   [['sojasauce', 'sojasoße', 'teriyaki', 'essig', 'balsamico', 'sriracha'], 'sauce_bottle'],
@@ -578,23 +579,23 @@ const COMPOUND_ICON_RULES: Array<[string[], string]> = [
   [['champignon', 'shiitake', 'pilz'], 'mushroom'],
   [['apfel', 'birne', 'banane', 'avocado', 'zitrone', 'limette', 'orange', 'beeren', 'erdbeer', 'traube'], 'fruit'],
   [['hafermilch', 'haferdrink', 'sojamilch', 'mandelmilch', 'milch', 'kokosmilch', 'kokosnuss-milch', 'kokosnussmilch'], 'milk'],
-  [['gouda', 'mozzarella', 'parmesan', 'cheddar', 'feta', 'emmental', 'käse'], 'cheese'],
+  [['gouda', 'mozzarella', 'mözzarelli', 'mozzarelli', 'parmesan', 'cheddar', 'feta', 'emmental', 'käse'], 'cheese'],
   [['butter', 'margarine'], 'butter'],
   [['freilandeier', 'bio-eier', 'eier', 'ei'], 'egg'],
   [['tofu', 'tempeh', 'seitan'], 'tofu'],
-  [['hähnchen', 'pute', 'hackfleisch', 'rind', 'schwein', 'wurst', 'schinken', 'speck', 'salami'], 'meat'],
+  [['hähnchen', 'pute', 'hackfleisch', 'rind', 'schwein', 'wurst', 'schinken', 'speck', 'bacon', 'salami'], 'meat'],
   [['lachs', 'thunfisch', 'fisch', 'garnele', 'forelle'], 'fish'],
   [['brot', 'toast', 'brötchen', 'semmel', 'baguette', 'wrap', 'tortilla', 'brezel'], 'bread'],
   [['linse', 'kichererbse', 'bohne', 'kidney', 'mais', 'erbse'], 'legumes'],
   [['mehl', 'haferflocken', 'zucker', 'müsli', 'backpulver'], 'flour'],
   [['kaffee', 'espresso', 'cappuccino', 'kaffeebohnen', 'tee', 'matcha'], 'coffee'],
-  [['tiefkühl', 'tk-', 'pizza', 'fischstäbchen', 'speiseeis', 'eiscreme'], 'frozen'],
+  [['tiefkühl', 'tk-', 'pizza', 'fischstäbchen', 'speiseeis', 'eiscreme', 'joghurt eis', 'joghurteis', 'fruchteis', 'milcheis'], 'frozen'],
   [['chips', 'flips', 'schokolade', 'pralinen', 'keks', 'cookie', 'riegel', 'gummibärchen', 'haribo', 'popcorn'], 'snack'],
   [['cola', 'fanta', 'sprite', 'limo', 'saft', 'schorle', 'bier', 'radler', 'wein', 'prosecco', 'wasser', 'eistee'], 'drink'],
   [HOUSEHOLD_KEYWORDS, 'household'],
   [DRUGSTORE_KEYWORDS, 'drugstore'],
   [['bratpfanne', 'pfanne', 'kochtopf', 'topfset', 'auflaufform', 'backform', 'schneidebrett', 'kochmesser', 'vorratsdose', 'frischhaltedose', 'thermoskanne', 'trinkflasche', 'wasserkocher', 'toaster', 'mixer', 'airfryer', 'heißluftfritteuse', 'kaffeemaschine'], 'kitchenware'],
-  [['batterien', 'batterie', 'akku', 'powerbank', 'ladekabel', 'usb-c', 'ladegerät', 'steckdosenleiste', 'glühbirne', 'led-lampe', 'kopfhörer', 'werkzeug', 'schrauber', 'bohrer'], 'electronics'],
+  [['batterien', 'batterie', 'akku', 'powerbank', 'ladekabel', 'usb-c', 'ladegerät', 'steckdosenleiste', 'glühbirne', 'leuchtmittel', 'led-lampe', 'led-birne', 'kopfhörer', 'werkzeug', 'schrauber', 'bohrer'], 'electronics'],
   [['katzenfutter', 'katzenstreu', 'hundefutter', 'tiernahrung'], 'pet'],
   [['bettwäsche', 'handtuch', 'duschtuch', 'kissen', 'decke', 'socken', 't-shirt', 'jacke', 'pullover'], 'textile'],
   [['blumenerde', 'blumentopf', 'pflanze', 'dünger', 'gießkanne', 'garten'], 'garden'],
@@ -645,8 +646,112 @@ export function parseGermanFloat(value: string | number | null | undefined, fall
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+const UPPERCASE_KEEP_TOKENS = new Set([
+  'GUT',
+  'REWE',
+  'EDEKA',
+  'ALDI',
+  'LIDL',
+  'PENNY',
+  'NORMA',
+  'DM',
+  'BIO',
+  'XXL',
+  'UHT',
+  'BBQ',
+  'LED',
+  'USB',
+  'TK',
+  'JA',
+]);
+
+const PRODUCT_OCR_TYPO_RULES: ReadonlyArray<[RegExp, string]> = [
+  [/\bm[öo]zzarell[ie]s?\b/gi, 'Mozzarella'],
+  [/\bmozzar\.?\b|\bmozz\.?\b/gi, 'Mozzarella'],
+  [/\btom\.?\s*mark\b/gi, 'Tomatenmark'],
+  [/\bjogh\.?\b|\bnat\.?\s*jogh\.?\b/gi, 'Joghurt'],
+  [/\bschin\.?k\.?\b/gi, 'Schinken'],
+  [/\bhaferfl\.?\b/gi, 'Haferflocken'],
+  [/\bknobl\.?\b/gi, 'Knoblauch'],
+  [/\bzwieb\.?\b/gi, 'Zwiebeln'],
+];
+
+const LIGHTING_HARDWARE_RE =
+  /(?:m[üu]ller[-\s]?licht|gl[üu]hbirne|energiesparlampe|sparbirne|leuchtmittel|halogenlampe|led[-\s]?(?:lampe|birne|leuchte|spot|r[öo]hre|panel|band|strip|licht)|filament[-\s]?led|\be27\b|\be14\b|\bgu10\b|\bgu5\.?3\b|\blumen\b|\bkelvin\b|\bdimmbar\b|\blichtfarbe\b|\bwarmwei[ßs]\b|\bkaltwei[ßs]\b|\btageslichtwei[ßs]\b|\bosram\b|\bpaulmann\b|\bledvance\b|\bphilips\s+hue\b|\bbatterie(?:n)?\b|\bakku\b|\bpowerbank\b|\bladekabel\b|\busb-?c\b|\bladeger[äa]t\b|\bsteckdosenleiste\b|\bwerkzeug\b|\bbohrer\b)/i;
+
+const LIGHTING_BIRNE_CONTEXT_RE =
+  /(?:\bbirne\b.*\b(?:led|watt|lumen|volt|lampe|licht|e27|e14|gu10|dimmbar|fassung|sockel)\b|\b(?:led|watt|lumen|volt|lampe|licht|e27|e14|gu10|dimmbar|fassung|sockel)\b.*\bbirne\b|\b\d+(?:[.,]\d+)?\s*w\b.*\b(?:led|birne|lampe|licht|e27|e14|gu10)\b)/i;
+
+const DRUGSTORE_PET_NONFOOD_RE =
+  /\b(?:katzenfutter|katzenstreu|hundefutter|hundesnack|tiernahrung|shampoo|duschgel|waschmittel|weichsp[üu]ler|sp[üu]lmaschinentabs|geschirrsp[üu]ltabs|wc[-\s]?reiniger|rohrreiniger|entkalker|scheuermilch|deodorant|deo[-\s]?roll|zahnpasta|zahncreme|windeln|tampons|binden|rasierklingen|haarfarbe)\b/i;
+
+export function isNonFoodLightingOrHardwareText(text: string): boolean {
+  const s = (text || '').trim();
+  if (!s) return false;
+  return LIGHTING_HARDWARE_RE.test(s) || LIGHTING_BIRNE_CONTEXT_RE.test(s);
+}
+
+export function isNonFoodDrugstoreOrPetText(text: string): boolean {
+  const s = (text || '').trim();
+  if (!s) return false;
+  return DRUGSTORE_PET_NONFOOD_RE.test(s);
+}
+
+/**
+ * Bereinigt Kassenbon-, OCR- und Barcode-Artefakte in Produktnamen
+ * (z. B. "Müller MÖZZARELLI 0,89 € x" -> "Müller Mozzarella",
+ * "Joghurt Eis mit Fruchtgeschmack -Milchpulver 470g COCON COCON" -> "Joghurt Eis mit Fruchtgeschmack, Milchpulver 470 g Cocon").
+ */
+export function sanitizeProductName(rawName: string): string {
+  let out = (rawName || '')
+    .replace(/\u00a0/g, ' ')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/^[•·\-_*]+\s*/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!out) return '';
+
+  // Kassenbon-Preis-/Multiplikator-Artefakte am Ende oder mit Euro-Symbol entfernen
+  out = out
+    .replace(/\s*=?\s*-?\d{1,4}(?:[.,]\d{2})\s*(?:€|eur|euro)\s*(?:[x×*]\s*\d{0,3})?\s*$/gi, '')
+    .replace(/\s+-?\d{1,4}(?:[.,]\d{2})\s*(?:€|eur|euro)\b(?:\s*[x×*]\s*\d{0,3})?/gi, ' ')
+    .replace(/\s+(?:€|eur|euro)\s*(?:[x×*]\s*\d{0,3})?\s*$/gi, '')
+    .replace(/(?<=\d)\s+[x×*]\s*$/gi, '')
+    .replace(/\s+[x×*]\s*$/gi, '')
+    .replace(/^\s*\d{1,2}\s+[x×*]\s+(?=[A-ZÄÖÜa-zäöüß])/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Häufige OCR-/Bon-Abkürzungen & Tippfehler korrigieren (z. B. MÖZZARELLI -> Mozzarella)
+  for (const [pattern, replacement] of PRODUCT_OCR_TYPO_RULES) {
+    out = out.replace(pattern, replacement);
+  }
+
+  // OpenFoodFacts/Barcode-Bindestrich-Artefakte wie " -Milchpulver" -> ", Milchpulver"
+  out = out.replace(/\s+-\s*([A-Za-zÄÖÜäöüß]{3,})/g, ', $1');
+
+  // Gewichtseinheiten sauber trennen ("470g" -> "470 g"), aber keine Marken wie "E27" anfassen
+  out = out.replace(/\b(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l)\b/gi, (_, num: string, unit: string) => `${num} ${unit.toLowerCase()}`);
+
+  // Doppelte aufeinanderfolgende Wörter entfernen ("COCON COCON" -> "Cocon")
+  out = out.replace(/\b([A-Za-zÄÖÜäöüß]{3,})\s+\1\b/gi, (_, w: string) => {
+    if (w === w.toUpperCase() && w.length >= 4 && !UPPERCASE_KEEP_TOKENS.has(w)) {
+      return `${w[0].toUpperCase()}${w.slice(1).toLowerCase()}`;
+    }
+    return w;
+  });
+
+  // Abschließende alleinstehende ALL-CAPS-Markenwörter (>=4 Zeichen, keine Markenkürzel) lesbarer machen
+  out = out.replace(/\s+([A-ZÄÖÜ]{4,})$/, (_, tail: string) => {
+    if (UPPERCASE_KEEP_TOKENS.has(tail)) return ` ${tail}`;
+    return ` ${tail[0]}${tail.slice(1).toLowerCase()}`;
+  });
+
+  return out.replace(/^[\s,·;:-]+|[\s,·;:-]+$/g, '').replace(/\s+/g, ' ').trim();
+}
+
 export function resolveIngredientIconKey(name: string): string {
-  const low = name.trim().replace(/\s+/g, ' ').toLowerCase();
+  const low = sanitizeProductName(name).toLowerCase();
   if (!low) return 'pantry_generic';
   if (low.includes('tomatenmark') && /\b(dose|tin|konserve)\b/.test(low)) {
     return 'tomato_can';
@@ -693,6 +798,7 @@ function normalizeBrandSearchText(text: string): string {
   return (text || '')
     .toLowerCase()
     .replace(/[\u2010-\u2015\u2212]/g, '-')
+    .replace(/\bm[üu]ller[-\s]?licht\b/g, ' muellerlicht ')
     .replace(/\bdr\.?\s*/g, 'dr ')
     .replace(/\s*&\s*/g, ' & ');
 }
@@ -892,7 +998,8 @@ export function resolveProductPhotoUrl(
   amount = '',
   explicitPackaging?: PackagingKind
 ): string {
-  const combined = `${name || ''} ${amount || ''}`.trim().toLowerCase();
+  const cleanName = sanitizeProductName(name || '');
+  const combined = `${cleanName} ${amount || ''}`.trim().toLowerCase();
   const explicitKind =
     explicitPackaging && explicitPackaging !== 'auto' ? explicitPackaging : '';
   const detectedExplicit = detectContainerKind(combined, false);
@@ -1083,6 +1190,18 @@ export function resolveProductPhotoUrl(
   ) {
     return photoPath('fish_fresh');
   }
+  if (
+    key === 'frozen' ||
+    pkg === 'frozen' ||
+    combined.includes('speiseeis') ||
+    combined.includes('eiscreme') ||
+    combined.includes('joghurt eis') ||
+    combined.includes('joghurteis') ||
+    combined.includes('fruchteis') ||
+    combined.includes('milcheis')
+  ) {
+    return photoPath('frozen_box');
+  }
   if (combined.includes('frischkäse') || combined.includes('frischkaese') || combined.includes('philadelphia') || combined.includes('exquisa') || combined.includes('mascarpone') || combined.includes('ricotta')) {
     return photoPath('cream_cheese_cup');
   }
@@ -1201,10 +1320,18 @@ export function resolveProductPhotoUrl(
   if (key === 'bread' || combined.includes('brot') || combined.includes('brötchen') || combined.includes('toast') || combined.includes('baguette') || combined.includes('ciabatta')) {
     return photoPath('bread_loaf');
   }
-  if (key === 'meat' || combined.includes('hähnchen') || combined.includes('pute') || combined.includes('hackfleisch') || combined.includes('fleisch') || combined.includes('wurst') || combined.includes('schinken') || combined.includes('speck')) {
+  if (key === 'meat' || combined.includes('hähnchen') || combined.includes('pute') || combined.includes('hackfleisch') || combined.includes('fleisch') || combined.includes('wurst') || combined.includes('schinken') || combined.includes('speck') || combined.includes('bacon')) {
     return photoPath('meat_pack');
   }
-  if (key === 'frozen' || pkg === 'frozen') {
+  if (
+    key === 'frozen' ||
+    pkg === 'frozen' ||
+    combined.includes('speiseeis') ||
+    combined.includes('eiscreme') ||
+    combined.includes('joghurt eis') ||
+    combined.includes('joghurteis') ||
+    combined.includes('fruchteis')
+  ) {
     return photoPath('frozen_box');
   }
   if (key === 'coffee' || combined.includes('kaffee') || combined.includes('espresso') || combined.includes('tee') || combined.includes('matcha') || combined.includes('kakao')) {
@@ -1363,11 +1490,13 @@ export function scorePhotoCandidate(
   query: string,
   cand: Omit<PhotoCandidate, 'score' | 'brandConflict' | 'containerConflict' | 'autoVerify' | 'reasons'>
 ): PhotoCandidate {
-  const qLow = normalizeFoodTextTokens(query);
+  const cleanedQuery = sanitizeProductName(query) || query;
+  const qLow = normalizeFoodTextTokens(cleanedQuery);
   const full = `${cand.brand} ${cand.title} ${cand.packaging} ${cand.quantity}`.trim();
   const fullLow = full.toLowerCase();
-  const qTok = meaningfulTokens(query);
-  const cTok = new Set(meaningfulTokens(full));
+  const qTok = meaningfulTokens(cleanedQuery);
+  const cTokList = meaningfulTokens(full);
+  const cTok = new Set(cTokList);
   const overlap = qTok.length ? qTok.filter((t) => cTok.has(t)).length / qTok.length : 0;
 
   let score = 0.25 + 0.55 * overlap;
@@ -1375,11 +1504,40 @@ export function scorePhotoCandidate(
   let containerConflict = false;
   const reasons: string[] = [];
 
-  const qBrands = detectKnownBrands(query);
+  const qBrands = detectKnownBrands(cleanedQuery);
   const cBrands = detectKnownBrands(`${cand.brand} ${cand.title}`);
-  if (qBrands.length > 0) {
+
+  // Produktbegriff-Prüfung (Markenwörter zählen allein NICHT als Produkt-Treffer!)
+  const qBrandTokens = new Set(qBrands.flatMap((b) => meaningfulTokens(b)));
+  const qProductTokens = qTok.filter((t) => !qBrandTokens.has(t));
+  const productMatches = qProductTokens.filter(
+    (t) => cTok.has(t) || (t.length >= 4 && cTokList.some((ct) => ct.includes(t) || t.includes(ct)))
+  );
+  const zeroProductOverlap = qProductTokens.length > 0 && productMatches.length === 0;
+
+  // Strikte Nicht-Lebensmittel- / Beleuchtungs-Schutzregel (z. B. Müller-Licht LED vs. Müller Bacon/Mozzarella)
+  const qIsHardware = isNonFoodLightingOrHardwareText(cleanedQuery);
+  const cIsHardware = isNonFoodLightingOrHardwareText(`${cand.brand} ${cand.title} ${cand.imageUrl || ''}`);
+  const qIsDrugstoreOrPet = isNonFoodDrugstoreOrPetText(cleanedQuery);
+  const cIsDrugstoreOrPet = isNonFoodDrugstoreOrPetText(`${cand.brand} ${cand.title}`);
+  const nonFoodMismatch = (!qIsHardware && cIsHardware) || (!qIsHardware && !qIsDrugstoreOrPet && cIsDrugstoreOrPet);
+
+  if (nonFoodMismatch) {
+    score = Math.min(score, cIsHardware ? 0.04 : 0.08);
+    brandConflict = true;
+    containerConflict = true;
+    reasons.push(cIsHardware ? 'Nicht-Lebensmittel (Beleuchtung/Technik)' : 'Nicht-Lebensmittel (Drogerie/Tierbedarf)');
+  } else if (zeroProductOverlap) {
+    score = Math.min(score, 0.22);
+    brandConflict = true;
+    reasons.push('Produktbegriff stimmt nicht überein');
+  }
+
+  if (!nonFoodMismatch && qBrands.length > 0) {
     if (qBrands.some((b) => cBrands.some((cb) => brandsShareFamily(b, cb)))) {
-      score += 0.22;
+      if (!zeroProductOverlap) {
+        score += 0.22;
+      }
     } else if (cBrands.length > 0) {
       score -= 0.65;
       brandConflict = true;
@@ -1391,8 +1549,8 @@ export function scorePhotoCandidate(
     }
   }
 
-  const explicitExpected = detectContainerKind(query, false);
-  const expected = explicitExpected || detectContainerKind(query, true);
+  const explicitExpected = detectContainerKind(cleanedQuery, false);
+  const expected = explicitExpected || detectContainerKind(cleanedQuery, true);
   const actual = detectContainerKind(`${cand.title} ${cand.packaging}`);
   const isCoconutMilk =
     qLow.includes('kokosmilch') || qLow.includes('kokosnuss-milch') || qLow.includes('kokosnussmilch');
@@ -1400,7 +1558,7 @@ export function scorePhotoCandidate(
     isCoconutMilk &&
     ((expected === 'can' && actual === 'carton') || (expected === 'carton' && actual === 'can'));
 
-  if (expected) {
+  if (!nonFoodMismatch && expected) {
     if (actual === expected) {
       score += 0.16;
     } else if (actual && actual !== expected) {
@@ -1416,7 +1574,7 @@ export function scorePhotoCandidate(
     }
   }
 
-  if (qLow.includes('tomatenmark') && expected === 'tube') {
+  if (!nonFoodMismatch && qLow.includes('tomatenmark') && expected === 'tube') {
     if (LIQUID_TOMATO_CONFLICTS.some((bad) => fullLow.includes(bad))) {
       score -= 0.6;
       containerConflict = true;
@@ -1436,7 +1594,14 @@ export function scorePhotoCandidate(
     score: clamped,
     brandConflict,
     containerConflict,
-    autoVerify: cand.source !== 'searxng' && clamped >= 0.78 && !brandConflict && !containerConflict,
+    nonFoodMismatch,
+    autoVerify:
+      !nonFoodMismatch &&
+      !zeroProductOverlap &&
+      cand.source !== 'searxng' &&
+      clamped >= 0.78 &&
+      !brandConflict &&
+      !containerConflict,
     reasons,
   };
 }
@@ -1583,11 +1748,54 @@ export function extractFillTag(amount: string): FillLevelTag | '' {
   return '';
 }
 
-export function normalizeAmountWithFillTag(amount: string, nextFill?: FillLevelTag | ''): string {
+const PACK_FROM_NAME_RE =
+  /\b(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l|stk\.?|st\.?|stück|pack|beutel|dose|glas|flasche|tube|becher)\b/i;
+
+export function extractPackAmountFromName(name: string): string {
+  const m = (name || '').match(PACK_FROM_NAME_RE);
+  if (!m) return '';
+  const unitRaw = m[2].toLowerCase().replace('.', '');
+  const unit =
+    unitRaw === 'st' || unitRaw === 'stk' || unitRaw === 'stück'
+      ? 'Stk.'
+      : unitRaw === 'kg' || unitRaw === 'g' || unitRaw === 'ml' || unitRaw === 'l'
+        ? unitRaw
+        : unitRaw;
+  return `${m[1]} ${unit}`;
+}
+
+export function sanitizeAmountLabel(amount: string, fallbackName = ''): string {
+  const existing = extractFillTag(amount || '');
+  let base = (amount || '')
+    .replace(FILL_RE, ' ')
+    .replace(/\(\s*\)/g, '')
+    .replace(/(?:€|eur|euro)\s*[x×*]?/gi, ' ')
+    .replace(/^[·,|/\-\s]+|[·,|/\-\s]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  base = base
+    .replace(/(\d)\s*(G|KG|ML|L)\b/g, (_, d: string, u: string) => `${d} ${u.toLowerCase()}`)
+    .replace(/(\d)(g|kg|ml|l)\b/g, '$1 $2');
+
+  // Einheitslose Dezimalzahl wie "1.78" oder "2,38" ist ein durchgerutschter Kassenbon-Preis -> ersetzen
+  if (/^\d{1,4}[.,]\d{1,3}$/.test(base)) {
+    base = extractPackAmountFromName(fallbackName) || (existing ? '' : '1 Stk.');
+  }
+
+  if (base && existing) return `${base} (${existing})`;
+  return base || existing;
+}
+
+export function normalizeAmountWithFillTag(
+  amount: string,
+  nextFill?: FillLevelTag | '',
+  fallbackName = ''
+): string {
   const existing = extractFillTag(amount);
   let base = amount
     .replace(FILL_RE, ' ')
     .replace(/\(\s*\)/g, '')
+    .replace(/(?:€|eur|euro)\s*[x×*]?/gi, ' ')
     .replace(/^[·,|/\-\s]+|[·,|/\-\s]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -1595,6 +1803,9 @@ export function normalizeAmountWithFillTag(amount: string, nextFill?: FillLevelT
     .replace(/(\d)\s*(G|KG|ML|L)\b/g, (_, d: string, u: string) => `${d} ${u.toLowerCase()}`)
     .replace(/(\d)(g|kg|ml|l)\b/g, '$1 $2');
   const tag = nextFill === undefined ? existing : nextFill;
+  if (/^\d{1,4}[.,]\d{1,3}$/.test(base)) {
+    base = extractPackAmountFromName(fallbackName) || (tag ? '' : '1 Stk.');
+  }
   if (base && tag) return `${base} (${tag})`;
   return base || tag;
 }
@@ -1665,9 +1876,10 @@ export function previewInventoryCleanup(items: InventoryItem[]): {
   let normalizedCount = 0;
   const groups = new Map<string, InventoryItem[]>();
   for (const item of items) {
-    const norm = normalizeAmountWithFillTag(item.amount);
-    if (norm !== item.amount) normalizedCount += 1;
-    const key = `${item.name.trim().replace(/\s+/g, ' ').toLowerCase()}::${norm.toLowerCase()}`;
+    const cleanName = sanitizeProductName(item.name) || item.name.trim().replace(/\s+/g, ' ');
+    const norm = normalizeAmountWithFillTag(item.amount, undefined, cleanName);
+    if (norm !== item.amount || cleanName !== item.name) normalizedCount += 1;
+    const key = `${cleanName.toLowerCase()}::${norm.toLowerCase()}`;
     const list = groups.get(key) ?? [];
     list.push(item);
     groups.set(key, list);
@@ -1677,12 +1889,50 @@ export function previewInventoryCleanup(items: InventoryItem[]): {
   return { normalizedCount, duplicateGroups, mergeRemoveCount };
 }
 
+export function repairInventoryItem(item: InventoryItem): InventoryItem {
+  const cleanName = sanitizeProductName(item.name) || item.name.trim().replace(/\s+/g, ' ');
+  const normAmt = normalizeAmountWithFillTag(item.amount, undefined, cleanName);
+  const nameChanged = cleanName !== item.name;
+  const rawImg = (item.customImageDataUrl || '').trim();
+  const isAutoRemoteOrCachedPhoto =
+    Boolean(rawImg) &&
+    !rawImg.startsWith('/product-photos/') &&
+    !rawImg.startsWith('data:image/');
+  const isDmPhotoForNonDrugstore =
+    isAutoRemoteOrCachedPhoto &&
+    (rawImg.toLowerCase().includes('dm-static.com') || rawImg.toLowerCase().includes('dmtech')) &&
+    !isNonFoodDrugstoreOrPetText(cleanName) &&
+    !['Haushalt & Drogerie', 'Küche & Non-Food', 'Technik, Freizeit & Sonstiges'].includes(item.category);
+  const clearStalePhoto =
+    Boolean(rawImg && !rawImg.startsWith('/product-photos/')) &&
+    ((nameChanged && isAutoRemoteOrCachedPhoto) ||
+      isDmPhotoForNonDrugstore ||
+      (!isNonFoodLightingOrHardwareText(cleanName) && isNonFoodLightingOrHardwareText(rawImg)));
+  const nextCategory: InventoryCategory =
+    /\b(?:joghurt\s*eis|joghurteis|fruchteis|milcheis|speiseeis|eiscreme)\b/i.test(cleanName) &&
+    (item.category === 'Frisch & Gemüse' ||
+      item.category === 'Snacks & Süßes' ||
+      item.category === 'Kühlung (Milch/Fleisch/Tofu)')
+      ? 'Tiefkühl'
+      : item.category === 'Frisch & Gemüse' &&
+          /\b(?:mozzarella|käse|gouda|bacon|schinken|speck|milch|joghurt|quark)\b/i.test(cleanName)
+        ? 'Kühlung (Milch/Fleisch/Tofu)'
+        : item.category;
+  return {
+    ...item,
+    name: cleanName,
+    amount: normAmt,
+    category: nextCategory,
+    iconKey: resolveIngredientIconKey(cleanName),
+    ...(clearStalePhoto ? { customImageDataUrl: undefined, photoVerified: false } : {}),
+  };
+}
+
 export function applyInventoryCleanup(items: InventoryItem[]): InventoryItem[] {
   const groups = new Map<string, InventoryItem[]>();
   for (const item of items) {
-    const normAmt = normalizeAmountWithFillTag(item.amount);
-    const cleaned: InventoryItem = { ...item, name: item.name.trim().replace(/\s+/g, ' '), amount: normAmt };
-    const key = `${cleaned.name.toLowerCase()}::${normAmt.toLowerCase()}`;
+    const cleaned = repairInventoryItem(item);
+    const key = `${cleaned.name.toLowerCase()}::${cleaned.amount.toLowerCase()}`;
     const list = groups.get(key) ?? [];
     list.push(cleaned);
     groups.set(key, list);

@@ -219,6 +219,25 @@ class ScannedFoodItem(BaseModel):
             return None
         return coords
 
+    @model_validator(mode="after")
+    def _sanitize_fields(self) -> ScannedFoodItem:
+        from db.inventory_repo import sanitize_amount_label
+        from services.ingredient_icons import sanitize_product_name
+
+        clean_name = sanitize_product_name(self.name) or self.name
+        self.name = clean_name
+        self.amount = sanitize_amount_label(self.amount, fallback_name=clean_name) or self.amount
+        low = clean_name.lower()
+        if re.search(r"\b(?:joghurt\s*eis|joghurteis|fruchteis|milcheis|speiseeis|eiscreme)\b", low):
+            if self.category in ("Frisch & Gemüse", "Snacks & Süßes", "Kühlung (Milch/Fleisch/Tofu)"):
+                self.category = "Tiefkühl"
+        elif self.category == "Frisch & Gemüse" and re.search(
+            r"\b(?:mozzarella|käse|gouda|bacon|schinken|speck|milch|joghurt|quark)\b",
+            low,
+        ):
+            self.category = "Kühlung (Milch/Fleisch/Tofu)"
+        return self
+
 
 class ReceiptScanResult(BaseModel):
     store: str = ""

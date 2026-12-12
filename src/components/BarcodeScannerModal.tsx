@@ -9,6 +9,8 @@ import {
   detectContainerKind,
   formatExpiryLabel,
   resolveIngredientIconKey,
+  sanitizeAmountLabel,
+  sanitizeProductName,
 } from '../lib/domain';
 import {
   buildPortraitCameraConstraints,
@@ -195,9 +197,10 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
         setResult(res);
         setUploadedFile(null);
         if (res.found) {
-          setName(mode === 'link' && initialItemName && !res.name ? initialItemName : res.name);
+          const cleanFoundName = sanitizeProductName(res.name) || res.name;
+          setName(mode === 'link' && initialItemName && !cleanFoundName ? initialItemName : cleanFoundName);
           setBrand(res.brand || '');
-          setQuantityLabel(res.quantity || '');
+          setQuantityLabel(sanitizeAmountLabel(res.quantity || '', cleanFoundName));
           setCategory(res.category || 'Trocken & Konserven');
           setStore(res.store || '');
           setShelfLifeDays(String(res.shelfLifeDays || 14));

@@ -8,6 +8,11 @@ from typing import Any
 
 from config import INVENTORY_CATEGORIES
 from db.connection import get_connection
+from services.ingredient_icons import (
+    is_non_food_drugstore_or_pet,
+    is_non_food_lighting_or_hardware,
+    sanitize_product_name,
+)
 
 _WS_RE = re.compile(r"\s+")
 _KEY_CLEAN_RE = re.compile(r"[^a-z0-9äöüß]+")
@@ -82,11 +87,27 @@ def find_best_match(
         if by_ean:
             return by_ean
 
+    clean_name = sanitize_product_name(name) or name
+    q_is_hardware = is_non_food_lighting_or_hardware(clean_name)
+    q_is_drugstore = is_non_food_drugstore_or_pet(clean_name)
+
+    def _is_compatible(row: Any) -> bool:
+        if not row:
+            return False
+        cand_text = f"{row['name'] or ''} {row['brand'] or ''}".strip()
+        if not q_is_hardware and is_non_food_lighting_or_hardware(cand_text):
+            return False
+        if not q_is_hardware and not q_is_drugstore and is_non_food_drugstore_or_pet(cand_text):
+            return False
+        return True
+
     keys: list[str] = []
     for candidate_key in (
+        build_match_key(clean_name, brand=brand, packaging=packaging),
+        build_match_key(clean_name, packaging=packaging),
+        build_match_key(clean_name, brand=brand),
+        build_match_key(clean_name),
         build_match_key(name, brand=brand, packaging=packaging),
-        build_match_key(name, packaging=packaging),
-        build_match_key(name, brand=brand),
         build_match_key(name),
     ):
         if candidate_key and candidate_key not in keys:
@@ -101,16 +122,16 @@ def find_best_match(
                 "SELECT * FROM product_catalog WHERE match_key = ? ORDER BY verified DESC, use_count DESC, id DESC LIMIT 1",
                 (key,),
             ).fetchone()
-            if row:
+            if row and _is_compatible(row):
                 return dict(row)
         # Fallback: exact bare name match regardless of stored packaging if user did not specify one
-        bare = _slug_part(name)
+        bare = _slug_part(clean_name)
         if bare and not packaging:
             row = conn.execute(
                 "SELECT * FROM product_catalog WHERE lower(trim(name)) = ? ORDER BY verified DESC, use_count DESC, id DESC LIMIT 1",
-                (_WS_RE.sub(" ", name.strip().lower()),),
+                (_WS_RE.sub(" ", clean_name.strip().lower()),),
             ).fetchone()
-            if row:
+            if row and _is_compatible(row):
                 return dict(row)
     return None
 
@@ -170,7 +191,8 @@ def upsert_catalog_entry(
     verified: bool = True,
     db_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    clean_name = _WS_RE.sub(" ", (name or "").strip())[:140]
+    raw_clean = sanitize_product_name(name) or (name or "").strip()
+    clean_name = _WS_RE.sub(" ", raw_clean)[:140]
     if not clean_name:
         raise ValueError("Produktname darf nicht leer sein.")
     clean_ean = normalize_ean(ean)

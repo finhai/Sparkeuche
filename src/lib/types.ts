@@ -201,6 +201,7 @@ export interface PhotoCandidate {
   score: number;
   brandConflict: boolean;
   containerConflict: boolean;
+  nonFoodMismatch?: boolean;
   autoVerify: boolean;
   reasons: string[];
 }

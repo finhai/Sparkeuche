@@ -83,8 +83,11 @@ from services.ical_export import render_ics_feed
 from services.ingredient_icons import (
     detect_container_kind,
     detect_known_brands,
+    is_non_food_drugstore_or_pet,
+    is_non_food_lighting_or_hardware,
     load_photo_meta,
     resolve_ingredient_icon_key,
+    sanitize_product_name,
     save_photo_meta,
 )
 from services.llm_queue import get_available_ram_mb, get_llm_queue_status
@@ -351,6 +354,7 @@ def _list_recent_expenses(uid: int) -> list[dict[str, Any]]:
 
 
 def _build_app_state(uid: int) -> dict[str, Any]:
+    inventory_repo.repair_corrupted_inventory_items(user_id=uid)
     photo_meta = load_photo_meta(icon_dir=user_image_dir(uid))
     raw_inv = inventory_repo.list_inventory(user_id=uid)
     inventory = []
@@ -1182,15 +1186,23 @@ async def api_system_status(user: dict[str, Any] = Depends(require_user)) -> dic
 
 def _resolve_catalog_image_for_item(name: str, *, ean: str = "", user_id: int) -> tuple[str, bool]:
     """Sucht im dauerhaften Produktkatalog nach einem sicheren, bereits gespeicherten Produktfoto."""
+    clean_name = sanitize_product_name(name) or name.strip()
     try:
-        pkg = detect_container_kind(name, apply_defaults=False)
-        match = catalog_repo.find_best_match(name, ean=ean, packaging=pkg)
+        pkg = detect_container_kind(clean_name, apply_defaults=False)
+        match = catalog_repo.find_best_match(clean_name, ean=ean, packaging=pkg)
     except Exception:
         return "", False
     if not match:
         return "", False
+    match_text = f"{match.get('name') or ''} {match.get('brand') or ''}"
+    if not is_non_food_lighting_or_hardware(clean_name) and is_non_food_lighting_or_hardware(match_text):
+        return "", False
+    if not is_non_food_drugstore_or_pet(clean_name) and is_non_food_drugstore_or_pet(match_text):
+        return "", False
     raw_img = str(match.get("image_url") or "").strip()
     if raw_img and is_confined_data_image_path(raw_img, user_id=user_id):
+        if "dm-static.com" in raw_img.lower() and not is_non_food_drugstore_or_pet(clean_name) and not is_non_food_lighting_or_hardware(clean_name):
+            return "", False
         return raw_img, bool(match.get("verified", 1))
     return "", False
 
@@ -1247,17 +1259,23 @@ def _remember_inventory_photo_in_catalog(
 @app.post("/api/inventory")
 def api_inventory_create(body: InventoryCreateBody, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
     uid = int(user["id"])
+    clean_name = sanitize_product_name(body.name) or body.name.strip()
     clean_stock = sanitize_item_stock(body.stock) if body.stock is not None else None
+    clean_amount = (
+        body.amount
+        if clean_stock is not None
+        else inventory_repo.sanitize_amount_label(body.amount, fallback_name=clean_name)
+    )
     clean_tags = sanitize_string_list(body.tags, max_items=30, max_len=40) if body.tags is not None else []
     clean_price = round(max(0.0, min(99999.99, float(body.priceEur))), 2) if body.priceEur is not None else None
     clean_barcode = catalog_repo.normalize_ean(body.barcode)
-    matched_img, matched_verified = _resolve_catalog_image_for_item(body.name, ean=clean_barcode, user_id=uid)
+    matched_img, matched_verified = _resolve_catalog_image_for_item(clean_name, ean=clean_barcode, user_id=uid)
     try:
         new_id = inventory_repo.add_inventory_item(
-            body.name,
+            clean_name,
             user_id=uid,
             quantity=body.quantity,
-            amount=body.amount,
+            amount=clean_amount,
             category=inventory_category_safe(body.category),
             status=urgency_to_db(body.status) if body.status else None,
             shelf_life_days=body.shelfLifeDays,
@@ -1276,7 +1294,7 @@ def api_inventory_create(body: InventoryCreateBody, user: dict[str, Any] = Depen
     if matched_img and matched_verified:
         img_dir = user_image_dir(uid)
         meta = load_photo_meta(icon_dir=img_dir)
-        meta[body.name.strip().lower()] = {"path": Path(matched_img).name, "verified": True}
+        meta[clean_name.lower()] = {"path": Path(matched_img).name, "verified": True}
         save_photo_meta(meta, icon_dir=img_dir)
     _notify_user_state_changed(uid, "inventory")
     return {"id": str(new_id)}
@@ -1503,9 +1521,10 @@ async def api_catalog_upsert(
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
     uid = int(user["id"])
-    clean_name = body.name.strip()
+    clean_name = sanitize_product_name(body.name) or body.name.strip()
     if not clean_name:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Produktname darf nicht leer sein.")
+    clean_qty_label = inventory_repo.sanitize_amount_label(body.quantityLabel, fallback_name=clean_name)
     clean_ean = catalog_repo.normalize_ean(body.ean)
     if body.ean.strip() and not clean_ean:
         raise HTTPException(
@@ -1514,7 +1533,11 @@ async def api_catalog_upsert(
         )
     cat_image_rel = ""
     raw_img = body.imageUrl.strip()
-    if raw_img:
+    img_is_suspicious = bool(raw_img) and (
+        (not is_non_food_lighting_or_hardware(clean_name) and is_non_food_lighting_or_hardware(raw_img))
+        or ("dm-static.com" in raw_img.lower() and not is_non_food_drugstore_or_pet(clean_name) and not is_non_food_lighting_or_hardware(clean_name))
+    )
+    if raw_img and not img_is_suspicious:
         local_rel = _extract_local_media_path(raw_img, user_id=uid)
         if local_rel:
             cat_image_rel = await run_in_threadpool(
@@ -1532,14 +1555,14 @@ async def api_catalog_upsert(
             ean=clean_ean,
             name=clean_name,
             brand=body.brand,
-            quantity_label=body.quantityLabel,
+            quantity_label=clean_qty_label,
             category=inventory_category_safe(body.category),
-            packaging=body.packaging or detect_container_kind(f"{clean_name} {body.quantityLabel}", apply_defaults=False),
+            packaging=body.packaging or detect_container_kind(f"{clean_name} {clean_qty_label}", apply_defaults=False),
             store=body.store,
             default_shelf_life_days=body.defaultShelfLifeDays,
             image_url=cat_image_rel,
             image_source=body.imageSource,
-            verified=body.verified,
+            verified=body.verified if cat_image_rel else False,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -1825,26 +1848,32 @@ def api_inbox_commit(
         for it in raw_items:
             if not isinstance(it, dict) or not str(it.get("name") or "").strip():
                 continue
-            amt = str(it.get("amount") or "")
+            item_name = sanitize_product_name(str(it["name"])) or str(it["name"]).strip()
+            amt = inventory_repo.sanitize_amount_label(str(it.get("amount") or ""), fallback_name=item_name) or "1 Stk."
             if it.get("isOpened") or it.get("is_opened"):
-                amt = inventory_repo.normalize_amount_with_fill_tag(amt, "¾ voll")
+                amt = inventory_repo.normalize_amount_with_fill_tag(amt, "¾ voll", fallback_name=item_name)
             days = int(it.get("shelfLifeDays") if "shelfLifeDays" in it else it.get("shelf_life_days") or 14)
-            item_name = str(it["name"])
             item_ean = catalog_repo.normalize_ean(str(it.get("barcode") or it.get("ean") or ""))
+            cat_safe = inventory_category_safe(str(it.get("category") or ""))
+            low_name = item_name.lower()
+            if cat_safe == "Frisch & Gemüse" and any(
+                tok in low_name for tok in ("mozzarella", "käse", "gouda", "bacon", "schinken", "speck", "milch", "joghurt", "quark")
+            ):
+                cat_safe = "Kühlung (Milch/Fleisch/Tofu)"
             matched_img, _ = _resolve_catalog_image_for_item(item_name, ean=item_ean, user_id=uid)
             inventory_repo.add_inventory_item(
                 item_name,
                 user_id=uid,
                 quantity=float(it.get("quantity") or 1.0),
                 amount=amt,
-                category=inventory_category_safe(str(it.get("category") or "")),
+                category=cat_safe,
                 shelf_life_days=days,
                 image_url=matched_img,
                 barcode=item_ean,
             )
             archived_items.append(
                 {
-                    "name": str(it["name"]),
+                    "name": item_name,
                     "quantity": float(it.get("quantity") or 1.0),
                     "amount": amt,
                     "price_eur": float(it.get("priceEur") if "priceEur" in it else it.get("price_eur") or 0.0),

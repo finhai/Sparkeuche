@@ -5,6 +5,7 @@ import {
   detectContainerKind,
   getPackagingLabel,
   resolveAccurateProductPhotoUrl,
+  sanitizeProductName,
 } from '../lib/domain';
 import { usePhotoEnrichmentConfig, usePhotoMode } from '../lib/photoModeContext';
 import { resolveLazyRealPhotoUrl } from '../lib/productPhotoFinder';
@@ -53,8 +54,9 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
   const contextMode = usePhotoMode();
   const { allowExternalAutoLookup } = usePhotoEnrichmentConfig();
   const mode: PhotoMode = photoModeOverride ?? contextMode;
+  const cleanLabel = sanitizeProductName(label) || (label || '').trim();
   const studioUrl =
-    mode === 'all' ? resolveAccurateProductPhotoUrl(label, iconKey, amount, packaging) : null;
+    mode === 'all' ? resolveAccurateProductPhotoUrl(cleanLabel, iconKey, amount, packaging) : null;
   const [customFailed, setCustomFailed] = useState(false);
   const [studioFailed, setStudioFailed] = useState(false);
   const [lazyRealUrl, setLazyRealUrl] = useState<string | null>(null);
@@ -140,7 +142,7 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
     const triggerLookup = () => {
       if (started || cancelled) return;
       started = true;
-      void resolveLazyRealPhotoUrl(label, {
+      void resolveLazyRealPhotoUrl(cleanLabel, {
         amount,
         packaging,
         localOnlyStrict: false,
@@ -167,12 +169,12 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
       cancelled = true;
       observer.disconnect();
     };
-  }, [mode, hasRealCustom, userCleared, label, amount, packaging, allowExternalAutoLookup]);
+  }, [mode, hasRealCustom, userCleared, cleanLabel, label, amount, packaging, allowExternalAutoLookup]);
 
   const pkgKind =
     packaging && packaging !== 'auto'
       ? packaging
-      : detectContainerKind(`${label} ${amount}`, true);
+      : detectContainerKind(`${cleanLabel} ${amount}`, true);
   const pkgLabel = getPackagingLabel(pkgKind);
 
   const dim =

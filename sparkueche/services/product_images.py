@@ -26,7 +26,10 @@ from services.ingredient_icons import (
     detect_container_kind,
     detect_known_brands,
     is_likely_stock_or_abstract_image_url,
+    is_non_food_drugstore_or_pet,
+    is_non_food_lighting_or_hardware,
     resolve_ingredient_icon_key,
+    sanitize_product_name,
     score_product_photo_candidate,
     strip_store_line_prefix,
     strip_white_outer_background,
@@ -220,7 +223,23 @@ def _infer_category_from_open_facts(
         return "Haushalt & Drogerie", 365
     if source_name == "openproductsfacts":
         return "Küche & Non-Food", 365
-    if any(tok in joined for tok in ("frozen", "ice-cream", "gyoza", "dumpling", "tiefkühl", "pizza")):
+    if any(
+        tok in joined
+        for tok in (
+            "frozen",
+            "ice-cream",
+            "gyoza",
+            "dumpling",
+            "tiefkühl",
+            "pizza",
+            "joghurt eis",
+            "joghurteis",
+            "fruchteis",
+            "milcheis",
+            "speiseeis",
+            "eiscreme",
+        )
+    ):
         return "Tiefkühl", 90
     if any(tok in joined for tok in ("asian", "soy-sauce", "sriracha", "ramen", "udon", "miso", "kimchi", "gochujang", "curry-paste", "nori", "panko", "rice-noodles", "fish-sauce", "coconut-milk", "teriyaki", "sesame-oil", "wasabi")):
         return "Asia / Spezial", 180
@@ -252,12 +271,13 @@ def lookup_product_by_barcode(
     if local:
         raw_img = str(local.get("image_url") or "").strip()
         confined = bool(raw_img and is_confined_data_image_path(raw_img))
+        local_name = sanitize_product_name(str(local.get("name") or "")) or str(local.get("name") or "")
         return {
             "found": True,
             "ean": ean,
             "source": "catalog",
             "catalogId": str(local["id"]),
-            "name": str(local.get("name") or ""),
+            "name": local_name,
             "brand": str(local.get("brand") or ""),
             "quantity": str(local.get("quantity_label") or ""),
             "category": str(local.get("category") or "Trocken & Konserven"),
@@ -267,7 +287,7 @@ def lookup_product_by_barcode(
             "imageUrl": _to_preview_image_url(raw_img) if confined else "",
             "rawImagePath": raw_img if confined else "",
             "verified": bool(local.get("verified", 1)),
-            "iconKey": resolve_ingredient_icon_key(str(local.get("name") or "")),
+            "iconKey": resolve_ingredient_icon_key(local_name),
         }
 
     for source_name, base_url in _OPEN_FACTS_BASES:
@@ -285,6 +305,7 @@ def lookup_product_by_barcode(
         display_name = raw_name
         if brand and brand.lower() not in raw_name.lower():
             display_name = f"{brand} {raw_name}".strip()
+        display_name = sanitize_product_name(display_name) or display_name
         qty = str(prod.get("quantity") or "").strip()[:60]
         pkg_tags = " ".join(str(t) for t in (prod.get("packaging_tags") or []))
         cat_tags = [str(t) for t in (prod.get("categories_tags_en") or [])]
@@ -354,10 +375,11 @@ _QUERY_QUALIFIER_RE = re.compile(
 
 
 def _build_food_search_fallbacks(raw_query: str) -> tuple[str, list[str], list[str]]:
+    sanitized_query = sanitize_product_name(raw_query) or (raw_query or "")
     clean_term = re.sub(
         r"\b\d+(?:[.,]\d+)?\s*(?:x\s*\d+(?:[.,]\d+)?\s*)?(?:g|kg|mg|ml|cl|l|wl|tabs|stk\.?|stück)\b",
         "",
-        re.sub(r"\([^)]*\)", "", raw_query or ""),
+        re.sub(r"\([^)]*\)", "", sanitized_query),
         flags=re.IGNORECASE,
     )
     clean_term = _FLYER_NOISE_RE.sub(" ", clean_term)
@@ -443,7 +465,10 @@ def _query_open_facts_text(
             candidate_packaging=pkg,
             candidate_quantity=qty,
             source=source_name,
+            candidate_url=img,
         )
+        if scored.get("non_food_mismatch") or float(scored.get("score") or 0.0) <= 0.15:
+            continue
         if original_query_brands:
             cand_brands = detect_known_brands(f"{brands} {title}")
             if cand_brands and not (original_query_brands & cand_brands):
@@ -517,7 +542,9 @@ def _query_wikipedia_food_photos(
                 continue
             seen_urls.add(img)
             overlap = (sum(1 for t in term_tokens if t in title.lower()) / max(1, len(term_tokens))) if term_tokens else 0.0
-            scored = score_product_photo_candidate(scoring_base, title, source="wikipedia")
+            scored = score_product_photo_candidate(scoring_base, title, source="wikipedia", candidate_url=img)
+            if scored.get("non_food_mismatch") or float(scored.get("score") or 0.0) <= 0.15:
+                continue
             if overlap >= 0.5 or float(scored.get("score") or 0.0) >= 0.62:
                 pkg_kind = scored.get("actual_container") or ""
                 hits.append(
@@ -582,7 +609,10 @@ def _extract_dmtech_hits(
             display_title,
             candidate_brands=brand,
             source="dmtech",
+            candidate_url=raw_img,
         )
+        if scored.get("non_food_mismatch") or float(scored.get("score") or 0.0) <= 0.15:
+            continue
         if original_query_brands:
             cand_brands = detect_known_brands(f"{brand} {display_title}")
             if cand_brands and not (original_query_brands & cand_brands):
@@ -662,11 +692,13 @@ def search_product_photo_candidates(
     """Sucht Produktfoto-Kandidaten: zuerst lokaler Katalog (EAN/Name), dann Angebote, dann Open*Facts DE, dann SearXNG."""
     candidates: list[dict[str, Any]] = []
     seen_urls: set[str] = set()
-    q_clean = (query or "").strip()
+    q_clean = sanitize_product_name(query) or (query or "").strip()
     clean_ean = catalog_repo.normalize_ean(ean)
     if not q_clean and not clean_ean:
         return candidates
 
+    q_is_hardware = is_non_food_lighting_or_hardware(q_clean)
+    q_is_drugstore = is_non_food_drugstore_or_pet(q_clean)
     explicit_pkg = (packaging or "").strip().lower()
     if explicit_pkg == "auto" or explicit_pkg not in CONTAINER_LABELS_DE:
         explicit_pkg = ""
@@ -689,6 +721,11 @@ def search_product_photo_candidates(
         raw_img = str(row.get("image_url") or "").strip()
         if not raw_img or not is_confined_data_image_path(raw_img):
             continue
+        row_text = f"{row.get('name') or ''} {row.get('brand') or ''} {raw_img}".strip()
+        if not q_is_hardware and is_non_food_lighting_or_hardware(row_text):
+            continue
+        if not q_is_hardware and not q_is_drugstore and is_non_food_drugstore_or_pet(row_text):
+            continue
         preview = _to_preview_image_url(raw_img)
         if preview in seen_urls:
             continue
@@ -709,6 +746,7 @@ def search_product_photo_candidates(
                 "score": 1.0 if is_exact_ean else 0.94,
                 "brand_conflict": False,
                 "container_conflict": False,
+                "non_food_mismatch": False,
                 "auto_verify": True,
                 "reasons": ["Exakter Barcode aus deinem Katalog" if is_exact_ean else "Bereits verifiziert in deinem Katalog"],
             }
@@ -737,6 +775,7 @@ def search_product_photo_candidates(
                     "score": 0.98,
                     "brand_conflict": False,
                     "container_conflict": False,
+                    "non_food_mismatch": False,
                     "auto_verify": True,
                     "reasons": [f"Exakter EAN-Treffer ({clean_ean})"],
                 }
@@ -757,13 +796,16 @@ def search_product_photo_candidates(
             preview = _to_preview_image_url(img)
             if preview in seen_urls:
                 continue
-            seen_urls.add(preview)
             scored = score_product_photo_candidate(
                 scoring_query,
                 offer["product"],
                 candidate_quantity=offer.get("unit", ""),
                 source="offer_db",
+                candidate_url=img,
             )
+            if scored.get("non_food_mismatch") or float(scored.get("score") or 0.0) <= 0.15:
+                continue
+            seen_urls.add(preview)
             pkg_kind = scored.get("actual_container") or expected_container
             candidates.append(
                 {
@@ -840,7 +882,10 @@ def search_product_photo_candidates(
 
         def _has_strong_off() -> bool:
             return any(
-                not h.get("brand_conflict") and not h.get("container_conflict") and float(h.get("score") or 0.0) >= 0.68
+                not h.get("brand_conflict")
+                and not h.get("container_conflict")
+                and not h.get("non_food_mismatch")
+                and float(h.get("score") or 0.0) >= 0.68
                 for h in (*off_hits, *(c for c in candidates if c.get("source") in ("dmtech", "openbeautyfacts", "openproductsfacts")))
             )
 
@@ -895,16 +940,6 @@ def search_product_photo_candidates(
                 if _has_strong_off():
                     break
 
-        if not _has_strong_off() and not is_drugstore:
-            candidates.extend(
-                _query_dmtech_photos(
-                    primary_clean,
-                    scoring_query=scoring_query,
-                    seen_urls=seen_urls,
-                    original_query_brands=orig_brands,
-                )
-            )
-
         if not _has_strong_off():
             candidates.extend(_query_wikipedia_food_photos(q_clean, seen_urls))
 
@@ -922,7 +957,9 @@ def search_product_photo_candidates(
                 if is_likely_stock_or_abstract_image_url(img, title):
                     continue
                 seen_urls.add(img)
-                scored = score_product_photo_candidate(scoring_query, title, source="searxng")
+                scored = score_product_photo_candidate(scoring_query, title, source="searxng", candidate_url=img)
+                if scored.get("non_food_mismatch") or float(scored.get("score") or 0.0) <= 0.15:
+                    continue
                 pkg_kind = scored.get("actual_container") or ""
                 candidates.append(
                     {
@@ -1010,7 +1047,7 @@ def resolve_missing_offer_image(
 ) -> str | None:
     """Findet & cached ein echtes Produktbild für ein Angebot (URL -> Katalog -> OpenFoodFacts DE -> SearXNG)."""
     clean_url = (raw_url or "").strip()
-    clean_prod = (product or "").strip()
+    clean_prod = sanitize_product_name(str(product or "")) or (product or "").strip()
     label = f"{store} {clean_prod}".strip() or clean_prod
     if clean_url.startswith(("http://", "https://")):
         cached = cache_offer_image(label, clean_url)
@@ -1027,7 +1064,7 @@ def resolve_missing_offer_image(
 
     hits = search_product_photo_candidates(clean_prod, limit=6)
     for hit in hits:
-        if hit.get("container_conflict") or hit.get("brand_conflict"):
+        if hit.get("container_conflict") or hit.get("brand_conflict") or hit.get("non_food_mismatch"):
             continue
         src = str(hit.get("source") or "")
         score = float(hit.get("score") or 0.0)
@@ -1120,10 +1157,11 @@ def enrich_missing_images(scope: str = "all", *, user_id: int = 1, limit: int = 
                 if attempted >= capped:
                     break
                 raw_img = str(item.get("image_url") or "").strip()
-                if raw_img and is_confined_data_image_path(raw_img, user_id=user_id):
+                raw_name = str(item.get("name") or "").strip()
+                name = sanitize_product_name(raw_name) or raw_name
+                if raw_img and is_confined_data_image_path(raw_img, user_id=user_id) and name == raw_name:
                     continue
                 attempted += 1
-                name = str(item.get("name") or "").strip()
                 barcode = catalog_repo.normalize_ean(item.get("barcode"))
                 if not name and not barcode:
                     continue
@@ -1133,7 +1171,7 @@ def enrich_missing_images(scope: str = "all", *, user_id: int = 1, limit: int = 
                 if cat_match:
                     cat_img = str(cat_match.get("image_url") or "").strip()
                     if cat_img and is_confined_data_image_path(cat_img, user_id=user_id):
-                        inventory_repo.update_inventory_item(int(item["id"]), {"image_url": cat_img}, user_id=user_id)
+                        inventory_repo.update_inventory_item(int(item["id"]), {"name": name, "image_url": cat_img}, user_id=user_id)
                         inventory_updated += 1
                         continue
 
@@ -1158,7 +1196,7 @@ def enrich_missing_images(scope: str = "all", *, user_id: int = 1, limit: int = 
                             image_source=str(live.get("source") or "barcode"),
                             verified=True,
                         )
-                        inventory_repo.update_inventory_item(int(item["id"]), {"image_url": raw_path}, user_id=user_id)
+                        inventory_repo.update_inventory_item(int(item["id"]), {"name": name, "image_url": raw_path}, user_id=user_id)
                         inventory_updated += 1
                         continue
 
@@ -1171,7 +1209,7 @@ def enrich_missing_images(scope: str = "all", *, user_id: int = 1, limit: int = 
                 )
                 for hit in hits:
                     src = str(hit.get("source") or "")
-                    if hit.get("container_conflict") or hit.get("brand_conflict"):
+                    if hit.get("container_conflict") or hit.get("brand_conflict") or hit.get("non_food_mismatch"):
                         continue
                     score = float(hit.get("score") or 0.0)
                     raw_hit_path = str(hit.get("raw_path") or "").strip()

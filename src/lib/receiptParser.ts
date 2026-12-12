@@ -1,4 +1,6 @@
 import {
+  sanitizeAmountLabel,
+  sanitizeProductName,
   sanitizeReceiptExcludedNote,
   sanitizeReceiptStoreLabel,
 } from './domain';
@@ -120,7 +122,7 @@ export function expandReceiptAbbreviations(rawName: string): string {
   for (const [pattern, replacement] of ABBREVIATION_RULES) {
     name = name.replace(pattern, replacement);
   }
-  return name.replace(/\s{2,}/g, ' ').trim();
+  return sanitizeProductName(name) || name.replace(/\s{2,}/g, ' ').trim();
 }
 
 function extractPackAndAmount(name: string): { cleanName: string; amount: string } {
@@ -151,11 +153,15 @@ export function classifyReceiptItemCategory(name: string): {
   category: InventoryCategory;
   shelfLifeDays: number;
 } {
-  const low = name.toLowerCase();
+  const low = (sanitizeProductName(name) || name).toLowerCase();
   if (NON_FOOD_EXCLUDE_RE.test(low)) {
     return { category: 'Haushalt & Drogerie', shelfLifeDays: 365 };
   }
-  if (/\b(?:tiefkühl|\btk\b|pizza|pommes|beeren\s*mix|spinat\s*tk|erbsen\s*tk|fischstäbchen|gyoza)\b/i.test(low)) {
+  if (
+    /\b(?:tiefkühl|\btk\b|pizza|pommes|beeren\s*mix|spinat\s*tk|erbsen\s*tk|fischstäbchen|gyoza|joghurt\s*eis|joghurteis|fruchteis|milcheis|speiseeis|eiscreme)\b/i.test(
+      low
+    )
+  ) {
     return { category: 'Tiefkühl', shelfLifeDays: 120 };
   }
   if (
@@ -166,7 +172,7 @@ export function classifyReceiptItemCategory(name: string): {
     return { category: 'Frisch & Gemüse', shelfLifeDays: 6 };
   }
   if (
-    /\b(?:milch|h-milch|haferdrink|sojadrink|mandeldrink|joghurt|quark|sahne|schlagsahne|crème|creme\s*fraiche|schmand|butter|margarine|käse|gouda|mozzarella|frischkäse|parmesan|emmentaler|feta|tofu|fleisch|hähnchen|hühnchen|pute|rind|schwein|hack|wurst|schinken|salami|lachs|fisch|ei\b|eier|freiland)\b/i.test(
+    /\b(?:milch|h-milch|haferdrink|sojadrink|mandeldrink|joghurt|quark|sahne|schlagsahne|crème|creme\s*fraiche|schmand|butter|margarine|käse|gouda|mozzarella|mözzarelli|mozzarelli|frischkäse|parmesan|emmentaler|feta|tofu|fleisch|hähnchen|hühnchen|pute|rind|schwein|hack|wurst|schinken|speck|bacon|salami|lachs|fisch|ei\b|eier|freiland)\b/i.test(
       low
     )
   ) {
@@ -257,6 +263,14 @@ function extractTrailingPriceLine(line: string): {
     inlineQty = Number.parseInt(leadQty[1], 10);
     itemText = leadQty[2].trim();
   }
+
+  // Check trailing inline unit price * multiplier, e.g. "Müller MÖZZARELLI 0,89 € x 2"
+  const inlineUnitPriceQty = itemText.match(/^(.+?)\s+\d{1,4}[.,]\d{2}\s*(?:€|eur|euro)?\s*[x×*]\s*(\d{1,2})\s*$/i);
+  if (inlineUnitPriceQty) {
+    itemText = inlineUnitPriceQty[1].trim();
+    inlineQty = inlineQty ?? Number.parseInt(inlineUnitPriceQty[2], 10);
+  }
+  itemText = sanitizeProductName(itemText) || itemText;
 
   return { itemText, priceEur, inlineQty };
 }
@@ -391,7 +405,7 @@ export function parseGermanReceiptText(
     const { cleanName, amount } = extractPackAndAmount(expanded);
     const { category, shelfLifeDays } = classifyReceiptItemCategory(cleanName);
     const quantity = trailing.inlineQty ?? pendingQty?.quantity ?? 1;
-    const effectiveAmount = pendingQty?.amountHint || amount;
+    const effectiveAmount = sanitizeAmountLabel(pendingQty?.amountHint || amount, cleanName) || '1 Stk.';
     pendingQty = null;
 
     items.push({

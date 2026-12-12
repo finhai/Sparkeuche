@@ -6,10 +6,19 @@ import threading
 import time
 from datetime import date
 
+from pathlib import Path
+
 import pytest
 
 from db.budget_repo import calculate_budget_pacing
-from services.ingredient_icons import resolve_ingredient_icon_key, score_product_photo_candidate
+from db.connection import init_db
+from db.inventory_repo import add_inventory_item, list_inventory, repair_corrupted_inventory_items
+from services.ingredient_icons import (
+    detect_known_brands,
+    resolve_ingredient_icon_key,
+    sanitize_product_name,
+    score_product_photo_candidate,
+)
 from services.job_progress import JobCancelledError
 from services.llm_queue import (
     acquire_llm_slot,
@@ -18,6 +27,7 @@ from services.llm_queue import (
     reset_queue_state_for_tests,
 )
 from services.offers.refiner import _derive_offer_category
+from services.receipt_ocr import parse_german_receipt_text
 
 
 def test_fifo_serialization_and_status(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -178,3 +188,70 @@ def test_derive_offer_category_and_budget_pacing() -> None:
     assert pacing["days_remaining"] == 21
     assert pacing["weeks_remaining"] == 3.0
     assert pacing["weekly_target"] == round(140.0 / 3.0, 2)
+
+
+def test_product_name_sanitization_lighting_rejection_and_no_dmtech_for_food(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from services import product_images
+
+    assert sanitize_product_name("Müller MÖZZARELLI 0,89 € x") == "Müller Mozzarella"
+    assert sanitize_product_name("Müller Bacon 1,19 € x") == "Müller Bacon"
+    assert (
+        sanitize_product_name("Joghurt Eis mit Fruchtgeschmack -Milchpulver 470g COCON COCON")
+        == "Joghurt Eis mit Fruchtgeschmack, Milchpulver 470 g Cocon"
+    )
+    assert resolve_ingredient_icon_key("Joghurt Eis mit Fruchtgeschmack 470 g") == "frozen"
+    assert detect_known_brands("Müller-Licht LED Birne E27") == set()
+
+    bulb = score_product_photo_candidate(
+        "Müller Mozzarella",
+        "Müller-Licht LED Leuchtmittel E27 warmweiß",
+        candidate_brands="Müller-Licht",
+        candidate_packaging="carton",
+        candidate_url="https://products.dm-static.com/images/mueller-licht.jpg",
+    )
+    assert bulb["auto_verify"] is False
+    assert bulb["brand_conflict"] is True
+    assert bulb["non_food_mismatch"] is True
+    assert bulb["score"] <= 0.08
+
+    dm_called: list[str] = []
+
+    def _forbidden_dmtech(*args, **kwargs):
+        dm_called.append("called")
+        return []
+
+    monkeypatch.setattr(product_images, "_query_dmtech_photos", _forbidden_dmtech)
+    monkeypatch.setattr(product_images, "_query_open_facts_text", lambda *args, **kwargs: [])
+    monkeypatch.setattr(product_images, "_query_wikipedia_food_photos", lambda *args, **kwargs: [])
+    monkeypatch.setattr(product_images, "safe_http_get_json", lambda *args, **kwargs: None)
+    monkeypatch.setattr(product_images.catalog_repo, "search_catalog", lambda *args, **kwargs: [])
+    monkeypatch.setattr(product_images, "list_offers", lambda *args, **kwargs: [])
+    product_images.search_product_photo_candidates("Müller Mozzarella", category="Kühlung (Milch/Fleisch/Tofu)")
+    assert dm_called == []
+
+    parsed = parse_german_receipt_text(
+        "Rewe\nMüller MÖZZARELLI 0,89 € x   1,78 A\nMüller Bacon 1,19 € x   2,38 A\nSUMME EUR   4,16"
+    )
+    names = [it["name"] for it in parsed["items"]]
+    assert names == ["Müller Mozzarella", "Müller Bacon"]
+    assert all(it["category"] == "Kühlung (Milch/Fleisch/Tofu)" for it in parsed["items"])
+
+    db_file = tmp_path / "test_repair.db"
+    init_db(db_file)
+    add_inventory_item(
+        "Müller MÖZZARELLI 0,89 € x",
+        amount="1.78",
+        category="Frisch & Gemüse",
+        image_url="https://products.dm-static.com/images/mueller-licht.jpg",
+        db_path=db_file,
+    )
+    repaired = repair_corrupted_inventory_items(db_path=db_file)
+    assert repaired >= 0
+    rows = list_inventory(db_path=db_file)
+    assert rows[0]["name"] == "Müller Mozzarella"
+    assert rows[0]["amount"] == "1 Stk."
+    assert rows[0]["image_url"] == ""
+

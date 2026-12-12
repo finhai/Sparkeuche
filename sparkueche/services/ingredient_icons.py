@@ -312,6 +312,7 @@ _COMPOUND_ICON_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
     (("tomatensauce", "tomatensoße", "nudelsauce", "bolognese", "sugo", "passata", "passierte tomaten", "marinara", "arrabbiata"), "sauce_pot"),
     (("chiliöl", "chilioel", "knoblauchöl", "knoblauchoel", "kräuteröl", "kraeuteroel", "sesamöl", "olivenöl", "rapsöl", "sonnenblumenöl", "bratöl"), "oil"),
     (("paprikapulver", "knoblauchpulver", "zwiebelpulver", "chilipulver", "chiliflocken", "currypulver", "kurkuma", "kreuzkümmel", "cumin", "oregano", "basilikum getrocknet", "gewürz", "salz", "pfeffer", "brühe"), "salt"),
+    (("joghurt eis", "joghurteis", "fruchteis", "milcheis", "speiseeis", "eiscreme"), "frozen"),
     (("frischkäse", "frischkaese", "hüttenkäse", "huettenkaese", "ricotta", "mascarpone", "schmand", "crème fraîche", "creme fraiche", "quark", "sahne", "joghurt", "skyr"), "cream_dairy"),
     (("erdnussbutter", "erdnussmus", "mandelmus", "cashewmus", "tahini", "nüsse", "nuesse", "mandeln", "walnüsse", "erdnüsse", "cashews"), "nuts"),
     (("sojasauce", "sojasoße", "teriyaki", "fischsauce", "austernsauce", "hoisin", "worcester", "essig", "reisessig", "mirin", "balsamico", "sriracha"), "sauce_bottle"),
@@ -330,23 +331,23 @@ _COMPOUND_ICON_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
     (("pilz", "champignon", "shiitake"), "mushroom"),
     (("apfel", "birne", "banane", "avocado", "zitrone", "limette", "orange", "mandarine", "traube", "erdbeer", "blaubeer", "himbeer", "beeren", "mango"), "fruit"),
     (("milch", "hafermilch", "haferdrink", "sojamilch", "kokosmilch", "kokosnuss-milch", "kokosnussmilch", "mandelmilch"), "milk"),
-    (("käse", "kaese", "gouda", "mozzarella", "parmesan", "cheddar", "feta", "emmental", "camembert"), "cheese"),
+    (("käse", "kaese", "gouda", "mozzarella", "mözzarelli", "mozzarelli", "parmesan", "cheddar", "feta", "emmental", "camembert"), "cheese"),
     (("butter", "margarine", "butterschmalz"), "butter"),
     (("ei", "eier", "freilandeier", "bio-eier"), "egg"),
     (("tofu", "tempeh", "seitan"), "tofu"),
-    (("hähnchen", "haehnchen", "pute", "hackfleisch", "rind", "schwein", "wurst", "schinken", "speck", "salami", "steak"), "meat"),
+    (("hähnchen", "haehnchen", "pute", "hackfleisch", "rind", "schwein", "wurst", "schinken", "speck", "bacon", "salami", "steak"), "meat"),
     (("lachs", "thunfisch", "fisch", "garnele", "forelle", "hering"), "fish"),
     (("brot", "toast", "brötchen", "semmel", "baguette", "wrap", "tortilla", "croissant", "brezel"), "bread"),
     (("linse", "kichererbse", "bohne", "kidney", "mais", "erbse"), "legumes"),
     (("mehl", "haferflocken", "zucker", "backpulver", "hefe", "grieß", "müsli"), "flour"),
     (("kaffee", "espresso", "cappuccino", "kaffeebohnen", "filterkaffee", "matcha", "tee", "teebeutel"), "coffee"),
-    (("tiefkühl", "tiefkuehl", "tk-", "pizza", "fischstäbchen", "speiseeis", "eiscreme", "spinat tk"), "frozen"),
+    (("tiefkühl", "tiefkuehl", "tk-", "pizza", "fischstäbchen", "speiseeis", "eiscreme", "joghurt eis", "joghurteis", "fruchteis", "milcheis", "spinat tk"), "frozen"),
     (("chips", "flips", "schokolade", "pralinen", "keks", "cookie", "riegel", "gummibärchen", "haribo", "nussmix", "popcorn", "nachos"), "snack"),
     (("cola", "fanta", "sprite", "limo", "saft", "schorle", "wasser", "sprudel", "bier", "radler", "wein", "prosecco", "sekt", "eistee", "energy"), "drink"),
     (("waschmittel", "weichspüler", "spülmaschinentabs", "geschirrspültabs", "spülmittel", "reiniger", "entkalker", "toilettenpapier", "klopapier", "küchenrolle", "taschentücher", "müllbeutel", "gefrierbeutel", "alufolie", "backpapier", "schwamm", "mikrofasertuch"), "household"),
     (("shampoo", "spülung", "duschgel", "duschbad", "seife", "zahnpasta", "zahnbürste", "mundspülung", "deo", "deodorant", "bodylotion", "creme", "sonnencreme", "rasierer", "windeln", "feuchttücher", "wattepads", "parfüm"), "drugstore"),
     (("bratpfanne", "pfanne", "kochtopf", "topfset", "auflaufform", "backform", "schneidebrett", "messer", "vorratsdose", "frischhaltedose", "thermoskanne", "trinkflasche", "tasse", "teller", "schüssel", "wasserkocher", "toaster", "mixer", "airfryer", "heißluftfritteuse", "kaffeemaschine"), "kitchenware"),
-    (("batterie", "akku", "powerbank", "ladekabel", "usb-c", "ladegerät", "steckdosenleiste", "glühbirne", "led-lampe", "kopfhörer", "werkzeug", "schrauber", "bohrer", "klebeband"), "electronics"),
+    (("batterie", "akku", "powerbank", "ladekabel", "usb-c", "ladegerät", "steckdosenleiste", "glühbirne", "leuchtmittel", "led-lampe", "kopfhörer", "werkzeug", "schrauber", "bohrer", "klebeband"), "electronics"),
     (("katzenfutter", "katzenstreu", "hundefutter", "tiernahrung", "leckerli"), "pet"),
     (("bettwäsche", "spannbettlaken", "handtuch", "duschtuch", "kissen", "decke", "socken", "t-shirt", "pullover", "jacke", "leggings", "hausschuhe"), "textile"),
     (("blumenerde", "pflanze", "blume", "blumentopf", "dünger", "gießkanne", "garten", "balkon"), "garden"),
@@ -385,9 +386,120 @@ _GENERIC_STOPWORDS: frozenset[str] = frozenset(
 )
 
 
+_UPPERCASE_KEEP_TOKENS: frozenset[str] = frozenset(
+    {
+        "GUT",
+        "REWE",
+        "EDEKA",
+        "ALDI",
+        "LIDL",
+        "PENNY",
+        "NORMA",
+        "DM",
+        "BIO",
+        "XXL",
+        "UHT",
+        "BBQ",
+        "LED",
+        "USB",
+        "TK",
+        "JA",
+    }
+)
+
+_PRODUCT_OCR_TYPO_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bm[öo]zzarell[ie]s?\b", re.IGNORECASE), "Mozzarella"),
+    (re.compile(r"\bmozzar\.?\b|\bmozz\.?\b", re.IGNORECASE), "Mozzarella"),
+    (re.compile(r"\btom\.?\s*mark\b", re.IGNORECASE), "Tomatenmark"),
+    (re.compile(r"\bjogh\.?\b|\bnat\.?\s*jogh\.?\b", re.IGNORECASE), "Joghurt"),
+    (re.compile(r"\bschin\.?k\.?\b", re.IGNORECASE), "Schinken"),
+    (re.compile(r"\bhaferfl\.?\b", re.IGNORECASE), "Haferflocken"),
+    (re.compile(r"\bknobl\.?\b", re.IGNORECASE), "Knoblauch"),
+    (re.compile(r"\bzwieb\.?\b", re.IGNORECASE), "Zwiebeln"),
+)
+
+_LIGHTING_HARDWARE_RE = re.compile(
+    r"(?:m[üu]ller[-\s]?licht|gl[üu]hbirne|energiesparlampe|sparbirne|leuchtmittel|halogenlampe|"
+    r"led[-\s]?(?:lampe|birne|leuchte|spot|r[öo]hre|panel|band|strip|licht)|filament[-\s]?led|"
+    r"\be27\b|\be14\b|\bgu10\b|\bgu5\.?3\b|\blumen\b|\bkelvin\b|\bdimmbar\b|\blichtfarbe\b|"
+    r"\bwarmwei[ßs]\b|\bkaltwei[ßs]\b|\btageslichtwei[ßs]\b|\bosram\b|\bpaulmann\b|\bledvance\b|"
+    r"\bphilips\s+hue\b|\bbatterie(?:n)?\b|\bakku\b|\bpowerbank\b|\bladekabel\b|\busb-?c\b|"
+    r"\bladeger[äa]t\b|\bsteckdosenleiste\b|\bwerkzeug\b|\bbohrer\b)",
+    re.IGNORECASE,
+)
+
+_LIGHTING_BIRNE_CONTEXT_RE = re.compile(
+    r"(?:\bbirne\b.*\b(?:led|watt|lumen|volt|lampe|licht|e27|e14|gu10|dimmbar|fassung|sockel)\b|"
+    r"\b(?:led|watt|lumen|volt|lampe|licht|e27|e14|gu10|dimmbar|fassung|sockel)\b.*\bbirne\b|"
+    r"\b\d+(?:[.,]\d+)?\s*w\b.*\b(?:led|birne|lampe|licht|e27|e14|gu10)\b)",
+    re.IGNORECASE,
+)
+
+_DRUGSTORE_PET_NONFOOD_RE = re.compile(
+    r"\b(?:katzenfutter|katzenstreu|hundefutter|hundesnack|tiernahrung|shampoo|duschgel|"
+    r"waschmittel|weichsp[üu]ler|sp[üu]lmaschinentabs|geschirrsp[üu]ltabs|wc[-\s]?reiniger|"
+    r"rohrreiniger|entkalker|scheuermilch|deodorant|deo[-\s]?roll|zahnpasta|zahncreme|"
+    r"windeln|tampons|binden|rasierklingen|haarfarbe)\b",
+    re.IGNORECASE,
+)
+
+
+def is_non_food_lighting_or_hardware(text: str) -> bool:
+    s = (text or "").strip()
+    if not s:
+        return False
+    return bool(_LIGHTING_HARDWARE_RE.search(s) or _LIGHTING_BIRNE_CONTEXT_RE.search(s))
+
+
+def is_non_food_drugstore_or_pet(text: str) -> bool:
+    s = (text or "").strip()
+    if not s:
+        return False
+    return bool(_DRUGSTORE_PET_NONFOOD_RE.search(s))
+
+
+def sanitize_product_name(raw_name: str) -> str:
+    """Bereinigt Kassenbon-, OCR- und Barcode-Artefakte in Produktnamen."""
+    out = re.sub(r"\s+", " ", (raw_name or "").replace("\xa0", " ")).strip()
+    out = re.sub(r"^[•·\-_*]+\s*", "", out).strip()
+    if not out:
+        return ""
+
+    out = re.sub(r"\s*=?\s*-?\d{1,4}(?:[.,]\d{2})\s*(?:€|eur|euro)\s*(?:[x×*]\s*\d{0,3})?\s*$", "", out, flags=re.IGNORECASE)
+    out = re.sub(r"\s+-?\d{1,4}(?:[.,]\d{2})\s*(?:€|eur|euro)\b(?:\s*[x×*]\s*\d{0,3})?", " ", out, flags=re.IGNORECASE)
+    out = re.sub(r"\s+(?:€|eur|euro)\s*(?:[x×*]\s*\d{0,3})?\s*$", "", out, flags=re.IGNORECASE)
+    out = re.sub(r"(?<=\d)\s+[x×*]\s*$", "", out, flags=re.IGNORECASE)
+    out = re.sub(r"\s+[x×*]\s*$", "", out, flags=re.IGNORECASE)
+    out = re.sub(r"^\s*\d{1,2}\s+[x×*]\s+(?=[A-ZÄÖÜa-zäöüß])", "", out, flags=re.IGNORECASE)
+    out = re.sub(r"\s+", " ", out).strip()
+
+    for pattern, repl in _PRODUCT_OCR_TYPO_RULES:
+        out = pattern.sub(repl, out)
+
+    out = re.sub(r"\s+-\s*([A-Za-zÄÖÜäöüß]{3,})", r", \1", out)
+    out = re.sub(r"\b(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l)\b", lambda m: f"{m.group(1)} {m.group(2).lower()}", out, flags=re.IGNORECASE)
+
+    def _dedup_word(m: re.Match[str]) -> str:
+        word = m.group(1)
+        if word == word.upper() and len(word) >= 4 and word not in _UPPERCASE_KEEP_TOKENS:
+            return f"{word[0].upper()}{word[1:].lower()}"
+        return word
+
+    out = re.sub(r"\b([A-Za-zÄÖÜäöüß]{3,})\s+\1\b", _dedup_word, out, flags=re.IGNORECASE)
+
+    def _format_tail_caps(m: re.Match[str]) -> str:
+        tail = m.group(1)
+        if tail in _UPPERCASE_KEEP_TOKENS:
+            return f" {tail}"
+        return f" {tail[0]}{tail[1:].lower()}"
+
+    out = re.sub(r"\s+([A-ZÄÖÜ]{4,})$", _format_tail_caps, out)
+    return re.sub(r"\s+", " ", out).strip(" ,·;:-")
+
+
 def resolve_ingredient_icon_key(name: str) -> str:
     """Ordnet deutsche Produktnamen mit Komposita-Priorität einem Icon-Key zu."""
-    low = re.sub(r"\s+", " ", (name or "").strip()).lower()
+    low = sanitize_product_name(name).lower()
     if not low:
         return "pantry_generic"
     if "tomatenmark" in low and any(tok in low for tok in ("dose", "tin", "konserve")):
@@ -412,7 +524,8 @@ _BRAND_CANONICAL_ALIASES: dict[str, str] = {
 
 
 def detect_known_brands(text: str) -> set[str]:
-    low = re.sub(r"\s*&\s*", " & ", re.sub(r"\bdr\.\s*", "dr ", f" {(text or '').lower()} "))
+    cleaned = re.sub(r"\bm[üu]ller[-\s]?licht\b", " muellerlicht ", (text or "").lower())
+    low = re.sub(r"\s*&\s*", " & ", re.sub(r"\bdr\.\s*", "dr ", f" {cleaned} "))
     found: set[str] = set()
     for brand in sorted(KNOWN_BRANDS, key=len, reverse=True):
         brand_norm = re.sub(r"\s*&\s*", " & ", re.sub(r"\bdr\.\s*", "dr ", brand))
@@ -427,12 +540,12 @@ _DEFAULT_CONTAINER_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
     (("tomatenmark", "tomato paste", "wasabi", "zahnpasta", "knoblauchpaste", "ingwerpaste"), "tube"),
     (("senf", "remoulade"), "tube"),
     (("kokosmilch", "kokosnuss-milch", "kokosnussmilch", "kokosnuss milch", "thunfisch", "dosentomaten", "gehackte tomaten", "stückige tomaten", "geschälte tomaten", "polpa", "pizzatomaten", "mais", "kidney"), "can"),
-    (("tiefkühl", "tiefkuehl", "tk-", "pizza", "fischstäbchen", "speiseeis", "eiscreme", "gyoza", "dumpling", "edamame"), "frozen"),
+    (("tiefkühl", "tiefkuehl", "tk-", "pizza", "fischstäbchen", "speiseeis", "eiscreme", "joghurt eis", "joghurteis", "fruchteis", "milcheis", "gyoza", "dumpling", "edamame"), "frozen"),
     (("passata", "passierte tomaten", "sojasauce", "sojasoße", "teriyaki", "fischsauce", "austernsauce", "essig", "reisessig", "mirin", "balsamico", "sriracha", "ketchup", "olivenöl", "rapsöl", "sonnenblumenöl", "sesamöl", "bratöl", "cola", "fanta", "sprite", "limo", "saft", "wasser", "sprudel", "bier", "wein", "duschgel", "shampoo", "spülung", "spülmittel", "waschmittel", "weichspüler"), "bottle"),
     (("tomatensauce", "tomatensoße", "nudelsauce", "bolognese", "sugo", "marinara", "arrabbiata", "erdnussbutter", "erdnussmus", "mandelmus", "tahini", "pesto", "honig", "marmelade", "konfitüre", "chiliöl", "chilioel", "currypaste", "kimchi", "paprikapulver", "gewürz"), "jar"),
     (("hafermilch", "haferdrink", "sojamilch", "mandelmilch", "milch", "eier", "freilandeier", "bio-eier", "spaghetti"), "carton"),
     (("frischkäse", "frischkaese", "hüttenkäse", "huettenkaese", "ricotta", "mascarpone", "schmand", "crème fraîche", "creme fraiche", "quark", "joghurt", "skyr", "sahne", "miso", "gochujang"), "cup"),
-    (("butter", "margarine", "tofu", "tempeh", "käse", "kaese", "gouda", "parmesan", "cheddar", "feta", "brot", "schokolade"), "block"),
+    (("butter", "margarine", "tofu", "tempeh", "käse", "kaese", "gouda", "parmesan", "mozzarella", "mözzarelli", "mozzarelli", "cheddar", "feta", "brot", "schokolade", "bacon", "speck"), "block"),
     (("reis", "basmati", "jasminreis", "sushireis", "linse", "mehl", "haferflocken", "zucker", "müsli", "penne", "fusilli", "rigatoni", "ramen", "ramyun", "udon", "reisnudeln", "glasnudeln", "panko", "nori", "wrap", "tortilla", "kartoffel", "zwiebel", "chips", "nachos", "kaffee", "kaffeebohnen", "spülmaschinentabs", "geschirrspültabs"), "bag"),
     (("spinat", "brokkoli", "paprika", "karotte", "möhre", "moehre", "knoblauch", "ingwer", "frühlingszwiebel", "pak choi", "bok choy", "spargel", "gurke", "zucchini", "champignon", "pilz", "cherrytomate", "rispentomate", "tomate", "avocado", "apfel", "banane", "zitrone", "limette", "lachs"), "fresh"),
 )
@@ -476,9 +589,11 @@ def score_product_photo_candidate(
     candidate_packaging: str = "",
     candidate_quantity: str = "",
     source: str = "openfoodfacts",
+    candidate_url: str = "",
 ) -> dict[str, Any]:
-    """Bewertet einen Produktfoto-Kandidaten marken- und verpackungssensitiv (0.0–1.0)."""
-    q_low = (query or "").strip().lower()
+    """Bewertet einen Produktfoto-Kandidaten marken-, produkt- und nicht-lebensmittelsensitiv (0.0–1.0)."""
+    cleaned_query = sanitize_product_name(query) or (query or "").strip()
+    q_low = cleaned_query.lower()
     cand_full = " ".join(p for p in (candidate_brands, candidate_title, candidate_packaging, candidate_quantity) if p).strip()
     cand_low = cand_full.lower()
 
@@ -486,16 +601,49 @@ def score_product_photo_candidate(
     brand_conflict = False
     container_conflict = False
 
-    q_tokens = _meaningful_tokens(query)
+    q_tokens = _meaningful_tokens(cleaned_query)
     c_tokens = _meaningful_tokens(cand_full)
     overlap = (len(q_tokens & c_tokens) / max(1, len(q_tokens))) if q_tokens else 0.0
     score = 0.25 + 0.55 * overlap
 
-    q_brands = detect_known_brands(query)
+    q_brands = detect_known_brands(cleaned_query)
     c_brands = detect_known_brands(f"{candidate_brands} {candidate_title}")
-    if q_brands:
+
+    q_brand_tokens = {tok for br in q_brands for tok in _meaningful_tokens(br)}
+    q_product_tokens = {tok for tok in q_tokens if tok not in q_brand_tokens}
+    product_matches = [
+        tok
+        for tok in q_product_tokens
+        if tok in c_tokens or (len(tok) >= 4 and any(tok in ct or ct in tok for ct in c_tokens))
+    ]
+    zero_product_overlap = bool(q_product_tokens) and len(product_matches) == 0
+
+    q_is_hardware = is_non_food_lighting_or_hardware(cleaned_query)
+    c_is_hardware = is_non_food_lighting_or_hardware(f"{candidate_brands} {candidate_title} {candidate_url}")
+    q_is_drugstore_pet = is_non_food_drugstore_or_pet(cleaned_query)
+    c_is_drugstore_pet = is_non_food_drugstore_or_pet(f"{candidate_brands} {candidate_title}")
+    non_food_mismatch = (not q_is_hardware and c_is_hardware) or (
+        not q_is_hardware and not q_is_drugstore_pet and c_is_drugstore_pet
+    )
+
+    if non_food_mismatch:
+        score = min(score, 0.04 if c_is_hardware else 0.08)
+        brand_conflict = True
+        container_conflict = True
+        reasons.append(
+            "Nicht-Lebensmittel (Beleuchtung/Technik)"
+            if c_is_hardware
+            else "Nicht-Lebensmittel (Drogerie/Tierbedarf)"
+        )
+    elif zero_product_overlap:
+        score = min(score, 0.22)
+        brand_conflict = True
+        reasons.append("Produktbegriff stimmt nicht überein")
+
+    if not non_food_mismatch and q_brands:
         if q_brands & c_brands:
-            score += 0.22
+            if not zero_product_overlap:
+                score += 0.22
         elif c_brands:
             score -= 0.65
             brand_conflict = True
@@ -505,8 +653,8 @@ def score_product_photo_candidate(
             brand_conflict = True
             reasons.append(f"Marke fehlt ({', '.join(sorted(q_brands))})")
 
-    explicit_expected = detect_container_kind(query, apply_defaults=False)
-    expected_container = explicit_expected or detect_container_kind(query, apply_defaults=True)
+    explicit_expected = detect_container_kind(cleaned_query, apply_defaults=False)
+    expected_container = explicit_expected or detect_container_kind(cleaned_query, apply_defaults=True)
     actual_container = detect_container_kind(f"{candidate_title} {candidate_packaging}")
     is_coconut_milk = any(tok in q_low for tok in ("kokosmilch", "kokosnuss-milch", "kokosnussmilch"))
     coconut_can_carton_ok = (
@@ -514,7 +662,7 @@ def score_product_photo_candidate(
         and not explicit_expected
         and ((expected_container == "can" and actual_container == "carton") or (expected_container == "carton" and actual_container == "can"))
     )
-    if expected_container:
+    if not non_food_mismatch and expected_container:
         if actual_container == expected_container:
             score += 0.16
         elif actual_container and actual_container != expected_container and not coconut_can_carton_ok:
@@ -524,7 +672,7 @@ def score_product_photo_candidate(
             expected_lbl = CONTAINER_LABELS_DE.get(expected_container, expected_container)
             reasons.append(f"Verpackungskonflikt ({actual_lbl} statt {expected_lbl})")
 
-    if "tomatenmark" in q_low and expected_container == "tube":
+    if not non_food_mismatch and "tomatenmark" in q_low and expected_container == "tube":
         if any(bad in cand_low for bad in _LIQUID_TOMATO_CONFLICTS):
             score -= 0.60
             container_conflict = True
@@ -537,7 +685,9 @@ def score_product_photo_candidate(
 
     clamped = round(max(0.0, min(1.0, score)), 3)
     auto_verify = (
-        source != "searxng"
+        not non_food_mismatch
+        and not zero_product_overlap
+        and source != "searxng"
         and clamped >= 0.78
         and not brand_conflict
         and not container_conflict
@@ -546,6 +696,7 @@ def score_product_photo_candidate(
         "score": clamped,
         "brand_conflict": brand_conflict,
         "container_conflict": container_conflict,
+        "non_food_mismatch": non_food_mismatch,
         "auto_verify": auto_verify,
         "expected_container": expected_container,
         "actual_container": actual_container,

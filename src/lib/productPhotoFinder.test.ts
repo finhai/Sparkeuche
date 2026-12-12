@@ -221,3 +221,41 @@ test('autoAssociatePhotoForProduct resolves Gut & Günstig Kokosnuss-Milch fettr
   assert.equal(found.photoVerified, true);
 });
 
+test('autoAssociatePhotoForProduct and searchClientPhotoCandidates reject Müller-Licht LED bulbs for food items', async () => {
+  const mockFetch = (async (input: string | URL) => {
+    const url = String(input);
+    if (url.includes('openfoodfacts.org/cgi/search.pl')) {
+      return new Response(
+        JSON.stringify({
+          products: [
+            {
+              code: '4018412345678',
+              product_name_de: 'Müller-Licht LED Birne E27 806 Lumen',
+              brands: 'Müller-Licht',
+              packaging: 'Karton',
+              quantity: '1 Stk.',
+              image_front_small_url: 'https://products.dm-static.com/images/mueller-licht-led-e27.jpg',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ products: [] }), { status: 200 });
+  }) as unknown as typeof fetch;
+
+  const cands = await searchClientPhotoCandidates('Müller MÖZZARELLI 0,89 € x', {
+    localOnlyStrict: false,
+    fetchImpl: mockFetch,
+  });
+  assert.ok(!cands.some((c) => (c.imageUrl || '').includes('dm-static.com') || /m[üu]ller[-\s]?licht/i.test(c.title)));
+
+  const associated = await autoAssociatePhotoForProduct('Müller MÖZZARELLI 0,89 € x', {
+    localOnlyStrict: false,
+    fetchImpl: mockFetch,
+  });
+  assert.equal(associated.imageUrl, '/product-photos/cheese_wedge.jpg');
+  assert.equal(associated.source, 'studio');
+});
+
+

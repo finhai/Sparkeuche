@@ -21,6 +21,8 @@ import subprocess
 from typing import Any
 from urllib.parse import urlparse
 
+from db.inventory_repo import sanitize_amount_label
+from services.ingredient_icons import sanitize_product_name
 from services.receipt_enhance import (
     sanitize_excluded_note,
     sanitize_receipt_store,
@@ -154,9 +156,9 @@ _FRESH_RE = re.compile(
 
 _CHILLED_RE = re.compile(
     r"\b(?:milch|h-milch|haferdrink|sojadrink|mandeldrink|joghurt|quark|sahne|schlagsahne|"
-    r"crème|creme\s*fraiche|schmand|butter|margarine|käse|gouda|mozzarella|frischkäse|"
+    r"crème|creme\s*fraiche|schmand|butter|margarine|käse|gouda|mozzarella|m[öo]zzarelli|frischkäse|"
     r"parmesan|emmentaler|feta|tofu|fleisch|hähnchen|hühnchen|pute|rind|schwein|hack|"
-    r"wurst|schinken|salami|lachs|fisch|ei\b|eier|freiland)\b",
+    r"wurst|schinken|speck|bacon|salami|lachs|fisch|ei\b|eier|freiland)\b",
     re.IGNORECASE,
 )
 
@@ -166,7 +168,8 @@ _ASIA_RE = re.compile(
 )
 
 _FROZEN_RE = re.compile(
-    r"\b(?:tiefkühl|\btk\b|pizza|pommes|beeren\s*mix|spinat\s*tk|erbsen\s*tk|fischstäbchen|gyoza)\b",
+    r"\b(?:tiefkühl|\btk\b|pizza|pommes|beeren\s*mix|spinat\s*tk|erbsen\s*tk|fischstäbchen|gyoza|"
+    r"joghurt\s*eis|joghurteis|fruchteis|milcheis|speiseeis|eiscreme)\b",
     re.IGNORECASE,
 )
 
@@ -185,7 +188,8 @@ def expand_receipt_abbreviations(raw_name: str) -> str:
     name = re.sub(r"^[•·\-_*]+\s*", "", name).strip()
     for pattern, repl in _ABBREVIATION_RULES:
         name = pattern.sub(repl, name)
-    return re.sub(r"\s{2,}", " ", name).strip()
+    normalized = re.sub(r"\s{2,}", " ", name).strip()
+    return sanitize_product_name(normalized) or normalized
 
 
 def _extract_pack_amount(name: str) -> str:
@@ -276,6 +280,16 @@ def _extract_trailing_price_line(line: str) -> dict[str, Any] | None:
     if lead_qty:
         inline_qty = float(int(lead_qty.group(1)))
         item_text = lead_qty.group(2).strip()
+    inline_unit_tail = re.search(r"\s+\d{1,4}[.,]\d{2}\s*(?:€|eur|euro)\s*[x×*]\s*(\d{1,2})?\s*$", item_text, re.IGNORECASE)
+    if inline_unit_tail:
+        if inline_qty is None and inline_unit_tail.group(1):
+            parsed_q = int(inline_unit_tail.group(1))
+            if 1 <= parsed_q <= 99:
+                inline_qty = float(parsed_q)
+        item_text = item_text[: inline_unit_tail.start()].strip()
+    item_text = sanitize_product_name(item_text) or item_text
+    if len(item_text) < 2:
+        return None
     return {"item_text": item_text, "price_eur": price_eur, "inline_qty": inline_qty}
 
 
@@ -404,6 +418,7 @@ def parse_german_receipt_text(
             else (pending_qty["quantity"] if pending_qty else 1.0)
         )
         effective_amount = (pending_qty["amount_hint"] if pending_qty and pending_qty["amount_hint"] else amount)
+        effective_amount = sanitize_amount_label(effective_amount, fallback_name=expanded) or "1 Stk."
         pending_qty = None
 
         items.append(
