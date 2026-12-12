@@ -306,8 +306,16 @@ export type MealSlotIconKey =
   | 'apple'
   | 'flame'
   | 'clock';
-export type DayScheduleType = 'workday' | 'free' | 'homeoffice' | 'shift_busy';
-export type ShiftPreset = 'standard' | 'early_shift' | 'late_shift' | 'night_shift' | 'custom';
+export type DayScheduleType = 'workday' | 'free' | 'homeoffice' | 'shift_busy' | 'flexible_focus';
+export type ShiftPreset =
+  | 'standard'
+  | 'flexible_focus'
+  | 'homeoffice_hybrid'
+  | 'part_time'
+  | 'early_shift'
+  | 'late_shift'
+  | 'night_shift'
+  | 'custom';
 
 export interface NutrientProfile {
   protein: 'low' | 'medium' | 'high';
@@ -466,6 +474,34 @@ export interface MealPlanDay {
   dailyNutrientSummary?: DailyNutrientSummary;
 }
 
+export type PlanStapleStatus = 'stocked' | 'buy_offer_now' | 'waiting_for_offer';
+
+export interface PlanStapleAdvisory {
+  ruleId: string;
+  name: string;
+  defaultAmount: string;
+  category: InventoryCategory;
+  preferredStore?: string;
+  currentQuantity: number;
+  minQuantity: number;
+  missingQuantity: number;
+  status: PlanStapleStatus;
+  offerMatch?: {
+    store: string;
+    product: string;
+    price: number;
+    originalPrice?: number;
+    discountPct: number;
+    unit: string;
+    isFavoriteStore?: boolean;
+    distanceKm?: number;
+    distanceIsStale?: boolean;
+    isStaleOffer?: boolean;
+    isCheapOffer: boolean;
+  };
+  reason: string;
+}
+
 export interface MealPlan {
   weekKey: string;
   weekSummary: string;
@@ -477,6 +513,11 @@ export interface MealPlan {
   slotConfigs?: MealSlotConfig[];
   generatedAt?: string;
   usedOfferCount?: number;
+  stapleAdvisories?: PlanStapleAdvisory[];
+  strictCheapOffersOnly?: boolean;
+  lifePreset?: ShiftPreset;
+  focusBatchMode?: boolean;
+  tightBudgetMode?: boolean;
 }
 
 export interface MealPlanChatMessage {

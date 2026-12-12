@@ -11,6 +11,7 @@ import type {
   MealPlan,
   MealPlanChatMessage,
   MealPlanDay,
+  StapleRule,
   UserPreferences,
   WeeklyOffer,
 } from './types';
@@ -33,6 +34,7 @@ export interface WeekPlanChatContextInput {
   excludedRules: ExcludedRule[];
   calendarDays: CalendarDayEntry[];
   cookedComponents: CookedComponent[];
+  stapleRules?: StapleRule[];
 }
 
 function buildSmartLocalPlanFallback(
@@ -125,6 +127,7 @@ function buildSmartLocalPlanFallback(
       preferences: ctx.preferences,
       excludedRules: ctx.excludedRules,
       cookedComponents: ctx.cookedComponents,
+      stapleRules: ctx.stapleRules,
       todayIso: ctx.todayIso,
     });
     return {

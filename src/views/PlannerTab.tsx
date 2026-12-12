@@ -47,7 +47,7 @@ import {
   resolveDayScheduleType,
 } from '../lib/plannerLogic';
 import { QUICK_SNACK_PRESETS, type QuickSnackPreset } from '../lib/seedData';
-import { getStorePlaceMeta } from '../lib/smartPlanner';
+import { evaluatePlanStapleAdvisories, getStorePlaceMeta } from '../lib/smartPlanner';
 import {
   addDaysIso,
   isExclusionActiveOn,
@@ -72,6 +72,7 @@ import type {
   ShoppingItem,
   ShoppingPriority,
   SortDirection,
+  StapleRule,
   StorePlaceMeta,
   UserPreferences,
   WeeklyOffer,
@@ -152,6 +153,8 @@ interface PlannerTabProps {
   todayIso?: string;
   inventory?: InventoryItem[];
   cookedComponents?: CookedComponent[];
+  stapleRules?: StapleRule[];
+  onAddStapleRule?: (rule: Omit<StapleRule, 'id'>) => void;
   preferences?: UserPreferences;
   calendarDays?: CalendarDayEntry[];
   onOpenCalendar?: () => void;
@@ -219,6 +222,8 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
   todayIso = new Date().toISOString().slice(0, 10),
   inventory = [],
   cookedComponents = [],
+  stapleRules = [],
+  onAddStapleRule,
   preferences,
   calendarDays = [],
   onOpenCalendar,
@@ -263,6 +268,31 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
   const [quickSlotByDay, setQuickSlotByDay] = useState<Record<number, string>>({});
   const [openQuickAddDay, setOpenQuickAddDay] = useState<number | null>(null);
   const [calendarSyncedFeedback, setCalendarSyncedFeedback] = useState(false);
+  const [showAddStaple, setShowAddStaple] = useState(false);
+  const [stapleNameInput, setStapleNameInput] = useState('');
+  const [stapleAmountInput, setStapleAmountInput] = useState('1 Packung');
+
+  const liveStapleAdvisories = useMemo(() => {
+    if (stapleRules.length > 0 && preferences) {
+      return evaluatePlanStapleAdvisories({
+        stapleRules,
+        inventory,
+        offers,
+        preferences,
+        todayIso,
+        strictCheapOffersOnly: mealPlan.strictCheapOffersOnly ?? true,
+      });
+    }
+    return mealPlan.stapleAdvisories ?? [];
+  }, [
+    stapleRules,
+    inventory,
+    offers,
+    preferences,
+    todayIso,
+    mealPlan.strictCheapOffersOnly,
+    mealPlan.stapleAdvisories,
+  ]);
 
   const activeMealSlots = useMemo(
     () =>
@@ -778,6 +808,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
               excludedRules={excludedRules}
               calendarDays={calendarDays}
               cookedComponents={cookedComponents}
+              stapleRules={stapleRules}
               onGenerateAndApply={onApplyGuidedPlan}
               onUpdateStorePlace={onUpdateStorePlace}
             />
@@ -855,6 +886,197 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
               </div>
             ) : null}
           </div>
+
+          {(liveStapleAdvisories.length > 0 || onAddStapleRule) && (() => {
+            const waitingItems = liveStapleAdvisories.filter((a) => a.status === 'waiting_for_offer');
+            const offerItems = liveStapleAdvisories.filter((a) => a.status === 'buy_offer_now');
+            const stockedItems = liveStapleAdvisories.filter((a) => a.status === 'stocked');
+            const isOnShoppingList = (name: string) => {
+              const needle = name.trim().toLowerCase();
+              return shoppingList.some((s) => {
+                if (s.checked) return false;
+                const hay = s.item.toLowerCase();
+                return hay.includes(needle) || needle.includes(s.baseItem.toLowerCase());
+              });
+            };
+            return (
+              <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-[#F5EFF3]">
+                      Grundzutaten &amp; Angebots-Wache
+                    </h2>
+                    <p className="text-xs text-[#A896A3] mt-0.5">
+                      Fehlende Basis-Vorräte werden nur bei echtem Spar-Angebot eingeplant. Wo wir noch warten, kannst du jederzeit mit 1 Klick manuell nachkaufen.
+                    </p>
+                  </div>
+                  {onAddStapleRule && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAddStaple((v) => !v)}
+                      className="h-8 px-2.5 inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                      Grundzutat merken
+                    </button>
+                  )}
+                </div>
+
+                {showAddStaple && onAddStapleRule && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const clean = stapleNameInput.trim();
+                      if (!clean) return;
+                      onAddStapleRule({
+                        name: clean,
+                        minQuantity: 1,
+                        defaultAmount: stapleAmountInput.trim() || '1 Packung',
+                        category: 'Trocken & Konserven',
+                        preferredStore: storeOptions[0] ?? 'Aldi Süd',
+                        enabled: true,
+                      });
+                      setStapleNameInput('');
+                      setShowAddStaple(false);
+                    }}
+                    className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[#F5EFF3]/[0.08]"
+                  >
+                    <input
+                      type="text"
+                      value={stapleNameInput}
+                      onChange={(e) => setStapleNameInput(e.target.value)}
+                      placeholder="z. B. Olivenöl, Haferflocken, Jasminreis …"
+                      className="flex-1 min-w-[170px] h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
+                    />
+                    <input
+                      type="text"
+                      value={stapleAmountInput}
+                      onChange={(e) => setStapleAmountInput(e.target.value)}
+                      placeholder="Menge"
+                      className="w-28 h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+                    />
+                    <button
+                      type="submit"
+                      className="h-8 px-3 rounded-md bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] cursor-pointer"
+                    >
+                      Speichern
+                    </button>
+                  </form>
+                )}
+
+                {(offerItems.length > 0 || waitingItems.length > 0) && (
+                  <ul className="divide-y divide-[#F5EFF3]/[0.08] border-t border-[#F5EFF3]/[0.08]">
+                    {offerItems.map((adv) => {
+                      const listed = isOnShoppingList(adv.name);
+                      const targetStore =
+                        adv.offerMatch?.store || adv.preferredStore || storeOptions[0] || 'Beliebig';
+                      return (
+                        <li
+                          key={adv.ruleId}
+                          className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2 tabular-nums">
+                              <span className="font-semibold text-[#F5EFF3]">{adv.name}</span>
+                              <span className="text-[#6EC494] font-medium">
+                                Jetzt günstig im Angebot
+                              </span>
+                              <span className="text-[#A896A3]">
+                                Vorrat {adv.currentQuantity}/{adv.minQuantity} · {adv.defaultAmount}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-[#CFC1CB]">{adv.reason}</p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={listed}
+                            onClick={() => {
+                              onAddShoppingItem(
+                                `${adv.name}${adv.offerMatch?.unit ? ` (${adv.offerMatch.unit})` : ''}`,
+                                targetStore,
+                                {
+                                  category: adv.category,
+                                  offerPrice: adv.offerMatch?.price,
+                                  note: `Grundvorrat-Angebot (${adv.offerMatch?.discountPct ? `−${adv.offerMatch.discountPct}%` : 'Aktion'})`,
+                                }
+                              );
+                              markDayAdded(`staple-${adv.ruleId}`);
+                            }}
+                            className={`h-8 px-2.5 rounded-md border text-xs font-medium inline-flex items-center gap-1 shrink-0 ${
+                              listed || addedDayKeys[`staple-${adv.ruleId}`]
+                                ? 'bg-[#18121B] border-[#6EC494]/35 text-[#6EC494]'
+                                : 'bg-[#241B28] border-[#6EC494]/45 hover:bg-[#6EC494]/15 text-[#6EC494] cursor-pointer'
+                            }`}
+                          >
+                            <ShoppingCart className="w-3 h-3" />
+                            {listed || addedDayKeys[`staple-${adv.ruleId}`]
+                              ? 'Auf Liste ✓'
+                              : '+ Angebot auf Liste'}
+                          </button>
+                        </li>
+                      );
+                    })}
+
+                    {waitingItems.map((adv) => {
+                      const listed = isOnShoppingList(adv.name);
+                      const fallbackStore =
+                        adv.offerMatch?.store || adv.preferredStore || storeOptions[0] || 'Beliebig';
+                      return (
+                        <li
+                          key={adv.ruleId}
+                          className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2 tabular-nums">
+                              <span className="font-semibold text-[#F5EFF3]">{adv.name}</span>
+                              <span className="text-[#E4B45C] font-medium">
+                                Wartet auf Angebot
+                              </span>
+                              <span className="text-[#A896A3]">
+                                Vorrat {adv.currentQuantity}/{adv.minQuantity} · {adv.defaultAmount}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-[#CFC1CB]">{adv.reason}</p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={listed}
+                            onClick={() => {
+                              onAddShoppingItem(adv.name, fallbackStore, {
+                                category: adv.category,
+                                priority: 'normal',
+                                note: 'Grundvorrat (manuell statt auf Angebot zu warten)',
+                              });
+                              markDayAdded(`staple-${adv.ruleId}`);
+                            }}
+                            className={`h-8 px-2.5 rounded-md border text-xs font-medium inline-flex items-center gap-1 shrink-0 ${
+                              listed || addedDayKeys[`staple-${adv.ruleId}`]
+                                ? 'bg-[#18121B] border-[#6EC494]/35 text-[#6EC494]'
+                                : 'bg-[#241B28] border-[#F5EFF3]/15 hover:border-[#E4B45C]/60 text-[#F5EFF3] cursor-pointer'
+                            }`}
+                          >
+                            <Plus className="w-3 h-3 text-[#E4B45C]" />
+                            {listed || addedDayKeys[`staple-${adv.ruleId}`]
+                              ? 'Auf Liste ✓'
+                              : 'Trotzdem auf Liste'}
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+
+                {stockedItems.length > 0 && (
+                  <p className="text-[11px] text-[#A896A3] pt-1 border-t border-[#F5EFF3]/[0.06] tabular-nums">
+                    <span className="text-[#6EC494] font-medium">Vorrätig: </span>
+                    {stockedItems
+                      .map((a) => `${a.name} (${a.currentQuantity}/${a.minQuantity})`)
+                      .join(' · ')}
+                  </p>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-medium text-[#A896A3]">Tagesübersicht &amp; Aktionen</span>
@@ -1033,9 +1255,11 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                           className={`px-2 py-0.5 rounded-md text-[11px] font-medium border ${
                             resolvedSchedule === 'free' || resolvedSchedule === 'homeoffice'
                               ? 'bg-[#6EC494]/10 border-[#6EC494]/35 text-[#6EC494]'
-                              : resolvedSchedule === 'shift_busy'
-                                ? 'bg-[#818CF8]/10 border-[#818CF8]/35 text-[#A5B4FC]'
-                                : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                              : resolvedSchedule === 'flexible_focus'
+                                ? 'bg-[#C94B82]/12 border-[#C94B82]/40 text-[#F092BA]'
+                                : resolvedSchedule === 'shift_busy'
+                                  ? 'bg-[#818CF8]/10 border-[#818CF8]/35 text-[#A5B4FC]'
+                                  : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
                           }`}
                         >
                           {scheduleMeta?.label ?? 'Arbeitstag'}

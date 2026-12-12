@@ -116,8 +116,23 @@ export const SHIFT_PRESET_META: Array<{
 }> = [
   {
     preset: 'standard',
-    label: 'Standard (Mo–Fr Arbeit)',
+    label: 'Vollzeit (Mo–Fr Arbeit)',
     hint: 'Mo–Fr Arbeitstag (mittags schnell), Sa–So frei (mehr Zeit zum Kochen).',
+  },
+  {
+    preset: 'flexible_focus',
+    label: 'Viel Zeit / Jobsuche & Fokus',
+    hint: 'Ideal bei Jobsuche, Projektarbeit oder Software-Entwicklung: entspannt frisch kochen, maximal sparsam & nährstoffreich.',
+  },
+  {
+    preset: 'homeoffice_hybrid',
+    label: 'Homeoffice / Studium',
+    hint: 'Flexibel von zu Hause: mittags frische Küche möglich, abends ausgewogen.',
+  },
+  {
+    preset: 'part_time',
+    label: 'Teilzeit (Mo–Mi Arbeit)',
+    hint: 'Halbe Woche getaktet (Mo–Mi schnell), Do–So viel Zeit zum Kochen & Vorkochen.',
   },
   {
     preset: 'early_shift',
@@ -137,12 +152,51 @@ export const SHIFT_PRESET_META: Array<{
   {
     preset: 'custom',
     label: 'Individuell',
-    hint: 'Wochentage einzeln zwischen Arbeit, Homeoffice, Schicht & Frei festlegen.',
+    hint: 'Wochentage einzeln zwischen Arbeit, Homeoffice, Viel Zeit/Fokus, Schicht & Frei festlegen.',
   },
 ];
 
 export function buildWorkScheduleForPreset(preset: ShiftPreset): WorkScheduleConfig {
   switch (preset) {
+    case 'flexible_focus':
+      return {
+        preset,
+        weekdayTypes: {
+          '1': 'flexible_focus',
+          '2': 'flexible_focus',
+          '3': 'flexible_focus',
+          '4': 'flexible_focus',
+          '5': 'flexible_focus',
+          '6': 'free',
+          '7': 'free',
+        },
+      };
+    case 'homeoffice_hybrid':
+      return {
+        preset,
+        weekdayTypes: {
+          '1': 'homeoffice',
+          '2': 'homeoffice',
+          '3': 'homeoffice',
+          '4': 'homeoffice',
+          '5': 'homeoffice',
+          '6': 'free',
+          '7': 'free',
+        },
+      };
+    case 'part_time':
+      return {
+        preset,
+        weekdayTypes: {
+          '1': 'workday',
+          '2': 'workday',
+          '3': 'workday',
+          '4': 'free',
+          '5': 'free',
+          '6': 'free',
+          '7': 'free',
+        },
+      };
     case 'early_shift':
       return {
         preset,
@@ -206,6 +260,7 @@ export const DAY_SCHEDULE_LABELS: Record<DayScheduleType, { label: string; short
   workday: { label: 'Arbeitstag', short: 'Arbeit' },
   free: { label: 'Frei / Wochenende', short: 'Frei' },
   homeoffice: { label: 'Homeoffice', short: 'Homeoffice' },
+  flexible_focus: { label: 'Viel Zeit / Fokus-Tag', short: 'Viel Zeit' },
   shift_busy: { label: 'Schicht / Wenig Zeit', short: 'Schicht' },
 };
 
@@ -263,6 +318,74 @@ export function isOfferStale(offer: WeeklyOffer, todayIso: string, staleAfterDay
     }
   }
   return false;
+}
+
+const DRY_STAPLE_RE =
+  /(reis|pasta|spaghetti|nudel|ramen|udon|soba|linse|bohne|kichererbse|dose|passata|tomatenmark|kokosmilch|haferdrink|hafermilch|pflanzendrink|sojadrink|mandeldrink|h-milch|mehl|haferflocken|öl|olivenöl|sesamöl|chiliöl|sojasauce|sojasoße|sriracha|teriyaki|essig|gewürz|currypaste|miso|gochujang|erdnussbutter|kaffee|tee|brühe|zucker|salz|thunfisch|pesto|glas|konserve|wrap|knäckebrot)/i;
+
+const FROZEN_OFFER_RE = /(tiefkühl|\btk\b|gyoza|dumpling|edamame|pizza|spinat.*tk|tk.*|beeren.*tk|gefroren)/i;
+
+export function evaluateCheapOffer(
+  offer: WeeklyOffer,
+  todayIso: string,
+  strategy?: StockUpStrategy,
+  staleAfterDays = 7
+): { isCheap: boolean; discountPct: number; isStale: boolean; reason: string } {
+  const isStale = isOfferStale(offer, todayIso, staleAfterDays);
+  const discountPct =
+    offer.originalPrice && offer.originalPrice > offer.price
+      ? Math.round(((offer.originalPrice - offer.price) / offer.originalPrice) * 100)
+      : 0;
+  if (isStale) {
+    return {
+      isCheap: false,
+      discountPct,
+      isStale: true,
+      reason: 'Angebot abgelaufen/veraltet',
+    };
+  }
+
+  const text = `${offer.product} ${offer.unit} ${offer.note ?? ''} ${(offer.tags ?? []).join(' ')}`;
+  const isDry = DRY_STAPLE_RE.test(text) && !FROZEN_OFFER_RE.test(text);
+  const minRequired = isDry
+    ? Math.max(15, strategy?.minDryDiscountPercent ?? 20)
+    : Math.max(20, strategy?.minFreshDiscountPercent ?? 30);
+  const hasPromoTag = /sale|aktion|knüller|super|spar|deal/i.test(offer.saleLabel ?? '');
+
+  if (discountPct >= minRequired) {
+    return {
+      isCheap: true,
+      discountPct,
+      isStale: false,
+      reason: `−${discountPct}% Rabatt (günstiges Angebot)`,
+    };
+  }
+  if (hasPromoTag && offer.price <= 2.49) {
+    return {
+      isCheap: true,
+      discountPct,
+      isStale: false,
+      reason: `${offer.saleLabel} · günstiger Aktionspreis`,
+    };
+  }
+  if (isDry && offer.price > 0 && offer.price <= 1.19) {
+    return {
+      isCheap: true,
+      discountPct,
+      isStale: false,
+      reason: `Niedrigpreis (${offer.price.toFixed(2).replace('.', ',')} €)`,
+    };
+  }
+
+  return {
+    isCheap: false,
+    discountPct,
+    isStale: false,
+    reason:
+      discountPct > 0
+        ? `Nur −${discountPct}% (unter Spar-Schwelle von ${minRequired}%)`
+        : 'Regulärer Preis / kein starker Rabatt',
+  };
 }
 
 export const CONTAINER_PRESETS: Array<{ label: string; volumeMl: number }> = [
@@ -531,11 +654,6 @@ export function collectThawReminders(
   }
   return reminders.sort((a, b) => a.thawOnIso.localeCompare(b.thawOnIso));
 }
-
-const DRY_STAPLE_RE =
-  /(reis|pasta|spaghetti|nudel|ramen|udon|soba|linse|bohne|kichererbse|dose|passata|tomatenmark|kokosmilch|mehl|haferflocken|öl|olivenöl|sesamöl|chiliöl|sojasauce|sojasoße|sriracha|teriyaki|essig|gewürz|currypaste|miso|gochujang|erdnussbutter|kaffee|tee|brühe|zucker|salz|thunfisch|pesto|glas|konserve|wrap|knäckebrot)/i;
-
-const FROZEN_OFFER_RE = /(tiefkühl|\btk\b|gyoza|dumpling|edamame|pizza|spinat.*tk|tk.*|beeren.*tk|gefroren)/i;
 
 export interface TriagedStockOffer {
   offer: WeeklyOffer;

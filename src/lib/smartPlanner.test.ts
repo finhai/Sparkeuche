@@ -5,12 +5,17 @@ import {
   applyMealPlanToCalendarDays,
   computeDailyNutrientSummary,
   createQuickMealSlot,
+  evaluatePlanStapleAdvisories,
   generateGuidedMealPlan,
   normalizeLegacyMealPlan,
   rankOfferCandidatesForIngredient,
   recomputeDayFromSlots,
 } from './smartPlanner';
-import { buildWorkScheduleForPreset, DEFAULT_MEAL_SLOTS } from './plannerLogic';
+import {
+  buildWorkScheduleForPreset,
+  DEFAULT_MEAL_SLOTS,
+  evaluateCheapOffer,
+} from './plannerLogic';
 import { buildScopedIcsContent, buildUpcomingCalendarEvents } from './calendarSync';
 import {
   createInitialState,
@@ -18,7 +23,7 @@ import {
   RECIPE_CATALOG,
   REFERENCE_TODAY_ISO,
 } from './seedData';
-import type { CalendarDayEntry, StorePlaceMeta, WeeklyOffer } from './types';
+import type { CalendarDayEntry, StapleRule, StorePlaceMeta, WeeklyOffer } from './types';
 
 const TODAY_ISO = REFERENCE_TODAY_ISO;
 
@@ -363,4 +368,149 @@ test('normalizeLegacyMealPlan converts raw markdown weekSummary and blank days i
   assert.equal(tuesday.servings, 2);
   assert.equal(tuesday.storeHint, 'Aldi');
 });
+
+test('evaluateCheapOffer distinguishes active bargains from full-price and stale offers', () => {
+  const initial = createInitialState();
+  const strategy = initial.preferences.stockUpStrategy;
+
+  const bargain: WeeklyOffer = {
+    id: 'off-bargain',
+    store: 'Aldi Süd',
+    product: 'Barilla Spaghetti',
+    price: 0.99,
+    originalPrice: 1.99,
+    unit: '500 g',
+    basePrice: '1,98 €/kg',
+    validUntil: '2026-12-13',
+    offerCategory: 'Kochen',
+    weekKey: '2026-W50',
+  };
+  const regularPrice: WeeklyOffer = {
+    id: 'off-regular',
+    store: 'Rewe',
+    product: 'Natives Olivenöl Extra',
+    price: 7.49,
+    unit: '750 ml',
+    basePrice: '9,99 €/l',
+    validUntil: '2026-12-13',
+    offerCategory: 'Kochen',
+    weekKey: '2026-W50',
+  };
+  const staleDeal: WeeklyOffer = {
+    ...bargain,
+    id: 'off-stale',
+    validUntil: '2026-11-20',
+  };
+
+  const bargainEval = evaluateCheapOffer(bargain, TODAY_ISO, strategy, 7);
+  assert.equal(bargainEval.isCheap, true);
+  assert.equal(bargainEval.isStale, false);
+  assert.equal(bargainEval.discountPct, 50);
+
+  const regularEval = evaluateCheapOffer(regularPrice, TODAY_ISO, strategy, 7);
+  assert.equal(regularEval.isCheap, false);
+  assert.equal(regularEval.isStale, false);
+
+  const staleEval = evaluateCheapOffer(staleDeal, TODAY_ISO, strategy, 7);
+  assert.equal(staleEval.isCheap, false);
+  assert.equal(staleEval.isStale, true);
+});
+
+test('evaluatePlanStapleAdvisories detects stocked, synonym cheap offers, and waiting-for-offer staples', () => {
+  const initial = createInitialState();
+  const rules: StapleRule[] = [
+    ...(initial.stapleRules ?? []),
+    {
+      id: 'staple-olive-test',
+      name: 'Olivenöl',
+      minQuantity: 1,
+      defaultAmount: '1 Flasche',
+      category: 'Trocken & Konserven',
+      preferredStore: 'Rewe',
+      enabled: true,
+    },
+  ];
+  const noOliveInventory = initial.inventory.filter((i) => !/olivenöl/i.test(i.name));
+
+  const advisories = evaluatePlanStapleAdvisories({
+    stapleRules: rules,
+    inventory: noOliveInventory,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    todayIso: TODAY_ISO,
+    strictCheapOffersOnly: true,
+  });
+
+  const garlic = advisories.find((a) => a.name === 'Knoblauch');
+  assert.ok(garlic);
+  assert.equal(garlic.status, 'stocked');
+
+  // Seed inventory has Hafermilch at qty 0, while Lidl offers Oatly Haferdrink (-28%)
+  const oatMilk = advisories.find((a) => a.name === 'Hafermilch');
+  assert.ok(oatMilk);
+  assert.equal(oatMilk.status, 'buy_offer_now');
+  assert.equal(oatMilk.offerMatch?.store, 'Lidl');
+
+  // Olivenöl missing with no active cheap offer -> waiting_for_offer with clear manual override hint
+  const oliveOil = advisories.find((a) => a.name === 'Olivenöl');
+  assert.ok(oliveOil);
+  assert.equal(oliveOil.status, 'waiting_for_offer');
+  assert.match(oliveOil.reason, /warten auf ein günstiges Angebot/i);
+  assert.match(oliveOil.reason, /Einkaufsliste/i);
+});
+
+test('generateGuidedMealPlan supports flexible_focus lifestyle, tight budget, and strict cheap staple guard', () => {
+  const initial = createInitialState();
+  const flexSchedule = buildWorkScheduleForPreset('flexible_focus');
+  assert.equal(flexSchedule.weekdayTypes['1'], 'flexible_focus');
+  assert.equal(flexSchedule.weekdayTypes['6'], 'free');
+
+  const rules: StapleRule[] = [
+    ...(initial.stapleRules ?? []),
+    {
+      id: 'staple-olive-wait',
+      name: 'Olivenöl',
+      minQuantity: 1,
+      defaultAmount: '1 Flasche',
+      category: 'Trocken & Konserven',
+      preferredStore: 'Aldi Süd',
+      enabled: true,
+    },
+  ];
+  const inventoryWithoutOlive = initial.inventory.filter((i) => !/olivenöl/i.test(i.name));
+
+  const plan = generateGuidedMealPlan({
+    startDateIso: '2026-12-14', // Monday
+    planDaysCount: 7,
+    planBudgetEur: 28,
+    workSchedule: flexSchedule,
+    calendarDays: [],
+    inventory: inventoryWithoutOlive,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    excludedRules: [],
+    cookedComponents: initial.cookedComponents,
+    stapleRules: rules,
+    todayIso: '2026-12-14',
+    goals: {
+      strictCheapOffersOnly: true,
+      tightBudgetMode: true,
+      focusBatchMode: true,
+    },
+  });
+
+  assert.equal(plan.lifePreset, 'flexible_focus');
+  assert.equal(plan.strictCheapOffersOnly, true);
+  assert.equal(plan.tightBudgetMode, true);
+  assert.equal(plan.focusBatchMode, true);
+  assert.equal(plan.days[0].scheduleType, 'flexible_focus');
+  assert.equal(plan.days[5].scheduleType, 'free');
+
+  assert.ok(Array.isArray(plan.stapleAdvisories));
+  assert.ok(
+    plan.stapleAdvisories?.some((a) => a.name === 'Olivenöl' && a.status === 'waiting_for_offer')
+  );
+  assert.match(plan.weekSummary, /Grundzutat.*warten auf.*Angebot/i);
+});
+
 

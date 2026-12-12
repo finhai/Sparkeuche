@@ -5,6 +5,7 @@ import {
   DAY_SCHEDULE_LABELS,
   DEFAULT_MEAL_SLOTS,
   DEFAULT_WORK_SCHEDULE,
+  evaluateCheapOffer,
   isOfferStale,
   resolveDayScheduleType,
 } from './plannerLogic';
@@ -25,7 +26,9 @@ import type {
   MealSlotType,
   NutrientProfile,
   PlannedMealSlot,
+  PlanStapleAdvisory,
   RecipeCard,
+  StapleRule,
   StorePlaceMeta,
   UserPreferences,
   WeeklyOffer,
@@ -135,6 +138,38 @@ export function getStorePlaceMeta(
   );
 }
 
+const INGREDIENT_SYNONYM_GROUPS: Array<[RegExp, string[]]> = [
+  [/hafermilch|haferdrink/i, ['hafermilch', 'haferdrink']],
+  [/\bpasta\b|\bspaghetti\b|\bpenne\b|\bnudeln?\b/i, ['pasta', 'spaghetti', 'penne', 'fusilli']],
+  [/passierte\s+tomaten|passata/i, ['passierte tomaten', 'passata']],
+  [/speisequark|quark/i, ['speisequark', 'quark']],
+];
+
+function matchesWithSynonyms(targetName: string, candidateText: string): boolean {
+  const ingLow = targetName
+    .toLowerCase()
+    .replace(/\(.*?\)/g, '')
+    .trim();
+  const candLow = candidateText.toLowerCase();
+  const tokens = ingLow
+    .split(/[\s,/+-]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 3);
+  if (
+    candLow.includes(ingLow) ||
+    ingLow.includes(candLow) ||
+    tokens.some((tok) => candLow.includes(tok))
+  ) {
+    return true;
+  }
+  for (const [rx, variants] of INGREDIENT_SYNONYM_GROUPS) {
+    if (rx.test(ingLow) && variants.some((v) => candLow.includes(v))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function rankOfferCandidatesForIngredient(
   ingredientName: string,
   offers: WeeklyOffer[],
@@ -159,12 +194,7 @@ export function rankOfferCandidatesForIngredient(
     if (selectedStores.length > 0 && !selectedStores.some((s) => storeMatches(offer.store, s))) {
       continue;
     }
-    const prodLow = offer.product.toLowerCase();
-    const matched =
-      prodLow.includes(ingLow) ||
-      ingLow.includes(prodLow) ||
-      tokens.some((tok) => prodLow.includes(tok));
-    if (!matched) continue;
+    if (!matchesWithSynonyms(ingredientName, offer.product)) continue;
 
     const place = getStorePlaceMeta(offer.store, storePlaces);
     const staleOffer = isOfferStale(offer, todayIso, staleAfterDays);
@@ -201,17 +231,153 @@ export function rankOfferCandidatesForIngredient(
 }
 
 function findPantryItemMatch(ingredientName: string, inventory: InventoryItem[]): InventoryItem | undefined {
-  const ingLow = ingredientName
-    .toLowerCase()
-    .replace(/\(.*?\)/g, '')
-    .trim();
-  const tokens = ingLow.split(/[\s,/+-]+/).filter((t) => t.length >= 3);
   return inventory.find((item) => {
     if (item.quantity <= 0) return false;
-    const nLow = item.name.toLowerCase();
-    if (nLow.includes(ingLow) || ingLow.includes(nLow)) return true;
-    return tokens.some((tok) => nLow.includes(tok));
+    return matchesWithSynonyms(ingredientName, item.name);
   });
+}
+
+export function evaluatePlanStapleAdvisories(params: {
+  stapleRules?: StapleRule[];
+  inventory: InventoryItem[];
+  offers: WeeklyOffer[];
+  preferences: UserPreferences;
+  todayIso: string;
+  strictCheapOffersOnly?: boolean;
+}): PlanStapleAdvisory[] {
+  const {
+    stapleRules = [],
+    inventory,
+    offers,
+    preferences,
+    todayIso,
+    strictCheapOffersOnly = true,
+  } = params;
+
+  const staleAfterDays = preferences.offersStaleAfterDays ?? 7;
+  const activeRules = stapleRules.filter((r) => r.enabled);
+  const advisories: PlanStapleAdvisory[] = [];
+
+  for (const rule of activeRules) {
+    const matchingInv = inventory.filter(
+      (item) => item.quantity > 0 && matchesWithSynonyms(rule.name, item.name)
+    );
+    const currentQuantity = matchingInv.reduce((sum, item) => sum + item.quantity, 0);
+    const missingQuantity = Math.max(0, rule.minQuantity - currentQuantity);
+
+    if (missingQuantity === 0) {
+      advisories.push({
+        ruleId: rule.id,
+        name: rule.name,
+        defaultAmount: rule.defaultAmount,
+        category: rule.category,
+        preferredStore: rule.preferredStore,
+        currentQuantity,
+        minQuantity: rule.minQuantity,
+        missingQuantity: 0,
+        status: 'stocked',
+        reason: `Vorrat vollständig (${currentQuantity}/${rule.minQuantity} vorhanden).`,
+      });
+      continue;
+    }
+
+    const matchingOffers = offers.filter((offer) => {
+      if (offer.offerCategory !== 'Kochen' && offer.offerCategory !== 'Snacks & Getränke') {
+        return false;
+      }
+      if (
+        preferences.selectedStores.length > 0 &&
+        !preferences.selectedStores.some((s) => storeMatches(offer.store, s))
+      ) {
+        return false;
+      }
+      return matchesWithSynonyms(rule.name, offer.product);
+    });
+
+    const rankedCandidates = matchingOffers
+      .map((offer) => {
+        const place = getStorePlaceMeta(offer.store, preferences.storePlaces);
+        const evalRes = evaluateCheapOffer(
+          offer,
+          todayIso,
+          preferences.stockUpStrategy,
+          staleAfterDays
+        );
+        let score = evalRes.isCheap ? 50 : 10;
+        if (evalRes.isStale) score -= 45;
+        score += Math.min(25, evalRes.discountPct * 0.6);
+        score += Math.max(0, 10 - offer.price * 2);
+        if (place.isFavorite) score += 16;
+        if (typeof place.distanceKm === 'number') score -= place.distanceKm * 1.2;
+        return { offer, place, evalRes, score };
+      })
+      .sort((a, b) => b.score - a.score || a.offer.price - b.offer.price);
+
+    const best = rankedCandidates[0];
+    if (best && !best.evalRes.isStale && (best.evalRes.isCheap || !strictCheapOffersOnly)) {
+      const priceText = `${best.offer.price.toFixed(2).replace('.', ',')} €`;
+      advisories.push({
+        ruleId: rule.id,
+        name: rule.name,
+        defaultAmount: rule.defaultAmount,
+        category: rule.category,
+        preferredStore: best.offer.store,
+        currentQuantity,
+        minQuantity: rule.minQuantity,
+        missingQuantity,
+        status: 'buy_offer_now',
+        offerMatch: {
+          store: best.offer.store,
+          product: best.offer.product,
+          price: best.offer.price,
+          originalPrice: best.offer.originalPrice,
+          discountPct: best.evalRes.discountPct,
+          unit: best.offer.unit,
+          isFavoriteStore: best.place.isFavorite,
+          distanceKm: best.place.distanceKm,
+          distanceIsStale: best.place.distanceIsStale,
+          isStaleOffer: best.evalRes.isStale,
+          isCheapOffer: best.evalRes.isCheap,
+        },
+        reason: best.evalRes.isCheap
+          ? `Bestand niedrig (${currentQuantity}/${rule.minQuantity}) · Günstiges Angebot bei ${best.offer.store} (${priceText}${best.evalRes.discountPct > 0 ? `, −${best.evalRes.discountPct}%` : ''}) — jetzt nachkaufen lohnt sich.`
+          : `Bestand niedrig (${currentQuantity}/${rule.minQuantity}) · Angebot bei ${best.offer.store} (${priceText}) eingeplant.`,
+      });
+    } else {
+      const priceHint = best
+        ? `${best.offer.store} hat aktuell „${best.offer.product}“ (${best.offer.price.toFixed(2).replace('.', ',')} € · ${best.evalRes.reason})`
+        : 'aktuell kein Angebot in deinen Märkten';
+      advisories.push({
+        ruleId: rule.id,
+        name: rule.name,
+        defaultAmount: rule.defaultAmount,
+        category: rule.category,
+        preferredStore: best?.offer.store ?? rule.preferredStore,
+        currentQuantity,
+        minQuantity: rule.minQuantity,
+        missingQuantity,
+        status: 'waiting_for_offer',
+        offerMatch: best
+          ? {
+              store: best.offer.store,
+              product: best.offer.product,
+              price: best.offer.price,
+              originalPrice: best.offer.originalPrice,
+              discountPct: best.evalRes.discountPct,
+              unit: best.offer.unit,
+              isFavoriteStore: best.place.isFavorite,
+              distanceKm: best.place.distanceKm,
+              distanceIsStale: best.place.distanceIsStale,
+              isStaleOffer: best.evalRes.isStale,
+              isCheapOffer: false,
+            }
+          : undefined,
+        reason: `Bestand niedrig (${currentQuantity}/${rule.minQuantity}) · ${priceHint} — wir warten auf ein günstiges Angebot (jederzeit per 1 Klick auf die Einkaufsliste setzbar).`,
+      });
+    }
+  }
+
+  return advisories;
 }
 
 function findPantrySubstitution(
@@ -448,6 +614,9 @@ function recipeMatchesDiet(recipe: RecipeCard, diet: string): boolean {
 }
 
 function slotMaxMinutes(slot: MealSlotConfig, scheduleType: DayScheduleType): number {
+  if (scheduleType === 'flexible_focus') {
+    return Math.max(slot.maxFreeDayMinutes, slot.slotType === 'dinner' ? 55 : 35);
+  }
   if (scheduleType === 'free' || scheduleType === 'homeoffice') {
     return slot.maxFreeDayMinutes;
   }
@@ -479,10 +648,18 @@ function buildWhyGoodForSlot(
   const parts: string[] = [];
   const schedLabel = DAY_SCHEDULE_LABELS[scheduleType]?.short ?? 'Tag';
   if (slot.slotType === 'breakfast') {
-    parts.push(`${schedLabel} am Morgen (${recipe.prepTime}): leicht & ohne Stress`);
+    if (scheduleType === 'flexible_focus') {
+      parts.push(`Fokus-Start am Morgen (${recipe.prepTime}): ruhige Grundlage ohne Hektik`);
+    } else {
+      parts.push(`${schedLabel} am Morgen (${recipe.prepTime}): leicht & ohne Stress`);
+    }
   } else if (slot.slotType === 'lunch') {
     if (scheduleType === 'workday' || scheduleType === 'shift_busy') {
       parts.push(`${schedLabel}-Mittag in ${recipe.prepTime}: schnell in der Pause machbar`);
+    } else if (scheduleType === 'flexible_focus') {
+      parts.push(
+        `Viel Zeit / Fokus-Tag (${recipe.prepTime}): frisch & günstig gekocht statt teurem Lieferservice`
+      );
     } else {
       parts.push(`Entspannter ${schedLabel}-Mittag (${recipe.prepTime})`);
     }
@@ -524,6 +701,9 @@ export interface GuidedPlanGoals {
   prioritizeOffersAndFavorites: boolean;
   balanceDailyNutrients: boolean;
   includeBatchLeftovers: boolean;
+  strictCheapOffersOnly: boolean;
+  tightBudgetMode: boolean;
+  focusBatchMode: boolean;
 }
 
 export interface GuidedPlanInput {
@@ -538,6 +718,7 @@ export interface GuidedPlanInput {
   preferences: UserPreferences;
   excludedRules: ExcludedRule[];
   cookedComponents: CookedComponent[];
+  stapleRules?: StapleRule[];
   todayIso: string;
   goals?: Partial<GuidedPlanGoals>;
   avoidTitles?: string[];
@@ -553,12 +734,31 @@ export function generateGuidedMealPlan(input: GuidedPlanInput): MealPlan {
       : DEFAULT_MEAL_SLOTS
   ).filter((s) => s.enabled);
   const workSchedule = input.workSchedule ?? input.preferences.workSchedule ?? DEFAULT_WORK_SCHEDULE;
+  const isFlexibleLifestyle = workSchedule.preset === 'flexible_focus';
   const goals: GuidedPlanGoals = {
     prioritizePantry: input.goals?.prioritizePantry ?? true,
     prioritizeOffersAndFavorites: input.goals?.prioritizeOffersAndFavorites ?? true,
     balanceDailyNutrients: input.goals?.balanceDailyNutrients ?? true,
     includeBatchLeftovers: input.goals?.includeBatchLeftovers ?? Boolean(input.preferences.planLeftovers),
+    strictCheapOffersOnly: input.goals?.strictCheapOffersOnly ?? true,
+    tightBudgetMode: input.goals?.tightBudgetMode ?? (isFlexibleLifestyle || planBudgetEur <= 35),
+    focusBatchMode: input.goals?.focusBatchMode ?? false,
   };
+
+  const stapleAdvisories = evaluatePlanStapleAdvisories({
+    stapleRules: input.stapleRules ?? [],
+    inventory: input.inventory,
+    offers: input.offers,
+    preferences: input.preferences,
+    todayIso: input.todayIso,
+    strictCheapOffersOnly: goals.strictCheapOffersOnly,
+  });
+  const waitingStapleNames = stapleAdvisories
+    .filter((a) => a.status === 'waiting_for_offer')
+    .map((a) => a.name);
+  const cheapOfferStapleNames = stapleAdvisories
+    .filter((a) => a.status === 'buy_offer_now')
+    .map((a) => a.name);
 
   const calByDate = new Map(input.calendarDays.map((c) => [c.dateIso, c]));
   const dislikeTerms = (input.preferences.dislikes || '')
@@ -659,11 +859,31 @@ export function generateGuidedMealPlan(input: GuidedPlanInput): MealPlan {
         else score -= (rec.prepMinutes - maxMin) * 1.4;
 
         // Schedule rule fit
-        const isFree = scheduleType === 'free' || scheduleType === 'homeoffice';
+        const isFree =
+          scheduleType === 'free' ||
+          scheduleType === 'homeoffice' ||
+          scheduleType === 'flexible_focus';
         const desiredRule = isFree ? slot.freeDayRule : slot.workdayRule;
         if (desiredRule === 'simple' && (rec.isQuickSnack || rec.prepMinutes <= 8)) score += 14;
         if (desiredRule === 'quick' && rec.prepMinutes <= 15) score += 12;
         if (desiredRule === 'elaborate' && rec.prepMinutes >= 20) score += 9;
+
+        // Lifestyle & focus support (e.g. coding / job-seeking / project days)
+        if (scheduleType === 'flexible_focus') {
+          if (
+            goals.focusBatchMode &&
+            (rec.cookingStyles?.includes('Meal-Prep geeignet') ||
+              rec.servings >= 3 ||
+              rec.prepMinutes <= 15)
+          ) {
+            score += 10;
+          } else if (!goals.focusBatchMode && rec.prepMinutes >= 15) {
+            score += 6;
+          }
+          if (rec.nutrients?.protein !== 'low' && rec.nutrients?.fiberVeggies !== 'low') {
+            score += 5;
+          }
+        }
 
         // Pantry rescue & substitutions
         if (goals.prioritizePantry) {
@@ -684,8 +904,26 @@ export function generateGuidedMealPlan(input: GuidedPlanInput): MealPlan {
           }
         }
 
-        // Budget awareness
-        if (analysis.estimatedExtraCostEur <= remainingBudgetPerDay * 0.55) {
+        // Strict cheap-offer staple discipline: avoid forcing full-price buys of staples waiting for an offer
+        if (goals.strictCheapOffersOnly && analysis.buyItems.length > 0) {
+          for (const buyItem of analysis.buyItems) {
+            if (waitingStapleNames.some((w) => matchesWithSynonyms(w, buyItem))) {
+              score -= 8;
+            }
+            if (cheapOfferStapleNames.some((c) => matchesWithSynonyms(c, buyItem))) {
+              score += 7;
+            }
+          }
+        }
+
+        // Budget awareness (+ extra discipline in tightBudgetMode)
+        if (goals.tightBudgetMode) {
+          if (analysis.estimatedExtraCostEur === 0) score += 15;
+          else if (analysis.estimatedExtraCostEur <= 1.5) score += 9;
+          else if (analysis.estimatedExtraCostEur > 3.0) {
+            score -= (analysis.estimatedExtraCostEur - 3.0) * 6;
+          }
+        } else if (analysis.estimatedExtraCostEur <= remainingBudgetPerDay * 0.55) {
           score += 6;
         } else if (analysis.estimatedExtraCostEur > remainingBudgetPerDay) {
           score -= (analysis.estimatedExtraCostEur - remainingBudgetPerDay) * 5;
@@ -759,7 +997,10 @@ export function generateGuidedMealPlan(input: GuidedPlanInput): MealPlan {
       if (
         usableComponent &&
         slot.slotType === 'lunch' &&
-        (scheduleType === 'workday' || scheduleType === 'shift_busy' || cal?.dayMode === 'quick_reheat') &&
+        (scheduleType === 'workday' ||
+          scheduleType === 'shift_busy' ||
+          cal?.dayMode === 'quick_reheat' ||
+          (scheduleType === 'flexible_focus' && goals.focusBatchMode)) &&
         i === 0
       ) {
         const base = usableComponent.suggestedBases[0] || 'Reis oder Pasta';
@@ -768,7 +1009,10 @@ export function generateGuidedMealPlan(input: GuidedPlanInput): MealPlan {
         prepMinutes = 10;
         costEur = 0;
         storeHint = 'Vorrat (Meal-Prep)';
-        whyFinal = `Aufwärmen aus ${usableComponent.storage === 'freezer' ? 'Gefrierfach' : 'Kühlschrank'} — spart am ${DAY_SCHEDULE_LABELS[scheduleType].short} Zeit und nutzt vorgekochte Portionen.`;
+        whyFinal =
+          scheduleType === 'flexible_focus'
+            ? `Aufwärmen aus ${usableComponent.storage === 'freezer' ? 'Gefrierfach' : 'Kühlschrank'} — lässt lange Fokus-Blöcke ungestört und spart Geld.`
+            : `Aufwärmen aus ${usableComponent.storage === 'freezer' ? 'Gefrierfach' : 'Kühlschrank'} — spart am ${DAY_SCHEDULE_LABELS[scheduleType].short} Zeit und nutzt vorgekochte Portionen.`;
       }
 
       pickedSlotsById.set(slot.id, {
@@ -844,6 +1088,16 @@ export function generateGuidedMealPlan(input: GuidedPlanInput): MealPlan {
   if (favStores.length > 0) {
     detourParts.push(`Lieblingsmärkte priorisiert: ${favStores.join(', ')}.`);
   }
+  if (waitingStapleNames.length > 0) {
+    detourParts.push(
+      `Grundzutaten im Warte-Modus (warten auf günstiges Angebot): ${waitingStapleNames.join(', ')}.`
+    );
+  }
+  if (cheapOfferStapleNames.length > 0) {
+    detourParts.push(
+      `Grundzutaten jetzt günstig im Angebot: ${cheapOfferStapleNames.join(', ')}.`
+    );
+  }
   if (hasStaleDistances) {
     detourParts.push(
       'Einige Markt-Entfernungen sind noch Schätzwerte (veraltet) — du kannst sie unter „Einstellungen → Märkte“ bestätigen.'
@@ -855,7 +1109,7 @@ export function generateGuidedMealPlan(input: GuidedPlanInput): MealPlan {
 
   return {
     weekKey: input.startDateIso.slice(0, 10),
-    weekSummary: `${daysCount}-Tage-Plan (${days.filter((d) => d.slots && d.slots.length > 0).length} aktive Tage · ${slotConfigs.length} Essenszeiten) — geschätzt ${totalCost.toFixed(2).replace('.', ',')} € von ${planBudgetEur.toFixed(0)} € Budget.`,
+    weekSummary: `${daysCount}-Tage-Plan (${days.filter((d) => d.slots && d.slots.length > 0).length} aktive Tage · ${slotConfigs.length} Essenszeiten) — geschätzt ${totalCost.toFixed(2).replace('.', ',')} € von ${planBudgetEur.toFixed(0)} € Budget.${waitingStapleNames.length > 0 ? ` ${waitingStapleNames.length} Grundzutat(en) warten auf ein Angebot.` : ''}`,
     detourRecommendation:
       detourParts.join(' ') ||
       'Alle eingeplanten Angebote stammen aus deinen aktiven Märkten.',
@@ -866,6 +1120,11 @@ export function generateGuidedMealPlan(input: GuidedPlanInput): MealPlan {
     slotConfigs: slotConfigs.map((s) => ({ ...s })),
     generatedAt: new Date().toISOString(),
     usedOfferCount: totalUsedOffers,
+    stapleAdvisories,
+    strictCheapOffersOnly: goals.strictCheapOffersOnly,
+    lifePreset: workSchedule.preset,
+    focusBatchMode: goals.focusBatchMode,
+    tightBudgetMode: goals.tightBudgetMode,
   };
 }
 

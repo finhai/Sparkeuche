@@ -709,8 +709,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
             {!draft.skipStorageConsumption && (
               <div className="space-y-1.5">
                 <span className="text-xs font-medium text-[#CFC1CB]">Arbeits-/Zeit-Rhythmus</span>
-                <div className="grid grid-cols-4 gap-1">
-                  {(['workday', 'homeoffice', 'free', 'shift_busy'] as DayScheduleType[]).map((st) => {
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-1">
+                  {(['workday', 'homeoffice', 'flexible_focus', 'free', 'shift_busy'] as DayScheduleType[]).map((st) => {
                     const effectiveSt =
                       draft.dayScheduleType ??
                       selectedPlanDay?.scheduleType ??

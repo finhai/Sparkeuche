@@ -146,6 +146,7 @@ import {
   SAMPLE_SCANS,
   type QuickSnackPreset,
 } from '../lib/seedData';
+import { evaluatePlanStapleAdvisories } from '../lib/smartPlanner';
 import {
   addSealedPacks,
   computeStockMetrics,
@@ -198,6 +199,7 @@ import type {
   ShoppingPriority,
   StagedScanEntry,
   StagedScanItem,
+  StapleRule,
   StorageLocation,
   TabKey,
   UserPreferences,
@@ -348,6 +350,7 @@ interface MobileViewProps {
   onDiscardScan?: (id: string) => void;
   onUploadReceiptText?: (text: string, store?: string) => Promise<void>;
   mealPlan?: MealPlan;
+  stapleRules?: StapleRule[];
   chatMessages?: MealPlanChatMessage[];
   weekPlanContext?: WeekPlanChatContextInput;
   onAppendChatMessages?: (msgs: MealPlanChatMessage[]) => void;
@@ -632,6 +635,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
   onDiscardScan,
   onUploadReceiptText,
   mealPlan,
+  stapleRules = [],
   chatMessages = [],
   weekPlanContext,
   onAppendChatMessages,
@@ -3308,6 +3312,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
                         excludedRules={excludedRules}
                         calendarDays={calendarDays}
                         cookedComponents={cookedComponents}
+                        stapleRules={stapleRules}
                         onGenerateAndApply={(nextPlan, opts) => {
                           onApplyGuidedPlan(nextPlan, opts);
                           setShowMobileWizard(false);
@@ -3319,6 +3324,87 @@ export const MobileView: React.FC<MobileViewProps> = ({
                         onUpdateStorePlace={onUpdateStorePlace}
                       />
                     )}
+
+                    {stapleRules.length > 0 && preferences && (() => {
+                      const mobileStaples = evaluatePlanStapleAdvisories({
+                        stapleRules,
+                        inventory,
+                        offers,
+                        preferences,
+                        todayIso,
+                        strictCheapOffersOnly: mealPlan.strictCheapOffersOnly ?? true,
+                      });
+                      const offerStaples = mobileStaples.filter((a) => a.status === 'buy_offer_now');
+                      const waitingStaples = mobileStaples.filter((a) => a.status === 'waiting_for_offer');
+                      if (offerStaples.length === 0 && waitingStaples.length === 0) return null;
+                      return (
+                        <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3 space-y-2 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-[#F5EFF3]">Grundzutaten &amp; Angebots-Wache</span>
+                            <span className="text-[11px] text-[#A896A3] tabular-nums">
+                              {offerStaples.length} Angebot · {waitingStaples.length} wartend
+                            </span>
+                          </div>
+                          <div className="divide-y divide-[#F5EFF3]/[0.08]">
+                            {offerStaples.map((adv) => {
+                              const alreadyListed = shoppingList.some(
+                                (s) => !s.checked && s.item.toLowerCase().includes(adv.name.toLowerCase())
+                              );
+                              return (
+                                <div key={adv.ruleId} className="py-2 flex items-center justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <p className="font-medium text-[#6EC494] truncate">{adv.name} · Angebot</p>
+                                    <p className="text-[11px] text-[#CFC1CB]">{adv.reason}</p>
+                                  </div>
+                                  {onAddShoppingItem && (
+                                    <button
+                                      type="button"
+                                      disabled={alreadyListed}
+                                      onClick={() => {
+                                        onAddShoppingItem(
+                                          `${adv.name}${adv.offerMatch?.unit ? ` (${adv.offerMatch.unit})` : ''}`,
+                                          adv.offerMatch?.store || adv.preferredStore || storeOptions[0]
+                                        );
+                                        setFeedback({ tone: 'ok', text: `${adv.name} als Angebot zur Liste hinzugefügt.` });
+                                      }}
+                                      className="min-h-[34px] px-2.5 rounded-lg bg-[#241B28] border border-[#6EC494]/45 text-[11px] font-medium text-[#6EC494] shrink-0"
+                                    >
+                                      {alreadyListed ? 'Auf Liste ✓' : '+ Angebot'}
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                            {waitingStaples.map((adv) => {
+                              const alreadyListed = shoppingList.some(
+                                (s) => !s.checked && s.item.toLowerCase().includes(adv.name.toLowerCase())
+                              );
+                              return (
+                                <div key={adv.ruleId} className="py-2 flex items-center justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <p className="font-medium text-[#E4B45C] truncate">{adv.name} · Wartet auf Angebot</p>
+                                    <p className="text-[11px] text-[#CFC1CB]">{adv.reason}</p>
+                                  </div>
+                                  {onAddShoppingItem && (
+                                    <button
+                                      type="button"
+                                      disabled={alreadyListed}
+                                      onClick={() => {
+                                        onAddShoppingItem(adv.name, adv.preferredStore || storeOptions[0]);
+                                        setFeedback({ tone: 'ok', text: `${adv.name} manuell auf die Einkaufsliste gesetzt.` });
+                                      }}
+                                      className="min-h-[34px] px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 text-[11px] font-medium text-[#F5EFF3] shrink-0"
+                                    >
+                                      {alreadyListed ? 'Auf Liste ✓' : 'Trotzdem auf Liste'}
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     {showPlannerBasketCompare && (
                       <div className="rounded-xl bg-[#1D1620] border border-[#6EC494]/35 p-3 space-y-2.5 text-xs">

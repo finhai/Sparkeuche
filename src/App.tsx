@@ -2439,6 +2439,7 @@ export default function App() {
       excludedRules: state.excludedRules,
       calendarDays: state.calendarDays,
       cookedComponents: state.cookedComponents,
+      stapleRules: state.stapleRules ?? [],
     }),
     [
       todayIso,
@@ -2449,6 +2450,7 @@ export default function App() {
       state.excludedRules,
       state.calendarDays,
       state.cookedComponents,
+      state.stapleRules,
     ]
   );
 
@@ -3244,6 +3246,7 @@ export default function App() {
         excludedRules: prev.excludedRules,
         calendarDays: prev.calendarDays,
         cookedComponents: prev.cookedComponents,
+        stapleRules: prev.stapleRules ?? [],
         avoidTitles: prev.mealPlan.days.map((d) => d.mealTitle),
       });
       return { ...prev, mealPlan: nextPlan };
@@ -3696,6 +3699,20 @@ export default function App() {
       cookedComponents={state.cookedComponents}
       preferences={state.preferences}
       calendarDays={state.calendarDays}
+      stapleRules={state.stapleRules ?? []}
+      onAddStapleRule={(rule) => {
+        const nextRule = { ...rule, id: `staple-${Date.now().toString(36)}` };
+        const nextRules = [...(stateRef.current.stapleRules ?? []), nextRule];
+        setState((prev) => ({
+          ...prev,
+          stapleRules: [...(prev.stapleRules ?? []), nextRule],
+        }));
+        if (serverMode) {
+          void runServerMutation(() => api.patchPreferences({ stapleRules: nextRules }), {
+            refresh: false,
+          }).catch(() => {});
+        }
+      }}
       onOpenCalendar={() => handleSelectTab('kalender')}
       display={effectiveDisplay}
       onChangeDisplay={handleChangeDisplay}
@@ -4411,6 +4428,7 @@ export default function App() {
             onDiscardScan={handleDiscardScan}
             onUploadReceiptText={serverMode ? handleUploadReceiptText : undefined}
             mealPlan={state.mealPlan}
+            stapleRules={state.stapleRules ?? []}
             chatMessages={state.mealPlanChat ?? []}
             weekPlanContext={weekPlanChatContext}
             onAppendChatMessages={handleAppendWeekPlanChat}

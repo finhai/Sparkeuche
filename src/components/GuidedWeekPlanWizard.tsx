@@ -23,7 +23,12 @@ import {
   MEAL_SLOT_ICON_OPTIONS,
   SHIFT_PRESET_META,
 } from '../lib/plannerLogic';
-import { generateGuidedMealPlan, getStorePlaceMeta, type GuidedPlanGoals } from '../lib/smartPlanner';
+import {
+  evaluatePlanStapleAdvisories,
+  generateGuidedMealPlan,
+  getStorePlaceMeta,
+  type GuidedPlanGoals,
+} from '../lib/smartPlanner';
 import type {
   CalendarDayEntry,
   CookedComponent,
@@ -35,6 +40,7 @@ import type {
   MealSlotIconKey,
   MealSlotType,
   ShiftPreset,
+  StapleRule,
   StorePlaceMeta,
   UserPreferences,
   WeeklyOffer,
@@ -51,6 +57,7 @@ interface GuidedWeekPlanWizardProps {
   excludedRules: ExcludedRule[];
   calendarDays: CalendarDayEntry[];
   cookedComponents: CookedComponent[];
+  stapleRules?: StapleRule[];
   onGenerateAndApply: (
     nextPlan: MealPlan,
     options: {
@@ -74,7 +81,13 @@ const WEEKDAY_BUTTONS: Array<{ key: string; label: string }> = [
   { key: '7', label: 'So' },
 ];
 
-const SCHEDULE_CYCLE: DayScheduleType[] = ['workday', 'homeoffice', 'shift_busy', 'free'];
+const SCHEDULE_CYCLE: DayScheduleType[] = [
+  'workday',
+  'homeoffice',
+  'flexible_focus',
+  'shift_busy',
+  'free',
+];
 
 export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   todayIso,
@@ -86,6 +99,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   excludedRules,
   calendarDays,
   cookedComponents,
+  stapleRules = [],
   onGenerateAndApply,
   onUpdateStorePlace,
 }) => {
@@ -106,6 +120,12 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
     prioritizeOffersAndFavorites: true,
     balanceDailyNutrients: true,
     includeBatchLeftovers: Boolean(preferences.planLeftovers ?? true),
+    strictCheapOffersOnly: currentPlan.strictCheapOffersOnly ?? true,
+    tightBudgetMode:
+      currentPlan.tightBudgetMode ??
+      (preferences.workSchedule?.preset === 'flexible_focus' ||
+        (currentPlan.planBudgetEur ?? weeklyTargetEur) <= 35),
+    focusBatchMode: currentPlan.focusBatchMode ?? false,
   });
 
   const [mealSlots, setMealSlots] = useState<MealSlotConfig[]>(() =>
@@ -167,6 +187,9 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
 
   function handlePresetChange(preset: ShiftPreset) {
     setWorkSchedule(buildWorkScheduleForPreset(preset));
+    if (preset === 'flexible_focus') {
+      setGoals((prev) => ({ ...prev, tightBudgetMode: true }));
+    }
   }
 
   function cycleWeekdayType(dayKey: string) {
@@ -220,8 +243,12 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
       preferences: mergedPrefs,
       excludedRules,
       cookedComponents,
+      stapleRules,
       todayIso,
-      goals,
+      goals: {
+        ...goals,
+        includeBatchLeftovers: goals.includeBatchLeftovers || goals.focusBatchMode,
+      },
     });
     onGenerateAndApply(generated, {
       syncToCalendar,
@@ -236,6 +263,18 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   const enabledSlotCount = mealSlots.filter((s) => s.enabled).length;
   const favCount = Object.values(localStorePlaces).filter((p) => p.isFavorite).length;
   const staleDistanceCount = Object.values(localStorePlaces).filter((p) => p.distanceIsStale).length;
+  const activePresetMeta = SHIFT_PRESET_META.find((p) => p.preset === workSchedule.preset);
+  const staplePreview = evaluatePlanStapleAdvisories({
+    stapleRules,
+    inventory,
+    offers,
+    preferences,
+    todayIso,
+    strictCheapOffersOnly: goals.strictCheapOffersOnly,
+  });
+  const stockedStapleCount = staplePreview.filter((a) => a.status === 'stocked').length;
+  const cheapStapleCount = staplePreview.filter((a) => a.status === 'buy_offer_now').length;
+  const waitingStapleCount = staplePreview.filter((a) => a.status === 'waiting_for_offer').length;
 
   return (
     <section className="rounded-xl bg-[#1D1620] border border-[#C94B82]/35 overflow-hidden">
@@ -382,13 +421,15 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                 {(
                   [
                     ['prioritizePantry', 'Vorräte & Rettung zuerst', 'Dringendes & Angebrochenes verbrauchen'],
                     ['prioritizeOffersAndFavorites', 'Angebote & Lieblingsmärkte', `${activeFoodOffers.length} frische Deals einbeziehen`],
+                    ['strictCheapOffersOnly', 'Grundzutaten nur als Angebot', 'Fehlende Basis-Vorräte nur bei Rabatt kaufen, sonst abwarten'],
                     ['balanceDailyNutrients', 'Abendessen-Ausgleich', 'Fehlendes Eiweiß & Gemüse abends auffüllen'],
-                    ['includeBatchLeftovers', 'Vorgekochtes / Reste', 'Tupperware-Komponenten am Arbeitstag nutzen'],
+                    ['tightBudgetMode', 'Maximal sparsam', 'Sehr günstige Basiskost & 0-€-Vorratstage bevorzugen'],
+                    ['focusBatchMode', 'Fokus & Vorkochen', 'Ideal beim Entwickeln/Lernen: wenige Koch-Unterbrechungen'],
                   ] as const
                 ).map(([key, title, desc]) => {
                   const active = goals[key];
@@ -406,7 +447,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-semibold text-[#F5EFF3]">{title}</span>
                         <span
-                          className={`h-4 w-4 rounded flex items-center justify-center ${
+                          className={`h-4 w-4 rounded flex items-center justify-center shrink-0 ${
                             active ? 'bg-[#6EC494] text-[#120F14]' : 'bg-[#241B28] border border-[#F5EFF3]/20'
                           }`}
                         >
@@ -423,12 +464,12 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
 
           {step === 2 && (
             <div className="space-y-4">
-              {/* Work / Shift schedule */}
+              {/* Work / Life rhythm schedule */}
               <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 p-3 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[#F5EFF3] flex items-center gap-1.5">
                     <Clock className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                    Arbeits- &amp; Schichtrhythmus (steuert Mittags- &amp; Kochzeit)
+                    Lebenssituation &amp; Tagesrhythmus
                   </span>
                   <div className="flex flex-wrap gap-1.5">
                     {SHIFT_PRESET_META.map((p) => (
@@ -447,22 +488,28 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                     ))}
                   </div>
                 </div>
+                {activePresetMeta && (
+                  <p className="text-[11px] text-[#CFC1CB]">{activePresetMeta.hint}</p>
+                )}
                 <div className="grid grid-cols-7 gap-1.5">
                   {WEEKDAY_BUTTONS.map((wb) => {
                     const dtype = workSchedule.weekdayTypes[wb.key] ?? 'workday';
                     const isFree = dtype === 'free' || dtype === 'homeoffice';
+                    const isFocus = dtype === 'flexible_focus';
                     return (
                       <button
                         key={wb.key}
                         type="button"
                         onClick={() => cycleWeekdayType(wb.key)}
-                        title="Antippen zum Wechseln: Arbeitstag → Homeoffice → Schicht → Frei"
+                        title="Antippen zum Wechseln: Arbeitstag → Homeoffice → Viel Zeit/Fokus → Schicht → Frei"
                         className={`rounded-lg border py-1.5 px-1 text-center cursor-pointer transition-colors ${
                           isFree
                             ? 'bg-[#6EC494]/15 border-[#6EC494]/40 text-[#6EC494]'
-                            : dtype === 'shift_busy'
-                              ? 'bg-[#818CF8]/15 border-[#818CF8]/40 text-[#A5B4FC]'
-                              : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#F5EFF3]'
+                            : isFocus
+                              ? 'bg-[#C94B82]/15 border-[#C94B82]/45 text-[#F092BA]'
+                              : dtype === 'shift_busy'
+                                ? 'bg-[#818CF8]/15 border-[#818CF8]/40 text-[#A5B4FC]'
+                                : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#F5EFF3]'
                         }`}
                       >
                         <span className="block text-[11px] font-semibold">{wb.label}</span>
@@ -657,6 +704,17 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                 <p className="text-[11px] text-[#A896A3]">
                   Hinweis: „Schätzung“ markiert vorläufige Entfernungsdaten (bereit für spätere GPS-/Routen-Aktualisierung). Sobald du einen km-Wert anpasst, gilt er als bestätigt.
                 </p>
+              )}
+
+              {staplePreview.length > 0 && (
+                <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 px-3 py-2 text-xs text-[#CFC1CB] flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                  <span>
+                    <span className="font-semibold text-[#F5EFF3]">Grundzutaten-Check ({staplePreview.length}):</span>{' '}
+                    {stockedStapleCount} vorrätig ·{' '}
+                    <span className="text-[#6EC494]">{cheapStapleCount} im Angebot</span> ·{' '}
+                    <span className="text-[#E4B45C]">{waitingStapleCount} warten auf Angebot</span>
+                  </span>
+                </div>
               )}
 
               <label className="flex items-center gap-2 rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 px-3 py-2 text-xs text-[#F5EFF3] cursor-pointer">
