@@ -754,6 +754,85 @@ function computeNormalizedUnitPrice(price, unit = "", product = "", existingBase
   }
   return null;
 }
+var RECEIPT_NOISE_RE = /(kasse\s*\d*|kassierer(?:in)?|kassiererin\*in|bediener|terminal|kartenzahlung|girocard|maestro|ec[-\s]*beleg|kunden?[-\s]*beleg|kunde[-\s]*billeg|zahlungsbeleg|beleg[-\s]*nr|bon[-\s]*nr|tse[-\s]*(?:signatur|nr|transaktion)?|ust[-\s]*id|steuernr|summe\s+eur|zwischensumme|rückgeld|bar\s+eur|geg\.?\s*bar|aufnahme-\d|img[_-]?\d|scan[_-]?\d|\.(?:jpe?g|png|webp|heic)\b)/i;
+var CANONICAL_RECEIPT_STORES = [
+  [/\bedeka\b|e\s*[-\s]?center|marktkauf/i, "Edeka"],
+  [/\brewe\b/i, "Rewe"],
+  [/aldi\s*s(ü|ue)d/i, "Aldi S\xFCd"],
+  [/aldi\s*nord/i, "Aldi Nord"],
+  [/\baldi\b/i, "Aldi S\xFCd"],
+  [/\blidl\b/i, "Lidl"],
+  [/\bpenny\b/i, "Penny"],
+  [/\bkaufland\b/i, "Kaufland"],
+  [/netto\s*marken[-\s]*discount/i, "Netto Marken-Discount"],
+  [/netto\s*city/i, "Netto Marken-Discount"],
+  [/\bnetto\b/i, "Netto Marken-Discount"],
+  [/\bdm\b[-\s]*(?:drogerie|markt)?/i, "dm"],
+  [/\brossmann\b/i, "Rossmann"],
+  [/\bmüller\b|\bmueller\b/i, "M\xFCller"],
+  [/\bhit\b\s*(?:markt)?/i, "Hit"],
+  [/\bnorma\b/i, "Norma"],
+  [/\bglobus\b/i, "Globus"],
+  [/\btegut\b/i, "tegut"],
+  [/\bfamila\b/i, "famila"],
+  [/\bdenn'?s\b/i, "dennree / Denn\u2019s"],
+  [/\balnatura\b/i, "Alnatura"],
+  [/\bgo[\s_-]*asia\b/i, "Go Asia"],
+  [/\bmix[\s_-]*markt\b/i, "Mix Markt"],
+  [/\bmärkisches\b|\bmüller\s*bäcker/i, "B\xE4ckerei"]
+];
+var PRIVATE_LABEL_TO_STORE = [
+  [/gut\s*(?:&|und)\s*günstig|\bg\s*&\s*g\b|\bedeka\b/i, "Edeka"],
+  [/\bja!(?=\s|$|[,.)])|\brewe\s+beste\s+wahl\b|\brewe\s+bio\b/i, "Rewe"],
+  [/\bk[-\s]?classic\b|\bkaufland\b/i, "Kaufland"],
+  [/\bsan\s+fabio\b|\bmike\s+mitchell\b|\bnaturgut\b/i, "Penny"],
+  [/\bmilbona\b|\bchef\s+select\b|\bsol\s*&\s*mar\b|\bcombino\b|\bfreshona\b/i, "Lidl"],
+  [/\bmilsani\b|\bcucina\s+nobile\b|\bgoldähren\b/i, "Aldi"],
+  [/\bbalea\b|\bdmbio\b|\bdenkmit\b|\bprofissimo\b/i, "dm"],
+  [/\bisana\b|\benerbio\b|\brossmann\b/i, "Rossmann"],
+  [/\bgo[\s_-]*asia\b/i, "Go Asia"]
+];
+var PROMPT_ECHO_NOTE_RE = /pfand,?\s*leergut,?\s*tragetaschen,?\s*rabattzeilen\s+und\s+reines\s+non-food\s+ausgeschlossen\.?/gi;
+function isReceiptNoiseLabel(text) {
+  const clean = (text || "").trim();
+  if (!clean) return true;
+  if (clean.length <= 2) return true;
+  if (/^[\d\s.,:/-]+$/.test(clean)) return true;
+  return RECEIPT_NOISE_RE.test(clean);
+}
+function inferStoreFromReceiptItems(items) {
+  for (const item of items) {
+    const name = item?.name || "";
+    for (const [pattern, store] of PRIVATE_LABEL_TO_STORE) {
+      if (pattern.test(name)) return store;
+    }
+  }
+  return "";
+}
+function extractCanonicalStore(raw) {
+  const cleaned = (raw || "").replace(/\(\+\d+\s+weitere\)/gi, " ").replace(/\b(?:bon|kassenbon|kassenzettel|scan)\b/gi, " ").replace(/\s+/g, " ").trim();
+  if (!cleaned) return "";
+  for (const [pattern, store] of CANONICAL_RECEIPT_STORES) {
+    if (pattern.test(cleaned)) return store;
+  }
+  if (isReceiptNoiseLabel(cleaned)) return "";
+  const head = cleaned.split("\xB7")[0].trim();
+  if (!head || isReceiptNoiseLabel(head)) return "";
+  return head;
+}
+function sanitizeReceiptStoreLabel(rawStore, fallbackLabel = "", items = []) {
+  const first = extractCanonicalStore(rawStore);
+  if (first) return first;
+  const second = extractCanonicalStore(fallbackLabel);
+  if (second) return second;
+  const inferred = inferStoreFromReceiptItems(items);
+  if (inferred) return inferred;
+  return "Unbekannter Markt";
+}
+function sanitizeReceiptExcludedNote(note) {
+  const cleaned = (note || "").replace(PROMPT_ECHO_NOTE_RE, "").replace(/(?:^|\s)Auto-Erkennung:\s*Kassenbon(?:\s+mit\s+Artikeln\s+und\s+Summe)?/gi, "").replace(/^[\s·,;-]+|[\s·,;-]+$/g, "").replace(/\s*·\s*·\s*/g, " \xB7 ").trim();
+  return cleaned;
+}
 
 // src/server/offers/http.ts
 import dns from "node:dns";
@@ -822,7 +901,7 @@ async function assertSafePublicHttpUrl(rawUrl) {
   }
   return parsed;
 }
-async function safeFetchResponse(rawUrl, headers, timeoutMs = 9e3, signal) {
+async function safeFetchResponse(rawUrl, headers, timeoutMs = 9e3, signal, maxBytes = MAX_RESPONSE_BYTES) {
   let current = rawUrl;
   for (let hop = 0; hop < 4; hop += 1) {
     await assertSafePublicHttpUrl(current);
@@ -855,8 +934,8 @@ async function safeFetchResponse(rawUrl, headers, timeoutMs = 9e3, signal) {
         return { status: res.status, contentType, text: "", finalUrl: current };
       }
       const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.byteLength > MAX_RESPONSE_BYTES) {
-        throw new Error("Antwort \xFCberschreitet Gr\xF6\xDFenlimit (5 MB).");
+      if (buf.byteLength > maxBytes) {
+        throw new Error(`Antwort \xFCberschreitet Gr\xF6\xDFenlimit (${Math.round(maxBytes / (1024 * 1024))} MB).`);
       }
       return {
         status: res.status,
@@ -921,6 +1000,17 @@ var BROCHURE_CACHE_TTL_MS = 20 * 60 * 1e3;
 var GEO_CACHE_TTL_MS = 24 * 60 * 60 * 1e3;
 var geoCache = /* @__PURE__ */ new Map();
 var locationBrochuresCache = /* @__PURE__ */ new Map();
+var ringBrochuresCache = /* @__PURE__ */ new Map();
+var NEARBY_RING_OFFSETS = [
+  [0, -0.03],
+  [0, 0.03],
+  [0.035, 0],
+  [-0.035, 0],
+  [0.045, -0.045],
+  [0.045, 0.045],
+  [-0.045, -0.045],
+  [-0.045, 0.045]
+];
 var PLZ_DIGIT_FALLBACK = {
   "0": { lat: 51.0504, lng: 13.7373 },
   // Dresden/Leipzig
@@ -972,7 +1062,16 @@ var STORE_TO_KAUFDA_SLUGS = {
   m\u00FCller: ["Mueller"],
   budni: ["Budni"],
   action: ["Action"],
-  "mix markt": ["Mix-Markt"]
+  "mix markt": ["Mix-Markt"],
+  "go asia": ["Go-Asia", "GoAsia"],
+  "vinh-loi": ["Vinh-Loi"],
+  vollcorner: ["VollCorner"],
+  basic: ["basic-Bio"],
+  "thomas philipps": ["Thomas-Philipps"],
+  tedi: ["TEDi"],
+  woolworth: ["Woolworth"],
+  aez: ["AEZ"],
+  metro: ["METRO"]
 };
 function getKaufdaHeaders() {
   return {
@@ -1027,16 +1126,12 @@ function kaufdaPublisherMatchesStore(store, publisherName, searchQuery = "") {
   if (sLow === "netto marken-discount" && pLow.includes("netto") && !pLow.includes("scottie")) return true;
   return pLow === sLow || pLow.startsWith(`${sLow} `);
 }
-async function getKaufdaBrochuresNear(zipCode, coords, signal) {
-  const cached = locationBrochuresCache.get(zipCode);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.brochures;
-  }
+async function fetchKaufdaBrochuresAtPoint(lat, lng, maxPages, signal) {
   const brochures = [];
   const seenIds = /* @__PURE__ */ new Set();
-  for (let page = 0; page < 2; page += 1) {
+  for (let page = 0; page < maxPages; page += 1) {
     if (signal?.aborted) break;
-    const url = `https://content-viewer-be.kaufda.de/v1/brochures/byLocation?lat=${coords.lat.toFixed(4)}&lng=${coords.lng.toFixed(4)}&size=100&page=${page}`;
+    const url = `https://content-viewer-be.kaufda.de/v1/brochures/byLocation?lat=${lat.toFixed(4)}&lng=${lng.toFixed(4)}&size=100&page=${page}`;
     const res = await safeFetchResponse(url, getKaufdaHeaders(), 8e3, signal);
     if (res.status < 200 || res.status >= 300 || !res.text) break;
     try {
@@ -1054,7 +1149,9 @@ async function getKaufdaBrochuresNear(zipCode, coords, signal) {
           id,
           publisherName,
           title: String(c.title || "").trim(),
-          pageCount: typeof c.pageCount === "number" ? c.pageCount : 40
+          pageCount: typeof c.pageCount === "number" ? c.pageCount : 40,
+          lat,
+          lng
         });
       }
       if (items.length < 100) break;
@@ -1062,6 +1159,14 @@ async function getKaufdaBrochuresNear(zipCode, coords, signal) {
       break;
     }
   }
+  return brochures;
+}
+async function getKaufdaBrochuresNear(zipCode, coords, signal) {
+  const cached = locationBrochuresCache.get(zipCode);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.brochures;
+  }
+  const brochures = await fetchKaufdaBrochuresAtPoint(coords.lat, coords.lng, 2, signal);
   if (brochures.length > 0) {
     locationBrochuresCache.set(zipCode, {
       expiresAt: Date.now() + BROCHURE_CACHE_TTL_MS,
@@ -1069,6 +1174,52 @@ async function getKaufdaBrochuresNear(zipCode, coords, signal) {
     });
   }
   return brochures;
+}
+async function getKaufdaBrochuresInNearbyRing(zipCode, coords, store, searchQuery = "", signal) {
+  const cached = ringBrochuresCache.get(zipCode);
+  let nextIdx = 0;
+  let ringBrochures = [];
+  if (cached && cached.expiresAt > Date.now()) {
+    nextIdx = cached.nextIdx;
+    ringBrochures = [...cached.brochures];
+  }
+  let matched = ringBrochures.filter(
+    (b) => kaufdaPublisherMatchesStore(store, b.publisherName, searchQuery)
+  );
+  if (matched.length > 0 || nextIdx >= NEARBY_RING_OFFSETS.length) {
+    return matched;
+  }
+  const seenIds = new Set(ringBrochures.map((b) => b.id));
+  while (nextIdx < NEARBY_RING_OFFSETS.length) {
+    if (signal?.aborted) break;
+    const [dLat, dLng] = NEARBY_RING_OFFSETS[nextIdx];
+    nextIdx += 1;
+    const pointItems = await fetchKaufdaBrochuresAtPoint(
+      coords.lat + dLat,
+      coords.lng + dLng,
+      1,
+      signal
+    );
+    if (pointItems.length === 0 && ringBrochures.length === 0 && nextIdx === 1) {
+      break;
+    }
+    for (const b of pointItems) {
+      if (!seenIds.has(b.id)) {
+        seenIds.add(b.id);
+        ringBrochures.push(b);
+      }
+    }
+    matched = ringBrochures.filter(
+      (b) => kaufdaPublisherMatchesStore(store, b.publisherName, searchQuery)
+    );
+    if (matched.length > 0) break;
+  }
+  ringBrochuresCache.set(zipCode, {
+    expiresAt: Date.now() + BROCHURE_CACHE_TTL_MS,
+    nextIdx,
+    brochures: ringBrochures
+  });
+  return matched;
 }
 async function getFallbackBrochuresFromStorePage(store, searchQuery = "", signal) {
   const sLow = store.trim().toLowerCase();
@@ -1098,9 +1249,11 @@ async function getFallbackBrochuresFromStorePage(store, searchQuery = "", signal
       const pubName = String(pi?.publisher?.name || "").trim();
       if (!pubName || !kaufdaPublisherMatchesStore(store, pubName, searchQuery)) continue;
       const viewer = Array.isArray(pi?.brochures?.viewer) ? pi.brochures.viewer : [];
+      const others = Array.isArray(pi?.brochures?.others) ? pi.brochures.others : [];
+      const candidates2 = viewer.length > 0 ? viewer : others;
       const out = [];
-      for (const b of viewer) {
-        const cid = String(b.contentId || "").trim();
+      for (const b of candidates2) {
+        const cid = String(b.contentId || b.id || "").trim();
         if (!cid) continue;
         out.push({
           id: cid,
@@ -1190,6 +1343,15 @@ var kaufdaAdapter = {
         (b) => kaufdaPublisherMatchesStore(ctx.store, b.publisherName, searchQuery)
       );
       if (matchedBrochures.length === 0) {
+        matchedBrochures = await getKaufdaBrochuresInNearbyRing(
+          ctx.zipCode,
+          coords,
+          ctx.store,
+          searchQuery,
+          ctx.signal
+        );
+      }
+      if (matchedBrochures.length === 0) {
         matchedBrochures = await getFallbackBrochuresFromStorePage(ctx.store, searchQuery, ctx.signal);
       }
       if (matchedBrochures.length === 0) {
@@ -1205,12 +1367,15 @@ var kaufdaAdapter = {
       const collected = [];
       let pagesFetched = 0;
       let truncated = false;
-      for (const brochure of matchedBrochures.slice(0, 3)) {
+      for (const brochure of matchedBrochures.slice(0, 4)) {
         if (ctx.signal?.aborted || collected.length >= ctx.cap) break;
-        for (let pageStart = 0; pageStart < 60; pageStart += 40) {
+        const bLat = brochure.lat ?? coords.lat;
+        const bLng = brochure.lng ?? coords.lng;
+        const maxPages = Math.min(Math.max(brochure.pageCount || 80, 80), 160);
+        for (let pageStart = 0; pageStart < maxPages; pageStart += 40) {
           if (ctx.signal?.aborted || collected.length >= ctx.cap) break;
           const pageEnd = pageStart + 39;
-          const url = `https://content-viewer-be.kaufda.de/v1/brochures/${encodeURIComponent(brochure.id)}/pages?lat=${coords.lat.toFixed(4)}&lng=${coords.lng.toFixed(4)}&pageStart=${pageStart}&pageEnd=${pageEnd}`;
+          const url = `https://content-viewer-be.kaufda.de/v1/brochures/${encodeURIComponent(brochure.id)}/pages?lat=${bLat.toFixed(4)}&lng=${bLng.toFixed(4)}&pageStart=${pageStart}&pageEnd=${pageEnd}`;
           const res = await safeFetchResponse(url, getKaufdaHeaders(), 8500, ctx.signal);
           if (res.status < 200 || res.status >= 300 || !res.text) break;
           pagesFetched += 1;
@@ -1548,6 +1713,13 @@ function normalizeMarktguruOffer(raw, store, weekKey) {
   const categories = Array.isArray(raw.categories) ? raw.categories : [];
   const rawCat = categories[0] && typeof categories[0] === "object" ? String(categories[0].name || "") : "";
   let imageUrl = "";
+  let hasExplicitZeroImages = false;
+  if (raw.images && !Array.isArray(raw.images) && typeof raw.images === "object") {
+    const cnt = raw.images.count;
+    if (typeof cnt === "number" && cnt <= 0) {
+      hasExplicitZeroImages = true;
+    }
+  }
   const images = Array.isArray(raw.images) ? raw.images : [];
   if (images.length > 0) {
     const firstImg = images[0];
@@ -1555,7 +1727,7 @@ function normalizeMarktguruOffer(raw, store, weekKey) {
       imageUrl = firstImg.trim();
     } else if (firstImg && typeof firstImg === "object") {
       const imgObj = firstImg;
-      for (const k of ["medium", "url", "small", "large"]) {
+      for (const k of ["large", "medium", "url", "small"]) {
         const v = String(imgObj[k] || "").trim();
         if (v.startsWith("http")) {
           imageUrl = v;
@@ -1564,8 +1736,8 @@ function normalizeMarktguruOffer(raw, store, weekKey) {
       }
     }
   }
-  if (!imageUrl && raw.id !== void 0 && /^\d+$/.test(String(raw.id).trim())) {
-    imageUrl = `https://mg2de.b-cdn.net/api/v1/offers/${String(raw.id).trim()}/images/default/0/medium.webp`;
+  if (!imageUrl && !hasExplicitZeroImages && raw.id !== void 0 && /^\d+$/.test(String(raw.id).trim())) {
+    imageUrl = `https://mg2de.b-cdn.net/api/v1/offers/${String(raw.id).trim()}/images/default/0/large.webp`;
   }
   return {
     store,
@@ -1628,7 +1800,8 @@ var marktguruAdapter = {
       let truncated = false;
       let lastErr = "";
       let lastStatus = 200;
-      for (const adv of matching.slice(0, 2)) {
+      for (const adv of matching.slice(0, 3)) {
+        if (collected.length >= ctx.cap || ctx.signal?.aborted) break;
         let offset = 0;
         while (collected.length < ctx.cap) {
           if (ctx.signal?.aborted) break;
@@ -1671,7 +1844,6 @@ var marktguruAdapter = {
           if (totalResults > 0 && offset >= totalResults) break;
           if (results.length < MARKTGURU_PAGE_SIZE) break;
         }
-        if (collected.length > 0) break;
       }
       if (collected.length > 0) {
         return {
@@ -2212,6 +2384,287 @@ var customUrlAdapter = {
   }
 };
 
+// src/server/offers/adapters/hitAdapter.ts
+var HIT_STORES_TTL_MS = 12 * 60 * 60 * 1e3;
+var PLZ_DIGIT_COORDS = {
+  "0": { lat: 51.0504, lng: 13.7373 },
+  "1": { lat: 52.52, lng: 13.405 },
+  "2": { lat: 53.5511, lng: 9.9937 },
+  "3": { lat: 52.3759, lng: 9.732 },
+  "4": { lat: 51.2277, lng: 6.7735 },
+  "5": { lat: 50.9375, lng: 6.9603 },
+  "6": { lat: 50.1109, lng: 8.6821 },
+  "7": { lat: 48.7758, lng: 9.1829 },
+  "8": { lat: 48.1351, lng: 11.582 },
+  "9": { lat: 49.4521, lng: 11.0767 }
+};
+var cachedHitStores = null;
+var geoCache2 = /* @__PURE__ */ new Map();
+function hitHeaders() {
+  return {
+    "User-Agent": BROWSER_USER_AGENT,
+    Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "de-DE,de;q=0.9,en;q=0.8",
+    Referer: "https://www.hit.de/"
+  };
+}
+async function geocodePlz(zipCode, signal) {
+  const clean = /^\d{5}$/.test(zipCode.trim()) ? zipCode.trim() : "85635";
+  const cached = geoCache2.get(clean);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.coords;
+  }
+  try {
+    const res = await safeFetchResponse(
+      `https://photon.komoot.io/api/?q=${encodeURIComponent(`${clean} Deutschland`)}&limit=1`,
+      { "User-Agent": "SparKueche/1.0", Accept: "application/json" },
+      4500,
+      signal
+    );
+    if (res.status >= 200 && res.status < 300 && res.text) {
+      const parsed = JSON.parse(res.text);
+      const coords = parsed.features?.[0]?.geometry?.coordinates;
+      if (Array.isArray(coords) && coords.length >= 2) {
+        const lng = Number(coords[0]);
+        const lat = Number(coords[1]);
+        if (lat >= 46 && lat <= 56 && lng >= 5 && lng <= 16) {
+          const out = { lat, lng };
+          geoCache2.set(clean, { expiresAt: Date.now() + 24 * 60 * 60 * 1e3, coords: out });
+          return out;
+        }
+      }
+    }
+  } catch {
+  }
+  return PLZ_DIGIT_COORDS[clean[0]] ?? PLZ_DIGIT_COORDS["8"];
+}
+async function loadHitStores(signal) {
+  if (cachedHitStores && cachedHitStores.expiresAt > Date.now()) {
+    return cachedHitStores.stores;
+  }
+  const res = await safeFetchResponse(
+    "https://www.hit.de/maerkte",
+    hitHeaders(),
+    1e4,
+    signal,
+    6 * 1024 * 1024
+  );
+  if (res.status !== 200 || !res.text) {
+    return [];
+  }
+  const match = res.text.match(/data-stores="([^"]+)"/i);
+  if (!match?.[1]) return [];
+  const raw = JSON.parse(decodeHtmlEntities(match[1]));
+  if (!Array.isArray(raw)) return [];
+  const stores = [];
+  for (const item of raw) {
+    const url = typeof item.url === "string" ? item.url.trim().replace(/\/+$/, "") : "";
+    if (!url.startsWith("https://www.hit.de/")) continue;
+    const loc = item.location ?? {};
+    const lat = Number(loc.latitude);
+    const lng = Number(loc.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    stores.push({
+      url,
+      zip: typeof item.zip === "string" ? item.zip.trim() : "",
+      lat,
+      lng
+    });
+  }
+  if (stores.length > 0) {
+    cachedHitStores = { expiresAt: Date.now() + HIT_STORES_TTL_MS, stores };
+  }
+  return stores;
+}
+function splitHitText(rawText) {
+  let unit = "";
+  let basePrice = "";
+  const notes = [];
+  const lines = (rawText || "").split(/\r?\n/).map((ln) => ln.replace(/\s+/g, " ").trim()).filter(Boolean);
+  for (const rawLine of lines) {
+    let line = rawLine;
+    const bpMatch = line.match(
+      /\(\s*(\d+(?:[.,]\d+)?\s*(?:kg|g|l|ml|wl|stk\.?|stück))\s*=\s*(\d+(?:[.,]\d+)?)\s*(?:€|eur)?\s*\)/i
+    );
+    if (bpMatch) {
+      if (!basePrice) {
+        const ref = bpMatch[1].replace(/\s+/g, "");
+        const val = parsePriceNumber(bpMatch[2]);
+        if (val > 0) {
+          const formatted = val.toFixed(2).replace(".", ",");
+          basePrice = /^1[^\d]/.test(ref) ? `${formatted} \u20AC/${ref.slice(1)}` : `${formatted} \u20AC / ${ref}`;
+        }
+      }
+      line = `${line.slice(0, bpMatch.index ?? 0)} ${line.slice((bpMatch.index ?? 0) + bpMatch[0].length)}`.trim();
+      if (!line) continue;
+    }
+    if (!unit && /\b\d+(?:[.,]\d+)?\s*(?:x\s*\d+(?:[.,]\d+)?\s*)?(?:kg|g|mg|l|ml|cl|stk\.?|stück|pack(?:ung)?|beutel|dose|flasche|glas|becher|schale|netz|bund|kasten|kiste|rollen|tabs|wl)\b/i.test(
+      line
+    )) {
+      unit = line.slice(0, 60);
+    } else if (!unit && line.length <= 28 && /\d/.test(line)) {
+      unit = line.slice(0, 60);
+    } else {
+      notes.push(line);
+    }
+  }
+  return { unit, basePrice: basePrice.slice(0, 80), note: notes.join(" \xB7 ").slice(0, 240) };
+}
+function parseHitAngeboteHtml(htmlText, store, weekKey, baseUrl, cap = 900) {
+  const out = [];
+  const seenIds = /* @__PURE__ */ new Set();
+  const cardRe = /<a\b[^>]+href=["'](https:\/\/www\.hit\.de\/angebot\/\d+[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  for (const match of htmlText.matchAll(cardRe)) {
+    if (out.length >= cap) break;
+    const block = match[2] ?? "";
+    const dlMatch = block.match(/data-leaflet="([^"]+)"/i);
+    if (!dlMatch?.[1]) continue;
+    let payload;
+    try {
+      payload = JSON.parse(decodeHtmlEntities(dlMatch[1]));
+    } catch {
+      continue;
+    }
+    if (!payload || typeof payload !== "object") continue;
+    const lid = String(payload.id ?? "").trim();
+    if (lid && seenIds.has(lid)) continue;
+    if (lid) seenIds.add(lid);
+    const product = decodeHtmlEntities(String(payload.headline ?? "")).replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 140);
+    if (product.length < 2) continue;
+    const priceTag = payload.priceTag ?? {};
+    let price = parsePriceNumber(payload.price);
+    if (price <= 0 && priceTag.priceEuro !== void 0 && priceTag.priceCent !== void 0) {
+      price = parsePriceNumber(`${priceTag.priceEuro}.${priceTag.priceCent}`);
+    }
+    if (price <= 0 || price > 5e3) continue;
+    let originalPrice;
+    if (payload.stringBeforePriceIsStrikethrough && payload.stringBeforePrice) {
+      const cand = parsePriceNumber(String(payload.stringBeforePrice));
+      if (cand > price) originalPrice = cand;
+    }
+    if (originalPrice === void 0 && priceTag.priceStrikeThroughText) {
+      const cand = parsePriceNumber(String(priceTag.priceStrikeThroughText));
+      if (cand > price) originalPrice = cand;
+    }
+    if (originalPrice === void 0) {
+      for (const txt of [String(priceTag.badgeBelowText ?? ""), String(payload.stringBelowPrice ?? "")]) {
+        if (/preis|uvp|vorwoche/i.test(txt)) {
+          const cand = parsePriceNumber(txt);
+          if (cand > price) {
+            originalPrice = cand;
+            break;
+          }
+        }
+      }
+    }
+    const { unit, basePrice, note } = splitHitText(String(payload.text ?? payload.overview ?? ""));
+    const catObj = payload.category ?? {};
+    const rawCat = typeof catObj.name === "string" ? catObj.name : "";
+    let imageUrl = "";
+    const imgMatch = block.match(/<img\b[^>]+src=["']([^"']+)["']/i);
+    if (imgMatch?.[1]) {
+      try {
+        const resolved = new URL(decodeHtmlEntities(imgMatch[1].trim()), baseUrl).toString();
+        if (resolved.startsWith("http://") || resolved.startsWith("https://")) {
+          imageUrl = resolved;
+        }
+      } catch {
+        imageUrl = "";
+      }
+    }
+    let saleLabel = "";
+    if (originalPrice !== void 0 && originalPrice > price) {
+      const pct = Math.round((1 - price / originalPrice) * 100);
+      if (pct >= 1 && pct <= 95) saleLabel = `-${pct}%`;
+    }
+    if (!saleLabel) {
+      const badge = String(payload.badgeText ?? priceTag.badgeText ?? "").trim();
+      if (badge && !/^aktion!?$/i.test(badge)) saleLabel = badge.slice(0, 60);
+    }
+    out.push({
+      store,
+      product,
+      price,
+      ...originalPrice !== void 0 ? { originalPrice } : {},
+      unit,
+      basePrice,
+      validFrom: String(payload.validFrom ?? "").slice(0, 10) || void 0,
+      validUntil: String(payload.validTo ?? "").slice(0, 10),
+      saleLabel: saleLabel || void 0,
+      note: note || void 0,
+      offerCategory: deriveOfferCategory(product, rawCat, unit),
+      weekKey,
+      imageUrl: imageUrl || void 0,
+      iconKey: resolveIngredientIconKey(product)
+    });
+  }
+  return out;
+}
+var hitAdapter = {
+  id: "hit_direct",
+  label: "HIT direkt",
+  supports(ctx) {
+    return storeMatches(ctx.store, "Hit");
+  },
+  async fetch(ctx) {
+    try {
+      const stores = await loadHitStores(ctx.signal);
+      if (stores.length === 0) {
+        return {
+          sourceId: "hit_direct",
+          sourceLabel: "HIT direkt",
+          offers: [],
+          pagesFetched: 0,
+          status: "no_offers",
+          reason: "HIT direkt: Keine Filialen gefunden."
+        };
+      }
+      const cleanZip = (ctx.zipCode || "85635").trim();
+      let nearest = stores.find((s) => s.zip === cleanZip);
+      if (!nearest) {
+        const coords = await geocodePlz(cleanZip, ctx.signal);
+        const cosLat = Math.cos(coords.lat * Math.PI / 180);
+        nearest = stores.reduce((best, cand) => {
+          const dCand = Math.hypot(cand.lat - coords.lat, (cand.lng - coords.lng) * cosLat);
+          const dBest = Math.hypot(best.lat - coords.lat, (best.lng - coords.lng) * cosLat);
+          return dCand < dBest ? cand : best;
+        }, stores[0]);
+      }
+      const targetUrl = `${nearest.url}/angebote`;
+      const res = await safeFetchResponse(targetUrl, hitHeaders(), 15e3, ctx.signal, 12 * 1024 * 1024);
+      if (res.status !== 200 || !res.text) {
+        return {
+          sourceId: "hit_direct",
+          sourceLabel: "HIT direkt",
+          offers: [],
+          pagesFetched: 0,
+          status: "unreachable",
+          reason: `HIT direkt: HTTP ${res.status}`
+        };
+      }
+      const offers = parseHitAngeboteHtml(res.text, ctx.store, ctx.weekKey, res.finalUrl || targetUrl, ctx.cap);
+      return {
+        sourceId: "hit_direct",
+        sourceLabel: "HIT direkt",
+        offers,
+        pagesFetched: 1,
+        truncated: offers.length >= ctx.cap,
+        status: offers.length > 0 ? "ok" : "no_offers",
+        reason: offers.length > 0 ? void 0 : "HIT direkt: Keine Angebotskarten gefunden."
+      };
+    } catch (err) {
+      return {
+        sourceId: "hit_direct",
+        sourceLabel: "HIT direkt",
+        offers: [],
+        pagesFetched: 0,
+        status: "unreachable",
+        reason: err instanceof Error ? err.message : "HIT direkt nicht erreichbar."
+      };
+    }
+  }
+};
+
 // src/server/offers/adapters/mixMarktAdapter.ts
 var mixMarktAdapter = {
   id: "mix_markt",
@@ -2327,10 +2780,187 @@ var pennyJsonLdAdapter = {
   }
 };
 
+// src/server/offers/adapters/reweAdapter.ts
+var DEFAULT_REWE_MARKET_ID = "840153";
+function sanitizeReweMarketId(raw) {
+  const digits = String(raw || "").replace(/\D+/g, "").slice(0, 12);
+  return digits.length >= 4 ? digits : DEFAULT_REWE_MARKET_ID;
+}
+function parseReweStationaryPayload(data, weekKey, cap = 900) {
+  if (!data || typeof data !== "object") return [];
+  const rec = data;
+  const validUntil = String(rec.untilDate || "").slice(0, 10);
+  const validFrom = String(rec.fromDate || "").slice(0, 10);
+  const categories = Array.isArray(rec.categories) ? rec.categories : [];
+  const results = [];
+  for (const cat of categories) {
+    if (!cat || typeof cat !== "object") continue;
+    const catObj = cat;
+    const catTitle = decodeHtmlEntities(String(catObj.title || "")).trim();
+    const offers = Array.isArray(catObj.offers) ? catObj.offers : [];
+    for (const rawOffer of offers) {
+      if (!rawOffer || typeof rawOffer !== "object") continue;
+      if (results.length >= cap) return results;
+      const raw = rawOffer;
+      const title = decodeHtmlEntities(String(raw.title || "")).replace(/\s+/g, " ").trim();
+      const priceData = raw.priceData && typeof raw.priceData === "object" ? raw.priceData : {};
+      const cents = priceData.price;
+      const price = typeof cents === "number" && Number.isFinite(cents) && cents > 0 ? Math.round(cents) / 100 : 0;
+      if (!title || price <= 0 || price > 5e3) continue;
+      const unit = decodeHtmlEntities(String(raw.subtitle || "")).replace(/\s+/g, " ").trim().slice(0, 60);
+      const rawBasePrice = decodeHtmlEntities(
+        String(priceData.basePrice || raw.basePrice || "")
+      ).trim();
+      const basePrice = rawBasePrice.slice(0, 60) || computeNormalizedUnitPrice(price, unit, title)?.label || "";
+      let originalPrice;
+      const rawReg = priceData.regularPriceCents ?? priceData.strikePrice;
+      if (typeof rawReg === "number" && Number.isFinite(rawReg) && rawReg > 0) {
+        const cand = rawReg > 50 ? Math.round(rawReg) / 100 : Math.round(rawReg * 100) / 100;
+        if (cand > price) {
+          originalPrice = cand;
+        }
+      }
+      const images = Array.isArray(raw.images) ? raw.images : [];
+      const firstImage = typeof images[0] === "string" ? images[0].trim() : "";
+      const imageUrl = firstImage.startsWith("http://") || firstImage.startsWith("https://") ? firstImage : void 0;
+      const discPct = computeDiscountPercent(price, originalPrice);
+      const rawDiscount = decodeHtmlEntities(String(priceData.discount || "")).trim().slice(0, 40);
+      const saleLabel = rawDiscount || (discPct >= 5 ? `-${discPct}%` : void 0);
+      results.push({
+        store: "Rewe",
+        product: title.slice(0, 140),
+        price,
+        originalPrice,
+        unit,
+        basePrice,
+        validFrom: validFrom || void 0,
+        validUntil,
+        saleLabel,
+        offerCategory: deriveOfferCategory(title, catTitle, unit),
+        weekKey,
+        iconKey: resolveIngredientIconKey(title),
+        imageUrl
+      });
+    }
+  }
+  return results;
+}
+var reweAdapter = {
+  id: "rewe_direct",
+  label: "REWE Direkt",
+  supports(ctx) {
+    return storeMatches(ctx.store, "Rewe");
+  },
+  async fetch(ctx) {
+    const marketId = sanitizeReweMarketId(ctx.reweMarketId);
+    let apiStatus = 0;
+    let apiReason = "";
+    try {
+      const apiRes = await safeFetchResponse(
+        `https://mobile-clients-api.rewe.de/api/stationary-offers/${marketId}`,
+        {
+          "User-Agent": BROWSER_USER_AGENT,
+          Accept: "application/json, text/plain, */*",
+          "Accept-Language": "de-DE,de;q=0.9"
+        },
+        8e3,
+        ctx.signal,
+        8 * 1024 * 1024
+      );
+      apiStatus = apiRes.status;
+      if (apiRes.status >= 200 && apiRes.status < 300 && apiRes.text) {
+        try {
+          const parsedJson = JSON.parse(apiRes.text);
+          const offers = parseReweStationaryPayload(parsedJson, ctx.weekKey, ctx.cap);
+          if (offers.length > 0) {
+            return {
+              sourceId: "rewe_direct",
+              sourceLabel: "REWE Markt-API",
+              offers,
+              pagesFetched: 1,
+              truncated: offers.length >= ctx.cap,
+              status: "ok"
+            };
+          }
+        } catch {
+          apiReason = "REWE API lieferte ung\xFCltiges JSON.";
+        }
+      } else if (apiRes.status === 401 || apiRes.status === 403 || apiRes.status === 429) {
+        apiReason = `REWE API blockiert (HTTP ${apiRes.status})`;
+      } else if (apiRes.status > 0) {
+        apiReason = `REWE API HTTP ${apiRes.status}`;
+      }
+    } catch (err) {
+      apiReason = err instanceof Error ? err.message : "REWE API nicht erreichbar.";
+    }
+    try {
+      const webRes = await safeFetchResponse(
+        "https://www.rewe.de/angebote/",
+        {
+          "User-Agent": BROWSER_USER_AGENT,
+          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          "Accept-Language": "de-DE,de;q=0.9,en;q=0.8",
+          Referer: "https://www.rewe.de/"
+        },
+        9e3,
+        ctx.signal
+      );
+      if (webRes.status >= 200 && webRes.status < 300 && webRes.text) {
+        let webOffers = extractJsonLdOffersFromHtml(
+          webRes.text,
+          "Rewe",
+          ctx.weekKey,
+          webRes.finalUrl,
+          ctx.cap
+        );
+        if (webOffers.length === 0) {
+          webOffers = extractEmbeddedJsonOffersFromHtml(
+            webRes.text,
+            "Rewe",
+            ctx.weekKey,
+            webRes.finalUrl,
+            ctx.cap
+          );
+        }
+        if (webOffers.length > 0) {
+          return {
+            sourceId: "rewe_direct",
+            sourceLabel: "REWE Website",
+            offers: webOffers,
+            pagesFetched: 1,
+            truncated: webOffers.length >= ctx.cap,
+            status: "ok"
+          };
+        }
+      } else if (webRes.status === 401 || webRes.status === 403 || webRes.status === 429) {
+        return {
+          sourceId: "rewe_direct",
+          sourceLabel: "REWE Direkt",
+          offers: [],
+          pagesFetched: 0,
+          status: "blocked",
+          reason: apiReason || `REWE Website blockiert (HTTP ${webRes.status}).`
+        };
+      }
+    } catch {
+    }
+    return {
+      sourceId: "rewe_direct",
+      sourceLabel: "REWE Direkt",
+      offers: [],
+      pagesFetched: 0,
+      status: apiStatus === 401 || apiStatus === 403 || apiStatus === 429 ? "blocked" : apiReason ? "unreachable" : "no_offers",
+      reason: apiReason || "REWE direkt: Keine strukturierten Angebotsdaten gefunden."
+    };
+  }
+};
+
 // src/server/offers/registry.ts
 var adapters = [
   customUrlAdapter,
   pennyJsonLdAdapter,
+  reweAdapter,
+  hitAdapter,
   mixMarktAdapter,
   marktguruAdapter,
   kaufdaAdapter
@@ -2375,17 +3005,34 @@ function buildOfferId(store, weekKey, idx, product) {
   const slug = `${store}-${product}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32);
   return `off-${weekKey}-${slug}-${idx}`;
 }
+function scoreOfferImageUrl(url) {
+  const clean = (url || "").trim().toLowerCase();
+  if (!clean) return 0;
+  if (clean.includes("img.hit.de/")) return 4;
+  if (clean.includes("mg2de.b-cdn.net/")) return clean.includes("large.webp") ? 3 : 2;
+  if (clean.includes("content-media.bonial.biz/")) {
+    return clean.endsWith("/main.jpg") || clean.includes("/main.jpg?") ? 1 : 2;
+  }
+  return 3;
+}
 function deduplicateStoreOffers(rawOffers, store, weekKey, cap = 900) {
   const deduped = [];
   const indexByKey = /* @__PURE__ */ new Map();
+  const bestImageByItemPrice = /* @__PURE__ */ new Map();
   for (const raw of rawOffers) {
     const product = raw.product.trim();
     if (!product || raw.price <= 0) continue;
-    const key = `${raw.store.toLowerCase()}::${product.toLowerCase()}::${raw.price.toFixed(2)}::${raw.unit.toLowerCase()}`;
+    const itemPriceKey = `${raw.store.toLowerCase()}::${product.toLowerCase()}::${raw.price.toFixed(2)}`;
+    if (scoreOfferImageUrl(raw.imageUrl) > scoreOfferImageUrl(bestImageByItemPrice.get(itemPriceKey))) {
+      if (raw.imageUrl) bestImageByItemPrice.set(itemPriceKey, raw.imageUrl);
+    }
+    const key = `${itemPriceKey}::${raw.unit.toLowerCase()}`;
     const existingIdx = indexByKey.get(key);
     if (existingIdx !== void 0) {
       const existing = deduped[existingIdx];
-      if (!existing.imageUrl && raw.imageUrl) existing.imageUrl = raw.imageUrl;
+      if (raw.imageUrl && scoreOfferImageUrl(raw.imageUrl) > scoreOfferImageUrl(existing.imageUrl)) {
+        existing.imageUrl = raw.imageUrl;
+      }
       if (!existing.basePrice && raw.basePrice) existing.basePrice = raw.basePrice;
       if (!existing.validFrom && raw.validFrom) existing.validFrom = raw.validFrom;
       if (!existing.validUntil && raw.validUntil) existing.validUntil = raw.validUntil;
@@ -2401,6 +3048,13 @@ function deduplicateStoreOffers(rawOffers, store, weekKey, cap = 900) {
       ...raw,
       id: buildOfferId(store, weekKey, deduped.length, product)
     });
+  }
+  for (const entry of deduped) {
+    const itemPriceKey = `${entry.store.toLowerCase()}::${entry.product.toLowerCase()}::${entry.price.toFixed(2)}`;
+    const best = bestImageByItemPrice.get(itemPriceKey);
+    if (best && scoreOfferImageUrl(best) > scoreOfferImageUrl(entry.imageUrl)) {
+      entry.imageUrl = best;
+    }
   }
   return deduped;
 }
@@ -2497,7 +3151,8 @@ async function fetchWeeklyOffersDeterministic(options = {}) {
       break;
     }
     const customCfg = customMap.get(store.toLowerCase());
-    const cfgSignature = customCfg ? hashKeyPart(`${customCfg.flyerUrl || ""}::${customCfg.searchQuery || ""}`) : "default";
+    const marketSig = store.trim().toLowerCase() === "rewe" && options.reweMarketId ? options.reweMarketId.replace(/\D+/g, "").slice(0, 12) || "default" : "default";
+    const cfgSignature = customCfg ? hashKeyPart(`${customCfg.flyerUrl || ""}::${customCfg.searchQuery || ""}`) : marketSig;
     const cacheKey = `${weekKey}::${zipCode}::${store.toLowerCase()}::${capPerStore}::${cfgSignature}`;
     const cached = !options.forceRefresh ? storeOffersCache.get(cacheKey) : void 0;
     if (cached && cached.expiresAt > Date.now()) {
@@ -2508,6 +3163,7 @@ async function fetchWeeklyOffersDeterministic(options = {}) {
     const { results, rawOffers, sourcesUsed, pagesFetched, truncated } = await runAdaptersForStore({
       store,
       zipCode,
+      reweMarketId: options.reweMarketId,
       weekKey,
       cap: capPerStore,
       customConfig: customCfg,
@@ -2644,11 +3300,448 @@ async function probeOfferSource(options) {
   };
 }
 
+// src/lib/receiptParser.ts
+var ABBREVIATION_RULES = [
+  [/\bG\s*&\s*G\b/gi, "GUT&G\xDCNSTIG"],
+  [/\bK-?CL\.?\b/gi, "K-Classic"],
+  [/\bRBW\b/gi, "REWE Beste Wahl"],
+  [/\bALNAT\.?\b/gi, "Alnatura"],
+  [/\bTOM\.?\s*PASS\.?\b|\bPASS\.?\s*TOM\.?\b/gi, "Passierte Tomaten"],
+  [/\bTOM\.?\s*MARK\b/gi, "Tomatenmark"],
+  [/\bCH\.?\s*TOM(?:AT)?\.?\b|\bRISPENTOM\.?\b/gi, "Tomaten"],
+  [/\bHAFERDR\.?\b|\bHAFER\s*DR\.?\b/gi, "Haferdrink"],
+  [/\bSOJADR\.?\b/gi, "Sojadrink"],
+  [/\bMANDELDR\.?\b/gi, "Mandeldrink"],
+  [/\bH-?MILCH\b/gi, "H-Milch"],
+  [/\bFRISCHM\.?\b/gi, "Frischmilch"],
+  [/\bJOGH\.?\b|\bNAT\.?\s*JOGH\.?\b/gi, "Joghurt"],
+  [/\bMOZZAR\.?\b|\bMOZZ\.?\b/gi, "Mozzarella"],
+  [/\bCR[EÈ]ME\s*FR\.?\b/gi, "Cr\xE8me fra\xEEche"],
+  [/\bSCHLAGS\.?\b/gi, "Schlagsahne"],
+  [/\bFRISCHK\.?\b/gi, "Frischk\xE4se"],
+  [/\bGOUDA\s*J\.?\b/gi, "Gouda jung"],
+  [/\bEMMENT\.?\b/gi, "Emmentaler"],
+  [/\bPARMES\.?\b/gi, "Parmesan"],
+  [/\bRÄUCH\.?\s*LACHS\b|\bRAUCHL\.?\b/gi, "R\xE4ucherlachs"],
+  [/\bHÄHN\.?\s*BR(?:UST)?\.?\b/gi, "H\xE4hnchenbrustfilet"],
+  [/\bSCHWEINEFIL\.?\b/gi, "Schweinefilet"],
+  [/\bRINDERH\.?\b|\bRIND\.?\s*HACK\.?\b/gi, "Rinderhackfleisch"],
+  [/\bGEM\.?\s*HACK\.?\b/gi, "Gemischtes Hackfleisch"],
+  [/\bSPAGH\.?\b/gi, "Spaghetti"],
+  [/\bPENNE\s*RIG\.?\b/gi, "Penne Rigate"],
+  [/\bBASMAT(?:I)?\.?\s*R\.?\b/gi, "Basmatireis"],
+  [/\bJASMINR\.?\b/gi, "Jasminreis"],
+  [/\bSONNENBL\.?\s*[ÖO]L\b/gi, "Sonnenblumen\xF6l"],
+  [/\bOLIVEN[ÖO]L\b/gi, "Oliven\xF6l"],
+  [/\bRAPS[ÖO]L\b/gi, "Raps\xF6l"],
+  [/\bKART\.?\b/gi, "Kartoffeln"],
+  [/\bZWIEB\.?\b/gi, "Zwiebeln"],
+  [/\bKNOBL\.?\b/gi, "Knoblauch"],
+  [/\bSALATG\.?\b|\bGURKE\s*SCHL\.?\b/gi, "Salatgurke"],
+  [/\bPAPRIKA\s*M\.?\b/gi, "Paprika Mix"],
+  [/\bKAROTT\.?\b|\bMÖHR\.?\b/gi, "Karotten"],
+  [/\bCHAMP\.?\b/gi, "Champignons"],
+  [/\bBROKK\.?\b/gi, "Brokkoli"],
+  [/\bAVOC\.?\b/gi, "Avocado"],
+  [/\bBANAN\.?\b/gi, "Bananen"],
+  [/\bÄPF\.?\b|\bAPFEL\s*TAF\.?\b/gi, "\xC4pfel"],
+  [/\bZITR\.?\b/gi, "Zitronen"],
+  [/\bVOLLK\.?\s*BROT\b/gi, "Vollkornbrot"],
+  [/\bTOASTBR\.?\b/gi, "Toastbrot"],
+  [/\bHAFERFL\.?\b/gi, "Haferflocken"],
+  [/\bKOKOSM\.?\b/gi, "Kokosmilch"],
+  [/\bKIDNEYB\.?\b/gi, "Kidneybohnen"],
+  [/\bKICHERERBS\.?\b/gi, "Kichererbsen"],
+  [/\bERDNUSSM\.?\b/gi, "Erdnussmus"],
+  [/\bSCHOKOL\.?\b|\bSCHOK\.?\b/gi, "Schokolade"],
+  [/\bMINERALW\.?\b/gi, "Mineralwasser"],
+  [/\bAPFELSCH\.?\b/gi, "Apfelschorle"],
+  [/\bORANGENS\.?\b/gi, "Orangensaft"],
+  [/\bTOIL\.?\s*PAP\.?\b/gi, "Toilettenpapier"],
+  [/\bKÜCHENR\.?\b/gi, "K\xFCchenrolle"],
+  [/\bSPÜLM\.?\b/gi, "Sp\xFClmittel"],
+  [/\bGESCHIRRT\.?\b/gi, "Geschirrsp\xFCltabs"]
+];
+var PAYMENT_SLIP_MARKER_RE = /(kunden?[-\s]*beleg|kunde[-\s]*billeg|zahlungsbeleg|ec[-\s]*cash|girocard|kontaktlos|autorisierung|vu[-\s]*nummer|terminal[-\s]*id|a\.?i\.?d\.?\s*:)/i;
+var HEADER_SKIP_RE = /^(?:kasse\b|kassierer|bediener|filiale\b|markt\s*\d|tel\.?|telefon|fax|www\.|http|steuernr|ust[-\s]*id|uid\b|datum\b|uhrzeit\b|bon[-\s]*nr|beleg[-\s]*nr|tse\b|signatur|seriennr|transaktion|vielen\s+dank|danke\s+für|öffnungszeiten|mo[-\s]*sa|gmbh|ohg|kg\b|ag\b|str\.|straße|platz\b|plz\b|\d{5}\s+[a-zäöüß])/i;
+var TOTAL_LINE_RE = /\b(?:summe|gesamtbetrag|gesamt|zu\s+zahlen|endbetrag|rechnungsbetrag|total|bar\s+eur|ec[-\s]*zahlung|kartenzahlung|betrag\s+eur)\b/i;
+var TAX_OR_CHANGE_RE = /\b(?:zwischensumme|mwst|ust\b|steuer|netto|brutto|rückgeld|wechselgeld|geg\.?\s*bar|gegeben|eur\s*=\s*|punkte|payback|deutschlandcard|edeka\s*genuss|bonus|rabattaktion)\b/i;
+var EXCLUDED_DEPOSIT_OR_FEE_RE = /\b(?:pfand|leergut|einwegpfand|mehrwegpfand|pfandrückgabe|pfandbon|tragetasche|papiertüte|papiertasche|einkaufstasche|beutel|kühlbox|rabatt|sofortrabatt|coupon|gutschein|preisnachlass|storno|preiskorrektur|mitarbeiter[-\s]*rabatt)\b/i;
+var NON_FOOD_EXCLUDE_RE = /\b(?:toilettenpapier|küchenrolle|spülmittel|geschirrspül|waschmittel|weichspüler|duschgel|shampoo|zahnpasta|deo\b|rasier|müllbeutel|backpapier|alufolie|frischhalte|kerze|batterie|katzenfutter|hundefutter|katzenstreu|zeitschrift|magazin|tabak|zigarette|briefmarke|telefonkarte)\b/i;
+var SNACKS_DRINKS_RE = /\b(?:chips|flips|nachos|erdnüsse|salzstangen|schokolade|schoko|praline|kekse|keks|gummibär|haribo|bonbon|riegel|eis\b|speiseeis|nutella|cola|fanta|sprite|limonade|eistee|energy|red\s*bull|saft|schorle|wasser|sprudel|mineralwasser|bier|pils|weizen|wein|sekt|prosecco|kaffee|espresso|cappuccino|kakao)\b/i;
+var OTHER_BAKERY_RE = /\b(?:brötchen|croissant|laugenstange|brezel|berliner|kuchen|teilchen|schnecke|baguette|ciabatta|bäcker)\b/i;
+function parseGermanNumber(raw) {
+  const cleaned = raw.replace(/\s+/g, "").replace(",", ".");
+  const n = Number.parseFloat(cleaned);
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+}
+function expandReceiptAbbreviations(rawName) {
+  let name = rawName.replace(/\s+[AB12*]$/i, "").replace(/\s{2,}/g, " ").replace(/^[•·\-_*]+\s*/, "").trim();
+  for (const [pattern, replacement] of ABBREVIATION_RULES) {
+    name = name.replace(pattern, replacement);
+  }
+  return name.replace(/\s{2,}/g, " ").trim();
+}
+function extractPackAndAmount(name) {
+  const match = name.match(/\b(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l|stk\.?|st\.?|stück|er|pack|beutel|dose|glas)\b/i);
+  if (!match) {
+    return { cleanName: name, amount: "1 Stk." };
+  }
+  const unitRaw = match[2].toLowerCase().replace(".", "");
+  const unit = unitRaw === "st" || unitRaw === "stk" || unitRaw === "st\xFCck" ? "Stk." : unitRaw === "kg" ? "kg" : unitRaw === "g" ? "g" : unitRaw === "ml" ? "ml" : unitRaw === "l" ? "l" : unitRaw;
+  return {
+    cleanName: name,
+    amount: `${match[1]} ${unit}`
+  };
+}
+function classifyReceiptItemCategory(name) {
+  const low = name.toLowerCase();
+  if (NON_FOOD_EXCLUDE_RE.test(low)) {
+    return { category: "Haushalt & Drogerie", shelfLifeDays: 365 };
+  }
+  if (/\b(?:tiefkühl|\btk\b|pizza|pommes|beeren\s*mix|spinat\s*tk|erbsen\s*tk|fischstäbchen|gyoza)\b/i.test(low)) {
+    return { category: "Tiefk\xFChl", shelfLifeDays: 120 };
+  }
+  if (/\b(?:tomate|gurke|salat|paprika|karotte|möhre|zwiebel|knoblauch|kartoffel|brokkoli|blumenkohl|zucchini|aubergine|pilz|champignon|apfel|äpfel|banane|zitrone|orange|beere|erdbeere|avocado|ingwer|petersilie|basilikum|schnittlauch|rucola|spinat|lauch|porree)\b/i.test(
+    low
+  )) {
+    return { category: "Frisch & Gem\xFCse", shelfLifeDays: 6 };
+  }
+  if (/\b(?:milch|h-milch|haferdrink|sojadrink|mandeldrink|joghurt|quark|sahne|schlagsahne|crème|creme\s*fraiche|schmand|butter|margarine|käse|gouda|mozzarella|frischkäse|parmesan|emmentaler|feta|tofu|fleisch|hähnchen|hühnchen|pute|rind|schwein|hack|wurst|schinken|salami|lachs|fisch|ei\b|eier|freiland)\b/i.test(
+    low
+  )) {
+    return { category: "K\xFChlung (Milch/Fleisch/Tofu)", shelfLifeDays: 8 };
+  }
+  if (/\b(?:sojasauce|sriracha|teriyaki|sesamöl|kokosmilch|curry|kimchi|miso|nori|udon|ramen|reisnudeln|gochujang|wasabi)\b/i.test(
+    low
+  )) {
+    return { category: "Asia / Spezial", shelfLifeDays: 180 };
+  }
+  if (SNACKS_DRINKS_RE.test(low)) {
+    if (/\b(?:cola|fanta|sprite|limonade|eistee|energy|saft|schorle|wasser|sprudel|bier|wein|sekt|prosecco)\b/i.test(low)) {
+      return { category: "Getr\xE4nke", shelfLifeDays: 90 };
+    }
+    return { category: "Snacks & S\xFC\xDFes", shelfLifeDays: 60 };
+  }
+  if (OTHER_BAKERY_RE.test(low) || /\b(?:brot|vollkornbrot|toast)\b/i.test(low)) {
+    return { category: "Backwaren & Sonstiges", shelfLifeDays: 5 };
+  }
+  return { category: "Trocken & Konserven", shelfLifeDays: 180 };
+}
+function parseQtyMultiplierLine(line) {
+  const countMatch = line.match(/^\s*(\d{1,3})\s*(?:stk\.?|st\.?|x|\*)\s*(?:x|\*)?\s*(\d{1,4}[.,]\d{2})\b/i);
+  if (countMatch) {
+    const qty = Number.parseInt(countMatch[1], 10);
+    const unitPrice = parseGermanNumber(countMatch[2]);
+    if (qty >= 1 && qty <= 99) {
+      return {
+        quantity: qty,
+        unitPrice,
+        expectedTotalEur: Math.round(qty * unitPrice * 100) / 100
+      };
+    }
+  }
+  const weightMatch = line.match(
+    /^\s*(\d{1,3}[.,]\d{2,3})\s*(kg|g)\s*[x*]\s*(\d{1,4}[.,]\d{2})/i
+  );
+  if (weightMatch) {
+    const weightVal = parseGermanNumber(weightMatch[1]);
+    const unit = weightMatch[2].toLowerCase();
+    const unitPrice = parseGermanNumber(weightMatch[3]);
+    const kgFactor = unit === "g" ? weightVal / 1e3 : weightVal;
+    return {
+      quantity: 1,
+      unitPrice,
+      expectedTotalEur: Math.round(kgFactor * unitPrice * 100) / 100,
+      amountHint: `${weightMatch[1]} ${unit}`
+    };
+  }
+  return null;
+}
+function extractTrailingPriceLine(line) {
+  const cleaned = line.replace(/\s+(?:eur|euro)\s*$/i, "").replace(/\s+[AB12*]{1,2}\s*$/i, "").trim();
+  const match = cleaned.match(/^(.+?)\s+(-?\d{1,4}[.,]\d{2})\s*$/);
+  if (!match) return null;
+  let itemText = match[1].trim();
+  const priceEur = parseGermanNumber(match[2]);
+  if (!itemText || itemText.length < 2) return null;
+  let inlineQty;
+  const leadQty = itemText.match(/^(\d{1,2})\s*[x*]\s+(.+)$/i);
+  if (leadQty) {
+    inlineQty = Number.parseInt(leadQty[1], 10);
+    itemText = leadQty[2].trim();
+  }
+  return { itemText, priceEur, inlineQty };
+}
+function parseGermanReceiptText(rawText, opts) {
+  const rawLines = (rawText || "").replace(/\r\n?/g, "\n").split("\n").map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const engine = opts?.engine ?? "deterministic_text";
+  const headerSlice = rawLines.slice(0, 8).join(" ");
+  const fullJoined = rawLines.join(" ");
+  let detectedStore = sanitizeReceiptStoreLabel(headerSlice, opts?.hintStore || "", []);
+  if (detectedStore === "Unbekannter Markt") {
+    detectedStore = sanitizeReceiptStoreLabel(fullJoined, opts?.hintStore || "", []);
+  }
+  let printedTotalEur = null;
+  let paymentSlipSignalCount = 0;
+  for (const line of rawLines) {
+    if (PAYMENT_SLIP_MARKER_RE.test(line)) {
+      paymentSlipSignalCount += 1;
+    }
+    if (TOTAL_LINE_RE.test(line)) {
+      const m = line.match(/(\d{1,4}[.,]\d{2})/);
+      if (m) {
+        const val = parseGermanNumber(m[1]);
+        if (val > 0 && (printedTotalEur === null || /\b(?:summe|zu\s+zahlen|gesamtbetrag)\b/i.test(line))) {
+          printedTotalEur = val;
+        }
+      }
+    }
+  }
+  const items = [];
+  const excludedReasons = /* @__PURE__ */ new Set();
+  let pendingQty = null;
+  let pendingNameWithoutPrice = "";
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const line = rawLines[i];
+    if (line.length < 2) continue;
+    if (TOTAL_LINE_RE.test(line) || TAX_OR_CHANGE_RE.test(line) || PAYMENT_SLIP_MARKER_RE.test(line)) {
+      pendingQty = null;
+      pendingNameWithoutPrice = "";
+      continue;
+    }
+    const qtySpec = parseQtyMultiplierLine(line);
+    if (qtySpec) {
+      const prev = items.length > 0 ? items[items.length - 1] : null;
+      const matchesPrevTotal = prev !== null && qtySpec.expectedTotalEur !== void 0 && Math.abs(prev.priceEur - qtySpec.expectedTotalEur) <= 0.04;
+      if (prev && pendingNameWithoutPrice === "" && matchesPrevTotal) {
+        prev.quantity = qtySpec.quantity;
+        if (qtySpec.amountHint && prev.amount === "1 Stk.") {
+          prev.amount = qtySpec.amountHint;
+        }
+      } else {
+        pendingQty = qtySpec;
+      }
+      continue;
+    }
+    const trailing = extractTrailingPriceLine(line);
+    if (!trailing) {
+      if (!HEADER_SKIP_RE.test(line) && !/^[-=*_.]{3,}$/.test(line) && line.length >= 3 && line.length <= 48) {
+        pendingNameWithoutPrice = line;
+      }
+      continue;
+    }
+    let rawName = trailing.itemText;
+    if (/^\d+(?:[.,]\d+)?\s*(?:kg|g|stk\.?|st\.?)?\s*[x*]/i.test(rawName) && pendingNameWithoutPrice) {
+      const qtyInner = parseQtyMultiplierLine(rawName);
+      if (qtyInner) pendingQty = qtyInner;
+      rawName = pendingNameWithoutPrice;
+    }
+    pendingNameWithoutPrice = "";
+    const priceEur = trailing.priceEur;
+    if (Math.abs(priceEur) > 500 || priceEur === 0) {
+      pendingQty = null;
+      continue;
+    }
+    if (priceEur < 0 || EXCLUDED_DEPOSIT_OR_FEE_RE.test(rawName)) {
+      if (/pfand|leergut/i.test(rawName)) excludedReasons.add("Pfand/Leergut");
+      else if (/tasche|tüte|beutel/i.test(rawName)) excludedReasons.add("Tragetaschen");
+      else if (priceEur < 0 || /rabatt|coupon|nachlass|storno/i.test(rawName)) excludedReasons.add("Rabatt/Storno");
+      pendingQty = null;
+      continue;
+    }
+    if (HEADER_SKIP_RE.test(rawName) || /^[-=*_.]{2,}$/.test(rawName) || /^\d{4,}$/.test(rawName)) {
+      pendingQty = null;
+      continue;
+    }
+    const expanded = expandReceiptAbbreviations(rawName);
+    if (expanded.length < 2 || /^\d+[.,]?\d*$/.test(expanded)) {
+      pendingQty = null;
+      continue;
+    }
+    if (NON_FOOD_EXCLUDE_RE.test(expanded)) {
+      excludedReasons.add("Non-Food/Drogerie");
+      pendingQty = null;
+      continue;
+    }
+    const { cleanName, amount } = extractPackAndAmount(expanded);
+    const { category, shelfLifeDays } = classifyReceiptItemCategory(cleanName);
+    const quantity = trailing.inlineQty ?? pendingQty?.quantity ?? 1;
+    const effectiveAmount = pendingQty?.amountHint || amount;
+    pendingQty = null;
+    items.push({
+      name: cleanName,
+      quantity,
+      amount: effectiveAmount,
+      category,
+      shelfLifeDays,
+      priceEur
+    });
+  }
+  const storeAfterItems = sanitizeReceiptStoreLabel(
+    detectedStore === "Unbekannter Markt" ? "" : detectedStore,
+    opts?.hintStore || "",
+    items
+  );
+  const store = storeAfterItems || "Unbekannter Markt";
+  let cookingTotalEur = 0;
+  let snacksTotalEur = 0;
+  let otherFoodTotalEur = 0;
+  for (const it of items) {
+    if (it.category === "Snacks & S\xFC\xDFes" || it.category === "Getr\xE4nke") {
+      snacksTotalEur += it.priceEur;
+    } else if (it.category === "Backwaren & Sonstiges") {
+      otherFoodTotalEur += it.priceEur;
+    } else {
+      cookingTotalEur += it.priceEur;
+    }
+  }
+  cookingTotalEur = Math.round(cookingTotalEur * 100) / 100;
+  snacksTotalEur = Math.round(snacksTotalEur * 100) / 100;
+  otherFoodTotalEur = Math.round(otherFoodTotalEur * 100) / 100;
+  const parsedItemsTotalEur = Math.round((cookingTotalEur + snacksTotalEur + otherFoodTotalEur) * 100) / 100;
+  const isPaymentSlipOnly = items.length === 0 && paymentSlipSignalCount >= 1;
+  let confidence = "low";
+  if (items.length >= 2) {
+    if (printedTotalEur === null || Math.abs(printedTotalEur - parsedItemsTotalEur) <= Math.max(2.5, printedTotalEur * 0.25)) {
+      confidence = "high";
+    } else {
+      confidence = "medium";
+    }
+  } else if (items.length === 1) {
+    confidence = "medium";
+  }
+  const excludedNoteRaw = excludedReasons.size > 0 ? `Herausgerechnet: ${Array.from(excludedReasons).join(", ")}` : "";
+  const excludedNote = sanitizeReceiptExcludedNote(excludedNoteRaw);
+  return {
+    store: store === "Unbekannter Markt" && isPaymentSlipOnly ? "" : store,
+    isPaymentSlipOnly,
+    items,
+    cookingTotalEur,
+    snacksTotalEur,
+    otherFoodTotalEur,
+    printedTotalEur,
+    parsedItemsTotalEur,
+    excludedNote,
+    confidence,
+    engine,
+    rawLineCount: rawLines.length
+  };
+}
+
 // server.ts
 var __filename = fileURLToPath(import.meta.url);
 var __dirname = path.dirname(__filename);
 var PORT = Number(process.env.PORT || 3e3);
 var isProduction = process.env.NODE_ENV === "production";
+function decodeImageDataUrl(dataUrl) {
+  const m = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+  if (!m) return null;
+  try {
+    return { mime: m[1], buffer: Buffer.from(m[2], "base64") };
+  } catch {
+    return null;
+  }
+}
+async function runExternalReceiptOcrApi(images, hintStore) {
+  const localOcrUrl = (process.env.RECEIPT_OCR_URL || process.env.SPARKUECHE_LOCAL_OCR_URL || "").trim();
+  if (localOcrUrl) {
+    const pageTexts = [];
+    for (const img of images.slice(0, 4)) {
+      const form = new FormData();
+      form.append("file", new Blob([new Uint8Array(img.buffer)], { type: img.mime }), img.name || "bon.jpg");
+      if (hintStore) form.append("store", hintStore);
+      const headers = {};
+      const ocrKey = (process.env.RECEIPT_OCR_API_KEY || "").trim();
+      if (ocrKey) headers.Authorization = `Bearer ${ocrKey}`;
+      const res = await fetch(localOcrUrl, {
+        method: "POST",
+        headers,
+        body: form,
+        signal: AbortSignal.timeout(25e3)
+      });
+      if (!res.ok) throw new Error(`OCR-Dienst HTTP ${res.status}`);
+      const data = await res.json();
+      const txt = data.rawText || data.text || (Array.isArray(data.lines) ? data.lines.join("\n") : "");
+      if (txt.trim()) pageTexts.push(txt.trim());
+    }
+    if (pageTexts.length > 0) {
+      return { rawText: pageTexts.join("\n"), engineLabel: "local-ocr-http" };
+    }
+  }
+  const mindeeKey = (process.env.MINDEE_API_KEY || "").trim();
+  if (mindeeKey) {
+    const pageTexts = [];
+    for (const img of images.slice(0, 3)) {
+      const form = new FormData();
+      form.append("document", new Blob([new Uint8Array(img.buffer)], { type: img.mime }), img.name || "bon.jpg");
+      const res = await fetch("https://api.mindee.net/v1/products/mindee/expense_receipts/v5/predict", {
+        method: "POST",
+        headers: { Authorization: `Token ${mindeeKey}` },
+        body: form,
+        signal: AbortSignal.timeout(25e3)
+      });
+      if (!res.ok) throw new Error(`Mindee Receipt API HTTP ${res.status}`);
+      const data = await res.json();
+      const pred = data.document?.inference?.prediction;
+      if (pred) {
+        const lines = [];
+        if (pred.supplier_name?.value) lines.push(pred.supplier_name.value);
+        for (const li of pred.line_items || []) {
+          const desc = (li.description || "").trim();
+          const amt = typeof li.total_amount === "number" ? li.total_amount.toFixed(2).replace(".", ",") : "";
+          if (desc && amt) lines.push(`${desc} ${amt}`);
+        }
+        if (typeof pred.total_amount?.value === "number") {
+          lines.push(`SUMME ${pred.total_amount.value.toFixed(2).replace(".", ",")}`);
+        }
+        if (lines.length > 0) pageTexts.push(lines.join("\n"));
+      }
+    }
+    if (pageTexts.length > 0) {
+      return { rawText: pageTexts.join("\n"), engineLabel: "mindee-receipt-v5" };
+    }
+  }
+  const azureEndpoint = (process.env.AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT || "").trim().replace(/\/+$/, "");
+  const azureKey = (process.env.AZURE_DOCUMENT_INTELLIGENCE_KEY || "").trim();
+  if (azureEndpoint && azureKey) {
+    const pageTexts = [];
+    for (const img of images.slice(0, 3)) {
+      const submitUrl = `${azureEndpoint}/documentintelligence/documentModels/prebuilt-receipt:analyze?api-version=2024-11-30`;
+      const submitRes = await fetch(submitUrl, {
+        method: "POST",
+        headers: {
+          "Ocp-Apim-Subscription-Key": azureKey,
+          "Content-Type": img.mime || "image/jpeg"
+        },
+        body: new Uint8Array(img.buffer),
+        signal: AbortSignal.timeout(2e4)
+      });
+      if (!submitRes.ok) throw new Error(`Azure Document Intelligence HTTP ${submitRes.status}`);
+      const opLoc = submitRes.headers.get("operation-location");
+      if (!opLoc) continue;
+      for (let poll = 0; poll < 15; poll += 1) {
+        await new Promise((r) => setTimeout(r, 900));
+        const pollRes = await fetch(opLoc, {
+          headers: { "Ocp-Apim-Subscription-Key": azureKey },
+          signal: AbortSignal.timeout(1e4)
+        });
+        if (!pollRes.ok) break;
+        const pollData = await pollRes.json();
+        if (pollData.status === "succeeded") {
+          const content = (pollData.analyzeResult?.content || "").trim();
+          if (content) pageTexts.push(content);
+          break;
+        }
+        if (pollData.status === "failed") break;
+      }
+    }
+    if (pageTexts.length > 0) {
+      return { rawText: pageTexts.join("\n"), engineLabel: "azure-prebuilt-receipt" };
+    }
+  }
+  return null;
+}
 function resolveLocalOllamaEndpoint() {
   const rawBase = (process.env.OLLAMA_BASE_URL || "").trim();
   if (!rawBase) return null;
@@ -2666,7 +3759,8 @@ function resolveLocalOllamaEndpoint() {
   if (!isLocalHost) {
     return null;
   }
-  const model = (process.env.OLLAMA_RECIPE_MODEL || process.env.SPARKUECHE_RECIPE_MODEL || "qwen3:8b").trim() || "qwen3:8b";
+  const rawModel = (process.env.OLLAMA_RECIPE_MODEL || process.env.SPARKUECHE_RECIPE_MODEL || "qwen3:8b").trim() || "qwen3:8b";
+  const model = rawModel.replace(/^ollama\//i, "");
   return {
     baseUrl: parsed.toString().replace(/\/+$/, ""),
     model
@@ -2674,14 +3768,89 @@ function resolveLocalOllamaEndpoint() {
 }
 async function createServer() {
   const app = express();
-  app.use(express.json({ limit: "1mb" }));
-  app.get("/api/llm/status", (_req, res) => {
-    const localOllama = resolveLocalOllamaEndpoint();
-    res.json({
-      localLlmAvailable: Boolean(localOllama),
-      provider: localOllama ? "ollama-local" : "browser-local",
-      model: localOllama?.model || ""
+  app.use(express.json({ limit: "12mb" }));
+  app.post("/api/receipts/parse-text", (req, res) => {
+    const body = req.body || {};
+    const text = typeof body.text === "string" ? body.text.trim() : "";
+    if (text.length < 4) {
+      res.status(400).json({ error: "empty_text", detail: "Bitte den Kassenbon- oder eBon-Text einf\xFCgen." });
+      return;
+    }
+    const hintStore = typeof body.store === "string" ? body.store.trim().slice(0, 40) : "";
+    const parsed = parseGermanReceiptText(text, {
+      hintStore,
+      engine: "deterministic_text"
     });
+    res.json({ parsed, rawText: text });
+  });
+  app.post("/api/receipts/ocr", async (req, res) => {
+    const body = req.body || {};
+    const rawList = Array.isArray(body.images) ? body.images.slice(0, 4) : [];
+    const hintStore = typeof body.store === "string" ? body.store.trim().slice(0, 40) : "";
+    const decoded = [];
+    for (const item of rawList) {
+      if (!item || typeof item.dataUrl !== "string") continue;
+      const parsedImg = decodeImageDataUrl(item.dataUrl);
+      if (parsedImg && parsedImg.buffer.length <= 8 * 1024 * 1024) {
+        decoded.push({
+          name: typeof item.name === "string" && item.name ? item.name : "bon.jpg",
+          buffer: parsedImg.buffer,
+          mime: parsedImg.mime
+        });
+      }
+    }
+    if (decoded.length === 0) {
+      res.json({ handled: false, reason: "no_images" });
+      return;
+    }
+    try {
+      const apiOut = await runExternalReceiptOcrApi(decoded, hintStore);
+      if (!apiOut) {
+        res.json({ handled: false, reason: "no_server_ocr_configured" });
+        return;
+      }
+      const parsed = parseGermanReceiptText(apiOut.rawText, {
+        hintStore,
+        engine: "external_ocr_api"
+      });
+      res.json({
+        handled: true,
+        provider: apiOut.engineLabel,
+        rawText: apiOut.rawText,
+        parsed
+      });
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : "OCR-API nicht erreichbar";
+      console.warn("External OCR API fallback to browser tesseract:", detail);
+      res.json({ handled: false, reason: detail });
+    }
+  });
+  app.get("/api/llm/status", async (_req, res) => {
+    const localOllama = resolveLocalOllamaEndpoint();
+    if (!localOllama) {
+      res.json({
+        localLlmAvailable: false,
+        provider: "browser-local",
+        model: ""
+      });
+      return;
+    }
+    try {
+      const ping = await fetch(`${localOllama.baseUrl}/api/tags`, {
+        signal: AbortSignal.timeout(800)
+      });
+      res.json({
+        localLlmAvailable: ping.ok,
+        provider: ping.ok ? "ollama-local" : "browser-local",
+        model: ping.ok ? localOllama.model : ""
+      });
+    } catch {
+      res.json({
+        localLlmAvailable: false,
+        provider: "browser-local",
+        model: ""
+      });
+    }
   });
   app.post("/api/meal-plan/chat", async (req, res) => {
     const localOllama = resolveLocalOllamaEndpoint();
@@ -2706,17 +3875,19 @@ async function createServer() {
       "- Wenn der Nutzer erst Ideen sucht, Einschr\xE4nkungen nennt oder unsicher ist, stelle 1\u20132 gezielte R\xFCckfragen (z. B. volle Tage, G\xE4ste, Reste-Wunsch, Lust auf bestimmte K\xFCche) und biete erste Optionen an.",
       "- Wenn du konkrete Gerichte oder Tages\xE4nderungen vorschl\xE4gst, liefere sie sauber strukturiert in `proposedDays` (mit exakt denselben `day`- und `dateIso`-Werten aus dem Kontext). Du kannst nur 1\u20133 ge\xE4nderte Tage ODER alle 7 Tage liefern.",
       "- Priorisiere zuerst bald ablaufende (`Kritisch (1-2 Tage)`, `Bald (diese Woche)`) und bereits angebrochene Vorr\xE4te, sowie vorhandene `cookedComponents` (Vorgekochtes).",
-      '- Beachte streng: Ern\xE4hrungsform, Abneigungen (`dislikes`), ausgeschlossene Zutaten (`excludedItems`), Kalender-Modi (`away` / `eating_out` -> `mealTitle: ""`, `note: "Ausw\xE4rts / Abwesend"`) und verf\xFCgbare Zeit (`maxPrepMinutes`).',
-      "- Nutze aktuelle Prospekt-Angebote (`offers`), wenn sinnvoll, und liste unter `buyItems` nur wirklich fehlende Zutaten.",
+      '- Beachte streng: Ern\xE4hrungsform, Abneigungen (`dislikes`), ausgeschlossene Zutaten (`excludedItems`), gesperrte Kalendertage (`gesperrteKalendertage` -> immer `mealTitle: ""`, `note: "Ausw\xE4rts / Abwesend"`) und verf\xFCgbare Zeit (`maxPrepMinutes`).',
+      "- Nutze bevorzugt die bereits vorgefilterten `relevanteAngebote` und `vorgescorerRezepte` als kompakte Ideen-Anker, damit dein Vorschlag exakt zu Vorr\xE4ten und Angeboten passt.",
       "- Halte `reply` angenehm lesbar (2\u20135 S\xE4tze oder kurze Aufz\xE4hlung) und gib 2\u20134 passende `followUpChips` als schnelle Antworten.",
       "- Antworte ausschlie\xDFlich als g\xFCltiges JSON-Objekt mit den Feldern: reply (string), followUpChips (string[]), optional weekSummary (string), optional proposedDays (Array), optional shoppingSuggestions (Array)."
     ].join("\n");
     const contextPayload = {
       heute: ctx.todayIso || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10),
       aktuelleWoche: ctx.mealPlan || {},
-      vorratPriorisiert: (ctx.inventory || []).slice(0, 45),
-      vorgekochteKomponenten: (ctx.cookedComponents || []).slice(0, 12),
-      aktuelleAngebote: (ctx.offers || []).slice(0, 24),
+      vorratPriorisiert: (ctx.inventory || []).slice(0, 28),
+      vorgekochteKomponenten: (ctx.cookedComponents || []).slice(0, 10),
+      relevanteAngebote: (ctx.offers || []).slice(0, 14),
+      vorgescorerRezepte: (ctx.preScoredIdeas || []).slice(0, 5),
+      gesperrteKalendertage: ctx.lockedCalendarDays || [],
       einstellungen: ctx.preferences || {},
       ausgeschlosseneZutaten: ctx.excludedItems || [],
       kalenderTage: ctx.calendarDays || []
@@ -2769,6 +3940,7 @@ ${JSON.stringify(contextPayload)}`
     const body = req.body || {};
     const stores = Array.isArray(body.stores) ? body.stores.map((s) => String(s || "").trim()).filter(Boolean).slice(0, MAX_STORES_PER_REQUEST + 5) : void 0;
     const postalCode = typeof body.postalCode === "string" ? body.postalCode.trim() : "85635";
+    const reweMarketId = typeof body.reweMarketId === "string" ? body.reweMarketId.trim() : "";
     const customStores = Array.isArray(body.customStores) ? body.customStores.filter((cs) => Boolean(cs && typeof cs === "object")).slice(0, MAX_CUSTOM_STORES).map((cs) => ({
       name: String(cs.name || "").trim(),
       flyerUrl: typeof cs.flyerUrl === "string" ? cs.flyerUrl.trim() : "",
@@ -2785,6 +3957,7 @@ ${JSON.stringify(contextPayload)}`
       const result = await fetchWeeklyOffersDeterministic({
         stores,
         postalCode,
+        reweMarketId,
         customStores,
         bulk: Boolean(body.bulk),
         forceRefresh: Boolean(body.forceRefresh),

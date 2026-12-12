@@ -53,7 +53,7 @@ Fortschritt wird direkt per Checkbox gepflegt und bei jedem Release aktualisiert
 
 ## Phase 1.6 — Echte Produktfotos & Verpackungsarten (`v2.2`)
 
-- [x] **54 echte Studio-Produktfotos** (`320×320`, lokal unter `/product-photos/` ausgeliefert, kein Cloud-Abruf) als Standard-Darstellung in Vorrat, Angeboten, Wochenplan, Einkaufsliste, Scan-Inbox und Handy-Ansicht (mit automatischem SVG-Fallback)
+- [x] **78 echte Studio-Produktfotos** (`320×320`, lokal unter `/product-photos/` ausgeliefert, kein Cloud-Abruf) als Standard-Darstellung in Vorrat, Angeboten, Wochenplan, Einkaufsliste, Scan-Inbox und Handy-Ansicht (mit automatischem SVG-Fallback)
 - [x] **Verpackungs- & Lagerart-Erkennung** für **10 Arten** (`Tube`, `Dose`, `Glas`, `Flasche`, `Karton`, `Becher`, `Beutel`, `Stück/Block`, `Frisch`, `Tiefkühl`) — z. B. *Tomatenmark (Tube)* vs. *Tomatenmark (Dose)* vs. *Dosentomaten* vs. *Passierte Tomaten (Flasche)* vs. *Tomatensauce (Glas)* vs. *Frische Tomaten*
 - [x] Optionaler **Verpackung**-Auswahlschalter beim Hinzufügen, Bearbeiten und in der Foto-Prüfung (ohne riskante SQLite-Schemaänderung)
 - [x] **HD-Bildcache auf dem Heimserver**: `384×384`-RGBA-Freistellung (statt `128×128`), `384×384`-WebP-Angebotsbilder (Qualität 90, statt `192×192`), OpenFoodFacts-DE-Vollbilder (`image_front_url`) zuerst, Verpackungs-Suchbegriff und strikter Ausschluss von Verpackungs- & Markenkonflikten beim Nachladen
@@ -114,6 +114,15 @@ Fortschritt wird direkt per Checkbox gepflegt und bei jedem Release aktualisiert
 - [x] **Direkter REWE-Stationär-Adapter & breiterer Aggregator-Abruf**: Direkte Abfrage von `mobile-clients-api.rewe.de` inkl. Web-Fallback sowie erweiterte Prospekt-/Seitenabdeckung bei KaufDA & Marktguru
 - [x] **Klare Leer-Status-Tags auf Markt-Chips**: Eindeutige Badges direkt am Markt-Chip bei `0` sichtbaren Angeboten (`Bot-Schutz`, `PDF/JS`, `Kein Feed`, `Fehler`, `Limit`, `0 · offen`, `0/N`) inkl. Ursache & schneller Prospekt-/Scan-Aktion
 - [x] **Dauerhafte Angebots-Ausschlüsse & Küchen-Relevanzfilter**: 11 Themen-Gruppen (u. a. *Tierbedarf / Katzen- & Hundefutter*, *Baby*, *Alkohol & Tabak*, *Fleisch*, *Fisch*, *Süßigkeiten*, *Softdrinks*), eigene Stichwort-Sperren, 1-Klick Ausblenden pro Produkt, Preisobergrenze (€), Mindest-Rabatt (%) und Filter *„Passend zu Liste / knappem Vorrat“*
+
+---
+
+## Phase 3.8 — Volle Feature-Parität in der App- & Mobil-Ansicht (`v2.7`)
+
+- [x] **Alle 9 App-Bereiche direkt in der App-Ansicht freigeschaltet**: `Übersicht & Status`, `Vorrat komplett`, `Scan-Inbox`, `Kochen & Rezepte`, `Angebote & Märkte`, `Wochenplan & Korb`, `Kalender & Sync`, `Budget & Quartale` und `Alle Einstellungen` direkt über **Mehr → Alle App-Bereiche (Vollfunktion)** sowie per **Vollansicht**-Umschalter in *Vorrat*, *Einkauf*, *Kochen*, *Wochenplan*, *Inbox*, *Budget*, *Kalender* und *Einstellungen* erreichbar (kein erzwungener PC-Wechsel)
+- [x] **Nahtlose In-App-Navigation aus der Übersicht**: Kacheln und Schnelllinks in der mobilen `Übersicht` (`HomeTab`) springen direkt in den jeweiligen App-Bereich (`MobileView`), ohne die App-Ansicht zu verlassen
+- [x] **Vollständiger mobiler Vorrat & Einkauf**: Verpackungsart-Auswahl (`PACKAGING_OPTIONS`), alle 8 Lagerorte (`STORAGE_LOCATIONS`), Kategorie- & `Haushalt`/`Privat`-Filter, Priorität (`Normal`/`Dringend`), 1-Klick-Fotoanreicherung (`Bildnachladen`) sowie direkter Spar- & Korbvergleichs-Hinweis in der Einkaufsliste
+- [x] **Erweiterte mobile Angebots-Filter & Einstellungen**: Sortierung (`Preis`, `Grundpreis €/kg`, `Rabatt %`, `Markt`), Filter *„Passend zu Liste / Vorrat“*, Preislimit (€), Mindest-Rabatt (%), Snacks-/Non-Food-Schalter, eigene Stichwort-Sperren sowie Standort/PLZ (`Aldi Süd/Nord`), Max.-Kochzeit, Abneigungen, Bildmodus, Diskret-Modus, Start-Tab, Küchengeräte-Schnellwahl und 1-Klick-JSON-Backup direkt mobil unter **Mehr → Einstellungen**
 
 ---
 

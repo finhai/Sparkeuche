@@ -138,6 +138,7 @@ import type {
   SavingsEntry,
   ScanUploadResult,
   ScanUploadType,
+  ScopeMode,
   ShoppingAction,
   ShoppingPriority,
   StagedScanEntry,
@@ -502,6 +503,11 @@ export default function App() {
   const [pendingShopping, setPendingShopping] = useState<Record<string, ShoppingAction>>({});
   const [queueJobs, setQueueJobs] = useState<QueueJobNotice[]>([]);
   const [queueMax, setQueueMax] = useState(8);
+  const [mobileJumpTarget, setMobileJumpTarget] = useState<{
+    tab: MobileTab;
+    section: MobileParitySection | null;
+    nonce: number;
+  } | null>(null);
 
   // Server auth & sync status
   const [authChecking, setAuthChecking] = useState(serverMode);
@@ -2553,6 +2559,7 @@ export default function App() {
     note?: string;
     offerStore?: string;
     offerPrice?: number;
+    scope?: ScopeMode;
   }) {
     const clean = payload.item.trim();
     if (!clean) return;
@@ -2574,6 +2581,7 @@ export default function App() {
             note: payload.note,
             offerStore: payload.offerStore,
             offerPrice: payload.offerPrice,
+            scope: payload.scope,
           },
         ],
         []
@@ -3453,8 +3461,97 @@ export default function App() {
     />
   );
 
+  const navigateFromMobileHome = (targetTab: TabKey) => {
+    const nonce = Date.now() + Math.floor(Math.random() * 1000);
+    switch (targetTab) {
+      case 'home':
+        setMobileJumpTarget({ tab: 'more', section: 'home', nonce });
+        break;
+      case 'vorrat':
+        setMobileJumpTarget({ tab: 'inventory', section: null, nonce });
+        break;
+      case 'inbox':
+        setMobileJumpTarget({ tab: 'more', section: 'inbox', nonce });
+        break;
+      case 'kochen':
+        setMobileJumpTarget({ tab: 'cook', section: null, nonce });
+        break;
+      case 'angebote':
+        setMobileJumpTarget({ tab: 'more', section: 'offers', nonce });
+        break;
+      case 'wochenplan':
+        setMobileJumpTarget({ tab: 'more', section: 'planner', nonce });
+        break;
+      case 'kalender':
+        setMobileJumpTarget({ tab: 'more', section: 'calendar', nonce });
+        break;
+      case 'budget':
+        setMobileJumpTarget({ tab: 'more', section: 'budget', nonce });
+        break;
+      case 'einstellungen':
+        setMobileJumpTarget({ tab: 'more', section: 'settings', nonce });
+        break;
+    }
+  };
+
+  const renderHomeTab = (onNavigateOverride?: (tab: TabKey) => void) => (
+    <HomeTab
+      inventory={state.inventory}
+      inbox={state.inbox}
+      shoppingList={state.shoppingList}
+      offers={state.offers}
+      mealPlan={state.mealPlan}
+      plannedRecipes={state.plannedRecipes}
+      activePlanned={activePlanned}
+      calendarDays={state.calendarDays}
+      cookedComponents={state.cookedComponents}
+      savingsLog={state.savingsLog ?? []}
+      recipeCatalog={RECIPE_CATALOG}
+      excludedRules={state.excludedRules}
+      preferences={state.preferences}
+      cookingBudgetLimit={state.budgetLimits['Kochen & Grundnahrungsmittel']}
+      cookingSpent={cookingSpentCurrent}
+      cookingPacing={cookingPacing}
+      todayIso={todayIso}
+      onNavigate={onNavigateOverride ?? handleSelectTab}
+      onSwitchToMobile={() => setViewMode('mobile')}
+      onConsumeOne={handleConsumeOneFromHome}
+      onAddInventoryToShopping={(item) => {
+        handleQuickAddShopping({
+          item: item.name,
+          store: item.store,
+          category: item.category,
+          priority: item.status === 'Kritisch (1-2 Tage)' ? 'hoch' : 'normal',
+          note: 'Nachkaufen',
+        });
+      }}
+      onAddOfferToShopping={(offer) => {
+        const label = offer.unit ? `${offer.product} ${offer.unit}` : offer.product;
+        handleQuickAddShopping({
+          item: label,
+          store: offer.store,
+          offerStore: offer.store,
+          offerPrice: offer.price,
+        });
+      }}
+      onPlanRecipe={handlePlanRecipe}
+      onTogglePrivacyMask={() => {
+        const cur = stateRef.current.preferences.privacy ?? DEFAULT_PRIVACY_PREFERENCES;
+        const nextPrivacy = { ...cur, maskAmountsOnHome: !cur.maskAmountsOnHome };
+        setState((prev) => ({
+          ...prev,
+          preferences: { ...prev.preferences, privacy: nextPrivacy },
+        }));
+      }}
+      preferenceSuggestions={visibleSuggestions}
+      onRespondSuggestion={handleRespondSuggestion}
+    />
+  );
+
   const renderMobileParitySection = (section: MobileParitySection): React.ReactNode => {
     switch (section) {
+      case 'home':
+        return renderHomeTab(navigateFromMobileHome);
       case 'planner':
         return renderPlannerTab();
       case 'inbox':
@@ -3702,8 +3799,13 @@ export default function App() {
             onStageScan={handleStageScan}
             onUpdateInventoryItems={handleUpdateInventoryItems}
             onToggleShopping={handleToggleShopping}
-            onAddShoppingItem={(itemName, store) => {
-              handleQuickAddShopping({ item: itemName, store });
+            onAddShoppingItem={(itemName, store, extra) => {
+              handleQuickAddShopping({
+                item: itemName,
+                store,
+                priority: extra?.priority,
+                scope: extra?.scope,
+              });
             }}
             onAddOfferToShopping={handleAddOfferToShopping}
             onClearCheckedShopping={handleClearCheckedShopping}
@@ -3721,7 +3823,18 @@ export default function App() {
             onUpdateExpiryNotifications={handleUpdateExpiryNotifications}
             onLookupBarcode={serverMode ? handleLookupBarcodeServer : undefined}
             onAddFromBarcode={serverMode ? handleAddFromBarcodeServer : handleAddFromBarcodeLocal}
+            equipment={state.equipment}
             equipmentKeys={Object.keys(state.equipment)}
+            onToggleEquipment={(name) => {
+              const nextVal = !stateRef.current.equipment[name];
+              setState((prev) => ({
+                ...prev,
+                equipment: { ...prev.equipment, [name]: nextVal },
+              }));
+              if (serverMode) {
+                void runServerMutation(() => api.setEquipment(name, nextVal), { refresh: false }).catch(() => {});
+              }
+            }}
             onIdentifyAppliance={handleIdentifyAppliance}
             onSaveAppliance={handleSaveAppliance}
             linkedDeviceCount={linkedDevices.length}
@@ -3730,6 +3843,8 @@ export default function App() {
             onFetchPhotoCandidates={handleFetchPhotoCandidates}
             onPickPhotoCandidate={serverMode ? handlePickPhotoCandidate : undefined}
             onClearPhoto={serverMode ? handleClearInventoryPhoto : undefined}
+            onEnrichInventoryImages={() => handleEnrichImages('inventory')}
+            onEnrichOfferImages={() => handleEnrichImages('offers')}
             inboxEntries={state.inbox}
             onCommitScan={handleCommitScan}
             onUpdateInboxEntry={handleUpdateInboxEntry}
@@ -3754,60 +3869,12 @@ export default function App() {
             preferences={state.preferences}
             onUpdatePreferences={handleUpdatePreferences}
             excludedRules={state.excludedRules}
+            fullState={state}
+            jumpTarget={mobileJumpTarget}
             renderParitySection={renderMobileParitySection}
           />
         ) : activeTab === 'home' ? (
-          <HomeTab
-            inventory={state.inventory}
-            inbox={state.inbox}
-            shoppingList={state.shoppingList}
-            offers={state.offers}
-            mealPlan={state.mealPlan}
-            plannedRecipes={state.plannedRecipes}
-            activePlanned={activePlanned}
-            calendarDays={state.calendarDays}
-            cookedComponents={state.cookedComponents}
-            savingsLog={state.savingsLog ?? []}
-            recipeCatalog={RECIPE_CATALOG}
-            excludedRules={state.excludedRules}
-            preferences={state.preferences}
-            cookingBudgetLimit={state.budgetLimits['Kochen & Grundnahrungsmittel']}
-            cookingSpent={cookingSpentCurrent}
-            cookingPacing={cookingPacing}
-            todayIso={todayIso}
-            onNavigate={handleSelectTab}
-            onSwitchToMobile={() => setViewMode('mobile')}
-            onConsumeOne={handleConsumeOneFromHome}
-            onAddInventoryToShopping={(item) => {
-              handleQuickAddShopping({
-                item: item.name,
-                store: item.store,
-                category: item.category,
-                priority: item.status === 'Kritisch (1-2 Tage)' ? 'hoch' : 'normal',
-                note: 'Nachkaufen',
-              });
-            }}
-            onAddOfferToShopping={(offer) => {
-              const label = offer.unit ? `${offer.product} ${offer.unit}` : offer.product;
-              handleQuickAddShopping({
-                item: label,
-                store: offer.store,
-                offerStore: offer.store,
-                offerPrice: offer.price,
-              });
-            }}
-            onPlanRecipe={handlePlanRecipe}
-            onTogglePrivacyMask={() => {
-              const cur = stateRef.current.preferences.privacy ?? DEFAULT_PRIVACY_PREFERENCES;
-              const nextPrivacy = { ...cur, maskAmountsOnHome: !cur.maskAmountsOnHome };
-              setState((prev) => ({
-                ...prev,
-                preferences: { ...prev.preferences, privacy: nextPrivacy },
-              }));
-            }}
-            preferenceSuggestions={visibleSuggestions}
-            onRespondSuggestion={handleRespondSuggestion}
-          />
+          renderHomeTab()
         ) : activeTab === 'vorrat' ? (
           renderInventoryTab()
         ) : activeTab === 'inbox' ? (

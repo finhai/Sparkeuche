@@ -17,6 +17,7 @@ import type {
   PackagingKind,
   PhotoCandidate,
   RecipeCard,
+  ScopeMode,
   ShoppingItem,
   ShoppingPriority,
   SpiceLevel,
@@ -2166,6 +2167,7 @@ export function mergeShoppingItems(
     offerPrice?: number;
     priority?: ShoppingPriority;
     note?: string;
+    scope?: ScopeMode;
   }>,
   pantryNames: string[]
 ): ShoppingItem[] {
@@ -2190,6 +2192,7 @@ export function mergeShoppingItems(
       offerPrice: cand.offerPrice,
       priority: cand.priority,
       note: cand.note,
+      scope: cand.scope,
       checked: false,
     });
   }
