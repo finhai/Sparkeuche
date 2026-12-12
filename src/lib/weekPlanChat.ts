@@ -168,11 +168,38 @@ function buildSmartLocalPlanFallback(
   };
 }
 
+let cachedLocalLlmAvailable: boolean | null = null;
+
+async function isLocalOllamaChatAvailable(): Promise<boolean> {
+  if (cachedLocalLlmAvailable !== null) {
+    return cachedLocalLlmAvailable;
+  }
+  try {
+    const res = await fetch('/api/llm/status', { cache: 'no-store' });
+    if (!res.ok) {
+      cachedLocalLlmAvailable = false;
+      return false;
+    }
+    const status = (await res.json()) as { localLlmAvailable?: boolean; provider?: string };
+    const available = Boolean(status.localLlmAvailable && status.provider === 'ollama-local');
+    cachedLocalLlmAvailable = available;
+    return available;
+  } catch {
+    cachedLocalLlmAvailable = false;
+    return false;
+  }
+}
+
 export async function sendWeekPlanChatMessage(
   message: string,
   history: MealPlanChatMessage[],
   ctx: WeekPlanChatContextInput
 ): Promise<WeekPlanChatReply> {
+  const localLlmReady = await isLocalOllamaChatAvailable();
+  if (!localLlmReady) {
+    return buildSmartLocalPlanFallback(message, history, ctx);
+  }
+
   const priorityInventory = [...ctx.inventory]
     .sort((a, b) => {
       const rank = (s: InventoryItem['status']) =>

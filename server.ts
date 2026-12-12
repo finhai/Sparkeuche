@@ -3,7 +3,6 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, Type } from '@google/genai';
 import {
   fetchWeeklyOffersDeterministic,
   MAX_CUSTOM_STORES,
@@ -89,79 +88,80 @@ interface PlanChatRequestBody {
   };
 }
 
-const WEEKPLAN_RESPONSE_SCHEMA = {
-  type: Type.OBJECT,
-  properties: {
-    reply: {
-      type: Type.STRING,
-      description: 'Freundliche, konkrete Antwort auf Deutsch (Du-Form) für das Planungsgespräch.',
-    },
-    followUpChips: {
-      type: Type.ARRAY,
-      items: { type: Type.STRING },
-      description: '2 bis 4 kurze Antwort-Vorschläge für den Nutzer.',
-    },
-    weekSummary: {
-      type: Type.STRING,
-      description: 'Kurze Zusammenfassung der geplanten Woche, falls proposedDays enthalten sind.',
-    },
-    proposedDays: {
-      type: Type.ARRAY,
-      description:
-        'Nur befüllen, wenn konkrete Gericht-Vorschläge oder Änderungen für einzelne oder alle Tage der Woche vorgeschlagen werden.',
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          day: { type: Type.STRING },
-          dateIso: { type: Type.STRING },
-          mealTitle: { type: Type.STRING },
-          prepTime: { type: Type.STRING },
-          servings: { type: Type.INTEGER },
-          estimatedCostEur: { type: Type.NUMBER },
-          storeHint: { type: Type.STRING },
-          usedFromPantry: { type: Type.ARRAY, items: { type: Type.STRING } },
-          buyItems: { type: Type.ARRAY, items: { type: Type.STRING } },
-          note: { type: Type.STRING },
-        },
-        required: [
-          'day',
-          'dateIso',
-          'mealTitle',
-          'prepTime',
-          'servings',
-          'estimatedCostEur',
-          'storeHint',
-          'usedFromPantry',
-          'buyItems',
-        ],
-      },
-    },
-    shoppingSuggestions: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          item: { type: Type.STRING },
-          store: { type: Type.STRING },
-          note: { type: Type.STRING },
-        },
-        required: ['item'],
-      },
-    },
-  },
-  required: ['reply', 'followUpChips'],
-};
+function resolveLocalOllamaEndpoint(): { baseUrl: string; model: string } | null {
+  const rawBase = (process.env.OLLAMA_BASE_URL || '').trim();
+  if (!rawBase) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawBase);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const isLocalHost =
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.startsWith('10.') ||
+    host.startsWith('192.168.') ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
+  if (!isLocalHost) {
+    // Never forward sensitive household context to a remote/cloud LLM endpoint.
+    return null;
+  }
+  const rawModel =
+    (process.env.OLLAMA_RECIPE_MODEL || process.env.SPARKUECHE_RECIPE_MODEL || 'qwen3:8b').trim() ||
+    'qwen3:8b';
+  const model = rawModel.replace(/^ollama\//i, '');
+  return {
+    baseUrl: parsed.toString().replace(/\/+$/, ''),
+    model,
+  };
+}
 
 async function createServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
+  app.get('/api/llm/status', async (_req, res) => {
+    const localOllama = resolveLocalOllamaEndpoint();
+    if (!localOllama) {
+      res.json({
+        localLlmAvailable: false,
+        provider: 'browser-local',
+        model: '',
+      });
+      return;
+    }
+    try {
+      const ping = await fetch(`${localOllama.baseUrl}/api/tags`, {
+        signal: AbortSignal.timeout(800),
+      });
+      res.json({
+        localLlmAvailable: ping.ok,
+        provider: ping.ok ? 'ollama-local' : 'browser-local',
+        model: ping.ok ? localOllama.model : '',
+      });
+    } catch {
+      res.json({
+        localLlmAvailable: false,
+        provider: 'browser-local',
+        model: '',
+      });
+    }
+  });
+
   app.post('/api/meal-plan/chat', async (req, res) => {
-    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-    if (!apiKey) {
+    const localOllama = resolveLocalOllamaEndpoint();
+    if (!localOllama) {
       res.status(503).json({
-        error: 'no_api_key',
-        detail: 'GEMINI_API_KEY ist serverseitig nicht konfiguriert.',
+        error: 'online_llm_disabled',
+        detail:
+          'Online-LLMs sind deaktiviert. Es werden ausschließlich lokale Ollama-Modelle oder der integrierte lokale Planer genutzt.',
       });
       return;
     }
@@ -185,6 +185,7 @@ async function createServer() {
       '- Beachte streng: Ernährungsform, Abneigungen (`dislikes`), ausgeschlossene Zutaten (`excludedItems`), Kalender-Modi (`away` / `eating_out` -> `mealTitle: ""`, `note: "Auswärts / Abwesend"`) und verfügbare Zeit (`maxPrepMinutes`).',
       '- Nutze aktuelle Prospekt-Angebote (`offers`), wenn sinnvoll, und liste unter `buyItems` nur wirklich fehlende Zutaten.',
       '- Halte `reply` angenehm lesbar (2–5 Sätze oder kurze Aufzählung) und gib 2–4 passende `followUpChips` als schnelle Antworten.',
+      '- Antworte ausschließlich als gültiges JSON-Objekt mit den Feldern: reply (string), followUpChips (string[]), optional weekSummary (string), optional proposedDays (Array), optional shoppingSuggestions (Array).',
     ].join('\n');
 
     const contextPayload = {
@@ -198,59 +199,48 @@ async function createServer() {
       kalenderTage: ctx.calendarDays || [],
     };
 
-    const contents = [
+    const messages = [
+      { role: 'system', content: systemInstruction },
       {
         role: 'user',
-        parts: [
-          {
-            text: `Aktueller Haushalts-Kontext (JSON):\n${JSON.stringify(contextPayload)}`,
-          },
-        ],
+        content: `Aktueller Haushalts-Kontext (JSON):\n${JSON.stringify(contextPayload)}`,
       },
       {
-        role: 'model',
-        parts: [
-          {
-            text: JSON.stringify({
-              reply: 'Alles klar, ich habe deinen Vorrat, die Termine und Angebote im Blick. Was steht diese Woche an?',
-              followUpChips: ['Dringende Vorräte verbrauchen', 'Schnelle Woche (< 25 Min)'],
-            }),
-          },
-        ],
+        role: 'assistant',
+        content: JSON.stringify({
+          reply: 'Alles klar, ich habe deinen Vorrat, die Termine und Angebote im Blick. Was steht diese Woche an?',
+          followUpChips: ['Dringende Vorräte verbrauchen', 'Schnelle Woche (< 25 Min)'],
+        }),
       },
       ...history.map((turn) => ({
-        role: turn.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: turn.text }],
+        role: turn.role === 'assistant' ? 'assistant' : 'user',
+        content: turn.text,
       })),
-      {
-        role: 'user',
-        parts: [{ text: message }],
-      },
+      { role: 'user', content: message },
     ];
 
     try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      const ollamaRes = await fetch(`${localOllama.baseUrl}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: localOllama.model,
+          stream: false,
+          format: 'json',
+          messages,
+        }),
       });
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents,
-        config: {
-          systemInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: WEEKPLAN_RESPONSE_SCHEMA,
-        },
-      });
-
-      const rawText = (response.text || '').trim();
+      if (!ollamaRes.ok) {
+        throw new Error(`Ollama HTTP ${ollamaRes.status}`);
+      }
+      const data = (await ollamaRes.json()) as { message?: { content?: string } };
+      const rawText = (data.message?.content || '').trim();
       const parsed = JSON.parse(rawText) as Record<string, unknown>;
       res.json(parsed);
     } catch (err) {
       const detail = err instanceof Error ? err.message : 'Unbekannter Fehler';
-      console.error('Gemini meal-plan chat error:', detail);
-      res.status(502).json({ error: 'gemini_failed', detail });
+      console.error('Local Ollama meal-plan chat error:', detail);
+      res.status(502).json({ error: 'local_ollama_failed', detail });
     }
   });
 
