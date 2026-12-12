@@ -2044,7 +2044,7 @@ def _resolve_offer_fetch_params(body: OfferFetchBody, uid: int) -> dict[str, Any
                     target_stores = [str(s).strip()[:60] for s in parsed[:50] if str(s).strip()]
             except ValueError:
                 target_stores = []
-    is_bulk = bool(body.fetchAllCatalog or len(target_stores) > 6)
+    is_bulk = bool(body.fetchAllCatalog)
     return {
         "stores": target_stores or None,
         "include_snacks": include_snacks,

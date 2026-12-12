@@ -101,7 +101,10 @@ def save_offers(
             store = str(raw.get("store") or replace_store or "Unbekannt").strip()
             product = str(raw.get("product") or "").strip()
             unit = str(raw.get("unit") or "").strip()
-            price = round(max(0.0, float(raw.get("price") or 0.0)), 2)
+            try:
+                price = round(max(0.0, float(raw.get("price") or 0.0)), 2)
+            except (TypeError, ValueError):
+                continue
             if not product:
                 continue
             dedup_key = (store.lower(), product.lower(), price, unit.lower())

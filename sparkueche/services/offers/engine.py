@@ -75,7 +75,9 @@ def fetch_weekly_offers(
         else max(0, min(1200, int(max_cached_images)))
     )
     per_store_image_cap = (
-        max(12, image_cap // max(1, min(len(dedup_stores), 16))) if effective_bulk else image_cap
+        max(12, image_cap // max(1, min(len(dedup_stores), 16)))
+        if (effective_bulk or len(dedup_stores) > 1)
+        else image_cap
     )
     explicit_max_offers = (os.getenv("SPARKUECHE_MAX_OFFERS_PER_STORE") or "").strip()
     bulk_offer_cap = None if explicit_max_offers else (450 if effective_bulk else 900)
@@ -126,89 +128,116 @@ def fetch_weekly_offers(
 
             try:
                 if flyer_url:
-                    web_items, web_note = custom_web.fetch_custom_url(
-                        store,
-                        flyer_url,
-                        use_llm_fallback=use_llm_refiner and not effective_bulk,
-                        progress_cb=progress_cb,
-                        cancel_check=cancel_check,
-                    )
-                    if web_items:
-                        collected.extend(web_items)
-                        sources_used.append("Eigene URL")
-                    elif web_note:
-                        if any(tok in web_note for tok in ("HTTP", "erreichbar", "geprüft")):
-                            source_errors.append(web_note)
-                        else:
-                            notes.append(web_note)
+                    try:
+                        web_items, web_note = custom_web.fetch_custom_url(
+                            store,
+                            flyer_url,
+                            use_llm_fallback=use_llm_refiner and not effective_bulk,
+                            progress_cb=progress_cb,
+                            cancel_check=cancel_check,
+                        )
+                        if web_items:
+                            collected.extend(web_items)
+                            sources_used.append("Eigene URL")
+                        elif web_note:
+                            if any(tok in web_note for tok in ("HTTP", "erreichbar", "geprüft")):
+                                source_errors.append(web_note)
+                            else:
+                                notes.append(web_note)
+                    except Exception as src_exc:
+                        logger.warning("[offers] Eigene URL für %s fehlgeschlagen: %s", store, src_exc)
+                        source_errors.append(f"Eigene URL: {type(src_exc).__name__}")
 
-                mg_items, mg_meta = marktguru.fetch_with_meta(
-                    store,
-                    zip_code=postal_code,
-                    search_query=search_query,
-                    max_offers=bulk_offer_cap,
-                )
-                pages_fetched += int(mg_meta.get("pages_fetched") or 0)
-                truncated = bool(mg_meta.get("truncated"))
-                if mg_items:
-                    collected.extend(mg_items)
-                    sources_used.append("Marktguru")
-                elif mg_meta.get("error"):
-                    source_errors.append(str(mg_meta["error"]))
-
-                low_store = store.lower()
-                if low_store == "penny":
-                    penny_items, penny_err = penny.fetch_with_meta()
-                    if penny_items:
-                        collected.extend(penny_items)
-                        sources_used.append("Penny direkt")
-                    elif penny_err:
-                        source_errors.append(penny_err)
-                elif low_store == "rewe":
-                    rewe_items, rewe_err = rewe_prospekt.fetch_with_meta(market_id=rewe_market_id)
-                    if rewe_items:
-                        collected.extend(rewe_items)
-                        sources_used.append("REWE direkt")
-                    elif rewe_err:
-                        source_errors.append(rewe_err)
-                elif mix_markt.supports_store(store):
-                    mix_items, mix_err = mix_markt.fetch_with_meta(store)
-                    if mix_items:
-                        collected.extend(mix_items)
-                        sources_used.append("Mix Markt direkt")
-                    elif mix_err:
-                        notes.append(mix_err)
-
-                if len(collected) < (bulk_offer_cap or 900):
-                    kd_items, kd_meta = kaufda.fetch_with_meta(
+                try:
+                    mg_items, mg_meta = marktguru.fetch_with_meta(
                         store,
                         zip_code=postal_code,
                         search_query=search_query,
                         max_offers=bulk_offer_cap,
                     )
-                    pages_fetched += int(kd_meta.get("pages_fetched") or 0)
-                    truncated = truncated or bool(kd_meta.get("truncated"))
-                    if kd_items:
-                        collected.extend(kd_items)
-                        sources_used.append("KaufDA / Bonial")
-                    elif kd_meta.get("error"):
-                        source_errors.append(str(kd_meta["error"]))
+                    pages_fetched += int(mg_meta.get("pages_fetched") or 0)
+                    truncated = bool(mg_meta.get("truncated"))
+                    if mg_items:
+                        collected.extend(mg_items)
+                        sources_used.append("Marktguru")
+                    elif mg_meta.get("error"):
+                        source_errors.append(str(mg_meta["error"]))
+                except Exception as src_exc:
+                    logger.warning("[offers] Marktguru für %s fehlgeschlagen: %s", store, src_exc)
+                    source_errors.append(f"Marktguru: {type(src_exc).__name__}")
+
+                low_store = store.lower()
+                if low_store == "penny":
+                    try:
+                        penny_items, penny_err = penny.fetch_with_meta()
+                        if penny_items:
+                            collected.extend(penny_items)
+                            sources_used.append("Penny direkt")
+                        elif penny_err:
+                            source_errors.append(penny_err)
+                    except Exception as src_exc:
+                        logger.warning("[offers] Penny direkt fehlgeschlagen: %s", src_exc)
+                        source_errors.append(f"Penny direkt: {type(src_exc).__name__}")
+                elif low_store == "rewe":
+                    try:
+                        rewe_items, rewe_err = rewe_prospekt.fetch_with_meta(market_id=rewe_market_id)
+                        if rewe_items:
+                            collected.extend(rewe_items)
+                            sources_used.append("REWE direkt")
+                        elif rewe_err:
+                            source_errors.append(rewe_err)
+                    except Exception as src_exc:
+                        logger.warning("[offers] REWE direkt fehlgeschlagen: %s", src_exc)
+                        source_errors.append(f"REWE direkt: {type(src_exc).__name__}")
+                elif mix_markt.supports_store(store):
+                    try:
+                        mix_items, mix_err = mix_markt.fetch_with_meta(store)
+                        if mix_items:
+                            collected.extend(mix_items)
+                            sources_used.append("Mix Markt direkt")
+                        elif mix_err:
+                            notes.append(mix_err)
+                    except Exception as src_exc:
+                        logger.warning("[offers] Mix Markt direkt fehlgeschlagen: %s", src_exc)
+                        notes.append(f"Mix Markt direkt: {type(src_exc).__name__}")
+
+                if len(collected) < (bulk_offer_cap or 900):
+                    try:
+                        kd_items, kd_meta = kaufda.fetch_with_meta(
+                            store,
+                            zip_code=postal_code,
+                            search_query=search_query,
+                            max_offers=bulk_offer_cap,
+                        )
+                        pages_fetched += int(kd_meta.get("pages_fetched") or 0)
+                        truncated = truncated or bool(kd_meta.get("truncated"))
+                        if kd_items:
+                            collected.extend(kd_items)
+                            sources_used.append("KaufDA / Bonial")
+                        elif kd_meta.get("error"):
+                            source_errors.append(str(kd_meta["error"]))
+                    except Exception as src_exc:
+                        logger.warning("[offers] KaufDA für %s fehlgeschlagen: %s", store, src_exc)
+                        source_errors.append(f"KaufDA: {type(src_exc).__name__}")
 
                 # Im Katalog-/Massenabruf strikt ohne Ollama/SearXNG-LLM laufen (GPU/RAM/PSU-Schutz)
                 allow_searxng_llm = (not effective_bulk) and bool(use_llm_refiner)
                 if allow_searxng_llm and (not collected or (search_query and len(collected) < 3)):
-                    sx_items = searxng_llm.fetch(
-                        store,
-                        location_hint=location_hint,
-                        postal_code=postal_code,
-                        city=city,
-                        search_query=search_query,
-                        progress_cb=progress_cb,
-                        cancel_check=cancel_check,
-                    )
-                    if sx_items:
-                        collected.extend(sx_items)
-                        sources_used.append("Lokale Suche")
+                    try:
+                        sx_items = searxng_llm.fetch(
+                            store,
+                            location_hint=location_hint,
+                            postal_code=postal_code,
+                            city=city,
+                            search_query=search_query,
+                            progress_cb=progress_cb,
+                            cancel_check=cancel_check,
+                        )
+                        if sx_items:
+                            collected.extend(sx_items)
+                            sources_used.append("Lokale Suche")
+                    except Exception as src_exc:
+                        logger.warning("[offers] Lokale Suche für %s fehlgeschlagen: %s", store, src_exc)
 
                 raw_count = len(collected)
                 refined = refine_offers(
@@ -253,29 +282,33 @@ def fetch_weekly_offers(
 
                 if should_cache_images:
                     missing_live_lookups = 0
+                    allow_missing_lookup = (not effective_bulk) and total_stores <= 3
                     for entry in refined:
                         if cancel_check and cancel_check():
                             break
                         if cached_total >= image_cap or store_images >= per_store_image_cap:
                             break
                         raw_url = str(entry.get("image_url") or "").strip()
-                        if raw_url.startswith(("http://", "https://")):
-                            local_path = cache_offer_image(f"{store} {entry['product']}", raw_url)
-                            if local_path:
-                                entry["image_url"] = local_path
-                                cached_total += 1
-                                store_images += 1
-                        elif not effective_bulk and not raw_url and missing_live_lookups < 24:
-                            missing_live_lookups += 1
-                            resolved_path = resolve_missing_offer_image(
-                                str(entry.get("product") or ""),
-                                store=store,
-                                allow_searxng=True,
-                            )
-                            if resolved_path:
-                                entry["image_url"] = resolved_path
-                                cached_total += 1
-                                store_images += 1
+                        try:
+                            if raw_url.startswith(("http://", "https://")):
+                                local_path = cache_offer_image(f"{store} {entry['product']}", raw_url)
+                                if local_path:
+                                    entry["image_url"] = local_path
+                                    cached_total += 1
+                                    store_images += 1
+                            elif allow_missing_lookup and not raw_url and missing_live_lookups < 24:
+                                missing_live_lookups += 1
+                                resolved_path = resolve_missing_offer_image(
+                                    str(entry.get("product") or ""),
+                                    store=store,
+                                    allow_searxng=True,
+                                )
+                                if resolved_path:
+                                    entry["image_url"] = resolved_path
+                                    cached_total += 1
+                                    store_images += 1
+                        except Exception as img_exc:
+                            logger.debug("[offers] Bild-Cache für %s/%s übersprungen: %s", store, entry.get("product"), img_exc)
                 saved = save_offers(
                     refined,
                     week_key=wk,
@@ -331,19 +364,21 @@ def fetch_weekly_offers(
                     }
                 )
             except Exception as exc:
-                logger.warning("Angebotsabruf für %s fehlgeschlagen: %s", store, exc)
-                summary["errors"].append(f"{store}: Abruf fehlgeschlagen")
+                err_detail = f"{type(exc).__name__}: {str(exc)[:120]}" if str(exc) else type(exc).__name__
+                logger.exception("Angebotsabruf für %s fehlgeschlagen: %s", store, exc)
+                summary["errors"].append(f"{store}: {err_detail}")
                 summary["counts"][store] = 0
                 summary["storeReports"].append(
                     {
                         "store": store,
-                        "rawCount": 0,
+                        "rawCount": len(collected),
                         "savedCount": 0,
                         "sourcesUsed": sources_used,
                         "pagesFetched": pages_fetched,
                         "imagesCached": 0,
                         "truncated": False,
-                        "error": "Abruf fehlgeschlagen (vorherige Angebote bleiben erhalten).",
+                        "status": "unreachable",
+                        "error": f"Abruf fehlgeschlagen ({err_detail}) (vorherige Angebote bleiben erhalten).",
                         "note": "",
                     }
                 )

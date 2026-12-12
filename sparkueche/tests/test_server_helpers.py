@@ -361,6 +361,83 @@ def test_offer_sources_keys_fallbacks_and_error_preservation(monkeypatch, tmp_pa
     assert kaufda.kaufda_publisher_matches_store("dm", "dm-drogerie markt") is True
     assert kaufda.kaufda_publisher_matches_store("Netto Marken-Discount", "Netto mit dem Scottie") is False
 
+    # 3c. KaufDA live {"contents": [{"offers": [...]}]} parsing & null-safe __NEXT_DATA__
+    kaufda._BROCHURES_CACHE.clear()
+    kaufda._GEO_CACHE["85635"] = (9999999999.0, (48.0202, 11.7385))
+
+    def fake_kd_json(url: str, **_kw):
+        if "byLocation" in url:
+            return {"contents": []}, 200, ""
+        if "/brochures/kd-rewe-1/pages" in url:
+            return {
+                "contents": [
+                    {
+                        "offers": [
+                            {
+                                "content": {
+                                    "image": "https://content-media.bonial.biz/rewe/main.jpg",
+                                    "products": [
+                                        {
+                                            "name": "Hackfleisch gemischt",
+                                            "brandName": "Wilhelm Brandenburg",
+                                            "description": [{"paragraph": "250-g-Pckg."}],
+                                            "images": [{"url": "https://content-media.bonial.biz/rewe/hack.jpg"}],
+                                            "categoryPaths": [{"name": "Lebensmittel"}],
+                                        }
+                                    ],
+                                    "deals": [
+                                        {
+                                            "type": "SALES_PRICE",
+                                            "min": 2.49,
+                                            "priceByBaseUnit": "(1 kg = 9.96)",
+                                        },
+                                        {"type": "REGULAR_PRICE", "min": 3.49},
+                                    ],
+                                    "publicationProfiles": [
+                                        {"validity": {"startDate": "2026-12-07T00:00:00", "endDate": "2026-12-12T23:59:00"}}
+                                    ],
+                                }
+                            }
+                        ]
+                    }
+                ]
+            }, 200, ""
+        return {}, 404, "HTTP 404"
+
+    def fake_kd_get(url: str, **_kw):
+        if "Geschaefte/REWE" in url:
+            kd_html = (
+                '<script id="__NEXT_DATA__" type="application/json">'
+                + json.dumps(
+                    {
+                        "props": {
+                            "pageProps": {
+                                "pageInformation": {
+                                    "publisher": {"name": "REWE"},
+                                    "brochures": {"viewer": [{"contentId": "kd-rewe-1", "title": "REWE Angebote"}]},
+                                }
+                            }
+                        }
+                    }
+                )
+                + "</script>"
+            )
+            return 200, {}, kd_html.encode("utf-8"), url
+        return 200, {}, b'<script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":null}}</script>', url
+
+    monkeypatch.setattr(kaufda, "safe_http_get_json_status", fake_kd_json)
+    monkeypatch.setattr(kaufda, "safe_get", fake_kd_get)
+    kd_items, kd_meta = kaufda.fetch_with_meta("Rewe", zip_code="85635")
+    assert len(kd_items) == 1
+    assert kd_items[0]["product"] == "Wilhelm Brandenburg Hackfleisch gemischt"
+    assert kd_items[0]["price"] == 2.49
+    assert kd_items[0]["original_price"] == 3.49
+    assert kd_items[0]["unit"] == "250-g-Pckg."
+    assert kd_items[0]["base_price"] == "1 kg = 9.96"
+    assert kd_items[0]["sale_label"] == "-29%"
+    assert kd_meta["pages_fetched"] == 1
+    assert kaufda._get_fallback_brochures_from_store_page("NullStore") == []
+
     # 4. Engine preserves existing offers if all sources return errors
     db_file = tmp_path / "offers_preserve.db"
     init_db(db_file)
@@ -402,6 +479,30 @@ def test_offer_sources_keys_fallbacks_and_error_preservation(monkeypatch, tmp_pa
     remaining = list_offers(store="Penny", week_key=wk, db_path=db_file)
     assert len(remaining) == 1
     assert remaining[0]["product"] == "Bestands-Nudeln"
+
+    # 5. Fault in secondary adapter or image cache never discards valid Marktguru offers
+    monkeypatch.setattr(
+        engine.marktguru,
+        "fetch_with_meta",
+        lambda *_a, **_kw: (
+            [{"store": "Lidl", "product": "Bio Passata", "price": 1.19, "unit": "500 g", "image_url": "https://cdn.example/a.jpg"}],
+            {"pages_fetched": 1, "truncated": False, "error": ""},
+        ),
+    )
+    monkeypatch.setattr(
+        engine.kaufda,
+        "fetch_with_meta",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("boom")),
+    )
+    monkeypatch.setattr(engine, "cache_offer_image", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("disk")))
+    iso_report = engine.fetch_weekly_offers(
+        stores=["Lidl"],
+        use_llm_refiner=False,
+        cache_images=True,
+    )
+    assert iso_report["counts"]["Lidl"] == 1
+    assert iso_report["storeReports"][0]["status"] == "ok"
+    assert len(list_offers(store="Lidl", week_key=wk, db_path=db_file)) == 1
 
 
 class _noop_cm:

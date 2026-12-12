@@ -10,7 +10,7 @@ import re
 import threading
 import time
 from typing import Any
-from urllib.parse import quote, urljoin
+from urllib.parse import quote
 
 from services.net_safety import BROWSER_USER_AGENT, safe_get, safe_http_get_json_status
 from services.offers.base import store_matches
@@ -254,17 +254,17 @@ def _get_fallback_brochures_from_store_page(
             nd = json.loads(match.group(1))
         except ValueError:
             continue
-        pi = (
-            (nd.get("props") or {})
-            .get("pageProps", {})
-            .get("pageInformation", {})
-        )
+        props = nd.get("props") if isinstance(nd, dict) else None
+        page_props = props.get("pageProps") if isinstance(props, dict) else None
+        pi = page_props.get("pageInformation") if isinstance(page_props, dict) else None
         if not isinstance(pi, dict):
             continue
-        pub_name = str((pi.get("publisher") or {}).get("name") or "").strip()
+        pub_obj = pi.get("publisher") if isinstance(pi.get("publisher"), dict) else {}
+        pub_name = str(pub_obj.get("name") or "").strip()
         if not pub_name or not kaufda_publisher_matches_store(store, pub_name, search_query):
             continue
-        viewer = (pi.get("brochures") or {}).get("viewer") or []
+        brochures_obj = pi.get("brochures") if isinstance(pi.get("brochures"), dict) else {}
+        viewer = brochures_obj.get("viewer")
         out: list[dict[str, Any]] = []
         for entry in viewer if isinstance(viewer, list) else []:
             if not isinstance(entry, dict):
@@ -286,7 +286,7 @@ def _get_fallback_brochures_from_store_page(
 
 
 def _format_base_price_from_deals(deal: dict[str, Any]) -> str:
-    raw = str(deal.get("priceByBaseUnit") or "").strip()
+    raw = str(deal.get("priceByBaseUnit") or "").strip().strip("()")
     if raw:
         return raw[:80]
     by_unit = deal.get("byUnit")
@@ -298,99 +298,161 @@ def _format_base_price_from_deals(deal: dict[str, Any]) -> str:
     return ""
 
 
-def _build_offer_from_content(
-    store: str,
-    content: dict[str, Any],
-    default_valid_from: str,
-    default_valid_until: str,
-) -> dict[str, Any] | None:
-    deals = content.get("deals") if isinstance(content.get("deals"), list) else []
-    products = content.get("products") if isinstance(content.get("products"), list) else []
-
-    sales_deal = next(
-        (d for d in deals if isinstance(d, dict) and d.get("type") == "SALES_PRICE"),
-        next((d for d in deals if isinstance(d, dict)), None),
-    )
-    reg_deal = next(
-        (d for d in deals if isinstance(d, dict) and d.get("type") == "REGULAR_PRICE"),
-        None,
-    )
-    if not sales_deal:
-        return None
-
-    price = _parse_price(sales_deal.get("min")) or _parse_price(sales_deal.get("max"))
-    if price <= 0:
-        return None
-
-    raw_orig = (
-        (_parse_price(reg_deal.get("min")) or _parse_price(reg_deal.get("max")))
-        if reg_deal
-        else 0.0
-    )
-    orig_price = raw_orig if raw_orig > price else None
-
-    first_prod = next((p for p in products if isinstance(p, dict)), None)
-    raw_name = str(
-        (first_prod or {}).get("name")
-        or content.get("title")
-        or (first_prod or {}).get("brandName")
-        or ""
-    ).strip()
-    brand = str((first_prod or {}).get("brandName") or "").strip()
-    if brand and raw_name and brand.lower() not in raw_name.lower():
-        product_title = html.unescape(f"{brand} {raw_name}")
+def _extract_product_unit(prod: dict[str, Any], sales_deal: dict[str, Any]) -> str:
+    raw_desc_obj = prod.get("description")
+    if isinstance(raw_desc_obj, list):
+        parts = [
+            html.unescape(str(b.get("paragraph") or "")).strip()
+            for b in raw_desc_obj
+            if isinstance(b, dict) and b.get("paragraph")
+        ]
+        raw_desc = " ".join(parts)
     else:
-        product_title = html.unescape(raw_name)
-    product_title = re.sub(r"\s+", " ", product_title).strip()[:140]
-    if not product_title:
-        return None
-
-    raw_desc = html.unescape(
-        str((first_prod or {}).get("description") or sales_deal.get("description") or "")
-    )
+        raw_desc = html.unescape(str(raw_desc_obj or sales_deal.get("description") or ""))
     raw_desc = re.sub(r"\s+", " ", raw_desc).strip()
+    if not raw_desc:
+        return ""
+    if len(raw_desc) <= 60:
+        return raw_desc
     unit_match = re.search(
-        r"(\d+(?:[.,]\d+)?\s*(?:x\s*\d+(?:[.,]\d+)?\s*)?(?:kg|g|mg|l|ml|cl|stück|st\.|beutel|pack|rollen|tabs|dose|flasche|glas))\b",
+        r"(\d+(?:[.,]\d+)?\s*(?:x\s*\d+(?:[.,]\d+)?\s*)?"
+        r"(?:kg|g|mg|l|ml|cl|stück|st\.|beutel|pack|pckg\.?|rollen|tabs|dose|flasche|glas))\b",
         raw_desc,
         re.IGNORECASE,
     )
-    unit = unit_match.group(1).strip() if unit_match else (raw_desc[:50] if len(raw_desc) <= 45 else "")
-    base_price = _format_base_price_from_deals(sales_deal)
+    return unit_match.group(1).strip()[:60] if unit_match else raw_desc[:60]
 
-    images = content.get("images") if isinstance(content.get("images"), list) else []
-    img_url = ""
-    for img in images:
-        if isinstance(img, dict) and isinstance(img.get("url"), str) and img["url"].startswith(("http://", "https://")):
-            img_url = img["url"].strip()
-            break
-    if not img_url:
-        content_url = str(content.get("url") or "").strip()
-        if content_url.startswith(("http://", "https://")):
-            img_url = urljoin("https://content-viewer-be.kaufda.de/", content_url)
 
-    cats = (
-        (first_prod or {}).get("categories")
-        if isinstance((first_prod or {}).get("categories"), list)
-        else []
-    )
-    raw_cat = str((cats[0] or {}).get("name") or "") if cats and isinstance(cats[0], dict) else ""
+def _parse_kaufda_offer_node(
+    node: dict[str, Any],
+    store: str,
+    default_valid_from: str = "",
+    default_valid_until: str = "",
+) -> list[dict[str, Any]]:
+    content = node.get("content") if isinstance(node.get("content"), dict) else node
+    if not isinstance(content, dict):
+        return []
 
-    sale_label = str(content.get("discountLabel") or "").strip()[:60]
-    entry: dict[str, Any] = {
-        "store": store,
-        "product": product_title,
-        "price": price,
-        "unit": unit[:60],
-        "base_price": base_price,
-        "valid_from": default_valid_from,
-        "valid_until": default_valid_until,
-        "sale_label": sale_label,
-        "offer_category": raw_cat[:80],
-        "image_url": img_url,
-    }
-    if orig_price is not None:
-        entry["original_price"] = orig_price
-    return entry
+    raw_products = content.get("products")
+    raw_deals = content.get("deals")
+    products = [p for p in raw_products if isinstance(p, dict)] if isinstance(raw_products, list) else []
+    deals = [d for d in raw_deals if isinstance(d, dict)] if isinstance(raw_deals, list) else []
+    if not products or not deals:
+        return []
+
+    sales_deals = [d for d in deals if str(d.get("type") or "").upper() == "SALES_PRICE"]
+    regular_deals = [d for d in deals if str(d.get("type") or "").upper() == "REGULAR_PRICE"]
+    fallback_deal = sales_deals[0] if sales_deals else deals[0]
+    fallback_reg = regular_deals[0] if regular_deals else None
+
+    pubs = content.get("publicationProfiles") if isinstance(content.get("publicationProfiles"), list) else []
+    first_pub = pubs[0] if pubs and isinstance(pubs[0], dict) else {}
+    validity = first_pub.get("validity") if isinstance(first_pub.get("validity"), dict) else {}
+    valid_from = str(validity.get("startDate") or validity.get("start") or default_valid_from or "")[:10]
+    valid_until = str(validity.get("endDate") or validity.get("end") or default_valid_until or "")[:10]
+
+    disc_obj = content.get("discountLabel") if isinstance(content.get("discountLabel"), dict) else None
+    shared_discount_pct = 0
+    if disc_obj and "PERCENTAGE" in str(disc_obj.get("type") or "").upper():
+        try:
+            shared_discount_pct = max(0, int(float(disc_obj.get("value") or 0)))
+        except (TypeError, ValueError):
+            shared_discount_pct = 0
+
+    shared_img = ""
+    raw_shared_img = content.get("image")
+    if isinstance(raw_shared_img, str) and raw_shared_img.strip().startswith(("http://", "https://")):
+        shared_img = raw_shared_img.strip()
+    if not shared_img and isinstance(content.get("images"), list):
+        for img in content["images"]:
+            if isinstance(img, dict):
+                cand = str(img.get("url") or "").strip()
+                if cand.startswith(("http://", "https://")):
+                    shared_img = cand
+                    break
+
+    out: list[dict[str, Any]] = []
+    for idx, prod in enumerate(products):
+        raw_name = html.unescape(str(prod.get("name") or "")).strip()
+        raw_name = re.sub(r"\s+", " ", raw_name).strip()
+        if len(raw_name) < 2:
+            continue
+        brand = html.unescape(str(prod.get("brandName") or "")).strip()
+        if brand and brand.lower() not in raw_name.lower():
+            product_title = f"{brand} {raw_name}"
+        else:
+            product_title = raw_name
+        product_title = re.sub(r"\s+", " ", product_title).strip()[:140]
+
+        raw_name_low = raw_name.lower()
+        matched_sales = next(
+            (d for d in sales_deals if raw_name_low in str(d.get("description") or "").lower()),
+            sales_deals[idx] if idx < len(sales_deals) else fallback_deal,
+        )
+        raw_price = matched_sales.get("min") if matched_sales.get("min") is not None else matched_sales.get("max")
+        price = _parse_price(raw_price)
+        if price <= 0 or price > 5000:
+            continue
+
+        matched_reg = next(
+            (d for d in regular_deals if raw_name_low in str(d.get("description") or "").lower()),
+            regular_deals[idx] if idx < len(regular_deals) else fallback_reg,
+        )
+        orig_price: float | None = None
+        if isinstance(matched_reg, dict):
+            raw_reg = matched_reg.get("min") if matched_reg.get("min") is not None else matched_reg.get("max")
+            cand_reg = _parse_price(raw_reg)
+            if cand_reg > price:
+                orig_price = cand_reg
+
+        unit = _extract_product_unit(prod, matched_sales)
+        base_price = _format_base_price_from_deals(matched_sales)
+
+        prod_imgs = prod.get("images") if isinstance(prod.get("images"), list) else []
+        prod_img_url = ""
+        for p_img in prod_imgs:
+            if isinstance(p_img, dict):
+                cand = str(p_img.get("url") or "").strip()
+                if cand.startswith(("http://", "https://")):
+                    prod_img_url = cand
+                    break
+        img_url = prod_img_url or shared_img
+
+        cat_paths = prod.get("categoryPaths") if isinstance(prod.get("categoryPaths"), list) else None
+        if cat_paths is None and isinstance(prod.get("categories"), list):
+            cat_paths = prod["categories"]
+        raw_cat = " ".join(
+            str(c.get("name") or "").strip()
+            for c in (cat_paths or [])
+            if isinstance(c, dict) and c.get("name")
+        ).strip()
+
+        disc_pct = (
+            int(round((1.0 - (price / orig_price)) * 100))
+            if (orig_price is not None and orig_price > price)
+            else shared_discount_pct
+        )
+        sale_label = f"-{disc_pct}%" if disc_pct >= 5 else ""
+        if not sale_label and isinstance(content.get("discountLabel"), str):
+            sale_label = str(content.get("discountLabel") or "").strip()[:60]
+
+        entry: dict[str, Any] = {
+            "store": store,
+            "product": product_title,
+            "price": price,
+            "unit": unit[:60],
+            "base_price": base_price,
+            "valid_from": valid_from,
+            "valid_until": valid_until,
+            "sale_label": sale_label,
+            "offer_category": raw_cat[:80],
+            "image_url": img_url,
+        }
+        if orig_price is not None:
+            entry["original_price"] = orig_price
+        out.append(entry)
+
+    return out
 
 
 def _extract_offers_from_brochure_pages(
@@ -419,37 +481,60 @@ def _extract_offers_from_brochure_pages(
         )
         if not (200 <= http_status < 300) or not isinstance(data, dict):
             break
-        pages = data.get("pages")
-        if not isinstance(pages, list) or not pages:
+
+        # KaufDA content-viewer-be returns {"contents": [{"offers": [...]}]}
+        raw_pages = data.get("contents")
+        if not isinstance(raw_pages, list):
+            raw_pages = data.get("pages")
+        if not isinstance(raw_pages, list) or not raw_pages:
             break
         pages_fetched += 1
 
         pubs = data.get("publicationProfiles") if isinstance(data.get("publicationProfiles"), list) else []
-        validity = (pubs[0] or {}).get("validity") if pubs and isinstance(pubs[0], dict) else {}
-        if not isinstance(validity, dict):
-            validity = {}
-        valid_from = str(validity.get("start") or "")[:10]
-        valid_until = str(validity.get("end") or "")[:10]
+        first_pub = pubs[0] if pubs and isinstance(pubs[0], dict) else {}
+        validity = first_pub.get("validity") if isinstance(first_pub.get("validity"), dict) else {}
+        default_valid_from = str(validity.get("startDate") or validity.get("start") or "")[:10]
+        default_valid_until = str(validity.get("endDate") or validity.get("end") or "")[:10]
 
-        for page in pages:
+        for pg in raw_pages:
             if len(out) >= max_offers:
                 break
-            contents = page.get("contents") if isinstance(page, dict) else None
-            if not isinstance(contents, list):
+            if not isinstance(pg, dict):
                 continue
-            for item in contents:
-                if len(out) >= max_offers:
-                    break
-                if isinstance(item, dict) and isinstance(item.get("content"), dict):
-                    rec = _build_offer_from_content(
+            page_offers = pg.get("offers")
+            if isinstance(page_offers, list):
+                for raw_offer in page_offers:
+                    if len(out) >= max_offers:
+                        break
+                    if not isinstance(raw_offer, dict):
+                        continue
+                    for rec in _parse_kaufda_offer_node(
+                        raw_offer,
                         store,
-                        item["content"],
-                        valid_from,
-                        valid_until,
-                    )
-                    if rec:
+                        default_valid_from=default_valid_from,
+                        default_valid_until=default_valid_until,
+                    ):
                         out.append(rec)
-        if len(pages) < 40:
+                        if len(out) >= max_offers:
+                            break
+            else:
+                # Legacy fallback if "contents" contains nested "content" items directly
+                nested = pg.get("contents")
+                if isinstance(nested, list):
+                    for item in nested:
+                        if len(out) >= max_offers:
+                            break
+                        if isinstance(item, dict):
+                            for rec in _parse_kaufda_offer_node(
+                                item,
+                                store,
+                                default_valid_from=default_valid_from,
+                                default_valid_until=default_valid_until,
+                            ):
+                                out.append(rec)
+                                if len(out) >= max_offers:
+                                    break
+        if len(raw_pages) < 40:
             break
 
     return out, pages_fetched
@@ -465,41 +550,52 @@ def fetch_with_meta(
     plz = (zip_code or "").strip()
     if not _PLZ_RE.fullmatch(plz):
         plz = "85635"
-    env_cap = int(os.getenv("SPARKUECHE_MAX_OFFERS_PER_STORE") or "900")
+    try:
+        env_cap = int(os.getenv("SPARKUECHE_MAX_OFFERS_PER_STORE") or "900")
+    except ValueError:
+        env_cap = 900
     cap = max(40, min(1500, int(max_offers) if max_offers is not None else env_cap))
 
-    coords = _geocode_zip_to_coords(plz)
-    near_brochures = _get_kaufda_brochures_near(plz, coords)
-    matching = [
-        b
-        for b in near_brochures
-        if kaufda_publisher_matches_store(store, b["publisher_name"], search_query)
-    ]
-    if not matching:
-        matching = _get_fallback_brochures_from_store_page(store, search_query)
-
-    if not matching:
-        return [], {"pages_fetched": 0, "truncated": False, "error": ""}
-
-    collected: list[dict[str, Any]] = []
     pages_fetched = 0
-    for brochure in matching[:3]:
-        if len(collected) >= cap:
-            break
-        offers, pages = _extract_offers_from_brochure_pages(
-            brochure["id"],
-            store,
-            coords,
-            cap - len(collected),
-        )
-        pages_fetched += pages
-        collected.extend(offers)
+    try:
+        coords = _geocode_zip_to_coords(plz)
+        near_brochures = _get_kaufda_brochures_near(plz, coords)
+        matching = [
+            b
+            for b in near_brochures
+            if kaufda_publisher_matches_store(store, b["publisher_name"], search_query)
+        ]
+        if not matching:
+            matching = _get_fallback_brochures_from_store_page(store, search_query)
 
-    return collected, {
-        "pages_fetched": pages_fetched,
-        "truncated": len(collected) >= cap,
-        "error": "",
-    }
+        if not matching:
+            return [], {"pages_fetched": 0, "truncated": False, "error": ""}
+
+        collected: list[dict[str, Any]] = []
+        for brochure in matching[:3]:
+            if len(collected) >= cap:
+                break
+            offers, pages = _extract_offers_from_brochure_pages(
+                brochure["id"],
+                store,
+                coords,
+                cap - len(collected),
+            )
+            pages_fetched += pages
+            collected.extend(offers)
+
+        return collected, {
+            "pages_fetched": pages_fetched,
+            "truncated": len(collected) >= cap,
+            "error": "",
+        }
+    except Exception as exc:
+        logger.warning("[kaufda] Abruf für %s fehlgeschlagen: %s", store, exc)
+        return [], {
+            "pages_fetched": pages_fetched,
+            "truncated": False,
+            "error": f"KaufDA: {type(exc).__name__}",
+        }
 
 
 def fetch(store: str, *, zip_code: str = "85635", limit: int | None = None) -> list[dict[str, Any]]:
