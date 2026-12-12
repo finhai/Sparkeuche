@@ -1,8 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Trash2, X } from 'lucide-react';
-import { detectContainerKind, getPackagingLabel, resolveProductPhotoUrl } from '../lib/domain';
-import { usePhotoMode } from '../lib/photoModeContext';
+import {
+  detectContainerKind,
+  getPackagingLabel,
+  resolveAccurateProductPhotoUrl,
+} from '../lib/domain';
+import { usePhotoEnrichmentConfig, usePhotoMode } from '../lib/photoModeContext';
+import { resolveLazyRealPhotoUrl } from '../lib/productPhotoFinder';
 import type { PackagingKind, PhotoMode } from '../lib/types';
 
 interface ProductGlyphProps {
@@ -17,10 +22,21 @@ interface ProductGlyphProps {
   onClearPhoto?: () => void;
 }
 
+function buildProductMonogram(label: string): string {
+  const words = (label || '')
+    .replace(/[^a-zA-ZäöüÄÖÜß0-9\s]/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length === 0) return 'SK';
+  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+  return `${words[0][0] ?? ''}${words[1][0] ?? ''}`.toUpperCase();
+}
+
 /**
  * Zeigt je nach globalem photoMode:
- * - 'real_only' (Standard): nur echte hochgeladene/Barcode-/Prospektfotos, sonst klares Verpackungs-Symbol.
- * - 'all': echte Fotos → allgemeine Studio-Symbolfotos (/product-photos/) → Verpackungs-Symbol.
+ * - 'real_only' (Standard): nur echte hochgeladene/Barcode-/Prospekt-/Live-Fotos (sonst ruhiges Monogramm, keine abstrakten Icons).
+ * - 'all': echte Fotos → eindeutig passende Studiofotos (niemals generic_jar) → ruhiges Monogramm.
  * - 'icons_only': ausschließlich ruhige Verpackungs-Symbole.
  */
 export const ProductGlyph: React.FC<ProductGlyphProps> = ({
@@ -35,19 +51,31 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
   onClearPhoto,
 }) => {
   const contextMode = usePhotoMode();
+  const { allowExternalAutoLookup } = usePhotoEnrichmentConfig();
   const mode: PhotoMode = photoModeOverride ?? contextMode;
-  const studioUrl = mode === 'all' ? resolveProductPhotoUrl(label, iconKey, amount, packaging) : null;
+  const studioUrl =
+    mode === 'all' ? resolveAccurateProductPhotoUrl(label, iconKey, amount, packaging) : null;
   const [customFailed, setCustomFailed] = useState(false);
   const [studioFailed, setStudioFailed] = useState(false);
+  const [lazyRealUrl, setLazyRealUrl] = useState<string | null>(null);
+  const [lazyFailed, setLazyFailed] = useState(false);
+  const [userCleared, setUserCleared] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement | HTMLButtonElement | null>(null);
 
   useEffect(() => {
     setCustomFailed(false);
+    setUserCleared(false);
   }, [customImageDataUrl]);
 
   useEffect(() => {
     setStudioFailed(false);
   }, [studioUrl]);
+
+  useEffect(() => {
+    setLazyRealUrl(null);
+    setLazyFailed(false);
+  }, [label, amount, packaging]);
 
   useEffect(() => {
     if (!lightboxOpen) return;
@@ -58,14 +86,78 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [lightboxOpen]);
 
-  const trimmedCustom = (customImageDataUrl || '').trim();
+  const trimmedCustom = userCleared ? '' : (customImageDataUrl || '').trim();
   const customIsBundled = trimmedCustom.startsWith('/product-photos/');
   const allowCustom =
-    mode !== 'icons_only' && Boolean(trimmedCustom) && !customFailed && (mode === 'all' || !customIsBundled);
-  const allowStudio = mode === 'all' && Boolean(studioUrl) && !studioFailed;
-  const activeSrc = allowCustom ? trimmedCustom : allowStudio ? studioUrl : null;
+    mode !== 'icons_only' &&
+    Boolean(trimmedCustom) &&
+    !customFailed &&
+    (mode === 'all' || !customIsBundled);
+  const allowLazyReal =
+    mode !== 'icons_only' &&
+    !allowCustom &&
+    !userCleared &&
+    Boolean(lazyRealUrl) &&
+    !lazyFailed;
+  const allowStudio = mode === 'all' && !allowCustom && !allowLazyReal && Boolean(studioUrl) && !studioFailed;
+  const activeSrc = allowCustom
+    ? trimmedCustom
+    : allowLazyReal
+      ? lazyRealUrl
+      : allowStudio
+        ? studioUrl
+        : null;
   const isBundledStudio = Boolean(activeSrc && activeSrc.startsWith('/product-photos/'));
-  const isRealPhoto = Boolean(allowCustom && !isBundledStudio);
+  const isRealPhoto = Boolean((allowCustom && !isBundledStudio) || allowLazyReal);
+
+  useEffect(() => {
+    if (
+      mode === 'icons_only' ||
+      allowCustom ||
+      userCleared ||
+      !label.trim() ||
+      !allowExternalAutoLookup ||
+      typeof window === 'undefined' ||
+      typeof IntersectionObserver === 'undefined'
+    ) {
+      return;
+    }
+    const el = containerRef.current;
+    if (!el) return;
+    let cancelled = false;
+    let started = false;
+
+    const triggerLookup = () => {
+      if (started || cancelled) return;
+      started = true;
+      void resolveLazyRealPhotoUrl(label, {
+        amount,
+        packaging,
+        localOnlyStrict: false,
+        excludeExternalImageEnrichment: false,
+      }).then((foundUrl) => {
+        if (!cancelled && foundUrl) {
+          setLazyFailed(false);
+          setLazyRealUrl(foundUrl);
+        }
+      });
+    };
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          observer.disconnect();
+          triggerLookup();
+        }
+      },
+      { rootMargin: '250px' }
+    );
+    observer.observe(el);
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  }, [mode, allowCustom, userCleared, label, amount, packaging, allowExternalAutoLookup]);
 
   const pkgKind =
     packaging && packaging !== 'auto'
@@ -99,13 +191,14 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
         referrerPolicy="no-referrer"
         onError={() => {
           if (allowCustom) setCustomFailed(true);
+          else if (allowLazyReal) setLazyFailed(true);
           else setStudioFailed(true);
         }}
         className={isBundledStudio ? 'w-full h-full object-cover' : 'w-full h-full object-contain'}
       />
     );
 
-    const sourceCaption = isRealPhoto ? 'Echtes Produktfoto' : 'Symbolfoto (allgemein)';
+    const sourceCaption = isRealPhoto ? 'Echtes Produktfoto' : 'Passendes Produktfoto';
     const tooltip = zoomable
       ? `${label}${pkgLabel ? ` · ${pkgLabel}` : ''} · ${sourceCaption} — Klicken zum Vergrößern`
       : pkgLabel
@@ -116,6 +209,7 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
       <>
         {zoomable ? (
           <button
+            ref={containerRef as React.RefObject<HTMLButtonElement>}
             type="button"
             title={tooltip}
             aria-label={`${label} vergrößern`}
@@ -129,7 +223,7 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
             {imgEl}
           </button>
         ) : (
-          <div className={frameClass} title={tooltip}>
+          <div ref={containerRef as React.RefObject<HTMLDivElement>} className={frameClass} title={tooltip}>
             {imgEl}
           </div>
         )}
@@ -175,12 +269,14 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
                     {amount ? `${amount} · ` : ''}
                     {sourceCaption}
                   </p>
-                  {isRealPhoto && onClearPhoto && (
+                  {isRealPhoto && (onClearPhoto || allowLazyReal) && (
                     <button
                       type="button"
                       onClick={() => {
                         setLightboxOpen(false);
-                        onClearPhoto();
+                        setUserCleared(true);
+                        setLazyRealUrl(null);
+                        onClearPhoto?.();
                       }}
                       className="inline-flex items-center gap-1 rounded-lg border border-rose-400/30 bg-rose-500/10 px-2.5 py-1 text-xs font-medium text-rose-200 hover:bg-rose-500/20 transition-colors cursor-pointer"
                     >
@@ -197,14 +293,30 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
     );
   }
 
+  if (mode === 'icons_only') {
+    return (
+      <div
+        ref={containerRef as React.RefObject<HTMLDivElement>}
+        className={`${dim} shrink-0 p-1.5 bg-[#F5EFF3]/[0.06] border border-[#F5EFF3]/10 flex items-center justify-center`}
+        aria-hidden="true"
+      >
+        <svg viewBox="0 0 40 40" className="w-full h-full">
+          {renderShape(iconKey)}
+        </svg>
+      </div>
+    );
+  }
+
   return (
     <div
-      className={`${dim} shrink-0 p-1.5 bg-[#F5EFF3]/[0.06] border border-[#F5EFF3]/10 flex items-center justify-center`}
+      ref={containerRef as React.RefObject<HTMLDivElement>}
+      className={`${dim} shrink-0 bg-[#1B1420] border border-[#F5EFF3]/10 flex items-center justify-center select-none`}
+      title={`${label}${pkgLabel ? ` · ${pkgLabel}` : ''}`}
       aria-hidden="true"
     >
-      <svg viewBox="0 0 40 40" className="w-full h-full">
-        {renderShape(iconKey)}
-      </svg>
+      <span className="font-serif text-xs sm:text-sm font-semibold tracking-wider text-[#A896A3]">
+        {buildProductMonogram(label)}
+      </span>
     </div>
   );
 };

@@ -590,8 +590,8 @@ export const OffersTab: React.FC<OffersTabProps> = ({
                 onChange={(e) => onChangePhotoMode(e.target.value as PhotoMode)}
                 className="h-7 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
               >
-                <option value="all">Automatisch (Echte + Produktfotos)</option>
-                <option value="real_only">Nur echte Fotos &amp; Symbole</option>
+                <option value="real_only">Echte Produktfotos</option>
+                <option value="all">Echte + passende Studiofotos</option>
                 <option value="icons_only">Nur Symbole</option>
               </select>
             </div>

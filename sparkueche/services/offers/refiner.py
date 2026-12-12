@@ -40,7 +40,7 @@ def refine_offers(
 ) -> list[dict[str, Any]]:
     max_refine = int(os.getenv("SPARKUECHE_MAX_REFINE_ITEMS") or "24")
     deduped: list[dict[str, Any]] = []
-    seen: set[tuple[str, str, float, str]] = set()
+    seen_idx: dict[tuple[str, str, float, str], int] = {}
 
     for raw in raw_offers:
         product = str(raw.get("product") or "").strip()
@@ -50,9 +50,30 @@ def refine_offers(
         store = str(raw.get("store") or "Unbekannt").strip()
         price = round(max(0.0, float(raw.get("price") or 0.0)), 2)
         key = (store.lower(), product.lower(), price, unit.lower())
-        if key in seen:
+        existing_pos = seen_idx.get(key)
+        if existing_pos is not None:
+            existing = deduped[existing_pos]
+            for field, max_len in (
+                ("image_url", 1000),
+                ("base_price", 120),
+                ("valid_from", 32),
+                ("valid_until", 32),
+                ("sale_label", 60),
+                ("note", 300),
+            ):
+                if not existing.get(field):
+                    cand_val = str(raw.get(field) or "").strip()[:max_len]
+                    if cand_val:
+                        existing[field] = cand_val
+            if "original_price" not in existing and raw.get("original_price") not in (None, ""):
+                try:
+                    parsed_orig = round(float(raw["original_price"]), 2)
+                    if parsed_orig > price:
+                        existing["original_price"] = parsed_orig
+                except (TypeError, ValueError):
+                    pass
             continue
-        seen.add(key)
+        seen_idx[key] = len(deduped)
         category = _derive_offer_category(product, str(raw.get("offer_category") or ""), unit)
         if not include_non_food and is_non_food_category(category):
             continue

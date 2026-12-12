@@ -79,7 +79,7 @@ import {
   DEFAULT_STORAGE_PROFILE,
   previewIdentifyAppliance,
 } from './lib/plannerLogic';
-import { PhotoModeContext } from './lib/photoModeContext';
+import { PhotoEnrichmentContext, PhotoModeContext } from './lib/photoModeContext';
 import {
   DEFAULT_EXPIRY_NOTIFICATIONS,
   buildExpiryAlertSummary,
@@ -89,6 +89,7 @@ import {
 import {
   autoAssociatePhotoForProduct,
   enrichInventoryPhotosClient,
+  enrichOffersPhotosClient,
   searchClientPhotoCandidates,
 } from './lib/productPhotoFinder';
 import {
@@ -237,7 +238,7 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
   const photoMode: PhotoMode =
     rawPhotoMode === 'all' || rawPhotoMode === 'icons_only' || rawPhotoMode === 'real_only'
       ? rawPhotoMode
-      : 'all';
+      : 'real_only';
   const rawMobileStart = incoming.preferences?.mobileStartTab;
   const mobileStartTab: MobileStartTab =
     rawMobileStart === 'shopping' ||
@@ -1538,21 +1539,36 @@ export default function App() {
   async function handleEnrichImages(scope: 'offers' | 'inventory' | 'all'): Promise<string> {
     if (!serverMode) {
       const privacy = stateRef.current.preferences.privacy;
-      const result = await enrichInventoryPhotosClient(stateRef.current.inventory, {
+      const clientOpts = {
         localOnlyStrict: Boolean(privacy?.localOnlyStrict),
         excludeExternalImageEnrichment: Boolean(privacy?.excludeExternalImageEnrichment),
         existingOffers: stateRef.current.offers,
-      });
-      if (result.realUpdatedCount > 0 || result.studioAssignedCount > 0) {
-        setState((prev) => ({ ...prev, inventory: result.updatedItems }));
+      };
+      const msgs: string[] = [];
+      if (scope === 'offers' || scope === 'all') {
+        const offerRes = await enrichOffersPhotosClient(stateRef.current.offers, {
+          ...clientOpts,
+          limit: 60,
+        });
+        if (offerRes.realUpdatedCount > 0) {
+          setState((prev) => ({ ...prev, offers: offerRes.updatedOffers }));
+        }
+        msgs.push(offerRes.message);
       }
-      return result.message;
+      if (scope === 'inventory' || scope === 'all') {
+        const invRes = await enrichInventoryPhotosClient(stateRef.current.inventory, clientOpts);
+        if (invRes.realUpdatedCount > 0 || invRes.studioAssignedCount > 0) {
+          setState((prev) => ({ ...prev, inventory: invRes.updatedItems }));
+        }
+        msgs.push(invRes.message);
+      }
+      return msgs.join(' ');
     }
-    const res = await api.enrichImages(scope, 24);
+    const res = await api.enrichImages(scope, 80);
     await refreshServerState();
     const totalUpdated = (res.offersUpdated || 0) + (res.inventoryUpdated || 0);
     if (totalUpdated === 0) {
-      return `Geprüft (${res.attempted}) — keine weiteren eindeutig passenden Produktfotos gefunden (Studio-Fotos bleiben aktiv).`;
+      return `Geprüft (${res.attempted}) — keine weiteren eindeutigen Produktfotos gefunden.`;
     }
     return `${totalUpdated} eindeutige(s) Produktfoto(s) geladen (${res.offersUpdated} Angebote, ${res.inventoryUpdated} Vorrat).`;
   }
@@ -2326,8 +2342,13 @@ export default function App() {
   const visibleSuggestions =
     state.preferences.adaptivePromptsEnabled === false ? [] : (state.preferenceSuggestions ?? []);
 
+  const allowExternalAutoLookup =
+    !state.preferences.privacy?.localOnlyStrict &&
+    !state.preferences.privacy?.excludeExternalImageEnrichment;
+
   return (
-    <PhotoModeContext.Provider value={state.preferences.photoMode ?? 'all'}>
+    <PhotoModeContext.Provider value={state.preferences.photoMode ?? 'real_only'}>
+    <PhotoEnrichmentContext.Provider value={{ allowExternalAutoLookup }}>
     <div className="min-h-screen bg-[#120F14] text-[#F5EFF3]">
       {viewMode === 'desktop' && (
         <header className="border-b border-[#F5EFF3]/10 bg-[#161119]">
@@ -2733,7 +2754,7 @@ export default function App() {
             offers={state.offers}
             customStores={state.customStores ?? []}
             lastFetchReport={state.lastOfferFetchReport ?? null}
-            photoMode={state.preferences.photoMode ?? 'all'}
+            photoMode={state.preferences.photoMode ?? 'real_only'}
             onChangePhotoMode={handleChangePhotoMode}
             locationHint={state.preferences.locationHint}
             selectedStores={state.preferences.selectedStores}
@@ -3329,6 +3350,7 @@ export default function App() {
         }}
       />
     </div>
+    </PhotoEnrichmentContext.Provider>
     </PhotoModeContext.Provider>
   );
 }

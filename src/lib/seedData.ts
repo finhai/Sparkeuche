@@ -645,7 +645,7 @@ export function createInitialState(): AppState {
       storageProfile: { ...DEFAULT_STORAGE_PROFILE },
       stockUpStrategy: { ...DEFAULT_STOCK_UP_STRATEGY },
       llmPowerProfile: { ...DEFAULT_LLM_POWER_PROFILE },
-      photoMode: 'all',
+      photoMode: 'real_only',
       adaptivePromptsEnabled: true,
       defaultOpenShelfLifeDays: 4,
       expiryWarningDays: 7,

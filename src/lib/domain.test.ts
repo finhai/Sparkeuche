@@ -20,10 +20,12 @@ import {
   parseGermanFloat,
   previewInventoryCleanup,
   rankRescueRecipes,
+  resolveAccurateProductPhotoUrl,
   resolveIngredientIconKey,
   resolveProductPhotoUrl,
   scorePhotoCandidate,
   storeMatches,
+  stripStoreLinePrefix,
 } from './domain';
 import { createInitialState, RECIPE_CATALOG, REFERENCE_TODAY_ISO } from './seedData';
 import {
@@ -357,5 +359,14 @@ test('seed data includes active Go Asia sale offers and selects Go Asia by defau
   assert.ok(goAsiaOffers.some((o) => computeDiscountPercent(o.price, o.originalPrice) > 0));
 });
 
-
-
+test('resolveAccurateProductPhotoUrl blocks generic honey jar catch-all and mismatched meat/dairy fallbacks', () => {
+  assert.equal(resolveAccurateProductPhotoUrl('Best Moments Spargelspitzen'), null);
+  assert.equal(resolveAccurateProductPhotoUrl('Best Moments Mini-Knödel'), null);
+  assert.equal(resolveAccurateProductPhotoUrl('Best Moments Dessert'), null);
+  assert.equal(resolveAccurateProductPhotoUrl('Wiltmann Salami'), null);
+  assert.equal(resolveAccurateProductPhotoUrl('Best Moments Sahnemerrettich'), null);
+  assert.equal(resolveAccurateProductPhotoUrl('Namdong K-Noodles'), '/product-photos/ramen_pack.jpg');
+  assert.equal(resolveAccurateProductPhotoUrl('Sanella Streichfett'), '/product-photos/butter_block.jpg');
+  assert.equal(stripStoreLinePrefix('Best Moments Spargelspitzen'), 'Spargelspitzen');
+  assert.equal(stripStoreLinePrefix('Rewe Beste Wahl Tomatenmark'), 'Tomatenmark');
+});

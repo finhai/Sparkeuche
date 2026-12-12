@@ -775,18 +775,18 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             <div>
               <p className="text-xs font-semibold text-[#F5EFF3]">Produktbilder-Modus</p>
               <p className="text-[11px] text-[#A896A3] mt-0.5">
-                Standardmäßig werden automatisch echte Produktfotos oder passende Studio-Produktbilder angezeigt — ganz ohne eigenes Fotografieren.
+                Lädt automatisch echte, artikelgenaue Produktfotos ohne sich wiederholende Platzhalter oder abstrakte Grafiken.
               </p>
             </div>
             <div className="inline-flex flex-wrap rounded-lg bg-[#120F14] p-1 border border-[#F5EFF3]/10 gap-0.5">
               {(
                 [
-                  { key: 'all', label: 'Automatisch (Echte + Produktfotos)' },
-                  { key: 'real_only', label: 'Nur echte Fotos & Symbole' },
+                  { key: 'real_only', label: 'Echte Produktfotos' },
+                  { key: 'all', label: 'Echte + passende Studiofotos' },
                   { key: 'icons_only', label: 'Nur Symbole' },
                 ] as const
               ).map((opt) => {
-                const active = (preferences.photoMode ?? 'all') === opt.key;
+                const active = (preferences.photoMode ?? 'real_only') === opt.key;
                 return (
                   <button
                     key={opt.key}

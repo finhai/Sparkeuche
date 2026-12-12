@@ -252,7 +252,79 @@ const KNOWN_BRANDS = [
   'zewa',
   'tempo',
   'nivea',
+  'sanella',
+  'wiltmann',
+  'best moments',
+  'namdong',
+  'rama',
+  'becel',
+  'lätta',
+  'almette',
+  'miracel whip',
+  'popp',
+  'homann',
+  'nadler',
+  'appel',
+  'birkel',
+  'zabler',
+  'ferrero',
+  'kinder',
+  'haribo',
+  'storck',
+  'bahlsen',
+  'coppenrath & wiese',
+  'henkell',
+  'rotkäppchen',
+  'krombacher',
+  'bitburger',
+  'beck\'s',
+  'erdinger',
+  'franziskaner',
 ];
+
+const PRIVATE_LABEL_PREFIXES = [
+  'rewe beste wahl',
+  'rewe feine welt',
+  'rewe bio',
+  'gut & günstig',
+  'gut und günstig',
+  'best moments',
+  'san fabio',
+  'mike mitchell\'s',
+  'take it veggie',
+  'food for future',
+  'naturgut',
+  'k-classic',
+  'k-bio',
+  'milsani',
+  'milbona',
+  'combino',
+  'freshona',
+  'chef select',
+  'italiamo',
+  'vitasia',
+  'namdong',
+  'penny',
+  'edeka',
+  'rewe',
+  'aldi',
+  'lidl',
+  'kaufland',
+  'ja!',
+];
+
+export function stripStoreLinePrefix(text: string): string {
+  const cleaned = (text || '').replace(/\s+/g, ' ').trim();
+  const low = cleaned.toLowerCase();
+  const sorted = [...PRIVATE_LABEL_PREFIXES].sort((a, b) => b.length - a.length);
+  for (const prefix of sorted) {
+    if (low.startsWith(`${prefix} `)) {
+      const rest = cleaned.slice(prefix.length).replace(/^[\s\-–·:]+/, '').trim();
+      if (rest.length >= 3) return rest;
+    }
+  }
+  return cleaned;
+}
 
 export type KnownPackagingKind = Exclude<PackagingKind, 'auto'>;
 
@@ -818,6 +890,8 @@ export function resolveProductPhotoUrl(
     combined.includes('buldak') ||
     combined.includes('instantnudel') ||
     combined.includes('instant nudel') ||
+    combined.includes('k-noodle') ||
+    combined.includes('noodles') ||
     combined.includes('yum yum') ||
     combined.includes('indomie') ||
     combined.includes('shin ')
@@ -1020,7 +1094,17 @@ export function resolveProductPhotoUrl(
   if (key === 'flour' || combined.includes('mehl') || combined.includes('zucker') || combined.includes('stärke') || combined.includes('grieß') || combined.includes('couscous') || combined.includes('bulgur') || combined.includes('quinoa')) {
     return photoPath('flour_bag');
   }
-  if (key === 'butter' || combined.includes('butter') || combined.includes('margarine') || combined.includes('ghee')) {
+  if (
+    key === 'butter' ||
+    combined.includes('butter') ||
+    combined.includes('margarine') ||
+    combined.includes('sanella') ||
+    combined.includes('rama') ||
+    combined.includes('becel') ||
+    combined.includes('lätta') ||
+    combined.includes('streichfett') ||
+    combined.includes('ghee')
+  ) {
     return photoPath('butter_block');
   }
   if (key === 'cheese' || combined.includes('käse') || combined.includes('gouda') || combined.includes('parmesan') || combined.includes('mozzarella') || combined.includes('feta') || combined.includes('cheddar') || combined.includes('halloumi')) {
@@ -1137,6 +1221,39 @@ export function resolveProductPhotoUrl(
   if (key === 'tomato_can') return photoPath('tomato_can');
   if (key === 'tomato_paste') return photoPath('tomato_paste_tube');
   return photoPath('generic_jar');
+}
+
+/**
+ * Gibt ein Studio-Produktfoto nur dann zurück, wenn Motiv und Artikel wirklich zueinander passen
+ * (kein irreführendes generic_jar.jpg oder Hähnchen-Foto für Salami).
+ */
+export function resolveAccurateProductPhotoUrl(
+  name: string,
+  iconKey?: string,
+  amount = '',
+  explicitPackaging?: PackagingKind
+): string | null {
+  const url = resolveProductPhotoUrl(name, iconKey, amount, explicitPackaging);
+  if (!url || url.endsWith('/generic_jar.jpg')) return null;
+  const low = `${name || ''} ${amount || ''}`.toLowerCase();
+  if (
+    url.endsWith('/meat_pack.jpg') &&
+    (low.includes('salami') ||
+      low.includes('wurst') ||
+      low.includes('schinken') ||
+      low.includes('lyoner') ||
+      low.includes('mortadella') ||
+      low.includes('aufschnitt'))
+  ) {
+    return null;
+  }
+  if (
+    (url.endsWith('/cream_cheese_cup.jpg') || url.endsWith('/yogurt_cup.jpg')) &&
+    (low.includes('merrettich') || low.includes('dessert') || low.includes('pudding'))
+  ) {
+    return null;
+  }
+  return url;
 }
 
 function parseGrams(text: string): number | null {

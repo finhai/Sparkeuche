@@ -484,9 +484,9 @@ def _build_app_state(uid: int) -> dict[str, Any]:
         except ValueError:
             pass
 
-    photo_mode = preferences_repo.get_pref("photo_mode", "all", user_id=uid).strip()
+    photo_mode = preferences_repo.get_pref("photo_mode", "real_only", user_id=uid).strip()
     if photo_mode not in ("real_only", "all", "icons_only"):
-        photo_mode = "all"
+        photo_mode = "real_only"
     preferences_payload["photoMode"] = photo_mode
     mobile_start_tab = preferences_repo.get_pref("mobile_start_tab", "shopping", user_id=uid).strip()
     if mobile_start_tab not in ("shopping", "inventory", "cook", "camera"):
@@ -1986,9 +1986,13 @@ async def api_images_enrich(
     body: ImageEnrichBody,
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, int]:
+    uid = int(user["id"])
     scope = body.scope if body.scope in ("offers", "inventory", "all") else "all"
-    limit = max(1, min(40, int(body.limit)))
-    return await run_in_threadpool(enrich_missing_images, scope, user_id=int(user["id"]), limit=limit)
+    limit = max(1, min(150, int(body.limit)))
+    result = await run_in_threadpool(enrich_missing_images, scope, user_id=uid, limit=limit)
+    if (result.get("offersUpdated") or 0) > 0 or (result.get("inventoryUpdated") or 0) > 0:
+        _notify_user_state_changed(uid)
+    return result
 
 
 @app.post("/api/offers/fetch")

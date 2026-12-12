@@ -15,17 +15,17 @@ from services.llm_queue import emit_progress
 from services.offers.refiner import refine_offers
 from services.offers.registry import get_store_priority
 from services.offers.sources import custom_web, marktguru, penny, rewe_prospekt, searxng_llm
-from services.product_images import cache_offer_image
+from services.product_images import cache_offer_image, resolve_missing_offer_image
 
 logger = logging.getLogger(__name__)
 
 
 def _default_image_cache_cap() -> int:
     try:
-        raw = int(os.getenv("SPARKUECHE_MAX_CACHED_IMAGES") or "250")
+        raw = int(os.getenv("SPARKUECHE_MAX_CACHED_IMAGES") or "1200")
     except ValueError:
-        raw = 250
-    return max(0, min(1000, raw))
+        raw = 1200
+    return max(0, min(2000, raw))
 
 
 def fetch_weekly_offers(
@@ -58,7 +58,7 @@ def fetch_weekly_offers(
     image_cap = (
         _default_image_cache_cap()
         if max_cached_images is None
-        else max(0, min(1000, int(max_cached_images)))
+        else max(0, min(2000, int(max_cached_images)))
     )
     custom_map = custom_store_configs or {}
     wk = current_week_key()
@@ -149,6 +149,7 @@ def fetch_weekly_offers(
                 cancel_check=cancel_check,
             )
             if cache_images:
+                missing_live_lookups = 0
                 for entry in refined:
                     if cached_total >= image_cap:
                         break
@@ -157,6 +158,17 @@ def fetch_weekly_offers(
                         local_path = cache_offer_image(f"{store} {entry['product']}", raw_url)
                         if local_path:
                             entry["image_url"] = local_path
+                            cached_total += 1
+                            store_images += 1
+                    elif not raw_url and missing_live_lookups < 36:
+                        missing_live_lookups += 1
+                        resolved_path = resolve_missing_offer_image(
+                            str(entry.get("product") or ""),
+                            store=store,
+                            allow_searxng=True,
+                        )
+                        if resolved_path:
+                            entry["image_url"] = resolved_path
                             cached_total += 1
                             store_images += 1
             saved = save_offers(refined, week_key=wk, replace_store=store)

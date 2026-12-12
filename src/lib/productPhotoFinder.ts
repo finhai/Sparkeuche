@@ -7,6 +7,7 @@ import {
   resolveIngredientIconKey,
   resolveProductPhotoUrl,
   scorePhotoCandidate,
+  stripStoreLinePrefix,
 } from './domain';
 import {
   findLocalCatalogMatch,
@@ -36,7 +37,7 @@ export interface AutoPhotoResult {
   iconKey: string;
   ean?: string;
   photoVerified: boolean;
-  source: 'catalog' | 'offer_db' | 'openfoodfacts' | 'openbeautyfacts' | 'studio';
+  source: 'catalog' | 'offer_db' | 'openfoodfacts' | 'openbeautyfacts' | 'wikipedia' | 'studio';
 }
 
 interface OffProductRaw {
@@ -51,12 +52,40 @@ interface OffProductRaw {
   image_url?: string;
 }
 
+const _STOCK_OR_ABSTRACT_TOKENS = [
+  '.svg',
+  'shutterstock',
+  'istockphoto',
+  'alamy',
+  'gettyimages',
+  'dreamstime',
+  '123rf',
+  'depositphotos',
+  'vecteezy',
+  'freepik',
+  'pngtree',
+  'pngwing',
+  'clipart',
+  'vector',
+  'cartoon',
+  'illustration',
+  'wappen',
+  'coat_of_arms',
+  'favicon',
+  'logo',
+  'flag_of',
+];
+
 function isSafeHttpImageUrl(url: unknown): url is string {
   if (typeof url !== 'string') return false;
   const trimmed = url.trim();
   if (!trimmed) return false;
   if (trimmed.startsWith('/product-photos/') || trimmed.startsWith('data:image/')) {
     return true;
+  }
+  const low = trimmed.toLowerCase();
+  if (_STOCK_OR_ABSTRACT_TOKENS.some((tok) => low.includes(tok))) {
+    return false;
   }
   try {
     const parsed = new URL(trimmed);
@@ -110,6 +139,7 @@ async function fetchOpenFactsCandidates(
   fetchImpl: typeof fetch
 ): Promise<PhotoCandidate[]> {
   const results: PhotoCandidate[] = [];
+  const seenUrls = new Set<string>();
   const queryLow = `${query} ${category}`.toLowerCase();
   const isDrugstoreOrHousehold =
     queryLow.includes('drogerie') ||
@@ -140,16 +170,18 @@ async function fetchOpenFactsCandidates(
   const mapOffProduct = (
     raw: OffProductRaw,
     source: 'openfoodfacts' | 'openbeautyfacts',
-    idx: number
+    idx: number,
+    scoringTarget: string
   ): PhotoCandidate | null => {
     const imgUrl = raw.image_front_small_url || raw.image_front_url || raw.image_url;
-    if (!isSafeHttpImageUrl(imgUrl)) return null;
+    if (!isSafeHttpImageUrl(imgUrl) || seenUrls.has(imgUrl)) return null;
     const title = (raw.product_name_de || raw.product_name || query).trim();
     if (!title) return null;
+    seenUrls.add(imgUrl);
     const pkgRaw = `${raw.packaging || ''} ${title}`.trim();
     const detectedPkg = detectContainerKind(pkgRaw, false);
     const pkgLabel = getPackagingLabel(detectedPkg);
-    return scorePhotoCandidate(effectiveQuery, {
+    return scorePhotoCandidate(scoringTarget, {
       id: `${source}-${raw.code || idx}`,
       title,
       brand: (raw.brands || '').split(',')[0]?.trim() || '',
@@ -171,9 +203,13 @@ async function fetchOpenFactsCandidates(
       );
       const prod = data?.product as OffProductRaw | undefined;
       if (prod) {
-        const mapped = mapOffProduct({ ...prod, code: prod.code || ean }, source, 0);
+        const mapped = mapOffProduct({ ...prod, code: prod.code || ean }, source, 0, effectiveQuery);
         if (mapped) {
-          results.push({ ...mapped, score: Math.min(1, Math.round((mapped.score + 0.12) * 1000) / 1000), autoVerify: !mapped.brandConflict && !mapped.containerConflict });
+          results.push({
+            ...mapped,
+            score: Math.min(1, Math.round((mapped.score + 0.12) * 1000) / 1000),
+            autoVerify: !mapped.brandConflict && !mapped.containerConflict,
+          });
           break;
         }
       }
@@ -181,32 +217,108 @@ async function fetchOpenFactsCandidates(
   }
 
   const cleanTerm = query.replace(/\([^)]*\)/g, '').trim();
-  if (cleanTerm.length >= 2) {
+  const strippedTerm = stripStoreLinePrefix(cleanTerm);
+  const termsToTry =
+    strippedTerm && strippedTerm.toLowerCase() !== cleanTerm.toLowerCase()
+      ? [cleanTerm, strippedTerm]
+      : [cleanTerm];
+
+  for (const term of termsToTry) {
+    if (term.length < 2) continue;
+    let hitsForTerm = 0;
     for (const hostInfo of hosts) {
       const searchUrl =
-        `${hostInfo.host}/cgi/search.pl?search_terms=${encodeURIComponent(cleanTerm)}` +
+        `${hostInfo.host}/cgi/search.pl?search_terms=${encodeURIComponent(term)}` +
         '&search_simple=1&action=process&json=1&page_size=6' +
         '&fields=code,product_name,product_name_de,brands,packaging,quantity,image_front_small_url,image_front_url,image_url';
       const data = await fetchJsonWithTimeout(searchUrl, fetchImpl);
       const products = Array.isArray(data?.products) ? (data.products as OffProductRaw[]) : [];
-      const mappedList: PhotoCandidate[] = [];
-      products.forEach((raw, idx) => {
-        const mapped = mapOffProduct(raw, hostInfo.source, idx);
-        if (mapped) mappedList.push(mapped);
-      });
-      if (mappedList.length > 0) {
-        results.push(...mappedList);
-        break;
+      const scoringTarget = term === cleanTerm ? effectiveQuery : term;
+      for (let idx = 0; idx < products.length; idx += 1) {
+        const mapped = mapOffProduct(products[idx], hostInfo.source, idx, scoringTarget);
+        if (mapped) {
+          results.push(mapped);
+          hitsForTerm += 1;
+        }
       }
+      if (hitsForTerm > 0) break;
+    }
+    if (results.some((r) => !r.brandConflict && !r.containerConflict && r.score >= 0.7)) {
+      break;
     }
   }
 
   return results;
 }
 
+async function fetchWikipediaFoodPhotoCandidates(
+  query: string,
+  iconKey: string,
+  fetchImpl: typeof fetch
+): Promise<PhotoCandidate[]> {
+  const clean = stripStoreLinePrefix(query.replace(/\([^)]*\)/g, '').trim())
+    .replace(/\b\d+(?:[.,]\d+)?\s*(?:g|kg|ml|l|stk\.?|stück)\b/gi, '')
+    .trim();
+  if (clean.length < 3) return [];
+
+  const searchVariants = [clean];
+  const words = clean.split(/\s+/).filter((w) => w.length >= 3);
+  if (words.length >= 2) {
+    searchVariants.push(words[words.length - 1]);
+  }
+
+  const results: PhotoCandidate[] = [];
+  const seenUrls = new Set<string>();
+  for (const term of searchVariants) {
+    const apiUrl =
+      'https://de.wikipedia.org/w/api.php?action=query&generator=search' +
+      `&gsrsearch=${encodeURIComponent(term)}&gsrlimit=4` +
+      '&prop=pageimages&piprop=thumbnail&pithumbsize=320&format=json&origin=*';
+    const data = await fetchJsonWithTimeout(apiUrl, fetchImpl, 3800);
+    const pagesObj = (data?.query as Record<string, unknown> | undefined)?.pages;
+    if (!pagesObj || typeof pagesObj !== 'object') continue;
+
+    for (const rawPage of Object.values(pagesObj as Record<string, unknown>)) {
+      if (!rawPage || typeof rawPage !== 'object') continue;
+      const page = rawPage as {
+        pageid?: number;
+        title?: string;
+        thumbnail?: { source?: string; width?: number; height?: number };
+      };
+      const imgUrl = page.thumbnail?.source || '';
+      const title = (page.title || '').trim();
+      if (!imgUrl || !title || !isSafeHttpImageUrl(imgUrl) || seenUrls.has(imgUrl)) continue;
+      if ((page.thumbnail?.width ?? 0) < 80 || (page.thumbnail?.height ?? 0) < 80) continue;
+      seenUrls.add(imgUrl);
+
+      const overlap = tokenMatchScore(term, title);
+      const scored = scorePhotoCandidate(term, {
+        id: `wiki-${page.pageid ?? results.length}`,
+        title,
+        brand: 'Wikimedia Foto',
+        packaging: '',
+        packagingLabel: '',
+        quantity: '',
+        iconKey,
+        imageUrl: imgUrl,
+        source: 'openfoodfacts',
+      });
+      if (overlap >= 0.5 || scored.score >= 0.62) {
+        results.push({
+          ...scored,
+          score: Math.min(0.84, Math.max(scored.score, overlap >= 0.9 ? 0.74 : 0.65)),
+          autoVerify: overlap >= 0.8 && !scored.containerConflict,
+        });
+      }
+    }
+    if (results.length > 0) break;
+  }
+  return results;
+}
+
 /**
- * Sucht mühelos passende Produktbilder aus lokalem Produktkatalog, Prospekt-Angeboten,
- * Open*Facts DE (falls Datenschutz erlaubt) und den 78 mitgelieferten Studio-Fotos.
+ * Sucht passende echte Produktbilder aus lokalem Produktkatalog, Prospekt-Angeboten,
+ * Open*Facts DE, Wikipedia-Echtfotos und den lokalen Studio-Fotos.
  */
 export async function searchClientPhotoCandidates(
   query: string,
@@ -265,7 +377,7 @@ export async function searchClientPhotoCandidates(
     }
   }
 
-  // 3. Open*Facts DE (nur wenn nicht lokal-strikt / nicht ausgeschlossen)
+  // 3. Open*Facts DE & ggf. Wikipedia-Echtfoto (nur wenn nicht lokal-strikt / nicht ausgeschlossen)
   const allowExternal =
     !opts.localOnlyStrict &&
     !opts.excludeExternalImageEnrichment &&
@@ -281,9 +393,15 @@ export async function searchClientPhotoCandidates(
       fetchFn
     );
     candidates.push(...remote);
+
+    const hasStrongRemote = remote.some((r) => !r.brandConflict && !r.containerConflict && r.score >= 0.7);
+    if (!hasStrongRemote) {
+      const wikiHits = await fetchWikipediaFoodPhotoCandidates(query, iconKey, fetchFn);
+      candidates.push(...wikiHits);
+    }
   }
 
-  // 4. Mitgelieferte Studio-Produktfotos (immer verfügbar, auch offline)
+  // 4. Mitgelieferte Studio-Produktfotos (nur offline/Fallback, niemals vor echten Treffern)
   const primaryStudioUrl = resolveProductPhotoUrl(query, iconKey, '', packaging);
   const studioMatches = findMatchingStudioPhotos(query, 6);
   const studioUrlsSeen = new Set<string>();
@@ -308,7 +426,6 @@ export async function searchClientPhotoCandidates(
     });
     candidates.push({
       ...scored,
-      // Primäres Studio-Match leicht anheben, damit es ohne externe Treffer direkt bereitsteht
       score:
         st.imageUrl === primaryStudioUrl
           ? Math.max(scored.score, 0.72)
@@ -331,7 +448,7 @@ export async function searchClientPhotoCandidates(
 
 /**
  * Findet vollautomatisch das passendste Bild für ein einzelnes Produkt
- * (Katalog -> Angebot -> Open*Facts DE -> Studio-Foto).
+ * (Katalog -> Angebot -> Open*Facts DE / Wikipedia-Foto -> Studio-Foto).
  */
 export async function autoAssociatePhotoForProduct(
   name: string,
@@ -358,10 +475,9 @@ export async function autoAssociatePhotoForProduct(
       c.source !== 'studio' &&
       !c.brandConflict &&
       !c.containerConflict &&
-      (c.autoVerify || c.score >= 0.72)
+      (c.autoVerify || c.score >= 0.64)
   );
   if (realMatch?.imageUrl) {
-    // Im Katalog merken, damit spätere Einkäufe ohne Wartezeit direkt das Foto erhalten
     try {
       upsertLocalCatalogEntry({
         ean: realMatch.ean || cleanEan,
@@ -387,11 +503,13 @@ export async function autoAssociatePhotoForProduct(
             ? 'offer_db'
             : realMatch.source === 'catalog'
               ? 'catalog'
-              : 'openfoodfacts',
+              : realMatch.id.startsWith('wiki-')
+                ? 'wikipedia'
+                : 'openfoodfacts',
     };
   }
 
-  // Fallback auf passendes Studio-Foto aus den 78 lokalen Produktfotos
+  // Fallback auf passendes Studio-Foto
   const studioUrl = resolveProductPhotoUrl(
     name,
     iconKey,
@@ -470,4 +588,110 @@ export async function enrichInventoryPhotosClient(
         : 'Alle Artikel haben bereits passende Produktfotos.';
 
   return { updatedItems, realUpdatedCount, studioAssignedCount, message };
+}
+
+/**
+ * Ergänzt fehlende echte Produktbilder für Angebote automatisch (Client/PWA-Modus).
+ */
+export async function enrichOffersPhotosClient(
+  offers: WeeklyOffer[],
+  opts: SearchPhotoOptions & { limit?: number } = {}
+): Promise<{
+  updatedOffers: WeeklyOffer[];
+  realUpdatedCount: number;
+  message: string;
+}> {
+  const maxItems = Math.max(1, Math.min(80, opts.limit ?? 36));
+  let realUpdatedCount = 0;
+  let attempted = 0;
+  const updatedOffers: WeeklyOffer[] = [];
+
+  for (const offer of offers) {
+    const curUrl = (offer.imageUrl || '').trim();
+    const hasRealPhoto = Boolean(curUrl && !curUrl.startsWith('/product-photos/'));
+    if (hasRealPhoto || attempted >= maxItems) {
+      updatedOffers.push(offer);
+      continue;
+    }
+    attempted += 1;
+    const found = await autoAssociatePhotoForProduct(offer.product, {
+      ...opts,
+      amount: offer.unit,
+      category: offer.offerCategory,
+      existingOffers: offers,
+    });
+    if (found.source !== 'studio' && found.imageUrl) {
+      realUpdatedCount += 1;
+      updatedOffers.push({
+        ...offer,
+        imageUrl: found.imageUrl,
+        iconKey: found.iconKey || offer.iconKey,
+      });
+    } else {
+      updatedOffers.push(offer);
+    }
+  }
+
+  const message =
+    realUpdatedCount > 0
+      ? `${realUpdatedCount} echte(s) Angebotsfoto(s) automatisch geladen.`
+      : 'Keine weiteren eindeutigen Angebotsfotos gefunden.';
+  return { updatedOffers, realUpdatedCount, message };
+}
+
+const _lazyPhotoCache = new Map<string, string | null>();
+const _lazyPhotoInflight = new Map<string, Promise<string | null>>();
+const _lazyWaitQueue: Array<() => void> = [];
+let _lazyActiveCount = 0;
+const _LAZY_MAX_CONCURRENT = 4;
+
+async function withLazySlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (_lazyActiveCount >= _LAZY_MAX_CONCURRENT) {
+    await new Promise<void>((resolve) => {
+      _lazyWaitQueue.push(resolve);
+    });
+  }
+  _lazyActiveCount += 1;
+  try {
+    return await fn();
+  } finally {
+    _lazyActiveCount = Math.max(0, _lazyActiveCount - 1);
+    const next = _lazyWaitQueue.shift();
+    if (next) next();
+  }
+}
+
+/**
+ * Deduplizierte Echtfoto-Auflösung für Produktkarten (Katalog -> Open*Facts -> Wikipedia-Echtfoto),
+ * ohne jemals Studio-Platzhalter oder abstrakte Icons zurückzugeben.
+ */
+export async function resolveLazyRealPhotoUrl(
+  name: string,
+  opts: SearchPhotoOptions & { amount?: string } = {}
+): Promise<string | null> {
+  const cleanName = (name || '').trim();
+  if (!cleanName) return null;
+  const key = `${cleanName.toLowerCase()}::${normalizeEan(opts.ean)}::${opts.packaging ?? 'auto'}`;
+  if (_lazyPhotoCache.has(key)) {
+    return _lazyPhotoCache.get(key) ?? null;
+  }
+  const existing = _lazyPhotoInflight.get(key);
+  if (existing) return existing;
+
+  const task = withLazySlot(async () => {
+    try {
+      const found = await autoAssociatePhotoForProduct(cleanName, opts);
+      const url = found.source !== 'studio' && found.imageUrl ? found.imageUrl : null;
+      _lazyPhotoCache.set(key, url);
+      return url;
+    } catch {
+      _lazyPhotoCache.set(key, null);
+      return null;
+    } finally {
+      _lazyPhotoInflight.delete(key);
+    }
+  });
+
+  _lazyPhotoInflight.set(key, task);
+  return task;
 }

@@ -17,8 +17,10 @@ from services.ingredient_icons import (
     PROTECTED_ICON_KEYS,
     container_search_hint,
     detect_container_kind,
+    is_likely_stock_or_abstract_image_url,
     resolve_ingredient_icon_key,
     score_product_photo_candidate,
+    strip_store_line_prefix,
     strip_white_outer_background,
 )
 from services.net_safety import is_confined_data_image_path, safe_http_get_bytes, safe_http_get_json
@@ -509,27 +511,41 @@ def search_product_photo_candidates(
         )
         candidates.extend(off_hits)
         if len(off_hits) < 4 and search_query.lower() != q_clean.lower():
+            more_off = _query_open_facts_text(
+                "de.openfoodfacts.org",
+                "openfoodfacts",
+                q_clean,
+                scoring_query=scoring_query,
+                seen_urls=seen_urls,
+                page_size=10,
+            )
+            candidates.extend(more_off)
+            off_hits.extend(more_off)
+        stripped = strip_store_line_prefix(q_clean)
+        if len(off_hits) < 3 and stripped.lower() != q_clean.lower():
             candidates.extend(
                 _query_open_facts_text(
                     "de.openfoodfacts.org",
                     "openfoodfacts",
-                    q_clean,
-                    scoring_query=scoring_query,
+                    stripped,
+                    scoring_query=stripped,
                     seen_urls=seen_urls,
-                    page_size=10,
+                    page_size=8,
                 )
             )
 
-    # 4. Lokaler SearXNG-Fallback (nur manuell auswählbar, niemals auto-verified)
+    # 4. Lokaler SearXNG-Fallback (ohne Stock-Wasserzeichen / Vektor-Clipart)
     if q_clean and len(candidates) < 4:
         sx_query = f"{search_query} produkt"
         sx_url = f"{config.get_searxng_url()}/search?{urlencode({'q': sx_query, 'categories': 'images', 'format': 'json', 'language': 'de-DE'})}"
         sx_data = safe_http_get_json(sx_url, timeout=5.0, allow_private=True)
         if isinstance(sx_data, dict):
-            for res in (sx_data.get("results") or [])[:6]:
+            for res in (sx_data.get("results") or [])[:8]:
                 img = str(res.get("img_src") or "").strip()
                 title = str(res.get("title") or q_clean).strip()
                 if not img.startswith(("http://", "https://")) or img in seen_urls:
+                    continue
+                if is_likely_stock_or_abstract_image_url(img, title):
                     continue
                 seen_urls.add(img)
                 scored = score_product_photo_candidate(scoring_query, title, source="searxng")
@@ -572,6 +588,8 @@ def cache_offer_image(label: str, url: str) -> str | None:
 
         with Image.open(io.BytesIO(raw_bytes)) as raw_img:
             img = ImageOps.exif_transpose(raw_img)
+            if img.width < 64 or img.height < 64:
+                return None
             img = img.convert("RGBA" if "A" in img.getbands() else "RGB")
             img.thumbnail((384, 384), Image.Resampling.LANCZOS)
             buf = io.BytesIO()
@@ -582,11 +600,58 @@ def cache_offer_image(label: str, url: str) -> str | None:
     return rel_path if is_confined_data_image_path(rel_path) else None
 
 
-def enrich_missing_images(scope: str = "all", *, user_id: int = 1, limit: int = 24) -> dict[str, int]:
-    """Übernimmt ausschließlich hochvertrauenswürdige Bilder (Katalog, exakter Barcode oder eindeutige Angebots-/Markentreffer)."""
+def resolve_missing_offer_image(
+    product: str,
+    *,
+    store: str = "",
+    raw_url: str = "",
+    user_id: int = 1,
+    allow_searxng: bool = True,
+) -> str | None:
+    """Findet & cached ein echtes Produktbild für ein Angebot (URL -> Katalog -> OpenFoodFacts DE -> SearXNG)."""
+    clean_url = (raw_url or "").strip()
+    clean_prod = (product or "").strip()
+    label = f"{store} {clean_prod}".strip() or clean_prod
+    if clean_url.startswith(("http://", "https://")):
+        cached = cache_offer_image(label, clean_url)
+        if cached:
+            return cached
+    if not clean_prod:
+        return None
+
+    pkg = detect_container_kind(clean_prod, apply_defaults=False)
+    for lookup_name in (clean_prod, strip_store_line_prefix(clean_prod)):
+        cat_match = catalog_repo.find_best_match(lookup_name, packaging=pkg)
+        if cat_match and is_confined_data_image_path(str(cat_match.get("image_url") or ""), user_id=user_id):
+            return str(cat_match["image_url"])
+
+    hits = search_product_photo_candidates(clean_prod, limit=6)
+    for hit in hits:
+        if hit.get("container_conflict") or hit.get("brand_conflict"):
+            continue
+        src = str(hit.get("source") or "")
+        score = float(hit.get("score") or 0.0)
+        raw_hit_path = str(hit.get("raw_path") or "").strip()
+        cand_url = str(hit.get("image_url") or "").strip()
+        if src == "catalog" and raw_hit_path and is_confined_data_image_path(raw_hit_path, user_id=user_id):
+            return raw_hit_path
+        if src in ("openfoodfacts", "openbeautyfacts", "offer_db") and score >= 0.56 and cand_url.startswith(("http://", "https://")):
+            local_path = cache_offer_image(label, cand_url)
+            if local_path:
+                return local_path
+        if allow_searxng and src == "searxng" and score >= 0.52 and cand_url.startswith(("http://", "https://")):
+            if not is_likely_stock_or_abstract_image_url(cand_url, str(hit.get("title") or "")):
+                local_path = cache_offer_image(label, cand_url)
+                if local_path:
+                    return local_path
+    return None
+
+
+def enrich_missing_images(scope: str = "all", *, user_id: int = 1, limit: int = 60) -> dict[str, int]:
+    """Lädt echte Produktfotos für Angebote & Vorrat nach (Katalog -> Barcode -> Open*Facts DE -> SearXNG)."""
     from db import inventory_repo, offers_repo
 
-    capped = max(1, min(40, int(limit)))
+    capped = max(1, min(150, int(limit)))
     normalized_scope = scope if scope in ("offers", "inventory", "all") else "all"
     offers_updated = 0
     inventory_updated = 0
@@ -600,30 +665,13 @@ def enrich_missing_images(scope: str = "all", *, user_id: int = 1, limit: int = 
             if raw_img and is_confined_data_image_path(raw_img, user_id=user_id):
                 continue
             attempted += 1
-            local_path: str | None = None
-            product = str(offer.get("product") or "").strip()
-            label = f"{offer.get('store', '')} {product}".strip()
-            if raw_img.startswith(("http://", "https://")):
-                local_path = cache_offer_image(label, raw_img)
-            if not local_path and product:
-                cat_match = catalog_repo.find_best_match(product, packaging=detect_container_kind(product, apply_defaults=False))
-                if cat_match and is_confined_data_image_path(str(cat_match.get("image_url") or ""), user_id=user_id):
-                    local_path = str(cat_match["image_url"])
-            if not local_path and product:
-                hits = search_product_photo_candidates(product, limit=3)
-                for hit in hits:
-                    if hit.get("source") == "searxng" or hit.get("container_conflict") or hit.get("brand_conflict"):
-                        continue
-                    score = float(hit.get("score") or 0.0)
-                    raw_hit_path = str(hit.get("raw_path") or "").strip()
-                    cand_url = str(hit.get("image_url") or "").strip()
-                    if hit.get("source") == "catalog" and raw_hit_path and is_confined_data_image_path(raw_hit_path, user_id=user_id):
-                        local_path = raw_hit_path
-                        break
-                    if score >= 0.72 and cand_url.startswith(("http://", "https://")):
-                        local_path = cache_offer_image(label, cand_url)
-                        if local_path:
-                            break
+            local_path = resolve_missing_offer_image(
+                str(offer.get("product") or ""),
+                store=str(offer.get("store") or ""),
+                raw_url=raw_img,
+                user_id=user_id,
+                allow_searxng=True,
+            )
             if local_path:
                 offers_repo.update_offer_image(int(offer["id"]), local_path)
                 offers_updated += 1
@@ -675,16 +723,16 @@ def enrich_missing_images(scope: str = "all", *, user_id: int = 1, limit: int = 
                     inventory_updated += 1
                     continue
 
-            # 3. Strenger Abgleich ohne unscharfe Zufallstreffer (niemals SearXNG automatisch!)
+            # 3. Open*Facts DE (inkl. entpräfixtem Suchbegriff) -> sauberer SearXNG-Fallback
             hits = search_product_photo_candidates(
                 name,
-                limit=4,
+                limit=6,
                 ean=barcode,
                 category=str(item.get("category") or ""),
             )
             for hit in hits:
                 src = str(hit.get("source") or "")
-                if src == "searxng" or hit.get("container_conflict") or hit.get("brand_conflict"):
+                if hit.get("container_conflict") or hit.get("brand_conflict"):
                     continue
                 score = float(hit.get("score") or 0.0)
                 raw_hit_path = str(hit.get("raw_path") or "").strip()
@@ -693,16 +741,23 @@ def enrich_missing_images(scope: str = "all", *, user_id: int = 1, limit: int = 
                     inventory_repo.update_inventory_item(int(item["id"]), {"image_url": raw_hit_path}, user_id=user_id)
                     inventory_updated += 1
                     break
-                if src == "offer_db" and score >= 0.72 and raw_hit_path and is_confined_data_image_path(raw_hit_path, user_id=user_id):
+                if src == "offer_db" and score >= 0.64 and raw_hit_path and is_confined_data_image_path(raw_hit_path, user_id=user_id):
                     inventory_repo.update_inventory_item(int(item["id"]), {"image_url": raw_hit_path}, user_id=user_id)
                     inventory_updated += 1
                     break
-                if src in ("openfoodfacts", "openbeautyfacts") and hit.get("auto_verify") and score >= 0.80 and cand_url.startswith(("http://", "https://")):
+                if src in ("openfoodfacts", "openbeautyfacts") and score >= 0.58 and cand_url.startswith(("http://", "https://")):
                     saved = download_and_cache_catalog_image(name, cand_url)
                     if saved:
                         inventory_repo.update_inventory_item(int(item["id"]), {"image_url": saved}, user_id=user_id)
                         inventory_updated += 1
                         break
+                if src == "searxng" and score >= 0.55 and cand_url.startswith(("http://", "https://")):
+                    if not is_likely_stock_or_abstract_image_url(cand_url, str(hit.get("title") or "")):
+                        saved = download_and_cache_catalog_image(name, cand_url)
+                        if saved:
+                            inventory_repo.update_inventory_item(int(item["id"]), {"image_url": saved}, user_id=user_id)
+                            inventory_updated += 1
+                            break
 
     return {
         "offersUpdated": offers_updated,

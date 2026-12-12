@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import {
   autoAssociatePhotoForProduct,
   enrichInventoryPhotosClient,
+  enrichOffersPhotosClient,
   searchClientPhotoCandidates,
 } from './productPhotoFinder';
-import type { InventoryItem } from './types';
+import type { InventoryItem, WeeklyOffer } from './types';
 
 test('searchClientPhotoCandidates respects localOnlyStrict and returns matching studio photos offline', async () => {
   let fetchCalled = false;
@@ -81,3 +82,67 @@ test('enrichInventoryPhotosClient falls back to studio photos when external enri
   assert.equal(res.studioAssignedCount, 1);
   assert.equal(res.updatedItems[0].customImageDataUrl, '/product-photos/fruit_fresh.jpg');
 });
+
+test('enrichOffersPhotosClient retries without store-line prefix and filters stock/SVG URLs', async () => {
+  const offers: WeeklyOffer[] = [
+    {
+      id: 'off-1',
+      store: 'Penny',
+      product: 'Best Moments Spargelspitzen',
+      price: 1.99,
+      basePrice: '0,99 € / 100 g',
+      unit: '200 g',
+      offerCategory: 'Kochen',
+      validUntil: '2026-12-19',
+      weekKey: '2026-W51',
+      iconKey: 'spice_jar',
+    },
+  ];
+
+  const mockFetch = (async (input: string | URL) => {
+    const url = String(input);
+    if (url.includes('openfoodfacts.org')) {
+      const parsed = new URL(url);
+      const term = parsed.searchParams.get('search_terms') || '';
+      if (term === 'Spargelspitzen') {
+        return new Response(
+          JSON.stringify({
+            products: [
+              {
+                code: '400000000001',
+                product_name_de: 'Spargelspitzen weiß im Glas',
+                brands: 'Gourmet',
+                packaging: 'Glas',
+                quantity: '200 g',
+                image_front_small_url: 'https://images.openfoodfacts.org/spargel_real.jpg',
+              },
+              {
+                code: '400000000002',
+                product_name_de: 'Spargelspitzen Vektor',
+                brands: '',
+                packaging: '',
+                quantity: '',
+                image_front_small_url: 'https://cdn.shutterstock.com/spargel_clipart.svg',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ products: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response('{}', { status: 404 });
+  }) as unknown as typeof fetch;
+
+  const res = await enrichOffersPhotosClient(offers, {
+    localOnlyStrict: false,
+    fetchImpl: mockFetch,
+  });
+
+  assert.equal(res.realUpdatedCount, 1);
+  assert.equal(res.updatedOffers[0].imageUrl, 'https://images.openfoodfacts.org/spargel_real.jpg');
+});
+

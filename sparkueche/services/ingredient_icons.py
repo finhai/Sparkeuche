@@ -135,7 +135,105 @@ KNOWN_BRANDS: tuple[str, ...] = (
     "jacobs",
     "dallmayr",
     "tchibo",
+    "sanella",
+    "wiltmann",
+    "best moments",
+    "namdong",
+    "rama",
+    "becel",
+    "lätta",
+    "almette",
+    "miracel whip",
+    "popp",
+    "homann",
+    "nadler",
+    "appel",
+    "birkel",
+    "zabler",
+    "ferrero",
+    "kinder",
+    "haribo",
+    "storck",
+    "bahlsen",
+    "coppenrath & wiese",
+    "henkell",
+    "rotkäppchen",
+    "krombacher",
+    "bitburger",
+    "beck's",
+    "erdinger",
+    "franziskaner",
 )
+
+_PRIVATE_LABEL_PREFIXES: tuple[str, ...] = (
+    "rewe beste wahl",
+    "rewe feine welt",
+    "rewe bio",
+    "gut & günstig",
+    "gut und günstig",
+    "best moments",
+    "san fabio",
+    "mike mitchell's",
+    "take it veggie",
+    "food for future",
+    "naturgut",
+    "k-classic",
+    "k-bio",
+    "milsani",
+    "milbona",
+    "combino",
+    "freshona",
+    "chef select",
+    "italiamo",
+    "vitasia",
+    "namdong",
+    "penny",
+    "edeka",
+    "rewe",
+    "aldi",
+    "lidl",
+    "kaufland",
+    "ja!",
+)
+
+_ABSTRACT_OR_WATERMARK_URL_TOKENS: tuple[str, ...] = (
+    "shutterstock",
+    "istockphoto",
+    "alamy",
+    "gettyimages",
+    "dreamstime",
+    "123rf",
+    "depositphotos",
+    "vecteezy",
+    "freepik",
+    "pngtree",
+    "pngwing",
+    "clipart",
+    "vector",
+    "cartoon",
+    "illustration",
+    "placeholder",
+    "favicon",
+    ".svg",
+)
+
+
+def strip_store_line_prefix(text: str) -> str:
+    """Entfernt Handelsmarken-Präfixe (z. B. 'Best Moments', 'Penny', 'Ja!') für präzisere Bildsuchen."""
+    cleaned = re.sub(r"\s+", " ", (text or "").strip())
+    low = cleaned.lower()
+    for prefix in sorted(_PRIVATE_LABEL_PREFIXES, key=len, reverse=True):
+        if low.startswith(prefix + " "):
+            rest = cleaned[len(prefix) :].strip(" -–·:")
+            if len(rest) >= 3:
+                return rest
+    return cleaned
+
+
+def is_likely_stock_or_abstract_image_url(url: str, title: str = "") -> bool:
+    """Filtert Stock-Wasserzeichen, Cliparts, Vektorgrafiken und abstrakte Platzhalter-Bilder aus."""
+    low = f"{url or ''} {title or ''}".lower()
+    return any(tok in low for tok in _ABSTRACT_OR_WATERMARK_URL_TOKENS)
 
 CONTAINER_KEYWORDS: dict[str, tuple[str, ...]] = {
     "tube": ("tube", "tuben", "squeeze", "quetschtube"),
@@ -291,7 +389,7 @@ _DEFAULT_CONTAINER_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
     (("frischkäse", "frischkaese", "hüttenkäse", "huettenkaese", "ricotta", "mascarpone", "schmand", "crème fraîche", "creme fraiche", "quark", "joghurt", "skyr", "sahne", "miso", "gochujang"), "cup"),
     (("butter", "margarine", "tofu", "tempeh", "käse", "kaese", "gouda", "parmesan", "cheddar", "feta", "brot", "schokolade"), "block"),
     (("reis", "basmati", "jasminreis", "sushireis", "linse", "mehl", "haferflocken", "zucker", "müsli", "penne", "fusilli", "rigatoni", "ramen", "ramyun", "udon", "reisnudeln", "glasnudeln", "panko", "nori", "wrap", "tortilla", "kartoffel", "zwiebel", "chips", "nachos", "kaffee", "kaffeebohnen", "spülmaschinentabs", "geschirrspültabs"), "bag"),
-    (("spinat", "brokkoli", "paprika", "karotte", "möhre", "moehre", "knoblauch", "ingwer", "frühlingszwiebel", "pak choi", "bok choy", "gurke", "zucchini", "champignon", "pilz", "cherrytomate", "rispentomate", "tomate", "avocado", "apfel", "banane", "zitrone", "limette", "lachs"), "fresh"),
+    (("spinat", "brokkoli", "paprika", "karotte", "möhre", "moehre", "knoblauch", "ingwer", "frühlingszwiebel", "pak choi", "bok choy", "spargel", "gurke", "zucchini", "champignon", "pilz", "cherrytomate", "rispentomate", "tomate", "avocado", "apfel", "banane", "zitrone", "limette", "lachs"), "fresh"),
 )
 
 
