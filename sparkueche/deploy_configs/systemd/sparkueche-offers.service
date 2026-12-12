@@ -1,0 +1,18 @@
+[Unit]
+Description=SparKüche — Wöchentlicher Angebotsabruf
+After=network-online.target ollama.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=faule
+Group=faule
+WorkingDirectory=/home/faule/Sparkueche
+Environment=PYTHONPATH=/home/faule/Sparkueche
+EnvironmentFile=-/home/faule/Sparkueche/.env
+UMask=0077
+ExecStart=/home/faule/Sparkueche/.venv/bin/python3 -m services.offers.engine
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+MemoryMax=1500M

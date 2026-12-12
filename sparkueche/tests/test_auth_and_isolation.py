@@ -1,0 +1,225 @@
+"""Tests für lokale Benutzerkonten, scrypt-Hashing, Sperre, Mandantentrennung & Queue-Limit."""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+import tempfile
+import threading
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from db import auth_repo, budget_repo, inbox_repo, inventory_repo, offers_repo, preferences_repo
+from db.connection import get_connection, init_db, reset_schema_cache
+from scripts.backup_db import run_backup
+from services.llm_queue import acquire_llm_slot, reset_queue_state_for_tests
+from services.net_safety import is_confined_data_image_path
+
+
+def _fresh_db(tmp: Path) -> Path:
+    reset_schema_cache()
+    db_path = tmp / "test_sparkueche.db"
+    init_db(db_path, force=True)
+    return db_path
+
+
+def test_admin_setup_lock_hashing_and_sessions() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        db = _fresh_db(Path(td))
+        assert not auth_repo.has_any_users(db_path=db)
+
+        admin = auth_repo.create_initial_admin("Faule", "StarkesPasswort123!", display_name="Max", db_path=db)
+        assert admin["id"] == 1
+        assert admin["username"] == "faule"
+        assert admin["role"] == "admin"
+        assert auth_repo.has_any_users(db_path=db)
+
+        try:
+            auth_repo.create_initial_admin("angreifer", "NochEinPasswort123!", db_path=db)
+            raise AssertionError("Zweite Ersteinrichtung hätte fehlschlagen müssen.")
+        except ValueError:
+            pass
+
+        with get_connection(db) as conn:
+            stored_pw = conn.execute("SELECT password_hash FROM users WHERE id = 1").fetchone()["password_hash"]
+        assert stored_pw.startswith("scrypt$")
+        assert "StarkesPasswort123!" not in stored_pw
+
+        token = auth_repo.create_session(admin["id"], db_path=db)
+        with get_connection(db) as conn:
+            row = conn.execute("SELECT token_hash FROM sessions WHERE user_id = 1").fetchone()
+        assert row["token_hash"] != token
+        assert row["token_hash"] == auth_repo.hash_session_token(token)
+
+        resolved = auth_repo.get_user_by_session_token(token, db_path=db)
+        assert resolved is not None and resolved["username"] == "faule"
+
+        future = datetime.now(UTC) + timedelta(days=31)
+        assert auth_repo.get_user_by_session_token(token, now=future, db_path=db) is None
+
+
+def test_lockout_and_role_enforcement() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        db = _fresh_db(Path(td))
+        admin = auth_repo.create_initial_admin("admin", "AdminPasswort99!", db_path=db)
+        member = auth_repo.create_user(admin["id"], "anna", "AnnaPasswort99!", role="member", db_path=db)
+
+        try:
+            auth_repo.create_user(member["id"], "bob", "BobPasswort99!", db_path=db)
+            raise AssertionError("Nicht-Admin darf keine Konten anlegen.")
+        except PermissionError:
+            pass
+
+        base = datetime(2026, 12, 12, 10, 0, tzinfo=UTC)
+        for _ in range(5):
+            user, err = auth_repo.authenticate_user("anna", "Falsch123456", now=base, db_path=db)
+            assert user is None and err
+
+        user_locked, err_locked = auth_repo.authenticate_user("anna", "AnnaPasswort99!", now=base + timedelta(minutes=1), db_path=db)
+        assert user_locked is None and "Minute" in err_locked
+
+        user_ok, _ = auth_repo.authenticate_user("anna", "AnnaPasswort99!", now=base + timedelta(minutes=6), db_path=db)
+        assert user_ok is not None and user_ok["username"] == "anna"
+
+        tok = auth_repo.create_session(member["id"], db_path=db)
+        auth_repo.change_own_password(member["id"], "AnnaPasswort99!", "NeuesAnnaPasswort!", db_path=db)
+        assert auth_repo.get_user_by_session_token(tok, db_path=db) is None
+
+
+def test_cross_user_data_isolation_and_shared_offers() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        db = _fresh_db(Path(td))
+        u1 = auth_repo.create_initial_admin("alice", "AlicePasswort123!", db_path=db)["id"]
+        u2 = auth_repo.create_user(u1, "bob", "BobPasswort123!", db_path=db)["id"]
+
+        item1 = inventory_repo.add_inventory_item("Hafermilch", user_id=u1, quantity=2, amount="1 l", db_path=db)
+        item2 = inventory_repo.add_inventory_item("Tofu", user_id=u2, quantity=1, amount="200 g", db_path=db)
+        assert [i["name"] for i in inventory_repo.list_inventory(user_id=u1, db_path=db)] == ["Hafermilch"]
+        assert [i["name"] for i in inventory_repo.list_inventory(user_id=u2, db_path=db)] == ["Tofu"]
+
+        # Fremde IDs dürfen weder verändert noch gelöscht werden
+        inventory_repo.delete_inventory_item(item1, user_id=u2, db_path=db)
+        assert not inventory_repo.consume_one_unit(item1, user_id=u2, db_path=db)
+        inventory_repo.update_inventory_item(item1, {"name": "Manipuliert"}, user_id=u2, db_path=db)
+        assert inventory_repo.list_inventory(user_id=u1, db_path=db)[0]["name"] == "Hafermilch"
+        assert item2 != item1
+
+        exp1 = budget_repo.add_expense(42.5, "🍳 Kochen & Grundnahrungsmittel", user_id=u1, spent_at="2026-12-10", db_path=db)
+        budget_repo.delete_expense(exp1, user_id=u2, db_path=db)
+        assert len(budget_repo.list_expenses_for_month("2026-12", user_id=u1, db_path=db)) == 1
+        assert len(budget_repo.list_expenses_for_month("2026-12", user_id=u2, db_path=db)) == 0
+        budget_repo.set_budget_limit("🍳 Kochen & Grundnahrungsmittel", 300.0, user_id=u1, db_path=db)
+        budget_repo.set_budget_limit("🍳 Kochen & Grundnahrungsmittel", 180.0, user_id=u2, db_path=db)
+        assert budget_repo.get_budget_limits(user_id=u1, db_path=db)["🍳 Kochen & Grundnahrungsmittel"] == 300.0
+        assert budget_repo.get_budget_limits(user_id=u2, db_path=db)["🍳 Kochen & Grundnahrungsmittel"] == 180.0
+
+        scan1 = inbox_repo.enqueue_scan("receipt", "Penny", {"items": []}, user_id=u1, db_path=db)
+        inbox_repo.delete_inbox_entry(scan1, user_id=u2, db_path=db)
+        assert inbox_repo.count_inbox(user_id=u1, db_path=db) == 1
+        assert inbox_repo.count_inbox(user_id=u2, db_path=db) == 0
+
+        shop1 = offers_repo.add_shopping_item("Zwiebeln", user_id=u1, db_path=db)
+        assert shop1 is not None
+        offers_repo.delete_shopping_item(shop1, user_id=u2, db_path=db)
+        assert len(offers_repo.list_shopping_list(user_id=u1, db_path=db)) == 1
+        assert len(offers_repo.list_shopping_list(user_id=u2, db_path=db)) == 0
+
+        preferences_repo.set_pref("diet", "Vegan", user_id=u2, db_path=db)
+        assert preferences_repo.get_pref("diet", "Alles", user_id=u1, db_path=db) == "Alles"
+        assert preferences_repo.get_pref("diet", "Alles", user_id=u2, db_path=db) == "Vegan"
+
+        # Wochenangebote bleiben haushaltsweit sichtbar
+        offers_repo.save_offers([{"store": "Penny", "product": "Karotten 1 kg", "price": 0.99}], week_key="2026-W50", db_path=db)
+        assert len(offers_repo.list_offers(week_key="2026-W50", db_path=db)) == 1
+
+        gz = run_backup(db_path=db, backup_dir=Path(td) / "backups", keep_days=14)
+        assert gz.exists() and gz.stat().st_size > 0
+
+
+def test_legacy_single_user_migration() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        db = Path(td) / "legacy.db"
+        with sqlite3.connect(str(db)) as conn:
+            conn.executescript(
+                """
+                CREATE TABLE inventory (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, quantity REAL NOT NULL DEFAULT 1.0, amount TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT '', shelf_life_days INTEGER NOT NULL DEFAULT 14, expires_at TEXT NOT NULL DEFAULT '', image_url TEXT NOT NULL DEFAULT '', added_at TEXT NOT NULL DEFAULT '');
+                CREATE TABLE equipment (name TEXT PRIMARY KEY, available INTEGER NOT NULL DEFAULT 0);
+                CREATE TABLE budget_limits (category TEXT PRIMARY KEY, monthly_limit REAL NOT NULL DEFAULT 0.0);
+                CREATE TABLE user_preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
+                INSERT INTO inventory (name, quantity, amount) VALUES ('Altbestand Pasta', 2, '500 g');
+                INSERT INTO equipment (name, available) VALUES ('Wok', 1);
+                INSERT INTO user_preferences (key, value) VALUES ('diet', 'Vegetarisch');
+                """
+            )
+        reset_schema_cache()
+        init_db(db, force=True)
+        assert inventory_repo.list_inventory(user_id=1, db_path=db)[0]["name"] == "Altbestand Pasta"
+        assert inventory_repo.list_inventory(user_id=2, db_path=db) == []
+        assert preferences_repo.get_equipment_map(user_id=1, db_path=db)["Wok"] is True
+        preferences_repo.set_equipment_item("Wok", False, user_id=2, db_path=db)
+        assert preferences_repo.get_equipment_map(user_id=1, db_path=db)["Wok"] is True
+        assert preferences_repo.get_equipment_map(user_id=2, db_path=db)["Wok"] is False
+
+
+def test_user_image_path_confinement() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td) / "data"
+        root.mkdir()
+        assert is_confined_data_image_path("data/user_2/images/a.png", data_root=root, user_id=2)
+        assert is_confined_data_image_path("data/ingredient_icons/tomato.png", data_root=root, user_id=2)
+        assert not is_confined_data_image_path("data/user_1/images/secret.png", data_root=root, user_id=2)
+        assert not is_confined_data_image_path("data/product_images/legacy.png", data_root=root, user_id=2)
+        assert is_confined_data_image_path("data/product_images/legacy.png", data_root=root, user_id=1)
+        assert not is_confined_data_image_path("data/user_2/../../etc/passwd.png", data_root=root, user_id=2)
+
+
+def test_llm_queue_per_user_cap() -> None:
+    reset_queue_state_for_tests()
+    old_cap = os.environ.get("SPARKUECHE_MAX_LLM_PER_USER")
+    old_cd = os.environ.get("SPARKUECHE_LLM_COOLDOWN_S")
+    os.environ["SPARKUECHE_MAX_LLM_PER_USER"] = "1"
+    os.environ["SPARKUECHE_LLM_COOLDOWN_S"] = "0"
+    entered = threading.Event()
+    release = threading.Event()
+
+    def hold_slot() -> None:
+        with acquire_llm_slot("Rezept", "ollama/sparkueche-koch", user_label="alice", min_ram_mb=0):
+            entered.set()
+            release.wait(timeout=3.0)
+
+    t = threading.Thread(target=hold_slot, daemon=True)
+    t.start()
+    assert entered.wait(timeout=2.0)
+    try:
+        try:
+            with acquire_llm_slot("Rezept 2", "ollama/sparkueche-koch", user_label="alice", min_ram_mb=0):
+                raise AssertionError("Zweiter gleichzeitiger Auftrag für alice hätte blockiert werden müssen.")
+        except RuntimeError as exc:
+            assert "maximal 1" in str(exc)
+
+        # Anderer Benutzer darf sich weiterhin regulär einreihen
+        bob_done = threading.Event()
+
+        def bob_wait() -> None:
+            with acquire_llm_slot("Rezept Bob", "ollama/sparkueche-koch", user_label="bob", min_ram_mb=0):
+                bob_done.set()
+
+        t_bob = threading.Thread(target=bob_wait, daemon=True)
+        t_bob.start()
+        time.sleep(0.1)
+        release.set()
+        assert bob_done.wait(timeout=2.0)
+        t_bob.join(timeout=2.0)
+    finally:
+        release.set()
+        t.join(timeout=2.0)
+        if old_cap is None:
+            os.environ.pop("SPARKUECHE_MAX_LLM_PER_USER", None)
+        else:
+            os.environ["SPARKUECHE_MAX_LLM_PER_USER"] = old_cap
+        if old_cd is None:
+            os.environ.pop("SPARKUECHE_LLM_COOLDOWN_S", None)
+        else:
+            os.environ["SPARKUECHE_LLM_COOLDOWN_S"] = old_cd
+        reset_queue_state_for_tests()

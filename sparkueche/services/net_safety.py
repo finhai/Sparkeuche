@@ -1,0 +1,180 @@
+"""SSRF-sichere HTTP-Hilfsfunktionen und Pfad-Eingrenzung auf data/."""
+
+from __future__ import annotations
+
+import ipaddress
+import socket
+from pathlib import Path
+from typing import Any
+from urllib.parse import urljoin, urlparse
+
+from config import DATA_DIR
+
+ALLOWED_IMAGE_EXTENSIONS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
+DEFAULT_USER_AGENT = "SparKuecheLocal/1.0 (+http://sparkueche.local)"
+
+
+def _is_forbidden_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
+def validate_public_http_url(url: str, *, allow_private: bool = False) -> str:
+    """Validiert eine HTTP/HTTPS-URL gegen private/lokale Ziele per DNS-Auflösung."""
+    cleaned = (url or "").strip()
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"Unzulässiges URL-Schema: {parsed.scheme!r}")
+    hostname = (parsed.hostname or "").strip().lower()
+    if not hostname:
+        raise ValueError("URL enthält keinen Hostnamen.")
+
+    if not allow_private:
+        if hostname == "localhost" or hostname.endswith(".local") or hostname.endswith(".localhost"):
+            raise ValueError(f"Lokaler Hostname nicht erlaubt: {hostname}")
+        try:
+            literal_ip = ipaddress.ip_address(hostname)
+        except ValueError:
+            literal_ip = None
+        if literal_ip is not None:
+            if _is_forbidden_ip(literal_ip):
+                raise ValueError(f"Nicht-öffentliche IP nicht erlaubt: {hostname}")
+            return cleaned
+        try:
+            infos = socket.getaddrinfo(hostname, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+        except socket.gaierror as exc:
+            raise ValueError(f"Hostname konnte nicht aufgelöst werden: {hostname}") from exc
+        if not infos:
+            raise ValueError(f"Keine DNS-Adresse für {hostname}")
+        for info in infos:
+            addr = info[4][0]
+            ip_obj = ipaddress.ip_address(addr.split("%", 1)[0])
+            if _is_forbidden_ip(ip_obj):
+                raise ValueError(f"DNS-Ziel zeigt auf nicht-öffentliche IP: {addr}")
+    return cleaned
+
+
+def safe_get(
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: float = 10.0,
+    allow_private: bool = False,
+    max_bytes: int = 8 * 1024 * 1024,
+    max_redirects: int = 4,
+) -> tuple[int, dict[str, str], bytes, str]:
+    """Führt einen HTTP-GET mit Redirect-Hop-Prüfung und Byte-Limit aus."""
+    import httpx
+
+    req_headers = {"User-Agent": DEFAULT_USER_AGENT}
+    if headers:
+        req_headers.update(headers)
+
+    current_url = validate_public_http_url(url, allow_private=allow_private)
+    with httpx.Client(follow_redirects=False, timeout=timeout) as client:
+        for _ in range(max_redirects + 1):
+            with client.stream("GET", current_url, headers=req_headers) as resp:
+                if resp.status_code in (301, 302, 303, 307, 308):
+                    location = resp.headers.get("location", "").strip()
+                    if not location:
+                        return resp.status_code, dict(resp.headers), b"", current_url
+                    current_url = validate_public_http_url(urljoin(current_url, location), allow_private=allow_private)
+                    continue
+                chunks: list[bytes] = []
+                total = 0
+                for chunk in resp.iter_bytes():
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise ValueError(f"Antwort überschreitet Limit von {max_bytes} Bytes.")
+                    chunks.append(chunk)
+                return resp.status_code, dict(resp.headers), b"".join(chunks), str(resp.url)
+    raise ValueError("Zu viele HTTP-Weiterleitungen.")
+
+
+def safe_http_get_bytes(
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: float = 10.0,
+    max_bytes: int = 5 * 1024 * 1024,
+) -> tuple[bytes, str] | None:
+    """Lädt ausschließlich öffentliche Bild-/Asset-Bytes sicher herunter."""
+    try:
+        status, _, body, final_url = safe_get(
+            url,
+            headers=headers,
+            timeout=timeout,
+            allow_private=False,
+            max_bytes=max_bytes,
+        )
+        if 200 <= status < 300 and body:
+            return body, final_url
+    except Exception:
+        return None
+    return None
+
+
+def safe_http_get_json(
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: float = 10.0,
+    allow_private: bool = False,
+    max_bytes: int = 4 * 1024 * 1024,
+) -> Any | None:
+    import json
+
+    try:
+        status, _, body, _ = safe_get(
+            url,
+            headers=headers,
+            timeout=timeout,
+            allow_private=allow_private,
+            max_bytes=max_bytes,
+        )
+        if 200 <= status < 300 and body:
+            return json.loads(body.decode("utf-8", errors="replace"))
+    except Exception:
+        return None
+    return None
+
+
+def is_confined_data_image_path(
+    raw_path: str | Path,
+    *,
+    data_root: Path | None = None,
+    user_id: int | None = None,
+) -> bool:
+    """Prüft, dass ein lokaler Bildpfad sicher innerhalb von data/ (bzw. dem eigenen Benutzerordner) liegt."""
+    if not raw_path:
+        return False
+    text = str(raw_path).strip()
+    if text.startswith(("http://", "https://", "data:")):
+        return False
+    root = (data_root or DATA_DIR).resolve()
+    try:
+        candidate = Path(text)
+        if not candidate.is_absolute():
+            candidate = (root.parent / candidate).resolve()
+        else:
+            candidate = candidate.resolve()
+        rel = candidate.relative_to(root)
+    except (OSError, ValueError):
+        return False
+    if candidate.suffix.lower() not in ALLOWED_IMAGE_EXTENSIONS:
+        return False
+    if user_id is None:
+        return True
+    uid = int(user_id)
+    top = rel.parts[0] if rel.parts else ""
+    if top == f"user_{uid}" or top in ("ingredient_icons", "offer_images"):
+        return True
+    if uid == 1 and top == "product_images":
+        return True
+    return False

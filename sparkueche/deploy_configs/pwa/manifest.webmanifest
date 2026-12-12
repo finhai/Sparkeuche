@@ -1,0 +1,14 @@
+{
+  "name": "SparKüche",
+  "short_name": "SparKüche",
+  "start_url": "/?view=mobile",
+  "display": "standalone",
+  "theme_color": "#6d214f",
+  "background_color": "#160d1b",
+  "lang": "de-DE",
+  "icons": [
+    { "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/pwa-512x512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/pwa-maskable-512x512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

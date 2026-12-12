@@ -1,0 +1,116 @@
+"""Zentrale deutsche Prompt-Builder für Vision-Scans, Reste-Retter und Wochenplanung."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from config import INVENTORY_CATEGORIES
+from schemas import UserPreferences
+
+
+def build_receipt_prompt() -> str:
+    cats = ", ".join(INVENTORY_CATEGORIES)
+    return (
+        "Du liest deutsche Supermarkt-Kassenbons. Schreibe kryptische Abkürzungen sauber aus "
+        "(z. B. 'TOM.MARK 3F' -> 'Tomatenmark 3-fach konzentriert'). "
+        "Schließe Pfand, Leergut, Tragetaschen, Drogerie- und Non-Food-Artikel aus und nenne sie kurz in 'excluded_note'. "
+        "Führe überlappende Fotos desselben langen Bons ohne Duplikate zusammen. "
+        f"Erlaubte Kategorien: {cats}. "
+        "Gib JSON mit Feldern: store, source_label, items (name, quantity, amount, category, shelf_life_days, price_eur, budget_category), "
+        "cooking_total_eur, snacks_total_eur, other_food_total_eur, excluded_note."
+    )
+
+
+def build_product_scan_prompt() -> str:
+    cats = ", ".join(INVENTORY_CATEGORIES)
+    return (
+        "Erkenne alle sichtbaren Lebensmittelprodukte (Kühlschrank, Vorrat, Einkauf). "
+        "Nenne Marke + Produkt + Verpackungsform, wenn lesbar (z. B. 'San Fabio Tomatenmark' oder 'Tomatenmark (Dose)'). "
+        "Gib pro Produkt eine normalisierte Bounding-Box bbox=[ymin, xmin, ymax, xmax] im Bereich 0 bis 1000 an "
+        "und setze is_opened=true, wenn die Verpackung angebrochen oder geöffnet wirkt. "
+        f"Erlaubte Kategorien: {cats}. "
+        "Gib JSON mit Feldern: items (name, quantity, amount, category, shelf_life_days, is_opened, bbox), notes."
+    )
+
+
+def build_flyer_prompt(store: str) -> str:
+    return (
+        f"Extrahiere alle attraktiven Angebote aus dem Prospekt von {store} — sowohl Lebensmittel und Getränke "
+        "als auch gute Deals aus Haushalt, Reinigung, Drogerie, Pflege, Küche, Wohnen, Technik, Garten oder Freizeit. "
+        "Nutze Dezimalpunkt im JSON-Feld price (z. B. 1.49). "
+        "Setze offer_category auf genau einen dieser Werte: 'Kochen', 'Snacks & Getränke', "
+        "'Haushalt & Reinigung', 'Drogerie & Pflege', 'Küche & Wohnen' oder 'Technik, Freizeit & Sonstiges'. "
+        "Gib JSON mit Feld offers: [{store, product, price, unit, base_price, valid_until, offer_category}]."
+    )
+
+
+def _format_equipment_hint(equipment: dict[str, bool]) -> str:
+    available = [name for name, ok in equipment.items() if ok]
+    missing = [name for name, ok in equipment.items() if not ok]
+    scale_note = (
+        "Küchenwaage vorhanden: Grammangaben sind erlaubt."
+        if equipment.get("Küchenwaage")
+        else "Keine Küchenwaage vorhanden: Mengen zwingend in EL, TL, Tassen, Stück oder Packungsteilen angeben."
+    )
+    return f"Verfügbare Geräte: {', '.join(available) or 'Grundausstattung'}. Nicht vorhanden: {', '.join(missing)}. {scale_note}"
+
+
+def build_rescue_prompt(
+    inventory: list[dict[str, Any]],
+    prefs: UserPreferences,
+    equipment: dict[str, bool],
+    excluded_rules: list[dict[str, Any]],
+    *,
+    wish: str = "",
+) -> str:
+    lines = [
+        f"- {it['status']} | {it['name']} | {it['quantity']} × {it['amount'] or '1 Stk.'} | MHD: {it['expires_at'] or 'offen'}"
+        for it in inventory[:45]
+    ]
+    rules = ", ".join(r["item_name"] for r in excluded_rules) or "keine"
+    return (
+        "Erstelle 3 praxisnahe deutsche 'Reste-Retter'-Rezepte, die zuerst kritische (🔴) und bald ablaufende (🟡) Zutaten verbrauchen. "
+        "Wenn dringende Zutaten geschmacklich nicht zusammenpassen, fülle zusätzlich two_meal_combo (2 Titel) und combo_explanation aus.\n"
+        f"Ernährung: {prefs.diet} | Küchenstile: {', '.join(prefs.cuisines)} | Portionen: {prefs.servings} | Max. Zeit: {prefs.max_prep_minutes} Min.\n"
+        f"Mag ich nicht: {prefs.dislikes or 'nichts'} | Ausschlussregeln: {rules}\n"
+        f"{_format_equipment_hint(equipment)}\n"
+        f"Sonderwunsch: {wish or 'keiner'}\n"
+        "Vorrat:\n" + "\n".join(lines) + "\n"
+        "Antworte als JSON nach StructuredRecipeList (recipes, two_meal_combo, combo_explanation)."
+    )
+
+
+def build_meal_plan_prompt(
+    inventory: list[dict[str, Any]],
+    offers: list[dict[str, Any]],
+    pacing: dict[str, Any],
+    prefs: UserPreferences,
+    equipment: dict[str, bool],
+    excluded_rules: list[dict[str, Any]],
+    *,
+    day_to_replace: str = "",
+) -> str:
+    inv_lines = [f"- {it['status']} {it['name']} ({it['quantity']} × {it['amount']})" for it in inventory[:40]]
+    food_offers = [
+        o for o in offers if str(o.get("offer_category") or "Kochen") in ("Kochen", "Snacks & Getränke")
+    ]
+    offer_lines = [
+        f"- {o['store']}: {o['product']} — {float(o['price']):.2f} € ({o.get('unit', '')})"
+        for o in food_offers[:45]
+    ]
+    rules = ", ".join(r["item_name"] for r in excluded_rules) or "keine"
+    scope = f"Plane ausschließlich den Tag '{day_to_replace}' neu." if day_to_replace else "Plane 7 abwechslungsreiche Tage (Mo–So)."
+    return (
+        f"{scope} Region: {prefs.location_hint}.\n"
+        f"Wochenziel laut Monatsbudget: {pacing.get('weekly_target', 50.0):.2f} € "
+        f"(Restmonat: {pacing.get('month_remaining', 0.0):.2f} €, noch {pacing.get('days_remaining', 0)} Tage).\n"
+        "Vergleiche im Feld 'detour_recommendation' kurz die reine Preisersparnis über die aktiven Märkte "
+        "(ausschließlich Produkt- und Angebotspreise — keine Fahrt-, Sprit- oder Distanzkosten einrechnen).\n"
+        "Setze kein Leitungswasser und keine bereits ausreichend vorhandenen Vorräte auf shopping_items.\n"
+        f"Ernährung: {prefs.diet} | Küchenstile: {', '.join(prefs.cuisines)} | Portionen: {prefs.servings}\n"
+        f"Mag ich nicht: {prefs.dislikes or 'nichts'} | Ausschlüsse: {rules}\n"
+        f"{_format_equipment_hint(equipment)}\n"
+        "Vorrat:\n" + "\n".join(inv_lines) + "\n"
+        "Wochenangebote:\n" + ("\n".join(offer_lines) or "- keine Angebote geladen") + "\n"
+        "Antworte als JSON nach StructuredMealPlan (week_summary, detour_recommendation, estimated_total_eur, days, shopping_items)."
+    )

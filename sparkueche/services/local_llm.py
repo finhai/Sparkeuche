@@ -1,0 +1,349 @@
+"""100 % lokaler Ollama-Client mit Streaming, <think>-Bereinigung, Retries und Modell-Unload."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import os
+import re
+import time
+from collections.abc import Callable
+from typing import Any, TypeVar
+
+from pydantic import BaseModel
+
+from config import (
+    ensure_ollama_prefix,
+    get_default_recipe_model,
+    get_default_vision_model,
+    get_ollama_base_url,
+    strip_ollama_prefix,
+)
+from services.job_progress import JobCancelledError
+from services.llm_queue import acquire_llm_slot, emit_progress, get_available_ram_mb
+
+TModel = TypeVar("TModel", bound=BaseModel)
+
+_THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
+
+
+def strip_think_blocks(text: str) -> str:
+    """Entfernt optionale <think>...</think>-Abschnitte aus lokalen Modellantworten."""
+    cleaned = _THINK_RE.sub("", text or "")
+    if "<think>" in cleaned.lower():
+        cleaned = re.split(r"<think>", cleaned, flags=re.IGNORECASE)[0]
+    return cleaned.strip()
+
+
+def extract_json_payload(raw_text: str) -> Any:
+    """Extrahiert JSON-Objekte oder -Arrays robust aus Text- oder Markdown-Codeblöcken."""
+    cleaned = strip_think_blocks(raw_text)
+    if not cleaned:
+        raise ValueError("Leere Antwort vom lokalen Modell.")
+    try:
+        return json.loads(cleaned)
+    except ValueError:
+        pass
+
+    for match in _FENCE_RE.finditer(cleaned):
+        candidate = match.group(1).strip()
+        try:
+            return json.loads(candidate)
+        except ValueError:
+            continue
+
+    first_obj = cleaned.find("{")
+    first_arr = cleaned.find("[")
+    starts = [idx for idx in (first_obj, first_arr) if idx != -1]
+    for start in sorted(starts):
+        opener = cleaned[start]
+        closer = "}" if opener == "{" else "]"
+        end = cleaned.rfind(closer)
+        if end > start:
+            snippet = cleaned[start : end + 1]
+            try:
+                return json.loads(snippet)
+            except ValueError:
+                continue
+    raise ValueError("Antwort enthielt kein gültiges JSON.")
+
+
+def prepare_image_base64(image_bytes: bytes, *, max_side: int = 1400, quality: int = 86) -> str:
+    """Skaliert und EXIF-dreht PNG/JPG/WEBP/HEIC-Uploads auf max. 1400 px JPEG."""
+    try:
+        import pillow_heif
+
+        pillow_heif.register_heif_opener()
+    except ImportError:
+        pass
+    from PIL import Image, ImageOps
+
+    with Image.open(io.BytesIO(image_bytes)) as img:
+        img = ImageOps.exif_transpose(img)
+        if img.mode not in ("RGB",):
+            img = img.convert("RGB")
+        img.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=quality, optimize=True)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _unload_model_best_effort(base_url: str, model_name: str) -> None:
+    if not model_name:
+        return
+    try:
+        import httpx
+
+        httpx.post(
+            f"{base_url}/api/generate",
+            json={"model": strip_ollama_prefix(model_name), "keep_alive": 0, "prompt": ""},
+            timeout=6.0,
+        )
+    except Exception:
+        return
+
+
+def ollama_chat_text(
+    messages: list[dict[str, Any]],
+    *,
+    model: str | None = None,
+    task_label: str = "Lokale Anfrage",
+    user_label: str = "Lokal",
+    expect_json: bool = False,
+    temperature: float = 0.25,
+    base_url: str | None = None,
+    progress_cb: Callable[..., Any] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+) -> str:
+    """Streamt /api/chat über die FIFO-Warteschlange und unterstützt Live-Abbruch."""
+    import httpx
+
+    resolved_url = (base_url or get_ollama_base_url()).rstrip("/")
+    prefixed_model = ensure_ollama_prefix(model or get_default_recipe_model())
+    ollama_model = strip_ollama_prefix(prefixed_model)
+    num_ctx = int(os.getenv("SPARKUECHE_OLLAMA_CTX") or "8192")
+    keep_alive = (os.getenv("SPARKUECHE_OLLAMA_KEEP_ALIVE") or "5m").strip()
+
+    payload: dict[str, Any] = {
+        "model": ollama_model,
+        "messages": messages,
+        "stream": True,
+        "keep_alive": keep_alive,
+        "options": {"num_ctx": num_ctx, "temperature": temperature},
+    }
+    if expect_json:
+        payload["format"] = "json"
+
+    with acquire_llm_slot(
+        task_label=task_label,
+        model_name=prefixed_model,
+        user_label=user_label,
+        progress_cb=progress_cb,
+        cancel_check=cancel_check,
+    ) as slot:
+        if slot.previous_model and slot.previous_model != prefixed_model:
+            avail = get_available_ram_mb()
+            if avail is not None and avail < 2600:
+                emit_progress(progress_cb, f"Entlade vorheriges Modell ({slot.previous_model}) …", phase="switching")
+                _unload_model_best_effort(resolved_url, slot.previous_model)
+
+        chunks: list[str] = []
+        last_emit = 0.0
+        with httpx.Client(timeout=httpx.Timeout(connect=10.0, read=180.0, write=30.0, pool=10.0)) as client:
+            with client.stream("POST", f"{resolved_url}/api/chat", json=payload) as resp:
+                resp.raise_for_status()
+                for line in resp.iter_lines():
+                    if cancel_check and cancel_check():
+                        raise JobCancelledError(f"'{task_label}' während der Generierung abgebrochen.")
+                    if not line:
+                        continue
+                    frame = json.loads(line)
+                    delta = ((frame.get("message") or {}).get("content")) or ""
+                    if delta:
+                        chunks.append(delta)
+                    now = time.monotonic()
+                    if progress_cb and (now - last_emit) >= 0.45:
+                        joined = "".join(chunks)
+                        emit_progress(
+                            progress_cb,
+                            f"{task_label} läuft ({len(joined)} Zeichen) …",
+                            phase="streaming",
+                            active_model=prefixed_model,
+                            live_chars=len(joined),
+                            live_snippet=joined[-160:].strip(),
+                        )
+                        last_emit = now
+                    if frame.get("done"):
+                        break
+        return strip_think_blocks("".join(chunks))
+
+
+def ollama_chat_json(
+    messages: list[dict[str, Any]],
+    *,
+    model: str | None = None,
+    task_label: str = "Strukturierte Anfrage",
+    user_label: str = "Lokal",
+    retries: int = 2,
+    temperature: float = 0.15,
+    base_url: str | None = None,
+    progress_cb: Callable[..., Any] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+) -> Any:
+    last_err: Exception | None = None
+    attempt_messages = list(messages)
+    for attempt in range(retries + 1):
+        try:
+            raw = ollama_chat_text(
+                attempt_messages,
+                model=model,
+                task_label=task_label,
+                user_label=user_label,
+                expect_json=True,
+                temperature=temperature,
+                base_url=base_url,
+                progress_cb=progress_cb,
+                cancel_check=cancel_check,
+            )
+            return extract_json_payload(raw)
+        except JobCancelledError:
+            raise
+        except Exception as exc:
+            last_err = exc
+            if attempt < retries:
+                attempt_messages.append(
+                    {"role": "user", "content": "Antworte ausschließlich mit einem gültigen JSON-Objekt ohne Erklärtext."}
+                )
+    raise RuntimeError(f"Lokale JSON-Auswertung fehlgeschlagen: {last_err}") from last_err
+
+
+class LocalKitchenClient:
+    """High-Level-Facade für Vision-Scans, Reste-Retter, Koch-Rückfragen und Wochenplanung."""
+
+    def __init__(
+        self,
+        *,
+        base_url: str | None = None,
+        recipe_model: str | None = None,
+        vision_model: str | None = None,
+        user_label: str = "Lokal",
+    ) -> None:
+        self.base_url = (base_url or get_ollama_base_url()).rstrip("/")
+        self.recipe_model = ensure_ollama_prefix(recipe_model or get_default_recipe_model())
+        self.vision_model = ensure_ollama_prefix(vision_model or get_default_vision_model())
+        self.user_label = (user_label or "Lokal").strip() or "Lokal"
+        self.last_used_model: str = ""
+
+    def _run_schema(
+        self,
+        schema_cls: type[TModel],
+        messages: list[dict[str, Any]],
+        *,
+        model: str,
+        task_label: str,
+        user_label: str | None = None,
+        progress_cb: Callable[..., Any] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> TModel:
+        self.last_used_model = ensure_ollama_prefix(model)
+        data = ollama_chat_json(
+            messages,
+            model=self.last_used_model,
+            task_label=task_label,
+            user_label=user_label or self.user_label,
+            base_url=self.base_url,
+            progress_cb=progress_cb,
+            cancel_check=cancel_check,
+        )
+        return schema_cls.model_validate(data)
+
+    def scan_receipt(self, images: list[bytes], **kw: Any):
+        from schemas import ReceiptScanResult
+        from services.prompts import build_receipt_prompt
+
+        encoded = [prepare_image_base64(img) for img in images]
+        messages = [
+            {"role": "system", "content": build_receipt_prompt()},
+            {"role": "user", "content": "Analysiere diesen Kassenbon exakt als JSON.", "images": encoded},
+        ]
+        return self._run_schema(ReceiptScanResult, messages, model=self.vision_model, task_label="Kassenbon-Scan", **kw)
+
+    def scan_products(self, images: list[bytes], **kw: Any):
+        from schemas import ProductScanResult
+        from services.prompts import build_product_scan_prompt
+
+        encoded = [prepare_image_base64(img) for img in images]
+        messages = [
+            {"role": "system", "content": build_product_scan_prompt()},
+            {"role": "user", "content": "Erkenne alle Lebensmittel inklusive Bounding-Boxes [ymin, xmin, ymax, xmax] (0-1000).", "images": encoded},
+        ]
+        return self._run_schema(ProductScanResult, messages, model=self.vision_model, task_label="Produktfoto-Scan", **kw)
+
+    def scan_flyer(self, images: list[bytes], store: str, **kw: Any):
+        from schemas import OfferList
+        from services.offer_fetcher import normalize_store_name
+        from services.prompts import build_flyer_prompt
+
+        clean_store = normalize_store_name(store)
+        encoded = [prepare_image_base64(img) for img in images]
+        messages = [
+            {"role": "system", "content": build_flyer_prompt(clean_store)},
+            {"role": "user", "content": f"Extrahiere alle Lebensmittelangebote für {clean_store} als JSON.", "images": encoded},
+        ]
+        return self._run_schema(OfferList, messages, model=self.vision_model, task_label="Prospekt-Scan", **kw)
+
+    def generate_rescue_recipes(self, prompt_text: str, **kw: Any):
+        from schemas import StructuredRecipeList
+
+        messages = [
+            {"role": "system", "content": "Du bist SparKüche Koch. Antworte strikt auf Deutsch und als gültiges JSON."},
+            {"role": "user", "content": prompt_text},
+        ]
+        return self._run_schema(StructuredRecipeList, messages, model=self.recipe_model, task_label="Reste-Retter Rezepte", **kw)
+
+    def ask_cooking_followup(self, recipe_context: str, question: str, **kw: Any) -> str:
+        self.last_used_model = self.recipe_model
+        kw.setdefault("user_label", self.user_label)
+        messages = [
+            {"role": "system", "content": "Du bist ein praktischer, sparsamer deutscher Küchenassistent. Antworte kurz und konkret."},
+            {"role": "user", "content": f"Rezeptkontext:\n{recipe_context}\n\nFrage: {question}"},
+        ]
+        return ollama_chat_text(
+            messages,
+            model=self.recipe_model,
+            task_label="Koch-Rückfrage",
+            base_url=self.base_url,
+            **kw,
+        )
+
+    def generate_meal_plan(self, prompt_text: str, *, single_day: bool = False, **kw: Any):
+        from schemas import StructuredMealPlan
+
+        label = "Tag neu planen" if single_day else "7-Tage-Wochenplan"
+        messages = [
+            {"role": "system", "content": "Du bist SparKüche Koch. Erstelle realistische, günstige deutsche Essenspläne als gültiges JSON."},
+            {"role": "user", "content": prompt_text},
+        ]
+        return self._run_schema(StructuredMealPlan, messages, model=self.recipe_model, task_label=label, **kw)
+
+
+def fetch_ollama_health(base_url: str | None = None) -> dict[str, Any]:
+    """Liest /api/tags und /api/ps ausschließlich vom lokalen Ollama-Dienst."""
+    import httpx
+
+    url = (base_url or get_ollama_base_url()).rstrip("/")
+    info: dict[str, Any] = {"reachable": False, "url": url, "models": [], "running": [], "ram_available_mb": get_available_ram_mb()}
+    try:
+        with httpx.Client(timeout=3.5) as client:
+            tags = client.get(f"{url}/api/tags")
+            if tags.status_code == 200:
+                info["reachable"] = True
+                info["models"] = [m.get("name", "") for m in (tags.json().get("models") or []) if m.get("name")]
+            ps = client.get(f"{url}/api/ps")
+            if ps.status_code == 200:
+                info["running"] = [m.get("name", "") for m in (ps.json().get("models") or []) if m.get("name")]
+    except Exception as exc:
+        info["error"] = str(exc)
+    return info

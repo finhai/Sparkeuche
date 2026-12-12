@@ -1,0 +1,123 @@
+"""Deterministische Deduplizierung und gebatchte lokale LLM-Bereinigung für Wochenangebote."""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Callable
+from typing import Any
+
+from services.offers.base import classify_offer_category, is_non_food_category
+
+_ALLOWED_CAT_LIST = (
+    "'Kochen', 'Snacks & Getränke', 'Haushalt & Reinigung', "
+    "'Drogerie & Pflege', 'Küche & Wohnen' oder 'Technik, Freizeit & Sonstiges'"
+)
+
+
+def _derive_offer_category(product: str, raw_category: str = "", unit: str = "") -> str:
+    """Bestimmt zuverlässig eine der 6 Angebotskategorien (Food & Non-Food)."""
+    return classify_offer_category(product, raw_category, unit)
+
+
+def _is_ambiguous_offer(item: dict[str, Any]) -> bool:
+    name = str(item.get("product") or "").strip()
+    if not name or len(name) < 4:
+        return True
+    if not item.get("unit") or name.isupper() or any(ch in name for ch in ("*", "§", "###")):
+        return True
+    return False
+
+
+def refine_offers(
+    raw_offers: list[dict[str, Any]],
+    *,
+    include_snacks: bool = False,
+    include_non_food: bool = True,
+    use_llm: bool = True,
+    progress_cb: Callable[..., Any] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+) -> list[dict[str, Any]]:
+    max_refine = int(os.getenv("SPARKUECHE_MAX_REFINE_ITEMS") or "24")
+    deduped: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, float]] = set()
+
+    for raw in raw_offers:
+        product = str(raw.get("product") or "").strip()
+        unit = str(raw.get("unit") or "").strip()
+        if not product:
+            continue
+        store = str(raw.get("store") or "Unbekannt").strip()
+        price = round(max(0.0, float(raw.get("price") or 0.0)), 2)
+        key = (store.lower(), product.lower(), price)
+        if key in seen:
+            continue
+        seen.add(key)
+        category = _derive_offer_category(product, str(raw.get("offer_category") or ""), unit)
+        if not include_non_food and is_non_food_category(category):
+            continue
+        entry = {
+            "store": store,
+            "product": product,
+            "price": price,
+            "unit": unit,
+            "base_price": str(raw.get("base_price") or "").strip(),
+            "valid_until": str(raw.get("valid_until") or "").strip(),
+            "offer_category": category,
+            "image_url": str(raw.get("image_url") or "").strip(),
+        }
+        deduped.append(entry)
+
+    ambiguous_indices = [idx for idx, it in enumerate(deduped) if _is_ambiguous_offer(it)][:max_refine]
+    if use_llm and ambiguous_indices:
+        from services.local_llm import ollama_chat_json
+
+        batch_size = 10
+        for offset in range(0, len(ambiguous_indices), batch_size):
+            batch_idxs = ambiguous_indices[offset : offset + batch_size]
+            batch_payload = [
+                {"idx": i, "product": deduped[i]["product"], "unit": deduped[i]["unit"], "price": deduped[i]["price"]}
+                for i in batch_idxs
+            ]
+            messages = [
+                {
+                    "role": "system",
+                    "content": (
+                        "Bereinige deutsche Supermarkt- und Drogerie-Angebote (Lebensmittel & Non-Food). "
+                        f"Behalte idx bei, korrigiere Produktnamen/Einheiten und setze offer_category auf {_ALLOWED_CAT_LIST}. "
+                        "Antworte als JSON-Liste unter {'items': [...]}."
+                    ),
+                },
+                {"role": "user", "content": json.dumps(batch_payload, ensure_ascii=False)},
+            ]
+            try:
+                resp = ollama_chat_json(
+                    messages,
+                    task_label="Angebots-Bereinigung",
+                    progress_cb=progress_cb,
+                    cancel_check=cancel_check,
+                )
+                updates = resp.get("items") if isinstance(resp, dict) else resp
+                if isinstance(updates, list):
+                    for upd in updates:
+                        if not isinstance(upd, dict) or "idx" not in upd:
+                            continue
+                        idx = int(upd["idx"])
+                        if idx not in batch_idxs:
+                            continue
+                        orig = deduped[idx]
+                        clean_prod = str(upd.get("product") or orig["product"]).strip() or orig["product"]
+                        clean_unit = str(upd.get("unit") or orig["unit"]).strip()
+                        orig["product"] = clean_prod
+                        orig["unit"] = clean_unit
+                        orig["offer_category"] = _derive_offer_category(
+                            clean_prod, str(upd.get("offer_category") or ""), clean_unit
+                        )
+            except Exception:
+                continue
+
+    if not include_snacks:
+        deduped = [it for it in deduped if it["offer_category"] != "Snacks & Getränke"]
+    if not include_non_food:
+        deduped = [it for it in deduped if not is_non_food_category(it["offer_category"])]
+    return deduped

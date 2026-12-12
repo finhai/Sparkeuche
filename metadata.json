@@ -1,0 +1,6 @@
+{
+  "name": "SparKüche",
+  "description": "Lokales Küchen-, Vorrats-, Angebots-, Wochenplan- und Budgetsystem mit Dark-Bordeaux-Oberfläche und deploybarem Self-Hosted-Python-Paket.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

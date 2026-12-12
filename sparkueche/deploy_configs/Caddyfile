@@ -1,0 +1,54 @@
+http://sparkueche.local, http://192.168.2.38 {
+    handle /caddy-root.crt {
+        root * /var/lib/caddy/.local/share/caddy/pki/authorities/local
+        rewrite * /root.crt
+        header Content-Type application/x-x509-ca-cert
+        header Content-Disposition "attachment; filename=sparkueche-root-ca.crt"
+        header X-Content-Type-Options "nosniff"
+        file_server
+    }
+    handle {
+        redir https://{host}{uri} 308
+    }
+}
+
+https://sparkueche.local, https://192.168.2.38 {
+    tls internal
+
+    header {
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "no-referrer"
+        X-Frame-Options "SAMEORIGIN"
+        -Server
+    }
+
+    handle /caddy-root.crt {
+        root * /var/lib/caddy/.local/share/caddy/pki/authorities/local
+        rewrite * /root.crt
+        header Content-Type application/x-x509-ca-cert
+        header Content-Disposition "attachment; filename=sparkueche-root-ca.crt"
+        file_server
+    }
+
+    handle /manifest.webmanifest {
+        root * /var/www/sparkueche-pwa
+        header Content-Type application/manifest+json
+        file_server
+    }
+
+    handle /sw.js {
+        root * /var/www/sparkueche-pwa
+        header Cache-Control "no-cache"
+        file_server
+    }
+
+    @pwa_assets path /pwa-192x192.png /pwa-512x512.png /pwa-maskable-512x512.png /apple-touch-icon.png /icon.svg
+    handle @pwa_assets {
+        root * /var/www/sparkueche-pwa
+        file_server
+    }
+
+    handle {
+        reverse_proxy 127.0.0.1:8502
+    }
+}

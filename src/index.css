@@ -1,0 +1,76 @@
+@import "tailwindcss";
+
+@theme {
+  --color-plum-950: #120f14;
+  --color-plum-900: #1d1620;
+  --color-plum-850: #241b28;
+  --color-plum-800: #2d2232;
+  --color-plum-700: #3f3045;
+  --color-berry-600: #6d214f;
+  --color-berry-500: #c94b82;
+  --color-berry-400: #de6b9c;
+  --color-ink-100: #f5eff3;
+  --color-ink-300: #cfc1cb;
+  --color-ink-400: #a896a3;
+  --color-urgent: #e66a6a;
+  --color-soon: #e4b45c;
+  --color-stock: #6ec494;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-serif: "Newsreader", ui-serif, Georgia, serif;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: #120f14;
+    color: #f5eff3;
+    font-family: var(--font-sans);
+    color-scheme: dark;
+  }
+
+  button,
+  [role="tab"],
+  select,
+  summary {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid #c94b82;
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+details > summary {
+  list-style: none;
+}
+
+details > summary::-webkit-details-marker {
+  display: none;
+}
+
+details > summary::before {
+  content: "▸";
+  display: inline-block;
+  margin-right: 0.45rem;
+  color: #de6b9c;
+  transition: transform 140ms ease;
+}
+
+details[open] > summary::before {
+  content: "▾";
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

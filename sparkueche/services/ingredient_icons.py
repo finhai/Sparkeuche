@@ -1,0 +1,436 @@
+"""384x384 RGBA-Produktbild-Aufbereitung, Marken- & Verpackungs-Scoring und photo_meta.json-Verwaltung."""
+
+from __future__ import annotations
+
+import io
+import json
+import re
+from collections import deque
+from pathlib import Path
+from typing import Any
+
+import config
+
+_ICON_DIR = config.ICON_DIR
+PHOTO_META_FILENAME = "photo_meta.json"
+PROTECTED_ICON_KEYS: frozenset[str] = frozenset({"tomato_paste"})
+
+KNOWN_BRANDS: tuple[str, ...] = (
+    "san fabio",
+    "develey",
+    "kania",
+    "alnatura",
+    "mutti",
+    "heinz",
+    "oro di parma",
+    "oro",
+    "thomy",
+    "s&b",
+    "kikkoman",
+    "barilla",
+    "de cecco",
+    "knorr",
+    "maggi",
+    "ja!",
+    "rewe beste wahl",
+    "gut & günstig",
+    "milsani",
+    "weihenstephan",
+    "kerrygold",
+    "exquisa",
+    "philadelphia",
+    "ramazzotti",
+    "flying goose",
+    "lee kum kee",
+    "dr. oetker",
+    "rama",
+    "oatly",
+    "alpro",
+    "bonduelle",
+    "d'aucy",
+    "hengstenberg",
+    "kühne",
+    "bautz'ner",
+    "löwensenf",
+    "meggle",
+    "landliebe",
+    "müller",
+)
+
+CONTAINER_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "tube": ("tube", "tuben", "squeeze", "quetschtube"),
+    "can": ("dose", "dosen", "tin", "can", "canned", "konserve", "konserven", "blechdose", "ringpull"),
+    "jar": ("glas", "gläser", "glaeser", "jar", "schraubglas", "einmachglas", "weithalsglas"),
+    "bottle": ("flasche", "flaschen", "bottle", "spender", "pumpflasche", "kanister"),
+    "carton": ("tetrapak", "tetra pak", "karton", "milchkarton", "getränkekarton", "getraenkekarton", "schachtel", "box"),
+    "cup": ("becher", "cup", "tub", "schale", "wanne", "tray"),
+    "bag": ("packung", "pack", "beutel", "netz", "tüte", "tuete", "bag", "pouch", "sack", "standbeutel", "nachfüllpack"),
+    "block": ("block", "stück", "stueck", "tafel", "laib", "vakuum", "riegel"),
+    "frozen": ("tiefkühl", "tiefkuehl", "tk", "tiefgefroren", "frozen"),
+    "fresh": ("frisch", "bund", "knolle", "lose", "rispe", "kopf", "frischware"),
+}
+
+CONTAINER_LABELS_DE: dict[str, str] = {
+    "tube": "Tube",
+    "can": "Dose",
+    "jar": "Glas",
+    "bottle": "Flasche",
+    "carton": "Karton",
+    "cup": "Becher",
+    "bag": "Beutel",
+    "block": "Stück/Block",
+    "frozen": "Tiefkühl",
+    "fresh": "Frisch",
+}
+
+_CONTAINER_SEARCH_HINTS: dict[str, str] = {
+    "tube": "Tube",
+    "can": "Dose",
+    "jar": "Glas",
+    "bottle": "Flasche",
+    "carton": "Tetra Pak",
+    "cup": "Becher",
+    "bag": "Beutel",
+    "block": "",
+    "frozen": "Tiefkühl",
+    "fresh": "frisch",
+}
+
+
+def container_search_hint(kind: str) -> str:
+    """Liefert ein kompaktes deutsches Suchwort für die erkannte Verpackungsart."""
+    return _CONTAINER_SEARCH_HINTS.get((kind or "").strip().lower(), "")
+
+
+_LIQUID_TOMATO_CONFLICTS: tuple[str, ...] = (
+    "passata",
+    "passiert",
+    "dosentomaten",
+    "geschält",
+    "geschaelt",
+    "tomato puree",
+    "tomato purée",
+    "polpa",
+    "stückige tomaten",
+    "gehackte tomaten",
+    "chopped tomatoes",
+    "crushed tomatoes",
+    "pizzatomaten",
+)
+
+_GRAM_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(g|ml|kg|l)\b", re.IGNORECASE)
+
+# Zusammengesetzte Begriffe strikt VOR einfachen Basiszutaten prüfen!
+_COMPOUND_ICON_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("tomatenmark (dose)", "tomatenmark dose", "dose tomatenmark"), "tomato_can"),
+    (("tomatenmark", "tomato paste", "dreifach konzentriert", "3-fach konzentriert"), "tomato_paste"),
+    (("dosentomaten", "gehackte tomaten", "stückige tomaten", "geschälte tomaten", "polpa", "pizzatomaten"), "tomato_can"),
+    (("tomatensauce", "tomatensoße", "nudelsauce", "bolognese", "sugo", "passata", "passierte tomaten", "marinara", "arrabbiata"), "sauce_pot"),
+    (("chiliöl", "chilioel", "knoblauchöl", "knoblauchoel", "kräuteröl", "kraeuteroel", "sesamöl", "olivenöl", "rapsöl", "sonnenblumenöl", "bratöl"), "oil"),
+    (("paprikapulver", "knoblauchpulver", "zwiebelpulver", "chilipulver", "chiliflocken", "currypulver", "kurkuma", "kreuzkümmel", "cumin", "oregano", "basilikum getrocknet", "gewürz", "salz", "pfeffer", "brühe"), "salt"),
+    (("frischkäse", "frischkaese", "hüttenkäse", "huettenkaese", "ricotta", "mascarpone", "schmand", "crème fraîche", "creme fraiche", "quark", "sahne", "joghurt", "skyr"), "cream_dairy"),
+    (("erdnussbutter", "erdnussmus", "mandelmus", "cashewmus", "tahini", "nüsse", "nuesse", "mandeln", "walnüsse", "erdnüsse", "cashews"), "nuts"),
+    (("sojasauce", "sojasoße", "teriyaki", "fischsauce", "austernsauce", "worcester", "essig", "balsamico", "sriracha"), "sauce_bottle"),
+    (("wasabi", "senf", "mayonnaise", "mayo", "remoulade", "knoblauchpaste", "ingwerpaste", "currypaste"), "tube_condiment"),
+    (("ketchup", "bbq sauce", "sweet chili"), "bottle"),
+    (("nudeln", "pasta", "spaghetti", "penne", "fusilli", "rigatoni", "ramen", "udon", "glasnudeln", "mie-nudeln"), "pasta"),
+    (("reis", "basmati", "jasminreis", "risotto"), "rice"),
+    (("kartoffel", "süßkartoffel", "pommes", "gnocchi"), "potato"),
+    (("tomate", "cherrytomate", "rispentomate"), "tomato"),
+    (("zwiebel", "schalotte", "frühlingszwiebel", "lauch", "porree"), "onion"),
+    (("knoblauch",), "garlic"),
+    (("paprika", "chili", "peperoni"), "pepper"),
+    (("karotte", "möhre", "moehre"), "carrot"),
+    (("gurke", "zucchini"), "cucumber"),
+    (("brokkoli", "blumenkohl", "spinat", "salat", "rucola", "kohl"), "greens"),
+    (("pilz", "champignon", "shiitake"), "mushroom"),
+    (("apfel", "birne", "banane", "avocado", "zitrone", "limette", "orange", "mandarine", "traube", "erdbeer", "blaubeer", "himbeer", "beeren", "mango"), "fruit"),
+    (("milch", "hafermilch", "haferdrink", "sojamilch", "kokosmilch", "mandelmilch"), "milk"),
+    (("käse", "kaese", "gouda", "mozzarella", "parmesan", "cheddar", "feta", "emmental", "camembert"), "cheese"),
+    (("butter", "margarine", "butterschmalz"), "butter"),
+    (("ei", "eier", "freilandeier", "bio-eier"), "egg"),
+    (("tofu", "tempeh", "seitan"), "tofu"),
+    (("hähnchen", "haehnchen", "pute", "hackfleisch", "rind", "schwein", "wurst", "schinken", "speck", "salami", "steak"), "meat"),
+    (("lachs", "thunfisch", "fisch", "garnele", "forelle", "hering"), "fish"),
+    (("brot", "toast", "brötchen", "semmel", "baguette", "wrap", "tortilla", "croissant", "brezel"), "bread"),
+    (("linse", "kichererbse", "bohne", "kidney", "mais", "erbse"), "legumes"),
+    (("mehl", "haferflocken", "zucker", "backpulver", "hefe", "grieß", "müsli"), "flour"),
+    (("kaffee", "espresso", "cappuccino", "kaffeebohnen", "filterkaffee", "matcha", "tee", "teebeutel"), "coffee"),
+    (("tiefkühl", "tiefkuehl", "tk-", "pizza", "fischstäbchen", "speiseeis", "eiscreme", "spinat tk"), "frozen"),
+    (("chips", "flips", "schokolade", "pralinen", "keks", "cookie", "riegel", "gummibärchen", "haribo", "nussmix", "popcorn", "nachos"), "snack"),
+    (("cola", "fanta", "sprite", "limo", "saft", "schorle", "wasser", "sprudel", "bier", "radler", "wein", "prosecco", "sekt", "eistee", "energy"), "drink"),
+    (("waschmittel", "weichspüler", "spülmaschinentabs", "geschirrspültabs", "spülmittel", "reiniger", "entkalker", "toilettenpapier", "klopapier", "küchenrolle", "taschentücher", "müllbeutel", "gefrierbeutel", "alufolie", "backpapier", "schwamm", "mikrofasertuch"), "household"),
+    (("shampoo", "spülung", "duschgel", "duschbad", "seife", "zahnpasta", "zahnbürste", "mundspülung", "deo", "deodorant", "bodylotion", "creme", "sonnencreme", "rasierer", "windeln", "feuchttücher", "wattepads", "parfüm"), "drugstore"),
+    (("bratpfanne", "pfanne", "kochtopf", "topfset", "auflaufform", "backform", "schneidebrett", "messer", "vorratsdose", "frischhaltedose", "thermoskanne", "trinkflasche", "tasse", "teller", "schüssel", "wasserkocher", "toaster", "mixer", "airfryer", "heißluftfritteuse", "kaffeemaschine"), "kitchenware"),
+    (("batterie", "akku", "powerbank", "ladekabel", "usb-c", "ladegerät", "steckdosenleiste", "glühbirne", "led-lampe", "kopfhörer", "werkzeug", "schrauber", "bohrer", "klebeband"), "electronics"),
+    (("katzenfutter", "katzenstreu", "hundefutter", "tiernahrung", "leckerli"), "pet"),
+    (("bettwäsche", "spannbettlaken", "handtuch", "duschtuch", "kissen", "decke", "socken", "t-shirt", "pullover", "jacke", "leggings", "hausschuhe"), "textile"),
+    (("blumenerde", "pflanze", "blume", "blumentopf", "dünger", "gießkanne", "garten", "balkon"), "garden"),
+)
+
+_GENERIC_STOPWORDS: frozenset[str] = frozenset(
+    {"und", "mit", "aus", "für", "fuer", "der", "die", "das", "ein", "eine", "bio", "classic", "klassik", "original", "fein", "extra", "konzentriert", "fach"}
+)
+
+
+def resolve_ingredient_icon_key(name: str) -> str:
+    """Ordnet deutsche Produktnamen mit Komposita-Priorität einem Icon-Key zu."""
+    low = re.sub(r"\s+", " ", (name or "").strip()).lower()
+    if not low:
+        return "pantry_generic"
+    if "tomatenmark" in low and any(tok in low for tok in ("dose", "tin", "konserve")):
+        return "tomato_can"
+    for keywords, icon_key in _COMPOUND_ICON_RULES:
+        for kw in keywords:
+            if len(kw) <= 2:
+                if re.search(rf"\b{re.escape(kw)}\b", low):
+                    return icon_key
+            elif kw in low:
+                return icon_key
+    return "pantry_generic"
+
+
+def detect_known_brands(text: str) -> set[str]:
+    low = f" {(text or '').lower()} "
+    found: set[str] = set()
+    for brand in sorted(KNOWN_BRANDS, key=len, reverse=True):
+        if re.search(rf"(?<![a-zäöüß0-9]){re.escape(brand)}(?![a-zäöüß0-9])", low):
+            if not any(brand != existing and brand in existing for existing in found):
+                found.add(brand)
+    return found
+
+
+_DEFAULT_CONTAINER_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("tomatenmark", "tomato paste", "wasabi", "zahnpasta", "knoblauchpaste", "ingwerpaste"), "tube"),
+    (("senf", "remoulade"), "tube"),
+    (("kokosmilch", "thunfisch", "dosentomaten", "gehackte tomaten", "stückige tomaten", "geschälte tomaten", "polpa", "pizzatomaten", "mais", "kidney"), "can"),
+    (("tiefkühl", "tiefkuehl", "tk-", "pizza", "fischstäbchen", "speiseeis", "eiscreme"), "frozen"),
+    (("passata", "passierte tomaten", "sojasauce", "sojasoße", "teriyaki", "essig", "balsamico", "sriracha", "ketchup", "olivenöl", "rapsöl", "sonnenblumenöl", "sesamöl", "bratöl", "cola", "fanta", "sprite", "limo", "saft", "wasser", "sprudel", "bier", "wein", "duschgel", "shampoo", "spülung", "spülmittel", "waschmittel", "weichspüler"), "bottle"),
+    (("tomatensauce", "tomatensoße", "nudelsauce", "bolognese", "sugo", "marinara", "arrabbiata", "erdnussbutter", "erdnussmus", "mandelmus", "tahini", "pesto", "honig", "marmelade", "konfitüre", "chiliöl", "chilioel", "currypaste", "paprikapulver", "gewürz"), "jar"),
+    (("hafermilch", "haferdrink", "sojamilch", "mandelmilch", "milch", "eier", "freilandeier", "bio-eier", "spaghetti"), "carton"),
+    (("frischkäse", "frischkaese", "hüttenkäse", "huettenkaese", "ricotta", "mascarpone", "schmand", "crème fraîche", "creme fraiche", "quark", "joghurt", "skyr", "sahne"), "cup"),
+    (("butter", "margarine", "tofu", "tempeh", "käse", "kaese", "gouda", "parmesan", "cheddar", "feta", "brot", "schokolade"), "block"),
+    (("reis", "basmati", "jasminreis", "linse", "mehl", "haferflocken", "zucker", "müsli", "penne", "fusilli", "rigatoni", "kartoffel", "zwiebel", "chips", "nachos", "kaffee", "kaffeebohnen", "spülmaschinentabs", "geschirrspültabs"), "bag"),
+    (("spinat", "brokkoli", "paprika", "karotte", "möhre", "moehre", "knoblauch", "frühlingszwiebel", "gurke", "zucchini", "champignon", "pilz", "cherrytomate", "rispentomate", "tomate", "avocado", "apfel", "banane", "zitrone", "lachs"), "fresh"),
+)
+
+
+def detect_container_kind(text: str, *, apply_defaults: bool = False) -> str:
+    low = (text or "").lower()
+    for kind, keywords in CONTAINER_KEYWORDS.items():
+        if any(re.search(rf"(?<![a-zäöüß]){re.escape(kw)}(?![a-zäöüß])", low) for kw in keywords):
+            return kind
+    if apply_defaults:
+        for keywords, kind in _DEFAULT_CONTAINER_RULES:
+            if any(kw in low for kw in keywords):
+                return kind
+    return ""
+
+
+def _parse_weight_grams(text: str) -> float | None:
+    match = _GRAM_RE.search(text or "")
+    if not match:
+        return None
+    val = float(match.group(1).replace(",", "."))
+    unit = match.group(2).lower()
+    if unit in ("kg", "l"):
+        return val * 1000.0
+    return val
+
+
+def _meaningful_tokens(text: str) -> set[str]:
+    tokens = re.findall(r"[a-zäöüß]{2,}", (text or "").lower())
+    return {t for t in tokens if t not in _GENERIC_STOPWORDS}
+
+
+def score_product_photo_candidate(
+    query: str,
+    candidate_title: str,
+    *,
+    candidate_brands: str = "",
+    candidate_packaging: str = "",
+    candidate_quantity: str = "",
+    source: str = "openfoodfacts",
+) -> dict[str, Any]:
+    """Bewertet einen Produktfoto-Kandidaten marken- und verpackungssensitiv (0.0–1.0)."""
+    q_low = (query or "").strip().lower()
+    cand_full = " ".join(p for p in (candidate_brands, candidate_title, candidate_packaging, candidate_quantity) if p).strip()
+    cand_low = cand_full.lower()
+
+    reasons: list[str] = []
+    brand_conflict = False
+    container_conflict = False
+
+    q_tokens = _meaningful_tokens(query)
+    c_tokens = _meaningful_tokens(cand_full)
+    overlap = (len(q_tokens & c_tokens) / max(1, len(q_tokens))) if q_tokens else 0.0
+    score = 0.25 + 0.55 * overlap
+
+    q_brands = detect_known_brands(query)
+    c_brands = detect_known_brands(f"{candidate_brands} {candidate_title}")
+    if q_brands:
+        if q_brands & c_brands:
+            score += 0.22
+        elif c_brands:
+            score -= 0.65
+            brand_conflict = True
+            reasons.append(f"Markenkonflikt ({', '.join(sorted(c_brands))} statt {', '.join(sorted(q_brands))})")
+        else:
+            score -= 0.30
+            brand_conflict = True
+            reasons.append(f"Marke fehlt ({', '.join(sorted(q_brands))})")
+
+    expected_container = detect_container_kind(query, apply_defaults=True)
+    actual_container = detect_container_kind(f"{candidate_title} {candidate_packaging}")
+    if expected_container:
+        if actual_container == expected_container:
+            score += 0.16
+        elif actual_container and actual_container != expected_container:
+            score -= 0.55
+            container_conflict = True
+            actual_lbl = CONTAINER_LABELS_DE.get(actual_container, actual_container)
+            expected_lbl = CONTAINER_LABELS_DE.get(expected_container, expected_container)
+            reasons.append(f"Verpackungskonflikt ({actual_lbl} statt {expected_lbl})")
+
+    if "tomatenmark" in q_low and expected_container == "tube":
+        if any(bad in cand_low for bad in _LIQUID_TOMATO_CONFLICTS):
+            score -= 0.60
+            container_conflict = True
+            reasons.append("Flüssig-/Dosentomaten-Mismatch")
+        grams = _parse_weight_grams(f"{candidate_title} {candidate_quantity}")
+        if grams is not None and grams >= 350:
+            score -= 0.45
+            container_conflict = True
+            reasons.append(f"Packungsgröße ({grams:.0f} g) zu groß für Tube")
+
+    clamped = round(max(0.0, min(1.0, score)), 3)
+    auto_verify = (
+        source != "searxng"
+        and clamped >= 0.78
+        and not brand_conflict
+        and not container_conflict
+    )
+    return {
+        "score": clamped,
+        "brand_conflict": brand_conflict,
+        "container_conflict": container_conflict,
+        "auto_verify": auto_verify,
+        "expected_container": expected_container,
+        "actual_container": actual_container,
+        "reasons": reasons,
+    }
+
+
+def strip_white_outer_background(image_bytes: bytes, *, threshold: int = 242, size: int = 384) -> bytes:
+    """Entfernt opake, nahezu weiße Außenränder per Flood-Fill und liefert ein 384x384 RGBA PNG."""
+    from PIL import Image, ImageOps
+
+    with Image.open(io.BytesIO(image_bytes)) as raw:
+        img = ImageOps.exif_transpose(raw).convert("RGBA")
+        w, h = img.size
+        pixels = img.load()
+        visited = bytearray(w * h)
+        queue: deque[tuple[int, int]] = deque()
+
+        def _is_near_white(px: tuple[int, int, int, int]) -> bool:
+            return px[3] > 20 and px[0] >= threshold and px[1] >= threshold and px[2] >= threshold
+
+        for x in range(w):
+            for y in (0, h - 1):
+                if _is_near_white(pixels[x, y]):
+                    idx = y * w + x
+                    if not visited[idx]:
+                        visited[idx] = 1
+                        queue.append((x, y))
+        for y in range(h):
+            for x in (0, w - 1):
+                if _is_near_white(pixels[x, y]):
+                    idx = y * w + x
+                    if not visited[idx]:
+                        visited[idx] = 1
+                        queue.append((x, y))
+
+        while queue:
+            cx, cy = queue.popleft()
+            pixels[cx, cy] = (255, 255, 255, 0)
+            for nx, ny in ((cx + 1, cy), (cx - 1, cy), (cx, cy + 1), (cx, cy - 1)):
+                if 0 <= nx < w and 0 <= ny < h:
+                    idx = ny * w + nx
+                    if not visited[idx] and _is_near_white(pixels[nx, ny]):
+                        visited[idx] = 1
+                        queue.append((nx, ny))
+
+        bbox = img.getbbox()
+        if bbox:
+            img = img.crop(bbox)
+        img.thumbnail((size - 8, size - 8), Image.Resampling.LANCZOS)
+        canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        ox = (size - img.width) // 2
+        oy = (size - img.height) // 2
+        canvas.paste(img, (ox, oy), img)
+        out = io.BytesIO()
+        canvas.save(out, format="PNG", optimize=True)
+        return out.getvalue()
+
+
+def ensure_builtin_tomato_paste_icon(icon_dir: Path | None = None) -> Path:
+    """Schützt tomato_paste mit einem lokalen Tuben-Icon (128x128 RGBA)."""
+    from PIL import Image, ImageDraw
+
+    target_dir = icon_dir or _ICON_DIR
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / "tomato_paste_v5.png"
+    img = Image.new("RGBA", (128, 128), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([42, 16, 86, 28], fill=(214, 210, 216, 255), outline=(120, 110, 126, 255), width=2)
+    draw.polygon([(44, 28), (84, 28), (74, 96), (54, 96)], fill=(198, 52, 52, 255), outline=(125, 26, 26, 255))
+    draw.rectangle([49, 48, 79, 70], fill=(246, 236, 224, 255))
+    draw.ellipse([58, 52, 70, 65], fill=(208, 46, 46, 255))
+    draw.rectangle([57, 96, 71, 109], fill=(238, 232, 236, 255), outline=(145, 134, 148, 255), width=2)
+    img.save(target, format="PNG")
+    return target
+
+
+def load_photo_meta(icon_dir: Path | None = None) -> dict[str, dict[str, Any]]:
+    target_dir = icon_dir or _ICON_DIR
+    meta_path = target_dir / PHOTO_META_FILENAME
+    if not meta_path.exists():
+        return {}
+    try:
+        raw = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    resolved: dict[str, dict[str, Any]] = {}
+    for key, entry in raw.items():
+        if not isinstance(entry, dict):
+            continue
+        clean = dict(entry)
+        raw_path = str(clean.get("path") or "").strip()
+        if raw_path:
+            clean["path"] = str(target_dir / Path(raw_path).name)
+        resolved[key] = clean
+    return resolved
+
+
+def save_photo_meta(meta: dict[str, dict[str, Any]], icon_dir: Path | None = None) -> None:
+    target_dir = icon_dir or _ICON_DIR
+    target_dir.mkdir(parents=True, exist_ok=True)
+    meta_path = target_dir / PHOTO_META_FILENAME
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def find_items_needing_photo_audit(inventory: list[dict[str, Any]], meta: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Liefert Einträge ohne Foto oder mit unbestätigtem Markenprodukt für das sichtbare Prüfpanel."""
+    flagged: list[dict[str, Any]] = []
+    for item in inventory:
+        key = item["name"].strip().lower()
+        info = meta.get(key) or {}
+        if info.get("verified"):
+            continue
+        has_image = bool((item.get("image_url") or "").strip())
+        has_brand = bool(detect_known_brands(item["name"]))
+        if not has_image or has_brand:
+            flagged.append(item)
+    return flagged

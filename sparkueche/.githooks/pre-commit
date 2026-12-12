@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Verhindert versehentliches Committen von Geheimnissen, Datenbanken oder Nutzerfotos.
+staged_files="$(git diff --cached --name-only --diff-filter=ACM)"
+if [[ -z "${staged_files}" ]]; then
+  exit 0
+fi
+
+blocked_path_re='(^|/)\.env($|\.)|\.(db|db-wal|db-shm|sqlite|sqlite3|crt|key|pem|bak)$|^data/user_|^data/product_images/|^data/receipts/|_diagnostics\.txt$|_dump\.txt$|\.tar\.gz$'
+secret_content_re='(AIza[0-9A-Za-z_-]{35}|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}|-----BEGIN (RSA |EC |OPENSSH |)PRIVATE KEY-----|LITELLM_MASTER_KEY[[:space:]]*=[[:space:]]*[^[:space:]]+|GEMINI_API_KEY[[:space:]]*=[[:space:]]*[^[:space:]]+|OPENAI_API_KEY[[:space:]]*=[[:space:]]*[^[:space:]]+)'
+
+fail=0
+while IFS= read -r file; do
+  [[ -z "${file}" ]] && continue
+  case "${file}" in
+    .env.example|*/.env.example)
+      continue
+      ;;
+  esac
+  if printf '%s\n' "${file}" | grep -Eq "${blocked_path_re}"; then
+    echo "BLOCKIERT (sensibler Dateipfad): ${file}" >&2
+    fail=1
+    continue
+  fi
+  case "${file}" in
+    .githooks/*|tests/test_local_only.py)
+      continue
+      ;;
+  esac
+  if git show ":${file}" | grep -aEq "${secret_content_re}"; then
+    echo "BLOCKIERT (mögliches Geheimnis/Schlüssel erkannt): ${file}" >&2
+    fail=1
+  fi
+done <<< "${staged_files}"
+
+if [[ "${fail}" -ne 0 ]]; then
+  echo "Commit abgebrochen. Entferne sensible Dateien/Schlüssel aus dem Staging-Bereich." >&2
+  exit 1
+fi

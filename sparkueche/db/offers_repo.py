@@ -1,0 +1,242 @@
+"""Angebote-, Wochenplan- und Einkaufslisten-Repository."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from db.connection import get_connection
+
+NON_BUYABLE_ITEMS: frozenset[str] = frozenset(
+    {"wasser", "leitungswasser", "kaltes wasser", "warmes wasser", "heißes wasser", "kochwasser", "eiswürfel"}
+)
+
+
+def current_week_key(today: date | None = None) -> str:
+    ref = today or date.today()
+    iso_year, iso_week, _ = ref.isocalendar()
+    return f"{iso_year}-W{iso_week:02d}"
+
+
+def normalize_base_item(label: str) -> str:
+    cleaned = re.sub(r"\b\d+(?:[.,]\d+)?\s*(?:kg|g|ml|l|stk\.?|stück|el|tl|pack(?:ung)?|dose[n]?|glas|gläser|tube[n]?|bund)\b", "", label or "", flags=re.IGNORECASE)
+    cleaned = re.sub(r"\([^)]*\)", "", cleaned)
+    cleaned = re.sub(r"[^a-zA-ZäöüÄÖÜß\s-]", " ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip().lower()
+
+
+def list_offers(*, store: str | None = None, week_key: str | None = None, category: str | None = None, db_path: str | Path | None = None) -> list[dict[str, Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if store and store != "Alle":
+        clauses.append("store = ?")
+        params.append(store)
+    if week_key:
+        clauses.append("week_key = ?")
+        params.append(week_key)
+    if category and category != "Alle":
+        clauses.append("offer_category = ?")
+        params.append(category)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    with get_connection(db_path) as conn:
+        rows = conn.execute(f"SELECT * FROM offers {where} ORDER BY store ASC, price ASC", params).fetchall()
+    return [dict(r) for r in rows]
+
+
+def save_offers(offers: list[dict[str, Any]], *, week_key: str | None = None, replace_store: str | None = None, db_path: str | Path | None = None) -> int:
+    wk = week_key or current_week_key()
+    inserted = 0
+    with get_connection(db_path) as conn:
+        if replace_store:
+            conn.execute("DELETE FROM offers WHERE store = ? AND week_key = ?", (replace_store, wk))
+        seen: set[tuple[str, str, float]] = set()
+        for raw in offers:
+            store = str(raw.get("store") or replace_store or "Unbekannt").strip()
+            product = str(raw.get("product") or "").strip()
+            price = round(max(0.0, float(raw.get("price") or 0.0)), 2)
+            if not product:
+                continue
+            dedup_key = (store.lower(), product.lower(), price)
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
+            conn.execute(
+                """
+                INSERT INTO offers (store, product, price, unit, base_price, valid_until, offer_category, image_url, week_key)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    store,
+                    product,
+                    price,
+                    str(raw.get("unit") or "").strip(),
+                    str(raw.get("base_price") or "").strip(),
+                    str(raw.get("valid_until") or "").strip(),
+                    str(raw.get("offer_category") or "Kochen").strip(),
+                    str(raw.get("image_url") or "").strip(),
+                    wk,
+                ),
+            )
+            inserted += 1
+    return inserted
+
+
+def delete_offer(offer_id: int, *, db_path: str | Path | None = None) -> None:
+    with get_connection(db_path) as conn:
+        conn.execute("DELETE FROM offers WHERE id = ?", (int(offer_id),))
+
+
+def update_offer_image(offer_id: int, image_url: str, *, db_path: str | Path | None = None) -> None:
+    with get_connection(db_path) as conn:
+        conn.execute("UPDATE offers SET image_url = ? WHERE id = ?", ((image_url or "").strip(), int(offer_id)))
+
+
+def clear_offers(*, store: str | None = None, db_path: str | Path | None = None) -> None:
+    with get_connection(db_path) as conn:
+        if store and store != "Alle":
+            conn.execute("DELETE FROM offers WHERE store = ?", (store,))
+        else:
+            conn.execute("DELETE FROM offers")
+
+
+def save_meal_plan(plan_text: str, structured: dict[str, Any], *, user_id: int = 1, db_path: str | Path | None = None) -> int:
+    with get_connection(db_path) as conn:
+        cur = conn.execute(
+            "INSERT INTO meal_plans (user_id, plan_text, structured_json) VALUES (?, ?, ?)",
+            (int(user_id), plan_text, json.dumps(structured, ensure_ascii=False)),
+        )
+        return int(cur.lastrowid)
+
+
+def get_latest_meal_plan(*, user_id: int = 1, db_path: str | Path | None = None) -> dict[str, Any] | None:
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM meal_plans WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+            (int(user_id),),
+        ).fetchone()
+    if not row:
+        return None
+    data = dict(row)
+    try:
+        data["structured"] = json.loads(data.get("structured_json") or "{}")
+    except ValueError:
+        data["structured"] = {}
+    return data
+
+
+def list_shopping_list(*, user_id: int = 1, db_path: str | Path | None = None) -> list[dict[str, Any]]:
+    with get_connection(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM shopping_list WHERE user_id = ? ORDER BY checked ASC, store ASC, item ASC",
+            (int(user_id),),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def add_shopping_item(
+    item: str,
+    *,
+    user_id: int = 1,
+    store: str = "Beliebig",
+    category: str = "Trocken & Konserven",
+    offer_store: str = "",
+    offer_product: str = "",
+    offer_price: float = 0.0,
+    image_url: str = "",
+    pantry_names: set[str] | None = None,
+    db_path: str | Path | None = None,
+) -> int | None:
+    clean = re.sub(r"\s+", " ", (item or "").strip())
+    base = normalize_base_item(clean)
+    if not clean or not base or base in NON_BUYABLE_ITEMS:
+        return None
+    if pantry_names and any(base == p or base in p for p in pantry_names):
+        return None
+    uid = int(user_id)
+    with get_connection(db_path) as conn:
+        existing = conn.execute(
+            "SELECT id FROM shopping_list WHERE user_id = ? AND lower(base_item) = ? AND checked = 0 LIMIT 1",
+            (uid, base),
+        ).fetchone()
+        if existing:
+            return int(existing["id"])
+        cur = conn.execute(
+            """
+            INSERT INTO shopping_list (user_id, item, base_item, store, category, offer_store, offer_product, offer_price, image_url, checked)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+            """,
+            (uid, clean, base, store or "Beliebig", category, offer_store, offer_product, round(max(0.0, float(offer_price)), 2), image_url),
+        )
+        return int(cur.lastrowid)
+
+
+def set_shopping_item_checked(item_id: int, checked: bool, *, user_id: int = 1, db_path: str | Path | None = None) -> None:
+    with get_connection(db_path) as conn:
+        conn.execute(
+            "UPDATE shopping_list SET checked = ? WHERE id = ? AND user_id = ?",
+            (1 if checked else 0, int(item_id), int(user_id)),
+        )
+
+
+def update_shopping_item_offer(
+    item_id: int,
+    *,
+    user_id: int = 1,
+    store: str,
+    offer_store: str,
+    offer_product: str = "",
+    offer_price: float = 0.0,
+    image_url: str | None = None,
+    db_path: str | Path | None = None,
+) -> None:
+    with get_connection(db_path) as conn:
+        if image_url is not None:
+            conn.execute(
+                """
+                UPDATE shopping_list
+                SET store = ?, offer_store = ?, offer_product = ?, offer_price = ?, image_url = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (
+                    store.strip() or "Beliebig",
+                    offer_store.strip(),
+                    offer_product.strip(),
+                    round(max(0.0, float(offer_price)), 2),
+                    image_url.strip(),
+                    int(item_id),
+                    int(user_id),
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE shopping_list
+                SET store = ?, offer_store = ?, offer_product = ?, offer_price = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (
+                    store.strip() or "Beliebig",
+                    offer_store.strip(),
+                    offer_product.strip(),
+                    round(max(0.0, float(offer_price)), 2),
+                    int(item_id),
+                    int(user_id),
+                ),
+            )
+
+
+def delete_shopping_item(item_id: int, *, user_id: int = 1, db_path: str | Path | None = None) -> None:
+    with get_connection(db_path) as conn:
+        conn.execute("DELETE FROM shopping_list WHERE id = ? AND user_id = ?", (int(item_id), int(user_id)))
+
+
+def clear_shopping_list(*, user_id: int = 1, checked_only: bool = False, db_path: str | Path | None = None) -> None:
+    uid = int(user_id)
+    with get_connection(db_path) as conn:
+        if checked_only:
+            conn.execute("DELETE FROM shopping_list WHERE user_id = ? AND checked = 1", (uid,))
+        else:
+            conn.execute("DELETE FROM shopping_list WHERE user_id = ?", (uid,))

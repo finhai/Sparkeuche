@@ -1,0 +1,10 @@
+[Unit]
+Description=Wöchentlicher Angebotsabruf für SparKüche (Montag 07:00 Uhr)
+
+[Timer]
+OnCalendar=Mon *-*-* 07:00:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

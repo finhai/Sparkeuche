@@ -1,0 +1,335 @@
+"""Vorrats-Repository: CRUD, Füllstands-/Einheiten-Normalisierung, Abzüge und Frische-Logik."""
+
+from __future__ import annotations
+
+import re
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any
+
+from config import FILL_LEVEL_TAGS, URGENCY_STATUSES
+from db.connection import get_connection
+
+_FILL_TAG_PATTERN = re.compile(
+    r"(?:\s*[·,|(/\-]\s*|\s+|^)(?:voll|¾\s*voll|3/4\s*voll|½\s*voll|1/2\s*voll|¼\s*voll|1/4\s*voll|kleiner\s*rest|angebrochen|offen)(?:\s*\))?",
+    re.IGNORECASE,
+)
+_NUMERIC_UNIT_RE = re.compile(r"(?P<val>\d+(?:[.,]\d+)?)\s*(?P<unit>kg|g|ml|l|stk\.?|stück|scheiben?|becher|dosen?|tuben?|gläser|glas|pack(?:ung)?)\b", re.IGNORECASE)
+_WHITESPACE_RE = re.compile(r"\s+")
+
+
+def normalize_name_key(name: str) -> str:
+    return _WHITESPACE_RE.sub(" ", (name or "").strip()).lower()
+
+
+def extract_fill_tag(amount: str) -> str:
+    low = (amount or "").lower()
+    if "kleiner rest" in low:
+        return "kleiner Rest"
+    if "¼" in low or "1/4" in low:
+        return "¼ voll"
+    if "½" in low or "1/2" in low:
+        return "½ voll"
+    if "¾" in low or "3/4" in low:
+        return "¾ voll"
+    if re.search(r"\bvoll\b", low):
+        return "voll"
+    return ""
+
+
+def strip_fill_tags(amount: str) -> str:
+    cleaned = _FILL_TAG_PATTERN.sub(" ", amount or "")
+    cleaned = re.sub(r"\(\s*\)", "", cleaned)
+    cleaned = re.sub(r"^[·,|/\-\s]+|[·,|/\-\s]+$", "", cleaned)
+    return _WHITESPACE_RE.sub(" ", cleaned).strip()
+
+
+def normalize_amount_with_fill_tag(amount: str, new_fill_tag: str | None = None) -> str:
+    """Normalisiert Mengenangaben und verhindert doppelte Füllstands-Tags."""
+    existing_tag = extract_fill_tag(amount)
+    base = strip_fill_tags(amount)
+    tag = existing_tag if new_fill_tag is None else new_fill_tag.strip()
+    if tag and tag not in FILL_LEVEL_TAGS:
+        tag = extract_fill_tag(tag) or tag
+    # Einheitliche Kleinschreibung für Basiseinheiten
+    base = re.sub(r"(\d)\s*(G|KG|ML|L)\b", lambda m: f"{m.group(1)} {m.group(2).lower()}", base)
+    base = re.sub(r"(\d)(g|kg|ml|l)\b", r"\1 \2", base)
+    if base and tag:
+        return f"{base} ({tag})"
+    return base or tag
+
+
+def deduct_numeric_amount(amount: str, delta: float, unit: str) -> str:
+    """Zieht eine Menge (g/ml/kg/l) sauber von einer Mengenangabe ab."""
+    fill = extract_fill_tag(amount)
+    base = strip_fill_tags(amount)
+    match = _NUMERIC_UNIT_RE.search(base)
+    if not match:
+        return normalize_amount_with_fill_tag(amount)
+    cur_val = float(match.group("val").replace(",", "."))
+    cur_unit = match.group("unit").lower()
+    req_unit = unit.lower()
+
+    if cur_unit == "kg" and req_unit == "g":
+        cur_val *= 1000.0
+        cur_unit = "g"
+    elif cur_unit == "l" and req_unit == "ml":
+        cur_val *= 1000.0
+        cur_unit = "ml"
+    elif cur_unit != req_unit:
+        return normalize_amount_with_fill_tag(amount)
+
+    remaining = max(0.0, cur_val - delta)
+    if remaining == 0:
+        return "kleiner Rest"
+    if cur_unit == "g" and remaining >= 1000 and remaining % 100 == 0:
+        formatted = f"{remaining / 1000:g} kg".replace(".", ",")
+    elif cur_unit == "ml" and remaining >= 1000 and remaining % 100 == 0:
+        formatted = f"{remaining / 1000:g} l".replace(".", ",")
+    else:
+        formatted = f"{int(round(remaining))} {cur_unit}" if remaining >= 10 else f"{remaining:g} {cur_unit}".replace(".", ",")
+    return normalize_amount_with_fill_tag(formatted, fill)
+
+
+def compute_expires_at(shelf_life_days: int, *, today: date | None = None) -> str:
+    ref = today or date.today()
+    days = max(0, int(shelf_life_days))
+    return (ref + timedelta(days=days)).isoformat()
+
+
+def status_from_expiry(expires_at: str, *, today: date | None = None) -> str | None:
+    if not expires_at:
+        return None
+    try:
+        exp = date.fromisoformat(expires_at[:10])
+    except ValueError:
+        return None
+    diff = (exp - (today or date.today())).days
+    if diff <= 2:
+        return URGENCY_STATUSES[0]
+    if diff <= 7:
+        return URGENCY_STATUSES[1]
+    return URGENCY_STATUSES[2]
+
+
+def format_expiry_badge(expires_at: str, *, today: date | None = None) -> str:
+    if not expires_at:
+        return ""
+    try:
+        exp = date.fromisoformat(expires_at[:10])
+    except ValueError:
+        return expires_at
+    diff = (exp - (today or date.today())).days
+    if diff < 0:
+        return f"🔥 abgelaufen ({abs(diff)} T.)"
+    if diff == 0:
+        return "🔥 heute"
+    if diff == 1:
+        return "🔥 morgen"
+    if diff <= 5:
+        return f"⏳ noch {diff} Tage"
+    if diff <= 14:
+        return f"📅 noch {diff} Tage"
+    return f"📅 {exp.isoformat()} ({diff} T.)"
+
+
+def refresh_freshness_statuses(*, db_path: str | Path | None = None, today: date | None = None) -> int:
+    updated = 0
+    with get_connection(db_path) as conn:
+        rows = conn.execute("SELECT id, status, expires_at FROM inventory WHERE expires_at != ''").fetchall()
+        for row in rows:
+            next_status = status_from_expiry(row["expires_at"], today=today)
+            if next_status and next_status != row["status"]:
+                conn.execute("UPDATE inventory SET status = ? WHERE id = ?", (next_status, row["id"]))
+                updated += 1
+    return updated
+
+
+def list_inventory(*, user_id: int = 1, db_path: str | Path | None = None) -> list[dict[str, Any]]:
+    with get_connection(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM inventory WHERE user_id = ? ORDER BY id DESC",
+            (int(user_id),),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def add_inventory_item(
+    name: str,
+    *,
+    user_id: int = 1,
+    quantity: float = 1.0,
+    amount: str = "",
+    category: str = "Trocken & Konserven",
+    status: str | None = None,
+    shelf_life_days: int = 14,
+    expires_at: str = "",
+    image_url: str = "",
+    db_path: str | Path | None = None,
+) -> int:
+    clean_name = _WHITESPACE_RE.sub(" ", name.strip())
+    if not clean_name:
+        raise ValueError("Produktname darf nicht leer sein.")
+    clean_amount = normalize_amount_with_fill_tag(amount)
+    exp = expires_at.strip() or compute_expires_at(shelf_life_days)
+    derived_status = status or status_from_expiry(exp) or URGENCY_STATUSES[2]
+    with get_connection(db_path) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO inventory (user_id, name, quantity, amount, category, status, shelf_life_days, expires_at, image_url)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                int(user_id),
+                clean_name,
+                round(max(0.1, float(quantity)), 2),
+                clean_amount,
+                category,
+                derived_status,
+                int(shelf_life_days),
+                exp,
+                image_url.strip(),
+            ),
+        )
+        return int(cur.lastrowid)
+
+
+def update_inventory_item(
+    item_id: int,
+    fields: dict[str, Any],
+    *,
+    user_id: int = 1,
+    db_path: str | Path | None = None,
+) -> None:
+    allowed = {"name", "quantity", "amount", "category", "status", "shelf_life_days", "expires_at", "image_url"}
+    updates: dict[str, Any] = {}
+    for key, val in fields.items():
+        if key not in allowed:
+            continue
+        if key == "amount":
+            updates[key] = normalize_amount_with_fill_tag(str(val or ""))
+        elif key == "name":
+            updates[key] = _WHITESPACE_RE.sub(" ", str(val or "").strip())
+        elif key == "quantity":
+            updates[key] = round(max(0.1, float(val)), 2)
+        else:
+            updates[key] = val
+    if not updates:
+        return
+    clauses = ", ".join(f"{col} = ?" for col in updates)
+    params = [*updates.values(), int(item_id), int(user_id)]
+    with get_connection(db_path) as conn:
+        conn.execute(f"UPDATE inventory SET {clauses} WHERE id = ? AND user_id = ?", params)
+
+
+def delete_inventory_item(item_id: int, *, user_id: int = 1, db_path: str | Path | None = None) -> None:
+    with get_connection(db_path) as conn:
+        conn.execute("DELETE FROM inventory WHERE id = ? AND user_id = ?", (int(item_id), int(user_id)))
+
+
+def consume_one_unit(item_id: int, *, user_id: int = 1, db_path: str | Path | None = None) -> bool:
+    """Verringert quantity um 1; löscht den Eintrag, wenn <= 0."""
+    uid = int(user_id)
+    iid = int(item_id)
+    with get_connection(db_path) as conn:
+        row = conn.execute("SELECT quantity FROM inventory WHERE id = ? AND user_id = ?", (iid, uid)).fetchone()
+        if not row:
+            return False
+        next_qty = round(float(row["quantity"]) - 1.0, 2)
+        if next_qty <= 0:
+            conn.execute("DELETE FROM inventory WHERE id = ? AND user_id = ?", (iid, uid))
+        else:
+            conn.execute("UPDATE inventory SET quantity = ? WHERE id = ? AND user_id = ?", (next_qty, iid, uid))
+    return True
+
+
+def mark_item_opened(
+    item_id: int,
+    *,
+    user_id: int = 1,
+    open_shelf_life_days: int = 4,
+    db_path: str | Path | None = None,
+) -> None:
+    uid = int(user_id)
+    iid = int(item_id)
+    with get_connection(db_path) as conn:
+        row = conn.execute("SELECT amount, expires_at FROM inventory WHERE id = ? AND user_id = ?", (iid, uid)).fetchone()
+        if not row:
+            return
+        cur_tag = extract_fill_tag(row["amount"])
+        next_amount = normalize_amount_with_fill_tag(row["amount"], cur_tag if cur_tag and cur_tag != "voll" else "¾ voll")
+        short_exp = compute_expires_at(open_shelf_life_days)
+        cur_exp = row["expires_at"] or short_exp
+        next_exp = min(cur_exp, short_exp)
+        next_status = status_from_expiry(next_exp) or URGENCY_STATUSES[1]
+        conn.execute(
+            "UPDATE inventory SET amount = ?, expires_at = ?, status = ? WHERE id = ? AND user_id = ?",
+            (next_amount, next_exp, next_status, iid, uid),
+        )
+
+
+def preview_inventory_cleanup(*, user_id: int = 1, db_path: str | Path | None = None) -> dict[str, Any]:
+    items = list_inventory(user_id=user_id, db_path=db_path)
+    normalized_changes: list[tuple[int, str, str]] = []
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for item in items:
+        norm_amt = normalize_amount_with_fill_tag(item["amount"])
+        if norm_amt != item["amount"]:
+            normalized_changes.append((item["id"], item["amount"], norm_amt))
+        key = (normalize_name_key(item["name"]), norm_amt.lower())
+        groups.setdefault(key, []).append(item)
+    duplicate_groups = [grp for grp in groups.values() if len(grp) > 1]
+    return {
+        "normalized_count": len(normalized_changes),
+        "normalized_changes": normalized_changes,
+        "duplicate_groups": duplicate_groups,
+        "merge_remove_count": sum(len(grp) - 1 for grp in duplicate_groups),
+    }
+
+
+def apply_inventory_cleanup(*, user_id: int = 1, db_path: str | Path | None = None) -> dict[str, int]:
+    uid = int(user_id)
+    plan = preview_inventory_cleanup(user_id=uid, db_path=db_path)
+    with get_connection(db_path) as conn:
+        for item_id, _, norm_amt in plan["normalized_changes"]:
+            conn.execute("UPDATE inventory SET amount = ? WHERE id = ? AND user_id = ?", (norm_amt, int(item_id), uid))
+        merged = 0
+        for grp in plan["duplicate_groups"]:
+            ordered = sorted(grp, key=lambda r: (r["expires_at"] or "9999-12-31", r["id"]))
+            keeper = ordered[0]
+            total_qty = round(sum(float(r["quantity"]) for r in ordered), 2)
+            image_url = next((r["image_url"] for r in ordered if r["image_url"]), "")
+            conn.execute(
+                "UPDATE inventory SET quantity = ?, image_url = ? WHERE id = ? AND user_id = ?",
+                (total_qty, image_url, int(keeper["id"]), uid),
+            )
+            for dup in ordered[1:]:
+                conn.execute("DELETE FROM inventory WHERE id = ? AND user_id = ?", (int(dup["id"]), uid))
+                merged += 1
+    return {"normalized": len(plan["normalized_changes"]), "merged": merged}
+
+
+def apply_recipe_pantry_updates(
+    used_names: list[str],
+    *,
+    user_id: int = 1,
+    db_path: str | Path | None = None,
+) -> list[str]:
+    """Zieht verbrauchte Rezeptzutaten behutsam (1 Einheit) aus dem Vorrat ab."""
+    touched: list[str] = []
+    if not used_names:
+        return touched
+    items = list_inventory(user_id=user_id, db_path=db_path)
+    for raw_used in used_names:
+        needle = normalize_name_key(raw_used)
+        if len(needle) < 2:
+            continue
+        match = next(
+            (it for it in items if needle in normalize_name_key(it["name"]) or normalize_name_key(it["name"]) in needle),
+            None,
+        )
+        if not match:
+            continue
+        consume_one_unit(int(match["id"]), user_id=user_id, db_path=db_path)
+        touched.append(match["name"])
+    return touched

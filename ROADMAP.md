@@ -1,0 +1,129 @@
+# SparKüche — Roadmap
+
+Lebende Projekt-Roadmap für **SparKüche** (100 % lokale Küchen-, Vorrats-, Angebots-, Wochenplan- und strikt monatsisolierte Budget-App).
+Fortschritt wird direkt per Checkbox gepflegt und bei jedem Release aktualisiert.
+
+---
+
+## Phase 0 — Sauberes Basis-Release & GitHub-Neustart (`v1.0`)
+
+- [x] Hostname auf `sparkueche` umgestellt (`https://sparkueche.local` via Avahi, ohne Hilfsdienste)
+- [x] UFW-Firewall strikt auf das lokale Netz (`192.168.2.0/24`) und benötigte Ports (`22/tcp`, `80/tcp`, `443/tcp`, `5353/udp`) begrenzt
+- [x] Caddy-Reverse-Proxy mit `tls internal` und Sicherheits-Headern eingerichtet
+- [x] Bestehende SQLite-Datenbank (`spar_kueche.db`, 13 Tabellen) gesichert und sauber auf Benutzerkonto #1 migriert
+- [x] Lokale Benutzerkonten (`scrypt`-Passwort-Hashing, 5-Versuche-Sperre, Rollen `admin`/`member`, strikte Mandantentrennung pro Benutzer)
+- [x] Automatisierte systemd-Timer eingerichtet: tägliches SQLite-WAL-Backup (`03:15`), wöchentliche Angebote (`Mo 07:00`), Ablauf-Prüfung (`08:30`)
+- [x] SearXNG lokal (`127.0.0.1:8080`) mit `512m` RAM-Limit und `html`/`json`-Format aktiv
+- [x] NVIDIA Persistence Mode für GTX 1070 Ti aktiviert
+- [x] Saubere `.env` (`0600`) ohne Cloud-Schlüssel + Pre-Commit-Hook (`.githooks/pre-commit`)
+- [ ] Automatisches Backup einmal manuell testen und Wiederherstellung verifizieren
+- [ ] Altes Verzeichnis (`/home/faule/Sparkueche_old_20261211`) & alte Rollback-Reste nach erfolgreicher Prüfung entfernen
+- [ ] Neues, sauberes privates GitHub-Repository anlegen und `v2.0` pushen
+
+---
+
+## Phase 1 — Modernes Web-UI & native Anmeldung (`v2.0`, Option A)
+
+- [x] Einprozess-Backend mit **FastAPI + Uvicorn** (`server_app.py` auf `127.0.0.1:8502`, `--workers 1`) für strikte GPU-FIFO-Serialisierung
+- [x] Modernes **React + Tailwind PWA-Frontend** im dunklen Bordeaux-Plum-Design direkt vom Server ausgeliefert (gleiche Codebasis wie die Vorschau)
+- [x] Echtes HTML-`<form>`-Login & Ersteinrichtung mit **nativer Passwortmanager-Unterstützung** (NordPass, Bitwarden, Browser)
+- [x] Persistente **`HttpOnly; Secure; SameSite=Lax`** Cookie-Sitzungen (SHA-256-gehasht in SQLite) — Handys bleiben nach PWA-Neustart angemeldet
+- [x] Zustandsändernde API-Routen gegen Fremdanfragen geschützt (`X-Requested-With` + `Origin`-Prüfung, kein Wildcard-CORS)
+- [x] Authentifizierter Medien-Endpunkt (`/api/media`) mit Pfad-Eingrenzung pro Benutzerkonto
+- [x] Rate-Limit auf Login & Ersteinrichtung sowie Upload-Größen- & Dateityp-Prüfung (inkl. Magic-Bytes)
+- [x] Kontoverwaltung direkt in **7. Einstellungen** (Passwort ändern für alle, Haushaltskonten anlegen/deaktivieren/zurücksetzen für Admins)
+- [x] Live-Status der lokalen Ollama-Warteschlange & Systemübersicht (Modelle, freier RAM, freier Speicher)
+- [x] Live-Upgrade auf `sparkueche.local` eingespielt (`ruff`: 0 Fehler, `pytest`: 25/25, `/api/health` OK)
+- [ ] Legacy-Streamlit-Datei (`app.py`) nach stabiler Testphase aus dem Hauptpfad entfernen
+
+---
+
+## Phase 1.5 — Bilder, Non-Food-Deals, mehr Märkte & Standort (`v2.1`)
+
+- [x] Angebotsbilder direkt aus Marktguru, Penny & REWE extrahieren und sicher lokal unter `data/offer_images/` zwischenspeichern (`/api/media` mit Pfad-Eingrenzung)
+- [x] Ein-Klick-Nachladen fehlender Vorschaubilder (`POST /api/images/enrich`) für Angebote und Vorrat (Angebots-DB → OpenFoodFacts DE → lokales SearXNG)
+- [x] Erweiterter SVG-Symbolkatalog (`ProductGlyph`, ~36 Motive) für Obst/Gemüse, Grundzutaten, Kaffee, Tiefkühl, Haushalt, Drogerie, Küche, Technik, Tierbedarf, Textilien & Garten — auch in Angeboten & Einkaufsliste
+- [x] Non-Food-Angebote statt hartem Filter in 6 klare Kategorien einordnen (`Kochen`, `Snacks & Getränke`, `Haushalt & Reinigung`, `Drogerie & Pflege`, `Küche & Wohnen`, `Technik, Freizeit & Sonstiges`) inkl. Ein/Aus-Schalter
+- [x] Vorrats-Kategorien (`Haushalt & Drogerie`, `Küche & Non-Food`) und eigene Budget-Kategorie (`Haushalt, Drogerie & Non-Food`) ergänzt
+- [x] Marktkatalog auf **14 deutsche Ketten** erweitert (`Penny`, `Aldi Süd`, `Aldi Nord`, `Rewe`, `Edeka`, `Lidl`, `Kaufland`, `Netto Marken-Discount`, `Norma`, `Hit`, `Alnatura`, `dm`, `Rossmann`, `Müller`) plus eigene lokale Märkte & `Aldi`-Alias-Kompatibilität
+- [x] Strukturierte, datensparsame Standort-Einstellungen (PLZ-Prüfung ohne Cloud-API-Schlüssel, automatische `Aldi Süd`/`Aldi Nord`-Erkennung, Suchradius-Anzeige, auswählbare REWE-Markt-ID)
+- [x] Reine Preis- & Korbkosten-Berechnung **ohne Fahrt- oder Distanzkosten**: vergleichbare Grundpreise (`€/kg`, `€/l`, `€/WL`, `€/Stk.`), Markt-Zwischensummen & Ein-Klick-Wechsel zum günstigsten aktiven Angebot
+
+---
+
+## Phase 1.6 — Echte Produktfotos & Verpackungsarten (`v2.2`)
+
+- [x] **54 echte Studio-Produktfotos** (`320×320`, lokal unter `/product-photos/` ausgeliefert, kein Cloud-Abruf) als Standard-Darstellung in Vorrat, Angeboten, Wochenplan, Einkaufsliste, Scan-Inbox und Handy-Ansicht (mit automatischem SVG-Fallback)
+- [x] **Verpackungs- & Lagerart-Erkennung** für **10 Arten** (`Tube`, `Dose`, `Glas`, `Flasche`, `Karton`, `Becher`, `Beutel`, `Stück/Block`, `Frisch`, `Tiefkühl`) — z. B. *Tomatenmark (Tube)* vs. *Tomatenmark (Dose)* vs. *Dosentomaten* vs. *Passierte Tomaten (Flasche)* vs. *Tomatensauce (Glas)* vs. *Frische Tomaten*
+- [x] Optionaler **Verpackung**-Auswahlschalter beim Hinzufügen, Bearbeiten und in der Foto-Prüfung (ohne riskante SQLite-Schemaänderung)
+- [x] **HD-Bildcache auf dem Heimserver**: `384×384`-RGBA-Freistellung (statt `128×128`), `384×384`-WebP-Angebotsbilder (Qualität 90, statt `192×192`), OpenFoodFacts-DE-Vollbilder (`image_front_url`) zuerst, Verpackungs-Suchbegriff und strikter Ausschluss von Verpackungs- & Markenkonflikten beim Nachladen
+- [x] **Live-Kandidatensuche & -Auswahl** in der Foto-Prüfung und per „Foto ändern“ für jeden Vorratsartikel direkt mit `/api/inventory/{id}/photo-candidates`, `/photo-pick` und `/photo-upload` verbunden
+- [x] **Vergrößerungs-Ansicht (Lightbox)** per Klick auf Produktfotos inkl. Verpackungsangabe
+
+---
+
+## Phase 2 — Mobile- & PWA-Ausbau (`v2.3`)
+
+- [ ] Feste **untere Navigationsleiste** auf Smartphones (Vorrat, Scannen, Einkauf, Kochen, Mehr) statt horizontal scrollender Tabs
+- [ ] **Offline-Modus** (IndexedDB + Service Worker): Einkaufsliste im Supermarkt und aktives Rezept ohne WLAN/VPN nutzbar, automatischer Abgleich bei Rückkehr
+- [ ] **Kamera-Barcode-Scanner** (EAN/GTIN direkt im Browser) mit Abgleich gegen OpenFoodFacts DE & automatischer Befüllung von Name, Marke, Menge und Foto
+- [ ] **Mehr-Foto-Aufnahme** über die Rückkamera mit clientseitiger Komprimierung (schnellere Uploads bei langen Kassenbons)
+- [ ] **Wake Lock** im Koch-Modus, damit das Handy-Display beim Kochen nicht ausgeht
+- [ ] PWA-Schnellaktionen (App-Shortcuts) für „Bon scannen“ und „Einkaufsliste“
+- [ ] Pull-to-Refresh und feinere Touch-Ziele (`≥ 44 px`) für einhändige Bedienung
+
+---
+
+## Phase 3 — Erweiterte Kategorien, Tags & Küchen-Ergonomie (`v2.2`)
+
+- [ ] **Erweiterte & anpassbare Kategorien** (z. B. Obst, Gemüse & Kräuter, Milchprodukte & Eier, Fleisch & Geflügel, Fisch & Meeresfrüchte, Pflanzliche Alternativen, Nudeln/Reis/Getreide, Konserven & Gläser, Öle/Essig/Soßen, Gewürze & Backzutaten, Aufstriche & Frühstück, Snacks & Süßes, Getränke, Tiefkühl, Haushalt & Sonstiges — plus eigene Kategorien pro Konto/Haushalt)
+- [ ] **Freie Tags & Labels** für Artikel und Rezepte (z. B. `Bio`, `Angebrochen`, `Meal-Prep`, `Rest`, `Vorrat-Basis`, `Scharf`, `Schnell`, `Günstig`, `Saisonal`, eigene Tags mit Farbmarkierung & Filterung)
+- [ ] **Lagerorte** (`Kühlschrank`, `Gemüsefach`, `Tiefkühlfach`, `Vorratsschrank`, `Keller`, `Gewürzregal`, `Obstkorb`, `Eigener Ort`) inkl. Filter & Sortierung
+- [ ] **Erweiterte Einheiten & Umrechnungen** (`g`, `kg`, `ml`, `l`, `Stück`, `Bund`, `Packung`, `Dose`, `Glas`, `Tube`, `Flasche`, `Becher`, `Scheiben`, `EL`, `TL`, `Prise`)
+- [ ] **Allergene, Unverträglichkeiten & Ernährungs-Tags** (strukturierte Mehrfachauswahl statt nur Freitext: Laktosefrei, Glutenfrei, Nussfrei, Sojafrei, Vegetarisch, Vegan, Pescatarisch, High-Protein, Low-Carb, Halal)
+- [ ] **Ausbaubare Budget- & Angebots-Optionen** (eigene Budget-Kategorien, benutzerdefinierte Supermärkte/Filialen, Lieblingsprodukte mit Preisalarm)
+- [ ] **Haushalts- vs. Privatmodus**: Umschalter pro Artikel, Einkaufsliste und Budget-Eintrag (gemeinsamer Haushaltsvorrat vs. eigene Vorräte/Ausgaben)
+- [ ] **Wischgesten (Swipe)** mobil für `-1`, „Angebrochen“ und „Erledigt“
+- [ ] **Batch-Foto-Audit** und schnelle Mehrfachauswahl zum Löschen/Verschieben/Taggen
+- [ ] **Grundvorrats-Regeln (Staples)**: automatische Erinnerung bzw. Vorschlag für die Einkaufsliste, wenn definierte Basisartikel (z. B. Hafermilch, Olivenöl, Knoblauch, Zwiebeln) knapp werden
+
+---
+
+## Phase 4 — Sicherer Fernzugriff & Wartungskomfort (`v2.3`)
+
+- [ ] Kurzanleitung & Setup-Vorlage für **WireGuard oder Tailscale** (sicherer Zugriff unterwegs im Supermarkt, ohne öffentliche Ports am Router zu öffnen)
+- [ ] **Admin-Backup-Download & Integritätsprüfung** direkt in **7. Einstellungen** (inkl. Anzeige des letzten erfolgreichen Backup-Laufs)
+- [ ] **Automatisiertes Update-Skript** mit Vorab-Backup, Migrations-Check und einfachem Rollback
+- [ ] Konfigurierbare **Ablauf-Benachrichtigungen** (z. B. lokale Web-Push / ntfy / E-Mail-Digest)
+- [ ] Optionaler **Dual-LLM-RAM/VRAM-Betrieb** (kleines RAM-Modell parallel für schnelle Kategorisierung/JSON-Bereinigung, VRAM für Vision & Rezepte — strikt konfigurierbar nach freiem Arbeitsspeicher)
+
+---
+
+## Phase 5 — Internetfähige Multi-Tenant-SaaS-Architektur (`v3.0`)
+
+Pfad zur sicheren, öffentlichen Bereitstellung für viele unabhängige Nutzerinnen und Nutzer mit geschützter Hardware-Auslastung:
+
+### 5.1 Zugriff, Konten & Mandantenfähigkeit
+- [ ] Öffentliche Domain mit automatischem **Let's Encrypt TLS**, HSTS und striktem CSP-Header
+- [ ] **E-Mail-Verifizierung & Passwort-Zurücksetzen** mit zeitlich begrenzten Einmal-Tokens (nur gehasht gespeichert)
+- [ ] **Einladungscodes / Warteliste / Registrierungs-Schalter** (Admin-gesteuert, um Wachstum an verfügbare GPU-Kapazität anzupassen)
+- [ ] Sauberes **Haushalts-/Workspace-Datenmodell** (`tenants` / `households`, Rollen `owner`, `admin`, `member`, Einladungslinks)
+- [ ] Optionales **2FA (TOTP / Authenticator-App)** für Konten, insbesondere Admins
+- [ ] **DSGVO-Basisfunktionen**: vollständiger Datenexport (JSON/ZIP) und sichere Kontolöschung inkl. aller Medien
+
+### 5.2 Faire LLM-Warteschlange & Missbrauchsschutz (GPU-Stabilität)
+- [ ] **Entkoppelte Warteschlange** außerhalb des Web-Prozesses (Redis + Worker-Pool, z. B. ARQ/Celery/RQ), sodass Web-API mit mehreren Workern unabhängig von laufender Inferenz reaktionsschnell bleibt
+- [ ] **Fair-Queuing (Round-Robin / gewichtete Fairness pro Nutzer & Tarif)** statt reinem FIFO — ein einzelner Power-User kann andere Nutzer nicht dauerhaft blockieren
+- [ ] **Asynchrone Auftrags-API mit Live-Status** (WebSocket oder SSE): echte Warteposition, geschätzte Wartezeit (ETA), Abbruch-Button und automatisches Ergebnis-Speichern auch bei geschlossenem Tab
+- [ ] **Prioritätsklassen & Kontingente (Quotas)**: tägliche/monatliche Limits für Scans, Rezept-Anfragen, Wochenpläne und maximale Token-Länge pro Tarif/Rolle
+- [ ] **Mehrstufiges Rate-Limiting** pro IP und pro Benutzerkonto (Login, Registrierung, Passwort-Reset, Medienabruf, KI-Endpunkte)
+- [ ] **Upload-, Speicher- & Eingabe-Limits**: maximale Bildanzahl, Gesamtspeicher pro Konto/Haushalt, automatisches Löschen temporärer Roh-Uploads nach Verarbeitung
+- [ ] **Überlastschutz (Backpressure & Circuit Breaker)**: klare HTTP-`429`/`503`-Rückmeldung mit `Retry-After` bei voller Warteschlange, hohem RAM/VRAM-Druck oder hängendem Inferenz-Backend; harte Timeouts pro Job und automatischer Modell-Reset
+
+### 5.3 Datenhaltung, Betrieb & Sicherheit
+- [ ] **Migrationspfad von SQLite auf PostgreSQL** (SQLAlchemy + Alembic-Migrationen + optionale Row-Level-Security für strikte Mandantenisolation)
+- [ ] **Objektspeicher** für private Produkt- und Bon-Fotos (z. B. S3-kompatibel/MinIO mit serverseitiger Verschlüsselung und kurzlebigen Zugriffs-Tokens)
+- [ ] **Sicherheits-Audit-Logs** (Anmeldungen, Fehlversuche, Sperren, Passwortänderungen, Rollenwechsel, Admin-Aktionen — ohne Klartext-Passwörter oder persönliche Bon-Inhalte)
+- [ ] **Automatisierte, verschlüsselte Off-Host-Backups** mit regelmäßigen automatischen Restore-Tests
+- [ ] **Observability & Alarmierung**: strukturierte Logs, Prometheus/Grafana-Metriken (Warteschlangenlänge, Wartezeit p95, VRAM/RAM, GPU-Temperatur, Fehlerraten) und Alerts bei Engpässen
+- [ ] **Automatisierte Isolations- & Lasttests** in CI (Mandantentrennung auf jeder Route, Queue-Fairness unter Parallel-Last, Sicherheits-Checks)
