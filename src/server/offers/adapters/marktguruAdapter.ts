@@ -272,7 +272,7 @@ async function getMarktguruAdvertisers(
   return { advertisers, status: lastStatus, error: lastError };
 }
 
-function normalizeMarktguruOffer(
+export function normalizeMarktguruOffer(
   raw: Record<string, unknown>,
   store: string,
   weekKey: string
@@ -345,6 +345,13 @@ function normalizeMarktguruOffer(
       : '';
 
   let imageUrl = '';
+  let hasExplicitZeroImages = false;
+  if (raw.images && !Array.isArray(raw.images) && typeof raw.images === 'object') {
+    const cnt = (raw.images as Record<string, unknown>).count;
+    if (typeof cnt === 'number' && cnt <= 0) {
+      hasExplicitZeroImages = true;
+    }
+  }
   const images = Array.isArray(raw.images) ? raw.images : [];
   if (images.length > 0) {
     const firstImg = images[0];
@@ -352,7 +359,7 @@ function normalizeMarktguruOffer(
       imageUrl = firstImg.trim();
     } else if (firstImg && typeof firstImg === 'object') {
       const imgObj = firstImg as Record<string, unknown>;
-      for (const k of ['medium', 'url', 'small', 'large']) {
+      for (const k of ['large', 'medium', 'url', 'small']) {
         const v = String(imgObj[k] || '').trim();
         if (v.startsWith('http')) {
           imageUrl = v;
@@ -361,8 +368,8 @@ function normalizeMarktguruOffer(
       }
     }
   }
-  if (!imageUrl && raw.id !== undefined && /^\d+$/.test(String(raw.id).trim())) {
-    imageUrl = `https://mg2de.b-cdn.net/api/v1/offers/${String(raw.id).trim()}/images/default/0/medium.webp`;
+  if (!imageUrl && !hasExplicitZeroImages && raw.id !== undefined && /^\d+$/.test(String(raw.id).trim())) {
+    imageUrl = `https://mg2de.b-cdn.net/api/v1/offers/${String(raw.id).trim()}/images/default/0/large.webp`;
   }
 
   return {

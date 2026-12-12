@@ -16,6 +16,8 @@ import {
   MAX_STORES_PER_REQUEST,
   splitDescriptionUnitAndBasePrice,
 } from './offerFetcher';
+import { parseHitAngeboteHtml } from './offers/adapters/hitAdapter';
+import { normalizeMarktguruOffer } from './offers/adapters/marktguruAdapter';
 
 test('splitDescriptionUnitAndBasePrice splits Penny unit and basePrice', () => {
   const res1 = splitDescriptionUnitAndBasePrice('je 200 g (1 kg = 13.95)');
@@ -269,6 +271,86 @@ test('deduplicateStoreOffers allows full catalogs above 220 items up to default 
   }));
   const deduped = deduplicateStoreOffers(raw, 'Penny', '2026-W50');
   assert.equal(deduped.length, 420);
+});
+
+test('parseHitAngeboteHtml, normalizeMarktguruOffer, and deduplicateStoreOffers prefer best brochure photos', () => {
+  const leaflet = JSON.stringify({
+    id: 777111,
+    headline: 'Kerrygold Irische Butter',
+    text: 'versch. Sorten\n250 g\n(1 kg = 7.56)',
+    price: '1.89',
+    stringBeforePriceIsStrikethrough: true,
+    stringBeforePrice: '3.29',
+    validFrom: '2026-12-07T00:00:00',
+    validTo: '2026-12-12T23:59:00',
+    category: { name: 'Kühlung' },
+  }).replace(/"/g, '&quot;');
+
+  const hitHtml = `
+    <a href="https://www.hit.de/angebot/777111-kerrygold">
+      <div data-leaflet="${leaflet}"></div>
+      <img src="https://img.hit.de/kerrygold_720px.webp" alt="Kerrygold" />
+    </a>
+  `;
+  const hitOffers = parseHitAngeboteHtml(hitHtml, 'Hit', '2026-W50', 'https://www.hit.de/maerkte/parsdorf/angebote');
+  assert.equal(hitOffers.length, 1);
+  assert.equal(hitOffers[0].product, 'Kerrygold Irische Butter');
+  assert.equal(hitOffers[0].price, 1.89);
+  assert.equal(hitOffers[0].originalPrice, 3.29);
+  assert.equal(hitOffers[0].unit, '250 g');
+  assert.equal(hitOffers[0].basePrice, '7,56 €/kg');
+  assert.equal(hitOffers[0].imageUrl, 'https://img.hit.de/kerrygold_720px.webp');
+
+  const mgWithImg = normalizeMarktguruOffer(
+    { id: 99001, product: { name: 'Bio Milch' }, price: 1.19, unit: '1 l', images: { count: 1 } },
+    'Edeka',
+    '2026-W50'
+  );
+  assert.equal(
+    mgWithImg?.imageUrl,
+    'https://mg2de.b-cdn.net/api/v1/offers/99001/images/default/0/large.webp'
+  );
+
+  const mgWithoutImg = normalizeMarktguruOffer(
+    { id: 99002, product: { name: 'Bio Joghurt' }, price: 0.79, unit: '500 g', images: { count: 0 } },
+    'Edeka',
+    '2026-W50'
+  );
+  assert.equal(mgWithoutImg?.imageUrl, undefined);
+
+  const ranked = deduplicateStoreOffers(
+    [
+      {
+        store: 'Edeka',
+        product: 'Bio Milch',
+        price: 1.19,
+        unit: '1 l',
+        basePrice: '1,19 €/l',
+        validUntil: '2026-12-12',
+        offerCategory: 'Kochen',
+        weekKey: '2026-W50',
+        iconKey: 'milk',
+        imageUrl: 'https://content-media.bonial.biz/edeka/main.jpg',
+      },
+      {
+        store: 'Edeka',
+        product: 'Bio Milch',
+        price: 1.19,
+        unit: '',
+        basePrice: '',
+        validUntil: '2026-12-12',
+        offerCategory: 'Kochen',
+        weekKey: '2026-W50',
+        iconKey: 'milk',
+        imageUrl: 'https://mg2de.b-cdn.net/api/v1/offers/99001/images/default/0/large.webp',
+      },
+    ],
+    'Edeka',
+    '2026-W50'
+  );
+  assert.equal(ranked.length, 2);
+  assert.equal(ranked[0].imageUrl, 'https://mg2de.b-cdn.net/api/v1/offers/99001/images/default/0/large.webp');
+  assert.equal(ranked[1].imageUrl, 'https://mg2de.b-cdn.net/api/v1/offers/99001/images/default/0/large.webp');
 });
 
 

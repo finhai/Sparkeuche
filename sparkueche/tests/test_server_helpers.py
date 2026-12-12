@@ -608,6 +608,195 @@ def test_offer_sources_keys_fallbacks_and_error_preservation(monkeypatch, tmp_pa
     assert rewe_report["storeReports"][0]["note"] == ""
 
 
+def test_hit_scraper_brochure_image_quality_and_dmtech_lookup(monkeypatch, tmp_path) -> None:
+    import html
+    import json
+
+    from services import product_images
+    from services.offers import engine
+    from services.offers.refiner import refine_offers
+    from services.offers.sources import hit, marktguru
+
+    # 1. Lazy offer image URL serialization for uncached http(s) offer images
+    remote_offer = serialize_offer_row(
+        {
+            "id": 99,
+            "store": "Hit",
+            "product": "Landliebe Butter",
+            "price": 1.89,
+            "unit": "250 g",
+            "image_url": "https://img.hit.de/test_720px.webp",
+        },
+        icon_key="butter",
+        confined_image=False,
+    )
+    assert remote_offer["imageUrl"] == "/api/offers/99/image"
+
+    # 2. HIT direct scraper HTML card parsing and nearest store selection
+    leaflet_payload = json.dumps(
+        {
+            "id": 123456,
+            "headline": "Mövenpick Eis",
+            "text": "versch. Sorten\n850 ml\n(1 l = 2.34)\nIm Tiefkühlregal",
+            "price": "1.99",
+            "stringBeforePriceIsStrikethrough": True,
+            "stringBeforePrice": "3.99",
+            "validFrom": "2026-12-07T00:00:00",
+            "validTo": "2026-12-12T23:59:00",
+            "category": {"name": "Tiefkühlkost"},
+        }
+    )
+    hit_html = (
+        '<a href="https://www.hit.de/angebot/123456-moevenpick" '
+        f'data-leaflet="{html.escape(leaflet_payload, quote=True)}">'
+        '<img src="https://img.hit.de/moevenpick_720px.webp" alt="Mövenpick" />'
+        "</a>"
+    )
+    # Also support data-leaflet nested inside child element inside <a>
+    nested_html = (
+        '<a href="https://www.hit.de/angebot/123456-moevenpick">'
+        f'<div data-leaflet="{html.escape(leaflet_payload, quote=True)}"></div>'
+        '<img src="https://img.hit.de/moevenpick_720px.webp" alt="Mövenpick" />'
+        "</a>"
+    )
+    assert hit.parse_hit_angebote_html(hit_html) == []
+    parsed_hit = hit.parse_hit_angebote_html(nested_html, store="Hit")
+    assert len(parsed_hit) == 1
+    assert parsed_hit[0]["product"] == "Mövenpick Eis"
+    assert parsed_hit[0]["price"] == 1.99
+    assert parsed_hit[0]["original_price"] == 3.99
+    assert parsed_hit[0]["unit"] == "850 ml"
+    assert parsed_hit[0]["base_price"] == "2,34 €/l"
+    assert parsed_hit[0]["sale_label"] == "-50%"
+    assert parsed_hit[0]["image_url"] == "https://img.hit.de/moevenpick_720px.webp"
+
+    nearest = hit._select_nearest_hit_store(
+        [
+            {"url": "https://www.hit.de/maerkte/berlin", "zip": "10115", "lat": 52.52, "lng": 13.40},
+            {"url": "https://www.hit.de/maerkte/parsdorf", "zip": "85599", "lat": 48.14, "lng": 11.79},
+        ],
+        "85635",
+    )
+    assert nearest is not None and nearest["zip"] == "85599"
+
+    # 3. Marktguru high-res large.webp URL and empty count=0 suppression
+    assert (
+        marktguru._extract_image_url({"id": 85001, "images": {"count": 1}})
+        == "https://mg2de.b-cdn.net/api/v1/offers/85001/images/default/0/large.webp"
+    )
+    assert marktguru._extract_image_url({"id": 85002, "images": {"count": 0}}) == ""
+
+    # 4. Refiner upgrades shared KaufDA main.jpg to crisp Marktguru/HIT product image
+    refined = refine_offers(
+        [
+            {
+                "store": "Edeka",
+                "product": "Kerrygold Original Irische Butter",
+                "price": 1.99,
+                "unit": "250 g",
+                "image_url": "https://content-media.bonial.biz/edeka/main.jpg",
+            },
+            {
+                "store": "Edeka",
+                "product": "Kerrygold Original Irische Butter",
+                "price": 1.99,
+                "unit": "",
+                "image_url": "https://mg2de.b-cdn.net/images/99881/large.webp",
+            },
+        ],
+        include_snacks=True,
+        include_non_food=True,
+        use_llm=False,
+    )
+    assert len(refined) == 2
+    assert all(it["image_url"] == "https://mg2de.b-cdn.net/images/99881/large.webp" for it in refined)
+
+    # 5. Flyer promo noise stripping & dmtech candidate extraction
+    clean_q, variants, _ = product_images._build_food_search_fallbacks(
+        "Balea Duschgel versch. Sorten 300 ml Aktion*"
+    )
+    assert clean_q == "Balea Duschgel"
+    assert variants[0] == "Balea Duschgel"
+
+    dm_hits = product_images._extract_dmtech_hits(
+        {
+            "products": [
+                {
+                    "gtin": "4066447965452",
+                    "brandName": "Balea",
+                    "title": "Duschgel Family Frische Energie, 500 ml",
+                    "tileData": {
+                        "images": [
+                            {
+                                "tileSrc": "https://products.dm-static.com/images/f_auto,q_auto,c_fit,h_320,w_320/v1/balea.jpg",
+                                "isAiGenerated": False,
+                            }
+                        ]
+                    },
+                }
+            ]
+        },
+        scoring_query="Balea Duschgel",
+        seen_urls=set(),
+    )
+    assert len(dm_hits) == 1
+    assert dm_hits[0]["source"] == "dmtech"
+    assert "h_480,w_480" in dm_hits[0]["image_url"]
+
+    # 6. cache_offer_image falls back to medium.webp when Marktguru large.webp returns 404
+    seen_img_urls: list[str] = []
+    monkeypatch.setattr(product_images.config, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(product_images.config, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(product_images.config, "OFFER_IMAGE_DIR", tmp_path / "data" / "offer_images")
+    import services.net_safety as net_safety
+
+    monkeypatch.setattr(net_safety, "_RESOLVED_DEFAULT_DATA_DIR", None)
+
+    def fake_get_bytes(url: str, **_kw):
+        seen_img_urls.append(url)
+        if "/large.webp" in url:
+            return None
+        return b"RIFF\x10\x00\x00\x00WEBP" + b"\x00" * 16, url
+
+    monkeypatch.setattr(product_images, "safe_http_get_bytes", fake_get_bytes)
+    monkeypatch.setattr(product_images, "_has_raster_image_magic", lambda _b: False)
+    assert (
+        product_images.cache_offer_image("Penny Milk", "https://mg2de.b-cdn.net/images/123/large.webp")
+        is None
+    )
+    assert seen_img_urls == [
+        "https://mg2de.b-cdn.net/images/123/large.webp",
+        "https://mg2de.b-cdn.net/images/123/medium.webp",
+    ]
+
+    # 7. Engine routes HIT Markt through hit.fetch_with_meta
+    monkeypatch.setattr(engine, "http_client_session", lambda **_kw: _noop_cm())
+    monkeypatch.setattr(engine, "prune_old_offer_weeks", lambda **_kw: 0)
+    monkeypatch.setattr(engine, "save_offers", lambda offers, **_kw: len(offers))
+    monkeypatch.setattr(
+        engine.marktguru,
+        "fetch_with_meta",
+        lambda *_a, **_kw: ([], {"pages_fetched": 0, "truncated": False, "error": ""}),
+    )
+    monkeypatch.setattr(
+        engine.hit,
+        "fetch_with_meta",
+        lambda *_a, **_kw: (parsed_hit, {"pages_fetched": 1, "truncated": False, "error": ""}),
+    )
+    monkeypatch.setattr(
+        engine.kaufda,
+        "fetch_with_meta",
+        lambda *_a, **_kw: ([], {"pages_fetched": 0, "truncated": False, "error": ""}),
+    )
+    hit_report = engine.fetch_weekly_offers(
+        stores=["Hit"],
+        use_llm_refiner=False,
+        cache_images=False,
+    )
+    assert hit_report["counts"]["Hit"] == 1
+    assert "HIT direkt" in hit_report["storeReports"][0]["sourcesUsed"]
+
+
 class _noop_cm:
     def __enter__(self):
         return None

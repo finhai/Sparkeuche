@@ -230,18 +230,22 @@ def _advertiser_matches(store: str, advertiser_name: str, search_query: str = ""
 
 def _extract_image_url(raw: dict[str, Any]) -> str:
     images = raw.get("images")
-    if isinstance(images, list) and images:
+    if isinstance(images, dict):
+        cnt = images.get("count")
+        if isinstance(cnt, (int, float)) and int(cnt) <= 0:
+            return ""
+    elif isinstance(images, list) and images:
         first = images[0]
         if isinstance(first, str) and first.startswith(("http://", "https://")):
             return first.strip()
         if isinstance(first, dict):
-            for key in ("medium", "url", "small", "large"):
+            for key in ("large", "medium", "url", "small"):
                 val = str(first.get(key) or "").strip()
                 if val.startswith(("http://", "https://")):
                     return val
     offer_id = raw.get("id")
     if offer_id is not None and str(offer_id).strip().isdigit():
-        return f"https://mg2de.b-cdn.net/api/v1/offers/{str(offer_id).strip()}/images/default/0/medium.webp"
+        return f"https://mg2de.b-cdn.net/api/v1/offers/{str(offer_id).strip()}/images/default/0/large.webp"
     return ""
 
 

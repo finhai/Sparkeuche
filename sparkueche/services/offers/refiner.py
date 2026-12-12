@@ -15,6 +15,26 @@ _ALLOWED_CAT_LIST = (
 )
 
 
+def _image_url_quality_score(url: str) -> int:
+    u = (url or "").strip()
+    if not u:
+        return 0
+    if u.startswith("data/"):
+        return 100
+    low = u.lower()
+    if "img.hit.de/" in low:
+        return 96
+    if "mg2de.b-cdn.net" in low:
+        return 92 if "/large." in low else 85
+    if "content-media.bonial.biz" in low:
+        if low.endswith(("/main.jpg", "/main.png", "/main.webp")):
+            return 32
+        return 78
+    if any(tok in low for tok in ("cloudfront.net", "rewe", "penny", "dm-static.com")):
+        return 74
+    return 65 if low.startswith(("http://", "https://")) else 0
+
+
 def _derive_offer_category(product: str, raw_category: str = "", unit: str = "") -> str:
     """Bestimmt zuverlässig eine der 6 Angebotskategorien (Food & Non-Food)."""
     return classify_offer_category(product, raw_category, unit)
@@ -53,8 +73,10 @@ def refine_offers(
         existing_pos = seen_idx.get(key)
         if existing_pos is not None:
             existing = deduped[existing_pos]
+            cand_img = str(raw.get("image_url") or "").strip()[:1000]
+            if _image_url_quality_score(cand_img) > _image_url_quality_score(str(existing.get("image_url") or "")):
+                existing["image_url"] = cand_img
             for field, max_len in (
-                ("image_url", 1000),
                 ("base_price", 120),
                 ("valid_from", 32),
                 ("valid_until", 32),
@@ -103,6 +125,21 @@ def refine_offers(
         elif isinstance(raw.get("tags_json"), str) and raw["tags_json"].strip():
             entry["tags_json"] = raw["tags_json"].strip()
         deduped.append(entry)
+
+    # Übertrage höherwertige Produktfotos über leicht abweichende Einheiten hinweg (z. B. '' vs '500 g')
+    best_by_product: dict[tuple[str, str, float], tuple[int, str]] = {}
+    for it in deduped:
+        p_key = (str(it["store"]).lower(), str(it["product"]).lower(), float(it["price"]))
+        img = str(it.get("image_url") or "").strip()
+        sc = _image_url_quality_score(img)
+        cur = best_by_product.get(p_key)
+        if cur is None or sc > cur[0]:
+            best_by_product[p_key] = (sc, img)
+    for it in deduped:
+        p_key = (str(it["store"]).lower(), str(it["product"]).lower(), float(it["price"]))
+        best_sc, best_img = best_by_product.get(p_key, (0, ""))
+        if best_img and best_sc > _image_url_quality_score(str(it.get("image_url") or "")):
+            it["image_url"] = best_img
 
     ambiguous_indices = [idx for idx, it in enumerate(deduped) if _is_ambiguous_offer(it)][:max_refine]
     if use_llm and ambiguous_indices:

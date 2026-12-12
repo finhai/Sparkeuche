@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import contextvars
 import gc
 import hashlib
 import io
 import os
 import re
 import shutil
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -334,6 +338,15 @@ def lookup_product_by_barcode(
     }
 
 
+_FLYER_NOISE_RE = re.compile(
+    r"\b(?:versch(?:iedene|\.)?\s*sorten|verschiedene\s*sorten|div(?:erse|\.)?\s*sorten|"
+    r"sortiert|aktion|knüller|preishit|angebot|top-?preis|super-?preis|"
+    r"wochenend-?kracher|xxl|mega-?pack(?:ung)?|vorratspack(?:ung)?|familienpackung|"
+    r"sonderpreis|tiefpreis|zum\s+probiere?n|ab\s+sofort|nur\s+kurze\s+zeit|"
+    r"solange\s+vorrat\s+reicht|ohne\s+deko)\b|[*†‡]",
+    re.IGNORECASE,
+)
+
 _QUERY_QUALIFIER_RE = re.compile(
     r"\b(?:fix|fettreduziert(?:e|er|es)?|light|fein(?:e|es|er)?|kernig(?:e|es|er)?|zart(?:e|es|er)?|extra|bio|classic|klassik|original|flüssig(?:e|es|er|en)?)\b",
     re.IGNORECASE,
@@ -342,19 +355,22 @@ _QUERY_QUALIFIER_RE = re.compile(
 
 def _build_food_search_fallbacks(raw_query: str) -> tuple[str, list[str], list[str]]:
     clean_term = re.sub(
-        r"\b\d+(?:[.,]\d+)?\s*(?:g|kg|ml|l|stk\.?|stück)\b",
+        r"\b\d+(?:[.,]\d+)?\s*(?:x\s*\d+(?:[.,]\d+)?\s*)?(?:g|kg|mg|ml|cl|l|wl|tabs|stk\.?|stück)\b",
         "",
         re.sub(r"\([^)]*\)", "", raw_query or ""),
         flags=re.IGNORECASE,
     )
-    clean_term = re.sub(r"\s+", " ", clean_term).strip()
+    clean_term = _FLYER_NOISE_RE.sub(" ", clean_term)
+    clean_term = re.sub(r"(?:^|\s)(?:je|ca\.?)(?=\s|$)", " ", clean_term, flags=re.IGNORECASE)
+    clean_term = re.sub(r"[,;/|+]+", " ", clean_term)
+    clean_term = re.sub(r"\s+", " ", clean_term).strip(" -–·:")
     normalized = re.sub(r"kokosnuss[-\s]?milch", "Kokosmilch", clean_term, flags=re.IGNORECASE)
     normalized = re.sub(r"\s*&\s*", " & ", normalized)
     normalized = re.sub(r"\s+", " ", normalized).strip()
     stripped_store = strip_store_line_prefix(normalized)
 
     def _strip_qualifiers(txt: str) -> str:
-        return re.sub(r"\s+", " ", _QUERY_QUALIFIER_RE.sub(" ", txt)).strip()
+        return re.sub(r"\s+", " ", _QUERY_QUALIFIER_RE.sub(" ", txt)).strip(" -–·:")
 
     branded_variants: list[str] = []
     for cand in (clean_term, normalized, _strip_qualifiers(normalized), stripped_store, _strip_qualifiers(stripped_store)):
@@ -524,6 +540,117 @@ def _query_wikipedia_food_photos(
     return hits
 
 
+_DMTECH_LOCK = threading.Lock()
+_DMTECH_COOLDOWN_UNTIL = 0.0
+_DM_IMG_SIZE_RE = re.compile(r"/([^/]*\b)h_\d+,w_\d+([^/]*)/")
+
+
+def _extract_dmtech_hits(
+    data: Any,
+    *,
+    scoring_query: str,
+    seen_urls: set[str],
+    original_query_brands: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    if not isinstance(data, dict):
+        return []
+    hits: list[dict[str, Any]] = []
+    for prod in data.get("products") or []:
+        if not isinstance(prod, dict):
+            continue
+        tile_data = prod.get("tileData") if isinstance(prod.get("tileData"), dict) else {}
+        images = tile_data.get("images") if isinstance(tile_data.get("images"), list) else []
+        raw_img = ""
+        for im in images:
+            if not isinstance(im, dict) or im.get("isAiGenerated"):
+                continue
+            cand = str(im.get("tileSrc") or "").strip()
+            if cand.startswith(("http://", "https://")):
+                raw_img = _DM_IMG_SIZE_RE.sub(r"/\1h_480,w_480\2/", cand, count=1)
+                break
+        if not raw_img or raw_img in seen_urls or is_likely_stock_or_abstract_image_url(raw_img, ""):
+            continue
+        brand = str(prod.get("brandName") or (tile_data.get("brand") or {}).get("name") or "").strip()
+        raw_title = str(prod.get("title") or (tile_data.get("title") or {}).get("tileHeadline") or "").strip()
+        if not raw_title:
+            continue
+        display_title = raw_title if (not brand or brand.lower() in raw_title.lower()) else f"{brand} {raw_title}"
+        seen_urls.add(raw_img)
+        code = catalog_repo.normalize_ean(prod.get("gtin") or tile_data.get("gtin"))
+        scored = score_product_photo_candidate(
+            scoring_query,
+            display_title,
+            candidate_brands=brand,
+            source="dmtech",
+        )
+        if original_query_brands:
+            cand_brands = detect_known_brands(f"{brand} {display_title}")
+            if cand_brands and not (original_query_brands & cand_brands):
+                scored = {
+                    **scored,
+                    "brand_conflict": True,
+                    "auto_verify": False,
+                    "score": min(0.25, float(scored.get("score") or 0.0)),
+                    "reasons": [*list(scored.get("reasons") or []), "Markenkonflikt"],
+                }
+        pkg_kind = scored.get("actual_container") or ""
+        hits.append(
+            {
+                "title": display_title,
+                "brand": brand,
+                "quantity": "",
+                "ean": code,
+                "packaging_kind": pkg_kind,
+                "packaging_label": CONTAINER_LABELS_DE.get(pkg_kind, ""),
+                "image_url": raw_img,
+                "source": "dmtech",
+                **scored,
+            }
+        )
+    return hits
+
+
+def _query_dmtech_photos(
+    query_text: str,
+    *,
+    scoring_query: str,
+    seen_urls: set[str],
+    original_query_brands: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    global _DMTECH_COOLDOWN_UNTIL
+    clean_q = (query_text or "").strip()
+    if len(clean_q) < 2:
+        return []
+    now = time.monotonic()
+    with _DMTECH_LOCK:
+        if _DMTECH_COOLDOWN_UNTIL > now:
+            return []
+    params = urlencode({"query": clean_q, "pageSize": 6})
+    from services.net_safety import safe_http_get_json_status
+
+    data, status, _ = safe_http_get_json_status(
+        f"https://product-search.services.dmtech.com/de/search/crawl?{params}",
+        headers={
+            "Accept": "application/json",
+            "Accept-Language": "de-DE,de;q=0.9",
+        },
+        timeout=5.5,
+        allow_private=False,
+    )
+    if status == 429:
+        with _DMTECH_LOCK:
+            _DMTECH_COOLDOWN_UNTIL = time.monotonic() + 120.0
+        return []
+    if not isinstance(data, dict):
+        return []
+    return _extract_dmtech_hits(
+        data,
+        scoring_query=scoring_query,
+        seen_urls=seen_urls,
+        original_query_brands=original_query_brands,
+    )
+
+
 def search_product_photo_candidates(
     query: str,
     *,
@@ -652,22 +779,54 @@ def search_product_photo_candidates(
                 }
             )
 
-    # 3. Open Food Facts DE/World + Markenkern- & Wikipedia-Fallback
+    # 3. dm / Open Beauty / Open Products / Open Food Facts DE/World + Markenkern- & Wikipedia-Fallback
     if q_clean:
-        is_drugstore = category == "Haushalt & Drogerie" or resolve_ingredient_icon_key(q_clean) in ("drugstore", "household")
+        _, branded_variants, core_terms = _build_food_search_fallbacks(q_clean)
+        orig_brands = detect_known_brands(q_clean)
+        primary_clean = branded_variants[0] if branded_variants else q_clean
+        is_drugstore = (
+            category in (
+                "Haushalt & Drogerie",
+                "Haushalt & Reinigung",
+                "Drogerie & Pflege",
+                "Küche & Non-Food",
+                "Küche & Wohnen",
+                "Technik, Freizeit & Sonstiges",
+            )
+            or resolve_ingredient_icon_key(q_clean) in ("drugstore", "household")
+        )
         if is_drugstore:
+            candidates.extend(
+                _query_dmtech_photos(
+                    primary_clean,
+                    scoring_query=scoring_query,
+                    seen_urls=seen_urls,
+                    original_query_brands=orig_brands,
+                )
+            )
             candidates.extend(
                 _query_open_facts_text(
                     "de.openbeautyfacts.org",
                     "openbeautyfacts",
-                    q_clean,
+                    primary_clean,
                     scoring_query=scoring_query,
                     seen_urls=seen_urls,
                     page_size=8,
+                    original_query_brands=orig_brands,
                 )
             )
-        _, branded_variants, core_terms = _build_food_search_fallbacks(q_clean)
-        orig_brands = detect_known_brands(q_clean)
+            candidates.extend(
+                _query_open_facts_text(
+                    "world.openproductsfacts.org",
+                    "openproductsfacts",
+                    primary_clean,
+                    scoring_query=scoring_query,
+                    seen_urls=seen_urls,
+                    page_size=6,
+                    country_filter=None,
+                    original_query_brands=orig_brands,
+                )
+            )
         off_hits = _query_open_facts_text(
             "de.openfoodfacts.org",
             "openfoodfacts",
@@ -682,7 +841,7 @@ def search_product_photo_candidates(
         def _has_strong_off() -> bool:
             return any(
                 not h.get("brand_conflict") and not h.get("container_conflict") and float(h.get("score") or 0.0) >= 0.68
-                for h in off_hits
+                for h in (*off_hits, *(c for c in candidates if c.get("source") in ("dmtech", "openbeautyfacts", "openproductsfacts")))
             )
 
         for variant in branded_variants:
@@ -736,6 +895,16 @@ def search_product_photo_candidates(
                 if _has_strong_off():
                     break
 
+        if not _has_strong_off() and not is_drugstore:
+            candidates.extend(
+                _query_dmtech_photos(
+                    primary_clean,
+                    scoring_query=scoring_query,
+                    seen_urls=seen_urls,
+                    original_query_brands=orig_brands,
+                )
+            )
+
         if not _has_strong_off():
             candidates.extend(_query_wikipedia_food_photos(q_clean, seen_urls))
 
@@ -773,7 +942,7 @@ def search_product_photo_candidates(
 
 
 def cache_offer_image(label: str, url: str) -> str | None:
-    """Lädt ein öffentliches Angebotsbild sicher herunter und speichert ein scharfes 384x384 WEBP unter data/offer_images/."""
+    """Lädt ein öffentliches Angebotsbild sicher herunter und speichert ein scharfes 480x480 WEBP unter data/offer_images/."""
     cleaned_url = (url or "").strip()
     if not cleaned_url.startswith(("http://", "https://")):
         return None
@@ -785,6 +954,12 @@ def cache_offer_image(label: str, url: str) -> str | None:
     if out_path.is_file():
         return rel_path if is_confined_data_image_path(rel_path) else None
     fetched = safe_http_get_bytes(cleaned_url, timeout=7.0, max_bytes=4 * 1024 * 1024)
+    if not fetched and "mg2de.b-cdn.net" in cleaned_url and "/large." in cleaned_url:
+        fetched = safe_http_get_bytes(
+            cleaned_url.replace("/large.", "/medium.", 1),
+            timeout=7.0,
+            max_bytes=4 * 1024 * 1024,
+        )
     if not fetched:
         return None
     raw_bytes, _ = fetched
@@ -809,7 +984,7 @@ def cache_offer_image(label: str, url: str) -> str | None:
                 return None
             target_mode = "RGBA" if "A" in img_transposed.getbands() else "RGB"
             img_converted = img_transposed.convert(target_mode)
-            img_converted.thumbnail((384, 384), Image.Resampling.LANCZOS)
+            img_converted.thumbnail((480, 480), Image.Resampling.LANCZOS)
             img_converted.save(tmp_path, format="WEBP", quality=88)
         os.replace(tmp_path, out_path)
     except Exception:
@@ -860,7 +1035,7 @@ def resolve_missing_offer_image(
         cand_url = str(hit.get("image_url") or "").strip()
         if src == "catalog" and raw_hit_path and is_confined_data_image_path(raw_hit_path, user_id=user_id):
             return raw_hit_path
-        if src in ("openfoodfacts", "openbeautyfacts", "offer_db", "wikipedia") and score >= 0.56 and cand_url.startswith(("http://", "https://")):
+        if src in ("openfoodfacts", "openbeautyfacts", "openproductsfacts", "dmtech", "offer_db", "wikipedia") and score >= 0.56 and cand_url.startswith(("http://", "https://")):
             local_path = cache_offer_image(label, cand_url)
             if local_path:
                 return local_path
@@ -873,30 +1048,63 @@ def resolve_missing_offer_image(
 
 
 def enrich_missing_images(scope: str = "all", *, user_id: int = 1, limit: int = 60) -> dict[str, int]:
-    """Lädt echte Produktfotos für Angebote & Vorrat nach (Katalog -> Barcode -> Open*Facts DE -> SearXNG)."""
+    """Lädt echte Produktfotos für Angebote & Vorrat nach (direkt parallel -> Katalog -> dm/Open*Facts DE -> SearXNG)."""
     from db import inventory_repo, offers_repo
 
-    capped = max(1, min(150, int(limit)))
+    capped = max(1, min(300, int(limit)))
     normalized_scope = scope if scope in ("offers", "inventory", "all") else "all"
     offers_updated = 0
     inventory_updated = 0
     attempted = 0
 
-    with http_client_session(timeout=8.0, max_connections=12, max_keepalive_connections=6):
+    with http_client_session(timeout=8.0, max_connections=16, max_keepalive_connections=8):
         if normalized_scope in ("offers", "all"):
             wk = offers_repo.current_week_key()
-            offer_rows = offers_repo.list_offers(week_key=wk) or offers_repo.list_offers(limit=600)
+            offer_rows = offers_repo.list_offers(week_key=wk) or offers_repo.list_offers(limit=800)
+            direct_offers: list[tuple[dict[str, Any], str]] = []
+            missing_offers: list[dict[str, Any]] = []
             for offer in offer_rows:
-                if attempted >= capped:
-                    break
                 raw_img = str(offer.get("image_url") or "").strip()
                 if raw_img and is_confined_data_image_path(raw_img, user_id=user_id):
                     continue
+                if raw_img.startswith(("http://", "https://")):
+                    if len(direct_offers) + len(missing_offers) < capped:
+                        direct_offers.append((offer, raw_img))
+                elif len(direct_offers) + len(missing_offers) < capped:
+                    missing_offers.append(offer)
+
+            if direct_offers:
+                with ThreadPoolExecutor(max_workers=min(6, len(direct_offers))) as pool:
+                    futures = {
+                        pool.submit(
+                            contextvars.copy_context().run,
+                            cache_offer_image,
+                            f"{offer.get('store') or ''} {offer.get('product') or ''}".strip(),
+                            raw_img,
+                        ): offer
+                        for offer, raw_img in direct_offers
+                    }
+                    for fut in as_completed(futures):
+                        offer = futures[fut]
+                        attempted += 1
+                        try:
+                            local_path = fut.result()
+                            if local_path:
+                                offers_repo.update_offer_image(int(offer["id"]), local_path)
+                                offers_updated += 1
+                        except Exception:
+                            pass
+                gc.collect()
+                trim_process_heap()
+
+            for offer in missing_offers:
+                if attempted >= capped:
+                    break
                 attempted += 1
                 local_path = resolve_missing_offer_image(
                     str(offer.get("product") or ""),
                     store=str(offer.get("store") or ""),
-                    raw_url=raw_img,
+                    raw_url="",
                     user_id=user_id,
                     allow_searxng=True,
                 )
@@ -976,7 +1184,7 @@ def enrich_missing_images(scope: str = "all", *, user_id: int = 1, limit: int = 
                         inventory_repo.update_inventory_item(int(item["id"]), {"image_url": raw_hit_path}, user_id=user_id)
                         inventory_updated += 1
                         break
-                    if src in ("openfoodfacts", "openbeautyfacts", "wikipedia") and score >= 0.58 and cand_url.startswith(("http://", "https://")):
+                    if src in ("openfoodfacts", "openbeautyfacts", "openproductsfacts", "dmtech", "wikipedia") and score >= 0.58 and cand_url.startswith(("http://", "https://")):
                         saved = download_and_cache_catalog_image(name, cand_url)
                         if saved:
                             inventory_repo.update_inventory_item(int(item["id"]), {"image_url": saved}, user_id=user_id)

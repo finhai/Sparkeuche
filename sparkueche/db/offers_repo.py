@@ -162,6 +162,12 @@ def save_offers(
     return inserted
 
 
+def get_offer_by_id(offer_id: int, *, db_path: str | Path | None = None) -> dict[str, Any] | None:
+    with get_connection(db_path) as conn:
+        row = conn.execute("SELECT * FROM offers WHERE id = ?", (int(offer_id),)).fetchone()
+    return dict(row) if row else None
+
+
 def delete_offer(offer_id: int, *, db_path: str | Path | None = None) -> None:
     with get_connection(db_path) as conn:
         conn.execute("DELETE FROM offers WHERE id = ?", (int(offer_id),))

@@ -75,7 +75,8 @@ export async function safeFetchResponse(
   rawUrl: string,
   headers: Record<string, string>,
   timeoutMs = 9000,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  maxBytes = MAX_RESPONSE_BYTES
 ): Promise<{ status: number; contentType: string; text: string; finalUrl: string }> {
   let current = rawUrl;
   for (let hop = 0; hop < 4; hop += 1) {
@@ -109,8 +110,8 @@ export async function safeFetchResponse(
         return { status: res.status, contentType, text: '', finalUrl: current };
       }
       const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.byteLength > MAX_RESPONSE_BYTES) {
-        throw new Error('Antwort überschreitet Größenlimit (5 MB).');
+      if (buf.byteLength > maxBytes) {
+        throw new Error(`Antwort überschreitet Größenlimit (${Math.round(maxBytes / (1024 * 1024))} MB).`);
       }
       return {
         status: res.status,

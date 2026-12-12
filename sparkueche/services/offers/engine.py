@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import contextvars
 import gc
 import json
 import logging
 import os
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from typing import Any
 
@@ -19,6 +21,7 @@ from services.offers.refiner import refine_offers
 from services.offers.registry import get_store_priority
 from services.offers.sources import (
     custom_web,
+    hit,
     kaufda,
     marktguru,
     mix_markt,
@@ -33,10 +36,10 @@ logger = logging.getLogger(__name__)
 
 def _default_image_cache_cap() -> int:
     try:
-        raw = int(os.getenv("SPARKUECHE_MAX_CACHED_IMAGES") or "400")
+        raw = int(os.getenv("SPARKUECHE_MAX_CACHED_IMAGES") or "800")
     except ValueError:
-        raw = 400
-    return max(0, min(1200, raw))
+        raw = 800
+    return max(0, min(2000, raw))
 
 
 def fetch_weekly_offers(
@@ -72,7 +75,7 @@ def fetch_weekly_offers(
     image_cap = (
         _default_image_cache_cap()
         if max_cached_images is None
-        else max(0, min(1200, int(max_cached_images)))
+        else max(0, min(2000, int(max_cached_images)))
     )
     per_store_image_cap = (
         max(12, image_cap // max(1, min(len(dedup_stores), 16)))
@@ -189,6 +192,23 @@ def fetch_weekly_offers(
                     except Exception as src_exc:
                         logger.warning("[offers] REWE direkt fehlgeschlagen: %s", src_exc)
                         source_errors.append(f"REWE direkt: {type(src_exc).__name__}")
+                elif hit.supports_store(store):
+                    try:
+                        hit_items, hit_meta = hit.fetch_with_meta(
+                            store,
+                            zip_code=postal_code,
+                            max_offers=bulk_offer_cap,
+                        )
+                        pages_fetched += int(hit_meta.get("pages_fetched") or 0)
+                        truncated = truncated or bool(hit_meta.get("truncated"))
+                        if hit_items:
+                            collected.extend(hit_items)
+                            sources_used.append("HIT direkt")
+                        elif hit_meta.get("error"):
+                            source_errors.append(str(hit_meta["error"]))
+                    except Exception as src_exc:
+                        logger.warning("[offers] HIT direkt für %s fehlgeschlagen: %s", store, src_exc)
+                        source_errors.append(f"HIT direkt: {type(src_exc).__name__}")
                 elif mix_markt.supports_store(store):
                     try:
                         mix_items, mix_err = mix_markt.fetch_with_meta(store)
@@ -281,34 +301,70 @@ def fetch_weekly_offers(
                     continue
 
                 if should_cache_images:
-                    missing_live_lookups = 0
                     allow_missing_lookup = (not effective_bulk) and total_stores <= 3
+                    store_budget = max(0, min(image_cap - cached_total, per_store_image_cap))
+                    direct_targets: list[tuple[dict[str, Any], str]] = []
+                    missing_entries: list[dict[str, Any]] = []
                     for entry in refined:
+                        raw_url = str(entry.get("image_url") or "").strip()
+                        if raw_url.startswith(("http://", "https://")):
+                            if len(direct_targets) < store_budget:
+                                direct_targets.append((entry, raw_url))
+                        elif allow_missing_lookup and not raw_url and len(missing_entries) < 24:
+                            missing_entries.append(entry)
+
+                    if direct_targets and not (cancel_check and cancel_check()):
+                        worker_count = min(6, len(direct_targets))
+                        with ThreadPoolExecutor(max_workers=worker_count) as pool:
+                            futures = {
+                                pool.submit(
+                                    contextvars.copy_context().run,
+                                    cache_offer_image,
+                                    f"{store} {entry['product']}",
+                                    raw_url,
+                                ): entry
+                                for entry, raw_url in direct_targets
+                            }
+                            for fut in as_completed(futures):
+                                if cancel_check and cancel_check():
+                                    break
+                                entry = futures[fut]
+                                try:
+                                    local_path = fut.result()
+                                    if local_path:
+                                        entry["image_url"] = local_path
+                                        cached_total += 1
+                                        store_images += 1
+                                except Exception as img_exc:
+                                    logger.debug(
+                                        "[offers] Bild-Cache für %s/%s übersprungen: %s",
+                                        store,
+                                        entry.get("product"),
+                                        img_exc,
+                                    )
+
+                    for entry in missing_entries:
                         if cancel_check and cancel_check():
                             break
                         if cached_total >= image_cap or store_images >= per_store_image_cap:
                             break
-                        raw_url = str(entry.get("image_url") or "").strip()
                         try:
-                            if raw_url.startswith(("http://", "https://")):
-                                local_path = cache_offer_image(f"{store} {entry['product']}", raw_url)
-                                if local_path:
-                                    entry["image_url"] = local_path
-                                    cached_total += 1
-                                    store_images += 1
-                            elif allow_missing_lookup and not raw_url and missing_live_lookups < 24:
-                                missing_live_lookups += 1
-                                resolved_path = resolve_missing_offer_image(
-                                    str(entry.get("product") or ""),
-                                    store=store,
-                                    allow_searxng=True,
-                                )
-                                if resolved_path:
-                                    entry["image_url"] = resolved_path
-                                    cached_total += 1
-                                    store_images += 1
+                            resolved_path = resolve_missing_offer_image(
+                                str(entry.get("product") or ""),
+                                store=store,
+                                allow_searxng=True,
+                            )
+                            if resolved_path:
+                                entry["image_url"] = resolved_path
+                                cached_total += 1
+                                store_images += 1
                         except Exception as img_exc:
-                            logger.debug("[offers] Bild-Cache für %s/%s übersprungen: %s", store, entry.get("product"), img_exc)
+                            logger.debug(
+                                "[offers] Bild-Suche für %s/%s übersprungen: %s",
+                                store,
+                                entry.get("product"),
+                                img_exc,
+                            )
                 saved = save_offers(
                     refined,
                     week_key=wk,

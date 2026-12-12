@@ -592,6 +592,13 @@ def serialize_offer_row(
     }
     if confined_image and raw_img:
         payload["imageUrl"] = f"/api/media?path={quote(raw_img, safe='/')}"
+    elif raw_img.startswith(("http://", "https://")) and row.get("id") is not None:
+        try:
+            oid = int(row["id"])
+            if oid > 0:
+                payload["imageUrl"] = f"/api/offers/{oid}/image"
+        except (TypeError, ValueError):
+            pass
     if row.get("original_price") is not None:
         try:
             orig = round(float(row["original_price"]), 2)

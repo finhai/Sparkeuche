@@ -1592,7 +1592,7 @@ export default function App() {
       }
       return msgs.join(' ');
     }
-    const res = await api.enrichImages(scope, 80);
+    const res = await api.enrichImages(scope, 160);
     await refreshServerState();
     const totalUpdated = (res.offersUpdated || 0) + (res.inventoryUpdated || 0);
     if (totalUpdated === 0) {

@@ -1,4 +1,5 @@
 import { customUrlAdapter } from './adapters/customUrlAdapter';
+import { hitAdapter } from './adapters/hitAdapter';
 import { kaufdaAdapter } from './adapters/kaufdaAdapter';
 import { marktguruAdapter } from './adapters/marktguruAdapter';
 import { mixMarktAdapter } from './adapters/mixMarktAdapter';
@@ -8,6 +9,7 @@ import type { OfferSourceAdapter } from './types';
 const adapters: OfferSourceAdapter[] = [
   customUrlAdapter,
   pennyJsonLdAdapter,
+  hitAdapter,
   mixMarktAdapter,
   marktguruAdapter,
   kaufdaAdapter,

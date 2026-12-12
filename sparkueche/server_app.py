@@ -112,6 +112,7 @@ from services.planner_engine import (
     sanitize_storage_profile,
 )
 from services.product_images import (
+    cache_offer_image,
     download_and_cache_catalog_image,
     download_and_cache_product_image,
     enrich_missing_images,
@@ -2010,7 +2011,7 @@ async def api_images_enrich(
 ) -> dict[str, int]:
     uid = int(user["id"])
     scope = body.scope if body.scope in ("offers", "inventory", "all") else "all"
-    limit = max(1, min(150, int(body.limit)))
+    limit = max(1, min(300, int(body.limit)))
     result = await run_in_threadpool(enrich_missing_images, scope, user_id=uid, limit=limit)
     if (result.get("offersUpdated") or 0) > 0 or (result.get("inventoryUpdated") or 0) > 0:
         _notify_user_state_changed(uid)
@@ -2229,6 +2230,48 @@ def api_offers_create(body: OfferCreateBody, _user: dict[str, Any] = Depends(req
     )
     _notify_all_offers_changed("offers")
     return {"saved": saved}
+
+
+def _resolve_and_cache_offer_image_path(offer_id: int, user_id: int) -> Path | None:
+    row = offers_repo.get_offer_by_id(offer_id)
+    if not row:
+        return None
+    raw_img = str(row.get("image_url") or "").strip()
+    if not raw_img:
+        return None
+    if raw_img.startswith(("http://", "https://")):
+        label = f"{row.get('store') or ''} {row.get('product') or ''}".strip()
+        cached_rel = cache_offer_image(label, raw_img)
+        if not cached_rel:
+            return None
+        offers_repo.update_offer_image(offer_id, cached_rel)
+        raw_img = cached_rel
+    if not is_confined_data_image_path(raw_img, user_id=user_id):
+        return None
+    data_root = config.DATA_DIR.resolve()
+    candidate = Path(raw_img)
+    resolved = candidate.resolve() if candidate.is_absolute() else (data_root.parent / candidate).resolve()
+    try:
+        resolved.relative_to(data_root)
+    except ValueError:
+        return None
+    return resolved if resolved.is_file() else None
+
+
+@app.get("/api/offers/{offer_id}/image")
+async def api_offers_image(offer_id: str, user: dict[str, Any] = Depends(require_user)):
+    oid = _parse_id_or_400(offer_id)
+    uid = int(user["id"])
+    resolved = await run_in_threadpool(_resolve_and_cache_offer_image_path, oid, uid)
+    if resolved is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Angebotsbild nicht gefunden.")
+    return FileResponse(
+        resolved,
+        headers={
+            "Cache-Control": "private, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @app.post("/api/offers/{offer_id}/photo-clear")

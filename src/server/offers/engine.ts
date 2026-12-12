@@ -84,6 +84,17 @@ function buildOfferId(store: string, weekKey: string, idx: number, product: stri
   return `off-${weekKey}-${slug}-${idx}`;
 }
 
+function scoreOfferImageUrl(url?: string): number {
+  const clean = (url || '').trim().toLowerCase();
+  if (!clean) return 0;
+  if (clean.includes('img.hit.de/')) return 4;
+  if (clean.includes('mg2de.b-cdn.net/')) return clean.includes('large.webp') ? 3 : 2;
+  if (clean.includes('content-media.bonial.biz/')) {
+    return clean.endsWith('/main.jpg') || clean.includes('/main.jpg?') ? 1 : 2;
+  }
+  return 3;
+}
+
 export function deduplicateStoreOffers(
   rawOffers: Omit<WeeklyOffer, 'id'>[],
   store: string,
@@ -92,15 +103,22 @@ export function deduplicateStoreOffers(
 ): WeeklyOffer[] {
   const deduped: WeeklyOffer[] = [];
   const indexByKey = new Map<string, number>();
+  const bestImageByItemPrice = new Map<string, string>();
 
   for (const raw of rawOffers) {
     const product = raw.product.trim();
     if (!product || raw.price <= 0) continue;
-    const key = `${raw.store.toLowerCase()}::${product.toLowerCase()}::${raw.price.toFixed(2)}::${raw.unit.toLowerCase()}`;
+    const itemPriceKey = `${raw.store.toLowerCase()}::${product.toLowerCase()}::${raw.price.toFixed(2)}`;
+    if (scoreOfferImageUrl(raw.imageUrl) > scoreOfferImageUrl(bestImageByItemPrice.get(itemPriceKey))) {
+      if (raw.imageUrl) bestImageByItemPrice.set(itemPriceKey, raw.imageUrl);
+    }
+    const key = `${itemPriceKey}::${raw.unit.toLowerCase()}`;
     const existingIdx = indexByKey.get(key);
     if (existingIdx !== undefined) {
       const existing = deduped[existingIdx];
-      if (!existing.imageUrl && raw.imageUrl) existing.imageUrl = raw.imageUrl;
+      if (raw.imageUrl && scoreOfferImageUrl(raw.imageUrl) > scoreOfferImageUrl(existing.imageUrl)) {
+        existing.imageUrl = raw.imageUrl;
+      }
       if (!existing.basePrice && raw.basePrice) existing.basePrice = raw.basePrice;
       if (!existing.validFrom && raw.validFrom) existing.validFrom = raw.validFrom;
       if (!existing.validUntil && raw.validUntil) existing.validUntil = raw.validUntil;
@@ -116,6 +134,14 @@ export function deduplicateStoreOffers(
       ...raw,
       id: buildOfferId(store, weekKey, deduped.length, product),
     });
+  }
+
+  for (const entry of deduped) {
+    const itemPriceKey = `${entry.store.toLowerCase()}::${entry.product.toLowerCase()}::${entry.price.toFixed(2)}`;
+    const best = bestImageByItemPrice.get(itemPriceKey);
+    if (best && scoreOfferImageUrl(best) > scoreOfferImageUrl(entry.imageUrl)) {
+      entry.imageUrl = best;
+    }
   }
 
   return deduped;
