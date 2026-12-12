@@ -28,6 +28,7 @@ import {
   Monitor,
   Package,
   PackageOpen,
+  Palette,
   Pause,
   Pencil,
   Play,
@@ -61,7 +62,7 @@ import { PWAInstallButton } from '../components/PWAInstallButton';
 import { ProductGlyph } from '../components/ProductGlyph';
 import { WeekPlanChatPanel } from '../components/WeekPlanChatPanel';
 import { DEFAULT_PRIVACY_PREFERENCES, downloadTextFile } from '../lib/analytics';
-import { EQUIPMENT_GROUPS, STORAGE_LOCATIONS } from '../lib/catalogs';
+import { EQUIPMENT_GROUPS, STORAGE_LOCATIONS, THEME_OPTIONS } from '../lib/catalogs';
 import {
   BUDGET_CATEGORIES,
   DEFAULT_OFFER_EXCLUSIONS,
@@ -292,6 +293,7 @@ interface MobileViewProps {
   fullState?: AppState;
   jumpTarget?: { tab: MobileTab; section: MobileParitySection | null; nonce: number } | null;
   renderParitySection?: (section: MobileParitySection) => React.ReactNode;
+  onOpenIntroSetup?: () => void;
 }
 
 const MOBILE_SESSION_STORAGE_KEY = 'sparkueche_mobile_session_v1';
@@ -480,6 +482,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
   fullState,
   jumpTarget = null,
   renderParitySection,
+  onOpenIntroSetup,
 }) => {
   const storeOptions = useMemo(() => {
     const base = selectedStores && selectedStores.length > 0 ? [...selectedStores] : [...DEFAULT_STORES];
@@ -4618,6 +4621,48 @@ export const MobileView: React.FC<MobileViewProps> = ({
                               <option value="real_only">Studio- &amp; echte Fotos</option>
                               <option value="icons_only">Nur lokale Symbole</option>
                             </select>
+                          </div>
+                          <div className="space-y-2 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[#CFC1CB] inline-flex items-center gap-1.5">
+                                <Palette className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                                Farbthema
+                              </span>
+                              {onOpenIntroSetup && (
+                                <button
+                                  type="button"
+                                  onClick={onOpenIntroSetup}
+                                  className="min-h-[30px] px-2.5 rounded-md bg-[#6D214F] text-[11px] font-semibold text-[#F5EFF3] inline-flex items-center gap-1"
+                                >
+                                  <Sparkles className="w-3 h-3" />
+                                  Einrichtung
+                                </button>
+                              )}
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {THEME_OPTIONS.map((t) => {
+                                const activeTheme = (preferences.theme ?? 'bordeaux') === t.id;
+                                return (
+                                  <button
+                                    key={t.id}
+                                    type="button"
+                                    aria-pressed={activeTheme}
+                                    onClick={() => onUpdatePreferences({ theme: t.id })}
+                                    className={`min-h-[36px] px-2.5 rounded-lg border text-left text-[11px] font-medium flex items-center gap-2 ${
+                                      activeTheme
+                                        ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
+                                        : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                                    }`}
+                                  >
+                                    <span
+                                      className="w-3.5 h-3.5 rounded-full border border-white/25 shrink-0"
+                                      style={{ backgroundColor: t.accentHex }}
+                                    />
+                                    <span className="truncate">{t.label}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
                           </div>
                           <div className="flex items-center justify-between gap-2 text-xs">
                             <span className="text-[#CFC1CB]">Start-Tab am Handy</span>

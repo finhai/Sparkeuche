@@ -8,6 +8,7 @@ import {
   type User as FirebaseUser,
 } from 'firebase/auth';
 import { ArrowRightLeft, Link2, LogOut, Monitor, RefreshCw, Smartphone, WifiOff, X } from 'lucide-react';
+import { IntroSetupModal, type IntroSetupSavePayload } from './components/IntroSetupModal';
 import { LinkedDevicesModal } from './components/LinkedDevicesModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { ApiError, api, getLocalTodayIso, isServerMode, type AuthUser } from './lib/api';
@@ -114,6 +115,7 @@ import type {
   ApplianceProfile,
   AppState,
   BarcodeLookupResult,
+  BudgetCategory,
   CalendarDayEntry,
   CatalogEntry,
   CookedComponent,
@@ -148,6 +150,7 @@ import type {
   StapleRule,
   TabKey,
   TasteSignalType,
+  ThemeId,
   UserPreferences,
   ViewMode,
   WeeklyOffer,
@@ -251,6 +254,7 @@ function readInitialQuery(): {
   explicitView: boolean;
   pairCode: string;
   quickCal: CalendarSyncScope | null;
+  setup: '1' | '0' | null;
 } {
   const savedSession = typeof window !== 'undefined' ? readUiSession() : null;
   const params = new URLSearchParams(window.location.search);
@@ -282,7 +286,9 @@ function readInitialQuery(): {
     rawQuickCal === 'all' || rawQuickCal === 'shopping_thaw' || rawQuickCal === 'cooking_only'
       ? rawQuickCal
       : null;
-  return { tab, view, explicitTab, explicitView, pairCode, quickCal };
+  const rawSetup = params.get('setup');
+  const setup: '1' | '0' | null = rawSetup === '1' || rawSetup === '0' ? rawSetup : null;
+  return { tab, view, explicitTab, explicitView, pairCode, quickCal, setup };
 }
 
 function validatePreviewStoreUrl(raw: string): string {
@@ -339,6 +345,20 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
     rawMobileStart === 'camera'
       ? rawMobileStart
       : base.preferences.mobileStartTab ?? 'shopping';
+  const rawTheme = incoming.preferences?.theme;
+  const theme: ThemeId =
+    rawTheme === 'midnight' ||
+    rawTheme === 'forest' ||
+    rawTheme === 'light' ||
+    rawTheme === 'bordeaux'
+      ? rawTheme
+      : base.preferences.theme ?? 'bordeaux';
+  const onboardingCompleted =
+    typeof incoming.preferences?.onboardingCompleted === 'boolean'
+      ? incoming.preferences.onboardingCompleted
+      : incoming.preferences
+        ? true
+        : Boolean(base.preferences.onboardingCompleted);
   const cleanedInventory = Array.isArray(incoming.inventory)
     ? incoming.inventory.map((it) => repairInventoryItem(it))
     : base.inventory.map((it) => repairInventoryItem(it));
@@ -377,6 +397,8 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
       selectedStores: mergedStores,
       photoMode,
       mobileStartTab,
+      theme,
+      onboardingCompleted,
       defaultShoppingStore:
         typeof incoming.preferences?.defaultShoppingStore === 'string'
           ? incoming.preferences.defaultShoppingStore
@@ -506,6 +528,35 @@ export default function App() {
   });
   const stateRef = useRef(state);
   stateRef.current = state;
+
+  const [previewTheme, setPreviewTheme] = useState<ThemeId | null>(null);
+  const [setupModalNonce, setSetupModalNonce] = useState(0);
+  const [setupModalOpen, setSetupModalOpen] = useState<boolean>(() => {
+    if (initialQuery.setup === '1') return true;
+    if (initialQuery.setup === '0') return false;
+    if (!serverMode) {
+      return !state.preferences.onboardingCompleted;
+    }
+    return false;
+  });
+
+  const activeTheme: ThemeId = previewTheme ?? state.preferences.theme ?? 'bordeaux';
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.documentElement.dataset.theme = activeTheme;
+    const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeColorMeta) {
+      const hex =
+        activeTheme === 'light'
+          ? '#f8f4f7'
+          : activeTheme === 'midnight'
+            ? '#0c1322'
+            : activeTheme === 'forest'
+              ? '#0b1410'
+              : '#6d214f';
+      themeColorMeta.setAttribute('content', hex);
+    }
+  }, [activeTheme]);
 
   const [pendingShopping, setPendingShopping] = useState<Record<string, ShoppingAction>>({});
   const [queueJobs, setQueueJobs] = useState<QueueJobNotice[]>([]);
@@ -2919,6 +2970,63 @@ export default function App() {
     }
   }
 
+  function clearSetupQueryParam() {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('setup')) {
+      params.delete('setup');
+      const qs = params.toString();
+      window.history.replaceState(null, '', qs ? `${window.location.pathname}?${qs}` : window.location.pathname);
+    }
+  }
+
+  function handleOpenIntroSetup() {
+    setSetupModalNonce((n) => n + 1);
+    setSetupModalOpen(true);
+  }
+
+  function handleCompleteIntroSetup(payload: IntroSetupSavePayload) {
+    setPreviewTheme(null);
+    setSetupModalOpen(false);
+    clearSetupQueryParam();
+    setState((prev) => ({
+      ...prev,
+      preferences: {
+        ...prev.preferences,
+        ...payload.preferencesPatch,
+      },
+      equipment: {
+        ...prev.equipment,
+        ...payload.equipmentPatch,
+      },
+      budgetLimits: {
+        ...prev.budgetLimits,
+        ...payload.budgetLimits,
+      },
+    }));
+    if (serverMode) {
+      void runServerMutation(
+        async () => {
+          await api.patchPreferences(payload.preferencesPatch);
+          for (const [k, v] of Object.entries(payload.equipmentPatch)) {
+            await api.setEquipment(k, v);
+          }
+          for (const [cat, val] of Object.entries(payload.budgetLimits)) {
+            await api.setBudgetLimit(cat as BudgetCategory, val);
+          }
+        },
+        { refresh: false }
+      ).catch(() => {});
+    }
+  }
+
+  function handleSkipIntroSetup() {
+    setPreviewTheme(null);
+    setSetupModalOpen(false);
+    clearSetupQueryParam();
+    handleUpdatePreferences({ onboardingCompleted: true });
+  }
+
   const renderInboxTab = () => (
     <InboxTab
       entries={state.inbox}
@@ -3483,6 +3591,7 @@ export default function App() {
       syncConnected={Boolean((serverMode && currentUser) || (firebaseUser && syncGroupId))}
       linkedDeviceCount={linkedDevices.length}
       onOpenLinkedDevices={() => setDevicesModalOpen(true)}
+      onOpenIntroSetup={handleOpenIntroSetup}
     />
   );
 
@@ -3897,6 +4006,7 @@ export default function App() {
             fullState={state}
             jumpTarget={mobileJumpTarget}
             renderParitySection={renderMobileParitySection}
+            onOpenIntroSetup={handleOpenIntroSetup}
           />
         ) : activeTab === 'home' ? (
           renderHomeTab()
@@ -4058,6 +4168,17 @@ export default function App() {
           applyRemoteHouseholdInit(nextGroup);
           setPairingCode(null);
         }}
+      />
+
+      <IntroSetupModal
+        key={setupModalNonce}
+        open={setupModalOpen}
+        preferences={state.preferences}
+        equipment={state.equipment}
+        budgetLimits={state.budgetLimits}
+        onPreviewTheme={(t) => setPreviewTheme(t)}
+        onComplete={handleCompleteIntroSetup}
+        onSkip={handleSkipIntroSetup}
       />
     </div>
     </PhotoEnrichmentContext.Provider>

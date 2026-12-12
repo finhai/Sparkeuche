@@ -628,6 +628,8 @@ export function createInitialState(): AppState {
     ],
     equipment: { ...DEFAULT_EQUIPMENT },
     preferences: {
+      theme: 'bordeaux',
+      onboardingCompleted: false,
       diet: 'Alles (ausgewogen & günstig)',
       cuisines: ['Mediterran / Italienisch', 'Asiatisch'],
       cookingStyles: ['Schnelle Feierabendküche (< 25 Min)', 'One-Pot / Pfannengerichte', 'Meal-Prep geeignet'],

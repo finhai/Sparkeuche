@@ -766,8 +766,11 @@ export interface PrivacyPreferences {
 }
 
 export type MobileStartTab = 'shopping' | 'inventory' | 'cook' | 'camera';
+export type ThemeId = 'bordeaux' | 'midnight' | 'forest' | 'light';
 
 export interface UserPreferences {
+  theme?: ThemeId;
+  onboardingCompleted?: boolean;
   diet: string;
   cuisines: string[];
   cookingStyles?: string[];

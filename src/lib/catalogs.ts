@@ -5,7 +5,54 @@ import type {
   SpiceLevel,
   StockUnit,
   StorageLocation,
+  ThemeId,
 } from './types';
+
+export interface ThemeMeta {
+  id: ThemeId;
+  label: string;
+  subtitle: string;
+  baseHex: string;
+  cardHex: string;
+  accentHex: string;
+  isLight?: boolean;
+}
+
+export const THEME_OPTIONS: readonly ThemeMeta[] = [
+  {
+    id: 'bordeaux',
+    label: 'Dark Bordeaux',
+    subtitle: 'Warmes Pflaumen-Dunkel (Standard)',
+    baseHex: '#120F14',
+    cardHex: '#1D1620',
+    accentHex: '#C94B82',
+  },
+  {
+    id: 'midnight',
+    label: 'Nachtblau',
+    subtitle: 'Kühles Tiefblau & Kobalt',
+    baseHex: '#0B1019',
+    cardHex: '#162032',
+    accentHex: '#3D7BE0',
+  },
+  {
+    id: 'forest',
+    label: 'Tannengrün',
+    subtitle: 'Ruhiges Waldgrün & Salbei',
+    baseHex: '#0C1411',
+    cardHex: '#172721',
+    accentHex: '#3AA178',
+  },
+  {
+    id: 'light',
+    label: 'Tageslicht (Hell)',
+    subtitle: 'Helles Pergament für die Küche am Tag',
+    baseHex: '#F6F2ED',
+    cardHex: '#FFFFFF',
+    accentHex: '#B63E73',
+    isLight: true,
+  },
+];
 
 export interface CatalogGroup {
   id: string;

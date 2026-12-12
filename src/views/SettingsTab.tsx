@@ -11,12 +11,14 @@ import {
   Link2,
   Lock,
   MapPin,
+  Palette,
   Plus,
   Search,
   Server,
   Shield,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   Store,
   Trash2,
   Upload,
@@ -60,6 +62,7 @@ import {
   SKILL_LEVEL_OPTIONS,
   SPICE_LEVEL_OPTIONS,
   STORE_GROUPS,
+  THEME_OPTIONS,
   mergeDisplayPreferences,
 } from '../lib/catalogs';
 import {
@@ -160,6 +163,7 @@ interface SettingsTabProps {
   syncConnected?: boolean;
   linkedDeviceCount?: number;
   onOpenLinkedDevices?: () => void;
+  onOpenIntroSetup?: () => void;
 }
 
 export const SettingsTab: React.FC<SettingsTabProps> = ({
@@ -189,6 +193,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   syncConnected = false,
   linkedDeviceCount = 0,
   onOpenLinkedDevices,
+  onOpenIntroSetup,
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<SettingsSubTab>('display');
   const [term, setTerm] = useState('');
@@ -741,7 +746,63 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
       {/* SUB-TAB 1: Oberfläche & Ansicht */}
       {activeSubTab === 'display' && (
-        <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-4">
+        <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-5">
+        <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/[0.08] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
+                <Palette className="w-4 h-4 text-[#DE6B9C]" />
+                Farbthema &amp; Erscheinungsbild
+              </h2>
+              <p className="text-xs text-[#A896A3] mt-0.5">
+                Wähle dein Farbdesign für PC &amp; Handy oder starte die geführte Ersteinrichtung erneut.
+              </p>
+            </div>
+            {onOpenIntroSetup && (
+              <button
+                type="button"
+                onClick={onOpenIntroSetup}
+                className="h-9 px-3 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Ersteinrichtung starten
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            {THEME_OPTIONS.map((t) => {
+              const activeTheme = (preferences.theme ?? 'bordeaux') === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  aria-pressed={activeTheme}
+                  onClick={() => onUpdatePreferences({ theme: t.id })}
+                  className={`rounded-lg border p-2.5 text-left transition-colors flex items-center gap-2.5 cursor-pointer ${
+                    activeTheme
+                      ? 'border-[#C94B82] bg-[#6D214F]/25'
+                      : 'border-[#F5EFF3]/10 bg-[#1D1620] hover:border-[#C94B82]/45'
+                  }`}
+                >
+                  <span
+                    className="w-8 h-8 rounded-md border border-black/25 shrink-0 flex items-center justify-center"
+                    style={{ backgroundColor: t.baseHex }}
+                  >
+                    <span
+                      className="w-4 h-4 rounded-full border border-white/25"
+                      style={{ backgroundColor: t.accentHex }}
+                    />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-[#F5EFF3] truncate">{t.label}</p>
+                    <p className="text-[11px] text-[#A896A3] truncate">{t.subtitle}</p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">

@@ -19,13 +19,97 @@
   --font-serif: "Newsreader", ui-serif, Georgia, serif;
 }
 
+:root,
+:root[data-theme="bordeaux"] {
+  --sk-bg-base: #120f14;
+  --sk-bg-deep: #161119;
+  --sk-bg-sub: #18121b;
+  --sk-bg-card: #1d1620;
+  --sk-bg-elev: #241b28;
+  --sk-bg-elev2: #2b2130;
+  --sk-accent-deep: #6d214f;
+  --sk-accent-deep-hover: #82285f;
+  --sk-accent: #c94b82;
+  --sk-accent-hover: #d65a90;
+  --sk-accent-soft: #de6b9c;
+  --sk-accent-soft-hover: #f08ab5;
+  --sk-ink: #f5eff3;
+  --sk-ink-bright: #faf5f8;
+  --sk-ink-muted: #cfc1cb;
+  --sk-ink-dim: #a896a3;
+  --sk-ink-faint: #7f6e7b;
+  color-scheme: dark;
+}
+
+:root[data-theme="midnight"] {
+  --sk-bg-base: #0b1019;
+  --sk-bg-deep: #101724;
+  --sk-bg-sub: #121a29;
+  --sk-bg-card: #162032;
+  --sk-bg-elev: #1d2a40;
+  --sk-bg-elev2: #24344f;
+  --sk-accent-deep: #1e427d;
+  --sk-accent-deep-hover: #28559e;
+  --sk-accent: #3d7be0;
+  --sk-accent-hover: #538deb;
+  --sk-accent-soft: #75a8f5;
+  --sk-accent-soft-hover: #97bff8;
+  --sk-ink: #eff4fb;
+  --sk-ink-bright: #f7faff;
+  --sk-ink-muted: #c2cfe2;
+  --sk-ink-dim: #8fa3bf;
+  --sk-ink-faint: #667b99;
+  color-scheme: dark;
+}
+
+:root[data-theme="forest"] {
+  --sk-bg-base: #0c1411;
+  --sk-bg-deep: #101b17;
+  --sk-bg-sub: #13201b;
+  --sk-bg-card: #172721;
+  --sk-bg-elev: #1e332b;
+  --sk-bg-elev2: #264036;
+  --sk-accent-deep: #1d5742;
+  --sk-accent-deep-hover: #246c52;
+  --sk-accent: #3aa178;
+  --sk-accent-hover: #49b388;
+  --sk-accent-soft: #6cc9a3;
+  --sk-accent-soft-hover: #8ed9ba;
+  --sk-ink: #eff7f3;
+  --sk-ink-bright: #f6fbf8;
+  --sk-ink-muted: #c1d6cc;
+  --sk-ink-dim: #8eab9d;
+  --sk-ink-faint: #678275;
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --sk-bg-base: #f6f2ed;
+  --sk-bg-deep: #eee8e1;
+  --sk-bg-sub: #f2ede7;
+  --sk-bg-card: #ffffff;
+  --sk-bg-elev: #ebe4dc;
+  --sk-bg-elev2: #e2d9cf;
+  --sk-accent-deep: #6d214f;
+  --sk-accent-deep-hover: #82285f;
+  --sk-accent: #b63e73;
+  --sk-accent-hover: #9d3261;
+  --sk-accent-soft: #8e2454;
+  --sk-accent-soft-hover: #6d214f;
+  --sk-ink: #1e1720;
+  --sk-ink-bright: #140f17;
+  --sk-ink-muted: #4b3e49;
+  --sk-ink-dim: #6f5f6c;
+  --sk-ink-faint: #8f7f8c;
+  color-scheme: light;
+}
+
 @layer base {
   html,
   body {
-    background-color: #120f14;
-    color: #f5eff3;
+    background-color: var(--sk-bg-base);
+    color: var(--sk-ink);
     font-family: var(--font-sans);
-    color-scheme: dark;
   }
 
   button,
@@ -36,10 +120,157 @@
   }
 
   :focus-visible {
-    outline: 2px solid #c94b82;
+    outline: 2px solid var(--sk-accent);
     outline-offset: 2px;
   }
 }
+
+/* Theme utility overrides for non-default themes */
+:root[data-theme]:not([data-theme="bordeaux"]) body {
+  background-color: var(--sk-bg-base);
+  color: var(--sk-ink);
+}
+
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#120F14\] { background-color: var(--sk-bg-base) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#140F17\] { background-color: var(--sk-bg-base) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#120F14\]\/45 { background-color: color-mix(in srgb, var(--sk-bg-base) 45%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#120F14\]\/85 { background-color: color-mix(in srgb, var(--sk-bg-base) 85%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#120F14\]\/95 { background-color: color-mix(in srgb, var(--sk-bg-base) 95%, transparent) !important; }
+
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#161119\],
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:bg-\[\#161119\]:hover { background-color: var(--sk-bg-deep) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#161119\]\/95 { background-color: color-mix(in srgb, var(--sk-bg-deep) 95%, transparent) !important; }
+
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#18121B\],
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#1A131E\],
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#1B141F\],
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#1B1420\] { background-color: var(--sk-bg-sub) !important; }
+
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#1D1620\],
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#1E1722\],
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#1F1823\],
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:bg-\[\#1D1620\]:hover { background-color: var(--sk-bg-card) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#1D1620\]\/65 { background-color: color-mix(in srgb, var(--sk-bg-card) 65%, transparent) !important; }
+
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#241B28\],
+:root[data-theme]:not([data-theme="bordeaux"]) .active\:bg-\[\#241B28\]:active,
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:bg-\[\#241B28\]:hover { background-color: var(--sk-bg-elev) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#241B28\]\/90 { background-color: color-mix(in srgb, var(--sk-bg-elev) 90%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:bg-\[\#241B28\]\/60:hover { background-color: color-mix(in srgb, var(--sk-bg-elev) 60%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:bg-\[\#241B28\]\/70:hover { background-color: color-mix(in srgb, var(--sk-bg-elev) 70%, transparent) !important; }
+
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#2A1E2E\],
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#2B2130\],
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#2E2334\] { background-color: var(--sk-bg-elev2) !important; }
+
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#6D214F\],
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:bg-\[\#6D214F\]:hover { background-color: var(--sk-accent-deep) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:bg-\[\#82285f\]:hover,
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:bg-\[\#822960\]:hover { background-color: var(--sk-accent-deep-hover) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#6D214F\]\/15 { background-color: color-mix(in srgb, var(--sk-accent-deep) 15%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#6D214F\]\/25 { background-color: color-mix(in srgb, var(--sk-accent-deep) 25%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#6D214F\]\/30 { background-color: color-mix(in srgb, var(--sk-accent-deep) 30%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#6D214F\]\/35 { background-color: color-mix(in srgb, var(--sk-accent-deep) 35%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#6D214F\]\/40 { background-color: color-mix(in srgb, var(--sk-accent-deep) 40%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#6D214F\]\/45 { background-color: color-mix(in srgb, var(--sk-accent-deep) 45%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#6D214F\]\/50 { background-color: color-mix(in srgb, var(--sk-accent-deep) 50%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#6D214F\]\/55,
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:bg-\[\#6D214F\]\/55:hover { background-color: color-mix(in srgb, var(--sk-accent-deep) 55%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#6D214F\]\/60 { background-color: color-mix(in srgb, var(--sk-accent-deep) 60%, transparent) !important; }
+
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#C94B82\] { background-color: var(--sk-accent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:bg-\[\#d65a90\]:hover,
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:bg-\[\#B63E73\]:hover { background-color: var(--sk-accent-hover) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#DE6B9C\]\/90 { background-color: color-mix(in srgb, var(--sk-accent-soft) 90%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .accent-\[\#C94B82\] { accent-color: var(--sk-accent) !important; }
+
+:root[data-theme]:not([data-theme="bordeaux"]) .text-\[\#F5EFF3\],
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:text-\[\#F5EFF3\]:hover { color: var(--sk-ink) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .text-\[\#F5EFF3\]\/90 { color: color-mix(in srgb, var(--sk-ink) 90%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .text-\[\#FAF5F8\] { color: var(--sk-ink-bright) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .text-\[\#CFC1CB\] { color: var(--sk-ink-muted) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .text-\[\#A896A3\],
+:root[data-theme]:not([data-theme="bordeaux"]) .placeholder\:text-\[\#A896A3\]::placeholder { color: var(--sk-ink-dim) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .text-\[\#7F6E7B\],
+:root[data-theme]:not([data-theme="bordeaux"]) .placeholder\:text-\[\#7F6E7B\]::placeholder { color: var(--sk-ink-faint) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .text-\[\#DE6B9C\],
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:text-\[\#DE6B9C\]:hover { color: var(--sk-accent-soft) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .text-\[\#DE6B9C\]\/90 { color: color-mix(in srgb, var(--sk-accent-soft) 90%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:text-\[\#f08ab5\]:hover { color: var(--sk-accent-soft-hover) !important; }
+
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#C94B82\],
+:root[data-theme]:not([data-theme="bordeaux"]) .focus\:border-\[\#C94B82\]:focus,
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:border-\[\#C94B82\]:hover { border-color: var(--sk-accent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#C94B82\]\/25 { border-color: color-mix(in srgb, var(--sk-accent) 25%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#C94B82\]\/30 { border-color: color-mix(in srgb, var(--sk-accent) 30%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#C94B82\]\/35 { border-color: color-mix(in srgb, var(--sk-accent) 35%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#C94B82\]\/40,
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:border-\[\#C94B82\]\/40:hover { border-color: color-mix(in srgb, var(--sk-accent) 40%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#C94B82\]\/45,
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:border-\[\#C94B82\]\/45:hover { border-color: color-mix(in srgb, var(--sk-accent) 45%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#C94B82\]\/50,
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:border-\[\#C94B82\]\/50:hover { border-color: color-mix(in srgb, var(--sk-accent) 50%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#C94B82\]\/55,
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:border-\[\#C94B82\]\/55:hover { border-color: color-mix(in srgb, var(--sk-accent) 55%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#C94B82\]\/60,
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:border-\[\#C94B82\]\/60:hover { border-color: color-mix(in srgb, var(--sk-accent) 60%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:border-\[\#C94B82\]\/70:hover { border-color: color-mix(in srgb, var(--sk-accent) 70%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#DE6B9C\]\/55 { border-color: color-mix(in srgb, var(--sk-accent-soft) 55%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:border-\[\#DE6B9C\]\/50:hover { border-color: color-mix(in srgb, var(--sk-accent-soft) 50%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:border-\[\#DE6B9C\]\/60:hover { border-color: color-mix(in srgb, var(--sk-accent-soft) 60%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:border-\[\#DE6B9C\]\/65:hover { border-color: color-mix(in srgb, var(--sk-accent-soft) 65%, transparent) !important; }
+
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/\[0\.06\],
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/6 { border-color: color-mix(in srgb, var(--sk-ink) 8%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/\[0\.07\] { border-color: color-mix(in srgb, var(--sk-ink) 9%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/\[0\.08\],
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/8 { border-color: color-mix(in srgb, var(--sk-ink) 10%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/10 { border-color: color-mix(in srgb, var(--sk-ink) 12%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/12 { border-color: color-mix(in srgb, var(--sk-ink) 15%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/14 { border-color: color-mix(in srgb, var(--sk-ink) 17%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/15 { border-color: color-mix(in srgb, var(--sk-ink) 18%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/20,
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:border-\[\#F5EFF3\]\/20:hover { border-color: color-mix(in srgb, var(--sk-ink) 22%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:border-\[\#F5EFF3\]\/22:hover { border-color: color-mix(in srgb, var(--sk-ink) 24%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/25,
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:border-\[\#F5EFF3\]\/25:hover { border-color: color-mix(in srgb, var(--sk-ink) 27%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/30 { border-color: color-mix(in srgb, var(--sk-ink) 32%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .divide-\[\#F5EFF3\]\/\[0\.06\] > :not(:last-child),
+:root[data-theme]:not([data-theme="bordeaux"]) .divide-\[\#F5EFF3\]\/\[0\.07\] > :not(:last-child),
+:root[data-theme]:not([data-theme="bordeaux"]) .divide-\[\#F5EFF3\]\/\[0\.08\] > :not(:last-child),
+:root[data-theme]:not([data-theme="bordeaux"]) .divide-\[\#F5EFF3\]\/8 > :not(:last-child) { border-color: color-mix(in srgb, var(--sk-ink) 10%, transparent) !important; }
+
+/* Light theme readability & button ink contrast */
+:root[data-theme="light"] .bg-\[\#6D214F\],
+:root[data-theme="light"] .bg-\[\#C94B82\],
+:root[data-theme="light"] .hover\:bg-\[\#6D214F\]:hover,
+:root[data-theme="light"] .hover\:bg-\[\#82285f\]:hover,
+:root[data-theme="light"] .hover\:bg-\[\#d65a90\]:hover {
+  color: #ffffff !important;
+}
+:root[data-theme="light"] .bg-\[\#6D214F\] *,
+:root[data-theme="light"] .bg-\[\#C94B82\] * {
+  color: #ffffff;
+}
+:root[data-theme="light"] .bg-\[\#6D214F\]\/15,
+:root[data-theme="light"] .bg-\[\#6D214F\]\/25,
+:root[data-theme="light"] .bg-\[\#6D214F\]\/30,
+:root[data-theme="light"] .bg-\[\#6D214F\]\/35 {
+  color: var(--sk-ink) !important;
+}
+:root[data-theme="light"] .bg-\[\#6D214F\]\/15 *,
+:root[data-theme="light"] .bg-\[\#6D214F\]\/25 *,
+:root[data-theme="light"] .bg-\[\#6D214F\]\/30 *,
+:root[data-theme="light"] .bg-\[\#6D214F\]\/35 * {
+  color: inherit;
+}
+:root[data-theme="light"] .text-\[\#6EC494\] { color: #1a7a4a !important; }
+:root[data-theme="light"] .text-\[\#E4B45C\],
+:root[data-theme="light"] .text-\[\#F0CE86\] { color: #996209 !important; }
+:root[data-theme="light"] .text-\[\#E66A6A\],
+:root[data-theme="light"] .text-\[\#F5B5B5\] { color: #b82934 !important; }
+:root[data-theme="light"] .text-\[\#90C2F0\] { color: #1d5fa3 !important; }
+:root[data-theme="light"] .text-\[\#9CE3B8\] { color: #176c41 !important; }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
@@ -57,7 +288,7 @@ details > summary::before {
   content: "▸";
   display: inline-block;
   margin-right: 0.45rem;
-  color: #de6b9c;
+  color: var(--sk-accent-soft);
   transition: transform 140ms ease;
 }
 
