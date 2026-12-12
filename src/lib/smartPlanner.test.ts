@@ -6,6 +6,7 @@ import {
   computeDailyNutrientSummary,
   createQuickMealSlot,
   generateGuidedMealPlan,
+  normalizeLegacyMealPlan,
   rankOfferCandidatesForIngredient,
   recomputeDayFromSlots,
 } from './smartPlanner';
@@ -302,3 +303,64 @@ test('multi-slot plan syncs to calendar and exports per-slot events with icon me
   assert.match(ics, /Mittagessen:/);
   assert.match(ics, /Abendessen:/);
 });
+
+test('normalizeLegacyMealPlan converts raw markdown weekSummary and blank days into structured slots', () => {
+  const legacyMarkdownSummary =
+    '## 📅 7-Tage-Wochenplan ### Montag: Gebratene Romana-Salatherzen mit Champignons, Schinken und Avocado 👥 1 Port. · ⏱️ 25 Min · [Quelle](https://www.chefkoch.de/rezepte/240261097318050/Gebratene-Salatherzen.html) 🔄 **Hinweis:** Kritische Vorräte werden zuerst verbraucht. **Zutaten:** - ✅ 1 Romana Salatherz - ✅ 100 g braune Champignons - 🛒 40 g Pinienkerne (Original für 4 Port., Faktor 0.25×) _(Originalzutat aus dem Rezept — bitte prüfen.)_ - 🛒 300 g Hähnchenunterkeulen _(Aldi Angebot)_ **Zubereitung:** 1. Salatherz waschen und scharf anbraten. 2. Mit Sojasauce ablöschen und servieren. ### Dienstag: Thai-Gelb-Curry mit Hähnchenunterkeulen 👥 2 Port. · ⏱️ 35 Min · [Quelle](https://www.chefkoch.de/rezepte/3885021591279910/Rotes-Thai-Curry-mit-Haehnchen-und-Gemuese.html) **Hinweis:** Kokosmilch aus dem Vorrat nutzen. **Zutaten:** - 🛒 200 g Basmati Reis _(Aldi Angebot)_ - ✅ 200 ml Kokosmilch **Zubereitung:** 1. Reis kochen. 2. Curry mit Kokosmilch köcheln. ## 💶 Kostencheck & Ersparnis - Geschätzte Kosten Kochen: **11.15 €** - **Brunnthal-Fazit:** Alle kritischen Vorräte werden Mo–Do verbraucht. --- **🔗 Verifizierte Rezept-Quellen:** - [Chefkoch](https://www.chefkoch.de/rezepte/240261097318050/Gebratene-Salatherzen.html)';
+
+  const normalized = normalizeLegacyMealPlan({
+    weekKey: '2026-W50',
+    generatedAt: '2026-12-06T12:00:00Z',
+    weekSummary: legacyMarkdownSummary,
+    detourRecommendation: '',
+    estimatedTotalEur: 0,
+    days: [
+      {
+        day: 'Montag',
+        dateIso: '2026-12-07',
+        mealTitle: '',
+        prepTime: '',
+        servings: 1,
+        estimatedCostEur: 0,
+        storeHint: '',
+        usedFromPantry: [],
+        buyItems: [],
+      },
+      {
+        day: 'Dienstag',
+        dateIso: '2026-12-08',
+        mealTitle: '',
+        prepTime: '',
+        servings: 1,
+        estimatedCostEur: 0,
+        storeHint: '',
+        usedFromPantry: [],
+        buyItems: [],
+      },
+    ],
+  });
+
+  assert.ok(normalized);
+  assert.equal(normalized.estimatedTotalEur, 11.15);
+  assert.doesNotMatch(normalized.weekSummary, /###|\*\*|🔗/);
+  assert.match(normalized.weekSummary, /Alle kritischen Vorräte werden Mo–Do verbraucht/);
+
+  const monday = normalized.days[0];
+  assert.match(monday.mealTitle, /Gebratene Romana-Salatherzen/);
+  assert.equal(monday.prepTime, '25 Min.');
+  assert.equal(monday.slots?.length, 1);
+  assert.equal(
+    monday.slots?.[0].sourceUrl,
+    'https://www.chefkoch.de/rezepte/240261097318050/Gebratene-Salatherzen.html'
+  );
+  assert.ok(monday.usedFromPantry.some((item) => /Romana Salatherz/i.test(item)));
+  assert.ok(monday.buyItems.some((item) => /Hähnchenunterkeulen/i.test(item)));
+  assert.ok(!monday.buyItems.some((item) => /Pinienkerne/i.test(item)));
+  assert.equal(monday.slots?.[0].steps?.length, 2);
+
+  const tuesday = normalized.days[1];
+  assert.match(tuesday.mealTitle, /Thai-Gelb-Curry/);
+  assert.equal(tuesday.servings, 2);
+  assert.equal(tuesday.storeHint, 'Aldi');
+});
+

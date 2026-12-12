@@ -76,6 +76,7 @@ import {
   createQuickMealSlot,
   generateGuidedMealPlan,
   getStorePlaceMeta,
+  normalizeLegacyMealPlan,
   recomputeDayFromSlots,
 } from './lib/smartPlanner';
 import {
@@ -385,9 +386,11 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
   const cleanedInventory = Array.isArray(incoming.inventory)
     ? incoming.inventory.map((it) => repairInventoryItem(it))
     : base.inventory.map((it) => repairInventoryItem(it));
+  const normalizedMealPlan = normalizeLegacyMealPlan(incoming.mealPlan ?? base.mealPlan) ?? base.mealPlan;
   return {
     ...base,
     ...incoming,
+    mealPlan: normalizedMealPlan,
     inventory: cleanedInventory,
     calendarDays: Array.isArray(incoming.calendarDays) ? incoming.calendarDays : base.calendarDays,
     cookedComponents: Array.isArray(incoming.cookedComponents) ? incoming.cookedComponents : base.cookedComponents,
@@ -4084,23 +4087,18 @@ export default function App() {
     <div className="min-h-screen bg-[#120F14] text-[#F5EFF3]">
       {viewMode === 'desktop' && (
         <header className="border-b border-[#F5EFF3]/10 bg-[#161119]">
-          <div className="max-w-[1320px] mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-baseline gap-3">
-              <button
-                type="button"
-                onClick={() => handleSelectTab('home')}
-                className="font-serif text-xl sm:text-2xl font-semibold tracking-tight text-[#F5EFF3] hover:text-[#DE6B9C] transition-colors"
-              >
-                SparKüche
-              </button>
-              <span className="hidden md:inline text-xs text-[#A896A3]">
-                {state.preferences.city || state.preferences.locationHint}
-              </span>
-            </div>
+          <div className="max-w-[1320px] mx-auto px-4 sm:px-6 pt-3 pb-2 flex flex-wrap items-center justify-between gap-4">
+            <button
+              type="button"
+              onClick={() => handleSelectTab('home')}
+              className="font-serif text-xl sm:text-2xl font-semibold tracking-tight text-[#F5EFF3] hover:text-[#DE6B9C] transition-colors whitespace-nowrap shrink-0"
+            >
+              SparKüche
+            </button>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <div
-                className="inline-flex items-center rounded-lg bg-[#120F14] p-1 border border-[#F5EFF3]/10"
+                className="inline-flex items-center rounded-lg bg-[#120F14] p-0.5 border border-[#F5EFF3]/10"
                 role="group"
                 aria-label="Darstellungsmodus"
               >
@@ -4108,19 +4106,19 @@ export default function App() {
                   type="button"
                   onClick={() => setViewMode('desktop')}
                   aria-pressed={true}
-                  className="h-8 px-2.5 sm:px-3 rounded-md text-xs font-medium inline-flex items-center gap-1.5 bg-[#6D214F] text-[#F5EFF3] whitespace-nowrap shrink-0"
+                  className="h-8 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 bg-[#6D214F] text-[#F5EFF3] whitespace-nowrap shrink-0"
                 >
                   <Monitor className="w-3.5 h-3.5" />
-                  <span>PC-Ansicht</span>
+                  <span>PC</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setViewMode('mobile')}
                   aria-pressed={false}
-                  className="h-8 px-2.5 sm:px-3 rounded-md text-xs font-medium inline-flex items-center gap-1.5 text-[#CFC1CB] hover:text-[#F5EFF3] transition-colors whitespace-nowrap shrink-0"
+                  className="h-8 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 text-[#CFC1CB] hover:text-[#F5EFF3] transition-colors whitespace-nowrap shrink-0"
                 >
                   <Smartphone className="w-3.5 h-3.5" />
-                  <span>Handy-Modus</span>
+                  <span>Handy</span>
                 </button>
               </div>
               <PWAInstallButton compact />
@@ -4128,13 +4126,8 @@ export default function App() {
                 type="button"
                 onClick={() => setDevicesModalOpen(true)}
                 aria-label="Verknüpfte Geräte & Live-Sync"
-                className="h-10 px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                className="h-9 px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
-                <span
-                  className={`h-2 w-2 rounded-full ${
-                    (serverMode && currentUser) || firebaseUser ? 'bg-[#6EC494]' : 'bg-[#7F6E7B]'
-                  }`}
-                />
                 <Link2 className="w-3.5 h-3.5 text-[#DE6B9C]" />
                 <span className="hidden sm:inline">Geräte</span>
                 {!serverMode && firebaseUser && linkedDevices.length > 0 && (
@@ -4147,7 +4140,7 @@ export default function App() {
                 type="button"
                 onClick={() => void handleRefreshSync()}
                 aria-label="Ansicht synchronisieren"
-                className="h-10 px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                className="h-9 px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${syncing || cloudSyncing ? 'animate-spin' : ''}`} />
                 <span className="hidden sm:inline">Sync</span>
@@ -4157,7 +4150,7 @@ export default function App() {
                   type="button"
                   onClick={() => void handleLogout()}
                   aria-label={`Abmelden (${currentUser.username})`}
-                  className="h-10 px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#E66A6A]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  className="h-9 px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#E66A6A]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">Abmelden</span>
@@ -4166,11 +4159,11 @@ export default function App() {
             </div>
           </div>
 
-          <div className="max-w-[1320px] mx-auto px-4 sm:px-6 overflow-x-auto">
+          <div className="max-w-[1320px] mx-auto px-4 sm:px-6 overflow-x-auto scrollbar-none md:overflow-visible">
             <nav
               role="tablist"
               aria-label="Hauptnavigation"
-              className="flex items-center gap-1 border-t border-[#F5EFF3]/[0.06] py-1.5 min-w-max"
+              className="flex items-center md:flex-wrap gap-1 border-t border-[#F5EFF3]/[0.06] py-1.5"
             >
               {TABS.map((tab) => {
                 const selected = activeTab === tab.key;
@@ -4182,7 +4175,7 @@ export default function App() {
                     role="tab"
                     aria-selected={selected}
                     onClick={() => handleSelectTab(tab.key)}
-                    className={`h-9 px-3 rounded-md text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 transition-colors tabular-nums ${
+                    className={`h-8 px-3 rounded-md text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 transition-colors tabular-nums ${
                       selected
                         ? 'bg-[#6D214F] text-[#F5EFF3]'
                         : 'text-[#CFC1CB] hover:text-[#F5EFF3] hover:bg-[#1D1620]'

@@ -1095,3 +1095,238 @@ export function applyMealPlanToCalendarDays(
   }
   return Array.from(map.values()).sort((a, b) => a.dateIso.localeCompare(b.dateIso));
 }
+
+function stripMarkdownMarkup(raw: string): string {
+  return raw
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/(^|\s)_([^_]+)_/g, '$1$2')
+    .replace(/^#{1,6}\s*/gm, '')
+    .replace(/[🔄👥⏱️📅🍿🛒💶🔗]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function normalizeLegacyMealPlan(mealPlan: MealPlan | undefined | null): MealPlan | undefined {
+  if (!mealPlan) return undefined;
+  const rawSummary = (mealPlan.weekSummary || '').trim();
+  const hasRawMarkdown =
+    /###\s+\S+:|\*\*Zutaten:\*\*|\*\*Zubereitung:\*\*|^#{1,3}\s+/m.test(rawSummary);
+
+  if (!hasRawMarkdown) {
+    return mealPlan;
+  }
+
+  // Parse day blocks like "### Montag: Gebratene Romana-Salatherzen ... ### Dienstag: ..."
+  const dayBlockRegex =
+    /###\s+(Montag|Dienstag|Mittwoch|Donnerstag|Freitag|Samstag|Sonntag)\s*:\s*([\s\S]*?)(?=(?:\s*###\s+(?:Montag|Dienstag|Mittwoch|Donnerstag|Freitag|Samstag|Sonntag)\s*:|\s*##\s+|$))/gi;
+
+  const parsedByWeekday = new Map<
+    string,
+    {
+      title: string;
+      prepTime: string;
+      prepMinutes: number;
+      servings: number;
+      sourceUrl?: string;
+      whyGoodForSlot: string;
+      usedFromPantry: string[];
+      buyItems: string[];
+      ingredientDetails: MealIngredientDetail[];
+      steps: string[];
+      storeHint: string;
+    }
+  >();
+
+  let match: RegExpExecArray | null;
+  while ((match = dayBlockRegex.exec(rawSummary)) !== null) {
+    const weekday = match[1].trim();
+    const block = match[2].trim();
+    const hintIdx = block.search(/\*\*Hinweis:\*\*/i);
+    const headerPart = hintIdx >= 0 ? block.slice(0, hintIdx) : block.split('\n')[0] || block;
+
+    const urlMatch = headerPart.match(/\[Quelle\]\((https?:\/\/[^)\s]+)\)/i);
+    const sourceUrl = urlMatch?.[1];
+    const prepMatch = headerPart.match(/(\d+)\s*Min/i);
+    const prepMinutes = prepMatch ? Number.parseInt(prepMatch[1], 10) : 25;
+    const servMatch = headerPart.match(/(\d+)\s*Port/i);
+    const servings = servMatch ? Number.parseInt(servMatch[1], 10) : 1;
+
+    const cleanTitle = stripMarkdownMarkup(
+      headerPart
+        .replace(/\[Quelle\]\([^)]*\)/gi, '')
+        .replace(/👥\s*\d+\s*Port\.?/gi, '')
+        .replace(/⏱️?\s*\d+\s*Min\.?/gi, '')
+        .replace(/·\s*·/g, ' ')
+    )
+      .replace(/[·\s]+$/g, '')
+      .trim();
+
+    const zutIdx = block.search(/\*\*Zutaten:\*\*/i);
+    const zubIdx = block.search(/\*\*Zubereitung:\*\*/i);
+
+    const hintRaw =
+      hintIdx >= 0
+        ? block.slice(
+            hintIdx + '**Hinweis:**'.length,
+            zutIdx > hintIdx ? zutIdx : zubIdx > hintIdx ? zubIdx : block.length
+          )
+        : '';
+    const whyGoodForSlot = stripMarkdownMarkup(hintRaw);
+
+    const zutRaw =
+      zutIdx >= 0
+        ? block.slice(zutIdx + '**Zutaten:**'.length, zubIdx > zutIdx ? zubIdx : block.length)
+        : '';
+
+    const usedFromPantry: string[] = [];
+    const buyItems: string[] = [];
+    const ingredientDetails: MealIngredientDetail[] = [];
+    const storeHits: string[] = [];
+
+    const ingChunks = zutRaw
+      .split(/(?:^|\s)-\s*(?=[✅🛒➖])/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    for (const chunk of ingChunks) {
+      // Skip noisy unparsed recipe cross-check lines if already huge, or mark optional cleanly
+      const isOriginalCheck = /Originalzutat aus dem Rezept/i.test(chunk);
+      const isPantry = chunk.includes('✅');
+      const isBuy = chunk.includes('🛒');
+      const isSkipped = chunk.includes('➖');
+      const cleanIng = stripMarkdownMarkup(chunk.replace(/^[-\s✅🛒➖]+/, ''))
+        .replace(/\(Originalzutat aus dem Rezept\s*[—-]\s*bitte prüfen\.?\)/gi, '')
+        .replace(/\(Original\s*für\s*\d+\s*Port\.,?\s*Faktor\s*[\d.,]+×\)/gi, '')
+        .trim();
+      if (!cleanIng) continue;
+
+      const storeDetect = cleanIng.match(/\b(Aldi(?:\s+Süd|\s+Nord)?|Penny|Rewe|Lidl|Edeka|Kaufland|Go\s*Asia)\b/i);
+      if (storeDetect && isBuy && !isOriginalCheck) {
+        storeHits.push(storeDetect[1]);
+      }
+
+      if (isPantry) {
+        if (!isOriginalCheck) usedFromPantry.push(cleanIng);
+        ingredientDetails.push({
+          name: cleanIng,
+          amount: '',
+          status: isOriginalCheck ? 'optional' : 'vorrat',
+          necessary: !isOriginalCheck,
+        });
+      } else if (isBuy) {
+        if (!isOriginalCheck) {
+          buyItems.push(cleanIng);
+          ingredientDetails.push({
+            name: cleanIng,
+            amount: '',
+            status: 'fehlt',
+            necessary: true,
+          });
+        }
+      } else if (isSkipped) {
+        ingredientDetails.push({
+          name: cleanIng,
+          amount: '',
+          status: 'optional',
+          necessary: false,
+        });
+      }
+    }
+
+    const zubRaw = zubIdx >= 0 ? block.slice(zubIdx + '**Zubereitung:**'.length) : '';
+    const steps = zubRaw
+      .split(/\s+(?=\d+\.\s)/)
+      .map((s) => stripMarkdownMarkup(s.replace(/^\d+\.\s*/, '')))
+      .filter((s) => s.length > 3);
+
+    parsedByWeekday.set(weekday.toLowerCase(), {
+      title: cleanTitle || `Gericht (${weekday})`,
+      prepTime: `${prepMinutes} Min.`,
+      prepMinutes,
+      servings,
+      sourceUrl,
+      whyGoodForSlot,
+      usedFromPantry: Array.from(new Set(usedFromPantry)),
+      buyItems: Array.from(new Set(buyItems)),
+      ingredientDetails,
+      steps,
+      storeHint: storeHits[0] || (buyItems.length === 0 ? 'Vorrat' : 'Supermarkt'),
+    });
+  }
+
+  const costMatch = rawSummary.match(/Geschätzte Kosten Kochen:\s*\*\*([\d.,]+)\s*€/i);
+  const parsedTotalCost = costMatch
+    ? Number.parseFloat(costMatch[1].replace(',', '.')) || 0
+    : mealPlan.estimatedTotalEur;
+
+  const updatedDays = mealPlan.days.map((day) => {
+    const hasExistingContent =
+      Boolean(day.mealTitle && day.mealTitle.trim()) ||
+      (Array.isArray(day.slots) && day.slots.length > 0);
+    if (hasExistingContent) return day;
+
+    const parsed = parsedByWeekday.get(day.day.trim().toLowerCase());
+    if (!parsed) return day;
+
+    const dinnerSlot: PlannedMealSlot = {
+      id: `pslot-legacy-${day.dateIso}-dinner`,
+      slotId: 'dinner',
+      slotType: 'dinner',
+      label: 'Hauptmahlzeit',
+      time: '18:30',
+      iconKey: 'utensils',
+      title: parsed.title,
+      prepTime: parsed.prepTime,
+      prepMinutes: parsed.prepMinutes,
+      servings: parsed.servings,
+      estimatedCostEur: 0,
+      storeHint: parsed.storeHint,
+      whyGoodForSlot: parsed.whyGoodForSlot || 'Importiertes Tagesgericht.',
+      usedFromPantry: parsed.usedFromPantry,
+      buyItems: parsed.buyItems,
+      ingredientDetails: parsed.ingredientDetails.slice(0, 14),
+      steps: parsed.steps,
+      sourceTitle: 'Originalrezept',
+      sourceUrl: parsed.sourceUrl,
+      nutrients: {
+        protein: 'medium',
+        fiberVeggies: 'medium',
+        carbsEnergy: 'medium',
+        micronutrients: [],
+      },
+    };
+
+    return {
+      ...day,
+      mealTitle: parsed.title,
+      prepTime: parsed.prepTime,
+      servings: parsed.servings,
+      storeHint: parsed.storeHint,
+      usedFromPantry: parsed.usedFromPantry,
+      buyItems: parsed.buyItems,
+      slots: [dinnerSlot],
+      dailyNutrientSummary: computeDailyNutrientSummary([dinnerSlot]),
+    };
+  });
+
+  const activeDaysCount = updatedDays.filter(
+    (d) => Boolean(d.mealTitle) || (d.slots && d.slots.length > 0)
+  ).length;
+  const effectiveTotalEur =
+    mealPlan.estimatedTotalEur > 0 ? mealPlan.estimatedTotalEur : parsedTotalCost;
+
+  const fazitMatch = rawSummary.match(
+    /\*\*[^*]*Fazit:\*\*\s*([\s\S]*?)(?=\s*---|\s*\*\*🔗|\s*##|$)/i
+  );
+  const cleanSummary = fazitMatch
+    ? stripMarkdownMarkup(fazitMatch[1])
+    : `${updatedDays.length}-Tage-Plan (${activeDaysCount} aktive Tage) · geschätzter Einkauf ${effectiveTotalEur.toFixed(2).replace('.', ',')} €.`;
+
+  return {
+    ...mealPlan,
+    weekSummary: cleanSummary,
+    estimatedTotalEur: effectiveTotalEur,
+    days: updatedDays,
+  };
+}

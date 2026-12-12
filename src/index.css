@@ -131,14 +131,19 @@
   color: var(--sk-ink);
 }
 
-:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#120F14\] { background-color: var(--sk-bg-base) !important; }
-:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#140F17\] { background-color: var(--sk-bg-base) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#120F14\],
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#140F17\],
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#151018\] { background-color: var(--sk-bg-base) !important; }
 :root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#120F14\]\/45 { background-color: color-mix(in srgb, var(--sk-bg-base) 45%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#120F14\]\/70 { background-color: color-mix(in srgb, var(--sk-bg-base) 70%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#120F14\]\/80 { background-color: color-mix(in srgb, var(--sk-bg-base) 80%, transparent) !important; }
 :root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#120F14\]\/85 { background-color: color-mix(in srgb, var(--sk-bg-base) 85%, transparent) !important; }
 :root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#120F14\]\/95 { background-color: color-mix(in srgb, var(--sk-bg-base) 95%, transparent) !important; }
 
 :root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#161119\],
 :root[data-theme]:not([data-theme="bordeaux"]) .hover\:bg-\[\#161119\]:hover { background-color: var(--sk-bg-deep) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#161119\]\/70 { background-color: color-mix(in srgb, var(--sk-bg-deep) 70%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#161119\]\/80 { background-color: color-mix(in srgb, var(--sk-bg-deep) 80%, transparent) !important; }
 :root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#161119\]\/95 { background-color: color-mix(in srgb, var(--sk-bg-deep) 95%, transparent) !important; }
 
 :root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#18121B\],
@@ -151,13 +156,17 @@
 :root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#1F1823\],
 :root[data-theme]:not([data-theme="bordeaux"]) .hover\:bg-\[\#1D1620\]:hover { background-color: var(--sk-bg-card) !important; }
 :root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#1D1620\]\/65 { background-color: color-mix(in srgb, var(--sk-bg-card) 65%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#1D1620\]\/80 { background-color: color-mix(in srgb, var(--sk-bg-card) 80%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .to-\[\#1D1620\] { --tw-gradient-to: var(--sk-bg-card) !important; }
 
 :root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#241B28\],
 :root[data-theme]:not([data-theme="bordeaux"]) .active\:bg-\[\#241B28\]:active,
 :root[data-theme]:not([data-theme="bordeaux"]) .hover\:bg-\[\#241B28\]:hover { background-color: var(--sk-bg-elev) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#241B28\]\/60 { background-color: color-mix(in srgb, var(--sk-bg-elev) 60%, transparent) !important; }
 :root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#241B28\]\/90 { background-color: color-mix(in srgb, var(--sk-bg-elev) 90%, transparent) !important; }
 :root[data-theme]:not([data-theme="bordeaux"]) .hover\:bg-\[\#241B28\]\/60:hover { background-color: color-mix(in srgb, var(--sk-bg-elev) 60%, transparent) !important; }
 :root[data-theme]:not([data-theme="bordeaux"]) .hover\:bg-\[\#241B28\]\/70:hover { background-color: color-mix(in srgb, var(--sk-bg-elev) 70%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .from-\[\#241B28\] { --tw-gradient-from: var(--sk-bg-elev) !important; }
 
 :root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#2A1E2E\],
 :root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#2B2130\],
@@ -179,6 +188,9 @@
 :root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#6D214F\]\/60 { background-color: color-mix(in srgb, var(--sk-accent-deep) 60%, transparent) !important; }
 
 :root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#C94B82\] { background-color: var(--sk-accent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#C94B82\]\/10 { background-color: color-mix(in srgb, var(--sk-accent) 10%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#C94B82\]\/12 { background-color: color-mix(in srgb, var(--sk-accent) 12%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#C94B82\]\/15 { background-color: color-mix(in srgb, var(--sk-accent) 15%, transparent) !important; }
 :root[data-theme]:not([data-theme="bordeaux"]) .hover\:bg-\[\#d65a90\]:hover,
 :root[data-theme]:not([data-theme="bordeaux"]) .hover\:bg-\[\#B63E73\]:hover { background-color: var(--sk-accent-hover) !important; }
 :root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#DE6B9C\]\/90 { background-color: color-mix(in srgb, var(--sk-accent-soft) 90%, transparent) !important; }
@@ -221,24 +233,24 @@
 :root[data-theme]:not([data-theme="bordeaux"]) .hover\:border-\[\#DE6B9C\]\/65:hover { border-color: color-mix(in srgb, var(--sk-accent-soft) 65%, transparent) !important; }
 
 :root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/\[0\.06\],
-:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/6 { border-color: color-mix(in srgb, var(--sk-ink) 8%, transparent) !important; }
-:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/\[0\.07\] { border-color: color-mix(in srgb, var(--sk-ink) 9%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/6 { border-color: color-mix(in srgb, var(--sk-ink) 10%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/\[0\.07\] { border-color: color-mix(in srgb, var(--sk-ink) 11%, transparent) !important; }
 :root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/\[0\.08\],
-:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/8 { border-color: color-mix(in srgb, var(--sk-ink) 10%, transparent) !important; }
-:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/10 { border-color: color-mix(in srgb, var(--sk-ink) 12%, transparent) !important; }
-:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/12 { border-color: color-mix(in srgb, var(--sk-ink) 15%, transparent) !important; }
-:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/14 { border-color: color-mix(in srgb, var(--sk-ink) 17%, transparent) !important; }
-:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/15 { border-color: color-mix(in srgb, var(--sk-ink) 18%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/8 { border-color: color-mix(in srgb, var(--sk-ink) 12%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/10 { border-color: color-mix(in srgb, var(--sk-ink) 14%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/12 { border-color: color-mix(in srgb, var(--sk-ink) 16%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/14 { border-color: color-mix(in srgb, var(--sk-ink) 18%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/15 { border-color: color-mix(in srgb, var(--sk-ink) 20%, transparent) !important; }
 :root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/20,
-:root[data-theme]:not([data-theme="bordeaux"]) .hover\:border-\[\#F5EFF3\]\/20:hover { border-color: color-mix(in srgb, var(--sk-ink) 22%, transparent) !important; }
-:root[data-theme]:not([data-theme="bordeaux"]) .hover\:border-\[\#F5EFF3\]\/22:hover { border-color: color-mix(in srgb, var(--sk-ink) 24%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:border-\[\#F5EFF3\]\/20:hover { border-color: color-mix(in srgb, var(--sk-ink) 24%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:border-\[\#F5EFF3\]\/22:hover { border-color: color-mix(in srgb, var(--sk-ink) 26%, transparent) !important; }
 :root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/25,
-:root[data-theme]:not([data-theme="bordeaux"]) .hover\:border-\[\#F5EFF3\]\/25:hover { border-color: color-mix(in srgb, var(--sk-ink) 27%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .hover\:border-\[\#F5EFF3\]\/25:hover { border-color: color-mix(in srgb, var(--sk-ink) 28%, transparent) !important; }
 :root[data-theme]:not([data-theme="bordeaux"]) .border-\[\#F5EFF3\]\/30 { border-color: color-mix(in srgb, var(--sk-ink) 32%, transparent) !important; }
 :root[data-theme]:not([data-theme="bordeaux"]) .divide-\[\#F5EFF3\]\/\[0\.06\] > :not(:last-child),
 :root[data-theme]:not([data-theme="bordeaux"]) .divide-\[\#F5EFF3\]\/\[0\.07\] > :not(:last-child),
 :root[data-theme]:not([data-theme="bordeaux"]) .divide-\[\#F5EFF3\]\/\[0\.08\] > :not(:last-child),
-:root[data-theme]:not([data-theme="bordeaux"]) .divide-\[\#F5EFF3\]\/8 > :not(:last-child) { border-color: color-mix(in srgb, var(--sk-ink) 10%, transparent) !important; }
+:root[data-theme]:not([data-theme="bordeaux"]) .divide-\[\#F5EFF3\]\/8 > :not(:last-child) { border-color: color-mix(in srgb, var(--sk-ink) 11%, transparent) !important; }
 
 /* Light theme readability & button ink contrast */
 :root[data-theme="light"] .bg-\[\#6D214F\],
@@ -250,27 +262,44 @@
 }
 :root[data-theme="light"] .bg-\[\#6D214F\] *,
 :root[data-theme="light"] .bg-\[\#C94B82\] * {
-  color: #ffffff;
+  color: #ffffff !important;
 }
 :root[data-theme="light"] .bg-\[\#6D214F\]\/15,
 :root[data-theme="light"] .bg-\[\#6D214F\]\/25,
 :root[data-theme="light"] .bg-\[\#6D214F\]\/30,
-:root[data-theme="light"] .bg-\[\#6D214F\]\/35 {
+:root[data-theme="light"] .bg-\[\#6D214F\]\/35,
+:root[data-theme="light"] .bg-\[\#6D214F\]\/60 {
   color: var(--sk-ink) !important;
+}
+:root[data-theme="light"] .bg-\[\#6D214F\]\/60 svg {
+  color: var(--sk-accent-soft) !important;
 }
 :root[data-theme="light"] .bg-\[\#6D214F\]\/15 *,
 :root[data-theme="light"] .bg-\[\#6D214F\]\/25 *,
 :root[data-theme="light"] .bg-\[\#6D214F\]\/30 *,
-:root[data-theme="light"] .bg-\[\#6D214F\]\/35 * {
+:root[data-theme]:not([data-theme="bordeaux"]) .bg-\[\#6D214F\]\/35 * {
   color: inherit;
 }
-:root[data-theme="light"] .text-\[\#6EC494\] { color: #1a7a4a !important; }
+:root[data-theme="light"] .text-\[\#6EC494\] { color: #166e42 !important; }
 :root[data-theme="light"] .text-\[\#E4B45C\],
-:root[data-theme="light"] .text-\[\#F0CE86\] { color: #996209 !important; }
+:root[data-theme="light"] .text-\[\#F0CE86\] { color: #8c5705 !important; }
 :root[data-theme="light"] .text-\[\#E66A6A\],
-:root[data-theme="light"] .text-\[\#F5B5B5\] { color: #b82934 !important; }
-:root[data-theme="light"] .text-\[\#90C2F0\] { color: #1d5fa3 !important; }
-:root[data-theme="light"] .text-\[\#9CE3B8\] { color: #176c41 !important; }
+:root[data-theme="light"] .text-\[\#F5B5B5\] { color: #a8202c !important; }
+:root[data-theme="light"] .text-\[\#90C2F0\] { color: #185596 !important; }
+:root[data-theme="light"] .text-\[\#9CE3B8\] { color: #14633a !important; }
+:root[data-theme="light"] .text-\[\#F092BA\] { color: #942357 !important; }
+:root[data-theme="light"] .text-\[\#A5B4FC\] { color: #3f47b8 !important; }
+:root[data-theme="light"] .bg-\[\#6EC494\] { background-color: #1a7a4a !important; color: #ffffff !important; }
+:root[data-theme="light"] .bg-\[\#6EC494\] svg { color: #ffffff !important; }
+:root[data-theme="light"] .bg-\[\#1D1620\] { box-shadow: 0 1px 2px rgba(30, 23, 32, 0.04); }
+
+.scrollbar-none {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
@@ -294,6 +323,13 @@ details > summary::before {
 
 details[open] > summary::before {
   content: "▾";
+}
+
+@media print {
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
