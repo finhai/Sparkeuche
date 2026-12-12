@@ -244,9 +244,9 @@ def upsert_catalog_entry(
             """
             INSERT INTO product_catalog (
                 ean, match_key, name, brand, quantity_label, category, packaging,
-                store, default_shelf_life_days, image_url, image_source, verified, use_count
+                store, default_shelf_life_days, image_url, image_source, verified, use_count, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, datetime('now', 'localtime'), datetime('now', 'localtime'))
             """,
             (
                 clean_ean,

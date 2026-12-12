@@ -327,7 +327,11 @@ def fetch_weekly_offers(
                     ",".join(sources_used) or "-",
                 )
                 if saved > 0 and dedup_errors:
-                    notes.append("; ".join(dedup_errors)[:160])
+                    custom_errs = [e for e in dedup_errors if e.startswith("Eigene URL")]
+                    if custom_errs:
+                        notes.append("; ".join(custom_errs)[:160])
+                    else:
+                        logger.debug("[offers] %s: Nebenquellen-Hinweise ignoriert (%s)", store, "; ".join(dedup_errors))
                 is_go_asia = store.strip().lower().replace(" ", "").replace("-", "") == "goasia"
                 if saved == 0 and is_go_asia and not notes:
                     notes.append(

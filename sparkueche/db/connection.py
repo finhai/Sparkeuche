@@ -364,6 +364,98 @@ def _table_columns(conn: sqlite3.Connection, table_name: str) -> set[str]:
     return {str(r["name"]) for r in rows}
 
 
+def _table_column_info(conn: sqlite3.Connection, table_name: str) -> dict[str, sqlite3.Row]:
+    rows = conn.execute(f"PRAGMA table_info({table_name})").fetchall()
+    return {str(r["name"]): r for r in rows}
+
+
+def _migrate_legacy_offers_table(conn: sqlite3.Connection) -> None:
+    """Baut die offers-Tabelle neu auf, falls Alt-Datenbanken NOT NULL-Spalten ohne DEFAULT haben."""
+    info = _table_column_info(conn, "offers")
+    if not info:
+        return
+    expected_defaults: tuple[tuple[str, str], ...] = (
+        ("price", "0.0"),
+        ("unit", "''"),
+        ("base_price", "''"),
+        ("valid_from", "''"),
+        ("valid_until", "''"),
+        ("sale_label", "''"),
+        ("note", "''"),
+        ("tags_json", "'[]'"),
+        ("offer_category", "'Kochen'"),
+        ("image_url", "''"),
+        ("week_key", "''"),
+        ("created_at", "datetime('now', 'localtime')"),
+    )
+    needs_rebuild = "created_at" not in info
+    if not needs_rebuild:
+        for col, _default_expr in expected_defaults:
+            col_row = info.get(col)
+            if col_row is None or (int(col_row["notnull"] or 0) == 1 and col_row["dflt_value"] is None):
+                needs_rebuild = True
+                break
+    if not needs_rebuild:
+        return
+
+    existing_cols = set(info.keys())
+    select_exprs: list[str] = [
+        "id" if "id" in existing_cols else "NULL AS id",
+        "COALESCE(store, 'Unbekannt')" if "store" in existing_cols else "'Unbekannt'",
+        "COALESCE(product, '')" if "product" in existing_cols else "''",
+    ]
+    for col, default_expr in expected_defaults:
+        if col == "created_at":
+            if col in existing_cols:
+                select_exprs.append("COALESCE(NULLIF(created_at, ''), datetime('now', 'localtime'))")
+            else:
+                select_exprs.append("datetime('now', 'localtime')")
+        elif col == "price":
+            select_exprs.append("COALESCE(price, 0.0)" if col in existing_cols else "0.0")
+        else:
+            select_exprs.append(f"COALESCE({col}, {default_expr})" if col in existing_cols else default_expr)
+    # Insert original_price right after price to match offers_v2 column order
+    orig_expr = "original_price" if "original_price" in existing_cols else "NULL"
+    select_exprs.insert(4, orig_expr)
+
+    conn.execute("DROP TABLE IF EXISTS offers_v2")
+    conn.execute(
+        """
+        CREATE TABLE offers_v2 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            store TEXT NOT NULL,
+            product TEXT NOT NULL,
+            price REAL NOT NULL DEFAULT 0.0,
+            original_price REAL,
+            unit TEXT NOT NULL DEFAULT '',
+            base_price TEXT NOT NULL DEFAULT '',
+            valid_from TEXT NOT NULL DEFAULT '',
+            valid_until TEXT NOT NULL DEFAULT '',
+            sale_label TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            offer_category TEXT NOT NULL DEFAULT 'Kochen',
+            image_url TEXT NOT NULL DEFAULT '',
+            week_key TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+        )
+        """
+    )
+    conn.execute(
+        f"""
+        INSERT INTO offers_v2 (
+            id, store, product, price, original_price, unit, base_price,
+            valid_from, valid_until, sale_label, note, tags_json,
+            offer_category, image_url, week_key, created_at
+        )
+        SELECT {", ".join(select_exprs)}
+        FROM offers
+        """
+    )
+    conn.execute("DROP TABLE offers")
+    conn.execute("ALTER TABLE offers_v2 RENAME TO offers")
+
+
 def _migrate_legacy_tables(conn: sqlite3.Connection) -> None:
     """Ergänzt user_id zerstörungsfrei in älteren Einzelbenutzer-Datenbanken (alle Altdaten -> Konto 1)."""
     for table in _USER_SCOPED_ID_TABLES:
@@ -450,6 +542,8 @@ def _migrate_legacy_tables(conn: sqlite3.Connection) -> None:
         if cols and col_name not in cols:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")
             cols.add(col_name)
+
+    _migrate_legacy_offers_table(conn)
 
 
 def seed_user_defaults(user_id: int, conn: sqlite3.Connection) -> None:

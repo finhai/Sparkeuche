@@ -183,16 +183,16 @@ def record_signal(
     with get_connection(db_path) as conn:
         conn.execute(
             """
-            INSERT INTO preference_signals (user_id, signal_type, target_key, target_label, numeric_value)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO preference_signals (user_id, signal_type, target_key, target_label, numeric_value, created_at)
+            VALUES (?, ?, ?, ?, ?, datetime('now', 'utc'))
             """,
             (uid, stype, tkey, label, num),
         )
         if clean_cuisine and len(clean_cuisine) >= 2 and stype in ("dish_cooked", "dish_planned"):
             conn.execute(
                 """
-                INSERT INTO preference_signals (user_id, signal_type, target_key, target_label, numeric_value)
-                VALUES (?, 'cuisine_used', ?, ?, NULL)
+                INSERT INTO preference_signals (user_id, signal_type, target_key, target_label, numeric_value, created_at)
+                VALUES (?, 'cuisine_used', ?, ?, NULL, datetime('now', 'utc'))
                 """,
                 (uid, _norm_key(clean_cuisine), clean_cuisine),
             )

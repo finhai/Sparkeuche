@@ -23,6 +23,8 @@ interface KaufdaBrochureSummary {
   publisherName: string;
   title: string;
   pageCount: number;
+  lat?: number;
+  lng?: number;
 }
 
 const geoCache = new Map<string, { expiresAt: number; point: GeoPoint }>();
@@ -30,6 +32,21 @@ const locationBrochuresCache = new Map<
   string,
   { expiresAt: number; brochures: KaufdaBrochureSummary[] }
 >();
+const ringBrochuresCache = new Map<
+  string,
+  { expiresAt: number; nextIdx: number; brochures: KaufdaBrochureSummary[] }
+>();
+
+const NEARBY_RING_OFFSETS: ReadonlyArray<readonly [number, number]> = [
+  [0.0, -0.03],
+  [0.0, 0.03],
+  [0.035, 0.0],
+  [-0.035, 0.0],
+  [0.045, -0.045],
+  [0.045, 0.045],
+  [-0.045, -0.045],
+  [-0.045, 0.045],
+];
 
 // Fallback coordinates by leading German PLZ digit in case geocoding is temporarily unavailable
 const PLZ_DIGIT_FALLBACK: Record<string, GeoPoint> = {
@@ -150,21 +167,17 @@ export function kaufdaPublisherMatchesStore(
   return pLow === sLow || pLow.startsWith(`${sLow} `);
 }
 
-async function getKaufdaBrochuresNear(
-  zipCode: string,
-  coords: GeoPoint,
+async function fetchKaufdaBrochuresAtPoint(
+  lat: number,
+  lng: number,
+  maxPages: number,
   signal?: AbortSignal
 ): Promise<KaufdaBrochureSummary[]> {
-  const cached = locationBrochuresCache.get(zipCode);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.brochures;
-  }
-
   const brochures: KaufdaBrochureSummary[] = [];
   const seenIds = new Set<string>();
-  for (let page = 0; page < 2; page += 1) {
+  for (let page = 0; page < maxPages; page += 1) {
     if (signal?.aborted) break;
-    const url = `https://content-viewer-be.kaufda.de/v1/brochures/byLocation?lat=${coords.lat.toFixed(4)}&lng=${coords.lng.toFixed(4)}&size=100&page=${page}`;
+    const url = `https://content-viewer-be.kaufda.de/v1/brochures/byLocation?lat=${lat.toFixed(4)}&lng=${lng.toFixed(4)}&size=100&page=${page}`;
     const res = await safeFetchResponse(url, getKaufdaHeaders(), 8000, signal);
     if (res.status < 200 || res.status >= 300 || !res.text) break;
     try {
@@ -183,6 +196,8 @@ async function getKaufdaBrochuresNear(
           publisherName,
           title: String(c.title || '').trim(),
           pageCount: typeof c.pageCount === 'number' ? c.pageCount : 40,
+          lat,
+          lng,
         });
       }
       if (items.length < 100) break;
@@ -190,7 +205,20 @@ async function getKaufdaBrochuresNear(
       break;
     }
   }
+  return brochures;
+}
 
+async function getKaufdaBrochuresNear(
+  zipCode: string,
+  coords: GeoPoint,
+  signal?: AbortSignal
+): Promise<KaufdaBrochureSummary[]> {
+  const cached = locationBrochuresCache.get(zipCode);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.brochures;
+  }
+
+  const brochures = await fetchKaufdaBrochuresAtPoint(coords.lat, coords.lng, 2, signal);
   if (brochures.length > 0) {
     locationBrochuresCache.set(zipCode, {
       expiresAt: Date.now() + BROCHURE_CACHE_TTL_MS,
@@ -198,6 +226,62 @@ async function getKaufdaBrochuresNear(
     });
   }
   return brochures;
+}
+
+async function getKaufdaBrochuresInNearbyRing(
+  zipCode: string,
+  coords: GeoPoint,
+  store: string,
+  searchQuery = '',
+  signal?: AbortSignal
+): Promise<KaufdaBrochureSummary[]> {
+  const cached = ringBrochuresCache.get(zipCode);
+  let nextIdx = 0;
+  let ringBrochures: KaufdaBrochureSummary[] = [];
+  if (cached && cached.expiresAt > Date.now()) {
+    nextIdx = cached.nextIdx;
+    ringBrochures = [...cached.brochures];
+  }
+
+  let matched = ringBrochures.filter((b) =>
+    kaufdaPublisherMatchesStore(store, b.publisherName, searchQuery)
+  );
+  if (matched.length > 0 || nextIdx >= NEARBY_RING_OFFSETS.length) {
+    return matched;
+  }
+
+  const seenIds = new Set(ringBrochures.map((b) => b.id));
+  while (nextIdx < NEARBY_RING_OFFSETS.length) {
+    if (signal?.aborted) break;
+    const [dLat, dLng] = NEARBY_RING_OFFSETS[nextIdx];
+    nextIdx += 1;
+    const pointItems = await fetchKaufdaBrochuresAtPoint(
+      coords.lat + dLat,
+      coords.lng + dLng,
+      1,
+      signal
+    );
+    if (pointItems.length === 0 && ringBrochures.length === 0 && nextIdx === 1) {
+      break;
+    }
+    for (const b of pointItems) {
+      if (!seenIds.has(b.id)) {
+        seenIds.add(b.id);
+        ringBrochures.push(b);
+      }
+    }
+    matched = ringBrochures.filter((b) =>
+      kaufdaPublisherMatchesStore(store, b.publisherName, searchQuery)
+    );
+    if (matched.length > 0) break;
+  }
+
+  ringBrochuresCache.set(zipCode, {
+    expiresAt: Date.now() + BROCHURE_CACHE_TTL_MS,
+    nextIdx,
+    brochures: ringBrochures,
+  });
+  return matched;
 }
 
 async function getFallbackBrochuresFromStorePage(
@@ -242,6 +326,7 @@ async function getFallbackBrochuresFromStorePage(
               publisher?: { name?: string };
               brochures?: {
                 viewer?: Array<{ contentId?: string; id?: string | number; title?: string }>;
+                others?: Array<{ contentId?: string; id?: string | number; title?: string }>;
               };
             };
           };
@@ -252,9 +337,11 @@ async function getFallbackBrochuresFromStorePage(
       if (!pubName || !kaufdaPublisherMatchesStore(store, pubName, searchQuery)) continue;
 
       const viewer = Array.isArray(pi?.brochures?.viewer) ? pi.brochures.viewer : [];
+      const others = Array.isArray(pi?.brochures?.others) ? pi.brochures.others : [];
+      const candidates = viewer.length > 0 ? viewer : others;
       const out: KaufdaBrochureSummary[] = [];
-      for (const b of viewer) {
-        const cid = String(b.contentId || '').trim();
+      for (const b of candidates) {
+        const cid = String(b.contentId || b.id || '').trim();
         if (!cid) continue;
         out.push({
           id: cid,
@@ -406,6 +493,16 @@ export const kaufdaAdapter: OfferSourceAdapter = {
       );
 
       if (matchedBrochures.length === 0) {
+        matchedBrochures = await getKaufdaBrochuresInNearbyRing(
+          ctx.zipCode,
+          coords,
+          ctx.store,
+          searchQuery,
+          ctx.signal
+        );
+      }
+
+      if (matchedBrochures.length === 0) {
         matchedBrochures = await getFallbackBrochuresFromStorePage(ctx.store, searchQuery, ctx.signal);
       }
 
@@ -426,11 +523,13 @@ export const kaufdaAdapter: OfferSourceAdapter = {
 
       for (const brochure of matchedBrochures.slice(0, 3)) {
         if (ctx.signal?.aborted || collected.length >= ctx.cap) break;
+        const bLat = brochure.lat ?? coords.lat;
+        const bLng = brochure.lng ?? coords.lng;
 
         for (let pageStart = 0; pageStart < 60; pageStart += 40) {
           if (ctx.signal?.aborted || collected.length >= ctx.cap) break;
           const pageEnd = pageStart + 39;
-          const url = `https://content-viewer-be.kaufda.de/v1/brochures/${encodeURIComponent(brochure.id)}/pages?lat=${coords.lat.toFixed(4)}&lng=${coords.lng.toFixed(4)}&pageStart=${pageStart}&pageEnd=${pageEnd}`;
+          const url = `https://content-viewer-be.kaufda.de/v1/brochures/${encodeURIComponent(brochure.id)}/pages?lat=${bLat.toFixed(4)}&lng=${bLng.toFixed(4)}&pageStart=${pageStart}&pageEnd=${pageEnd}`;
           const res = await safeFetchResponse(url, getKaufdaHeaders(), 8500, ctx.signal);
           if (res.status < 200 || res.status >= 300 || !res.text) break;
 

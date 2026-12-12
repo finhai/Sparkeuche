@@ -24,8 +24,8 @@ def enqueue_scan(
     with get_connection(db_path) as conn:
         cur = conn.execute(
             """
-            INSERT INTO scan_inbox (user_id, scan_type, source_label, payload_json, cooking_total_eur, snacks_total_eur, other_food_total_eur, excluded_note)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO scan_inbox (user_id, scan_type, source_label, payload_json, cooking_total_eur, snacks_total_eur, other_food_total_eur, excluded_note, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
             """,
             (
                 int(user_id),

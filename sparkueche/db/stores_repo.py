@@ -120,7 +120,7 @@ def upsert_custom_store(
             )
         else:
             cur = conn.execute(
-                "INSERT INTO custom_stores (name, flyer_url, search_query, enabled) VALUES (?, ?, ?, ?)",
+                "INSERT INTO custom_stores (name, flyer_url, search_query, enabled, created_at) VALUES (?, ?, ?, ?, datetime('now', 'localtime'))",
                 (clean_name, clean_url, clean_query, enabled_int),
             )
             store_id = int(cur.lastrowid)
@@ -163,6 +163,7 @@ def save_last_offer_fetch_report(
                     "pagesFetched": r.get("pagesFetched", 0),
                     "imagesCached": r.get("imagesCached", 0),
                     "truncated": bool(r.get("truncated", False)),
+                    "status": r.get("status", ""),
                     "error": str(r.get("error") or "")[:80],
                     "note": str(r.get("note") or "")[:80],
                 }

@@ -258,6 +258,7 @@ def test_offer_sources_keys_fallbacks_and_error_preservation(monkeypatch, tmp_pa
     # 1. Marktguru sends default web keys and refreshes on 401
     seen_calls: list[tuple[str, dict[str, str]]] = []
     marktguru._CACHED_WEB_KEYS = None
+    marktguru._ADVERTISERS_CACHE.clear()
     monkeypatch.delenv("MARKTGURU_CLIENT_KEY", raising=False)
     monkeypatch.delenv("MARKTGURU_API_KEY", raising=False)
 
@@ -295,6 +296,40 @@ def test_offer_sources_keys_fallbacks_and_error_preservation(monkeypatch, tmp_pa
     assert len(mg_items) == 1
     assert mg_items[0]["product"] == "Bio Hafermilch"
     assert mg_meta["error"] == ""
+
+    # 1b. Marktguru advertiser-ID lookup excludes non-grocery chains
+    assert marktguru._advertiser_matches("Edeka", "EDEKA Foodservice") is False
+    assert marktguru._advertiser_matches("Rewe", "REWE Reisen") is False
+    assert marktguru._advertiser_matches("Rewe", "REWE Center") is True
+    marktguru._ADVERTISERS_CACHE.clear()
+
+    def fake_mg_adv_status(url: str, **_kw):
+        if "/api/v1/advertisers" in url:
+            return {
+                "results": [
+                    {"id": 999, "type": "retailer", "data": {"name": "EDEKA Foodservice"}},
+                    {"id": 42, "type": "retailer", "data": {"name": "EDEKA"}},
+                ]
+            }, 200, ""
+        if "advertiserId=42" in url:
+            return {
+                "results": [
+                    {
+                        "id": 9002,
+                        "product": {"name": "San Fabio Olivenöl"},
+                        "price": 4.49,
+                        "unit": "500 ml",
+                    }
+                ],
+                "totalResults": 1,
+            }, 200, ""
+        return {"results": [], "totalResults": 0}, 200, ""
+
+    monkeypatch.setattr(marktguru, "safe_http_get_json_status", fake_mg_adv_status)
+    edeka_items, edeka_meta = marktguru.fetch_with_meta("Edeka", zip_code="85635")
+    assert len(edeka_items) == 1
+    assert edeka_items[0]["product"] == "San Fabio Olivenöl"
+    assert edeka_meta["error"] == ""
 
     # 2. Penny embedded __NEXT_DATA__ JSON extraction fallback
     next_html = (
@@ -363,6 +398,7 @@ def test_offer_sources_keys_fallbacks_and_error_preservation(monkeypatch, tmp_pa
 
     # 3c. KaufDA live {"contents": [{"offers": [...]}]} parsing & null-safe __NEXT_DATA__
     kaufda._BROCHURES_CACHE.clear()
+    kaufda._RING_OFFSET_CACHE.clear()
     kaufda._GEO_CACHE["85635"] = (9999999999.0, (48.0202, 11.7385))
 
     def fake_kd_json(url: str, **_kw):
@@ -438,6 +474,49 @@ def test_offer_sources_keys_fallbacks_and_error_preservation(monkeypatch, tmp_pa
     assert kd_meta["pages_fetched"] == 1
     assert kaufda._get_fallback_brochures_from_store_page("NullStore") == []
 
+    # 3d. KaufDA nearby-ring lookup resolves REWE when PLZ center omits it
+    kaufda._BROCHURES_CACHE.clear()
+    kaufda._RING_OFFSET_CACHE.clear()
+
+    def fake_kd_ring_json(url: str, **_kw):
+        if "byLocation" in url and "lng=11.7085" in url:
+            return {
+                "contents": [
+                    {
+                        "content": {
+                            "id": "kd-rewe-ring",
+                            "title": "REWE Region",
+                            "pageCount": 28,
+                            "publisher": {"name": "REWE"},
+                        }
+                    }
+                ]
+            }, 200, ""
+        if "byLocation" in url:
+            return {"contents": []}, 200, ""
+        if "/brochures/kd-rewe-ring/pages" in url and "lng=11.7085" in url:
+            return {
+                "contents": [
+                    {
+                        "offers": [
+                            {
+                                "content": {
+                                    "products": [{"name": "Ja! Haferdrink", "description": [{"paragraph": "1 l"}]}],
+                                    "deals": [{"type": "SALES_PRICE", "min": 0.99}],
+                                }
+                            }
+                        ]
+                    }
+                ]
+            }, 200, ""
+        return {}, 404, "HTTP 404"
+
+    monkeypatch.setattr(kaufda, "safe_http_get_json_status", fake_kd_ring_json)
+    ring_items, ring_meta = kaufda.fetch_with_meta("Rewe", zip_code="85635")
+    assert len(ring_items) == 1
+    assert ring_items[0]["product"] == "Ja! Haferdrink"
+    assert ring_meta["pages_fetched"] == 1
+
     # 4. Engine preserves existing offers if all sources return errors
     db_file = tmp_path / "offers_preserve.db"
     init_db(db_file)
@@ -503,6 +582,30 @@ def test_offer_sources_keys_fallbacks_and_error_preservation(monkeypatch, tmp_pa
     assert iso_report["counts"]["Lidl"] == 1
     assert iso_report["storeReports"][0]["status"] == "ok"
     assert len(list_offers(store="Lidl", week_key=wk, db_path=db_file)) == 1
+
+    # 6. Benign secondary error (e.g. REWE direkt 403) does not pollute note when KaufDA succeeds
+    monkeypatch.setattr(
+        engine.marktguru,
+        "fetch_with_meta",
+        lambda *_a, **_kw: ([], {"pages_fetched": 0, "truncated": False, "error": ""}),
+    )
+    monkeypatch.setattr(engine.rewe_prospekt, "fetch_with_meta", lambda **_kw: ([], "REWE direkt: HTTP 403"))
+    monkeypatch.setattr(
+        engine.kaufda,
+        "fetch_with_meta",
+        lambda *_a, **_kw: (
+            [{"store": "Rewe", "product": "REWE Bio Karotten", "price": 1.29, "unit": "1 kg"}],
+            {"pages_fetched": 1, "truncated": False, "error": ""},
+        ),
+    )
+    rewe_report = engine.fetch_weekly_offers(
+        stores=["Rewe"],
+        use_llm_refiner=False,
+        cache_images=False,
+    )
+    assert rewe_report["counts"]["Rewe"] == 1
+    assert rewe_report["storeReports"][0]["status"] == "ok"
+    assert rewe_report["storeReports"][0]["note"] == ""
 
 
 class _noop_cm:

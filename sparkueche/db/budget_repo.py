@@ -209,8 +209,8 @@ def save_planned_recipe(
         cur = conn.execute(
             """
             INSERT INTO planned_recipes
-            (user_id, title, source_url, cook_date, priority, prep_time, servings, used_ingredients, missing_ingredients, notes, ingredients_json, steps_json, equipment_notes, original_recipe_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (user_id, title, source_url, cook_date, priority, prep_time, servings, used_ingredients, missing_ingredients, notes, ingredients_json, steps_json, equipment_notes, original_recipe_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
             """,
             (
                 int(user_id),
@@ -257,8 +257,8 @@ def log_cooked_recipe(
         cur = conn.execute(
             """
             INSERT INTO cooked_recipes
-            (user_id, title, source_url, used_ingredients_json, notes, prep_time, servings, ingredients_json, steps_json, equipment_notes, original_recipe_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (user_id, title, source_url, used_ingredients_json, notes, prep_time, servings, ingredients_json, steps_json, equipment_notes, original_recipe_json, cooked_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
             """,
             (
                 int(user_id),
@@ -309,7 +309,7 @@ def add_excluded_item(
         raise ValueError("Begriff darf nicht leer sein.")
     with get_connection(db_path) as conn:
         cur = conn.execute(
-            "INSERT INTO excluded_items (user_id, item_name, mode, snooze_until, max_per_week) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO excluded_items (user_id, item_name, mode, snooze_until, max_per_week, created_at) VALUES (?, ?, ?, ?, ?, datetime('now', 'localtime'))",
             (int(user_id), clean, mode, snooze_until.strip(), max(0, int(max_per_week))),
         )
         return int(cur.lastrowid)

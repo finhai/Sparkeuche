@@ -244,9 +244,9 @@ def create_cooked_component(
             INSERT INTO cooked_components (
                 user_id, name, kind, portions_total, portions_remaining,
                 volume_per_portion_ml, container_id, container_volume_ml, container_count,
-                storage, cooked_at, expires_at, suggested_bases_json, notes
+                storage, cooked_at, expires_at, suggested_bases_json, notes, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
             """,
             (
                 int(user_id),
@@ -410,9 +410,9 @@ def create_appliance(
             """
             INSERT INTO appliances (
                 user_id, name, category, brand, equipment_key,
-                confirmed, confidence, specs_json, notes
+                confirmed, confidence, specs_json, notes, added_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
             """,
             (
                 int(user_id),

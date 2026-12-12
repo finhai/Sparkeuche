@@ -30,6 +30,18 @@ _NEXT_DATA_RE = re.compile(
 _CACHE_LOCK = threading.Lock()
 _GEO_CACHE: dict[str, tuple[float, tuple[float, float]]] = {}
 _BROCHURES_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_RING_OFFSET_CACHE: dict[str, tuple[float, int, list[dict[str, Any]]]] = {}
+
+_NEARBY_RING_OFFSETS: tuple[tuple[float, float], ...] = (
+    (0.0, -0.03),
+    (0.0, 0.03),
+    (0.035, 0.0),
+    (-0.035, 0.0),
+    (0.045, -0.045),
+    (0.045, 0.045),
+    (-0.045, -0.045),
+    (-0.045, 0.045),
+)
 
 _PLZ_DIGIT_FALLBACK: dict[str, tuple[float, float]] = {
     "0": (51.0504, 13.7373),
@@ -153,17 +165,15 @@ def kaufda_publisher_matches_store(
     return p_low == s_low or p_low.startswith(f"{s_low} ")
 
 
-def _get_kaufda_brochures_near(zip_code: str, coords: tuple[float, float]) -> list[dict[str, Any]]:
-    now = time.time()
-    with _CACHE_LOCK:
-        cached = _BROCHURES_CACHE.get(zip_code)
-        if cached and cached[0] > now:
-            return cached[1]
-
+def _fetch_kaufda_brochures_at_point(
+    lat: float,
+    lng: float,
+    *,
+    max_pages: int = 2,
+) -> list[dict[str, Any]]:
     brochures: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
-    lat, lng = coords
-    for page in range(2):
+    for page in range(max_pages):
         url = (
             f"https://content-viewer-be.kaufda.de/v1/brochures/byLocation"
             f"?lat={lat:.4f}&lng={lng:.4f}&size=100&page={page}"
@@ -196,15 +206,78 @@ def _get_kaufda_brochures_near(zip_code: str, coords: tuple[float, float]) -> li
                     "publisher_name": pub_name,
                     "title": str(content.get("title") or "").strip(),
                     "page_count": int(page_count) if isinstance(page_count, (int, float)) else 40,
+                    "lat": lat,
+                    "lng": lng,
                 }
             )
         if len(items) < 100:
             break
+    return brochures
 
+
+def _get_kaufda_brochures_near(zip_code: str, coords: tuple[float, float]) -> list[dict[str, Any]]:
+    now = time.time()
+    with _CACHE_LOCK:
+        cached = _BROCHURES_CACHE.get(zip_code)
+        if cached and cached[0] > now:
+            return cached[1]
+
+    lat, lng = coords
+    brochures = _fetch_kaufda_brochures_at_point(lat, lng, max_pages=2)
     if brochures:
         with _CACHE_LOCK:
             _BROCHURES_CACHE[zip_code] = (now + _BROCHURE_TTL_S, brochures)
     return brochures
+
+
+def _get_kaufda_brochures_in_nearby_ring(
+    zip_code: str,
+    coords: tuple[float, float],
+    store: str,
+    search_query: str = "",
+) -> list[dict[str, Any]]:
+    """Sucht in benachbarten Umkreis-Koordinaten (~2–5 km), falls das PLZ-Zentrum keinen Treffer liefert."""
+    now = time.time()
+    with _CACHE_LOCK:
+        ring_entry = _RING_OFFSET_CACHE.get(zip_code)
+        if ring_entry and ring_entry[0] > now:
+            next_idx = ring_entry[1]
+            ring_brochures = list(ring_entry[2])
+        else:
+            next_idx = 0
+            ring_brochures = []
+
+    matched = [
+        b
+        for b in ring_brochures
+        if kaufda_publisher_matches_store(store, b["publisher_name"], search_query)
+    ]
+    if matched or next_idx >= len(_NEARBY_RING_OFFSETS):
+        return matched
+
+    seen_ids = {b["id"] for b in ring_brochures}
+    base_lat, base_lng = coords
+    while next_idx < len(_NEARBY_RING_OFFSETS):
+        d_lat, d_lng = _NEARBY_RING_OFFSETS[next_idx]
+        next_idx += 1
+        point_items = _fetch_kaufda_brochures_at_point(base_lat + d_lat, base_lng + d_lng, max_pages=1)
+        if not point_items and not ring_brochures and next_idx == 1:
+            break
+        for b in point_items:
+            if b["id"] not in seen_ids:
+                seen_ids.add(b["id"])
+                ring_brochures.append(b)
+        matched = [
+            b
+            for b in ring_brochures
+            if kaufda_publisher_matches_store(store, b["publisher_name"], search_query)
+        ]
+        if matched:
+            break
+
+    with _CACHE_LOCK:
+        _RING_OFFSET_CACHE[zip_code] = (now + _BROCHURE_TTL_S, next_idx, ring_brochures)
+    return matched
 
 
 def _get_fallback_brochures_from_store_page(
@@ -265,11 +338,15 @@ def _get_fallback_brochures_from_store_page(
             continue
         brochures_obj = pi.get("brochures") if isinstance(pi.get("brochures"), dict) else {}
         viewer = brochures_obj.get("viewer")
+        others = brochures_obj.get("others")
+        candidates = (
+            list(viewer) if isinstance(viewer, list) and viewer else (list(others) if isinstance(others, list) else [])
+        )
         out: list[dict[str, Any]] = []
-        for entry in viewer if isinstance(viewer, list) else []:
+        for entry in candidates:
             if not isinstance(entry, dict):
                 continue
-            cid = str(entry.get("contentId") or "").strip()
+            cid = str(entry.get("contentId") or entry.get("id") or "").strip()
             if not cid:
                 continue
             out.append(
@@ -566,6 +643,8 @@ def fetch_with_meta(
             if kaufda_publisher_matches_store(store, b["publisher_name"], search_query)
         ]
         if not matching:
+            matching = _get_kaufda_brochures_in_nearby_ring(plz, coords, store, search_query)
+        if not matching:
             matching = _get_fallback_brochures_from_store_page(store, search_query)
 
         if not matching:
@@ -575,10 +654,14 @@ def fetch_with_meta(
         for brochure in matching[:3]:
             if len(collected) >= cap:
                 break
+            b_coords = (
+                float(brochure.get("lat", coords[0])),
+                float(brochure.get("lng", coords[1])),
+            )
             offers, pages = _extract_offers_from_brochure_pages(
                 brochure["id"],
                 store,
-                coords,
+                b_coords,
                 cap - len(collected),
             )
             pages_fetched += pages

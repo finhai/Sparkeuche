@@ -189,9 +189,9 @@ def add_inventory_item(
             """
             INSERT INTO inventory (
                 user_id, name, quantity, amount, category, status, shelf_life_days, expires_at,
-                image_url, stock_json, storage_location, store, price_eur, tags_json, notes, barcode
+                image_url, stock_json, storage_location, store, price_eur, tags_json, notes, barcode, added_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
             """,
             (
                 int(user_id),

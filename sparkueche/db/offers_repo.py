@@ -135,9 +135,9 @@ def save_offers(
                 INSERT INTO offers (
                     store, product, price, original_price, unit, base_price,
                     valid_from, valid_until, sale_label, note, tags_json,
-                    offer_category, image_url, week_key
+                    offer_category, image_url, week_key, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
                 """,
                 (
                     store,
@@ -183,7 +183,7 @@ def clear_offers(*, store: str | None = None, db_path: str | Path | None = None)
 def save_meal_plan(plan_text: str, structured: dict[str, Any], *, user_id: int = 1, db_path: str | Path | None = None) -> int:
     with get_connection(db_path) as conn:
         cur = conn.execute(
-            "INSERT INTO meal_plans (user_id, plan_text, structured_json) VALUES (?, ?, ?)",
+            "INSERT INTO meal_plans (user_id, plan_text, structured_json, created_at) VALUES (?, ?, ?, datetime('now', 'localtime'))",
             (int(user_id), plan_text, json.dumps(structured, ensure_ascii=False)),
         )
         return int(cur.lastrowid)
@@ -249,9 +249,9 @@ def add_shopping_item(
             """
             INSERT INTO shopping_list (
                 user_id, item, base_item, store, category, offer_store,
-                offer_product, offer_price, image_url, priority, note, checked
+                offer_product, offer_price, image_url, priority, note, checked, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, datetime('now', 'localtime'))
             """,
             (
                 uid,

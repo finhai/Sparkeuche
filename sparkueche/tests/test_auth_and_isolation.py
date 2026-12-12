@@ -162,6 +162,52 @@ def test_legacy_single_user_migration() -> None:
         assert preferences_repo.get_equipment_map(user_id=2, db_path=db)["Wok"] is False
 
 
+def test_legacy_offers_created_at_migration() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        db = Path(td) / "legacy_offers.db"
+        with sqlite3.connect(str(db)) as conn:
+            conn.executescript(
+                """
+                CREATE TABLE offers (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    store TEXT NOT NULL,
+                    product TEXT NOT NULL,
+                    price REAL NOT NULL,
+                    original_price REAL,
+                    unit TEXT DEFAULT '',
+                    base_price TEXT DEFAULT '',
+                    valid_from TEXT DEFAULT '',
+                    valid_until TEXT DEFAULT '',
+                    sale_label TEXT DEFAULT '',
+                    offer_category TEXT DEFAULT '',
+                    week_key TEXT DEFAULT '',
+                    image_url TEXT DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+                INSERT INTO offers (store, product, price, week_key, created_at)
+                VALUES ('Penny', 'Alt-Nudeln', 0.89, '2026-W49', '2026-12-01 10:00:00');
+                """
+            )
+        reset_schema_cache()
+        init_db(db, force=True)
+
+        with get_connection(db) as conn:
+            cols = {r[1]: (r[3], r[4]) for r in conn.execute("PRAGMA table_info(offers)").fetchall()}
+            assert cols["created_at"][1] is not None
+            old_rows = conn.execute("SELECT product, created_at FROM offers").fetchall()
+            assert len(old_rows) == 1 and old_rows[0]["product"] == "Alt-Nudeln"
+
+        saved = offers_repo.save_offers(
+            [{"store": "Penny", "product": "Bio Hafermilch", "price": 1.19, "unit": "1 l"}],
+            week_key="2026-W50",
+            replace_store="Penny",
+            db_path=db,
+        )
+        assert saved == 1
+        rows = offers_repo.list_offers(store="Penny", week_key="2026-W50", db_path=db)
+        assert len(rows) == 1 and rows[0]["created_at"]
+
+
 def test_user_image_path_confinement() -> None:
     with tempfile.TemporaryDirectory() as td:
         root = Path(td) / "data"
