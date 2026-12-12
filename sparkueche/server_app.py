@@ -129,6 +129,7 @@ _AUTH_LIMITER = SlidingWindowRateLimiter(max_requests=20, window_seconds=300.0)
 _ICAL_LIMITER = SlidingWindowRateLimiter(max_requests=60, window_seconds=300.0)
 
 _SSE_LOCK = threading.Lock()
+_OFFER_FETCH_LOCK = threading.Lock()
 _SSE_SUBSCRIBERS: dict[int, set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[str]]]] = {}
 _MAX_SSE_PER_USER = 16
 
@@ -2022,18 +2023,27 @@ async def api_offers_fetch(body: OfferFetchBody, user: dict[str, Any] = Depends(
                     target_stores = [str(s).strip()[:60] for s in parsed[:50] if str(s).strip()]
             except ValueError:
                 target_stores = []
-    summary = await run_in_threadpool(
-        fetch_weekly_offers,
-        target_stores or None,
-        include_snacks=include_snacks,
-        include_non_food=include_non_food,
-        store_all_categories=True,
-        location_hint=prefs.location_hint,
-        postal_code=postal_code,
-        city=city,
-        rewe_market_id=rewe_market_id or config.DEFAULT_REWE_MARKET_ID,
-        custom_store_configs=custom_map,
-    )
+    if not _OFFER_FETCH_LOCK.acquire(blocking=False):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Der Angebotsabruf läuft bereits — bitte kurz warten, bis er abgeschlossen ist.",
+        )
+    try:
+        summary = await run_in_threadpool(
+            fetch_weekly_offers,
+            target_stores or None,
+            include_snacks=include_snacks,
+            include_non_food=include_non_food,
+            store_all_categories=True,
+            location_hint=prefs.location_hint,
+            postal_code=postal_code,
+            city=city,
+            rewe_market_id=rewe_market_id or config.DEFAULT_REWE_MARKET_ID,
+            custom_store_configs=custom_map,
+            bulk_mode=bool(body.fetchAllCatalog or len(target_stores) > 12),
+        )
+    finally:
+        _OFFER_FETCH_LOCK.release()
     stores_repo.save_last_offer_fetch_report(summary, user_id=uid)
     _notify_all_offers_changed("offers")
     return summary

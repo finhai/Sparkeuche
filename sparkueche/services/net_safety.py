@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import ipaddress
 import socket
+import ssl
+import threading
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlparse
@@ -12,6 +14,17 @@ from config import DATA_DIR
 
 ALLOWED_IMAGE_EXTENSIONS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
 DEFAULT_USER_AGENT = "SparKuecheLocal/1.0 (+http://sparkueche.local)"
+_SSL_LOCK = threading.Lock()
+_CACHED_SSL_CONTEXT: ssl.SSLContext | None = None
+
+
+def _get_ssl_context() -> ssl.SSLContext:
+    global _CACHED_SSL_CONTEXT
+    if _CACHED_SSL_CONTEXT is None:
+        with _SSL_LOCK:
+            if _CACHED_SSL_CONTEXT is None:
+                _CACHED_SSL_CONTEXT = ssl.create_default_context()
+    return _CACHED_SSL_CONTEXT
 
 
 def _is_forbidden_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -79,7 +92,8 @@ def safe_get(
         req_headers.update(headers)
 
     current_url = validate_public_http_url(url, allow_private=allow_private)
-    with httpx.Client(follow_redirects=False, timeout=timeout) as client:
+    ssl_ctx = _get_ssl_context()
+    with httpx.Client(follow_redirects=False, timeout=timeout, verify=ssl_ctx) as client:
         for _ in range(max_redirects + 1):
             with client.stream("GET", current_url, headers=req_headers) as resp:
                 if resp.status_code in (301, 302, 303, 307, 308):

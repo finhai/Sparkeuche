@@ -581,7 +581,7 @@ def search_product_photo_candidates(
     q_tokens = [tok for tok in q_clean.lower().split() if len(tok) > 2]
     if q_tokens:
         min_hits = 1 if len(q_tokens) == 1 else max(2, (len(q_tokens) + 1) // 2)
-        for offer in list_offers():
+        for offer in list_offers(limit=400):
             img = (offer.get("image_url") or "").strip()
             prod_low = str(offer.get("product") or "").lower()
             if not img or sum(1 for tok in q_tokens if tok in prod_low) < min_hits:
@@ -753,7 +753,12 @@ def cache_offer_image(label: str, url: str) -> str | None:
     try:
         from PIL import Image, ImageOps
 
+        Image.MAX_IMAGE_PIXELS = 25_000_000
         with Image.open(io.BytesIO(raw_bytes)) as raw_img:
+            if raw_img.width < 64 or raw_img.height < 64:
+                return None
+            if raw_img.width > 4096 or raw_img.height > 4096:
+                raw_img.draft("RGB", (768, 768))
             img = ImageOps.exif_transpose(raw_img)
             if img.width < 64 or img.height < 64:
                 return None

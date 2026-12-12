@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import logging
 import os
@@ -22,10 +23,10 @@ logger = logging.getLogger(__name__)
 
 def _default_image_cache_cap() -> int:
     try:
-        raw = int(os.getenv("SPARKUECHE_MAX_CACHED_IMAGES") or "1200")
+        raw = int(os.getenv("SPARKUECHE_MAX_CACHED_IMAGES") or "400")
     except ValueError:
-        raw = 1200
-    return max(0, min(2000, raw))
+        raw = 400
+    return max(0, min(1200, raw))
 
 
 def fetch_weekly_offers(
@@ -42,6 +43,7 @@ def fetch_weekly_offers(
     use_llm_refiner: bool = True,
     cache_images: bool = True,
     max_cached_images: int | None = None,
+    bulk_mode: bool | None = None,
     progress_cb: Callable[..., Any] | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
@@ -55,11 +57,18 @@ def fetch_weekly_offers(
             seen_stores.add(key)
             dedup_stores.append(name)
 
+    effective_bulk = bool(bulk_mode) if bulk_mode is not None else len(dedup_stores) > 12
     image_cap = (
         _default_image_cache_cap()
         if max_cached_images is None
-        else max(0, min(2000, int(max_cached_images)))
+        else max(0, min(1200, int(max_cached_images)))
     )
+    per_store_image_cap = (
+        max(16, image_cap // max(1, min(len(dedup_stores), 16))) if effective_bulk else image_cap
+    )
+    explicit_max_offers = (os.getenv("SPARKUECHE_MAX_OFFERS_PER_STORE") or "").strip()
+    bulk_offer_cap = None if explicit_max_offers else (240 if effective_bulk else None)
+
     custom_map = custom_store_configs or {}
     wk = current_week_key()
     summary: dict[str, Any] = {
@@ -81,6 +90,7 @@ def fetch_weekly_offers(
         flyer_url = str(cfg.get("flyer_url") or "").strip()
         search_query = str(cfg.get("search_query") or "").strip()
         collected: list[dict[str, Any]] = []
+        refined: list[dict[str, Any]] = []
         sources_used: list[str] = []
         pages_fetched = 0
         truncated = False
@@ -92,7 +102,7 @@ def fetch_weekly_offers(
                 web_items, web_note = custom_web.fetch_custom_url(
                     store,
                     flyer_url,
-                    use_llm_fallback=use_llm_refiner,
+                    use_llm_fallback=use_llm_refiner and not effective_bulk,
                     progress_cb=progress_cb,
                     cancel_check=cancel_check,
                 )
@@ -106,6 +116,7 @@ def fetch_weekly_offers(
                 store,
                 zip_code=postal_code,
                 search_query=search_query,
+                max_offers=bulk_offer_cap,
             )
             pages_fetched += int(mg_meta.get("pages_fetched") or 0)
             truncated = bool(mg_meta.get("truncated"))
@@ -125,7 +136,9 @@ def fetch_weekly_offers(
                     collected.extend(rewe_items)
                     sources_used.append("REWE direkt")
 
-            if not collected or (search_query and len(collected) < 3):
+            # Im Katalog-Massenabruf keine dutzenden langsamen Ollama-Fallbacks pro leerem Spezialmarkt erzwingen
+            allow_searxng_llm = (not effective_bulk) or bool(search_query)
+            if allow_searxng_llm and (not collected or (search_query and len(collected) < 3)):
                 sx_items = searxng_llm.fetch(
                     store,
                     location_hint=location_hint,
@@ -144,14 +157,15 @@ def fetch_weekly_offers(
                 collected,
                 include_snacks=True if store_all_categories else include_snacks,
                 include_non_food=True if store_all_categories else include_non_food,
-                use_llm=use_llm_refiner,
+                use_llm=use_llm_refiner and not effective_bulk,
                 progress_cb=progress_cb,
                 cancel_check=cancel_check,
             )
+            collected.clear()
             if cache_images:
                 missing_live_lookups = 0
                 for entry in refined:
-                    if cached_total >= image_cap:
+                    if cached_total >= image_cap or store_images >= per_store_image_cap:
                         break
                     raw_url = str(entry.get("image_url") or "").strip()
                     if raw_url.startswith(("http://", "https://")):
@@ -160,7 +174,7 @@ def fetch_weekly_offers(
                             entry["image_url"] = local_path
                             cached_total += 1
                             store_images += 1
-                    elif not raw_url and missing_live_lookups < 36:
+                    elif not effective_bulk and not raw_url and missing_live_lookups < 24:
                         missing_live_lookups += 1
                         resolved_path = resolve_missing_offer_image(
                             str(entry.get("product") or ""),
@@ -208,6 +222,10 @@ def fetch_weekly_offers(
                     "note": "",
                 }
             )
+        finally:
+            collected.clear()
+            refined.clear()
+            gc.collect()
     summary["cached_images"] = cached_total
     return summary
 

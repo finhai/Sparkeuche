@@ -149,8 +149,33 @@ def save_last_offer_fetch_report(
     user_id: int = 1,
     db_path: str | Path | None = None,
 ) -> None:
-    payload = json.dumps(report, ensure_ascii=False)[:32000]
-    set_pref(_REPORT_PREF_KEY, payload, user_id=int(user_id), db_path=db_path)
+    payload = json.dumps(report, ensure_ascii=False)
+    if len(payload) > 32000:
+        compact = dict(report)
+        reports = compact.get("storeReports")
+        if isinstance(reports, list):
+            compact["storeReports"] = [
+                {
+                    "store": r.get("store", ""),
+                    "rawCount": r.get("rawCount", 0),
+                    "savedCount": r.get("savedCount", 0),
+                    "sourcesUsed": r.get("sourcesUsed", []),
+                    "pagesFetched": r.get("pagesFetched", 0),
+                    "imagesCached": r.get("imagesCached", 0),
+                    "truncated": bool(r.get("truncated", False)),
+                    "error": str(r.get("error") or "")[:80],
+                    "note": str(r.get("note") or "")[:80],
+                }
+                for r in reports[:60]
+                if isinstance(r, dict)
+            ]
+        payload = json.dumps(compact, ensure_ascii=False)
+        if len(payload) > 32000 and isinstance(compact.get("storeReports"), list):
+            compact["storeReports"] = [
+                r for r in compact["storeReports"] if r.get("savedCount", 0) > 0 or r.get("error")
+            ][:30]
+            payload = json.dumps(compact, ensure_ascii=False)
+    set_pref(_REPORT_PREF_KEY, payload[:64000], user_id=int(user_id), db_path=db_path)
 
 
 def load_last_offer_fetch_report(

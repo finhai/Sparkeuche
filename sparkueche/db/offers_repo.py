@@ -28,7 +28,14 @@ def normalize_base_item(label: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip().lower()
 
 
-def list_offers(*, store: str | None = None, week_key: str | None = None, category: str | None = None, db_path: str | Path | None = None) -> list[dict[str, Any]]:
+def list_offers(
+    *,
+    store: str | None = None,
+    week_key: str | None = None,
+    category: str | None = None,
+    limit: int | None = None,
+    db_path: str | Path | None = None,
+) -> list[dict[str, Any]]:
     clauses: list[str] = []
     params: list[Any] = []
     if store and store != "Alle":
@@ -41,8 +48,12 @@ def list_offers(*, store: str | None = None, week_key: str | None = None, catego
         clauses.append("offer_category = ?")
         params.append(category)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    limit_sql = ""
+    if limit is not None and int(limit) > 0:
+        limit_sql = " LIMIT ?"
+        params.append(int(limit))
     with get_connection(db_path) as conn:
-        rows = conn.execute(f"SELECT * FROM offers {where} ORDER BY store ASC, price ASC", params).fetchall()
+        rows = conn.execute(f"SELECT * FROM offers {where} ORDER BY store ASC, price ASC{limit_sql}", params).fetchall()
     return [dict(r) for r in rows]
 
 
