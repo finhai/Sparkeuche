@@ -616,6 +616,15 @@ export interface ApplianceIdentifyResult {
 
 export type PhotoMode = 'real_only' | 'all' | 'icons_only';
 
+export type OfferSourceStatus =
+  | 'ok'
+  | 'no_offers'
+  | 'blocked'
+  | 'js_only'
+  | 'unsupported'
+  | 'unreachable'
+  | 'limit_reached';
+
 export interface CustomStoreSource {
   id: number;
   name: string;
@@ -623,6 +632,8 @@ export interface CustomStoreSource {
   searchQuery: string;
   enabled: boolean;
   createdAt?: string;
+  lastProbeStatus?: OfferSourceStatus;
+  lastProbeNote?: string;
 }
 
 export interface OfferStoreReport {
@@ -633,8 +644,18 @@ export interface OfferStoreReport {
   pagesFetched: number;
   imagesCached: number;
   truncated: boolean;
+  status?: OfferSourceStatus;
   error: string;
   note: string;
+}
+
+export interface OfferProbeResult {
+  store: string;
+  status: OfferSourceStatus;
+  sourceLabel: string;
+  offerCount: number;
+  sampleOffers: WeeklyOffer[];
+  message: string;
 }
 
 export interface OfferFetchReport {

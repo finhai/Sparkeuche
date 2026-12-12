@@ -17,7 +17,15 @@ from services.llm_queue import emit_progress
 from services.net_safety import http_client_session
 from services.offers.refiner import refine_offers
 from services.offers.registry import get_store_priority
-from services.offers.sources import custom_web, marktguru, penny, rewe_prospekt, searxng_llm
+from services.offers.sources import (
+    custom_web,
+    kaufda,
+    marktguru,
+    mix_markt,
+    penny,
+    rewe_prospekt,
+    searxng_llm,
+)
 from services.product_images import cache_offer_image, resolve_missing_offer_image, trim_process_heap
 
 logger = logging.getLogger(__name__)
@@ -59,7 +67,7 @@ def fetch_weekly_offers(
             seen_stores.add(key)
             dedup_stores.append(name)
 
-    effective_bulk = bool(bulk_mode) if bulk_mode is not None else len(dedup_stores) > 12
+    effective_bulk = bool(bulk_mode)
     should_cache_images = bool(cache_images) and (not effective_bulk or max_cached_images is not None)
     image_cap = (
         _default_image_cache_cap()
@@ -70,7 +78,7 @@ def fetch_weekly_offers(
         max(12, image_cap // max(1, min(len(dedup_stores), 16))) if effective_bulk else image_cap
     )
     explicit_max_offers = (os.getenv("SPARKUECHE_MAX_OFFERS_PER_STORE") or "").strip()
-    bulk_offer_cap = None if explicit_max_offers else (240 if effective_bulk else None)
+    bulk_offer_cap = None if explicit_max_offers else (450 if effective_bulk else 900)
 
     custom_map = custom_store_configs or {}
     wk = current_week_key()
@@ -163,6 +171,28 @@ def fetch_weekly_offers(
                         sources_used.append("REWE direkt")
                     elif rewe_err:
                         source_errors.append(rewe_err)
+                elif mix_markt.supports_store(store):
+                    mix_items, mix_err = mix_markt.fetch_with_meta(store)
+                    if mix_items:
+                        collected.extend(mix_items)
+                        sources_used.append("Mix Markt direkt")
+                    elif mix_err:
+                        notes.append(mix_err)
+
+                if len(collected) < (bulk_offer_cap or 900):
+                    kd_items, kd_meta = kaufda.fetch_with_meta(
+                        store,
+                        zip_code=postal_code,
+                        search_query=search_query,
+                        max_offers=bulk_offer_cap,
+                    )
+                    pages_fetched += int(kd_meta.get("pages_fetched") or 0)
+                    truncated = truncated or bool(kd_meta.get("truncated"))
+                    if kd_items:
+                        collected.extend(kd_items)
+                        sources_used.append("KaufDA / Bonial")
+                    elif kd_meta.get("error"):
+                        source_errors.append(str(kd_meta["error"]))
 
                 # Im Katalog-/Massenabruf strikt ohne Ollama/SearXNG-LLM laufen (GPU/RAM/PSU-Schutz)
                 allow_searxng_llm = (not effective_bulk) and bool(use_llm_refiner)
@@ -214,6 +244,7 @@ def fetch_weekly_offers(
                             "pagesFetched": pages_fetched,
                             "imagesCached": 0,
                             "truncated": truncated,
+                            "status": "blocked" if any("blockiert" in e for e in dedup_errors) else "unreachable",
                             "error": f"{err_summary} (vorherige Angebote bleiben erhalten).",
                             "note": " ".join(notes).strip(),
                         }
@@ -264,12 +295,27 @@ def fetch_weekly_offers(
                 )
                 if saved > 0 and dedup_errors:
                     notes.append("; ".join(dedup_errors)[:160])
+                is_go_asia = store.strip().lower().replace(" ", "").replace("-", "") == "goasia"
+                if saved == 0 and is_go_asia and not notes:
+                    notes.append(
+                        "Go Asia blockiert Direktabrufe per Cloudflare — Angebote bitte per Prospekt-/Bon-Scan oder manuell pflegen."
+                    )
                 if saved == 0 and not notes:
                     notes.append("Keine aktuellen Treffer — ggf. Prospekt-URL hinterlegen.")
                 if truncated:
                     notes.append("Tageslimit erreicht (SPARKUECHE_MAX_OFFERS_PER_STORE erhöhbar).")
                 if effective_bulk and not should_cache_images and saved > 0:
                     notes.append("Schnell-Abruf ohne Bild-Download (über ‚Bilder laden‘ nachholbar).")
+                note_text = " ".join(notes).strip()
+                rep_status = (
+                    "ok"
+                    if saved > 0
+                    else (
+                        "blocked"
+                        if (is_go_asia or "blockiert" in note_text.lower())
+                        else "no_offers"
+                    )
+                )
                 summary["storeReports"].append(
                     {
                         "store": store,
@@ -279,8 +325,9 @@ def fetch_weekly_offers(
                         "pagesFetched": pages_fetched,
                         "imagesCached": store_images,
                         "truncated": truncated,
+                        "status": rep_status,
                         "error": "",
-                        "note": " ".join(notes).strip(),
+                        "note": note_text,
                     }
                 )
             except Exception as exc:

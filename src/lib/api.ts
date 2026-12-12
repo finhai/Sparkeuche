@@ -12,6 +12,7 @@ import type {
   ExpenseEntry,
   InventoryItem,
   OfferFetchReport,
+  OfferProbeResult,
   PhotoCandidateSource,
   PreferenceSuggestion,
   QuarterTurn,
@@ -567,6 +568,98 @@ export const api = {
       notifyOnComplete: true,
     });
   },
+  fetchOffersDirect: async (options: {
+    stores?: string[];
+    postalCode?: string;
+    customStores?: Array<{ name: string; flyerUrl?: string; searchQuery?: string }>;
+    bulk?: boolean;
+    forceRefresh?: boolean;
+    onProgress?: (message: string) => void;
+    signal?: AbortSignal;
+  }): Promise<{ offers: WeeklyOffer[]; report: OfferFetchReport }> => {
+    const storeList = (options.stores || []).map((s) => s.trim()).filter(Boolean);
+    const BATCH_SIZE = 4;
+    const chunks: string[][] = [];
+    if (storeList.length > BATCH_SIZE) {
+      for (let i = 0; i < storeList.length; i += BATCH_SIZE) {
+        chunks.push(storeList.slice(i, i + BATCH_SIZE));
+      }
+    } else {
+      chunks.push(storeList);
+    }
+
+    const mergedOffers: WeeklyOffer[] = [];
+    const mergedStoreReports: NonNullable<OfferFetchReport['storeReports']> = [];
+    const mergedErrors: string[] = [];
+    let latestWeekKey = '';
+    let fetchedAt = new Date().toISOString();
+    let totalCachedImages = 0;
+
+    for (let idx = 0; idx < chunks.length; idx += 1) {
+      if (options.signal?.aborted) {
+        throw new Error('Angebotsabruf abgebrochen.');
+      }
+      const chunk = chunks[idx];
+      if (chunk.length > 0) {
+        const prefix = chunks.length > 1 ? `Paket ${idx + 1}/${chunks.length}: ` : '';
+        options.onProgress?.(`${prefix}Lade ${chunk.join(', ')} …`);
+      }
+      const payload = await requestJson<{ offers: WeeklyOffer[]; report: OfferFetchReport }>(
+        '/api/offers/fetch-direct',
+        {
+          method: 'POST',
+          signal: options.signal,
+          body: JSON.stringify({
+            stores: chunk.length > 0 ? chunk : undefined,
+            postalCode: options.postalCode || '85635',
+            customStores: options.customStores || [],
+            bulk: Boolean(options.bulk),
+            forceRefresh: Boolean(options.forceRefresh),
+          }),
+        }
+      );
+      if (Array.isArray(payload.offers)) {
+        mergedOffers.push(...payload.offers);
+      }
+      if (payload.report) {
+        latestWeekKey = payload.report.week_key || latestWeekKey;
+        fetchedAt = payload.report.fetchedAt || fetchedAt;
+        totalCachedImages += payload.report.cached_images ?? 0;
+        if (Array.isArray(payload.report.errors)) {
+          mergedErrors.push(...payload.report.errors);
+        }
+        if (Array.isArray(payload.report.storeReports)) {
+          mergedStoreReports.push(...payload.report.storeReports);
+        }
+      }
+    }
+
+    return {
+      offers: mergedOffers,
+      report: {
+        week_key: latestWeekKey,
+        fetchedAt,
+        total: mergedOffers.length,
+        cached_images: totalCachedImages,
+        errors: mergedErrors,
+        storeReports: mergedStoreReports,
+      },
+    };
+  },
+  probeOfferSource: (
+    payload: {
+      store: string;
+      flyerUrl?: string;
+      searchQuery?: string;
+      postalCode?: string;
+    },
+    signal?: AbortSignal
+  ) =>
+    requestJson<OfferProbeResult>('/api/offers/probe', {
+      method: 'POST',
+      signal,
+      body: JSON.stringify(payload),
+    }),
   listCustomStores: () => requestJson<{ stores: CustomStoreSource[] }>('/api/stores/custom'),
   createCustomStore: (payload: { name: string; flyerUrl?: string; searchQuery?: string; enabled?: boolean }) =>
     requestJson<{ store: CustomStoreSource }>('/api/stores/custom', {

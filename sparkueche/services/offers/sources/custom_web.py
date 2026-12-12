@@ -215,6 +215,134 @@ def _html_to_compact_text(html_text: str, max_chars: int = 9000) -> str:
     return cleaned[:max_chars]
 
 
+_TEXT_HOLDER_SPLIT_RE = re.compile(r"""class=["'][^"']*text_holder[^"']*["']""", re.IGNORECASE)
+_CARD_BLOCK_RE = re.compile(
+    r"""<(?:article|li|div)[^>]+class=["'][^"']*(?:product|offer|angebot|deal|artikel|tile|card)[^"']*["'][^>]*>([\s\S]{30,1800}?)</(?:article|li|div)>""",
+    re.IGNORECASE,
+)
+_CARD_TITLE_RE = re.compile(
+    r"""<(?:h[1-5]|strong|a|div)[^>]+(?:class=["'][^"']*(?:title|name|head|product|label)[^"']*["'])?[^>]*>([^<]{3,120})</""",
+    re.IGNORECASE,
+)
+_H_TITLE_RE = re.compile(r"""<h[1-5][^>]*>([\s\S]*?)</h[1-5]>""", re.IGNORECASE)
+_EURO_PRICE_RE = re.compile(r"""(\d{1,4}[.,]\d{2})\s*(?:€|EUR)""", re.IGNORECASE)
+_CARD_IMG_RE = re.compile(r"""<img[^>]+src=["']([^"']+)["']""", re.IGNORECASE)
+_MIX_HEAD_RE = re.compile(r"""class=["'][^"']*\bhead\b[^"']*["'][^>]*>([\s\S]*?)</div>""", re.IGNORECASE)
+_MIX_PRICE_RE = re.compile(
+    r"""class=["'](?:[^"']*\s)?price(?:\s[^"']*)?["'][^>]*>([\s\S]*?)</div>""",
+    re.IGNORECASE,
+)
+_MIX_OLD_PRICE_RE = re.compile(
+    r"""class=["'](?:[^"']*\s)?price-old(?:\s[^"']*)?["'][^>]*>([\s\S]*?)</div>""",
+    re.IGNORECASE,
+)
+_MIX_NOTE_RE = re.compile(r"""class=["'][^"']*\bnote\b[^"']*["'][^>]*>([\s\S]*?)</div>""", re.IGNORECASE)
+_UNIT_IN_NOTE_RE = re.compile(
+    r"""^(.*?)(?:\s*\(([^)]+)\))?\s*$""",
+)
+
+
+def extract_html_card_offers(
+    html_text: str,
+    store_name: str,
+    *,
+    base_url: str = "",
+    cap: int = 250,
+) -> list[dict[str, Any]]:
+    """Extrahiert Angebotskacheln (inkl. Mix-Markt-TYPO3 & generische Produktkacheln) ohne LLM."""
+    out: list[dict[str, Any]] = []
+    mix_chunks = _TEXT_HOLDER_SPLIT_RE.split(html_text or "")
+    if len(mix_chunks) > 1:
+        for i in range(1, len(mix_chunks)):
+            if len(out) >= cap:
+                break
+            prev_chunk = mix_chunks[i - 1][-800:]
+            chunk = mix_chunks[i][:1400]
+            head_m = _MIX_HEAD_RE.search(chunk)
+            price_m = _MIX_PRICE_RE.search(chunk)
+            if not head_m or not price_m:
+                continue
+            title = re.sub(r"\s+", " ", html.unescape(_TAG_RE.sub(" ", head_m.group(1)))).strip()
+            price = _parse_price(_TAG_RE.sub(" ", price_m.group(1)))
+            if not title or price <= 0:
+                continue
+            old_m = _MIX_OLD_PRICE_RE.search(chunk)
+            orig_price = _parse_price(_TAG_RE.sub(" ", old_m.group(1))) if old_m else 0.0
+            note_m = _MIX_NOTE_RE.search(chunk)
+            note_clean = (
+                re.sub(r"\s+", " ", html.unescape(_TAG_RE.sub(" ", note_m.group(1)))).strip()
+                if note_m
+                else ""
+            )
+            unit = note_clean[:40]
+            base_price = ""
+            if note_clean:
+                u_m = _UNIT_IN_NOTE_RE.match(note_clean)
+                if u_m:
+                    unit = (u_m.group(1) or "").strip()[:40]
+                    base_price = (u_m.group(2) or "").strip()[:60]
+            img_m = _CARD_IMG_RE.search(prev_chunk)
+            img_url = _extract_image(img_m.group(1), base_url=base_url) if img_m else ""
+            entry: dict[str, Any] = {
+                "store": store_name,
+                "product": title[:140],
+                "price": price,
+                "unit": unit,
+                "base_price": base_price,
+                "valid_from": "",
+                "valid_until": "",
+                "offer_category": "",
+                "image_url": img_url,
+            }
+            if orig_price > price:
+                entry["original_price"] = orig_price
+            out.append(entry)
+        if out:
+            return out
+
+    seen_keys: set[str] = set()
+    for match in _CARD_BLOCK_RE.finditer(html_text or ""):
+        if len(out) >= cap:
+            break
+        block = match.group(1)
+        if re.search(r"versandkosten|mindestbestellwert|warenkorb|newsletter|cookie", block, re.IGNORECASE):
+            continue
+        title_m = _H_TITLE_RE.search(block) or _CARD_TITLE_RE.search(block)
+        if not title_m:
+            continue
+        title = re.sub(r"\s+", " ", html.unescape(_TAG_RE.sub(" ", title_m.group(1)))).strip()
+        if len(title) < 3 or len(title) > 120 or "€" in title:
+            continue
+        plain_block = _TAG_RE.sub(" ", block)
+        prices = [_parse_price(pm.group(1)) for pm in _EURO_PRICE_RE.finditer(plain_block)]
+        prices = [p for p in prices if 0.05 <= p <= 500.0]
+        if not prices:
+            continue
+        price = min(prices)
+        orig_price = max(prices) if len(prices) > 1 and max(prices) > price else None
+        key = f"{title.lower()}::{price:.2f}"
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        img_m = _CARD_IMG_RE.search(block)
+        img_url = _extract_image(img_m.group(1), base_url=base_url) if img_m else ""
+        entry = {
+            "store": store_name,
+            "product": title[:140],
+            "price": price,
+            "unit": "",
+            "base_price": "",
+            "valid_from": "",
+            "valid_until": "",
+            "offer_category": "",
+            "image_url": img_url,
+        }
+        if orig_price is not None:
+            entry["original_price"] = orig_price
+        out.append(entry)
+    return out
+
+
 def fetch_custom_url(
     store: str,
     flyer_url: str,
@@ -244,11 +372,15 @@ def fetch_custom_url(
         return [], "Prospekt-URL konnte nicht sicher geprüft werden."
     except Exception:
         return [], "Prospektseite derzeit nicht erreichbar."
+    if status in (401, 403, 429):
+        return [], f"Website blockiert automatische Abrufe (HTTP {status}) — Angebote bitte per Scan oder manuell pflegen."
     if not (200 <= status < 300) or not body:
         return [], f"Prospektseite lieferte HTTP {status}."
 
     html_text = body.decode("utf-8", errors="replace")
     offers = extract_jsonld_offers(html_text, store, base_url=final_url)
+    if not offers:
+        offers = extract_html_card_offers(html_text, store, base_url=final_url)
     if offers or not use_llm_fallback:
         return offers, ""
 

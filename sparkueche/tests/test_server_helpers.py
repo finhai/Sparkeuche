@@ -253,7 +253,7 @@ def test_offer_sources_keys_fallbacks_and_error_preservation(monkeypatch, tmp_pa
     from db.connection import init_db
     from db.offers_repo import current_week_key, list_offers, save_offers
     from services.offers import engine
-    from services.offers.sources import marktguru, penny, rewe_prospekt
+    from services.offers.sources import custom_web, kaufda, marktguru, penny, rewe_prospekt
 
     # 1. Marktguru sends default web keys and refreshes on 401
     seen_calls: list[tuple[str, dict[str, str]]] = []
@@ -342,6 +342,25 @@ def test_offer_sources_keys_fallbacks_and_error_preservation(monkeypatch, tmp_pa
     assert rewe_items[0]["image_url"] == ""
     assert rewe_err == ""
 
+    # 3b. Mix Markt HTML card extraction & KaufDA publisher matching
+    mix_html = (
+        '<div class="item"><img src="/img/pelmeni.jpg" /><div class="text_holder">'
+        '<div class="head">Dovgan Pelmeni</div><div class="note">500 g (1 kg = 5,98 €)</div>'
+        '<div class="price-old">3,99 €</div><div class="price">2,99 €</div></div></div>'
+    )
+    mix_offers = custom_web.extract_html_card_offers(
+        mix_html,
+        "Mix Markt",
+        base_url="https://www.mixmarkt.eu/de/germany/angebote/",
+    )
+    assert len(mix_offers) == 1
+    assert mix_offers[0]["price"] == 2.99
+    assert mix_offers[0]["original_price"] == 3.99
+    assert mix_offers[0]["image_url"] == "https://www.mixmarkt.eu/img/pelmeni.jpg"
+    assert kaufda.kaufda_publisher_matches_store("Rewe", "REWE") is True
+    assert kaufda.kaufda_publisher_matches_store("dm", "dm-drogerie markt") is True
+    assert kaufda.kaufda_publisher_matches_store("Netto Marken-Discount", "Netto mit dem Scottie") is False
+
     # 4. Engine preserves existing offers if all sources return errors
     db_file = tmp_path / "offers_preserve.db"
     init_db(db_file)
@@ -366,6 +385,11 @@ def test_offer_sources_keys_fallbacks_and_error_preservation(monkeypatch, tmp_pa
         lambda *_a, **_kw: ([], {"pages_fetched": 0, "truncated": False, "error": "Marktguru: HTTP 401"}),
     )
     monkeypatch.setattr(engine.penny, "fetch_with_meta", lambda: ([], "Penny direkt: HTTP 403"))
+    monkeypatch.setattr(
+        engine.kaufda,
+        "fetch_with_meta",
+        lambda *_a, **_kw: ([], {"pages_fetched": 0, "truncated": False, "error": "KaufDA: HTTP 503"}),
+    )
 
     report = engine.fetch_weekly_offers(
         stores=["Penny"],

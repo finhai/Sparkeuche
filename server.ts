@@ -4,6 +4,13 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
+import {
+  fetchWeeklyOffersDeterministic,
+  MAX_CUSTOM_STORES,
+  MAX_STORES_PER_REQUEST,
+  probeOfferSource,
+  type CustomStoreInput,
+} from './src/server/offerFetcher';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -244,6 +251,111 @@ async function createServer() {
       const detail = err instanceof Error ? err.message : 'Unbekannter Fehler';
       console.error('Gemini meal-plan chat error:', detail);
       res.status(502).json({ error: 'gemini_failed', detail });
+    }
+  });
+
+  app.post('/api/offers/fetch-direct', async (req, res) => {
+    const body = (req.body || {}) as {
+      stores?: unknown;
+      postalCode?: unknown;
+      customStores?: unknown;
+      bulk?: unknown;
+      forceRefresh?: unknown;
+    };
+
+    const stores = Array.isArray(body.stores)
+      ? body.stores
+          .map((s) => String(s || '').trim())
+          .filter(Boolean)
+          .slice(0, MAX_STORES_PER_REQUEST + 5)
+      : undefined;
+
+    const postalCode = typeof body.postalCode === 'string' ? body.postalCode.trim() : '85635';
+    const customStores: CustomStoreInput[] = Array.isArray(body.customStores)
+      ? body.customStores
+          .filter((cs): cs is Record<string, unknown> => Boolean(cs && typeof cs === 'object'))
+          .slice(0, MAX_CUSTOM_STORES)
+          .map((cs) => ({
+            name: String(cs.name || '').trim(),
+            flyerUrl: typeof cs.flyerUrl === 'string' ? cs.flyerUrl.trim() : '',
+            searchQuery: typeof cs.searchQuery === 'string' ? cs.searchQuery.trim() : '',
+          }))
+          .filter((cs) => cs.name.length >= 2)
+      : [];
+
+    const abortController = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    };
+    res.on('close', onClose);
+
+    try {
+      const result = await fetchWeeklyOffersDeterministic({
+        stores,
+        postalCode,
+        customStores,
+        bulk: Boolean(body.bulk),
+        forceRefresh: Boolean(body.forceRefresh),
+        signal: abortController.signal,
+      });
+      if (!res.writableEnded) {
+        res.json(result);
+      }
+    } catch (err) {
+      if (!res.writableEnded) {
+        const detail = err instanceof Error ? err.message : 'Angebotsabruf fehlgeschlagen.';
+        res.status(502).json({ error: 'offer_fetch_failed', detail });
+      }
+    } finally {
+      res.off('close', onClose);
+    }
+  });
+
+  app.post('/api/offers/probe', async (req, res) => {
+    const body = (req.body || {}) as {
+      store?: unknown;
+      flyerUrl?: unknown;
+      searchQuery?: unknown;
+      postalCode?: unknown;
+    };
+
+    const store = typeof body.store === 'string' ? body.store.trim() : '';
+    if (store.length < 2) {
+      res.status(400).json({
+        error: 'invalid_store',
+        detail: 'Bitte einen Marktnamen mit mindestens 2 Zeichen angeben.',
+      });
+      return;
+    }
+
+    const abortController = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    };
+    res.on('close', onClose);
+
+    try {
+      const result = await probeOfferSource({
+        store,
+        flyerUrl: typeof body.flyerUrl === 'string' ? body.flyerUrl.trim() : '',
+        searchQuery: typeof body.searchQuery === 'string' ? body.searchQuery.trim() : '',
+        postalCode: typeof body.postalCode === 'string' ? body.postalCode.trim() : '85635',
+        signal: abortController.signal,
+      });
+      if (!res.writableEnded) {
+        res.json(result);
+      }
+    } catch (err) {
+      if (!res.writableEnded) {
+        const detail = err instanceof Error ? err.message : 'Quellenprüfung fehlgeschlagen.';
+        res.status(502).json({ error: 'offer_probe_failed', detail });
+      }
+    } finally {
+      res.off('close', onClose);
     }
   });
 

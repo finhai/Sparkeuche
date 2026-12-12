@@ -414,7 +414,7 @@ def fetch_with_meta(
     plz = (zip_code or "").strip()
     if not _PLZ_RE.fullmatch(plz):
         plz = "85635"
-    env_cap = int(os.getenv("SPARKUECHE_MAX_OFFERS_PER_STORE") or "600")
+    env_cap = int(os.getenv("SPARKUECHE_MAX_OFFERS_PER_STORE") or "900")
     cap = max(_PAGE_SIZE, min(1500, int(max_offers) if max_offers is not None else env_cap))
     query = (search_query or store).strip()
 

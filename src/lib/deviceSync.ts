@@ -218,31 +218,69 @@ function stripLargeImagesAndUndefined(value: unknown, depth = 0): unknown {
   return undefined;
 }
 
+function selectBalancedOffersForSync(offers: AppState['offers'], maxCount = 900): AppState['offers'] {
+  if (!Array.isArray(offers) || offers.length <= maxCount) {
+    return Array.isArray(offers) ? offers : [];
+  }
+  const buckets = new Map<string, AppState['offers']>();
+  for (const offer of offers) {
+    const key = (offer.store || 'Sonstige').trim().toLowerCase();
+    const list = buckets.get(key) ?? [];
+    list.push(offer);
+    buckets.set(key, list);
+  }
+  const queues = Array.from(buckets.values());
+  const selected: AppState['offers'] = [];
+  let round = 0;
+  while (selected.length < maxCount) {
+    let added = false;
+    for (const q of queues) {
+      if (round < q.length) {
+        selected.push(q[round]);
+        added = true;
+        if (selected.length >= maxCount) break;
+      }
+    }
+    if (!added) break;
+    round += 1;
+  }
+  return selected;
+}
+
 export function sanitizeStateForFirestore(state: AppState): Record<string, unknown> {
-  const syncable: Partial<AppState> = {
-    inventoryView: state.inventoryView,
-    inventory: state.inventory.slice(0, 400),
-    inbox: state.inbox.slice(0, 40).map((e) => ({ ...e, previewDataUrl: '' })),
-    offers: state.offers.slice(0, 250),
-    mealPlan: state.mealPlan,
-    plannedRecipes: state.plannedRecipes.slice(0, 80),
-    shoppingList: state.shoppingList.slice(0, 250),
-    expenses: state.expenses.slice(0, 400),
-    budgetLimits: state.budgetLimits,
-    receipts: state.receipts.slice(0, 100),
-    excludedRules: state.excludedRules.slice(0, 120),
-    preferences: state.preferences,
-    equipment: state.equipment,
-    tasteMemory: state.tasteMemory,
-    preferenceSuggestions: (state.preferenceSuggestions ?? []).slice(0, 40),
-    calendarDays: state.calendarDays.slice(0, 120),
-    cookedComponents: state.cookedComponents.slice(0, 80),
-    appliances: state.appliances.slice(0, 40),
-    customStores: (state.customStores ?? []).slice(0, 40),
-    savingsLog: (state.savingsLog ?? []).slice(0, 300),
-    stapleRules: (state.stapleRules ?? []).slice(0, 80),
-  };
-  return (stripLargeImagesAndUndefined(syncable) as Record<string, unknown>) || {};
+  let offerBudget = 900;
+  let result: Record<string, unknown> = {};
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const syncable: Partial<AppState> = {
+      inventoryView: state.inventoryView,
+      inventory: state.inventory.slice(0, 400),
+      inbox: state.inbox.slice(0, 40).map((e) => ({ ...e, previewDataUrl: '' })),
+      offers: selectBalancedOffersForSync(state.offers, offerBudget),
+      mealPlan: state.mealPlan,
+      plannedRecipes: state.plannedRecipes.slice(0, 80),
+      shoppingList: state.shoppingList.slice(0, 250),
+      expenses: state.expenses.slice(0, 400),
+      budgetLimits: state.budgetLimits,
+      receipts: state.receipts.slice(0, 100),
+      excludedRules: state.excludedRules.slice(0, 120),
+      preferences: state.preferences,
+      equipment: state.equipment,
+      tasteMemory: state.tasteMemory,
+      preferenceSuggestions: (state.preferenceSuggestions ?? []).slice(0, 40),
+      calendarDays: state.calendarDays.slice(0, 120),
+      cookedComponents: state.cookedComponents.slice(0, 80),
+      appliances: state.appliances.slice(0, 40),
+      customStores: (state.customStores ?? []).slice(0, 40),
+      savingsLog: (state.savingsLog ?? []).slice(0, 300),
+      stapleRules: (state.stapleRules ?? []).slice(0, 80),
+    };
+    result = (stripLargeImagesAndUndefined(syncable) as Record<string, unknown>) || {};
+    if (JSON.stringify(result).length <= 750_000 || offerBudget <= 200) {
+      break;
+    }
+    offerBudget = Math.floor(offerBudget * 0.65);
+  }
+  return result;
 }
 
 function timestampToMs(ts: unknown): number {

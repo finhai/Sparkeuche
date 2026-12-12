@@ -44,6 +44,8 @@ import type {
   DisplayPreferences,
   OfferCategory,
   OfferFetchReport,
+  OfferProbeResult,
+  OfferSourceStatus,
   PhotoMode,
   SortDirection,
   WeeklyOffer,
@@ -51,6 +53,49 @@ import type {
 
 type OffersSubTab = 'all' | 'cooking' | 'snacks' | 'nonfood' | 'sources';
 type OfferSortKey = 'price' | 'unit_price' | 'discount' | 'store' | 'name' | 'category' | 'size' | 'valid_until';
+
+const MAX_CUSTOM_STORES_UI = 15;
+
+function getOfferSourceStatusBadge(status?: OfferSourceStatus): { label: string; className: string } {
+  switch (status) {
+    case 'ok':
+      return {
+        label: 'Online-Feed',
+        className: 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300',
+      };
+    case 'blocked':
+      return {
+        label: 'Bot-Schutz',
+        className: 'bg-[#E66A6A]/15 border-[#E66A6A]/35 text-[#E66A6A]',
+      };
+    case 'js_only':
+      return {
+        label: 'JS-App / PDF',
+        className: 'bg-[#E4B45C]/15 border-[#E4B45C]/35 text-[#E4B45C]',
+      };
+    case 'no_offers':
+      return {
+        label: 'Kein Online-Feed',
+        className: 'bg-[#E4B45C]/15 border-[#E4B45C]/35 text-[#E4B45C]',
+      };
+    case 'limit_reached':
+      return {
+        label: 'Limit erreicht',
+        className: 'bg-[#E4B45C]/15 border-[#E4B45C]/35 text-[#E4B45C]',
+      };
+    case 'unreachable':
+      return {
+        label: 'Nicht erreichbar',
+        className: 'bg-[#E66A6A]/15 border-[#E66A6A]/35 text-[#E66A6A]',
+      };
+    case 'unsupported':
+    default:
+      return {
+        label: 'Nur manuell / Scan',
+        className: 'bg-[#F5EFF3]/10 border-[#F5EFF3]/20 text-[#CFC1CB]',
+      };
+  }
+}
 
 interface OffersTabProps {
   offers: WeeklyOffer[];
@@ -72,7 +117,18 @@ interface OffersTabProps {
   onDeleteOffer: (id: string) => void;
   onClearOfferPhoto?: (id: string) => void;
   onClearOffers: (store: string) => void;
-  onAddCustomStore?: (payload: { name: string; flyerUrl: string; searchQuery: string }) => Promise<void>;
+  onAddCustomStore?: (payload: {
+    name: string;
+    flyerUrl: string;
+    searchQuery: string;
+    lastProbeStatus?: OfferSourceStatus;
+    lastProbeNote?: string;
+  }) => Promise<void>;
+  onProbeCustomStore?: (payload: {
+    store: string;
+    flyerUrl: string;
+    searchQuery: string;
+  }) => Promise<OfferProbeResult>;
   onDeleteCustomStore?: (storeId: number, name: string) => Promise<void>;
   onFetchWeeklyOffers?: (
     store: string,
@@ -131,6 +187,7 @@ export const OffersTab: React.FC<OffersTabProps> = ({
   onClearOfferPhoto,
   onClearOffers,
   onAddCustomStore,
+  onProbeCustomStore,
   onDeleteCustomStore,
   onFetchWeeklyOffers,
   onEnrichImages,
@@ -166,6 +223,8 @@ export const OffersTab: React.FC<OffersTabProps> = ({
   const [customUrl, setCustomUrl] = useState('');
   const [customQuery, setCustomQuery] = useState('');
   const [savingCustomStore, setSavingCustomStore] = useState(false);
+  const [probingCustomStore, setProbingCustomStore] = useState(false);
+  const [customProbeResult, setCustomProbeResult] = useState<OfferProbeResult | null>(null);
   const [customStoreError, setCustomStoreError] = useState('');
   const [catFilter, setCatFilter] = useState<'Alle' | OfferCategory>('Alle');
   const [search, setSearch] = useState('');
@@ -226,8 +285,13 @@ export const OffersTab: React.FC<OffersTabProps> = ({
   const visibleStoreCounts = useMemo(() => {
     const map = new Map<string, number>();
     for (const o of offers) {
-      if (!includeSnacks && o.offerCategory === 'Snacks & Getränke' && catFilter !== 'Snacks & Getränke') continue;
-      if (!includeNonFood && isNonFoodOfferCategory(o.offerCategory) && catFilter !== o.offerCategory) continue;
+      if (activeSubTab === 'cooking' && o.offerCategory !== 'Kochen') continue;
+      if (activeSubTab === 'snacks' && o.offerCategory !== 'Snacks & Getränke') continue;
+      if (activeSubTab === 'nonfood' && !isNonFoodOfferCategory(o.offerCategory)) continue;
+      if (activeSubTab === 'all') {
+        if (!includeSnacks && o.offerCategory === 'Snacks & Getränke' && catFilter !== 'Snacks & Getränke') continue;
+        if (!includeNonFood && isNonFoodOfferCategory(o.offerCategory) && catFilter !== o.offerCategory) continue;
+      }
       for (const s of allSelectableStores) {
         if (storeMatches(o.store, s)) {
           map.set(s, (map.get(s) ?? 0) + 1);
@@ -235,7 +299,7 @@ export const OffersTab: React.FC<OffersTabProps> = ({
       }
     }
     return map;
-  }, [offers, allSelectableStores, includeSnacks, includeNonFood, catFilter]);
+  }, [offers, allSelectableStores, activeSubTab, includeSnacks, includeNonFood, catFilter]);
 
   const activeExtraFilterCount =
     Number(includeSnacks) + Number(includeNonFood) + Number(onlyDiscount) + Number(onlyWithBasePrice) + Number(onlyActive);
@@ -514,9 +578,16 @@ export const OffersTab: React.FC<OffersTabProps> = ({
                   });
                   if (report) {
                     const errCount = report.errors?.length ?? 0;
-                    if (report.total > 0 && errCount === 0) {
+                    const noteCount =
+                      report.storeReports?.filter((r) => r.savedCount === 0 && !r.error).length ?? 0;
+                    if (report.total > 0 && errCount === 0 && noteCount === 0) {
                       setAddedHintTone('ok');
                       setAddedHint(`Wochenangebote aktualisiert: ${report.total} Angebote für ${report.week_key} geladen.`);
+                    } else if (report.total > 0 && errCount === 0) {
+                      setAddedHintTone('ok');
+                      setAddedHint(
+                        `Wochenangebote aktualisiert: ${report.total} Angebote geladen (${noteCount} Markt${noteCount === 1 ? '' : 'e'} ohne Online-Feed — Details im Bericht).`
+                      );
                     } else if (report.total > 0) {
                       setAddedHintTone('warn');
                       setAddedHint(
@@ -721,6 +792,7 @@ export const OffersTab: React.FC<OffersTabProps> = ({
                   <thead>
                     <tr className="border-b border-[#F5EFF3]/10 text-[11px] text-[#A896A3]">
                       <th className="py-1 pr-3 font-medium">Markt</th>
+                      <th className="py-1 pr-3 font-medium">Status</th>
                       <th className="py-1 pr-3 font-medium">Gespeichert</th>
                       <th className="py-1 pr-3 font-medium">Quellen</th>
                       <th className="py-1 pr-3 font-medium">Seiten</th>
@@ -729,21 +801,33 @@ export const OffersTab: React.FC<OffersTabProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#F5EFF3]/[0.06] text-[11px]">
-                    {lastFetchReport.storeReports.map((rep) => (
-                      <tr key={rep.store}>
-                        <td className="py-1.5 pr-3 font-medium text-[#F5EFF3]">{rep.store}</td>
-                        <td className="py-1.5 pr-3 text-[#CFC1CB]">
-                          {rep.savedCount}
-                          {rep.rawCount > rep.savedCount ? ` / ${rep.rawCount}` : ''}
-                        </td>
-                        <td className="py-1.5 pr-3 text-[#A896A3]">
-                          {rep.sourcesUsed.length > 0 ? rep.sourcesUsed.join(', ') : '—'}
-                        </td>
-                        <td className="py-1.5 pr-3 text-[#A896A3]">{rep.pagesFetched || '—'}</td>
-                        <td className="py-1.5 pr-3 text-[#A896A3]">{rep.imagesCached}</td>
-                        <td className="py-1.5 text-[#E4B45C]">{rep.error || rep.note || 'Vollständig'}</td>
-                      </tr>
-                    ))}
+                    {lastFetchReport.storeReports.map((rep) => {
+                      const effStatus: OfferSourceStatus =
+                        rep.status ?? (rep.savedCount > 0 ? 'ok' : rep.error ? 'unreachable' : 'no_offers');
+                      const badge = getOfferSourceStatusBadge(effStatus);
+                      return (
+                        <tr key={rep.store}>
+                          <td className="py-1.5 pr-3 font-medium text-[#F5EFF3]">{rep.store}</td>
+                          <td className="py-1.5 pr-3 whitespace-nowrap">
+                            <span className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-medium ${badge.className}`}>
+                              {badge.label}
+                            </span>
+                          </td>
+                          <td className="py-1.5 pr-3 text-[#CFC1CB]">
+                            {rep.savedCount}
+                            {rep.rawCount > rep.savedCount ? ` / ${rep.rawCount}` : ''}
+                          </td>
+                          <td className="py-1.5 pr-3 text-[#A896A3]">
+                            {rep.sourcesUsed.length > 0 ? rep.sourcesUsed.join(', ') : '—'}
+                          </td>
+                          <td className="py-1.5 pr-3 text-[#A896A3]">{rep.pagesFetched || '—'}</td>
+                          <td className="py-1.5 pr-3 text-[#A896A3]">{rep.imagesCached}</td>
+                          <td className={`py-1.5 ${effStatus === 'ok' ? 'text-[#CFC1CB]' : 'text-[#E4B45C]'}`}>
+                            {rep.error || rep.note || 'Vollständig'}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -812,9 +896,14 @@ export const OffersTab: React.FC<OffersTabProps> = ({
           <div className="rounded-xl bg-[#18121B] border border-[#C94B82]/30 p-3.5 space-y-3 text-xs">
             <div className="flex items-start justify-between gap-2">
               <div>
-                <p className="font-semibold text-[#F5EFF3]">Eigenen oder zukünftigen Markt hinzufügen</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="font-semibold text-[#F5EFF3]">Eigenen oder lokalen Markt hinzufügen</p>
+                  <span className="rounded border border-[#F5EFF3]/15 bg-[#241B28] px-1.5 py-0.5 text-[10px] text-[#CFC1CB] tabular-nums">
+                    {customStores.length} / {MAX_CUSTOM_STORES_UI} eigene Märkte
+                  </span>
+                </div>
                 <p className="text-[11px] text-[#A896A3] mt-0.5">
-                  Optional eine öffentliche Angebots-/Prospekt-URL (https://…) oder einen Suchbegriff hinterlegen — so werden auch regionale und künftige Märkte vollständig abgerufen.
+                  Optional eine öffentliche Angebots-/Feed-URL (JSON-Feed, JSON-LD, Microdata) oder Suchbegriff angeben. Lädt ein lokaler Shop nur per JS/PDF oder blockiert Bots, kannst du ihn trotzdem speichern und Angebote manuell oder per Scan ergänzen.
                 </p>
               </div>
               <button
@@ -834,19 +923,31 @@ export const OffersTab: React.FC<OffersTabProps> = ({
                   setCustomStoreError('Bitte einen Marktnamen (mind. 2 Zeichen) eingeben.');
                   return;
                 }
+                const exists = customStores.some((c) => c.name.trim().toLowerCase() === name.toLowerCase());
+                if (!exists && customStores.length >= MAX_CUSTOM_STORES_UI) {
+                  setCustomStoreError(`Maximal ${MAX_CUSTOM_STORES_UI} eigene Märkte erlaubt — bitte zuerst einen entfernen.`);
+                  return;
+                }
                 setSavingCustomStore(true);
                 setCustomStoreError('');
                 try {
+                  const matchingProbe =
+                    customProbeResult && customProbeResult.store.toLowerCase() === name.toLowerCase()
+                      ? customProbeResult
+                      : null;
                   await onAddCustomStore({
                     name,
                     flyerUrl: customUrl.trim(),
                     searchQuery: customQuery.trim(),
+                    lastProbeStatus: matchingProbe?.status,
+                    lastProbeNote: matchingProbe?.message,
                   });
                   setStoreFilter(name);
                   setStore(name);
                   setCustomName('');
                   setCustomUrl('');
                   setCustomQuery('');
+                  setCustomProbeResult(null);
                   setAddedHint(`Markt „${name}“ gespeichert und aktiviert.`);
                 } catch (err) {
                   setCustomStoreError(err instanceof Error ? err.message : 'Markt konnte nicht gespeichert werden.');
@@ -859,54 +960,125 @@ export const OffersTab: React.FC<OffersTabProps> = ({
               <input
                 type="text"
                 value={customName}
-                onChange={(e) => setCustomName(e.target.value)}
-                placeholder="Name, z. B. Go Asia"
+                onChange={(e) => {
+                  setCustomName(e.target.value);
+                  setCustomProbeResult(null);
+                }}
+                placeholder="Name, z. B. Bioladen Müller"
                 className="sm:col-span-3 h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
               />
               <input
                 type="url"
                 value={customUrl}
-                onChange={(e) => setCustomUrl(e.target.value)}
+                onChange={(e) => {
+                  setCustomUrl(e.target.value);
+                  setCustomProbeResult(null);
+                }}
                 placeholder="Optionale Angebots-URL (https://…)"
-                className="sm:col-span-5 h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+                className="sm:col-span-4 h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
               />
               <input
                 type="text"
                 value={customQuery}
-                onChange={(e) => setCustomQuery(e.target.value)}
+                onChange={(e) => {
+                  setCustomQuery(e.target.value);
+                  setCustomProbeResult(null);
+                }}
                 placeholder="Suchbegriff (optional)"
                 className="sm:col-span-2 h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
               />
+              {onProbeCustomStore && (
+                <button
+                  type="button"
+                  disabled={probingCustomStore || customName.trim().length < 2}
+                  onClick={async () => {
+                    const name = customName.trim();
+                    if (name.length < 2) {
+                      setCustomStoreError('Bitte zuerst einen Marktnamen eingeben.');
+                      return;
+                    }
+                    setProbingCustomStore(true);
+                    setCustomStoreError('');
+                    try {
+                      const res = await onProbeCustomStore({
+                        store: name,
+                        flyerUrl: customUrl.trim(),
+                        searchQuery: customQuery.trim(),
+                      });
+                      setCustomProbeResult(res);
+                    } catch (err) {
+                      setCustomStoreError(err instanceof Error ? err.message : 'Quellenprüfung fehlgeschlagen.');
+                    } finally {
+                      setProbingCustomStore(false);
+                    }
+                  }}
+                  className="sm:col-span-2 h-8 px-2.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#C94B82]/55 disabled:opacity-50 text-xs font-medium text-[#F5EFF3] cursor-pointer"
+                >
+                  {probingCustomStore ? 'Prüfe …' : 'Quelle prüfen'}
+                </button>
+              )}
               <button
                 type="submit"
                 disabled={savingCustomStore}
-                className="sm:col-span-2 h-8 px-3 rounded-md bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-60 text-xs font-semibold text-[#F5EFF3] cursor-pointer"
+                className={`${onProbeCustomStore ? 'sm:col-span-1' : 'sm:col-span-3'} h-8 px-3 rounded-md bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-60 text-xs font-semibold text-[#F5EFF3] cursor-pointer`}
               >
-                {savingCustomStore ? 'Speichere …' : 'Speichern'}
+                {savingCustomStore ? '…' : 'Speichern'}
               </button>
             </form>
+            {customProbeResult && (
+              <div className="rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 p-2.5 space-y-1.5 text-[11px]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-semibold ${getOfferSourceStatusBadge(customProbeResult.status).className}`}
+                  >
+                    {getOfferSourceStatusBadge(customProbeResult.status).label}
+                  </span>
+                  <span className="text-[#F5EFF3]">{customProbeResult.message}</span>
+                </div>
+                {customProbeResult.sampleOffers.length > 0 && (
+                  <p className="text-[#A896A3]">
+                    Beispiele:{' '}
+                    {customProbeResult.sampleOffers
+                      .slice(0, 3)
+                      .map((o) => `${o.product} (${formatEur(o.price)})`)
+                      .join(' · ')}
+                  </p>
+                )}
+              </div>
+            )}
             {customStoreError && <p className="text-[11px] text-[#E66A6A]">{customStoreError}</p>}
             {customStores.length > 0 && (
               <ul className="divide-y divide-[#F5EFF3]/[0.07] border-t border-[#F5EFF3]/10 pt-2">
-                {customStores.map((cs) => (
-                  <li key={cs.id} className="py-1.5 flex items-center justify-between gap-2 text-[11px]">
-                    <div className="min-w-0 truncate">
-                      <span className="font-medium text-[#F5EFF3]">{cs.name}</span>
-                      {cs.flyerUrl && <span className="ml-2 text-[#A896A3]">{cs.flyerUrl}</span>}
-                      {cs.searchQuery && <span className="ml-2 text-[#CFC1CB]">· Suche: {cs.searchQuery}</span>}
-                    </div>
-                    {onDeleteCustomStore && (
-                      <button
-                        type="button"
-                        onClick={() => void onDeleteCustomStore(cs.id, cs.name)}
-                        aria-label={`${cs.name} entfernen`}
-                        className="text-[#A896A3] hover:text-[#E66A6A] p-1 cursor-pointer shrink-0"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </li>
-                ))}
+                {customStores.map((cs) => {
+                  const statusBadge = cs.lastProbeStatus ? getOfferSourceStatusBadge(cs.lastProbeStatus) : null;
+                  return (
+                    <li key={cs.id} className="py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                      <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span className="font-medium text-[#F5EFF3]">{cs.name}</span>
+                        {statusBadge && (
+                          <span className={`inline-block rounded border px-1.5 py-0.5 text-[10px] ${statusBadge.className}`}>
+                            {statusBadge.label}
+                          </span>
+                        )}
+                        {cs.flyerUrl && <span className="text-[#A896A3] truncate max-w-[260px]">{cs.flyerUrl}</span>}
+                        {cs.searchQuery && <span className="text-[#CFC1CB]">· Suche: {cs.searchQuery}</span>}
+                        {cs.lastProbeNote && !cs.flyerUrl && (
+                          <span className="text-[#A896A3] truncate max-w-[320px]">{cs.lastProbeNote}</span>
+                        )}
+                      </div>
+                      {onDeleteCustomStore && (
+                        <button
+                          type="button"
+                          onClick={() => void onDeleteCustomStore(cs.id, cs.name)}
+                          aria-label={`${cs.name} entfernen`}
+                          className="text-[#A896A3] hover:text-[#E66A6A] p-1 cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>

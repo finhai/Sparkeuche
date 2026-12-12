@@ -120,6 +120,8 @@ import type {
   MealPlanDay,
   MobileStartTab,
   OfferFetchReport,
+  OfferProbeResult,
+  OfferSourceStatus,
   PackagingKind,
   PhotoCandidate,
   PhotoMode,
@@ -2205,10 +2207,17 @@ export default function App() {
     name: string;
     flyerUrl: string;
     searchQuery: string;
+    lastProbeStatus?: OfferSourceStatus;
+    lastProbeNote?: string;
   }): Promise<void> {
     const cleanName = payload.name.trim().slice(0, 60);
     if (cleanName.length < 2) {
       throw new Error('Bitte einen Marktnamen mit mindestens 2 Zeichen angeben.');
+    }
+    const existingList = stateRef.current.customStores ?? [];
+    const alreadyExists = existingList.some((c) => c.name.trim().toLowerCase() === cleanName.toLowerCase());
+    if (!alreadyExists && existingList.length >= 15) {
+      throw new Error('Maximal 15 eigene Märkte möglich — bitte zuerst einen nicht benötigten Markt entfernen.');
     }
     const cleanSearch = payload.searchQuery.trim().slice(0, 120);
     if (serverMode) {
@@ -2237,6 +2246,8 @@ export default function App() {
         searchQuery: cleanSearch,
         enabled: true,
         createdAt: todayIso,
+        lastProbeStatus: payload.lastProbeStatus ?? existingCustom[matchIdx]?.lastProbeStatus,
+        lastProbeNote: payload.lastProbeNote ?? existingCustom[matchIdx]?.lastProbeNote,
       };
       const nextCustom =
         matchIdx >= 0
@@ -2250,6 +2261,20 @@ export default function App() {
           ? prev.preferences
           : { ...prev.preferences, selectedStores: [...prev.preferences.selectedStores, cleanName] },
       };
+    });
+  }
+
+  async function handleProbeCustomStore(payload: {
+    store: string;
+    flyerUrl: string;
+    searchQuery: string;
+  }): Promise<OfferProbeResult> {
+    const safeUrl = payload.flyerUrl.trim() ? validatePreviewStoreUrl(payload.flyerUrl) : '';
+    return api.probeOfferSource({
+      store: payload.store.trim(),
+      flyerUrl: safeUrl,
+      searchQuery: payload.searchQuery.trim(),
+      postalCode: stateRef.current.preferences.postalCode,
     });
   }
 
@@ -2658,6 +2683,7 @@ export default function App() {
       onChangeDisplay={handleChangeDisplay}
       onClearOfferPhoto={handleClearOfferPhoto}
       onAddCustomStore={handleAddCustomStore}
+      onProbeCustomStore={!serverMode ? handleProbeCustomStore : undefined}
       onDeleteCustomStore={handleDeleteCustomStore}
       onEnrichImages={() => handleEnrichImages('offers')}
       onFetchWeeklyOffers={
@@ -2685,7 +2711,44 @@ export default function App() {
               );
               return latestReport;
             }
-          : undefined
+          : async (storeFilter, opts) => {
+              const targetStores = opts?.fetchAllCatalog
+                ? (opts.allStoreNames ?? [])
+                : storeFilter === 'Alle'
+                  ? stateRef.current.preferences.selectedStores
+                  : [storeFilter];
+              const res = await api.fetchOffersDirect({
+                stores: targetStores,
+                postalCode: stateRef.current.preferences.postalCode,
+                customStores: (stateRef.current.customStores ?? []).map((cs) => ({
+                  name: cs.name,
+                  flyerUrl: cs.flyerUrl,
+                  searchQuery: cs.searchQuery,
+                })),
+                bulk: Boolean(opts?.fetchAllCatalog),
+                onProgress: opts?.onProgress,
+                signal: opts?.signal,
+              });
+              const updatedStores = new Set(
+                (res.report.storeReports ?? [])
+                  .filter((r) => r.savedCount > 0)
+                  .map((r) => r.store)
+              );
+              setState((prev) => {
+                const kept =
+                  updatedStores.size === 0
+                    ? prev.offers
+                    : prev.offers.filter(
+                        (o) => !Array.from(updatedStores).some((st) => storeMatches(o.store, st))
+                      );
+                return {
+                  ...prev,
+                  offers: [...res.offers, ...kept],
+                  lastOfferFetchReport: res.report,
+                };
+              });
+              return res.report;
+            }
       }
       onToggleIncludeSnacks={(includeSnacksInOffers) => {
         setState((prev) => ({
