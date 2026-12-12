@@ -262,6 +262,8 @@ def fetch_with_meta(
             break
         if len(raw_results) < _PAGE_SIZE or new_in_page == 0:
             break
+        if pages_fetched >= 2 and not out:
+            break
 
     if pages_fetched >= max_pages and len(out) >= cap:
         truncated = True

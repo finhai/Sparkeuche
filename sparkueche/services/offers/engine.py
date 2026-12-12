@@ -13,10 +13,11 @@ from typing import Any
 from config import DEFAULT_POSTAL_CODE, DEFAULT_REWE_MARKET_ID
 from db.offers_repo import current_week_key, save_offers
 from services.llm_queue import emit_progress
+from services.net_safety import http_client_session
 from services.offers.refiner import refine_offers
 from services.offers.registry import get_store_priority
 from services.offers.sources import custom_web, marktguru, penny, rewe_prospekt, searxng_llm
-from services.product_images import cache_offer_image, resolve_missing_offer_image
+from services.product_images import cache_offer_image, resolve_missing_offer_image, trim_process_heap
 
 logger = logging.getLogger(__name__)
 
@@ -58,13 +59,14 @@ def fetch_weekly_offers(
             dedup_stores.append(name)
 
     effective_bulk = bool(bulk_mode) if bulk_mode is not None else len(dedup_stores) > 12
+    should_cache_images = bool(cache_images) and (not effective_bulk or max_cached_images is not None)
     image_cap = (
         _default_image_cache_cap()
         if max_cached_images is None
         else max(0, min(1200, int(max_cached_images)))
     )
     per_store_image_cap = (
-        max(16, image_cap // max(1, min(len(dedup_stores), 16))) if effective_bulk else image_cap
+        max(12, image_cap // max(1, min(len(dedup_stores), 16))) if effective_bulk else image_cap
     )
     explicit_max_offers = (os.getenv("SPARKUECHE_MAX_OFFERS_PER_STORE") or "").strip()
     bulk_offer_cap = None if explicit_max_offers else (240 if effective_bulk else None)
@@ -81,151 +83,163 @@ def fetch_weekly_offers(
         "storeReports": [],
     }
     cached_total = 0
+    total_stores = len(dedup_stores)
 
-    for store in dedup_stores:
-        if cancel_check and cancel_check():
-            break
-        emit_progress(progress_cb, f"Lade alle Angebote für {store} …", phase="offers")
-        cfg = custom_map.get(store.casefold()) or {}
-        flyer_url = str(cfg.get("flyer_url") or "").strip()
-        search_query = str(cfg.get("search_query") or "").strip()
-        collected: list[dict[str, Any]] = []
-        refined: list[dict[str, Any]] = []
-        sources_used: list[str] = []
-        pages_fetched = 0
-        truncated = False
-        notes: list[str] = []
-        store_images = 0
-
-        try:
-            if flyer_url:
-                web_items, web_note = custom_web.fetch_custom_url(
-                    store,
-                    flyer_url,
-                    use_llm_fallback=use_llm_refiner and not effective_bulk,
-                    progress_cb=progress_cb,
-                    cancel_check=cancel_check,
-                )
-                if web_items:
-                    collected.extend(web_items)
-                    sources_used.append("Eigene URL")
-                elif web_note:
-                    notes.append(web_note)
-
-            mg_items, mg_meta = marktguru.fetch_with_meta(
-                store,
-                zip_code=postal_code,
-                search_query=search_query,
-                max_offers=bulk_offer_cap,
+    with http_client_session(timeout=10.0, max_connections=16, max_keepalive_connections=8):
+        for idx, store in enumerate(dedup_stores, start=1):
+            if cancel_check and cancel_check():
+                summary["errors"].append("Abruf vorzeitig abgebrochen.")
+                break
+            emit_progress(
+                progress_cb,
+                f"Lade Angebote ({idx}/{total_stores}): {store} …",
+                phase="offers",
             )
-            pages_fetched += int(mg_meta.get("pages_fetched") or 0)
-            truncated = bool(mg_meta.get("truncated"))
-            if mg_items:
-                collected.extend(mg_items)
-                sources_used.append("Marktguru")
+            cfg = custom_map.get(store.casefold()) or {}
+            flyer_url = str(cfg.get("flyer_url") or "").strip()
+            search_query = str(cfg.get("search_query") or "").strip()
+            collected: list[dict[str, Any]] = []
+            refined: list[dict[str, Any]] = []
+            sources_used: list[str] = []
+            pages_fetched = 0
+            truncated = False
+            notes: list[str] = []
+            store_images = 0
 
-            low_store = store.lower()
-            if low_store == "penny":
-                penny_items = penny.fetch()
-                if penny_items:
-                    collected.extend(penny_items)
-                    sources_used.append("Penny direkt")
-            elif low_store == "rewe":
-                rewe_items = rewe_prospekt.fetch(market_id=rewe_market_id)
-                if rewe_items:
-                    collected.extend(rewe_items)
-                    sources_used.append("REWE direkt")
+            try:
+                if flyer_url:
+                    web_items, web_note = custom_web.fetch_custom_url(
+                        store,
+                        flyer_url,
+                        use_llm_fallback=use_llm_refiner and not effective_bulk,
+                        progress_cb=progress_cb,
+                        cancel_check=cancel_check,
+                    )
+                    if web_items:
+                        collected.extend(web_items)
+                        sources_used.append("Eigene URL")
+                    elif web_note:
+                        notes.append(web_note)
 
-            # Im Katalog-Massenabruf keine dutzenden langsamen Ollama-Fallbacks pro leerem Spezialmarkt erzwingen
-            allow_searxng_llm = (not effective_bulk) or bool(search_query)
-            if allow_searxng_llm and (not collected or (search_query and len(collected) < 3)):
-                sx_items = searxng_llm.fetch(
+                mg_items, mg_meta = marktguru.fetch_with_meta(
                     store,
-                    location_hint=location_hint,
-                    postal_code=postal_code,
-                    city=city,
+                    zip_code=postal_code,
                     search_query=search_query,
+                    max_offers=bulk_offer_cap,
+                )
+                pages_fetched += int(mg_meta.get("pages_fetched") or 0)
+                truncated = bool(mg_meta.get("truncated"))
+                if mg_items:
+                    collected.extend(mg_items)
+                    sources_used.append("Marktguru")
+
+                low_store = store.lower()
+                if low_store == "penny":
+                    penny_items = penny.fetch()
+                    if penny_items:
+                        collected.extend(penny_items)
+                        sources_used.append("Penny direkt")
+                elif low_store == "rewe":
+                    rewe_items = rewe_prospekt.fetch(market_id=rewe_market_id)
+                    if rewe_items:
+                        collected.extend(rewe_items)
+                        sources_used.append("REWE direkt")
+
+                # Im Katalog-Massenabruf keine dutzenden langsamen Ollama-Fallbacks pro leerem Spezialmarkt erzwingen
+                allow_searxng_llm = (not effective_bulk) or bool(search_query)
+                if allow_searxng_llm and (not collected or (search_query and len(collected) < 3)):
+                    sx_items = searxng_llm.fetch(
+                        store,
+                        location_hint=location_hint,
+                        postal_code=postal_code,
+                        city=city,
+                        search_query=search_query,
+                        progress_cb=progress_cb,
+                        cancel_check=cancel_check,
+                    )
+                    if sx_items:
+                        collected.extend(sx_items)
+                        sources_used.append("Lokale Suche")
+
+                raw_count = len(collected)
+                refined = refine_offers(
+                    collected,
+                    include_snacks=True if store_all_categories else include_snacks,
+                    include_non_food=True if store_all_categories else include_non_food,
+                    use_llm=use_llm_refiner and not effective_bulk,
                     progress_cb=progress_cb,
                     cancel_check=cancel_check,
                 )
-                if sx_items:
-                    collected.extend(sx_items)
-                    sources_used.append("Lokale Suche")
-
-            raw_count = len(collected)
-            refined = refine_offers(
-                collected,
-                include_snacks=True if store_all_categories else include_snacks,
-                include_non_food=True if store_all_categories else include_non_food,
-                use_llm=use_llm_refiner and not effective_bulk,
-                progress_cb=progress_cb,
-                cancel_check=cancel_check,
-            )
-            collected.clear()
-            if cache_images:
-                missing_live_lookups = 0
-                for entry in refined:
-                    if cached_total >= image_cap or store_images >= per_store_image_cap:
-                        break
-                    raw_url = str(entry.get("image_url") or "").strip()
-                    if raw_url.startswith(("http://", "https://")):
-                        local_path = cache_offer_image(f"{store} {entry['product']}", raw_url)
-                        if local_path:
-                            entry["image_url"] = local_path
-                            cached_total += 1
-                            store_images += 1
-                    elif not effective_bulk and not raw_url and missing_live_lookups < 24:
-                        missing_live_lookups += 1
-                        resolved_path = resolve_missing_offer_image(
-                            str(entry.get("product") or ""),
-                            store=store,
-                            allow_searxng=True,
-                        )
-                        if resolved_path:
-                            entry["image_url"] = resolved_path
-                            cached_total += 1
-                            store_images += 1
-            saved = save_offers(refined, week_key=wk, replace_store=store)
-            summary["counts"][store] = saved
-            summary["total"] += saved
-            if saved == 0 and not notes:
-                notes.append("Keine aktuellen Treffer — ggf. Prospekt-URL hinterlegen.")
-            if truncated:
-                notes.append("Tageslimit erreicht (SPARKUECHE_MAX_OFFERS_PER_STORE erhöhbar).")
-            summary["storeReports"].append(
-                {
-                    "store": store,
-                    "rawCount": raw_count,
-                    "savedCount": saved,
-                    "sourcesUsed": sources_used,
-                    "pagesFetched": pages_fetched,
-                    "imagesCached": store_images,
-                    "truncated": truncated,
-                    "error": "",
-                    "note": " ".join(notes).strip(),
-                }
-            )
-        except Exception as exc:
-            logger.warning("Angebotsabruf für %s fehlgeschlagen: %s", store, exc)
-            summary["errors"].append(f"{store}: Abruf fehlgeschlagen")
-            summary["counts"][store] = 0
-            summary["storeReports"].append(
-                {
-                    "store": store,
-                    "rawCount": 0,
-                    "savedCount": 0,
-                    "sourcesUsed": sources_used,
-                    "pagesFetched": pages_fetched,
-                    "imagesCached": 0,
-                    "truncated": False,
-                    "error": "Abruf fehlgeschlagen (vorherige Angebote bleiben erhalten).",
-                    "note": "",
-                }
-            )
-        finally:
-            collected.clear()
-            refined.clear()
-            gc.collect()
+                collected.clear()
+                if should_cache_images:
+                    missing_live_lookups = 0
+                    for entry in refined:
+                        if cancel_check and cancel_check():
+                            break
+                        if cached_total >= image_cap or store_images >= per_store_image_cap:
+                            break
+                        raw_url = str(entry.get("image_url") or "").strip()
+                        if raw_url.startswith(("http://", "https://")):
+                            local_path = cache_offer_image(f"{store} {entry['product']}", raw_url)
+                            if local_path:
+                                entry["image_url"] = local_path
+                                cached_total += 1
+                                store_images += 1
+                        elif not effective_bulk and not raw_url and missing_live_lookups < 24:
+                            missing_live_lookups += 1
+                            resolved_path = resolve_missing_offer_image(
+                                str(entry.get("product") or ""),
+                                store=store,
+                                allow_searxng=True,
+                            )
+                            if resolved_path:
+                                entry["image_url"] = resolved_path
+                                cached_total += 1
+                                store_images += 1
+                saved = save_offers(refined, week_key=wk, replace_store=store)
+                summary["counts"][store] = saved
+                summary["total"] += saved
+                if saved == 0 and not notes:
+                    notes.append("Keine aktuellen Treffer — ggf. Prospekt-URL hinterlegen.")
+                if truncated:
+                    notes.append("Tageslimit erreicht (SPARKUECHE_MAX_OFFERS_PER_STORE erhöhbar).")
+                if effective_bulk and not should_cache_images and saved > 0:
+                    notes.append("Schnell-Abruf ohne Bild-Download (über ‚Bilder laden‘ nachholbar).")
+                summary["storeReports"].append(
+                    {
+                        "store": store,
+                        "rawCount": raw_count,
+                        "savedCount": saved,
+                        "sourcesUsed": sources_used,
+                        "pagesFetched": pages_fetched,
+                        "imagesCached": store_images,
+                        "truncated": truncated,
+                        "error": "",
+                        "note": " ".join(notes).strip(),
+                    }
+                )
+            except Exception as exc:
+                logger.warning("Angebotsabruf für %s fehlgeschlagen: %s", store, exc)
+                summary["errors"].append(f"{store}: Abruf fehlgeschlagen")
+                summary["counts"][store] = 0
+                summary["storeReports"].append(
+                    {
+                        "store": store,
+                        "rawCount": 0,
+                        "savedCount": 0,
+                        "sourcesUsed": sources_used,
+                        "pagesFetched": pages_fetched,
+                        "imagesCached": 0,
+                        "truncated": False,
+                        "error": "Abruf fehlgeschlagen (vorherige Angebote bleiben erhalten).",
+                        "note": "",
+                    }
+                )
+            finally:
+                collected.clear()
+                refined.clear()
+                gc.collect()
+                trim_process_heap()
     summary["cached_images"] = cached_total
     return summary
 

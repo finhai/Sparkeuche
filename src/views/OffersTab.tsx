@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ClipboardList,
@@ -74,9 +74,14 @@ interface OffersTabProps {
   onClearOffers: (store: string) => void;
   onAddCustomStore?: (payload: { name: string; flyerUrl: string; searchQuery: string }) => Promise<void>;
   onDeleteCustomStore?: (storeId: number, name: string) => Promise<void>;
-  onFetchWeeklyOffers?: (store: string, options?: { fetchAllCatalog?: boolean; allStoreNames?: string[] }) => Promise<void>;
+  onFetchWeeklyOffers?: (
+    store: string,
+    options?: { fetchAllCatalog?: boolean; allStoreNames?: string[]; onProgress?: (message: string) => void }
+  ) => Promise<void>;
   onEnrichImages?: () => Promise<string>;
 }
+
+const OFFERS_PAGE_SIZE = 120;
 
 const SORT_OPTIONS: Array<SortOption<OfferSortKey>> = [
   { value: 'price', label: 'Preis' },
@@ -180,6 +185,23 @@ export const OffersTab: React.FC<OffersTabProps> = ({
   const [addedHint, setAddedHint] = useState('');
   const [fetching, setFetching] = useState(false);
   const [enriching, setEnriching] = useState(false);
+  const [visibleLimit, setVisibleLimit] = useState(OFFERS_PAGE_SIZE);
+
+  useEffect(() => {
+    setVisibleLimit(OFFERS_PAGE_SIZE);
+  }, [
+    activeSubTab,
+    storeFilter,
+    catFilter,
+    includeSnacks,
+    includeNonFood,
+    onlyDiscount,
+    onlyWithBasePrice,
+    onlyActive,
+    search,
+    sortBy,
+    sortDir,
+  ]);
 
   const allSelectableStores = useMemo(
     () => [...storeOptions, ...extraCatalogStores],
@@ -476,7 +498,9 @@ export const OffersTab: React.FC<OffersTabProps> = ({
                 setFetching(true);
                 setAddedHint('Lade aktuelle Wochenangebote …');
                 try {
-                  await onFetchWeeklyOffers(storeFilter);
+                  await onFetchWeeklyOffers(storeFilter, {
+                    onProgress: (msg) => setAddedHint(msg),
+                  });
                   setAddedHint('Wochenangebote wurden aktualisiert.');
                 } catch (err) {
                   setAddedHint(err instanceof Error ? err.message : 'Abruf fehlgeschlagen.');
@@ -849,6 +873,7 @@ export const OffersTab: React.FC<OffersTabProps> = ({
                       await onFetchWeeklyOffers('Alle', {
                         fetchAllCatalog: true,
                         allStoreNames: allSelectableStores,
+                        onProgress: (msg) => setAddedHint(msg),
                       });
                       setShowFetchReport(true);
                       setAddedHint('Komplett-Abruf abgeschlossen.');
@@ -1150,8 +1175,9 @@ export const OffersTab: React.FC<OffersTabProps> = ({
           Keine Angebote für diese Auswahl vorhanden.
         </div>
       ) : (
-        <ul className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07]">
-          {filtered.map((offer) => {
+        <div className="space-y-3">
+          <ul className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07]">
+            {filtered.slice(0, visibleLimit).map((offer) => {
             const normUnit = computeNormalizedUnitPrice(
               offer.price,
               offer.unit,
@@ -1253,8 +1279,27 @@ export const OffersTab: React.FC<OffersTabProps> = ({
                 </div>
               </li>
             );
-          })}
-        </ul>
+            })}
+          </ul>
+          {filtered.length > visibleLimit && (
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1 text-xs">
+              <button
+                type="button"
+                onClick={() => setVisibleLimit((n) => n + OFFERS_PAGE_SIZE)}
+                className="h-8 px-3.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#F5EFF3] font-medium cursor-pointer tabular-nums"
+              >
+                Weitere {Math.min(OFFERS_PAGE_SIZE, filtered.length - visibleLimit)} anzeigen (noch {filtered.length - visibleLimit})
+              </button>
+              <button
+                type="button"
+                onClick={() => setVisibleLimit(filtered.length)}
+                className="h-8 px-3 rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 hover:border-[#C94B82]/40 text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer tabular-nums"
+              >
+                Alle {filtered.length} laden
+              </button>
+            </div>
+          )}
+        </div>
       )}
       </div>
       )}

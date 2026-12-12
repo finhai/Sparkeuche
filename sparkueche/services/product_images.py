@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import io
+import os
 import re
 import shutil
 from pathlib import Path
@@ -25,7 +27,33 @@ from services.ingredient_icons import (
     strip_store_line_prefix,
     strip_white_outer_background,
 )
-from services.net_safety import is_confined_data_image_path, safe_http_get_bytes, safe_http_get_json
+from services.net_safety import (
+    http_client_session,
+    is_confined_data_image_path,
+    safe_http_get_bytes,
+    safe_http_get_json,
+)
+
+
+def trim_process_heap() -> None:
+    """Gibt unter Linux/glibc freigegebene C-Heap-Arenen (Pillow/libwebp/OpenSSL) ans OS zurück."""
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL("libc.so.6")
+        malloc_trim = getattr(libc, "malloc_trim", None)
+        if malloc_trim is not None:
+            malloc_trim(0)
+    except Exception:
+        pass
+
+
+def _has_raster_image_magic(data: bytes) -> bool:
+    if len(data) < 12:
+        return False
+    if data.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"GIF87a", b"GIF89a")):
+        return True
+    return data[:4] == b"RIFF" and data[8:12] == b"WEBP"
 
 _OPEN_FACTS_BASES: tuple[tuple[str, str], ...] = (
     ("openfoodfacts", "https://world.openfoodfacts.org"),
@@ -750,6 +778,11 @@ def cache_offer_image(label: str, url: str) -> str | None:
     if not fetched:
         return None
     raw_bytes, _ = fetched
+    if not _has_raster_image_magic(raw_bytes):
+        return None
+    tmp_path = dest_dir / f".tmp_offer_hd_{digest}.webp"
+    img_transposed = None
+    img_converted = None
     try:
         from PIL import Image, ImageOps
 
@@ -758,17 +791,27 @@ def cache_offer_image(label: str, url: str) -> str | None:
             if raw_img.width < 64 or raw_img.height < 64:
                 return None
             if raw_img.width > 4096 or raw_img.height > 4096:
+                if raw_img.format != "JPEG":
+                    return None
                 raw_img.draft("RGB", (768, 768))
-            img = ImageOps.exif_transpose(raw_img)
-            if img.width < 64 or img.height < 64:
+            img_transposed = ImageOps.exif_transpose(raw_img)
+            if img_transposed.width < 64 or img_transposed.height < 64:
                 return None
-            img = img.convert("RGBA" if "A" in img.getbands() else "RGB")
-            img.thumbnail((384, 384), Image.Resampling.LANCZOS)
-            buf = io.BytesIO()
-            img.save(buf, format="WEBP", quality=90)
-            out_path.write_bytes(buf.getvalue())
+            target_mode = "RGBA" if "A" in img_transposed.getbands() else "RGB"
+            img_converted = img_transposed.convert(target_mode)
+            img_converted.thumbnail((384, 384), Image.Resampling.LANCZOS)
+            img_converted.save(tmp_path, format="WEBP", quality=88)
+        os.replace(tmp_path, out_path)
     except Exception:
+        tmp_path.unlink(missing_ok=True)
         return None
+    finally:
+        for im in (img_converted, img_transposed):
+            if im is not None:
+                try:
+                    im.close()
+                except Exception:
+                    pass
     return rel_path if is_confined_data_image_path(rel_path) else None
 
 
@@ -829,108 +872,116 @@ def enrich_missing_images(scope: str = "all", *, user_id: int = 1, limit: int = 
     inventory_updated = 0
     attempted = 0
 
-    if normalized_scope in ("offers", "all"):
-        for offer in offers_repo.list_offers():
-            if attempted >= capped:
-                break
-            raw_img = str(offer.get("image_url") or "").strip()
-            if raw_img and is_confined_data_image_path(raw_img, user_id=user_id):
-                continue
-            attempted += 1
-            local_path = resolve_missing_offer_image(
-                str(offer.get("product") or ""),
-                store=str(offer.get("store") or ""),
-                raw_url=raw_img,
-                user_id=user_id,
-                allow_searxng=True,
-            )
-            if local_path:
-                offers_repo.update_offer_image(int(offer["id"]), local_path)
-                offers_updated += 1
-
-    if normalized_scope in ("inventory", "all") and attempted < capped:
-        for item in inventory_repo.list_inventory(user_id=user_id):
-            if attempted >= capped:
-                break
-            raw_img = str(item.get("image_url") or "").strip()
-            if raw_img and is_confined_data_image_path(raw_img, user_id=user_id):
-                continue
-            attempted += 1
-            name = str(item.get("name") or "").strip()
-            barcode = catalog_repo.normalize_ean(item.get("barcode"))
-            if not name and not barcode:
-                continue
-
-            # 1. Exakter Treffer im eigenen Produktkatalog (offline & 100 % verlässlich)
-            cat_match = catalog_repo.find_best_match(name, ean=barcode, packaging=detect_container_kind(name, apply_defaults=False))
-            if cat_match:
-                cat_img = str(cat_match.get("image_url") or "").strip()
-                if cat_img and is_confined_data_image_path(cat_img, user_id=user_id):
-                    inventory_repo.update_inventory_item(int(item["id"]), {"image_url": cat_img}, user_id=user_id)
-                    inventory_updated += 1
-                    continue
-
-            # 2. Exakter Barcode-Treffer live laden & dauerhaft im Katalog sichern
-            if barcode:
-                try:
-                    live = lookup_product_by_barcode(barcode, cache_image=True)
-                except ValueError:
-                    live = {"found": False}
-                raw_path = str(live.get("rawImagePath") or "").strip()
-                if live.get("found") and raw_path and is_confined_data_image_path(raw_path, user_id=user_id):
-                    catalog_repo.upsert_catalog_entry(
-                        name=str(live.get("name") or name),
-                        ean=barcode,
-                        brand=str(live.get("brand") or ""),
-                        quantity_label=str(live.get("quantity") or ""),
-                        category=str(live.get("category") or item.get("category") or "Trocken & Konserven"),
-                        packaging=str(live.get("packaging") or ""),
-                        store=str(item.get("store") or ""),
-                        default_shelf_life_days=int(item.get("shelf_life_days") or live.get("shelfLifeDays") or 14),
-                        image_url=raw_path,
-                        image_source=str(live.get("source") or "barcode"),
-                        verified=True,
-                    )
-                    inventory_repo.update_inventory_item(int(item["id"]), {"image_url": raw_path}, user_id=user_id)
-                    inventory_updated += 1
-                    continue
-
-            # 3. Open*Facts DE (inkl. entpräfixtem Suchbegriff) -> sauberer SearXNG-Fallback
-            hits = search_product_photo_candidates(
-                name,
-                limit=6,
-                ean=barcode,
-                category=str(item.get("category") or ""),
-            )
-            for hit in hits:
-                src = str(hit.get("source") or "")
-                if hit.get("container_conflict") or hit.get("brand_conflict"):
-                    continue
-                score = float(hit.get("score") or 0.0)
-                raw_hit_path = str(hit.get("raw_path") or "").strip()
-                cand_url = str(hit.get("image_url") or "").strip()
-                if src == "catalog" and raw_hit_path and is_confined_data_image_path(raw_hit_path, user_id=user_id):
-                    inventory_repo.update_inventory_item(int(item["id"]), {"image_url": raw_hit_path}, user_id=user_id)
-                    inventory_updated += 1
+    with http_client_session(timeout=8.0, max_connections=12, max_keepalive_connections=6):
+        if normalized_scope in ("offers", "all"):
+            wk = offers_repo.current_week_key()
+            offer_rows = offers_repo.list_offers(week_key=wk) or offers_repo.list_offers(limit=600)
+            for offer in offer_rows:
+                if attempted >= capped:
                     break
-                if src == "offer_db" and score >= 0.64 and raw_hit_path and is_confined_data_image_path(raw_hit_path, user_id=user_id):
-                    inventory_repo.update_inventory_item(int(item["id"]), {"image_url": raw_hit_path}, user_id=user_id)
-                    inventory_updated += 1
+                raw_img = str(offer.get("image_url") or "").strip()
+                if raw_img and is_confined_data_image_path(raw_img, user_id=user_id):
+                    continue
+                attempted += 1
+                local_path = resolve_missing_offer_image(
+                    str(offer.get("product") or ""),
+                    store=str(offer.get("store") or ""),
+                    raw_url=raw_img,
+                    user_id=user_id,
+                    allow_searxng=True,
+                )
+                if local_path:
+                    offers_repo.update_offer_image(int(offer["id"]), local_path)
+                    offers_updated += 1
+                if attempted % 20 == 0:
+                    gc.collect()
+                    trim_process_heap()
+
+        if normalized_scope in ("inventory", "all") and attempted < capped:
+            for item in inventory_repo.list_inventory(user_id=user_id):
+                if attempted >= capped:
                     break
-                if src in ("openfoodfacts", "openbeautyfacts", "wikipedia") and score >= 0.58 and cand_url.startswith(("http://", "https://")):
-                    saved = download_and_cache_catalog_image(name, cand_url)
-                    if saved:
-                        inventory_repo.update_inventory_item(int(item["id"]), {"image_url": saved}, user_id=user_id)
+                raw_img = str(item.get("image_url") or "").strip()
+                if raw_img and is_confined_data_image_path(raw_img, user_id=user_id):
+                    continue
+                attempted += 1
+                name = str(item.get("name") or "").strip()
+                barcode = catalog_repo.normalize_ean(item.get("barcode"))
+                if not name and not barcode:
+                    continue
+
+                # 1. Exakter Treffer im eigenen Produktkatalog (offline & 100 % verlässlich)
+                cat_match = catalog_repo.find_best_match(name, ean=barcode, packaging=detect_container_kind(name, apply_defaults=False))
+                if cat_match:
+                    cat_img = str(cat_match.get("image_url") or "").strip()
+                    if cat_img and is_confined_data_image_path(cat_img, user_id=user_id):
+                        inventory_repo.update_inventory_item(int(item["id"]), {"image_url": cat_img}, user_id=user_id)
+                        inventory_updated += 1
+                        continue
+
+                # 2. Exakter Barcode-Treffer live laden & dauerhaft im Katalog sichern
+                if barcode:
+                    try:
+                        live = lookup_product_by_barcode(barcode, cache_image=True)
+                    except ValueError:
+                        live = {"found": False}
+                    raw_path = str(live.get("rawImagePath") or "").strip()
+                    if live.get("found") and raw_path and is_confined_data_image_path(raw_path, user_id=user_id):
+                        catalog_repo.upsert_catalog_entry(
+                            name=str(live.get("name") or name),
+                            ean=barcode,
+                            brand=str(live.get("brand") or ""),
+                            quantity_label=str(live.get("quantity") or ""),
+                            category=str(live.get("category") or item.get("category") or "Trocken & Konserven"),
+                            packaging=str(live.get("packaging") or ""),
+                            store=str(item.get("store") or ""),
+                            default_shelf_life_days=int(item.get("shelf_life_days") or live.get("shelfLifeDays") or 14),
+                            image_url=raw_path,
+                            image_source=str(live.get("source") or "barcode"),
+                            verified=True,
+                        )
+                        inventory_repo.update_inventory_item(int(item["id"]), {"image_url": raw_path}, user_id=user_id)
+                        inventory_updated += 1
+                        continue
+
+                # 3. Open*Facts DE (inkl. entpräfixtem Suchbegriff) -> sauberer SearXNG-Fallback
+                hits = search_product_photo_candidates(
+                    name,
+                    limit=6,
+                    ean=barcode,
+                    category=str(item.get("category") or ""),
+                )
+                for hit in hits:
+                    src = str(hit.get("source") or "")
+                    if hit.get("container_conflict") or hit.get("brand_conflict"):
+                        continue
+                    score = float(hit.get("score") or 0.0)
+                    raw_hit_path = str(hit.get("raw_path") or "").strip()
+                    cand_url = str(hit.get("image_url") or "").strip()
+                    if src == "catalog" and raw_hit_path and is_confined_data_image_path(raw_hit_path, user_id=user_id):
+                        inventory_repo.update_inventory_item(int(item["id"]), {"image_url": raw_hit_path}, user_id=user_id)
                         inventory_updated += 1
                         break
-                if src == "searxng" and score >= 0.55 and cand_url.startswith(("http://", "https://")):
-                    if not is_likely_stock_or_abstract_image_url(cand_url, str(hit.get("title") or "")):
+                    if src == "offer_db" and score >= 0.64 and raw_hit_path and is_confined_data_image_path(raw_hit_path, user_id=user_id):
+                        inventory_repo.update_inventory_item(int(item["id"]), {"image_url": raw_hit_path}, user_id=user_id)
+                        inventory_updated += 1
+                        break
+                    if src in ("openfoodfacts", "openbeautyfacts", "wikipedia") and score >= 0.58 and cand_url.startswith(("http://", "https://")):
                         saved = download_and_cache_catalog_image(name, cand_url)
                         if saved:
                             inventory_repo.update_inventory_item(int(item["id"]), {"image_url": saved}, user_id=user_id)
                             inventory_updated += 1
                             break
+                    if src == "searxng" and score >= 0.55 and cand_url.startswith(("http://", "https://")):
+                        if not is_likely_stock_or_abstract_image_url(cand_url, str(hit.get("title") or "")):
+                            saved = download_and_cache_catalog_image(name, cand_url)
+                            if saved:
+                                inventory_repo.update_inventory_item(int(item["id"]), {"image_url": saved}, user_id=user_id)
+                                inventory_updated += 1
+                                break
 
+    gc.collect()
+    trim_process_heap()
     return {
         "offersUpdated": offers_updated,
         "inventoryUpdated": inventory_updated,

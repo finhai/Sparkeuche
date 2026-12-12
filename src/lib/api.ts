@@ -85,6 +85,18 @@ export interface ImageEnrichResponse {
   attempted: number;
 }
 
+export interface OfferFetchJobStatus {
+  job_id: string;
+  label: string;
+  message: string;
+  phase: string;
+  elapsed_s: number;
+  cancelled: boolean;
+  done: boolean;
+  error: string;
+  report?: OfferFetchReport;
+}
+
 const CSRF_HEADER = { 'X-Requested-With': 'SparKueche' };
 
 export function isServerMode(): boolean {
@@ -408,11 +420,11 @@ export const api = {
     }),
 
   // Offers & Custom Store Sources
-  fetchWeeklyOffers: (
+  startOfferFetch: (
     stores?: string[],
     options?: { includeSnacks?: boolean; includeNonFood?: boolean; fetchAllCatalog?: boolean }
   ) =>
-    requestJson<OfferFetchReport>('/api/offers/fetch', {
+    requestJson<{ jobId: string; alreadyRunning?: boolean }>('/api/offers/fetch/start', {
       method: 'POST',
       body: JSON.stringify({
         stores: stores && stores.length > 0 ? stores : null,
@@ -421,6 +433,54 @@ export const api = {
         fetchAllCatalog: Boolean(options?.fetchAllCatalog),
       }),
     }),
+  getOfferFetchStatus: (jobId: string) =>
+    requestJson<OfferFetchJobStatus>(`/api/offers/fetch/status/${encodeURIComponent(jobId)}`),
+  cancelOfferFetch: (jobId: string) =>
+    requestJson<{ ok: boolean }>(`/api/offers/fetch/cancel/${encodeURIComponent(jobId)}`, {
+      method: 'POST',
+    }),
+  fetchWeeklyOffers: async (
+    stores?: string[],
+    options?: {
+      includeSnacks?: boolean;
+      includeNonFood?: boolean;
+      fetchAllCatalog?: boolean;
+      onProgress?: (message: string) => void;
+    }
+  ): Promise<OfferFetchReport> => {
+    const started = await api.startOfferFetch(stores, options);
+    const jobId = started.jobId;
+    let consecutivePollErrors = 0;
+    while (true) {
+      await new Promise((resolve) => window.setTimeout(resolve, 1100));
+      let st: OfferFetchJobStatus;
+      try {
+        st = await api.getOfferFetchStatus(jobId);
+        consecutivePollErrors = 0;
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403 || err.status === 404)) {
+          throw err;
+        }
+        consecutivePollErrors += 1;
+        if (consecutivePollErrors >= 5) {
+          throw err;
+        }
+        continue;
+      }
+      if (st.message) {
+        options?.onProgress?.(st.message);
+      }
+      if (st.done) {
+        if (st.error) {
+          throw new Error(st.error);
+        }
+        if (st.report) {
+          return st.report;
+        }
+        throw new Error('Angebotsabruf beendet, aber kein Bericht erhalten.');
+      }
+    }
+  },
   listCustomStores: () => requestJson<{ stores: CustomStoreSource[] }>('/api/stores/custom'),
   createCustomStore: (payload: { name: string; flyerUrl?: string; searchQuery?: string; enabled?: boolean }) =>
     requestJson<{ store: CustomStoreSource }>('/api/stores/custom', {

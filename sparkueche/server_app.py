@@ -73,6 +73,12 @@ from server_helpers import (
     urgency_to_db,
     verify_csrf_headers,
 )
+from services.bg_jobs import (
+    cancel_background_job,
+    get_job_result,
+    get_job_status,
+    submit_background_job,
+)
 from services.ical_export import render_ics_feed
 from services.ingredient_icons import (
     detect_container_kind,
@@ -114,6 +120,7 @@ from services.product_images import (
     save_catalog_image,
     save_uploaded_product_icon,
     search_product_photo_candidates,
+    trim_process_heap,
     user_image_dir,
 )
 from services.prompts import build_rescue_prompt
@@ -130,6 +137,8 @@ _ICAL_LIMITER = SlidingWindowRateLimiter(max_requests=60, window_seconds=300.0)
 
 _SSE_LOCK = threading.Lock()
 _OFFER_FETCH_LOCK = threading.Lock()
+_ACTIVE_OFFER_JOB_LOCK = threading.Lock()
+_ACTIVE_OFFER_JOB_ID: str | None = None
 _SSE_SUBSCRIBERS: dict[int, set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[str]]]] = {}
 _MAX_SSE_PER_USER = 16
 
@@ -393,8 +402,13 @@ def _build_app_state(uid: int) -> dict[str, Any]:
         ]
     include_non_food = preferences_repo.get_pref("include_non_food_in_offers", "1", user_id=uid) != "0"
 
+    wk = offers_repo.current_week_key()
+    offer_rows = offers_repo.list_offers(week_key=wk)
+    if not offer_rows:
+        latest_wk = offers_repo.latest_offer_week_key()
+        offer_rows = offers_repo.list_offers(week_key=latest_wk) if latest_wk != wk else []
     offers = []
-    for row in offers_repo.list_offers():
+    for row in offer_rows:
         raw_img = str(row.get("image_url") or "").strip()
         confined = bool(raw_img and is_confined_data_image_path(raw_img, user_id=uid))
         offers.append(
@@ -417,7 +431,6 @@ def _build_app_state(uid: int) -> dict[str, Any]:
             )
         )
 
-    wk = offers_repo.current_week_key()
     planned = [serialize_planned_recipe_row(r) for r in budget_repo.list_planned_recipes(user_id=uid)]
     cooked = [serialize_cooked_recipe_row(r) for r in budget_repo.list_cooked_recipes(user_id=uid)]
 
@@ -1996,16 +2009,16 @@ async def api_images_enrich(
     return result
 
 
-@app.post("/api/offers/fetch")
-async def api_offers_fetch(body: OfferFetchBody, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
-    uid = int(user["id"])
+def _resolve_offer_fetch_params(body: OfferFetchBody, uid: int) -> dict[str, Any]:
     prefs = preferences_repo.load_user_preferences(user_id=uid)
     include_snacks = prefs.include_snacks_in_offers if body.includeSnacks is None else bool(body.includeSnacks)
     saved_non_food = preferences_repo.get_pref("include_non_food_in_offers", "1", user_id=uid) != "0"
     include_non_food = saved_non_food if body.includeNonFood is None else bool(body.includeNonFood)
     postal_code = preferences_repo.get_pref("postal_code", config.DEFAULT_POSTAL_CODE, user_id=uid)
     city = preferences_repo.get_pref("city", config.DEFAULT_CITY, user_id=uid)
-    rewe_market_id = sanitize_rewe_market_id(preferences_repo.get_pref("rewe_market_id", config.DEFAULT_REWE_MARKET_ID, user_id=uid))
+    rewe_market_id = sanitize_rewe_market_id(
+        preferences_repo.get_pref("rewe_market_id", config.DEFAULT_REWE_MARKET_ID, user_id=uid)
+    )
     custom_map = stores_repo.get_custom_store_config_map()
     target_stores: list[str] = []
     if body.stores:
@@ -2023,30 +2036,103 @@ async def api_offers_fetch(body: OfferFetchBody, user: dict[str, Any] = Depends(
                     target_stores = [str(s).strip()[:60] for s in parsed[:50] if str(s).strip()]
             except ValueError:
                 target_stores = []
+    return {
+        "stores": target_stores or None,
+        "include_snacks": include_snacks,
+        "include_non_food": include_non_food,
+        "store_all_categories": True,
+        "location_hint": prefs.location_hint,
+        "postal_code": postal_code,
+        "city": city,
+        "rewe_market_id": rewe_market_id or config.DEFAULT_REWE_MARKET_ID,
+        "custom_store_configs": custom_map,
+        "bulk_mode": bool(body.fetchAllCatalog or len(target_stores) > 12),
+    }
+
+
+@app.post("/api/offers/fetch")
+async def api_offers_fetch(body: OfferFetchBody, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    uid = int(user["id"])
+    params = _resolve_offer_fetch_params(body, uid)
     if not _OFFER_FETCH_LOCK.acquire(blocking=False):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Der Angebotsabruf läuft bereits — bitte kurz warten, bis er abgeschlossen ist.",
         )
     try:
-        summary = await run_in_threadpool(
-            fetch_weekly_offers,
-            target_stores or None,
-            include_snacks=include_snacks,
-            include_non_food=include_non_food,
-            store_all_categories=True,
-            location_hint=prefs.location_hint,
-            postal_code=postal_code,
-            city=city,
-            rewe_market_id=rewe_market_id or config.DEFAULT_REWE_MARKET_ID,
-            custom_store_configs=custom_map,
-            bulk_mode=bool(body.fetchAllCatalog or len(target_stores) > 12),
-        )
+        summary = await run_in_threadpool(fetch_weekly_offers, **params)
     finally:
+        trim_process_heap()
         _OFFER_FETCH_LOCK.release()
     stores_repo.save_last_offer_fetch_report(summary, user_id=uid)
     _notify_all_offers_changed("offers")
     return summary
+
+
+@app.post("/api/offers/fetch/start")
+def api_offers_fetch_start(body: OfferFetchBody, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    global _ACTIVE_OFFER_JOB_ID
+    uid = int(user["id"])
+    params = _resolve_offer_fetch_params(body, uid)
+    if not _OFFER_FETCH_LOCK.acquire(blocking=False):
+        with _ACTIVE_OFFER_JOB_LOCK:
+            existing_id = _ACTIVE_OFFER_JOB_ID
+        if existing_id and get_job_status(existing_id):
+            return {"jobId": existing_id, "alreadyRunning": True}
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Der Angebotsabruf läuft bereits — bitte kurz warten, bis er abgeschlossen ist.",
+        )
+
+    def _run_offer_job(*, progress_cb=None, cancel_check=None) -> dict[str, Any]:
+        global _ACTIVE_OFFER_JOB_ID
+        try:
+            summary = fetch_weekly_offers(
+                **params,
+                progress_cb=progress_cb,
+                cancel_check=cancel_check,
+            )
+            stores_repo.save_last_offer_fetch_report(summary, user_id=uid)
+            _notify_all_offers_changed("offers")
+            return summary
+        finally:
+            trim_process_heap()
+            with _ACTIVE_OFFER_JOB_LOCK:
+                _ACTIVE_OFFER_JOB_ID = None
+            _OFFER_FETCH_LOCK.release()
+
+    try:
+        job_id = submit_background_job("Angebote abrufen", _run_offer_job)
+        with _ACTIVE_OFFER_JOB_LOCK:
+            _ACTIVE_OFFER_JOB_ID = job_id
+    except Exception:
+        with _ACTIVE_OFFER_JOB_LOCK:
+            _ACTIVE_OFFER_JOB_ID = None
+        _OFFER_FETCH_LOCK.release()
+        raise
+    return {"jobId": job_id, "alreadyRunning": False}
+
+
+@app.get("/api/offers/fetch/status/{job_id}")
+def api_offers_fetch_status(job_id: str, _user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    status_obj = get_job_status(job_id)
+    if not status_obj:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Abruf-Auftrag nicht gefunden.")
+    payload = dict(status_obj)
+    if status_obj.get("done") and not status_obj.get("error"):
+        report = get_job_result(job_id)
+        if report is not None:
+            payload["report"] = report
+    return payload
+
+
+@app.post("/api/offers/fetch/cancel/{job_id}")
+def api_offers_fetch_cancel(job_id: str, _user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
+    status_obj = get_job_status(job_id)
+    if not status_obj:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Abruf-Auftrag nicht gefunden.")
+    cancel_background_job(job_id)
+    return {"ok": True}
 
 
 @app.get("/api/stores/custom")

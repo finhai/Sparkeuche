@@ -57,6 +57,32 @@ def list_offers(
     return [dict(r) for r in rows]
 
 
+def latest_offer_week_key(*, db_path: str | Path | None = None) -> str:
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            "SELECT week_key FROM offers WHERE week_key != '' ORDER BY week_key DESC, id DESC LIMIT 1"
+        ).fetchone()
+    return str(row["week_key"]) if row and row["week_key"] else current_week_key()
+
+
+def prune_old_offer_weeks(*, keep_weeks: int = 2, db_path: str | Path | None = None) -> int:
+    keep = max(1, int(keep_weeks))
+    with get_connection(db_path) as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT week_key FROM offers WHERE week_key != '' ORDER BY week_key DESC LIMIT ?",
+            (keep,),
+        ).fetchall()
+        kept_keys = [str(r["week_key"]) for r in rows if r["week_key"]]
+        if not kept_keys:
+            return 0
+        placeholders = ", ".join("?" for _ in kept_keys)
+        cur = conn.execute(
+            f"DELETE FROM offers WHERE week_key != '' AND week_key NOT IN ({placeholders})",
+            kept_keys,
+        )
+        return int(cur.rowcount or 0)
+
+
 def save_offers(offers: list[dict[str, Any]], *, week_key: str | None = None, replace_store: str | None = None, db_path: str | Path | None = None) -> int:
     wk = week_key or current_week_key()
     inserted = 0
@@ -121,6 +147,8 @@ def save_offers(offers: list[dict[str, Any]], *, week_key: str | None = None, re
                 ),
             )
             inserted += 1
+    if replace_store:
+        prune_old_offer_weeks(keep_weeks=2, db_path=db_path)
     return inserted
 
 

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import contextvars
 import ipaddress
 import socket
 import ssl
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlparse
@@ -16,6 +19,10 @@ ALLOWED_IMAGE_EXTENSIONS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", "
 DEFAULT_USER_AGENT = "SparKuecheLocal/1.0 (+http://sparkueche.local)"
 _SSL_LOCK = threading.Lock()
 _CACHED_SSL_CONTEXT: ssl.SSLContext | None = None
+_SCOPED_HTTP_CLIENT: contextvars.ContextVar[Any] = contextvars.ContextVar(
+    "sparkueche_scoped_http_client", default=None
+)
+_RESOLVED_DEFAULT_DATA_DIR: Path | None = None
 
 
 def _get_ssl_context() -> ssl.SSLContext:
@@ -25,6 +32,38 @@ def _get_ssl_context() -> ssl.SSLContext:
             if _CACHED_SSL_CONTEXT is None:
                 _CACHED_SSL_CONTEXT = ssl.create_default_context()
     return _CACHED_SSL_CONTEXT
+
+
+@contextmanager
+def http_client_session(
+    *,
+    timeout: float = 10.0,
+    max_connections: int = 16,
+    max_keepalive_connections: int = 8,
+) -> Iterator[None]:
+    """Teilt einen begrenzten httpx.Client mit Keep-Alive über mehrere safe_get-Aufrufe hinweg."""
+    import httpx
+
+    existing = _SCOPED_HTTP_CLIENT.get()
+    if existing is not None:
+        yield
+        return
+    limits = httpx.Limits(
+        max_keepalive_connections=max(1, int(max_keepalive_connections)),
+        max_connections=max(1, int(max_connections)),
+    )
+    req_timeout = httpx.Timeout(connect=5.0, read=float(timeout), write=5.0, pool=5.0)
+    with httpx.Client(
+        follow_redirects=False,
+        timeout=req_timeout,
+        verify=_get_ssl_context(),
+        limits=limits,
+    ) as client:
+        token = _SCOPED_HTTP_CLIENT.set(client)
+        try:
+            yield
+        finally:
+            _SCOPED_HTTP_CLIENT.reset(token)
 
 
 def _is_forbidden_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -75,6 +114,36 @@ def validate_public_http_url(url: str, *, allow_private: bool = False) -> str:
     return cleaned
 
 
+def _execute_get_with_client(
+    client: Any,
+    url: str,
+    *,
+    req_headers: dict[str, str],
+    req_timeout: Any,
+    allow_private: bool,
+    max_bytes: int,
+    max_redirects: int,
+) -> tuple[int, dict[str, str], bytes, str]:
+    current_url = url
+    for _ in range(max_redirects + 1):
+        with client.stream("GET", current_url, headers=req_headers, timeout=req_timeout) as resp:
+            if resp.status_code in (301, 302, 303, 307, 308):
+                location = resp.headers.get("location", "").strip()
+                if not location:
+                    return resp.status_code, dict(resp.headers), b"", current_url
+                current_url = validate_public_http_url(urljoin(current_url, location), allow_private=allow_private)
+                continue
+            chunks: list[bytes] = []
+            total = 0
+            for chunk in resp.iter_bytes():
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ValueError(f"Antwort überschreitet Limit von {max_bytes} Bytes.")
+                chunks.append(chunk)
+            return resp.status_code, dict(resp.headers), b"".join(chunks), str(resp.url)
+    raise ValueError("Zu viele HTTP-Weiterleitungen.")
+
+
 def safe_get(
     url: str,
     *,
@@ -92,25 +161,29 @@ def safe_get(
         req_headers.update(headers)
 
     current_url = validate_public_http_url(url, allow_private=allow_private)
+    req_timeout = httpx.Timeout(connect=5.0, read=float(timeout), write=5.0, pool=5.0)
+    scoped_client = _SCOPED_HTTP_CLIENT.get()
+    if scoped_client is not None:
+        return _execute_get_with_client(
+            scoped_client,
+            current_url,
+            req_headers=req_headers,
+            req_timeout=req_timeout,
+            allow_private=allow_private,
+            max_bytes=max_bytes,
+            max_redirects=max_redirects,
+        )
     ssl_ctx = _get_ssl_context()
-    with httpx.Client(follow_redirects=False, timeout=timeout, verify=ssl_ctx) as client:
-        for _ in range(max_redirects + 1):
-            with client.stream("GET", current_url, headers=req_headers) as resp:
-                if resp.status_code in (301, 302, 303, 307, 308):
-                    location = resp.headers.get("location", "").strip()
-                    if not location:
-                        return resp.status_code, dict(resp.headers), b"", current_url
-                    current_url = validate_public_http_url(urljoin(current_url, location), allow_private=allow_private)
-                    continue
-                chunks: list[bytes] = []
-                total = 0
-                for chunk in resp.iter_bytes():
-                    total += len(chunk)
-                    if total > max_bytes:
-                        raise ValueError(f"Antwort überschreitet Limit von {max_bytes} Bytes.")
-                    chunks.append(chunk)
-                return resp.status_code, dict(resp.headers), b"".join(chunks), str(resp.url)
-    raise ValueError("Zu viele HTTP-Weiterleitungen.")
+    with httpx.Client(follow_redirects=False, timeout=req_timeout, verify=ssl_ctx) as client:
+        return _execute_get_with_client(
+            client,
+            current_url,
+            req_headers=req_headers,
+            req_timeout=req_timeout,
+            allow_private=allow_private,
+            max_bytes=max_bytes,
+            max_redirects=max_redirects,
+        )
 
 
 def safe_http_get_bytes(
@@ -161,6 +234,13 @@ def safe_http_get_json(
     return None
 
 
+def _default_data_root() -> Path:
+    global _RESOLVED_DEFAULT_DATA_DIR
+    if _RESOLVED_DEFAULT_DATA_DIR is None:
+        _RESOLVED_DEFAULT_DATA_DIR = DATA_DIR.resolve()
+    return _RESOLVED_DEFAULT_DATA_DIR
+
+
 def is_confined_data_image_path(
     raw_path: str | Path,
     *,
@@ -171,9 +251,9 @@ def is_confined_data_image_path(
     if not raw_path:
         return False
     text = str(raw_path).strip()
-    if text.startswith(("http://", "https://", "data:")):
+    if not text or text.startswith(("http://", "https://", "data:")):
         return False
-    root = (data_root or DATA_DIR).resolve()
+    root = data_root.resolve() if data_root is not None else _default_data_root()
     try:
         candidate = Path(text)
         if not candidate.is_absolute():

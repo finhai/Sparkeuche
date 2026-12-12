@@ -58,8 +58,7 @@ Falls `/home/faule/Sparkueche` bereits läuft (`spar_kueche.db`, `.env`, `data/`
 
 ```bash
 cd ~/Sparkueche-src
-chmod +x scripts/migrate_to_local_server.sh sparkueche/scripts/*.sh sparkueche/.githooks/pre-commit
-./scripts/migrate_to_local_server.sh
+bash ./scripts/migrate_to_local_server.sh
 ```
 
 Falls `~/Sparkueche/.env` zum ersten Mal angelegt wurde, einmalig Werte prüfen (`chmod 600` ist bereits gesetzt):
@@ -77,12 +76,12 @@ Sobald neue Commits im Repository (`main`) liegen, reicht auf dem Server **ein e
 
 ```bash
 cd ~/Sparkueche-src
-./scripts/migrate_to_local_server.sh --pull
+bash ./scripts/migrate_to_local_server.sh --pull
 ```
 
-*(Alternativ explizit in zwei Schritten: `git pull --ff-only origin main && ./scripts/migrate_to_local_server.sh`.)*
+*(Alternativ explizit in zwei Schritten: `git pull --ff-only origin main && bash ./scripts/migrate_to_local_server.sh`.)*
 
-### Was `./scripts/migrate_to_local_server.sh --pull` automatisch erledigt:
+### Was `bash ./scripts/migrate_to_local_server.sh --pull` automatisch erledigt:
 1. **`[0/5]` Git-Sync:** Prüft auf sauberes Arbeitsverzeichnis und führt `git pull --ff-only` aus.
 2. **`[1/5]` Frontend-Build:** Prüft einen Hash über `package.json` / `package-lock.json` — installiert neue npm-Pakete automatisch (auch wenn `node_modules` schon existiert!) und baut das React-PWA-Frontend nach `sparkueche/frontend_dist/`.
 3. **`[2/5]` Vorab-WAL-Backup:** Erstellt per `scripts/backup_db.py` ein konsistentes Online-Backup von `~/Sparkueche/spar_kueche.db` nach `/home/faule/Sparkueche_backups/`.
@@ -138,18 +137,18 @@ done
 [[ -d /home/faule/Sparkueche-src/sparkueche/data ]] && mv /home/faule/Sparkueche-src/sparkueche/data /home/faule/Sparkueche/
 
 cd /home/faule/Sparkueche-src
-./scripts/migrate_to_local_server.sh
+bash ./scripts/migrate_to_local_server.sh
 ```
 
-### Fall 2: `git pull` bricht ab („local changes would be overwritten“ / `diverged branches`)
-Meist wurden auf dem Server Dateien berührt (z. B. `chmod` auf Skripte oder generierte Dateien):
+### Fall 2: `git pull` bricht ab („local changes would be overwritten“ / `diverged branches`) oder `Permission denied`
+Meist wurden auf dem Server Dateien berührt (z. B. `chmod` auf Skripte oder generierte Dateien). Nach `git reset --hard` ist das Skript evtl. nicht mehr ausführbar (`0644`), daher immer mit `bash` starten:
 ```bash
 cd ~/Sparkueche-src
 git status
 # Wenn auf dem Server keine eigenen Commits gewünscht sind:
 git fetch origin
 git reset --hard origin/main
-./scripts/migrate_to_local_server.sh
+bash ./scripts/migrate_to_local_server.sh
 ```
 *(Laufzeitdaten in `~/Sparkueche/` wie DB, `.env` und `data/` werden von `git reset --hard` in `~/Sparkueche-src` **nicht** berührt.)*
 
@@ -165,11 +164,11 @@ cd ~/Sparkueche && .venv/bin/pip install ruff pytest && ./scripts/check.sh
 ### Fall 5: `npm run build:server` fehlt ein Paket nach `git pull`
 **Ursache (behoben):** Früher wurde `npm install` übersprungen, sobald `node_modules/` existierte. Jetzt prüft `migrate_to_local_server.sh` einen SHA-256-Hash auf `package.json` und installiert bei Änderungen automatisch nach. Manuell erzwingen:
 ```bash
-cd ~/Sparkueche-src && rm -f node_modules/.sparkueche-deps.sha256 && ./scripts/migrate_to_local_server.sh
+cd ~/Sparkueche-src && rm -f node_modules/.sparkueche-deps.sha256 && bash ./scripts/migrate_to_local_server.sh
 ```
 
 ### Fall 6: `sudo` bricht beim Update ohne Passwort-Prompt ab
-`deploy_server.sh` ruft `sudo` für `systemd`, `caddy` und `/var/www/sparkueche-pwa` auf. Starte `./scripts/migrate_to_local_server.sh` in einer interaktiven SSH-Sitzung (Terminal) oder führe vorab `sudo -v` aus.
+`deploy_server.sh` ruft `sudo` für `systemd`, `caddy` und `/var/www/sparkueche-pwa` auf. Starte `bash ./scripts/migrate_to_local_server.sh` in einer interaktiven SSH-Sitzung (Terminal) oder führe vorab `sudo -v` aus.
 
 ### Fall 7: Alte PWA-Ansicht im Handy-Browser trotz Update
 `deploy_server.sh` kopiert jetzt auch `manifest.webmanifest`, `sw.js` und `workbox-*.js` aus `frontend_dist/` nach `/var/www/sparkueche-pwa/`. Falls ein Gerät noch den alten Service Worker cached: auf dem Smartphone die Seite einmal hart neu laden (oder PWA schließen und neu öffnen).
@@ -183,7 +182,7 @@ cd ~/Sparkueche-src && rm -f node_modules/.sparkueche-deps.sha256 && ./scripts/m
 cd ~/Sparkueche-src
 git log -n 5 --oneline
 git checkout <VORHERIGER_COMMIT_HASH>
-./scripts/migrate_to_local_server.sh
+bash ./scripts/migrate_to_local_server.sh
 # Zurück auf main später mit: git checkout main
 ```
 

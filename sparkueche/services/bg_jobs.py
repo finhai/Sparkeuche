@@ -11,6 +11,7 @@ from services.job_progress import JobCancelledError, progress_registry
 
 _LOCK = threading.Lock()
 _RESULTS: dict[str, Any] = {}
+_MAX_CACHED_RESULTS = 20
 
 
 def submit_background_job(label: str, fn: Callable[..., Any]) -> str:
@@ -28,6 +29,9 @@ def submit_background_job(label: str, fn: Callable[..., Any]) -> str:
             result = fn(progress_cb=_progress, cancel_check=_is_cancelled)
             with _LOCK:
                 _RESULTS[job_id] = result
+                while len(_RESULTS) > _MAX_CACHED_RESULTS:
+                    oldest = next(iter(_RESULTS))
+                    _RESULTS.pop(oldest, None)
             progress_registry.finish(job_id)
         except JobCancelledError:
             progress_registry.finish(job_id, error="Abgebrochen")
@@ -45,6 +49,11 @@ def cancel_background_job(job_id: str) -> None:
 
 def get_job_status(job_id: str) -> dict[str, Any] | None:
     return progress_registry.get(job_id)
+
+
+def get_job_result(job_id: str) -> Any | None:
+    with _LOCK:
+        return _RESULTS.get(job_id)
 
 
 def pop_job_result(job_id: str) -> Any | None:

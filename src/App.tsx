@@ -2673,6 +2673,7 @@ export default function App() {
                     includeSnacks: stateRef.current.preferences.includeSnacksInOffers,
                     includeNonFood: stateRef.current.preferences.includeNonFoodInOffers,
                     fetchAllCatalog: Boolean(opts?.fetchAllCatalog),
+                    onProgress: opts?.onProgress,
                   });
                   setState((prev) => ({ ...prev, lastOfferFetchReport: report }));
                 },
