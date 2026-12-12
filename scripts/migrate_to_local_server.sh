@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+trap 'rc=$?; echo "FEHLER in ${BASH_SOURCE[0]} Zeile ${LINENO} (Exit ${rc}): ${BASH_COMMAND}" >&2' ERR
 
 # SparKüche — Ein-Befehl-Migration auf den lokalen Heimserver (sparkueche.local)
 #
@@ -24,7 +25,7 @@ for arg in "$@"; do
       DO_PULL=1
       ;;
     -h|--help)
-      sed -n '4,14p' "${BASH_SOURCE[0]}"
+      sed -n '5,15p' "${BASH_SOURCE[0]}"
       exit 0
       ;;
     *)
@@ -92,10 +93,14 @@ if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
 fi
 
 DEPS_HASH_FILE="${REPO_ROOT}/node_modules/.sparkueche-deps.sha256"
+HASH_FILES=("${REPO_ROOT}/package.json")
+if [[ -f "${REPO_ROOT}/package-lock.json" ]]; then
+  HASH_FILES+=("${REPO_ROOT}/package-lock.json")
+fi
 if command -v sha256sum >/dev/null 2>&1; then
-  CURRENT_DEPS_HASH="$(cat "${REPO_ROOT}/package.json" "${REPO_ROOT}/package-lock.json" 2>/dev/null | sha256sum | awk '{print $1}')"
+  CURRENT_DEPS_HASH="$(cat "${HASH_FILES[@]}" | sha256sum | awk '{print $1}')"
 else
-  CURRENT_DEPS_HASH="$(cksum "${REPO_ROOT}/package.json" | awk '{print $1}')"
+  CURRENT_DEPS_HASH="$(cat "${HASH_FILES[@]}" | cksum | awk '{print $1}')"
 fi
 PREV_DEPS_HASH="$(cat "${DEPS_HASH_FILE}" 2>/dev/null || true)"
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+trap 'rc=$?; echo "FEHLER in ${BASH_SOURCE[0]} Zeile ${LINENO} (Exit ${rc}): ${BASH_COMMAND}" >&2' ERR
 
 # SparKüche — Sicheres Server-Update mit Vorab-WAL-Backup, Tests und Rollback-Info
 
@@ -43,7 +44,11 @@ if [[ -f "${REPO_PARENT}/package.json" ]] && command -v npm >/dev/null 2>&1; the
   (
     cd "${REPO_PARENT}"
     DEPS_HASH_FILE="${REPO_PARENT}/node_modules/.sparkueche-deps.sha256"
-    CURRENT_HASH="$(cat package.json package-lock.json 2>/dev/null | sha256sum | awk '{print $1}')"
+    HASH_FILES=("${REPO_PARENT}/package.json")
+    if [[ -f "${REPO_PARENT}/package-lock.json" ]]; then
+      HASH_FILES+=("${REPO_PARENT}/package-lock.json")
+    fi
+    CURRENT_HASH="$(cat "${HASH_FILES[@]}" | sha256sum | awk '{print $1}')"
     PREV_HASH="$(cat "${DEPS_HASH_FILE}" 2>/dev/null || true)"
     if [[ ! -d node_modules ]] || [[ ! -x node_modules/.bin/vite ]] || [[ "${CURRENT_HASH}" != "${PREV_HASH}" ]]; then
       if [[ -f package-lock.json ]]; then
