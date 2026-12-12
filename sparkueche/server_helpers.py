@@ -666,6 +666,8 @@ def serialize_expense_row(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def serialize_receipt_row(row: dict[str, Any]) -> dict[str, Any]:
+    from services.receipt_enhance import sanitize_excluded_note, sanitize_receipt_store
+
     raw_items = row.get("items") if isinstance(row.get("items"), list) else _safe_json_loads(row.get("items_json"), [])
     items = [
         {
@@ -677,19 +679,23 @@ def serialize_receipt_row(row: dict[str, Any]) -> dict[str, Any]:
         for it in raw_items
         if isinstance(it, dict) and it.get("name")
     ]
+    raw_label = str(row.get("source_label") or "")
+    clean_label = sanitize_receipt_store(raw_label, items=items) or "Unbekannter Markt"
     return {
         "id": str(row["id"]),
-        "sourceLabel": str(row.get("source_label") or ""),
+        "sourceLabel": clean_label,
         "scannedAt": str(row.get("scanned_at") or "")[:10],
         "cookingTotalEur": round(float(row.get("cooking_total_eur") or 0.0), 2),
         "snacksTotalEur": round(float(row.get("snacks_total_eur") or 0.0), 2),
         "otherFoodTotalEur": round(float(row.get("other_food_total_eur") or 0.0), 2),
-        "excludedNote": str(row.get("excluded_note") or ""),
+        "excludedNote": sanitize_excluded_note(str(row.get("excluded_note") or "")),
         "items": items,
     }
 
 
 def serialize_inbox_row(row: dict[str, Any]) -> dict[str, Any]:
+    from services.receipt_enhance import sanitize_excluded_note, sanitize_receipt_store
+
     payload = row.get("payload") if isinstance(row.get("payload"), dict) else _safe_json_loads(row.get("payload_json"), {})
     scan_type = str(row.get("scan_type") or "receipt")
     if scan_type not in ("receipt", "product", "flyer"):
@@ -731,17 +737,25 @@ def serialize_inbox_row(row: dict[str, Any]) -> dict[str, Any]:
                 "weekKey": str(off.get("week_key") or off.get("weekKey") or ""),
             }
         )
+    raw_source_label = str(row.get("source_label") or "")
+    source_label = (
+        sanitize_receipt_store(raw_source_label, str(payload.get("store") or ""), items=items) or "Unbekannter Markt"
+        if scan_type == "receipt"
+        else raw_source_label
+    )
+    raw_note = str(row.get("excluded_note") or "")
+    excluded_note = sanitize_excluded_note(raw_note) if scan_type == "receipt" else raw_note
     return {
         "id": str(row["id"]),
         "scanType": scan_type,
-        "sourceLabel": str(row.get("source_label") or ""),
+        "sourceLabel": source_label,
         "createdAt": str(row.get("created_at") or "")[:19],
         "items": items,
         "offers": offers,
         "cookingTotalEur": round(float(row.get("cooking_total_eur") or 0.0), 2),
         "snacksTotalEur": round(float(row.get("snacks_total_eur") or 0.0), 2),
         "otherFoodTotalEur": round(float(row.get("other_food_total_eur") or 0.0), 2),
-        "excludedNote": str(row.get("excluded_note") or ""),
+        "excludedNote": excluded_note,
     }
 
 

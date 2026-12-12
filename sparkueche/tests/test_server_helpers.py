@@ -803,3 +803,40 @@ class _noop_cm:
 
     def __exit__(self, *_args):
         return False
+
+
+def test_receipt_sanitization_and_enhance_helpers() -> None:
+    from schemas import ReceiptScanResult
+    from services.receipt_enhance import sanitize_excluded_note, sanitize_receipt_store
+
+    assert sanitize_receipt_store("Kasse 764, Kassiererin*in 3573", items=[{"name": "GUT&GÜNSTIG Milch"}]) == "Edeka"
+    assert sanitize_receipt_store("KUNDE-BILLEG", items=[]) == ""
+    assert (
+        sanitize_excluded_note(
+            "Pfand, Leergut, Tragetaschen, Rabattzeilen und reines Non-Food ausgeschlossen. · Auto-Erkennung: Kassenbon mit Artikeln und Summe"
+        )
+        == ""
+    )
+
+    slip = ReceiptScanResult.model_validate({"store": "KUNDE-BILLEG", "source_label": "KUNDEN-BELEG", "items": []})
+    assert slip.is_payment_slip_only is True
+    assert slip.store == ""
+    assert slip.items == []
+
+    edeka_bon = ReceiptScanResult.model_validate(
+        {
+            "store": "Kasse 764, Kassiererin*in 3573",
+            "source_label": "Kasse 764",
+            "excluded_note": "Pfand, Leergut, Tragetaschen, Rabattzeilen und reines Non-Food ausgeschlossen.",
+            "items": [
+                {"name": "GUT&GÜNSTIG Passata", "price_eur": 1.29, "budget_category": "Kochen"},
+                {"name": "Chips Paprika", "price_eur": 1.99, "budget_category": "Snacks"},
+            ],
+        }
+    )
+    assert edeka_bon.store == "Edeka"
+    assert edeka_bon.source_label == "Edeka"
+    assert edeka_bon.excluded_note == ""
+    assert edeka_bon.cooking_total_eur == 1.29
+    assert edeka_bon.snacks_total_eur == 1.99
+

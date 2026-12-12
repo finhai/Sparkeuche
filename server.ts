@@ -10,6 +10,7 @@ import {
   probeOfferSource,
   type CustomStoreInput,
 } from './src/server/offerFetcher';
+import { parseGermanReceiptText } from './src/lib/receiptParser';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -85,7 +86,148 @@ interface PlanChatRequestBody {
       storage?: string;
       expiresAt?: string;
     }>;
+    preScoredIdeas?: Array<{
+      title?: string;
+      prepMinutes?: number;
+      urgentHits?: string[];
+      openHits?: string[];
+      missingIngredients?: string[];
+    }>;
+    lockedCalendarDays?: Array<{
+      dateIso?: string;
+      dayMode?: string;
+      reason?: string;
+    }>;
   };
+}
+
+function decodeImageDataUrl(dataUrl: string): { mime: string; buffer: Buffer } | null {
+  const m = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+  if (!m) return null;
+  try {
+    return { mime: m[1], buffer: Buffer.from(m[2], 'base64') };
+  } catch {
+    return null;
+  }
+}
+
+async function runExternalReceiptOcrApi(
+  images: Array<{ name: string; buffer: Buffer; mime: string }>,
+  hintStore: string
+): Promise<{ rawText: string; engineLabel: string } | null> {
+  const localOcrUrl = (process.env.RECEIPT_OCR_URL || process.env.SPARKUECHE_LOCAL_OCR_URL || '').trim();
+  if (localOcrUrl) {
+    const pageTexts: string[] = [];
+    for (const img of images.slice(0, 4)) {
+      const form = new FormData();
+      form.append('file', new Blob([new Uint8Array(img.buffer)], { type: img.mime }), img.name || 'bon.jpg');
+      if (hintStore) form.append('store', hintStore);
+      const headers: Record<string, string> = {};
+      const ocrKey = (process.env.RECEIPT_OCR_API_KEY || '').trim();
+      if (ocrKey) headers.Authorization = `Bearer ${ocrKey}`;
+      const res = await fetch(localOcrUrl, {
+        method: 'POST',
+        headers,
+        body: form,
+        signal: AbortSignal.timeout(25000),
+      });
+      if (!res.ok) throw new Error(`OCR-Dienst HTTP ${res.status}`);
+      const data = (await res.json()) as { text?: string; rawText?: string; lines?: string[] };
+      const txt = data.rawText || data.text || (Array.isArray(data.lines) ? data.lines.join('\n') : '');
+      if (txt.trim()) pageTexts.push(txt.trim());
+    }
+    if (pageTexts.length > 0) {
+      return { rawText: pageTexts.join('\n'), engineLabel: 'local-ocr-http' };
+    }
+  }
+
+  const mindeeKey = (process.env.MINDEE_API_KEY || '').trim();
+  if (mindeeKey) {
+    const pageTexts: string[] = [];
+    for (const img of images.slice(0, 3)) {
+      const form = new FormData();
+      form.append('document', new Blob([new Uint8Array(img.buffer)], { type: img.mime }), img.name || 'bon.jpg');
+      const res = await fetch('https://api.mindee.net/v1/products/mindee/expense_receipts/v5/predict', {
+        method: 'POST',
+        headers: { Authorization: `Token ${mindeeKey}` },
+        body: form,
+        signal: AbortSignal.timeout(25000),
+      });
+      if (!res.ok) throw new Error(`Mindee Receipt API HTTP ${res.status}`);
+      const data = (await res.json()) as {
+        document?: {
+          inference?: {
+            prediction?: {
+              supplier_name?: { value?: string };
+              total_amount?: { value?: number };
+              line_items?: Array<{ description?: string; quantity?: number; total_amount?: number }>;
+            };
+          };
+        };
+      };
+      const pred = data.document?.inference?.prediction;
+      if (pred) {
+        const lines: string[] = [];
+        if (pred.supplier_name?.value) lines.push(pred.supplier_name.value);
+        for (const li of pred.line_items || []) {
+          const desc = (li.description || '').trim();
+          const amt = typeof li.total_amount === 'number' ? li.total_amount.toFixed(2).replace('.', ',') : '';
+          if (desc && amt) lines.push(`${desc} ${amt}`);
+        }
+        if (typeof pred.total_amount?.value === 'number') {
+          lines.push(`SUMME ${pred.total_amount.value.toFixed(2).replace('.', ',')}`);
+        }
+        if (lines.length > 0) pageTexts.push(lines.join('\n'));
+      }
+    }
+    if (pageTexts.length > 0) {
+      return { rawText: pageTexts.join('\n'), engineLabel: 'mindee-receipt-v5' };
+    }
+  }
+
+  const azureEndpoint = (process.env.AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT || '').trim().replace(/\/+$/, '');
+  const azureKey = (process.env.AZURE_DOCUMENT_INTELLIGENCE_KEY || '').trim();
+  if (azureEndpoint && azureKey) {
+    const pageTexts: string[] = [];
+    for (const img of images.slice(0, 3)) {
+      const submitUrl = `${azureEndpoint}/documentintelligence/documentModels/prebuilt-receipt:analyze?api-version=2024-11-30`;
+      const submitRes = await fetch(submitUrl, {
+        method: 'POST',
+        headers: {
+          'Ocp-Apim-Subscription-Key': azureKey,
+          'Content-Type': img.mime || 'image/jpeg',
+        },
+        body: new Uint8Array(img.buffer),
+        signal: AbortSignal.timeout(20000),
+      });
+      if (!submitRes.ok) throw new Error(`Azure Document Intelligence HTTP ${submitRes.status}`);
+      const opLoc = submitRes.headers.get('operation-location');
+      if (!opLoc) continue;
+      for (let poll = 0; poll < 15; poll += 1) {
+        await new Promise((r) => setTimeout(r, 900));
+        const pollRes = await fetch(opLoc, {
+          headers: { 'Ocp-Apim-Subscription-Key': azureKey },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!pollRes.ok) break;
+        const pollData = (await pollRes.json()) as {
+          status?: string;
+          analyzeResult?: { content?: string };
+        };
+        if (pollData.status === 'succeeded') {
+          const content = (pollData.analyzeResult?.content || '').trim();
+          if (content) pageTexts.push(content);
+          break;
+        }
+        if (pollData.status === 'failed') break;
+      }
+    }
+    if (pageTexts.length > 0) {
+      return { rawText: pageTexts.join('\n'), engineLabel: 'azure-prebuilt-receipt' };
+    }
+  }
+
+  return null;
 }
 
 function resolveLocalOllamaEndpoint(): { baseUrl: string; model: string } | null {
@@ -125,7 +267,68 @@ function resolveLocalOllamaEndpoint(): { baseUrl: string; model: string } | null
 
 async function createServer() {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '12mb' }));
+
+  app.post('/api/receipts/parse-text', (req, res) => {
+    const body = (req.body || {}) as { text?: unknown; store?: unknown };
+    const text = typeof body.text === 'string' ? body.text.trim() : '';
+    if (text.length < 4) {
+      res.status(400).json({ error: 'empty_text', detail: 'Bitte den Kassenbon- oder eBon-Text einfügen.' });
+      return;
+    }
+    const hintStore = typeof body.store === 'string' ? body.store.trim().slice(0, 40) : '';
+    const parsed = parseGermanReceiptText(text, {
+      hintStore,
+      engine: 'deterministic_text',
+    });
+    res.json({ parsed, rawText: text });
+  });
+
+  app.post('/api/receipts/ocr', async (req, res) => {
+    const body = (req.body || {}) as {
+      images?: Array<{ name?: unknown; dataUrl?: unknown }>;
+      store?: unknown;
+    };
+    const rawList = Array.isArray(body.images) ? body.images.slice(0, 4) : [];
+    const hintStore = typeof body.store === 'string' ? body.store.trim().slice(0, 40) : '';
+    const decoded: Array<{ name: string; buffer: Buffer; mime: string }> = [];
+    for (const item of rawList) {
+      if (!item || typeof item.dataUrl !== 'string') continue;
+      const parsedImg = decodeImageDataUrl(item.dataUrl);
+      if (parsedImg && parsedImg.buffer.length <= 8 * 1024 * 1024) {
+        decoded.push({
+          name: typeof item.name === 'string' && item.name ? item.name : 'bon.jpg',
+          buffer: parsedImg.buffer,
+          mime: parsedImg.mime,
+        });
+      }
+    }
+    if (decoded.length === 0) {
+      res.json({ handled: false, reason: 'no_images' });
+      return;
+    }
+    try {
+      const apiOut = await runExternalReceiptOcrApi(decoded, hintStore);
+      if (!apiOut) {
+        res.json({ handled: false, reason: 'no_server_ocr_configured' });
+        return;
+      }
+      const parsed = parseGermanReceiptText(apiOut.rawText, {
+        hintStore,
+        engine: 'external_ocr_api',
+      });
+      res.json({
+        handled: true,
+        provider: apiOut.engineLabel,
+        rawText: apiOut.rawText,
+        parsed,
+      });
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'OCR-API nicht erreichbar';
+      console.warn('External OCR API fallback to browser tesseract:', detail);
+      res.json({ handled: false, reason: detail });
+    }
+  });
 
   app.get('/api/llm/status', async (_req, res) => {
     const localOllama = resolveLocalOllamaEndpoint();
@@ -182,8 +385,8 @@ async function createServer() {
       '- Wenn der Nutzer erst Ideen sucht, Einschränkungen nennt oder unsicher ist, stelle 1–2 gezielte Rückfragen (z. B. volle Tage, Gäste, Reste-Wunsch, Lust auf bestimmte Küche) und biete erste Optionen an.',
       '- Wenn du konkrete Gerichte oder Tagesänderungen vorschlägst, liefere sie sauber strukturiert in `proposedDays` (mit exakt denselben `day`- und `dateIso`-Werten aus dem Kontext). Du kannst nur 1–3 geänderte Tage ODER alle 7 Tage liefern.',
       '- Priorisiere zuerst bald ablaufende (`Kritisch (1-2 Tage)`, `Bald (diese Woche)`) und bereits angebrochene Vorräte, sowie vorhandene `cookedComponents` (Vorgekochtes).',
-      '- Beachte streng: Ernährungsform, Abneigungen (`dislikes`), ausgeschlossene Zutaten (`excludedItems`), Kalender-Modi (`away` / `eating_out` -> `mealTitle: ""`, `note: "Auswärts / Abwesend"`) und verfügbare Zeit (`maxPrepMinutes`).',
-      '- Nutze aktuelle Prospekt-Angebote (`offers`), wenn sinnvoll, und liste unter `buyItems` nur wirklich fehlende Zutaten.',
+      '- Beachte streng: Ernährungsform, Abneigungen (`dislikes`), ausgeschlossene Zutaten (`excludedItems`), gesperrte Kalendertage (`gesperrteKalendertage` -> immer `mealTitle: ""`, `note: "Auswärts / Abwesend"`) und verfügbare Zeit (`maxPrepMinutes`).',
+      '- Nutze bevorzugt die bereits vorgefilterten `relevanteAngebote` und `vorgescorerRezepte` als kompakte Ideen-Anker, damit dein Vorschlag exakt zu Vorräten und Angeboten passt.',
       '- Halte `reply` angenehm lesbar (2–5 Sätze oder kurze Aufzählung) und gib 2–4 passende `followUpChips` als schnelle Antworten.',
       '- Antworte ausschließlich als gültiges JSON-Objekt mit den Feldern: reply (string), followUpChips (string[]), optional weekSummary (string), optional proposedDays (Array), optional shoppingSuggestions (Array).',
     ].join('\n');
@@ -191,9 +394,11 @@ async function createServer() {
     const contextPayload = {
       heute: ctx.todayIso || new Date().toISOString().slice(0, 10),
       aktuelleWoche: ctx.mealPlan || {},
-      vorratPriorisiert: (ctx.inventory || []).slice(0, 45),
-      vorgekochteKomponenten: (ctx.cookedComponents || []).slice(0, 12),
-      aktuelleAngebote: (ctx.offers || []).slice(0, 24),
+      vorratPriorisiert: (ctx.inventory || []).slice(0, 28),
+      vorgekochteKomponenten: (ctx.cookedComponents || []).slice(0, 10),
+      relevanteAngebote: (ctx.offers || []).slice(0, 14),
+      vorgescorerRezepte: (ctx.preScoredIdeas || []).slice(0, 5),
+      gesperrteKalendertage: ctx.lockedCalendarDays || [],
       einstellungen: ctx.preferences || {},
       ausgeschlosseneZutaten: ctx.excludedItems || [],
       kalenderTage: ctx.calendarDays || [],

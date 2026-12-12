@@ -2925,4 +2925,107 @@ export function getStoreEmptyBadgeMeta(
   }
 }
 
+const RECEIPT_NOISE_RE =
+  /(kasse\s*\d*|kassierer(?:in)?|kassiererin\*in|bediener|terminal|kartenzahlung|girocard|maestro|ec[-\s]*beleg|kunden?[-\s]*beleg|kunde[-\s]*billeg|zahlungsbeleg|beleg[-\s]*nr|bon[-\s]*nr|tse[-\s]*(?:signatur|nr|transaktion)?|ust[-\s]*id|steuernr|summe\s+eur|zwischensumme|rückgeld|bar\s+eur|geg\.?\s*bar|aufnahme-\d|img[_-]?\d|scan[_-]?\d|\.(?:jpe?g|png|webp|heic)\b)/i;
+
+const CANONICAL_RECEIPT_STORES: Array<[RegExp, string]> = [
+  [/\bedeka\b|e\s*[-\s]?center|marktkauf/i, 'Edeka'],
+  [/\brewe\b/i, 'Rewe'],
+  [/aldi\s*s(ü|ue)d/i, 'Aldi Süd'],
+  [/aldi\s*nord/i, 'Aldi Nord'],
+  [/\baldi\b/i, 'Aldi Süd'],
+  [/\blidl\b/i, 'Lidl'],
+  [/\bpenny\b/i, 'Penny'],
+  [/\bkaufland\b/i, 'Kaufland'],
+  [/netto\s*marken[-\s]*discount/i, 'Netto Marken-Discount'],
+  [/netto\s*city/i, 'Netto Marken-Discount'],
+  [/\bnetto\b/i, 'Netto Marken-Discount'],
+  [/\bdm\b[-\s]*(?:drogerie|markt)?/i, 'dm'],
+  [/\brossmann\b/i, 'Rossmann'],
+  [/\bmüller\b|\bmueller\b/i, 'Müller'],
+  [/\bhit\b\s*(?:markt)?/i, 'Hit'],
+  [/\bnorma\b/i, 'Norma'],
+  [/\bglobus\b/i, 'Globus'],
+  [/\btegut\b/i, 'tegut'],
+  [/\bfamila\b/i, 'famila'],
+  [/\bdenn'?s\b/i, 'dennree / Denn’s'],
+  [/\balnatura\b/i, 'Alnatura'],
+  [/\bgo[\s_-]*asia\b/i, 'Go Asia'],
+  [/\bmix[\s_-]*markt\b/i, 'Mix Markt'],
+  [/\bmärkisches\b|\bmüller\s*bäcker/i, 'Bäckerei'],
+];
+
+const PRIVATE_LABEL_TO_STORE: Array<[RegExp, string]> = [
+  [/gut\s*(?:&|und)\s*günstig|\bg\s*&\s*g\b|\bedeka\b/i, 'Edeka'],
+  [/\bja!(?=\s|$|[,.)])|\brewe\s+beste\s+wahl\b|\brewe\s+bio\b/i, 'Rewe'],
+  [/\bk[-\s]?classic\b|\bkaufland\b/i, 'Kaufland'],
+  [/\bsan\s+fabio\b|\bmike\s+mitchell\b|\bnaturgut\b/i, 'Penny'],
+  [/\bmilbona\b|\bchef\s+select\b|\bsol\s*&\s*mar\b|\bcombino\b|\bfreshona\b/i, 'Lidl'],
+  [/\bmilsani\b|\bcucina\s+nobile\b|\bgoldähren\b/i, 'Aldi'],
+  [/\bbalea\b|\bdmbio\b|\bdenkmit\b|\bprofissimo\b/i, 'dm'],
+  [/\bisana\b|\benerbio\b|\brossmann\b/i, 'Rossmann'],
+  [/\bgo[\s_-]*asia\b/i, 'Go Asia'],
+];
+
+const PROMPT_ECHO_NOTE_RE =
+  /pfand,?\s*leergut,?\s*tragetaschen,?\s*rabattzeilen\s+und\s+reines\s+non-food\s+ausgeschlossen\.?/gi;
+
+export function isReceiptNoiseLabel(text: string): boolean {
+  const clean = (text || '').trim();
+  if (!clean) return true;
+  if (clean.length <= 2) return true;
+  if (/^[\d\s.,:/-]+$/.test(clean)) return true;
+  return RECEIPT_NOISE_RE.test(clean);
+}
+
+export function inferStoreFromReceiptItems(items: Array<{ name: string }>): string {
+  for (const item of items) {
+    const name = item?.name || '';
+    for (const [pattern, store] of PRIVATE_LABEL_TO_STORE) {
+      if (pattern.test(name)) return store;
+    }
+  }
+  return '';
+}
+
+function extractCanonicalStore(raw: string): string {
+  const cleaned = (raw || '')
+    .replace(/\(\+\d+\s+weitere\)/gi, ' ')
+    .replace(/\b(?:bon|kassenbon|kassenzettel|scan)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  for (const [pattern, store] of CANONICAL_RECEIPT_STORES) {
+    if (pattern.test(cleaned)) return store;
+  }
+  if (isReceiptNoiseLabel(cleaned)) return '';
+  // Strip trailing date / upload filename segments like "Edeka · bon-123.jpg"
+  const head = cleaned.split('·')[0].trim();
+  if (!head || isReceiptNoiseLabel(head)) return '';
+  return head;
+}
+
+export function sanitizeReceiptStoreLabel(
+  rawStore: string,
+  fallbackLabel = '',
+  items: Array<{ name: string }> = []
+): string {
+  const first = extractCanonicalStore(rawStore);
+  if (first) return first;
+  const second = extractCanonicalStore(fallbackLabel);
+  if (second) return second;
+  const inferred = inferStoreFromReceiptItems(items);
+  if (inferred) return inferred;
+  return 'Unbekannter Markt';
+}
+
+export function sanitizeReceiptExcludedNote(note: string): string {
+  const cleaned = (note || '')
+    .replace(PROMPT_ECHO_NOTE_RE, '')
+    .replace(/(?:^|\s)Auto-Erkennung:\s*Kassenbon(?:\s+mit\s+Artikeln\s+und\s+Summe)?/gi, '')
+    .replace(/^[\s·,;-]+|[\s·,;-]+$/g, '')
+    .replace(/\s*·\s*·\s*/g, ' · ')
+    .trim();
+  return cleaned;
+}
 

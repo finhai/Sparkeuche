@@ -1,4 +1,5 @@
 import { rankRescueRecipes } from './domain';
+import { prepareOptimizedPlanContext, validateProposedPlanDays } from './plannerContext';
 import { RECIPE_CATALOG } from './seedData';
 import type {
   CalendarDayEntry,
@@ -163,7 +164,7 @@ function buildSmartLocalPlanFallback(
       'Mehr asiatische Gerichte einplanen',
     ],
     weekSummary: `Abgestimmter Wochenentwurf mit Fokus auf vorhandene Vorräte (${proposedDays.filter((d) => d.mealTitle).length} Kochtage).`,
-    proposedDays,
+    proposedDays: validateProposedPlanDays(proposedDays, ctx),
     usedLocalFallback: true,
   };
 }
@@ -200,22 +201,7 @@ export async function sendWeekPlanChatMessage(
     return buildSmartLocalPlanFallback(message, history, ctx);
   }
 
-  const priorityInventory = [...ctx.inventory]
-    .sort((a, b) => {
-      const rank = (s: InventoryItem['status']) =>
-        s === 'Kritisch (1-2 Tage)' ? 0 : s === 'Bald (diese Woche)' ? 1 : 2;
-      return rank(a.status) - rank(b.status);
-    })
-    .slice(0, 45)
-    .map((item) => ({
-      name: item.name,
-      quantity: item.quantity,
-      amount: item.amount,
-      status: item.status,
-      expiresAt: item.expiresAt,
-      category: item.category,
-      openCount: item.stock?.openUnits?.length ?? 0,
-    }));
+  const optimized = prepareOptimizedPlanContext({ ...ctx, userWish: message });
 
   try {
     const res = await fetch('/api/meal-plan/chat', {
@@ -227,13 +213,10 @@ export async function sendWeekPlanChatMessage(
         context: {
           todayIso: ctx.todayIso,
           mealPlan: ctx.mealPlan,
-          inventory: priorityInventory,
-          offers: ctx.offers.slice(0, 24).map((o) => ({
-            store: o.store,
-            product: o.product,
-            price: o.price,
-            unit: o.unit,
-          })),
+          inventory: optimized.urgentInventory,
+          offers: optimized.relevantOffers,
+          preScoredIdeas: optimized.preScoredIdeas,
+          lockedCalendarDays: optimized.lockedCalendarDays,
           preferences: {
             diet: ctx.preferences.diet,
             servings: ctx.preferences.servings,
@@ -247,7 +230,7 @@ export async function sendWeekPlanChatMessage(
             planLeftovers: ctx.preferences.planLeftovers,
             selectedStores: ctx.preferences.selectedStores,
           },
-          excludedItems: ctx.excludedRules.map((r) => r.itemName),
+          excludedItems: optimized.activeExclusions,
           calendarDays: ctx.calendarDays.map((c) => ({
             dateIso: c.dateIso,
             dayMode: c.dayMode,
@@ -256,12 +239,7 @@ export async function sendWeekPlanChatMessage(
             plannedTitle: c.plannedTitle,
             note: c.note,
           })),
-          cookedComponents: ctx.cookedComponents.map((c) => ({
-            name: c.name,
-            portionsRemaining: c.portionsRemaining,
-            storage: c.storage,
-            expiresAt: c.expiresAt,
-          })),
+          cookedComponents: optimized.availableComponents,
         },
       }),
     });
@@ -272,11 +250,15 @@ export async function sendWeekPlanChatMessage(
     if (!data || typeof data.reply !== 'string') {
       return buildSmartLocalPlanFallback(message, history, ctx);
     }
+    const validatedDays =
+      Array.isArray(data.proposedDays) && data.proposedDays.length > 0
+        ? validateProposedPlanDays(data.proposedDays, ctx)
+        : undefined;
     return {
       reply: data.reply,
       followUpChips: Array.isArray(data.followUpChips) ? data.followUpChips.slice(0, 4) : [],
       weekSummary: typeof data.weekSummary === 'string' ? data.weekSummary : undefined,
-      proposedDays: Array.isArray(data.proposedDays) && data.proposedDays.length > 0 ? data.proposedDays : undefined,
+      proposedDays: validatedDays,
       shoppingSuggestions: Array.isArray(data.shoppingSuggestions) ? data.shoppingSuggestions : undefined,
       usedLocalFallback: false,
     };

@@ -725,6 +725,11 @@ class InboxCommitBody(BaseModel):
     excludedNote: str | None = None
 
 
+class ReceiptTextScanBody(BaseModel):
+    text: str
+    store: str = ""
+
+
 class RescueBody(BaseModel):
     wish: str = ""
 
@@ -1587,6 +1592,67 @@ def api_catalog_delete(
 # ---------------------------------------------------------------------------
 
 
+@app.post("/api/scans/receipt-text")
+def api_scan_receipt_text(
+    body: ReceiptTextScanBody,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    from schemas import ReceiptScanResult
+    from services.receipt_enhance import sanitize_excluded_note, sanitize_receipt_store
+    from services.receipt_ocr import parse_german_receipt_text
+
+    raw_text = (body.text or "").strip()
+    if len(raw_text) < 4:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Bitte gib mindestens ein paar Zeilen aus deinem eBon oder Kassenbon ein.",
+        )
+    hint_store = (body.store or "").strip()[:40]
+    parsed = parse_german_receipt_text(raw_text, hint_store=hint_store, engine="deterministic_text")
+    result = ReceiptScanResult.model_validate(parsed)
+    c_tot = float(result.cooking_total_eur or 0.0)
+    s_tot = float(result.snacks_total_eur or 0.0)
+    o_tot = float(result.other_food_total_eur or 0.0)
+    if not result.items and (c_tot + s_tot + o_tot) <= 0.0:
+        if result.is_payment_slip_only:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Der Text enthält nur einen EC-/Kartenbeleg ohne Artikelzeilen.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Im eingefügten Bon-Text konnten leider keine Artikel mit Preisen erkannt werden.",
+        )
+
+    clean_store = sanitize_receipt_store(
+        result.store,
+        result.source_label or result.store,
+        hint_store=hint_store,
+        items=result.items,
+    )
+    label = clean_store or "Unbekannter Markt"
+    combined_note = sanitize_excluded_note(result.excluded_note or "")
+    uid = int(user["id"])
+    entry_id = inbox_repo.enqueue_scan(
+        "receipt",
+        label,
+        result.model_dump(),
+        user_id=uid,
+        cooking_total_eur=c_tot,
+        snacks_total_eur=s_tot,
+        other_food_total_eur=o_tot,
+        excluded_note=combined_note,
+    )
+    return {
+        "id": str(entry_id),
+        "detectedType": "receipt",
+        "detectedStore": clean_store,
+        "label": label,
+        "autoDetected": False,
+        "engine": "deterministic_text",
+    }
+
+
 @app.post("/api/scans/{scan_type}")
 async def api_run_scan(
     scan_type: str,
@@ -1631,7 +1697,7 @@ async def api_run_scan(
             if classification.reason:
                 auto_note = f"Auto-Erkennung: {classification.reason}"
         elif scan_type == "receipt":
-            result = await run_in_threadpool(client.scan_receipt, raw_images)
+            result = await run_in_threadpool(lambda: client.scan_receipt(raw_images, hint_store=hint_store))
             resolved_store = str(getattr(result, "store", "") or hint_store or "").strip()[:40]
         elif scan_type == "product":
             result = await run_in_threadpool(client.scan_products, raw_images)
@@ -1641,22 +1707,47 @@ async def api_run_scan(
             result = await run_in_threadpool(client.scan_flyer, raw_images, flyer_store)
 
         if resolved_type == "receipt":
-            label = (
-                getattr(result, "source_label", "")
-                or resolved_store
-                or getattr(result, "store", "")
-                or f"{first_name}{suffix}"
-            ).strip()
-            base_note = str(getattr(result, "excluded_note", "") or "").strip()
-            combined_note = " · ".join(part for part in (base_note, auto_note) if part)
+            from services.receipt_enhance import sanitize_excluded_note, sanitize_receipt_store
+
+            c_tot = float(getattr(result, "cooking_total_eur", 0.0) or 0.0)
+            s_tot = float(getattr(result, "snacks_total_eur", 0.0) or 0.0)
+            o_tot = float(getattr(result, "other_food_total_eur", 0.0) or 0.0)
+            result_items = list(getattr(result, "items", []) or [])
+            if not result_items and (c_tot + s_tot + o_tot) <= 0.0:
+                if getattr(result, "is_payment_slip_only", False):
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail=(
+                            "Das Foto zeigt nur einen EC-/Kartenbeleg ohne Artikelzeilen. "
+                            "Bitte fotografiere den eigentlichen Kassenbon mit Artikeln und Preisen."
+                        ),
+                    )
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=(
+                        "Auf dem Kassenbon waren leider keine Artikel oder Beträge lesbar. "
+                        "Bei blauen/blassen Edeka- oder Netto-Bons hilft: 'Kontrast-Bon (Blau)' aktivieren, "
+                        "ohne Blitz bei hellem indirektem Licht fotografieren und lange Bons in 2–3 Abschnitten aufnehmen."
+                    ),
+                )
+
+            clean_store = sanitize_receipt_store(
+                resolved_store,
+                getattr(result, "source_label", "") or getattr(result, "store", ""),
+                hint_store=hint_store,
+                items=result_items,
+            )
+            resolved_store = clean_store
+            label = clean_store or "Unbekannter Markt"
+            combined_note = sanitize_excluded_note(str(getattr(result, "excluded_note", "") or ""))
             entry_id = inbox_repo.enqueue_scan(
                 "receipt",
                 label,
                 result.model_dump(),
                 user_id=uid,
-                cooking_total_eur=float(getattr(result, "cooking_total_eur", 0.0) or 0.0),
-                snacks_total_eur=float(getattr(result, "snacks_total_eur", 0.0) or 0.0),
-                other_food_total_eur=float(getattr(result, "other_food_total_eur", 0.0) or 0.0),
+                cooking_total_eur=c_tot,
+                snacks_total_eur=s_tot,
+                other_food_total_eur=o_tot,
                 excluded_note=combined_note,
             )
         elif resolved_type == "product":
@@ -1680,6 +1771,8 @@ async def api_run_scan(
                 user_id=uid,
                 excluded_note=auto_note,
             )
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.warning("Scan %s fehlgeschlagen: %s", scan_type, exc)
         raise HTTPException(
@@ -1758,27 +1851,31 @@ def api_inbox_commit(
                 }
             )
         if scan_type == "receipt":
+            from services.receipt_enhance import sanitize_excluded_note, sanitize_receipt_store
+
             c_tot = float(body.cookingTotalEur if (body and body.cookingTotalEur is not None) else entry.get("cooking_total_eur") or 0.0)
             s_tot = float(body.snacksTotalEur if (body and body.snacksTotalEur is not None) else entry.get("snacks_total_eur") or 0.0)
             o_tot = float(body.otherFoodTotalEur if (body and body.otherFoodTotalEur is not None) else entry.get("other_food_total_eur") or 0.0)
-            excl = str(body.excludedNote if (body and body.excludedNote is not None) else entry.get("excluded_note") or "")
-            today_iso = date.today().isoformat()
-            budget_repo.archive_receipt(
-                source_label,
-                archived_items,
-                user_id=uid,
-                cooking_total_eur=c_tot,
-                snacks_total_eur=s_tot,
-                other_food_total_eur=o_tot,
-                excluded_note=excl,
-                scanned_at=today_iso,
-            )
-            if c_tot > 0:
-                budget_repo.add_expense(c_tot, budget_category_to_db("Kochen & Grundnahrungsmittel"), user_id=uid, source=source_label, note="Übernommen aus Bon-Scan", spent_at=today_iso)
-            if s_tot > 0:
-                budget_repo.add_expense(s_tot, budget_category_to_db("Snacks, Süßes & Getränke"), user_id=uid, source=source_label, note="Übernommen aus Bon-Scan", spent_at=today_iso)
-            if o_tot > 0:
-                budget_repo.add_expense(o_tot, budget_category_to_db("Auswärts / Bäcker / Sonstiges"), user_id=uid, source=source_label, note="Übernommen aus Bon-Scan", spent_at=today_iso)
+            excl = sanitize_excluded_note(str(body.excludedNote if (body and body.excludedNote is not None) else entry.get("excluded_note") or ""))
+            clean_label = sanitize_receipt_store(source_label, items=archived_items) or "Unbekannter Markt"
+            if archived_items or (c_tot + s_tot + o_tot) > 0:
+                today_iso = date.today().isoformat()
+                budget_repo.archive_receipt(
+                    clean_label,
+                    archived_items,
+                    user_id=uid,
+                    cooking_total_eur=c_tot,
+                    snacks_total_eur=s_tot,
+                    other_food_total_eur=o_tot,
+                    excluded_note=excl,
+                    scanned_at=today_iso,
+                )
+                if c_tot > 0:
+                    budget_repo.add_expense(c_tot, budget_category_to_db("Kochen & Grundnahrungsmittel"), user_id=uid, source=clean_label, note="Übernommen aus Bon-Scan", spent_at=today_iso)
+                if s_tot > 0:
+                    budget_repo.add_expense(s_tot, budget_category_to_db("Snacks, Süßes & Getränke"), user_id=uid, source=clean_label, note="Übernommen aus Bon-Scan", spent_at=today_iso)
+                if o_tot > 0:
+                    budget_repo.add_expense(o_tot, budget_category_to_db("Auswärts / Bäcker / Sonstiges"), user_id=uid, source=clean_label, note="Übernommen aus Bon-Scan", spent_at=today_iso)
 
     inbox_repo.delete_inbox_entry(eid, user_id=uid)
     if scan_type == "flyer":
@@ -2454,6 +2551,14 @@ def api_expense_create(body: ExpenseCreateBody, user: dict[str, Any] = Depends(r
 def api_expense_delete(expense_id: str, user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
     uid = int(user["id"])
     budget_repo.delete_expense(_parse_id_or_400(expense_id), user_id=uid)
+    _notify_user_state_changed(uid, "budget")
+    return {"ok": True}
+
+
+@app.delete("/api/receipts/{receipt_id}")
+def api_receipt_delete(receipt_id: str, user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
+    uid = int(user["id"])
+    budget_repo.delete_receipt(_parse_id_or_400(receipt_id), user_id=uid)
     _notify_user_state_changed(uid, "budget")
     return {"ok": True}
 

@@ -358,13 +358,21 @@ class LocalKitchenClient:
         )
         return schema_cls.model_validate(data)
 
-    def scan_receipt(self, images: list[bytes], **kw: Any):
+    def scan_receipt(self, images: list[bytes], *, hint_store: str = "", **kw: Any):
         from schemas import ReceiptScanResult
         from services.prompts import build_receipt_prompt
+        from services.receipt_enhance import prepare_receipt_images
+        from services.receipt_ocr import try_ocr_receipt_result
 
-        encoded = [prepare_image_base64(img) for img in images]
+        prepared_bytes = prepare_receipt_images(images)
+        ocr_payload = try_ocr_receipt_result(prepared_bytes, hint_store=hint_store)
+        if ocr_payload is not None:
+            self.last_used_model = f"ocr/{ocr_payload.get('engine') or 'local'}"
+            return ReceiptScanResult.model_validate(ocr_payload)
+
+        encoded = [base64.b64encode(blob).decode("ascii") for blob in prepared_bytes]
         messages = [
-            {"role": "system", "content": build_receipt_prompt()},
+            {"role": "system", "content": build_receipt_prompt(hint_store=hint_store)},
             {"role": "user", "content": "Analysiere diesen Kassenbon exakt als JSON.", "images": encoded},
         ]
         return self._run_schema(ReceiptScanResult, messages, model=self.vision_model, task_label="Kassenbon-Scan", **kw)
@@ -397,7 +405,7 @@ class LocalKitchenClient:
         from schemas import ScanClassification
         from services.prompts import build_scan_classify_prompt
 
-        encoded = [prepare_image_base64(images[0], max_side=960, quality=80)]
+        encoded = [prepare_image_base64(img, max_side=1280, quality=84) for img in images[:2]]
         messages = [
             {"role": "system", "content": build_scan_classify_prompt()},
             {
@@ -426,6 +434,7 @@ class LocalKitchenClient:
 
     def scan_auto(self, images: list[bytes], *, hint_store: str = "", **kw: Any):
         from services.offer_fetcher import normalize_store_name
+        from services.receipt_enhance import sanitize_receipt_store
 
         classification = self.classify_scan(images, **kw)
         detected_type = classification.scan_type
@@ -433,9 +442,15 @@ class LocalKitchenClient:
         resolved_store = normalize_store_name(raw_store) if raw_store else ""
 
         if detected_type == "receipt":
-            result = self.scan_receipt(images, **kw)
-            if not resolved_store:
-                resolved_store = str(getattr(result, "store", "") or "").strip()[:40]
+            result = self.scan_receipt(images, hint_store=resolved_store or hint_store, **kw)
+            clean_store = sanitize_receipt_store(
+                str(getattr(result, "store", "") or ""),
+                resolved_store,
+                hint_store=hint_store,
+                items=list(getattr(result, "items", []) or []),
+            )
+            if clean_store:
+                resolved_store = clean_store
             return "receipt", result, classification, resolved_store
         if detected_type == "flyer":
             flyer_store = resolved_store or "Unbekannt"

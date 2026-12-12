@@ -197,6 +197,11 @@ def list_receipts_for_month(
     return result
 
 
+def delete_receipt(receipt_id: int, *, user_id: int = 1, db_path: str | Path | None = None) -> None:
+    with get_connection(db_path) as conn:
+        conn.execute("DELETE FROM receipts WHERE id = ? AND user_id = ?", (int(receipt_id), int(user_id)))
+
+
 def save_planned_recipe(
     recipe: dict[str, Any],
     *,

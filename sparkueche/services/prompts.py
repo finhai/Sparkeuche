@@ -23,20 +23,31 @@ def build_scan_classify_prompt() -> str:
     )
 
 
-def build_receipt_prompt() -> str:
+def build_receipt_prompt(hint_store: str = "") -> str:
     cats = ", ".join(INVENTORY_CATEGORIES)
+    hint_line = f"- Nutzer-Hinweis zum Markt (falls plausibel verwenden): {hint_store}\n" if hint_store else ""
     return (
-        "Du liest deutsche Supermarkt- und Asiamarkt-Kassenbons hochpräzise aus.\n"
+        "Du liest deutsche Supermarkt-, Discounter-, Drogerie- und Asiamarkt-Kassenbons hochpräzise aus.\n"
         "Regeln:\n"
+        f"{hint_line}"
+        "- Marktname ('store' und 'source_label'): Trage AUSSCHLIESSLICH den Handelsnamen ein "
+        "(z. B. 'Edeka', 'Rewe', 'Penny', 'Lidl', 'Aldi Süd', 'Kaufland', 'Netto Marken-Discount', 'dm', 'Rossmann', 'Go Asia'). "
+        "Übernimm NIEMALS Kassen-, Bediener-, Terminal- oder Belegzeilen wie 'Kasse 764', 'Kassiererin*in 3573', 'KUNDEN-BELEG', 'EC-Beleg', 'Kartenzahlung' oder 'TSE' als Marktname! "
+        "Fehlt der Kopf, leite den Markt aus Eigenmarken ab ('GUT&GÜNSTIG' -> Edeka, 'ja!' -> Rewe, 'K-Classic' -> Kaufland, 'San Fabio' -> Penny, 'Milbona' -> Lidl, 'Balea' -> dm).\n"
+        "- Schwach kontrastierte/blaue Öko-Bons (z. B. Edeka/Netto Blue4est): lies Artikeltext, Mengeneinheit und Euro-Beträge Zeile für Zeile besonders sorgfältig.\n"
+        "- Falls auf dem Foto NUR ein Karten-/EC-Zahlungsbeleg ('KUNDEN-BELEG', 'EC-Beleg', 'Terminal') ohne Artikelzeilen ist oder kein Artikel lesbar ist, setze is_payment_slip_only=true, items=[] und alle Summen auf 0.\n"
         "- Schreibe kryptische Abkürzungen sauber und vollständig auf Deutsch aus "
-        "(z. B. 'TOM.MARK 3F' -> 'Tomatenmark 3-fach konzentriert', 'JA HAFERFL.500G' -> 'ja! Haferflocken 500 g').\n"
-        "- Schließe Pfand, Leergut, Tragetaschen, Rabattzeilen und reines Non-Food aus und fasse sie kurz in 'excluded_note' zusammen.\n"
-        "- Führe überlappende Teilfotos desselben langen Bons exakt ohne Duplikate zusammen.\n"
-        "- Schätze für jedes erkannte Produkt realistische deutsche Haltbarkeitstage ('shelf_life_days') und eine klare Mengenangabe ('amount').\n"
+        "(z. B. 'TOM.MARK 3F' -> 'Tomatenmark 3-fach konzentriert', 'G&G HAFERFL.' -> 'GUT&GÜNSTIG Haferflocken').\n"
+        "- Schließe Pfand, Leergut, Tragetaschen, Rabattzeilen und reines Non-Food aus items aus und nenne NUR tatsächlich auf dem Bon gefundene Ausschlüsse kurz in 'excluded_note' "
+        "(z. B. 'Pfand 0,50 €, Tragetasche 0,25 €'). Gab es keine ausgeschlossenen Zeilen, lasse 'excluded_note' komplett leer ('') — kopiere NIEMALS diese Regel als Text.\n"
+        "- Prüfe, dass die Summe aus cooking_total_eur + snacks_total_eur + other_food_total_eur zu den Artikelpreisen passt und ordne jedem Artikel 'budget_category' ('Kochen', 'Snacks' oder 'Sonstiges') zu.\n"
+        "- Führe überlappende Teilfotos/Streifen desselben langen Bons exakt ohne Duplikate zusammen.\n"
+        "- Schätze für jedes Produkt realistische deutsche Haltbarkeitstage ('shelf_life_days') und eine klare Mengenangabe ('amount').\n"
         f"Erlaubte Kategorien: {cats}.\n"
-        "Antworte strikt als JSON mit Feldern: store, source_label, items (name, quantity, amount, category, shelf_life_days, price_eur, budget_category), "
+        "Antworte strikt als JSON mit Feldern: store, source_label, is_payment_slip_only, items (name, quantity, amount, category, shelf_life_days, price_eur, budget_category), "
         "cooking_total_eur, snacks_total_eur, other_food_total_eur, excluded_note."
     )
+
 
 
 def build_product_scan_prompt() -> str:

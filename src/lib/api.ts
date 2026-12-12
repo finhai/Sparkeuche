@@ -362,6 +362,18 @@ export const api = {
       body: form,
     });
   },
+  uploadReceiptText: (text: string, store = '') =>
+    requestJson<{
+      id: string;
+      detectedType: 'receipt';
+      detectedStore?: string;
+      label?: string;
+      itemCount?: number;
+      engine?: string;
+    }>('/api/scans/receipt-text', {
+      method: 'POST',
+      body: JSON.stringify({ text, store }),
+    }),
   commitInbox: (entry: StagedScanEntry) =>
     requestJson<{ ok: boolean }>(`/api/inbox/${encodeURIComponent(entry.id)}/commit`, {
       method: 'POST',
@@ -743,6 +755,8 @@ export const api = {
     }),
   deleteExpense: (id: string) =>
     requestJson<{ ok: boolean }>(`/api/expenses/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  deleteReceipt: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/receipts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   // Preferences, Equipment & Exclusions
   patchPreferences: (

@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from config import (
     DEFAULT_LOCATION_HINT,
@@ -223,16 +223,40 @@ class ScannedFoodItem(BaseModel):
 class ReceiptScanResult(BaseModel):
     store: str = ""
     source_label: str = ""
+    is_payment_slip_only: bool = False
     items: list[ScannedFoodItem] = Field(default_factory=list)
     cooking_total_eur: float = 0.0
     snacks_total_eur: float = 0.0
     other_food_total_eur: float = 0.0
     excluded_note: str = ""
 
+    @model_validator(mode="before")
+    @classmethod
+    def _detect_raw_payment_slip(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        raw_items = data.get("items")
+        has_items = isinstance(raw_items, list) and len(raw_items) > 0
+        raw_header = f"{data.get('store') or ''} {data.get('source_label') or ''}".lower()
+        if not has_items and any(
+            tok in raw_header
+            for tok in ("kunde-billeg", "kunden-beleg", "kundenbeleg", "ec-beleg", "zahlungsbeleg", "kartenzahlung", "girocard")
+        ):
+            data = dict(data)
+            data["is_payment_slip_only"] = True
+        return data
+
     @field_validator("store", "source_label", "excluded_note", mode="before")
     @classmethod
     def _clean_str(cls, value: Any) -> str:
         return coerce_str(value)
+
+    @field_validator("is_payment_slip_only", mode="before")
+    @classmethod
+    def _clean_slip_flag(cls, value: Any) -> bool:
+        if isinstance(value, bool):
+            return value
+        return coerce_str(value).lower() in ("true", "1", "ja", "yes")
 
     @field_validator("cooking_total_eur", "snacks_total_eur", "other_food_total_eur", mode="before")
     @classmethod
@@ -243,6 +267,36 @@ class ReceiptScanResult(BaseModel):
     @classmethod
     def _clean_items(cls, value: Any) -> list[Any]:
         return value if isinstance(value, list) else []
+
+    @model_validator(mode="after")
+    def _sanitize_store_note_and_totals(self) -> ReceiptScanResult:
+        from services.receipt_enhance import sanitize_excluded_note, sanitize_receipt_store
+
+        clean_store = sanitize_receipt_store(self.store, self.source_label, items=self.items)
+        self.store = clean_store
+        self.source_label = clean_store
+        self.excluded_note = sanitize_excluded_note(self.excluded_note)
+
+        if self.items and (self.cooking_total_eur + self.snacks_total_eur + self.other_food_total_eur) <= 0.0:
+            c_sum = 0.0
+            s_sum = 0.0
+            o_sum = 0.0
+            for it in self.items:
+                p = round(max(0.0, float(it.price_eur or 0.0)), 2)
+                if p <= 0.0:
+                    continue
+                bcat = (it.budget_category or "").lower()
+                inv_cat = (it.category or "").lower()
+                if "snack" in bcat or "getränk" in bcat or "snack" in inv_cat or "getränk" in inv_cat:
+                    s_sum += p
+                elif "auswärts" in bcat or "sonstig" in bcat or "bäcker" in bcat:
+                    o_sum += p
+                else:
+                    c_sum += p
+            self.cooking_total_eur = round(c_sum, 2)
+            self.snacks_total_eur = round(s_sum, 2)
+            self.other_food_total_eur = round(o_sum, 2)
+        return self
 
 
 class ProductScanResult(BaseModel):

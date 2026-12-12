@@ -54,6 +54,8 @@ import {
   mergeShoppingItems,
   normalizeAmountWithFillTag,
   resolveIngredientIconKey,
+  sanitizeReceiptExcludedNote,
+  sanitizeReceiptStoreLabel,
   statusFromExpiry,
   storeMatches,
   wipeHistoryKeepInventoryState,
@@ -114,6 +116,7 @@ import type {
   CookedComponent,
   DisplayPreferences,
   ExcludedRule,
+  ExpenseEntry,
   ExpiryNotificationPreferences,
   InventoryCategory,
   InventoryItem,
@@ -141,6 +144,7 @@ import type {
   StapleRule,
   TabKey,
   TasteSignalType,
+  UserPreferences,
   ViewMode,
   WeeklyOffer,
 } from './lib/types';
@@ -1332,17 +1336,37 @@ export default function App() {
     return result;
   }
 
+  function handleUpdateInboxEntry(updated: StagedScanEntry) {
+    setState((prev) => ({
+      ...prev,
+      inbox: prev.inbox.map((e) => (e.id === updated.id ? updated : e)),
+    }));
+  }
+
   function handleCommitScan(entry: StagedScanEntry) {
+    const cleanSource =
+      entry.scanType === 'receipt'
+        ? sanitizeReceiptStoreLabel(entry.sourceLabel, '', entry.items)
+        : entry.sourceLabel;
+    const cleanExcluded =
+      entry.scanType === 'receipt'
+        ? sanitizeReceiptExcludedNote(entry.excludedNote)
+        : entry.excludedNote;
+    const preparedEntry: StagedScanEntry =
+      entry.scanType === 'receipt'
+        ? { ...entry, sourceLabel: cleanSource, excludedNote: cleanExcluded }
+        : entry;
+
     if (serverMode) {
-      setState((prev) => ({ ...prev, inbox: prev.inbox.filter((e) => e.id !== entry.id) }));
-      void runServerMutation(() => api.commitInbox(entry)).catch(() => {});
+      setState((prev) => ({ ...prev, inbox: prev.inbox.filter((e) => e.id !== preparedEntry.id) }));
+      void runServerMutation(() => api.commitInbox(preparedEntry)).catch(() => {});
       return;
     }
 
     setState((prev) => {
-      const nextInbox = prev.inbox.filter((e) => e.id !== entry.id);
-      if (entry.scanType === 'flyer') {
-        const addedOffers = entry.offers.map((o, idx) => ({
+      const nextInbox = prev.inbox.filter((e) => e.id !== preparedEntry.id);
+      if (preparedEntry.scanType === 'flyer') {
+        const addedOffers = preparedEntry.offers.map((o, idx) => ({
           ...o,
           id: `off-${Date.now()}-${idx}`,
         }));
@@ -1351,10 +1375,11 @@ export default function App() {
 
       const knownStores = Array.from(new Set([...prev.preferences.selectedStores, ...STORE_CATALOG]));
       const detectedStore = knownStores.find((s) =>
-        entry.sourceLabel.toLowerCase().includes(s.toLowerCase()) || storeMatches(entry.sourceLabel, s)
+        preparedEntry.sourceLabel.toLowerCase().includes(s.toLowerCase()) ||
+        storeMatches(preparedEntry.sourceLabel, s)
       );
 
-      const addedInv: InventoryItem[] = entry.items.map((it, idx) => {
+      const addedInv: InventoryItem[] = preparedEntry.items.map((it, idx) => {
         const qty = Math.max(1, it.quantity || 1);
         const shelfDays = it.shelfLifeDays || 14;
         const exp = computeExpiresAt(shelfDays, new Date(`${todayIso}T12:00:00Z`));
@@ -1407,47 +1432,49 @@ export default function App() {
 
       const nextExpenses = [...prev.expenses];
       const nextReceipts = [...prev.receipts];
-      if (entry.scanType === 'receipt') {
+      const receiptTotalSum =
+        preparedEntry.cookingTotalEur + preparedEntry.snacksTotalEur + preparedEntry.otherFoodTotalEur;
+      if (preparedEntry.scanType === 'receipt' && (preparedEntry.items.length > 0 || receiptTotalSum > 0)) {
         nextReceipts.unshift({
           id: `rcpt-${Date.now()}`,
-          sourceLabel: entry.sourceLabel,
+          sourceLabel: preparedEntry.sourceLabel,
           scannedAt: todayIso,
-          cookingTotalEur: entry.cookingTotalEur,
-          snacksTotalEur: entry.snacksTotalEur,
-          otherFoodTotalEur: entry.otherFoodTotalEur,
-          excludedNote: entry.excludedNote,
-          items: entry.items.map((i) => ({
+          cookingTotalEur: preparedEntry.cookingTotalEur,
+          snacksTotalEur: preparedEntry.snacksTotalEur,
+          otherFoodTotalEur: preparedEntry.otherFoodTotalEur,
+          excludedNote: preparedEntry.excludedNote,
+          items: preparedEntry.items.map((i) => ({
             name: i.name,
             quantity: i.quantity,
             amount: i.amount,
             priceEur: i.priceEur,
           })),
         });
-        if (entry.cookingTotalEur > 0) {
+        if (preparedEntry.cookingTotalEur > 0) {
           nextExpenses.unshift({
             id: `exp-c-${Date.now()}`,
-            source: entry.sourceLabel,
-            amountEur: entry.cookingTotalEur,
+            source: preparedEntry.sourceLabel,
+            amountEur: preparedEntry.cookingTotalEur,
             budgetCategory: 'Kochen & Grundnahrungsmittel',
             note: 'Übernommen aus Bon-Scan',
             spentAt: todayIso,
           });
         }
-        if (entry.snacksTotalEur > 0) {
+        if (preparedEntry.snacksTotalEur > 0) {
           nextExpenses.unshift({
             id: `exp-s-${Date.now()}`,
-            source: entry.sourceLabel,
-            amountEur: entry.snacksTotalEur,
+            source: preparedEntry.sourceLabel,
+            amountEur: preparedEntry.snacksTotalEur,
             budgetCategory: 'Snacks, Süßes & Getränke',
             note: 'Übernommen aus Bon-Scan',
             spentAt: todayIso,
           });
         }
-        if (entry.otherFoodTotalEur > 0) {
+        if (preparedEntry.otherFoodTotalEur > 0) {
           nextExpenses.unshift({
             id: `exp-o-${Date.now()}`,
-            source: entry.sourceLabel,
-            amountEur: entry.otherFoodTotalEur,
+            source: preparedEntry.sourceLabel,
+            amountEur: preparedEntry.otherFoodTotalEur,
             budgetCategory: 'Auswärts / Bäcker / Sonstiges',
             note: 'Übernommen aus Bon-Scan',
             spentAt: todayIso,
@@ -2749,20 +2776,129 @@ export default function App() {
     />
   );
 
+  function handleDiscardScan(id: string) {
+    setState((prev) => ({ ...prev, inbox: prev.inbox.filter((e) => e.id !== id) }));
+    if (serverMode) {
+      void runServerMutation(() => api.deleteInbox(id)).catch(() => {});
+    }
+  }
+
+  async function handleUploadReceiptText(text: string, store = ''): Promise<void> {
+    if (!serverMode) return;
+    await runServerMutation(() => api.uploadReceiptText(text, store), { trackBusy: true });
+  }
+
+  function handleReplanWeek() {
+    if (serverMode) {
+      void runServerMutation(() => api.generateMealPlan(''), { trackBusy: true }).catch(() => {});
+      return;
+    }
+    pushQueueNotice('7-Tage-Wochenplan', state.preferences.recipeModel, 1000);
+    setState((prev) => {
+      const rotated = [...prev.mealPlan.days.slice(1), prev.mealPlan.days[0]].map(
+        (d, idx) => ({ ...d, day: prev.mealPlan.days[idx].day, dateIso: prev.mealPlan.days[idx].dateIso })
+      );
+      return { ...prev, mealPlan: { ...prev.mealPlan, days: rotated } };
+    });
+  }
+
+  function handleReplanDay(dayIdx: number, extraAvoidTitle?: string) {
+    const targetDayObj = stateRef.current.mealPlan.days[dayIdx];
+    const targetDay = targetDayObj?.day || '';
+    const swappedTitle = extraAvoidTitle || targetDayObj?.mealTitle || '';
+    const avoidTitles = Array.from(
+      new Set([targetDayObj?.mealTitle || '', extraAvoidTitle || ''].filter(Boolean))
+    );
+    if (swappedTitle) {
+      emitTasteSignal({ signalType: 'dish_swapped', targetLabel: swappedTitle });
+    }
+    if (serverMode) {
+      void runServerMutation(() => api.generateMealPlan(targetDay, avoidTitles), {
+        trackBusy: true,
+      }).catch(() => {});
+      return;
+    }
+    pushQueueNotice('Tag neu planen', state.preferences.recipeModel, 800);
+    setState((prev) => {
+      const days = [...prev.mealPlan.days];
+      const cur = days[dayIdx];
+      if (!cur) return prev;
+      const replacement = pickFilteredPreviewDay(dayIdx, cur, prev.excludedRules, extraAvoidTitle);
+      if (!replacement) {
+        return {
+          ...prev,
+          replanNotice:
+            'Im Demo-Katalog gibt es derzeit kein weiteres Rezept ohne deine ausgeschlossenen Zutaten.',
+        };
+      }
+      days[dayIdx] = replacement;
+      return { ...prev, mealPlan: { ...prev.mealPlan, days } };
+    });
+  }
+
+  function handleAddExpense(entry: Omit<ExpenseEntry, 'id'>) {
+    if (serverMode) {
+      void runServerMutation(() => api.createExpense(entry)).catch(() => {});
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      expenses: [{ ...entry, id: `exp-${Date.now()}` }, ...prev.expenses],
+    }));
+  }
+
+  function handleDeleteReceipt(id: string) {
+    setState((prev) => ({
+      ...prev,
+      receipts: prev.receipts.filter((r) => r.id !== id),
+    }));
+    if (serverMode) {
+      void runServerMutation(() => api.deleteReceipt(id)).catch(() => {});
+    }
+  }
+
+  function handleUpdatePreferences(patch: Partial<UserPreferences>) {
+    const cur = stateRef.current.preferences;
+    const next = { ...cur, ...patch };
+    const locationFieldChanged =
+      patch.postalCode !== undefined ||
+      patch.city !== undefined ||
+      patch.nearbyAreas !== undefined ||
+      patch.aldiRegion !== undefined;
+    const effectivePatch =
+      locationFieldChanged && patch.locationHint === undefined
+        ? {
+            ...patch,
+            locationHint: formatLocationHint(
+              next.postalCode,
+              next.city,
+              next.nearbyAreas,
+              next.aldiRegion
+            ),
+          }
+        : patch;
+    setState((prev) => ({
+      ...prev,
+      preferences: { ...prev.preferences, ...effectivePatch },
+    }));
+    if (serverMode) {
+      void runServerMutation(() => api.patchPreferences(effectivePatch), { refresh: false }).catch(() => {});
+    }
+  }
+
   const renderInboxTab = () => (
     <InboxTab
       entries={state.inbox}
       visionModel={state.preferences.visionModel}
+      todayIso={todayIso}
       display={effectiveDisplay}
       onChangeDisplay={handleChangeDisplay}
       onSwitchToMobile={() => setViewMode('mobile')}
+      onStageScan={handleStageScan}
+      onUploadReceiptText={serverMode ? handleUploadReceiptText : undefined}
+      onUpdateEntry={handleUpdateInboxEntry}
       onCommitScan={handleCommitScan}
-      onDiscardScan={(id) => {
-        setState((prev) => ({ ...prev, inbox: prev.inbox.filter((e) => e.id !== id) }));
-        if (serverMode) {
-          void runServerMutation(() => api.deleteInbox(id)).catch(() => {});
-        }
-      }}
+      onDiscardScan={handleDiscardScan}
     />
   );
 
@@ -3055,58 +3191,14 @@ export default function App() {
       replanNotice={state.replanNotice}
       onSwapShoppingOffer={handleSwapShoppingOffer}
       onDismissReplanNotice={() => setState((prev) => ({ ...prev, replanNotice: null }))}
-      onReplanWeek={() => {
-        if (serverMode) {
-          void runServerMutation(() => api.generateMealPlan(''), { trackBusy: true }).catch(() => {});
-          return;
-        }
-        pushQueueNotice('7-Tage-Wochenplan', state.preferences.recipeModel, 1000);
-        setState((prev) => {
-          const rotated = [...prev.mealPlan.days.slice(1), prev.mealPlan.days[0]].map(
-            (d, idx) => ({ ...d, day: prev.mealPlan.days[idx].day, dateIso: prev.mealPlan.days[idx].dateIso })
-          );
-          return { ...prev, mealPlan: { ...prev.mealPlan, days: rotated } };
-        });
-      }}
+      onReplanWeek={handleReplanWeek}
       excludedRules={state.excludedRules}
       onAddExclusion={handleAddExclusion}
       onRemoveExclusion={handleDeleteExclusion}
       onExcludeAndReplanDay={handleExcludeAndReplanDay}
       preferenceSuggestions={visibleSuggestions}
       onRespondSuggestion={handleRespondSuggestion}
-      onReplanDay={(dayIdx, extraAvoidTitle) => {
-        const targetDayObj = stateRef.current.mealPlan.days[dayIdx];
-        const targetDay = targetDayObj?.day || '';
-        const swappedTitle = extraAvoidTitle || targetDayObj?.mealTitle || '';
-        const avoidTitles = Array.from(
-          new Set([targetDayObj?.mealTitle || '', extraAvoidTitle || ''].filter(Boolean))
-        );
-        if (swappedTitle) {
-          emitTasteSignal({ signalType: 'dish_swapped', targetLabel: swappedTitle });
-        }
-        if (serverMode) {
-          void runServerMutation(() => api.generateMealPlan(targetDay, avoidTitles), {
-            trackBusy: true,
-          }).catch(() => {});
-          return;
-        }
-        pushQueueNotice('Tag neu planen', state.preferences.recipeModel, 800);
-        setState((prev) => {
-          const days = [...prev.mealPlan.days];
-          const cur = days[dayIdx];
-          if (!cur) return prev;
-          const replacement = pickFilteredPreviewDay(dayIdx, cur, prev.excludedRules, extraAvoidTitle);
-          if (!replacement) {
-            return {
-              ...prev,
-              replanNotice:
-                'Im Demo-Katalog gibt es derzeit kein weiteres Rezept ohne deine ausgeschlossenen Zutaten.',
-            };
-          }
-          days[dayIdx] = replacement;
-          return { ...prev, mealPlan: { ...prev.mealPlan, days } };
-        });
-      }}
+      onReplanDay={handleReplanDay}
       onAddShoppingItem={(item, store, extra) => {
         setState((prev) => ({
           ...prev,
@@ -3229,16 +3321,7 @@ export default function App() {
           void runServerMutation(() => api.setBudgetLimit(cat, val), { refresh: false }).catch(() => {});
         }
       }}
-      onAddExpense={(entry) => {
-        if (serverMode) {
-          void runServerMutation(() => api.createExpense(entry)).catch(() => {});
-          return;
-        }
-        setState((prev) => ({
-          ...prev,
-          expenses: [{ ...entry, id: `exp-${Date.now()}` }, ...prev.expenses],
-        }));
-      }}
+      onAddExpense={handleAddExpense}
       onDeleteExpense={(id) => {
         setState((prev) => ({
           ...prev,
@@ -3248,6 +3331,7 @@ export default function App() {
           void runServerMutation(() => api.deleteExpense(id)).catch(() => {});
         }
       }}
+      onDeleteReceipt={handleDeleteReceipt}
       onAddSavings={(entry) => {
         const nextLog = [{ ...entry, id: `sav-${Date.now()}` }, ...(stateRef.current.savingsLog ?? [])];
         setState((prev) => ({
@@ -3298,34 +3382,7 @@ export default function App() {
       onSwitchToMobile={() => setViewMode('mobile')}
       serverMode={serverMode}
       currentUser={currentUser}
-      onUpdatePreferences={(patch) => {
-        const cur = stateRef.current.preferences;
-        const next = { ...cur, ...patch };
-        const locationFieldChanged =
-          patch.postalCode !== undefined ||
-          patch.city !== undefined ||
-          patch.nearbyAreas !== undefined ||
-          patch.aldiRegion !== undefined;
-        const effectivePatch =
-          locationFieldChanged && patch.locationHint === undefined
-            ? {
-                ...patch,
-                locationHint: formatLocationHint(
-                  next.postalCode,
-                  next.city,
-                  next.nearbyAreas,
-                  next.aldiRegion
-                ),
-              }
-            : patch;
-        setState((prev) => ({
-          ...prev,
-          preferences: { ...prev.preferences, ...effectivePatch },
-        }));
-        if (serverMode) {
-          void runServerMutation(() => api.patchPreferences(effectivePatch), { refresh: false }).catch(() => {});
-        }
-      }}
+      onUpdatePreferences={handleUpdatePreferences}
       onToggleEquipment={(name) => {
         const nextVal = !stateRef.current.equipment[name];
         setState((prev) => ({
@@ -3673,6 +3730,30 @@ export default function App() {
             onFetchPhotoCandidates={handleFetchPhotoCandidates}
             onPickPhotoCandidate={serverMode ? handlePickPhotoCandidate : undefined}
             onClearPhoto={serverMode ? handleClearInventoryPhoto : undefined}
+            inboxEntries={state.inbox}
+            onCommitScan={handleCommitScan}
+            onUpdateInboxEntry={handleUpdateInboxEntry}
+            onDiscardScan={handleDiscardScan}
+            onUploadReceiptText={serverMode ? handleUploadReceiptText : undefined}
+            mealPlan={state.mealPlan}
+            chatMessages={state.mealPlanChat ?? []}
+            weekPlanContext={weekPlanChatContext}
+            onAppendChatMessages={handleAppendWeekPlanChat}
+            onResetChat={handleResetWeekPlanChat}
+            onApplyProposedDays={handleApplyProposedWeekPlanDays}
+            onReplanWeek={handleReplanWeek}
+            onReplanDay={handleReplanDay}
+            onPlanRecipe={handlePlanRecipe}
+            expenses={state.expenses}
+            receipts={state.receipts}
+            budgetLimits={state.budgetLimits}
+            onAddExpense={handleAddExpense}
+            onDeleteReceipt={handleDeleteReceipt}
+            onSaveCalendarDay={handleSaveCalendarDay}
+            onUpdateCookedComponent={handleUpdateCookedComponent}
+            preferences={state.preferences}
+            onUpdatePreferences={handleUpdatePreferences}
+            excludedRules={state.excludedRules}
             renderParitySection={renderMobileParitySection}
           />
         ) : activeTab === 'home' ? (

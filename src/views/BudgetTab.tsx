@@ -44,7 +44,10 @@ import {
   DEFAULT_STORES,
   calculateBudgetPacing,
   formatEur,
+  isReceiptNoiseLabel,
   parseGermanFloat,
+  sanitizeReceiptExcludedNote,
+  sanitizeReceiptStoreLabel,
 } from '../lib/domain';
 import { REFERENCE_MONTH, REFERENCE_TODAY_ISO } from '../lib/seedData';
 import type {
@@ -105,6 +108,7 @@ interface BudgetTabProps {
   onUpdateLimit: (category: BudgetCategory, value: number) => void;
   onAddExpense: (entry: Omit<ExpenseEntry, 'id'>) => void;
   onDeleteExpense: (id: string) => void;
+  onDeleteReceipt?: (id: string) => void;
   onAddSavings?: (entry: Omit<SavingsEntry, 'id'>) => void;
   onDeleteSavings?: (id: string) => void;
   onUpdateMonthlySavingsGoal?: (goalEur: number) => void;
@@ -131,6 +135,7 @@ export const BudgetTab: React.FC<BudgetTabProps> = ({
   onUpdateLimit,
   onAddExpense,
   onDeleteExpense,
+  onDeleteReceipt,
   onAddSavings,
   onDeleteSavings,
   onUpdateMonthlySavingsGoal,
@@ -1405,11 +1410,15 @@ export const BudgetTab: React.FC<BudgetTabProps> = ({
               </div>
             ) : (
               <ul className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07]">
-                {filteredExpenses.map((exp) => (
+                {filteredExpenses.map((exp) => {
+                  const cleanSource = isReceiptNoiseLabel(exp.source)
+                    ? sanitizeReceiptStoreLabel(exp.source)
+                    : exp.source;
+                  return (
                   <li key={exp.id} className="px-4 py-3 flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <p className="text-sm font-medium text-[#F5EFF3] truncate">
-                        {exp.source}
+                        {cleanSource}
                         {vis.showNote && exp.note && !preferences?.privacy?.hideSensitiveNotes && (
                           <span className="font-normal text-[#CFC1CB]"> · {exp.note}</span>
                         )}
@@ -1427,14 +1436,15 @@ export const BudgetTab: React.FC<BudgetTabProps> = ({
                       <button
                         type="button"
                         onClick={() => onDeleteExpense(exp.id)}
-                        aria-label={`Ausgabe ${exp.source} über ${formatEur(exp.amountEur)} löschen`}
+                        aria-label={`Ausgabe ${cleanSource} über ${formatEur(exp.amountEur)} löschen`}
                         className="w-8 h-8 rounded-lg text-[#A896A3] hover:text-[#E66A6A] inline-flex items-center justify-center"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
                   </li>
-                ))}
+                  );
+                })}
               </ul>
             )}
           </section>
@@ -1465,45 +1475,85 @@ export const BudgetTab: React.FC<BudgetTabProps> = ({
               </div>
             ) : (
               <div className="space-y-2.5">
-                {monthReceipts.map((rcpt) => (
-                  <details
-                    key={rcpt.id}
-                    className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 px-4 py-3"
-                  >
-                    <summary className="text-sm font-medium text-[#F5EFF3] tabular-nums cursor-pointer">
-                      {rcpt.scannedAt} · {rcpt.sourceLabel} — {fmtMoney(rcpt.cookingTotalEur)} Kochen ({rcpt.items.length})
-                    </summary>
-                    {rcpt.items.length > 1 && (
-                      <div className="mt-2.5 flex justify-end">
-                        <SortControl
-                          id={`rcpt-items-sort-${rcpt.id}`}
-                          label={`Positionen von ${rcpt.sourceLabel} sortieren`}
-                          options={RECEIPT_ITEM_SORT_OPTIONS}
-                          value={rcptItemSort}
-                          direction={rcptItemSortDir}
-                          onChangeValue={(next) => {
-                            setRcptItemSort(next);
-                            setRcptItemSortDir(next === 'name' ? 'asc' : 'desc');
-                          }}
-                          onToggleDirection={() => setRcptItemSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
-                        />
-                      </div>
-                    )}
-                    <ul className="mt-2 space-y-1 text-xs text-[#CFC1CB]">
-                      {sortReceiptItems(rcpt.items).map((it, idx) => (
-                        <li key={idx} className="flex justify-between gap-2 tabular-nums">
+                {monthReceipts.map((rcpt) => {
+                  const total = receiptTotal(rcpt);
+                  const cleanLabel = isReceiptNoiseLabel(rcpt.sourceLabel)
+                    ? sanitizeReceiptStoreLabel(rcpt.sourceLabel, '', rcpt.items)
+                    : rcpt.sourceLabel;
+                  const cleanNote = sanitizeReceiptExcludedNote(rcpt.excludedNote);
+                  const isBrokenEmpty = rcpt.items.length === 0 && total <= 0;
+                  const breakdownParts = [
+                    rcpt.cookingTotalEur > 0 ? `${fmtMoney(rcpt.cookingTotalEur)} Kochen` : '',
+                    rcpt.snacksTotalEur > 0 ? `${fmtMoney(rcpt.snacksTotalEur)} Snacks` : '',
+                    rcpt.otherFoodTotalEur > 0 ? `${fmtMoney(rcpt.otherFoodTotalEur)} Sonstiges` : '',
+                  ].filter(Boolean);
+
+                  return (
+                    <div
+                      key={rcpt.id}
+                      className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 px-4 py-3 flex items-start gap-2"
+                    >
+                      <details className="flex-1 min-w-0">
+                        <summary className="text-sm font-medium text-[#F5EFF3] tabular-nums cursor-pointer">
                           <span>
-                            {it.quantity} × {it.name} {it.amount ? `(${it.amount})` : ''}
+                            {rcpt.scannedAt} · {cleanLabel} — {fmtMoney(total)} ({rcpt.items.length})
                           </span>
-                          <span className="text-[#A896A3]">{fmtMoney(it.priceEur)}</span>
-                        </li>
-                      ))}
-                    </ul>
-                    {rcpt.excludedNote && (
-                      <p className="mt-2 text-[11px] text-[#E4B45C]">{rcpt.excludedNote}</p>
-                    )}
-                  </details>
-                ))}
+                          {breakdownParts.length > 0 && (
+                            <span className="block text-[11px] font-normal text-[#A896A3] mt-0.5 pl-3">
+                              {breakdownParts.join(' · ')}
+                            </span>
+                          )}
+                        </summary>
+                        {isBrokenEmpty && (
+                          <p className="mt-2 text-[11px] text-[#F5B5B5]">
+                            Leerer Beleg (vermutlich EC-Kundenbeleg oder verblasstes Blaupapier) — kann gelöscht werden.
+                          </p>
+                        )}
+                        {rcpt.items.length > 1 && (
+                          <div className="mt-2.5 flex justify-end">
+                            <SortControl
+                              id={`rcpt-items-sort-${rcpt.id}`}
+                              label={`Positionen von ${cleanLabel} sortieren`}
+                              options={RECEIPT_ITEM_SORT_OPTIONS}
+                              value={rcptItemSort}
+                              direction={rcptItemSortDir}
+                              onChangeValue={(next) => {
+                                setRcptItemSort(next);
+                                setRcptItemSortDir(next === 'name' ? 'asc' : 'desc');
+                              }}
+                              onToggleDirection={() => setRcptItemSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+                            />
+                          </div>
+                        )}
+                        {rcpt.items.length > 0 && (
+                          <ul className="mt-2 space-y-1 text-xs text-[#CFC1CB]">
+                            {sortReceiptItems(rcpt.items).map((it, idx) => (
+                              <li key={idx} className="flex justify-between gap-2 tabular-nums">
+                                <span>
+                                  {it.quantity} × {it.name} {it.amount ? `(${it.amount})` : ''}
+                                </span>
+                                <span className="text-[#A896A3]">{fmtMoney(it.priceEur)}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                        {cleanNote && (
+                          <p className="mt-2 text-[11px] text-[#E4B45C]">{cleanNote}</p>
+                        )}
+                      </details>
+                      {onDeleteReceipt && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteReceipt(rcpt.id)}
+                          aria-label={`Kassenbon ${cleanLabel} vom ${rcpt.scannedAt} löschen`}
+                          className="w-8 h-8 rounded-lg text-[#A896A3] hover:text-[#E66A6A] inline-flex items-center justify-center shrink-0"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </section>

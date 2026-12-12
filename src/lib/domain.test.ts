@@ -513,4 +513,39 @@ test('getStoreEmptyBadgeMeta returns descriptive empty tags for blocked, js_only
   assert.equal(unfetched.tag, '0 · offen');
 });
 
+test('receipt sanitization strips cashier/EC slip noise, infers Edeka/Rewe from private labels, and removes prompt echo', async () => {
+  const {
+    isReceiptNoiseLabel,
+    sanitizeReceiptExcludedNote,
+    sanitizeReceiptStoreLabel,
+  } = await import('./domain.ts');
+
+  assert.equal(isReceiptNoiseLabel('Kasse 764, Kassiererin*in 3573'), true);
+  assert.equal(isReceiptNoiseLabel('KUNDE-BILLEG'), true);
+  assert.equal(isReceiptNoiseLabel('Edeka'), false);
+
+  assert.equal(
+    sanitizeReceiptStoreLabel('Kasse 764, Kassiererin*in 3573', '', [
+      { name: 'GUT&GÜNSTIG Haferflocken' },
+    ]),
+    'Edeka'
+  );
+  assert.equal(
+    sanitizeReceiptStoreLabel('KUNDE-BILLEG', '', [{ name: 'ja! Basmatireis' }]),
+    'Rewe'
+  );
+  assert.equal(sanitizeReceiptStoreLabel('Kasse 764, Kassiererin*in 3573', '', []), 'Unbekannter Markt');
+  assert.equal(sanitizeReceiptStoreLabel('E-Center Müllerstadt', '', []), 'Edeka');
+
+  assert.equal(
+    sanitizeReceiptExcludedNote(
+      'Pfand, Leergut, Tragetaschen, Rabattzeilen und reines Non-Food ausgeschlossen. · Auto-Erkennung: Kassenbon mit Artikeln und Summe'
+    ),
+    ''
+  );
+  assert.equal(
+    sanitizeReceiptExcludedNote('Pfand 0,50 € · Auto-Erkennung: Kassenbon mit Artikeln und Summe'),
+    'Pfand 0,50 €'
+  );
+});
 

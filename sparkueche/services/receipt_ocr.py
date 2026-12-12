@@ -1,0 +1,629 @@
+"""Deterministische deutsche Kassenbon-/eBon-Analyse sowie lokale Non-LLM-OCR-Pipeline.
+
+Reduziert die Vision-LLM-Last auf ein Minimum:
+1. Digitale eBons/Textbelege werden zu 100 % regelbasiert und ohne KI geparst.
+2. Vorbereitete Kassenbon-Bilder durchlaufen zuerst lokale OCR-Engines
+   (optional lokaler PaddleOCR-/RapidOCR-HTTP-Dienst über SPARKUECHE_LOCAL_OCR_URL,
+   in-process rapidocr_onnxruntime oder lokales Tesseract-CLI mit Sprachpaket 'deu').
+3. Erst bei niedriger OCR-Konfidenz fällt LocalKitchenClient auf Ollama-Vision zurück.
+"""
+
+from __future__ import annotations
+
+import base64
+import ipaddress
+import logging
+import os
+import re
+import shutil
+import socket
+import subprocess
+from typing import Any
+from urllib.parse import urlparse
+
+from services.receipt_enhance import (
+    sanitize_excluded_note,
+    sanitize_receipt_store,
+)
+
+logger = logging.getLogger("sparkueche.receipt_ocr")
+
+_ABBREVIATION_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bG\s*&\s*G\b", re.IGNORECASE), "GUT&GÜNSTIG"),
+    (re.compile(r"\bK-?CL\.?\b", re.IGNORECASE), "K-Classic"),
+    (re.compile(r"\bRBW\b", re.IGNORECASE), "REWE Beste Wahl"),
+    (re.compile(r"\bALNAT\.?\b", re.IGNORECASE), "Alnatura"),
+    (re.compile(r"\bTOM\.?\s*PASS\.?\b|\bPASS\.?\s*TOM\.?\b", re.IGNORECASE), "Passierte Tomaten"),
+    (re.compile(r"\bTOM\.?\s*MARK\b", re.IGNORECASE), "Tomatenmark"),
+    (re.compile(r"\bCH\.?\s*TOM(?:AT)?\.?\b|\bRISPENTOM\.?\b", re.IGNORECASE), "Tomaten"),
+    (re.compile(r"\bHAFERDR\.?\b|\bHAFER\s*DR\.?\b", re.IGNORECASE), "Haferdrink"),
+    (re.compile(r"\bSOJADR\.?\b", re.IGNORECASE), "Sojadrink"),
+    (re.compile(r"\bMANDELDR\.?\b", re.IGNORECASE), "Mandeldrink"),
+    (re.compile(r"\bH-?MILCH\b", re.IGNORECASE), "H-Milch"),
+    (re.compile(r"\bFRISCHM\.?\b", re.IGNORECASE), "Frischmilch"),
+    (re.compile(r"\bJOGH\.?\b|\bNAT\.?\s*JOGH\.?\b", re.IGNORECASE), "Joghurt"),
+    (re.compile(r"\bMOZZAR\.?\b|\bMOZZ\.?\b", re.IGNORECASE), "Mozzarella"),
+    (re.compile(r"\bCR[EÈ]ME\s*FR\.?\b", re.IGNORECASE), "Crème fraîche"),
+    (re.compile(r"\bSCHLAGS\.?\b", re.IGNORECASE), "Schlagsahne"),
+    (re.compile(r"\bFRISCHK\.?\b", re.IGNORECASE), "Frischkäse"),
+    (re.compile(r"\bGOUDA\s*J\.?\b", re.IGNORECASE), "Gouda jung"),
+    (re.compile(r"\bEMMENT\.?\b", re.IGNORECASE), "Emmentaler"),
+    (re.compile(r"\bPARMES\.?\b", re.IGNORECASE), "Parmesan"),
+    (re.compile(r"\bRÄUCH\.?\s*LACHS\b|\bRAUCHL\.?\b", re.IGNORECASE), "Räucherlachs"),
+    (re.compile(r"\bHÄHN\.?\s*BR(?:UST)?\.?\b", re.IGNORECASE), "Hähnchenbrustfilet"),
+    (re.compile(r"\bSCHWEINEFIL\.?\b", re.IGNORECASE), "Schweinefilet"),
+    (re.compile(r"\bRINDERH\.?\b|\bRIND\.?\s*HACK\.?\b", re.IGNORECASE), "Rinderhackfleisch"),
+    (re.compile(r"\bGEM\.?\s*HACK\.?\b", re.IGNORECASE), "Gemischtes Hackfleisch"),
+    (re.compile(r"\bSPAGH\.?\b", re.IGNORECASE), "Spaghetti"),
+    (re.compile(r"\bPENNE\s*RIG\.?\b", re.IGNORECASE), "Penne Rigate"),
+    (re.compile(r"\bBASMAT(?:I)?\.?\s*R\.?\b", re.IGNORECASE), "Basmatireis"),
+    (re.compile(r"\bJASMINR\.?\b", re.IGNORECASE), "Jasminreis"),
+    (re.compile(r"\bSONNENBL\.?\s*[ÖO]L\b", re.IGNORECASE), "Sonnenblumenöl"),
+    (re.compile(r"\bOLIVEN[ÖO]L\b", re.IGNORECASE), "Olivenöl"),
+    (re.compile(r"\bRAPS[ÖO]L\b", re.IGNORECASE), "Rapsöl"),
+    (re.compile(r"\bKART\.?\b", re.IGNORECASE), "Kartoffeln"),
+    (re.compile(r"\bZWIEB\.?\b", re.IGNORECASE), "Zwiebeln"),
+    (re.compile(r"\bKNOBL\.?\b", re.IGNORECASE), "Knoblauch"),
+    (re.compile(r"\bSALATG\.?\b|\bGURKE\s*SCHL\.?\b", re.IGNORECASE), "Salatgurke"),
+    (re.compile(r"\bPAPRIKA\s*M\.?\b", re.IGNORECASE), "Paprika Mix"),
+    (re.compile(r"\bKAROTT\.?\b|\bMÖHR\.?\b", re.IGNORECASE), "Karotten"),
+    (re.compile(r"\bCHAMP\.?\b", re.IGNORECASE), "Champignons"),
+    (re.compile(r"\bBROKK\.?\b", re.IGNORECASE), "Brokkoli"),
+    (re.compile(r"\bAVOC\.?\b", re.IGNORECASE), "Avocado"),
+    (re.compile(r"\bBANAN\.?\b", re.IGNORECASE), "Bananen"),
+    (re.compile(r"\bÄPF\.?\b|\bAPFEL\s*TAF\.?\b", re.IGNORECASE), "Äpfel"),
+    (re.compile(r"\bZITR\.?\b", re.IGNORECASE), "Zitronen"),
+    (re.compile(r"\bVOLLK\.?\s*BROT\b", re.IGNORECASE), "Vollkornbrot"),
+    (re.compile(r"\bTOASTBR\.?\b", re.IGNORECASE), "Toastbrot"),
+    (re.compile(r"\bHAFERFL\.?\b", re.IGNORECASE), "Haferflocken"),
+    (re.compile(r"\bKOKOSM\.?\b", re.IGNORECASE), "Kokosmilch"),
+    (re.compile(r"\bKIDNEYB\.?\b", re.IGNORECASE), "Kidneybohnen"),
+    (re.compile(r"\bKICHERERBS\.?\b", re.IGNORECASE), "Kichererbsen"),
+    (re.compile(r"\bERDNUSSM\.?\b", re.IGNORECASE), "Erdnussmus"),
+    (re.compile(r"\bSCHOKOL\.?\b|\bSCHOK\.?\b", re.IGNORECASE), "Schokolade"),
+    (re.compile(r"\bMINERALW\.?\b", re.IGNORECASE), "Mineralwasser"),
+    (re.compile(r"\bAPFELSCH\.?\b", re.IGNORECASE), "Apfelschorle"),
+    (re.compile(r"\bORANGENS\.?\b", re.IGNORECASE), "Orangensaft"),
+    (re.compile(r"\bTOIL\.?\s*PAP\.?\b", re.IGNORECASE), "Toilettenpapier"),
+    (re.compile(r"\bKÜCHENR\.?\b", re.IGNORECASE), "Küchenrolle"),
+    (re.compile(r"\bSPÜLM\.?\b", re.IGNORECASE), "Spülmittel"),
+    (re.compile(r"\bGESCHIRRT\.?\b", re.IGNORECASE), "Geschirrspültabs"),
+)
+
+_PAYMENT_SLIP_RE = re.compile(
+    r"(kunden?[-\s]*beleg|kunde[-\s]*billeg|zahlungsbeleg|ec[-\s]*cash|girocard|"
+    r"kontaktlos|autorisierung|vu[-\s]*nummer|terminal[-\s]*id|a\.?i\.?d\.?\s*:)",
+    re.IGNORECASE,
+)
+
+_HEADER_SKIP_RE = re.compile(
+    r"^(?:kasse\b|kassierer|bediener|filiale\b|markt\s*\d|tel\.?|telefon|fax|www\.|http|"
+    r"steuernr|ust[-\s]*id|uid\b|datum\b|uhrzeit\b|bon[-\s]*nr|beleg[-\s]*nr|tse\b|"
+    r"signatur|seriennr|transaktion|vielen\s+dank|danke\s+für|öffnungszeiten|mo[-\s]*sa|"
+    r"gmbh|ohg|kg\b|ag\b|str\.|straße|platz\b|plz\b|\d{5}\s+[a-zäöüß])",
+    re.IGNORECASE,
+)
+
+_TOTAL_LINE_RE = re.compile(
+    r"\b(?:summe|gesamtbetrag|gesamt|zu\s+zahlen|endbetrag|rechnungsbetrag|total|"
+    r"bar\s+eur|ec[-\s]*zahlung|kartenzahlung|betrag\s+eur)\b",
+    re.IGNORECASE,
+)
+
+_TAX_OR_CHANGE_RE = re.compile(
+    r"\b(?:zwischensumme|mwst|ust\b|steuer|netto|brutto|rückgeld|wechselgeld|"
+    r"geg\.?\s*bar|gegeben|eur\s*=\s*|punkte|payback|deutschlandcard|edeka\s*genuss|"
+    r"bonus|rabattaktion)\b",
+    re.IGNORECASE,
+)
+
+_EXCLUDED_DEPOSIT_OR_FEE_RE = re.compile(
+    r"\b(?:pfand|leergut|einwegpfand|mehrwegpfand|pfandrückgabe|pfandbon|tragetasche|"
+    r"papiertüte|papiertasche|einkaufstasche|beutel|kühlbox|rabatt|sofortrabatt|coupon|"
+    r"gutschein|preisnachlass|storno|preiskorrektur|mitarbeiter[-\s]*rabatt)\b",
+    re.IGNORECASE,
+)
+
+_NON_FOOD_EXCLUDE_RE = re.compile(
+    r"\b(?:toilettenpapier|küchenrolle|spülmittel|geschirrspül|waschmittel|weichspüler|"
+    r"duschgel|shampoo|zahnpasta|deo\b|rasier|müllbeutel|backpapier|alufolie|frischhalte|"
+    r"kerze|batterie|katzenfutter|hundefutter|katzenstreu|zeitschrift|magazin|tabak|"
+    r"zigarette|briefmarke|telefonkarte)\b",
+    re.IGNORECASE,
+)
+
+_SNACKS_DRINKS_RE = re.compile(
+    r"\b(?:chips|flips|nachos|erdnüsse|salzstangen|schokolade|schoko|praline|kekse|keks|"
+    r"gummibär|haribo|bonbon|riegel|eis\b|speiseeis|nutella|cola|fanta|sprite|limonade|"
+    r"eistee|energy|red\s*bull|saft|schorle|wasser|sprudel|mineralwasser|bier|pils|weizen|"
+    r"wein|sekt|prosecco|kaffee|espresso|cappuccino|kakao)\b",
+    re.IGNORECASE,
+)
+
+_OTHER_BAKERY_RE = re.compile(
+    r"\b(?:brötchen|croissant|laugenstange|brezel|berliner|kuchen|teilchen|schnecke|baguette|ciabatta|bäcker)\b",
+    re.IGNORECASE,
+)
+
+_FRESH_RE = re.compile(
+    r"\b(?:tomate|gurke|salat|paprika|karotte|möhre|zwiebel|knoblauch|kartoffel|brokkoli|"
+    r"blumenkohl|zucchini|aubergine|pilz|champignon|apfel|äpfel|banane|zitrone|orange|"
+    r"beere|erdbeere|avocado|ingwer|petersilie|basilikum|schnittlauch|rucola|spinat|lauch|porree)\b",
+    re.IGNORECASE,
+)
+
+_CHILLED_RE = re.compile(
+    r"\b(?:milch|h-milch|haferdrink|sojadrink|mandeldrink|joghurt|quark|sahne|schlagsahne|"
+    r"crème|creme\s*fraiche|schmand|butter|margarine|käse|gouda|mozzarella|frischkäse|"
+    r"parmesan|emmentaler|feta|tofu|fleisch|hähnchen|hühnchen|pute|rind|schwein|hack|"
+    r"wurst|schinken|salami|lachs|fisch|ei\b|eier|freiland)\b",
+    re.IGNORECASE,
+)
+
+_ASIA_RE = re.compile(
+    r"\b(?:sojasauce|sriracha|teriyaki|sesamöl|kokosmilch|curry|kimchi|miso|nori|udon|ramen|reisnudeln|gochujang|wasabi)\b",
+    re.IGNORECASE,
+)
+
+_FROZEN_RE = re.compile(
+    r"\b(?:tiefkühl|\btk\b|pizza|pommes|beeren\s*mix|spinat\s*tk|erbsen\s*tk|fischstäbchen|gyoza)\b",
+    re.IGNORECASE,
+)
+
+
+def _parse_de_float(raw: str) -> float:
+    cleaned = raw.replace(" ", "").replace(",", ".")
+    try:
+        return round(float(cleaned), 2)
+    except ValueError:
+        return 0.0
+
+
+def expand_receipt_abbreviations(raw_name: str) -> str:
+    name = re.sub(r"\s+[AB12*]$", "", raw_name, flags=re.IGNORECASE)
+    name = re.sub(r"\s{2,}", " ", name)
+    name = re.sub(r"^[•·\-_*]+\s*", "", name).strip()
+    for pattern, repl in _ABBREVIATION_RULES:
+        name = pattern.sub(repl, name)
+    return re.sub(r"\s{2,}", " ", name).strip()
+
+
+def _extract_pack_amount(name: str) -> str:
+    m = re.search(
+        r"\b(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l|stk\.?|st\.?|stück|er|pack|beutel|dose|glas)\b",
+        name,
+        re.IGNORECASE,
+    )
+    if not m:
+        return "1 Stk."
+    unit_raw = m.group(2).lower().rstrip(".")
+    if unit_raw in ("st", "stk", "stück"):
+        unit = "Stk."
+    elif unit_raw in ("kg", "g", "ml", "l"):
+        unit = unit_raw
+    else:
+        unit = unit_raw
+    return f"{m.group(1)} {unit}"
+
+
+def _classify_item(name: str) -> tuple[str, int, str]:
+    """Liefert (inventory_category, shelf_life_days, budget_category)."""
+    low = name.lower()
+    if _NON_FOOD_EXCLUDE_RE.search(low):
+        return ("Haushalt & Drogerie", 365, "🏠 Haushalt & Drogerie")
+    if _FROZEN_RE.search(low):
+        return ("Tiefkühl", 120, "🍳 Kochen & Grundnahrungsmittel")
+    if _FRESH_RE.search(low):
+        return ("Frisch & Gemüse", 6, "🍳 Kochen & Grundnahrungsmittel")
+    if _CHILLED_RE.search(low):
+        return ("Kühlung (Milch/Fleisch/Tofu)", 8, "🍳 Kochen & Grundnahrungsmittel")
+    if _ASIA_RE.search(low):
+        return ("Asia / Spezial", 180, "🍳 Kochen & Grundnahrungsmittel")
+    if _SNACKS_DRINKS_RE.search(low):
+        if re.search(r"\b(?:cola|fanta|sprite|limonade|eistee|energy|saft|schorle|wasser|sprudel|bier|wein|sekt|prosecco)\b", low):
+            return ("Getränke", 90, "🥨 Snacks, Süßes & Getränke")
+        return ("Snacks & Süßes", 60, "🥨 Snacks, Süßes & Getränke")
+    if _OTHER_BAKERY_RE.search(low) or re.search(r"\b(?:brot|vollkornbrot|toast)\b", low):
+        return ("Backwaren & Sonstiges", 5, "🍽️ Auswärts / Bäcker / Sonstiges")
+    return ("Trocken & Konserven", 180, "🍳 Kochen & Grundnahrungsmittel")
+
+
+def _parse_qty_multiplier_line(line: str) -> dict[str, Any] | None:
+    count_m = re.match(
+        r"^\s*(\d{1,3})\s*(?:stk\.?|st\.?|x|\*)\s*(?:x|\*)?\s*(\d{1,4}[.,]\d{2})\b",
+        line,
+        re.IGNORECASE,
+    )
+    if count_m:
+        qty = int(count_m.group(1))
+        unit_price = _parse_de_float(count_m.group(2))
+        if 1 <= qty <= 99:
+            return {
+                "quantity": float(qty),
+                "amount_hint": "",
+                "expected_total_eur": round(qty * unit_price, 2),
+            }
+    weight_m = re.match(
+        r"^\s*(\d{1,3}[.,]\d{2,3})\s*(kg|g)\s*[x*]\s*(\d{1,4}[.,]\d{2})",
+        line,
+        re.IGNORECASE,
+    )
+    if weight_m:
+        weight_val = _parse_de_float(weight_m.group(1))
+        unit = weight_m.group(2).lower()
+        unit_price = _parse_de_float(weight_m.group(3))
+        kg_factor = weight_val / 1000.0 if unit == "g" else weight_val
+        return {
+            "quantity": 1.0,
+            "amount_hint": f"{weight_m.group(1)} {unit}",
+            "expected_total_eur": round(kg_factor * unit_price, 2),
+        }
+    return None
+
+
+def _extract_trailing_price_line(line: str) -> dict[str, Any] | None:
+    cleaned = re.sub(r"\s+(?:eur|euro)\s*$", "", line, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s+[AB12*]{1,2}\s*$", "", cleaned, flags=re.IGNORECASE).strip()
+    m = re.match(r"^(.+?)\s+(-?\d{1,4}[.,]\d{2})\s*$", cleaned)
+    if not m:
+        return None
+    item_text = m.group(1).strip()
+    price_eur = _parse_de_float(m.group(2))
+    if len(item_text) < 2:
+        return None
+    inline_qty: float | None = None
+    lead_qty = re.match(r"^(\d{1,2})\s*[x*]\s+(.+)$", item_text, re.IGNORECASE)
+    if lead_qty:
+        inline_qty = float(int(lead_qty.group(1)))
+        item_text = lead_qty.group(2).strip()
+    return {"item_text": item_text, "price_eur": price_eur, "inline_qty": inline_qty}
+
+
+def parse_german_receipt_text(
+    raw_text: str,
+    *,
+    hint_store: str = "",
+    engine: str = "deterministic_text",
+) -> dict[str, Any]:
+    """Parst deutschen Kassenbon- oder eBon-Rohtext deterministisch zu einem ReceiptScanResult-Dict."""
+    lines = [
+        re.sub(r"\s+", " ", raw).strip()
+        for raw in (raw_text or "").replace("\r", "\n").split("\n")
+    ]
+    lines = [l for l in lines if l]
+
+    header_slice = " ".join(lines[:8])
+    full_joined = " ".join(lines)
+    detected_store = sanitize_receipt_store(header_slice, hint_store=hint_store)
+    if not detected_store:
+        detected_store = sanitize_receipt_store(full_joined, hint_store=hint_store)
+
+    printed_total: float | None = None
+    payment_slip_signals = 0
+    for line in lines:
+        if _PAYMENT_SLIP_RE.search(line):
+            payment_slip_signals += 1
+        if _TOTAL_LINE_RE.search(line):
+            m = re.search(r"(\d{1,4}[.,]\d{2})", line)
+            if m:
+                val = _parse_de_float(m.group(1))
+                if val > 0 and (
+                    printed_total is None
+                    or re.search(r"\b(?:summe|zu\s+zahlen|gesamtbetrag)\b", line, re.IGNORECASE)
+                ):
+                    printed_total = val
+
+    items: list[dict[str, Any]] = []
+    excluded_reasons: list[str] = []
+    seen_reasons: set[str] = set()
+    pending_qty: dict[str, Any] | None = None
+    pending_name = ""
+
+    for line in lines:
+        if len(line) < 2:
+            continue
+        if _TOTAL_LINE_RE.search(line) or _TAX_OR_CHANGE_RE.search(line) or _PAYMENT_SLIP_RE.search(line):
+            pending_qty = None
+            pending_name = ""
+            continue
+
+        qty_spec = _parse_qty_multiplier_line(line)
+        if qty_spec is not None:
+            prev = items[-1] if items else None
+            matches_prev = (
+                prev is not None
+                and qty_spec.get("expected_total_eur") is not None
+                and abs(float(prev["price_eur"]) - float(qty_spec["expected_total_eur"])) <= 0.04
+            )
+            if prev is not None and not pending_name and matches_prev:
+                prev["quantity"] = qty_spec["quantity"]
+                if qty_spec["amount_hint"] and prev["amount"] == "1 Stk.":
+                    prev["amount"] = qty_spec["amount_hint"]
+            else:
+                pending_qty = qty_spec
+            continue
+
+        trailing = _extract_trailing_price_line(line)
+        if trailing is None:
+            if (
+                not _HEADER_SKIP_RE.search(line)
+                and not re.fullmatch(r"[-=*_.]{3,}", line)
+                and 3 <= len(line) <= 48
+            ):
+                pending_name = line
+            continue
+
+        raw_name = trailing["item_text"]
+        if re.match(r"^\d+(?:[.,]\d+)?\s*(?:kg|g|stk\.?|st\.?)?\s*[x*]", raw_name, re.IGNORECASE) and pending_name:
+            inner_qty = _parse_qty_multiplier_line(raw_name)
+            if inner_qty is not None:
+                pending_qty = inner_qty
+            raw_name = pending_name
+        pending_name = ""
+
+        price_eur = float(trailing["price_eur"])
+        if abs(price_eur) > 500 or price_eur == 0:
+            pending_qty = None
+            continue
+
+        if price_eur < 0 or _EXCLUDED_DEPOSIT_OR_FEE_RE.search(raw_name):
+            reason = ""
+            if re.search(r"pfand|leergut", raw_name, re.IGNORECASE):
+                reason = "Pfand/Leergut"
+            elif re.search(r"tasche|tüte|beutel", raw_name, re.IGNORECASE):
+                reason = "Tragetaschen"
+            elif price_eur < 0 or re.search(r"rabatt|coupon|nachlass|storno", raw_name, re.IGNORECASE):
+                reason = "Rabatt/Storno"
+            if reason and reason not in seen_reasons:
+                seen_reasons.add(reason)
+                excluded_reasons.append(reason)
+            pending_qty = None
+            continue
+
+        if _HEADER_SKIP_RE.search(raw_name) or re.fullmatch(r"[-=*_.]{2,}", raw_name) or re.fullmatch(r"\d{4,}", raw_name):
+            pending_qty = None
+            continue
+
+        expanded = expand_receipt_abbreviations(raw_name)
+        if len(expanded) < 2 or re.fullmatch(r"\d+[.,]?\d*", expanded):
+            pending_qty = None
+            continue
+
+        if _NON_FOOD_EXCLUDE_RE.search(expanded):
+            if "Non-Food/Drogerie" not in seen_reasons:
+                seen_reasons.add("Non-Food/Drogerie")
+                excluded_reasons.append("Non-Food/Drogerie")
+            pending_qty = None
+            continue
+
+        amount = _extract_pack_amount(expanded)
+        inv_cat, shelf_days, budget_cat = _classify_item(expanded)
+        quantity = (
+            trailing["inline_qty"]
+            if trailing["inline_qty"] is not None
+            else (pending_qty["quantity"] if pending_qty else 1.0)
+        )
+        effective_amount = (pending_qty["amount_hint"] if pending_qty and pending_qty["amount_hint"] else amount)
+        pending_qty = None
+
+        items.append(
+            {
+                "name": expanded,
+                "quantity": quantity,
+                "amount": effective_amount,
+                "category": inv_cat,
+                "shelf_life_days": shelf_days,
+                "price_eur": price_eur,
+                "budget_category": budget_cat,
+            }
+        )
+
+    final_store = sanitize_receipt_store(detected_store, hint_store=hint_store, items=items)
+
+    cooking_total = 0.0
+    snacks_total = 0.0
+    other_total = 0.0
+    for it in items:
+        cat = it["category"]
+        p = float(it["price_eur"])
+        if cat in ("Snacks & Süßes", "Getränke"):
+            snacks_total += p
+        elif cat == "Backwaren & Sonstiges":
+            other_total += p
+        else:
+            cooking_total += p
+
+    cooking_total = round(cooking_total, 2)
+    snacks_total = round(snacks_total, 2)
+    other_total = round(other_total, 2)
+    parsed_sum = round(cooking_total + snacks_total + other_total, 2)
+
+    is_payment_slip = len(items) == 0 and payment_slip_signals >= 1
+
+    confidence = "low"
+    if len(items) >= 2:
+        if printed_total is None or abs(printed_total - parsed_sum) <= max(2.5, printed_total * 0.25):
+            confidence = "high"
+        else:
+            confidence = "medium"
+    elif len(items) == 1:
+        confidence = "medium"
+
+    excluded_note_raw = f"Herausgerechnet: {', '.join(excluded_reasons)}" if excluded_reasons else ""
+    excluded_note = sanitize_excluded_note(excluded_note_raw)
+
+    return {
+        "store": "" if is_payment_slip and not final_store else (final_store or "Unbekannter Markt"),
+        "source_label": final_store or "Unbekannter Markt",
+        "is_payment_slip_only": is_payment_slip,
+        "items": items,
+        "cooking_total_eur": cooking_total,
+        "snacks_total_eur": snacks_total,
+        "other_food_total_eur": other_total,
+        "printed_total_eur": printed_total,
+        "parsed_items_total_eur": parsed_sum,
+        "excluded_note": excluded_note,
+        "confidence": confidence,
+        "engine": engine,
+    }
+
+
+def _is_local_or_lan_ocr_url(url: str) -> bool:
+    """Erlaubt für SPARKUECHE_LOCAL_OCR_URL ausschließlich Loopback oder privates LAN (kein Cloud-Versand)."""
+    parsed = urlparse((url or "").strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    host = parsed.hostname.strip().lower()
+    if host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local"):
+        return True
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        return ip_obj.is_loopback or ip_obj.is_private
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    for info in infos:
+        addr = info[4][0].split("%", 1)[0]
+        try:
+            ip_obj = ipaddress.ip_address(addr)
+            if ip_obj.is_loopback or ip_obj.is_private:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def _call_local_http_ocr(prepared_images: list[bytes]) -> str:
+    ocr_url = (os.getenv("SPARKUECHE_LOCAL_OCR_URL") or os.getenv("RECEIPT_OCR_URL") or "").strip()
+    if not ocr_url or not _is_local_or_lan_ocr_url(ocr_url):
+        return ""
+    try:
+        import httpx
+
+        texts: list[str] = []
+        with httpx.Client(timeout=18.0, follow_redirects=False) as client:
+            for idx, blob in enumerate(prepared_images[:6]):
+                resp = client.post(
+                    ocr_url,
+                    json={
+                        "imageBase64": base64.b64encode(blob).decode("ascii"),
+                        "mimeType": "image/jpeg",
+                        "language": "de",
+                        "partIndex": idx,
+                    },
+                )
+                if 200 <= resp.status_code < 300:
+                    payload = resp.json()
+                    txt = str(payload.get("text") or payload.get("rawText") or "").strip()
+                    if txt:
+                        texts.append(txt)
+        return "\n".join(texts).strip()
+    except Exception as exc:
+        logger.debug("Lokaler HTTP-OCR-Dienst nicht erreichbar: %s", exc)
+        return ""
+
+
+def _run_rapidocr_inprocess(prepared_images: list[bytes]) -> str:
+    try:
+        from rapidocr_onnxruntime import RapidOCR  # type: ignore[import-not-found]
+    except ImportError:
+        return ""
+    try:
+        engine = RapidOCR()
+        parts: list[str] = []
+        for blob in prepared_images[:6]:
+            result, _ = engine(blob)
+            if result:
+                # Zeile für Zeile anhand der Y-Mitte sortieren/gruppieren
+                lines: list[tuple[float, float, str]] = []
+                for entry in result:
+                    box, text = entry[0], str(entry[1] or "").strip()
+                    if not text or not box:
+                        continue
+                    ys = [pt[1] for pt in box]
+                    xs = [pt[0] for pt in box]
+                    lines.append((sum(ys) / len(ys), min(xs), text))
+                lines.sort(key=lambda row: (round(row[0] / 14.0), row[1]))
+                cur_row_key: int | None = None
+                cur_tokens: list[str] = []
+                for y_mid, _, token in lines:
+                    key = int(round(y_mid / 14.0))
+                    if cur_row_key is None or key == cur_row_key:
+                        cur_row_key = key
+                        cur_tokens.append(token)
+                    else:
+                        parts.append(" ".join(cur_tokens))
+                        cur_row_key = key
+                        cur_tokens = [token]
+                if cur_tokens:
+                    parts.append(" ".join(cur_tokens))
+        return "\n".join(parts).strip()
+    except Exception as exc:
+        logger.debug("RapidOCR-InProcess fehlgeschlagen: %s", exc)
+        return ""
+
+
+def _run_local_tesseract_cli(prepared_images: list[bytes]) -> str:
+    tess_bin = shutil.which("tesseract")
+    if not tess_bin:
+        return ""
+    texts: list[str] = []
+    for blob in prepared_images[:6]:
+        for psm in ("4", "6"):
+            try:
+                proc = subprocess.run(
+                    [tess_bin, "stdin", "stdout", "-l", "deu", "--psm", psm],
+                    input=blob,
+                    capture_output=True,
+                    timeout=18,
+                    check=False,
+                )
+                if proc.returncode == 0:
+                    out = proc.stdout.decode("utf-8", errors="replace").strip()
+                    if len(out) >= 24:
+                        texts.append(out)
+                        break
+            except Exception:
+                continue
+    return "\n".join(texts).strip()
+
+
+def extract_text_via_local_ocr(prepared_images: list[bytes]) -> tuple[str, str]:
+    """Versucht nacheinander lokale, LLMs-freie OCR-Quellen und liefert (text, engine_name)."""
+    if not prepared_images:
+        return "", ""
+
+    http_text = _call_local_http_ocr(prepared_images)
+    if http_text:
+        return http_text, "local_http_ocr"
+
+    rapid_text = _run_rapidocr_inprocess(prepared_images)
+    if rapid_text:
+        return rapid_text, "rapidocr_onnx"
+
+    tess_text = _run_local_tesseract_cli(prepared_images)
+    if tess_text:
+        return tess_text, "tesseract_deu"
+
+    return "", ""
+
+
+def try_ocr_receipt_result(prepared_images: list[bytes], *, hint_store: str = "") -> dict[str, Any] | None:
+    """Versucht Kassenbon-Auswertung komplett über Non-LLM-OCR + deterministischen Parser.
+
+    Gibt nur dann ein vollständiges ReceiptScanResult-Dict zurück, wenn eine sichere
+    Konfidenz ('high' oder 'medium') vorliegt oder ein reiner EC-Beleg erkannt wurde.
+    Bei geringer Konfidenz wird None zurückgegeben, damit Ollama-Vision übernehmen kann.
+    """
+    raw_text, ocr_engine = extract_text_via_local_ocr(prepared_images)
+    if not raw_text:
+        return None
+    parsed = parse_german_receipt_text(raw_text, hint_store=hint_store, engine=ocr_engine)
+    if parsed["is_payment_slip_only"]:
+        return parsed
+    if parsed["items"] and parsed["confidence"] in ("high", "medium"):
+        return parsed
+    return None
