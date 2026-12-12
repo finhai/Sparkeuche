@@ -14,6 +14,8 @@ import {
   deriveOfferCategory,
   detectAldiRegion,
   detectContainerKind,
+  evaluateOfferExclusion,
+  getStoreEmptyBadgeMeta,
   isNonFoodOfferCategory,
   mergeShoppingItems,
   normalizeAmountWithFillTag,
@@ -391,4 +393,124 @@ test('wipeHistoryKeepInventoryState clears all cooking/budget/plan history while
   assert.ok(wiped.mealPlan.days.every((d) => d.mealTitle === ''));
   assert.equal(wiped.historyResetVersion, 1);
 });
+
+test('evaluateOfferExclusion filters pet food, respects word boundaries and skips plant-based meat substitutes', () => {
+  const petOffer = {
+    id: 'o1',
+    store: 'Penny',
+    product: 'Whiskas Katzenfutter Lachs in Gelee',
+    price: 0.55,
+    unit: '85 g',
+    validUntil: '2026-12-19',
+    offerCategory: 'Haushalt & Reinigung' as const,
+    weekKey: '2026-W50',
+  };
+  const petRes = evaluateOfferExclusion(petOffer, {
+    excludedGroups: ['pets'],
+    excludedKeywords: [],
+  });
+  assert.equal(petRes.excluded, true);
+  assert.equal(petRes.reason, 'Keine Tiernahrung');
+
+  const grapeOffer = {
+    id: 'o2',
+    store: 'Aldi Süd',
+    product: 'Tafeltrauben Weintrauben kernlos hell',
+    price: 1.99,
+    unit: '500 g',
+    validUntil: '2026-12-19',
+    offerCategory: 'Kochen' as const,
+    weekKey: '2026-W50',
+  };
+  assert.equal(
+    evaluateOfferExclusion(grapeOffer, { excludedGroups: ['alcohol_tobacco'], excludedKeywords: [] }).excluded,
+    false
+  );
+
+  const wineOffer = {
+    ...grapeOffer,
+    id: 'o3',
+    product: 'Riesling Weißwein trocken',
+  };
+  assert.equal(
+    evaluateOfferExclusion(wineOffer, { excludedGroups: ['alcohol_tobacco'], excludedKeywords: [] }).excluded,
+    true
+  );
+
+  const veganSchnitzel = {
+    ...grapeOffer,
+    id: 'o4',
+    product: 'Rügenwalder Veganes Schnitzel',
+  };
+  assert.equal(
+    evaluateOfferExclusion(veganSchnitzel, { excludedGroups: ['meat_poultry'], excludedKeywords: [] }).excluded,
+    false
+  );
+  assert.equal(
+    evaluateOfferExclusion(veganSchnitzel, { excludedGroups: [], excludedKeywords: ['rügenwalder'] }).excluded,
+    true
+  );
+});
+
+test('getStoreEmptyBadgeMeta returns descriptive empty tags for blocked, js_only, filtered, and unfetched stores', () => {
+  const blocked = getStoreEmptyBadgeMeta('Go Asia', 0, 0, {
+    fetchedAt: '2026-12-12T10:00:00Z',
+    week_key: '2026-W50',
+    total: 0,
+    cached_images: 0,
+    errors: [],
+    storeReports: [
+      {
+        store: 'Go Asia',
+        status: 'blocked',
+        savedCount: 0,
+        rawCount: 0,
+        sourcesUsed: ['kaufda', 'custom_url'],
+        pagesFetched: 1,
+        imagesCached: 0,
+        truncated: false,
+        error: 'Cloudflare',
+        note: '',
+      },
+    ],
+  });
+  assert.ok(blocked);
+  assert.equal(blocked.tag, 'Bot-Schutz');
+  assert.equal(blocked.tone, 'error');
+
+  const jsOnly = getStoreEmptyBadgeMeta('Bio Company', 0, 0, {
+    fetchedAt: '2026-12-12T10:00:00Z',
+    week_key: '2026-W50',
+    total: 0,
+    cached_images: 0,
+    errors: [],
+    storeReports: [
+      {
+        store: 'Bio Company',
+        status: 'js_only',
+        savedCount: 0,
+        rawCount: 0,
+        sourcesUsed: ['custom_url'],
+        pagesFetched: 1,
+        imagesCached: 0,
+        truncated: false,
+        error: '',
+        note: 'PDF',
+      },
+    ],
+  });
+  assert.ok(jsOnly);
+  assert.equal(jsOnly.tag, 'PDF/JS');
+  assert.equal(jsOnly.tone, 'warn');
+
+  const filteredOut = getStoreEmptyBadgeMeta('Rossmann', 24, 0, null);
+  assert.ok(filteredOut);
+  assert.equal(filteredOut.tag, '0/24');
+  assert.equal(filteredOut.tone, 'neutral');
+
+  const unfetched = getStoreEmptyBadgeMeta('Go Asia', 0, 0, null);
+  assert.ok(unfetched);
+  assert.equal(unfetched.tag, '0 · offen');
+});
+
 

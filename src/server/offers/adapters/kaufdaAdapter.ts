@@ -92,6 +92,15 @@ const STORE_TO_KAUFDA_SLUGS: Record<string, string[]> = {
   budni: ['Budni'],
   action: ['Action'],
   'mix markt': ['Mix-Markt'],
+  'go asia': ['Go-Asia', 'GoAsia'],
+  'vinh-loi': ['Vinh-Loi'],
+  vollcorner: ['VollCorner'],
+  basic: ['basic-Bio'],
+  'thomas philipps': ['Thomas-Philipps'],
+  tedi: ['TEDi'],
+  woolworth: ['Woolworth'],
+  aez: ['AEZ'],
+  metro: ['METRO'],
 };
 
 function getKaufdaHeaders(): Record<string, string> {
@@ -521,12 +530,13 @@ export const kaufdaAdapter: OfferSourceAdapter = {
       let pagesFetched = 0;
       let truncated = false;
 
-      for (const brochure of matchedBrochures.slice(0, 3)) {
+      for (const brochure of matchedBrochures.slice(0, 4)) {
         if (ctx.signal?.aborted || collected.length >= ctx.cap) break;
         const bLat = brochure.lat ?? coords.lat;
         const bLng = brochure.lng ?? coords.lng;
+        const maxPages = Math.min(Math.max(brochure.pageCount || 80, 80), 160);
 
-        for (let pageStart = 0; pageStart < 60; pageStart += 40) {
+        for (let pageStart = 0; pageStart < maxPages; pageStart += 40) {
           if (ctx.signal?.aborted || collected.length >= ctx.cap) break;
           const pageEnd = pageStart + 39;
           const url = `https://content-viewer-be.kaufda.de/v1/brochures/${encodeURIComponent(brochure.id)}/pages?lat=${bLat.toFixed(4)}&lng=${bLng.toFixed(4)}&pageStart=${pageStart}&pageEnd=${pageEnd}`;

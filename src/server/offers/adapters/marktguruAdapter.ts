@@ -438,7 +438,8 @@ export const marktguruAdapter: OfferSourceAdapter = {
       let lastErr = '';
       let lastStatus = 200;
 
-      for (const adv of matching.slice(0, 2)) {
+      for (const adv of matching.slice(0, 3)) {
+        if (collected.length >= ctx.cap || ctx.signal?.aborted) break;
         let offset = 0;
         while (collected.length < ctx.cap) {
           if (ctx.signal?.aborted) break;
@@ -483,7 +484,6 @@ export const marktguruAdapter: OfferSourceAdapter = {
           if (totalResults > 0 && offset >= totalResults) break;
           if (results.length < MARKTGURU_PAGE_SIZE) break;
         }
-        if (collected.length > 0) break;
       }
 
       if (collected.length > 0) {

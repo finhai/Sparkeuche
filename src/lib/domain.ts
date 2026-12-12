@@ -2,12 +2,18 @@ import type {
   AldiRegion,
   AppState,
   BudgetCategory,
+  CustomStoreSource,
   ExcludedRule,
   FillLevelTag,
   InventoryCategory,
   InventoryItem,
   MealPlan,
   OfferCategory,
+  OfferExclusionGroupKey,
+  OfferExclusionPreferences,
+  OfferFetchReport,
+  OfferSourceStatus,
+  OfferStoreReport,
   PackagingKind,
   PhotoCandidate,
   RecipeCard,
@@ -2437,4 +2443,486 @@ export function wipeHistoryKeepInventoryState(
     historyResetVersion: 1,
   };
 }
+
+export interface OfferExclusionPreset {
+  key: OfferExclusionGroupKey;
+  label: string;
+  shortLabel: string;
+  examples: string;
+  keywords: string[];
+  wordBoundaryKeywords?: string[];
+  skipIfPlantBased?: boolean;
+}
+
+export const DEFAULT_OFFER_EXCLUSIONS: OfferExclusionPreferences = {
+  excludedGroups: [],
+  excludedKeywords: [],
+};
+
+export const OFFER_EXCLUSION_PRESETS: readonly OfferExclusionPreset[] = [
+  {
+    key: 'pets',
+    label: 'Tiernahrung & Haustierbedarf',
+    shortLabel: 'Keine Tiernahrung',
+    examples: 'Katzenfutter, Katzenstreu, Hundefutter, Leckerlis',
+    keywords: [
+      'katzenfutter',
+      'katzenstreu',
+      'katzensnack',
+      'katzenmilch',
+      'katzengras',
+      'hundefutter',
+      'hundesnack',
+      'hundeleckerli',
+      'hundekotbeutel',
+      'tiernahrung',
+      'haustier',
+      'vogelfutter',
+      'meisenknödel',
+      'nagerfutter',
+      'kleintierstreu',
+      'whiskas',
+      'sheba',
+      'purina',
+      'pedigree',
+      'frolic',
+      'dreamies',
+      'vitakraft',
+      'felix',
+      'cesar',
+    ],
+  },
+  {
+    key: 'baby',
+    label: 'Baby & Kleinkind',
+    shortLabel: 'Kein Babybedarf',
+    examples: 'Windeln, Feuchttücher, Babybrei, Folgemilch',
+    keywords: [
+      'windeln',
+      'windel',
+      'pampers',
+      'feuchttücher',
+      'babynahrung',
+      'babybrei',
+      'babypflege',
+      'folgemilch',
+      'anfangsmilch',
+      'pre-nahrung',
+      'schnuller',
+      'quetschie',
+      'wundschutzcreme',
+      'hipp ',
+      'bebivita',
+      'milupa',
+      'aptamil',
+    ],
+  },
+  {
+    key: 'alcohol_tobacco',
+    label: 'Alkohol & Tabak',
+    shortLabel: 'Kein Alkohol/Tabak',
+    examples: 'Bier, Wein, Sekt, Spirituosen, Tabak, Vapes',
+    keywords: [
+      'weizenbier',
+      'pilsener',
+      'radler',
+      'rotwein',
+      'weißwein',
+      'weisswein',
+      'glühwein',
+      'prosecco',
+      'champagner',
+      'vodka',
+      'wodka',
+      'whisky',
+      'whiskey',
+      'tequila',
+      'aperol',
+      'likör',
+      'likoer',
+      'zigaretten',
+      'tabak',
+      'e-zigarette',
+      'shisha',
+    ],
+    wordBoundaryKeywords: ['bier', 'pils', 'wein', 'rosé', 'sekt', 'gin', 'rum', 'korn', 'vape'],
+  },
+  {
+    key: 'meat_poultry',
+    label: 'Fleisch & Wurst',
+    shortLabel: 'Kein Fleisch/Wurst',
+    examples: 'Hähnchen, Hackfleisch, Salami, Schinken, Wurst',
+    skipIfPlantBased: true,
+    keywords: [
+      'hähnchen',
+      'haehnchen',
+      'hühner',
+      'huehner',
+      'putenbrust',
+      'putenschnitzel',
+      'hackfleisch',
+      'rindfleisch',
+      'rindersteak',
+      'schweinefleisch',
+      'schweinenacken',
+      'schweinefilet',
+      'kalbfleisch',
+      'lammfleisch',
+      'bratwurst',
+      'bockwurst',
+      'currywurst',
+      'wiener würstchen',
+      'salami',
+      'schinken',
+      'speck',
+      'bacon',
+      'leberkäse',
+      'fleischkäse',
+      'frikadelle',
+      'schnitzel',
+      'gulasch',
+      'gyros',
+      'mortadella',
+      'cervelatwurst',
+      'mettwurst',
+      'geflügel',
+    ],
+    wordBoundaryKeywords: ['pute', 'wurst', 'steak', 'aufschnitt', 'ente'],
+  },
+  {
+    key: 'fish_seafood',
+    label: 'Fisch & Meeresfrüchte',
+    shortLabel: 'Kein Fisch',
+    examples: 'Lachs, Thunfisch, Garnelen, Fischstäbchen',
+    skipIfPlantBased: true,
+    keywords: [
+      'lachs',
+      'thunfisch',
+      'forelle',
+      'kabeljau',
+      'seelachs',
+      'scholle',
+      'makrele',
+      'hering',
+      'matjes',
+      'garnele',
+      'garnelen',
+      'shrimps',
+      'krabben',
+      'calamari',
+      'tintenfisch',
+      'fischstäbchen',
+      'backfisch',
+      'fischfilet',
+      'rollmops',
+      'kaviar',
+    ],
+  },
+  {
+    key: 'dairy_eggs',
+    label: 'Milchprodukte & Eier',
+    shortLabel: 'Keine Milch/Eier',
+    examples: 'Milch, Käse, Joghurt, Butter, Sahne, Eier',
+    skipIfPlantBased: true,
+    keywords: [
+      'vollmilch',
+      'kuhmilch',
+      'h-milch',
+      'frischmilch',
+      'käse',
+      'kaese',
+      'gouda',
+      'emmentaler',
+      'mozzarella',
+      'parmesan',
+      'camembert',
+      'frischkäse',
+      'schmand',
+      'mascarpone',
+      'schlagsahne',
+      'freilandeier',
+      'bodenhaltung',
+    ],
+    wordBoundaryKeywords: ['butter', 'feta', 'quark', 'skyr', 'joghurt', 'sahne', 'eier'],
+  },
+  {
+    key: 'sweets_snacks',
+    label: 'Süßigkeiten & Knabberkram',
+    shortLabel: 'Keine Süßigkeiten',
+    examples: 'Schokolade, Kekse, Gummibärchen, Chips, Eis',
+    keywords: [
+      'schokolade',
+      'pralinen',
+      'gummibärchen',
+      'haribo',
+      'lakritz',
+      'bonbon',
+      'schokoriegel',
+      'kartoffelchips',
+      'erdnussflips',
+      'salzstangen',
+      'popcorn',
+      'speiseeis',
+      'eiscreme',
+      'nutella',
+      'nougat',
+      'keks',
+      'kekse',
+    ],
+    wordBoundaryKeywords: ['chips', 'flips', 'nachos', 'riegel'],
+  },
+  {
+    key: 'soft_drinks_energy',
+    label: 'Softdrinks & Energy-Drinks',
+    shortLabel: 'Keine Softdrinks',
+    examples: 'Cola, Fanta, Limonade, Eistee, Energy-Drinks',
+    keywords: [
+      'coca-cola',
+      'coca cola',
+      'pepsi',
+      'fanta',
+      'sprite',
+      'mezzo mix',
+      'limonade',
+      'energy drink',
+      'energydrink',
+      'red bull',
+      'monster energy',
+      'eistee',
+    ],
+    wordBoundaryKeywords: ['cola', 'limo', 'brause'],
+  },
+  {
+    key: 'fashion_textiles',
+    label: 'Kleidung, Schuhe & Heimtextilien',
+    shortLabel: 'Keine Textilien',
+    examples: 'Socken, T-Shirts, Jacken, Bettwäsche, Handtücher',
+    keywords: [
+      'socken',
+      'strümpfe',
+      't-shirt',
+      'pullover',
+      'regenjacke',
+      'winterjacke',
+      'jeans',
+      'sneaker',
+      'unterwäsche',
+      'boxershorts',
+      'pyjama',
+      'bettwäsche',
+      'spannbettlaken',
+      'handtuch',
+      'duschtuch',
+      'bademantel',
+      'wohndecke',
+    ],
+    wordBoundaryKeywords: ['jacke', 'hose', 'schuhe', 'kissen'],
+  },
+  {
+    key: 'diy_garden_auto',
+    label: 'Garten, Werkzeug & Auto',
+    shortLabel: 'Kein Garten/Werkzeug',
+    examples: 'Blumenerde, Pflanzen, Dünger, Bohrer, Auto-Zubehör',
+    keywords: [
+      'blumenerde',
+      'blumentopf',
+      'zimmerpflanze',
+      'gartendünger',
+      'gießkanne',
+      'gartenschlauch',
+      'akkuschrauber',
+      'werkzeug',
+      'schrauben',
+      'motoröl',
+      'scheibenfrostschutz',
+      'scheibenwischer',
+      'fahrradhelm',
+    ],
+    wordBoundaryKeywords: ['dünger', 'pflanze', 'pflanzen', 'bohrer'],
+  },
+  {
+    key: 'tech_living',
+    label: 'Technik, Büro & Deko',
+    shortLabel: 'Keine Technik/Deko',
+    examples: 'Batterien, Kabel, Lampen, Kerzen, Spielzeug',
+    keywords: [
+      'batterien',
+      'powerbank',
+      'ladekabel',
+      'kopfhörer',
+      'steckdosenleiste',
+      'glühbirne',
+      'led-leuchte',
+      'duftkerze',
+      'bilderrahmen',
+      'schreibwaren',
+      'kugelschreiber',
+      'spielzeug',
+      'brettspiel',
+    ],
+    wordBoundaryKeywords: ['batterie', 'akku', 'kerze', 'puzzle'],
+  },
+];
+
+const PLANT_BASED_MARKER_RE = /\b(vegan\w*|vegetarisch\w*|fleischlos\w*|plant[- ]?based|tofu|seitan|hafer\w*|soja\w*|mandel\w*)\b/i;
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesWordToken(text: string, token: string): boolean {
+  if (!token) return false;
+  const re = new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRegex(token)}([^\\p{L}\\p{N}]|$)`, 'iu');
+  return re.test(text);
+}
+
+export function evaluateOfferExclusion(
+  offer: Pick<WeeklyOffer, 'product' | 'unit' | 'note' | 'saleLabel' | 'offerCategory'>,
+  prefs?: OfferExclusionPreferences | null
+): { excluded: boolean; reason?: string } {
+  if (!prefs) return { excluded: false };
+  const groups = Array.isArray(prefs.excludedGroups) ? prefs.excludedGroups : [];
+  const customKeywords = Array.isArray(prefs.excludedKeywords) ? prefs.excludedKeywords : [];
+  if (groups.length === 0 && customKeywords.length === 0) {
+    return { excluded: false };
+  }
+
+  const text = `${offer.product} ${offer.unit || ''} ${offer.saleLabel || ''} ${offer.note || ''}`.toLowerCase();
+  const isPlantBased = PLANT_BASED_MARKER_RE.test(text);
+
+  for (const rawKw of customKeywords) {
+    const kw = rawKw.trim().toLowerCase();
+    if (!kw || kw.length < 2) continue;
+    if (kw.length <= 4 ? matchesWordToken(text, kw) : text.includes(kw)) {
+      return { excluded: true, reason: `Begriff „${rawKw.trim()}“` };
+    }
+  }
+
+  for (const key of groups) {
+    const preset = OFFER_EXCLUSION_PRESETS.find((p) => p.key === key);
+    if (!preset) continue;
+    if (preset.skipIfPlantBased && isPlantBased) continue;
+    if (preset.keywords.some((kw) => text.includes(kw))) {
+      return { excluded: true, reason: preset.shortLabel };
+    }
+    if (preset.wordBoundaryKeywords?.some((kw) => matchesWordToken(text, kw))) {
+      return { excluded: true, reason: preset.shortLabel };
+    }
+  }
+
+  return { excluded: false };
+}
+
+export function findStoreReportForName(
+  storeName: string,
+  report?: OfferFetchReport | null
+): OfferStoreReport | undefined {
+  if (!report?.storeReports?.length) return undefined;
+  return (
+    report.storeReports.find((r) => r.store.trim().toLowerCase() === storeName.trim().toLowerCase()) ||
+    report.storeReports.find((r) => storeMatches(r.store, storeName))
+  );
+}
+
+export interface StoreChipEmptyMeta {
+  tag: string;
+  tone: 'neutral' | 'warn' | 'error';
+  effectiveStatus: OfferSourceStatus | 'unfetched';
+  explanation: string;
+}
+
+export function getStoreEmptyBadgeMeta(
+  storeName: string,
+  totalOffersForStore: number,
+  visibleOffersForStore: number,
+  report?: OfferFetchReport | null,
+  customStore?: CustomStoreSource
+): StoreChipEmptyMeta | null {
+  if (visibleOffersForStore > 0) return null;
+
+  if (totalOffersForStore > 0) {
+    return {
+      tag: `0/${totalOffersForStore}`,
+      tone: 'neutral',
+      effectiveStatus: 'ok',
+      explanation: `Alle ${totalOffersForStore} Angebote von ${storeName} sind durch deine aktuellen Filter oder Ausschlüsse ausgeblendet.`,
+    };
+  }
+
+  const rep = findStoreReportForName(storeName, report);
+  const status: OfferSourceStatus | 'unfetched' =
+    rep?.status ??
+    (rep ? (rep.savedCount > 0 ? 'ok' : rep.error ? 'unreachable' : 'no_offers') : customStore?.lastProbeStatus ?? 'unfetched');
+
+  switch (status) {
+    case 'blocked':
+      return {
+        tag: 'Bot-Schutz',
+        tone: 'error',
+        effectiveStatus: 'blocked',
+        explanation:
+          rep?.error ||
+          rep?.note ||
+          `${storeName} schützt seine Website vor automatischem Abruf (z. B. Cloudflare). Du kannst den Prospekt einfach über Inbox scannen oder Angebote manuell eintragen.`,
+      };
+    case 'js_only':
+      return {
+        tag: 'PDF/JS',
+        tone: 'warn',
+        effectiveStatus: 'js_only',
+        explanation:
+          rep?.note ||
+          rep?.error ||
+          `${storeName} lädt Angebote nur interaktiv als Bild/PDF. Nutze „Prospekt scannen“ in der Inbox oder trage Wunsch-Angebote manuell ein.`,
+      };
+    case 'unreachable':
+      return {
+        tag: 'Fehler',
+        tone: 'error',
+        effectiveStatus: 'unreachable',
+        explanation:
+          rep?.error ||
+          rep?.note ||
+          `${storeName} war beim letzten Abruf nicht erreichbar. Bitte später erneut abrufen.`,
+      };
+    case 'limit_reached':
+      return {
+        tag: 'Limit',
+        tone: 'warn',
+        effectiveStatus: 'limit_reached',
+        explanation:
+          rep?.note ||
+          `${storeName} wurde wegen des Abruf-Limits übersprungen — klicke auf „${storeName} abrufen“, um ihn einzeln zu laden.`,
+      };
+    case 'unsupported':
+      return {
+        tag: 'Kein Feed',
+        tone: 'neutral',
+        effectiveStatus: 'unsupported',
+        explanation:
+          rep?.note ||
+          customStore?.lastProbeNote ||
+          `Für ${storeName} ist noch kein automatischer Online-Prospekt hinterlegt. Du kannst eine Prospekt-URL anlegen, scannen oder manuell ergänzen.`,
+      };
+    case 'no_offers':
+    case 'ok':
+      return {
+        tag: '0',
+        tone: 'neutral',
+        effectiveStatus: 'no_offers',
+        explanation:
+          rep?.note ||
+          `Aktuell wurden 0 Angebote für ${storeName} gefunden — für diese Woche/PLZ liegt kein maschinenlesbares Angebot vor.`,
+      };
+    case 'unfetched':
+    default:
+      return {
+        tag: '0 · offen',
+        tone: 'neutral',
+        effectiveStatus: 'unfetched',
+        explanation: `${storeName} wurde noch nicht abgerufen. Klicke auf „${storeName} abrufen“, um aktuelle Angebote zu prüfen.`,
+      };
+  }
+}
+
 

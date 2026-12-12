@@ -667,6 +667,24 @@ export interface OfferFetchReport {
   storeReports?: OfferStoreReport[];
 }
 
+export type OfferExclusionGroupKey =
+  | 'pets'
+  | 'baby'
+  | 'alcohol_tobacco'
+  | 'meat_poultry'
+  | 'fish_seafood'
+  | 'dairy_eggs'
+  | 'sweets_snacks'
+  | 'soft_drinks_energy'
+  | 'fashion_textiles'
+  | 'diy_garden_auto'
+  | 'tech_living';
+
+export interface OfferExclusionPreferences {
+  excludedGroups: OfferExclusionGroupKey[];
+  excludedKeywords: string[];
+}
+
 export type TasteSignalType =
   | 'dish_cooked'
   | 'dish_planned'
@@ -790,6 +808,7 @@ export interface UserPreferences {
   selectedStores: string[];
   includeSnacksInOffers: boolean;
   includeNonFoodInOffers: boolean;
+  offerExclusions?: OfferExclusionPreferences;
   recipeModel: string;
   visionModel: string;
   display?: DisplayPreferences;

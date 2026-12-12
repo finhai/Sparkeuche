@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Camera,
   ChevronDown,
   ClipboardList,
   Coffee,
+  Eye,
+  EyeOff,
   Filter,
   Globe,
   ImageDown,
@@ -23,14 +26,18 @@ import { SortControl, type SortOption } from '../components/SortControl';
 import { SubTabBar } from '../components/SubTabBar';
 import { DEFAULT_DISPLAY_PREFERENCES, EXPANDED_STORE_CATALOG } from '../lib/catalogs';
 import {
+  DEFAULT_OFFER_EXCLUSIONS,
   DEFAULT_STORES,
   OFFER_CATEGORIES,
+  OFFER_EXCLUSION_PRESETS,
   computeDiscountPercent,
   computeNormalizedUnitPrice,
   deriveOfferCategory,
   detectContainerKind,
+  evaluateOfferExclusion,
   formatEur,
   getPackagingLabel,
+  getStoreEmptyBadgeMeta,
   isNonFoodOfferCategory,
   parseComparableOfferKey,
   parseGermanFloat,
@@ -42,11 +49,15 @@ import { parseUnitComparableSize } from '../lib/stock';
 import type {
   CustomStoreSource,
   DisplayPreferences,
+  InventoryItem,
   OfferCategory,
+  OfferExclusionGroupKey,
+  OfferExclusionPreferences,
   OfferFetchReport,
   OfferProbeResult,
   OfferSourceStatus,
   PhotoMode,
+  ShoppingItem,
   SortDirection,
   WeeklyOffer,
 } from '../lib/types';
@@ -107,6 +118,11 @@ interface OffersTabProps {
   selectedStores: string[];
   includeSnacks: boolean;
   includeNonFood: boolean;
+  offerExclusions?: OfferExclusionPreferences;
+  onUpdateOfferExclusions?: (next: OfferExclusionPreferences) => void;
+  inventoryItems?: InventoryItem[];
+  shoppingList?: ShoppingItem[];
+  onOpenInbox?: () => void;
   todayIso?: string;
   display?: DisplayPreferences;
   onChangeDisplay?: (next: DisplayPreferences) => void;
@@ -176,6 +192,11 @@ export const OffersTab: React.FC<OffersTabProps> = ({
   selectedStores,
   includeSnacks,
   includeNonFood,
+  offerExclusions,
+  onUpdateOfferExclusions,
+  inventoryItems = [],
+  shoppingList = [],
+  onOpenInbox,
   todayIso = REFERENCE_TODAY_ISO,
   display = DEFAULT_DISPLAY_PREFERENCES,
   onChangeDisplay,
@@ -232,8 +253,23 @@ export const OffersTab: React.FC<OffersTabProps> = ({
   const [onlyDiscount, setOnlyDiscount] = useState(false);
   const [onlyWithBasePrice, setOnlyWithBasePrice] = useState(false);
   const [onlyActive, setOnlyActive] = useState(false);
+  const [maxPriceEur, setMaxPriceEur] = useState<number>(0);
+  const [minDiscountPct, setMinDiscountPct] = useState<number>(0);
+  const [onlyRelevantToKitchen, setOnlyRelevantToKitchen] = useState(false);
+  const [showExcludedTemporarily, setShowExcludedTemporarily] = useState(false);
+  const [excludeKeywordDraft, setExcludeKeywordDraft] = useState('');
+  const [localExclusions, setLocalExclusions] = useState<OfferExclusionPreferences>(DEFAULT_OFFER_EXCLUSIONS);
   const [sortBy, setSortBy] = useState<OfferSortKey>('price');
   const [sortDir, setSortDir] = useState<SortDirection>('asc');
+
+  const activeExclusions = offerExclusions ?? localExclusions;
+  const setOfferExclusions = (next: OfferExclusionPreferences) => {
+    if (onUpdateOfferExclusions) {
+      onUpdateOfferExclusions(next);
+    } else {
+      setLocalExclusions(next);
+    }
+  };
 
   const [product, setProduct] = useState('');
   const [store, setStore] = useState<string>(storeOptions[0] ?? DEFAULT_STORES[0]);
@@ -264,6 +300,11 @@ export const OffersTab: React.FC<OffersTabProps> = ({
     onlyDiscount,
     onlyWithBasePrice,
     onlyActive,
+    maxPriceEur,
+    minDiscountPct,
+    onlyRelevantToKitchen,
+    showExcludedTemporarily,
+    activeExclusions,
     search,
     sortBy,
     sortDir,
@@ -282,16 +323,27 @@ export const OffersTab: React.FC<OffersTabProps> = ({
     [offers, todayIso]
   );
 
-  const visibleStoreCounts = useMemo(() => {
+  const kitchenNeedTokens = useMemo(() => {
+    const tokens = new Set<string>();
+    for (const s of shoppingList) {
+      if (s.checked) continue;
+      for (const tok of `${s.baseItem || ''} ${s.item || ''}`.toLowerCase().split(/[^a-zäöüß0-9]+/)) {
+        if (tok.length >= 4) tokens.add(tok);
+      }
+    }
+    for (const it of inventoryItems) {
+      if (it.status === 'Kritisch (1-2 Tage)' || it.status === 'Bald (diese Woche)' || it.quantity <= 1) {
+        for (const tok of (it.name || '').toLowerCase().split(/[^a-zäöüß0-9]+/)) {
+          if (tok.length >= 4) tokens.add(tok);
+        }
+      }
+    }
+    return Array.from(tokens);
+  }, [shoppingList, inventoryItems]);
+
+  const totalStoreCounts = useMemo(() => {
     const map = new Map<string, number>();
     for (const o of offers) {
-      if (activeSubTab === 'cooking' && o.offerCategory !== 'Kochen') continue;
-      if (activeSubTab === 'snacks' && o.offerCategory !== 'Snacks & Getränke') continue;
-      if (activeSubTab === 'nonfood' && !isNonFoodOfferCategory(o.offerCategory)) continue;
-      if (activeSubTab === 'all') {
-        if (!includeSnacks && o.offerCategory === 'Snacks & Getränke' && catFilter !== 'Snacks & Getränke') continue;
-        if (!includeNonFood && isNonFoodOfferCategory(o.offerCategory) && catFilter !== o.offerCategory) continue;
-      }
       for (const s of allSelectableStores) {
         if (storeMatches(o.store, s)) {
           map.set(s, (map.get(s) ?? 0) + 1);
@@ -299,26 +351,78 @@ export const OffersTab: React.FC<OffersTabProps> = ({
       }
     }
     return map;
-  }, [offers, allSelectableStores, activeSubTab, includeSnacks, includeNonFood, catFilter]);
+  }, [offers, allSelectableStores]);
+
+  const excludedByRulesCount = useMemo(() => {
+    let count = 0;
+    for (const o of offers) {
+      if (evaluateOfferExclusion(o, activeExclusions).excluded) count += 1;
+    }
+    return count;
+  }, [offers, activeExclusions]);
+
+  const visibleStoreCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const o of offers) {
+      if (!showExcludedTemporarily && evaluateOfferExclusion(o, activeExclusions).excluded) continue;
+      if (activeSubTab === 'cooking' && o.offerCategory !== 'Kochen') continue;
+      if (activeSubTab === 'snacks' && o.offerCategory !== 'Snacks & Getränke') continue;
+      if (activeSubTab === 'nonfood' && !isNonFoodOfferCategory(o.offerCategory)) continue;
+      if (activeSubTab === 'all') {
+        if (!includeSnacks && o.offerCategory === 'Snacks & Getränke' && catFilter !== 'Snacks & Getränke') continue;
+        if (!includeNonFood && isNonFoodOfferCategory(o.offerCategory) && catFilter !== o.offerCategory) continue;
+      }
+      if (maxPriceEur > 0 && o.price > maxPriceEur) continue;
+      if (minDiscountPct > 0 && computeDiscountPercent(o.price, o.originalPrice) < minDiscountPct) continue;
+      for (const s of allSelectableStores) {
+        if (storeMatches(o.store, s)) {
+          map.set(s, (map.get(s) ?? 0) + 1);
+        }
+      }
+    }
+    return map;
+  }, [
+    offers,
+    allSelectableStores,
+    activeSubTab,
+    includeSnacks,
+    includeNonFood,
+    catFilter,
+    showExcludedTemporarily,
+    activeExclusions,
+    maxPriceEur,
+    minDiscountPct,
+  ]);
 
   const activeExtraFilterCount =
-    Number(includeSnacks) + Number(includeNonFood) + Number(onlyDiscount) + Number(onlyWithBasePrice) + Number(onlyActive);
+    Number(includeSnacks) +
+    Number(includeNonFood) +
+    Number(onlyDiscount) +
+    Number(onlyWithBasePrice) +
+    Number(onlyActive) +
+    Number(maxPriceEur > 0) +
+    Number(minDiscountPct > 0) +
+    Number(onlyRelevantToKitchen) +
+    activeExclusions.excludedGroups.length +
+    activeExclusions.excludedKeywords.length;
 
   const subTabCounts = useMemo(() => {
     let cooking = 0;
     let snacks = 0;
     let nonfood = 0;
     for (const o of offers) {
+      if (!showExcludedTemporarily && evaluateOfferExclusion(o, activeExclusions).excluded) continue;
       if (o.offerCategory === 'Kochen') cooking += 1;
       else if (o.offerCategory === 'Snacks & Getränke') snacks += 1;
       else nonfood += 1;
     }
     return { cooking, snacks, nonfood };
-  }, [offers]);
+  }, [offers, showExcludedTemporarily, activeExclusions]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = offers.filter((o) => {
+      if (!showExcludedTemporarily && evaluateOfferExclusion(o, activeExclusions).excluded) return false;
       if (activeSubTab === 'cooking' && o.offerCategory !== 'Kochen') return false;
       if (activeSubTab === 'snacks' && o.offerCategory !== 'Snacks & Getränke') return false;
       if (activeSubTab === 'nonfood' && !isNonFoodOfferCategory(o.offerCategory)) return false;
@@ -332,7 +436,10 @@ export const OffersTab: React.FC<OffersTabProps> = ({
       }
       if (storeFilter !== 'Alle' && !storeMatches(o.store, storeFilter)) return false;
       if (catFilter !== 'Alle' && o.offerCategory !== catFilter) return false;
-      if (onlyDiscount && computeDiscountPercent(o.price, o.originalPrice) <= 0) return false;
+      if (maxPriceEur > 0 && o.price > maxPriceEur) return false;
+      const disc = computeDiscountPercent(o.price, o.originalPrice);
+      if (onlyDiscount && disc <= 0) return false;
+      if (minDiscountPct > 0 && disc < minDiscountPct) return false;
       if (
         onlyWithBasePrice &&
         !o.basePrice &&
@@ -341,6 +448,10 @@ export const OffersTab: React.FC<OffersTabProps> = ({
         return false;
       }
       if (onlyActive && o.validUntil && o.validUntil < todayIso) return false;
+      if (onlyRelevantToKitchen && kitchenNeedTokens.length > 0) {
+        const prodLow = o.product.toLowerCase();
+        if (!kitchenNeedTokens.some((tok) => prodLow.includes(tok))) return false;
+      }
       if (
         q &&
         !o.product.toLowerCase().includes(q) &&
@@ -414,6 +525,12 @@ export const OffersTab: React.FC<OffersTabProps> = ({
     onlyDiscount,
     onlyWithBasePrice,
     onlyActive,
+    maxPriceEur,
+    minDiscountPct,
+    onlyRelevantToKitchen,
+    kitchenNeedTokens,
+    showExcludedTemporarily,
+    activeExclusions,
     todayIso,
     search,
     sortBy,
@@ -487,6 +604,20 @@ export const OffersTab: React.FC<OffersTabProps> = ({
           </h1>
           <p className="mt-1 text-sm text-[#CFC1CB] tabular-nums">
             {locationHint} · {filtered.length} von {offers.length} Angeboten
+            {excludedByRulesCount > 0 && !showExcludedTemporarily && (
+              <span className="ml-1.5 text-xs text-[#A896A3]">
+                · {excludedByRulesCount} durch Ausschlüsse verborgen
+              </span>
+            )}
+            {lastFetchReport?.fetchedAt && (
+              <span className="ml-1.5 text-xs text-[#A896A3]">
+                · Stand{' '}
+                {new Date(lastFetchReport.fetchedAt).toLocaleTimeString('de-DE', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
+              </span>
+            )}
             {filtered.length < offers.length && (
               <button
                 type="button"
@@ -497,6 +628,10 @@ export const OffersTab: React.FC<OffersTabProps> = ({
                   setOnlyDiscount(false);
                   setOnlyWithBasePrice(false);
                   setOnlyActive(false);
+                  setMaxPriceEur(0);
+                  setMinDiscountPct(0);
+                  setOnlyRelevantToKitchen(false);
+                  if (excludedByRulesCount > 0) setShowExcludedTemporarily(true);
                   if (!includeSnacks) onToggleIncludeSnacks(true);
                   if (!includeNonFood) onToggleIncludeNonFood(true);
                 }}
@@ -698,69 +833,217 @@ export const OffersTab: React.FC<OffersTabProps> = ({
         ]}
       />
 
-      {/* Collapsible Filter Panel */}
+      {/* Collapsible Filter & Exclusions Panel */}
       {showFilters && activeSubTab !== 'sources' && (
-        <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 px-4 py-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[#CFC1CB]">
-          <label className="inline-flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={includeSnacks}
-              onChange={(e) => onToggleIncludeSnacks(e.target.checked)}
-              className="accent-[#C94B82]"
-            />
-            Snacks &amp; Getränke
-          </label>
-          <label className="inline-flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={includeNonFood}
-              onChange={(e) => onToggleIncludeNonFood(e.target.checked)}
-              className="accent-[#C94B82]"
-            />
-            Non-Food &amp; Haushalt
-          </label>
-          <label className="inline-flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={onlyDiscount}
-              onChange={(e) => setOnlyDiscount(e.target.checked)}
-              className="accent-[#C94B82]"
-            />
-            Nur mit Rabatt
-          </label>
-          <label className="inline-flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={onlyWithBasePrice}
-              onChange={(e) => setOnlyWithBasePrice(e.target.checked)}
-              className="accent-[#C94B82]"
-            />
-            Nur mit Grundpreis
-          </label>
-          <label className="inline-flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={onlyActive}
-              onChange={(e) => setOnlyActive(e.target.checked)}
-              className="accent-[#C94B82]"
-            />
-            Nur noch aktiv (ab {todayIso})
-          </label>
-          {onChangePhotoMode && (
-            <div className="flex items-center gap-1.5 ml-auto">
-              <span className="text-[11px] text-[#A896A3]">Bilder:</span>
+        <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3.5 text-xs text-[#CFC1CB]">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includeSnacks}
+                onChange={(e) => onToggleIncludeSnacks(e.target.checked)}
+                className="accent-[#C94B82]"
+              />
+              Snacks &amp; Getränke
+            </label>
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includeNonFood}
+                onChange={(e) => onToggleIncludeNonFood(e.target.checked)}
+                className="accent-[#C94B82]"
+              />
+              Non-Food &amp; Haushalt
+            </label>
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={onlyDiscount}
+                onChange={(e) => setOnlyDiscount(e.target.checked)}
+                className="accent-[#C94B82]"
+              />
+              Nur mit Rabatt
+            </label>
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={onlyWithBasePrice}
+                onChange={(e) => setOnlyWithBasePrice(e.target.checked)}
+                className="accent-[#C94B82]"
+              />
+              Nur mit Grundpreis
+            </label>
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={onlyActive}
+                onChange={(e) => setOnlyActive(e.target.checked)}
+                className="accent-[#C94B82]"
+              />
+              Nur noch aktiv (ab {todayIso})
+            </label>
+            {kitchenNeedTokens.length > 0 && (
+              <label className="inline-flex items-center gap-2 cursor-pointer text-[#6EC494]">
+                <input
+                  type="checkbox"
+                  checked={onlyRelevantToKitchen}
+                  onChange={(e) => setOnlyRelevantToKitchen(e.target.checked)}
+                  className="accent-[#6EC494]"
+                />
+                Passend zu Liste / knappem Vorrat
+              </label>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-[#F5EFF3]/[0.07]">
+            <label className="inline-flex items-center gap-1.5">
+              <span className="text-[11px] text-[#A896A3]">Max. Preis:</span>
               <select
-                aria-label="Produktbilder-Modus"
-                value={photoMode}
-                onChange={(e) => onChangePhotoMode(e.target.value as PhotoMode)}
+                value={maxPriceEur}
+                onChange={(e) => setMaxPriceEur(Number(e.target.value))}
                 className="h-7 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
               >
-                <option value="real_only">Echte Produktfotos</option>
-                <option value="all">Echte + passende Studiofotos</option>
-                <option value="icons_only">Nur Symbole</option>
+                <option value={0}>Alle Preise</option>
+                <option value={1.5}>bis 1,50 €</option>
+                <option value={2.5}>bis 2,50 €</option>
+                <option value={5}>bis 5,00 €</option>
+                <option value={10}>bis 10,00 €</option>
               </select>
+            </label>
+            <label className="inline-flex items-center gap-1.5">
+              <span className="text-[11px] text-[#A896A3]">Mindest-Rabatt:</span>
+              <select
+                value={minDiscountPct}
+                onChange={(e) => setMinDiscountPct(Number(e.target.value))}
+                className="h-7 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+              >
+                <option value={0}>Alle</option>
+                <option value={15}>ab −15 %</option>
+                <option value={25}>ab −25 %</option>
+                <option value={35}>ab −35 %</option>
+              </select>
+            </label>
+            {onChangePhotoMode && (
+              <div className="flex items-center gap-1.5 ml-auto">
+                <span className="text-[11px] text-[#A896A3]">Bilder:</span>
+                <select
+                  aria-label="Produktbilder-Modus"
+                  value={photoMode}
+                  onChange={(e) => onChangePhotoMode(e.target.value as PhotoMode)}
+                  className="h-7 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+                >
+                  <option value="real_only">Echte Produktfotos</option>
+                  <option value="all">Echte + passende Studiofotos</option>
+                  <option value="icons_only">Nur Symbole</option>
+                </select>
+              </div>
+            )}
+          </div>
+
+          <div className="pt-2.5 border-t border-[#F5EFF3]/[0.07] space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="font-semibold text-[#F5EFF3]">
+                  Unerwünschte Produktgruppen dauerhaft ausblenden
+                </p>
+                <p className="text-[11px] text-[#A896A3]">
+                  Gilt automatisch nach jedem Abruf — z. B. Tiernahrung, Babybedarf, Alkohol oder Non-Food-Gruppen.
+                </p>
+              </div>
+              {excludedByRulesCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowExcludedTemporarily((v) => !v)}
+                  className="h-7 px-2.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#C94B82]/50 text-[11px] text-[#CFC1CB] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {showExcludedTemporarily ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                  {showExcludedTemporarily
+                    ? 'Ausgeblendete wieder verbergen'
+                    : `${excludedByRulesCount} ausgeblendete kurz zeigen`}
+                </button>
+              )}
             </div>
-          )}
+
+            <div className="flex flex-wrap gap-1.5">
+              {OFFER_EXCLUSION_PRESETS.map((preset) => {
+                const active = activeExclusions.excludedGroups.includes(preset.key);
+                return (
+                  <button
+                    key={preset.key}
+                    type="button"
+                    title={preset.examples}
+                    aria-pressed={active}
+                    onClick={() => {
+                      const nextGroups: OfferExclusionGroupKey[] = active
+                        ? activeExclusions.excludedGroups.filter((k) => k !== preset.key)
+                        : [...activeExclusions.excludedGroups, preset.key];
+                      setOfferExclusions({ ...activeExclusions, excludedGroups: nextGroups });
+                    }}
+                    className={`px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                        : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                    }`}
+                  >
+                    {active ? '✓ ' : '− '}
+                    {preset.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const clean = excludeKeywordDraft.trim();
+                  if (clean.length < 2) return;
+                  if (
+                    !activeExclusions.excludedKeywords.some(
+                      (k) => k.toLowerCase() === clean.toLowerCase()
+                    )
+                  ) {
+                    setOfferExclusions({
+                      ...activeExclusions,
+                      excludedKeywords: [...activeExclusions.excludedKeywords, clean],
+                    });
+                  }
+                  setExcludeKeywordDraft('');
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <input
+                  type="text"
+                  value={excludeKeywordDraft}
+                  onChange={(e) => setExcludeKeywordDraft(e.target.value)}
+                  placeholder="Eigenes Ausschluss-Wort (z. B. Katzenfutter, Energy) …"
+                  className="h-7 w-64 sm:w-72 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
+                />
+                <button
+                  type="submit"
+                  className="h-7 px-2.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#C94B82]/50 text-[11px] font-medium text-[#F5EFF3] cursor-pointer"
+                >
+                  + Ausschließen
+                </button>
+              </form>
+              {activeExclusions.excludedKeywords.map((kw) => (
+                <button
+                  key={kw}
+                  type="button"
+                  onClick={() =>
+                    setOfferExclusions({
+                      ...activeExclusions,
+                      excludedKeywords: activeExclusions.excludedKeywords.filter((k) => k !== kw),
+                    })
+                  }
+                  className="h-6 px-2 rounded bg-[#6D214F]/40 border border-[#C94B82]/50 text-[11px] text-[#F5EFF3] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <span>− {kw}</span>
+                  <X className="w-3 h-3" />
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
       )}
 
@@ -854,18 +1137,36 @@ export const OffersTab: React.FC<OffersTabProps> = ({
             </button>
             {storeOptions.map((s) => {
               const count = visibleStoreCounts.get(s) ?? 0;
+              const totalCount = totalStoreCounts.get(s) ?? 0;
+              const customCfg = customStores.find((cs) => storeMatches(cs.name, s));
+              const emptyMeta = getStoreEmptyBadgeMeta(s, totalCount, count, lastFetchReport, customCfg);
+              const tagClass =
+                emptyMeta?.tone === 'error'
+                  ? 'bg-[#E66A6A]/18 text-[#F5B5B5] border-[#E66A6A]/40'
+                  : emptyMeta?.tone === 'warn'
+                    ? 'bg-[#E4B45C]/18 text-[#E4B45C] border-[#E4B45C]/40'
+                    : 'bg-[#F5EFF3]/10 text-[#A896A3] border-[#F5EFF3]/15';
               return (
                 <button
                   key={s}
                   type="button"
                   onClick={() => setStoreFilter(s)}
                   aria-pressed={storeFilter === s}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors tabular-nums ${
+                  title={emptyMeta?.explanation}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors tabular-nums inline-flex items-center gap-1.5 ${
                     storeFilter === s ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
                   }`}
                 >
-                  {s}
-                  {count > 0 && <span className="ml-1 text-[10px] opacity-75">({count})</span>}
+                  <span>{s}</span>
+                  {count > 0 ? (
+                    <span className="text-[10px] opacity-75">({count})</span>
+                  ) : (
+                    emptyMeta && (
+                      <span className={`rounded border px-1 py-0.5 text-[9px] font-semibold leading-tight ${tagClass}`}>
+                        {emptyMeta.tag}
+                      </span>
+                    )
+                  )}
                 </button>
               );
             })}
@@ -1176,18 +1477,36 @@ export const OffersTab: React.FC<OffersTabProps> = ({
           </button>
           {storeOptions.map((s) => {
             const count = visibleStoreCounts.get(s) ?? 0;
+            const totalCount = totalStoreCounts.get(s) ?? 0;
+            const customCfg = customStores.find((cs) => storeMatches(cs.name, s));
+            const emptyMeta = getStoreEmptyBadgeMeta(s, totalCount, count, lastFetchReport, customCfg);
+            const tagClass =
+              emptyMeta?.tone === 'error'
+                ? 'bg-[#E66A6A]/18 text-[#F5B5B5] border-[#E66A6A]/40'
+                : emptyMeta?.tone === 'warn'
+                  ? 'bg-[#E4B45C]/18 text-[#E4B45C] border-[#E4B45C]/40'
+                  : 'bg-[#F5EFF3]/10 text-[#A896A3] border-[#F5EFF3]/15';
             return (
               <button
                 key={s}
                 type="button"
                 onClick={() => setStoreFilter(s)}
                 aria-pressed={storeFilter === s}
-                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors tabular-nums ${
+                title={emptyMeta?.explanation}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors tabular-nums inline-flex items-center gap-1.5 ${
                   storeFilter === s ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
                 }`}
               >
-                {s}
-                {count > 0 && <span className="ml-1 text-[10px] opacity-75">({count})</span>}
+                <span>{s}</span>
+                {count > 0 ? (
+                  <span className="text-[10px] opacity-75">({count})</span>
+                ) : (
+                  emptyMeta && (
+                    <span className={`rounded border px-1 py-0.5 text-[9px] font-semibold leading-tight ${tagClass}`}>
+                      {emptyMeta.tag}
+                    </span>
+                  )
+                )}
               </button>
             );
           })}
@@ -1435,9 +1754,99 @@ export const OffersTab: React.FC<OffersTabProps> = ({
       )}
 
       {filtered.length === 0 ? (
-        <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-8 text-center text-sm text-[#CFC1CB]">
-          Keine Angebote für diese Auswahl vorhanden.
-        </div>
+        (() => {
+          const singleStore = storeFilter !== 'Alle' ? storeFilter : null;
+          const totalForSelected = singleStore ? totalStoreCounts.get(singleStore) ?? 0 : offers.length;
+          const customCfg = singleStore
+            ? customStores.find((cs) => storeMatches(cs.name, singleStore))
+            : undefined;
+          const meta = singleStore
+            ? getStoreEmptyBadgeMeta(singleStore, totalForSelected, 0, lastFetchReport, customCfg)
+            : null;
+          return (
+            <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-6 sm:p-8 text-center space-y-3">
+              <div className="inline-flex items-center gap-2">
+                <p className="text-sm font-medium text-[#F5EFF3]">
+                  {singleStore
+                    ? `Keine sichtbaren Angebote für ${singleStore}`
+                    : 'Keine Angebote für diese Auswahl vorhanden.'}
+                </p>
+                {meta && (
+                  <span
+                    className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                      meta.tone === 'error'
+                        ? 'bg-[#E66A6A]/18 text-[#F5B5B5] border-[#E66A6A]/40'
+                        : meta.tone === 'warn'
+                          ? 'bg-[#E4B45C]/18 text-[#E4B45C] border-[#E4B45C]/40'
+                          : 'bg-[#F5EFF3]/10 text-[#CFC1CB] border-[#F5EFF3]/15'
+                    }`}
+                  >
+                    {meta.tag}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-[#A896A3] max-w-xl mx-auto leading-relaxed">
+                {meta
+                  ? meta.explanation
+                  : 'Passe Suchbegriff, Kategorie oder aktive Ausschluss-Filter an — oder lade frische Wochenangebote herunter.'}
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                {singleStore && onFetchWeeklyOffers && (
+                  <button
+                    type="button"
+                    disabled={fetching}
+                    onClick={() => void onFetchWeeklyOffers(singleStore)}
+                    className="h-8 px-3 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-medium text-[#F5EFF3] cursor-pointer"
+                  >
+                    {singleStore} jetzt abrufen
+                  </button>
+                )}
+                {onOpenInbox && (
+                  <button
+                    type="button"
+                    onClick={onOpenInbox}
+                    className="h-8 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Camera className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                    Prospekt / Bon scannen
+                  </button>
+                )}
+                {(totalForSelected > 0 || activeExtraFilterCount > 0 || search) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCatFilter('Alle');
+                      setSearch('');
+                      setOnlyDiscount(false);
+                      setOnlyWithBasePrice(false);
+                      setOnlyActive(false);
+                      setMaxPriceEur(0);
+                      setMinDiscountPct(0);
+                      setOnlyRelevantToKitchen(false);
+                      if (excludedByRulesCount > 0) setShowExcludedTemporarily(true);
+                      if (!includeSnacks) onToggleIncludeSnacks(true);
+                      if (!includeNonFood) onToggleIncludeNonFood(true);
+                    }}
+                    className="h-8 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                  >
+                    Filter zurücksetzen
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveSubTab('sources');
+                    setShowCustomStoreForm(true);
+                    if (singleStore) setCustomName(singleStore);
+                  }}
+                  className="h-8 px-3 rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 text-xs text-[#A896A3] hover:text-[#F5EFF3] cursor-pointer"
+                >
+                  Quelle prüfen / URL hinterlegen
+                </button>
+              </div>
+            </div>
+          );
+        })()
       ) : (
         <div className="space-y-3">
           <ul className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07]">
@@ -1531,6 +1940,29 @@ export const OffersTab: React.FC<OffersTabProps> = ({
                   >
                     <ShoppingBasket className="w-3.5 h-3.5 text-[#DE6B9C]" />
                     Auf Liste
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const clean = offer.product.trim();
+                      if (!clean) return;
+                      if (
+                        !activeExclusions.excludedKeywords.some(
+                          (k) => k.toLowerCase() === clean.toLowerCase()
+                        )
+                      ) {
+                        setOfferExclusions({
+                          ...activeExclusions,
+                          excludedKeywords: [...activeExclusions.excludedKeywords, clean],
+                        });
+                      }
+                      setAddedHint(`„${clean}“ dauerhaft aus Angeboten ausgeblendet (unter Filter änderbar).`);
+                    }}
+                    title="Dieses Produkt dauerhaft aus Angeboten ausblenden"
+                    aria-label={`${offer.product} dauerhaft ausblenden`}
+                    className="w-8 h-8 rounded-lg text-[#A896A3] hover:text-[#DE6B9C] inline-flex items-center justify-center"
+                  >
+                    <EyeOff className="w-3.5 h-3.5" />
                   </button>
                   <button
                     type="button"

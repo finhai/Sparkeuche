@@ -4,11 +4,13 @@ import { kaufdaAdapter } from './adapters/kaufdaAdapter';
 import { marktguruAdapter } from './adapters/marktguruAdapter';
 import { mixMarktAdapter } from './adapters/mixMarktAdapter';
 import { pennyJsonLdAdapter } from './adapters/pennyJsonLdAdapter';
+import { reweAdapter } from './adapters/reweAdapter';
 import type { OfferSourceAdapter } from './types';
 
 const adapters: OfferSourceAdapter[] = [
   customUrlAdapter,
   pennyJsonLdAdapter,
+  reweAdapter,
   hitAdapter,
   mixMarktAdapter,
   marktguruAdapter,

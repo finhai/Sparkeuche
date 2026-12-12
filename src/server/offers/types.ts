@@ -9,6 +9,7 @@ export interface CustomStoreInput {
 export interface OfferAdapterContext {
   store: string;
   zipCode: string;
+  reweMarketId?: string;
   weekKey: string;
   cap: number;
   customConfig?: CustomStoreInput;

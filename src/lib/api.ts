@@ -571,6 +571,7 @@ export const api = {
   fetchOffersDirect: async (options: {
     stores?: string[];
     postalCode?: string;
+    reweMarketId?: string;
     customStores?: Array<{ name: string; flyerUrl?: string; searchQuery?: string }>;
     bulk?: boolean;
     forceRefresh?: boolean;
@@ -612,6 +613,7 @@ export const api = {
           body: JSON.stringify({
             stores: chunk.length > 0 ? chunk : undefined,
             postalCode: options.postalCode || '85635',
+            reweMarketId: options.reweMarketId || '',
             customStores: options.customStores || [],
             bulk: Boolean(options.bulk),
             forceRefresh: Boolean(options.forceRefresh),

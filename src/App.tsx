@@ -7,7 +7,7 @@ import {
   signOut,
   type User as FirebaseUser,
 } from 'firebase/auth';
-import { ArrowRightLeft, Link2, LogOut, Monitor, RefreshCw, Smartphone, X } from 'lucide-react';
+import { ArrowRightLeft, Link2, LogOut, Monitor, RefreshCw, Smartphone, WifiOff, X } from 'lucide-react';
 import { LinkedDevicesModal } from './components/LinkedDevicesModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { ApiError, api, getLocalTodayIso, isServerMode, type AuthUser } from './lib/api';
@@ -44,6 +44,7 @@ import {
 import { auth, googleProvider } from './lib/firebase';
 import {
   DEFAULT_EQUIPMENT,
+  DEFAULT_OFFER_EXCLUSIONS,
   STORE_CATALOG,
   calculateBudgetPacing,
   computeExpiresAt,
@@ -119,9 +120,11 @@ import type {
   MealPlanChatMessage,
   MealPlanDay,
   MobileStartTab,
+  OfferExclusionPreferences,
   OfferFetchReport,
   OfferProbeResult,
   OfferSourceStatus,
+  OfferStoreReport,
   PackagingKind,
   PhotoCandidate,
   PhotoMode,
@@ -155,6 +158,8 @@ import { SettingsTab } from './views/SettingsTab';
 
 const STORAGE_KEY = 'sparkueche_state_v1';
 const PENDING_PAIR_STORAGE_KEY = 'sparkueche_pending_pair_v1';
+const UI_SESSION_STORAGE_KEY = 'sparkueche_ui_session_v1';
+const SERVER_SNAPSHOT_STORAGE_KEY = 'sparkueche_server_snapshot_v1';
 
 const TABS: Array<{ key: TabKey; label: string }> = [
   { key: 'home', label: 'Übersicht' },
@@ -168,22 +173,95 @@ const TABS: Array<{ key: TabKey; label: string }> = [
   { key: 'einstellungen', label: 'Einstellungen' },
 ];
 
+interface PersistedUiSession {
+  tab: TabKey;
+  view: ViewMode;
+  savedAt: string;
+}
+
+interface ServerSnapshotRecord {
+  savedAt: string;
+  username: string;
+  state: AppState;
+}
+
+function readUiSession(): PersistedUiSession | null {
+  try {
+    const raw = window.localStorage.getItem(UI_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedUiSession>;
+    const validTab = TABS.some((t) => t.key === parsed.tab) ? parsed.tab! : 'home';
+    const validView: ViewMode =
+      parsed.view === 'mobile' || parsed.view === 'desktop' ? parsed.view : 'desktop';
+    return {
+      tab: validTab,
+      view: validView,
+      savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function loadServerSnapshot(): ServerSnapshotRecord | null {
+  try {
+    const raw = window.localStorage.getItem(SERVER_SNAPSHOT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ServerSnapshotRecord>;
+    if (!parsed.state || !Array.isArray(parsed.state.inventory) || !parsed.state.preferences) {
+      return null;
+    }
+    return {
+      savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : '',
+      username: typeof parsed.username === 'string' && parsed.username ? parsed.username : 'Haushalt',
+      state: parsed.state,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveServerSnapshot(username: string, snapshotState: AppState): string {
+  const savedAt = new Date().toISOString();
+  try {
+    const payload: ServerSnapshotRecord = {
+      savedAt,
+      username: username || 'Haushalt',
+      state: snapshotState,
+    };
+    window.localStorage.setItem(SERVER_SNAPSHOT_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota errors
+  }
+  return savedAt;
+}
+
 function readInitialQuery(): {
   tab: TabKey;
   view: ViewMode;
+  explicitTab: boolean;
+  explicitView: boolean;
   pairCode: string;
   quickCal: CalendarSyncScope | null;
 } {
+  const savedSession = typeof window !== 'undefined' ? readUiSession() : null;
   const params = new URLSearchParams(window.location.search);
-  const rawTab = (params.get('tab') || 'home').toLowerCase() as TabKey;
-  const tab = TABS.some((t) => t.key === rawTab) ? rawTab : 'home';
+  const explicitTab = params.has('tab');
+  const rawTab = (params.get('tab') || '').toLowerCase() as TabKey;
+  const tab = explicitTab
+    ? TABS.some((t) => t.key === rawTab)
+      ? rawTab
+      : 'home'
+    : (savedSession?.tab ?? 'home');
   const rawView = params.get('view');
-  let view: ViewMode = 'desktop';
+  const explicitView = rawView === 'mobile' || rawView === 'desktop';
+  let view: ViewMode = savedSession?.view ?? 'desktop';
   if (rawView === 'mobile') {
     view = 'mobile';
   } else if (rawView === 'desktop') {
     view = 'desktop';
   } else if (
+    !savedSession &&
     typeof window !== 'undefined' &&
     typeof window.matchMedia === 'function' &&
     window.matchMedia('(max-width: 767px) and (pointer: coarse)').matches
@@ -196,7 +274,7 @@ function readInitialQuery(): {
     rawQuickCal === 'all' || rawQuickCal === 'shopping_thaw' || rawQuickCal === 'cooking_only'
       ? rawQuickCal
       : null;
-  return { tab, view, pairCode, quickCal };
+  return { tab, view, explicitTab, explicitView, pairCode, quickCal };
 }
 
 function validatePreviewStoreUrl(raw: string): string {
@@ -330,6 +408,14 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
         ...(base.preferences.expiryNotifications ?? {}),
         ...(incoming.preferences?.expiryNotifications ?? {}),
       },
+      offerExclusions: {
+        excludedGroups: Array.isArray(incoming.preferences?.offerExclusions?.excludedGroups)
+          ? incoming.preferences.offerExclusions.excludedGroups
+          : (base.preferences.offerExclusions?.excludedGroups ?? DEFAULT_OFFER_EXCLUSIONS.excludedGroups),
+        excludedKeywords: Array.isArray(incoming.preferences?.offerExclusions?.excludedKeywords)
+          ? incoming.preferences.offerExclusions.excludedKeywords
+          : (base.preferences.offerExclusions?.excludedKeywords ?? DEFAULT_OFFER_EXCLUSIONS.excludedKeywords),
+      },
     },
     budgetLimits: {
       ...base.budgetLimits,
@@ -395,7 +481,17 @@ export default function App() {
   activeTabRef.current = activeTab;
   const viewModeRef = useRef(viewMode);
   viewModeRef.current = viewMode;
-  const [state, setState] = useState<AppState>(() => (serverMode ? createInitialState() : loadState()));
+  const initialServerSnapshot = useMemo(
+    () => (serverMode ? loadServerSnapshot() : null),
+    [serverMode]
+  );
+  const [state, setState] = useState<AppState>(() => {
+    if (!serverMode) return loadState();
+    if (initialServerSnapshot?.state) {
+      return hydrateState(initialServerSnapshot.state, createInitialState());
+    }
+    return createInitialState();
+  });
   const stateRef = useRef(state);
   stateRef.current = state;
 
@@ -407,6 +503,10 @@ export default function App() {
   const [authChecking, setAuthChecking] = useState(serverMode);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [offlineFallbackMode, setOfflineFallbackMode] = useState(false);
+  const [lastSnapshotAt, setLastSnapshotAt] = useState<string>(
+    () => initialServerSnapshot?.savedAt ?? ''
+  );
   const [syncing, setSyncing] = useState(false);
   const [serverBusy, setServerBusy] = useState(0);
   const [apiError, setApiError] = useState('');
@@ -435,6 +535,7 @@ export default function App() {
   const handleApiFailure = useCallback((err: unknown, fallback = 'Aktion fehlgeschlagen.') => {
     if (err instanceof ApiError && err.status === 401) {
       setCurrentUser(null);
+      setOfflineFallbackMode(false);
       setApiError('');
       return;
     }
@@ -447,6 +548,7 @@ export default function App() {
       if (!opts?.silent) setSyncing(true);
       try {
         const remote = await api.getState();
+        setOfflineFallbackMode(false);
         setState((prev) => ({
           ...hydrateState(remote, {
             ...createInitialState(),
@@ -457,6 +559,14 @@ export default function App() {
           replanNotice: prev.replanNotice,
         }));
       } catch (err) {
+        if (
+          isNetworkUnavailableError(err) &&
+          (loadServerSnapshot() || stateRef.current.inventory.length > 0)
+        ) {
+          setOfflineFallbackMode(true);
+          setApiError('');
+          return;
+        }
         if (!opts?.silent) {
           handleApiFailure(err, 'Daten konnten nicht geladen werden.');
         }
@@ -505,51 +615,84 @@ export default function App() {
     [handleApiFailure, refreshServerState]
   );
 
-  const replayOfflineQueue = useCallback(async () => {
-    if (!serverMode || !currentUser) return;
-    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-    if (getOfflineQueueCount() === 0) return;
-    const res = await flushOfflineQueue(async (mutation) => {
-      switch (mutation.kind) {
-        case 'toggle_shopping':
-          if (/^\d+$/.test(mutation.payload.id)) {
-            await api.patchShoppingItem(mutation.payload.id, mutation.payload.checked);
-          }
-          break;
-        case 'create_shopping':
-          await api.createShoppingItem({
-            item: mutation.payload.item,
-            store: mutation.payload.store,
-            category: mutation.payload.category,
-            priority: mutation.payload.priority,
-            note: mutation.payload.note,
-            offerStore: mutation.payload.offerStore,
-            offerPrice: mutation.payload.offerPrice,
-          });
-          break;
-        case 'clear_checked_shopping':
-          await api.clearCheckedShopping();
-          break;
-        case 'patch_inventory':
-          if (/^\d+$/.test(mutation.payload.id)) {
-            await api.patchInventoryItem(
-              mutation.payload.id,
-              mutation.payload.patch as Parameters<typeof api.patchInventoryItem>[1]
-            );
-          }
-          break;
-        case 'delete_inventory':
-          if (/^\d+$/.test(mutation.payload.id)) {
-            await api.deleteInventoryItem(mutation.payload.id);
-          }
-          break;
+  const replayOfflineQueue = useCallback(
+    async (opts?: { force?: boolean }) => {
+      if (!serverMode || (!currentUser && !opts?.force)) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      if (getOfflineQueueCount() === 0) return;
+      const res = await flushOfflineQueue(async (mutation) => {
+        switch (mutation.kind) {
+          case 'toggle_shopping':
+            if (/^\d+$/.test(mutation.payload.id)) {
+              await api.patchShoppingItem(mutation.payload.id, mutation.payload.checked);
+            }
+            break;
+          case 'create_shopping':
+            await api.createShoppingItem({
+              item: mutation.payload.item,
+              store: mutation.payload.store,
+              category: mutation.payload.category,
+              priority: mutation.payload.priority,
+              note: mutation.payload.note,
+              offerStore: mutation.payload.offerStore,
+              offerPrice: mutation.payload.offerPrice,
+            });
+            break;
+          case 'clear_checked_shopping':
+            await api.clearCheckedShopping();
+            break;
+          case 'patch_inventory':
+            if (/^\d+$/.test(mutation.payload.id)) {
+              await api.patchInventoryItem(
+                mutation.payload.id,
+                mutation.payload.patch as Parameters<typeof api.patchInventoryItem>[1]
+              );
+            }
+            break;
+          case 'delete_inventory':
+            if (/^\d+$/.test(mutation.payload.id)) {
+              await api.deleteInventoryItem(mutation.payload.id);
+            }
+            break;
+        }
+      });
+      if (res.flushed > 0) {
+        setApiError('');
+        await refreshServerState({ silent: true });
       }
-    });
-    if (res.flushed > 0) {
-      setApiError('');
-      await refreshServerState({ silent: true });
+    },
+    [serverMode, currentUser, refreshServerState]
+  );
+
+  const handleReconnectServer = useCallback(async () => {
+    if (!serverMode) return;
+    setSyncing(true);
+    try {
+      const res = await api.me();
+      setNeedsSetup(res.needsSetup);
+      setCurrentUser(res.user);
+      if (res.user) {
+        setOfflineFallbackMode(false);
+        setApiError('');
+        await replayOfflineQueue({ force: true });
+        await refreshServerState({ silent: true });
+      } else {
+        setOfflineFallbackMode(false);
+      }
+    } catch (err) {
+      if (
+        isNetworkUnavailableError(err) &&
+        (loadServerSnapshot() || stateRef.current.inventory.length > 0)
+      ) {
+        setOfflineFallbackMode(true);
+        setApiError('');
+      } else {
+        handleApiFailure(err, 'Verbindung zum Server fehlgeschlagen.');
+      }
+    } finally {
+      setSyncing(false);
     }
-  }, [serverMode, currentUser, refreshServerState]);
+  }, [serverMode, replayOfflineQueue, refreshServerState, handleApiFailure]);
 
   // Initial session check in server mode
   useEffect(() => {
@@ -561,12 +704,20 @@ export default function App() {
         if (cancelled) return;
         setNeedsSetup(res.needsSetup);
         setCurrentUser(res.user);
+        setOfflineFallbackMode(false);
         if (res.user) {
           void refreshServerState();
         }
       })
       .catch((err) => {
-        if (!cancelled) handleApiFailure(err, 'Server nicht erreichbar.');
+        if (cancelled) return;
+        const snap = loadServerSnapshot();
+        if (snap && (isNetworkUnavailableError(err) || (typeof navigator !== 'undefined' && !navigator.onLine))) {
+          setOfflineFallbackMode(true);
+          setApiError('');
+          return;
+        }
+        handleApiFailure(err, 'Server nicht erreichbar.');
       })
       .finally(() => {
         if (!cancelled) setAuthChecking(false);
@@ -575,6 +726,16 @@ export default function App() {
       cancelled = true;
     };
   }, [serverMode, refreshServerState, handleApiFailure]);
+
+  // Auto-reconnect when coming back online during offline fallback mode
+  useEffect(() => {
+    if (!serverMode || !offlineFallbackMode) return;
+    const onBackOnline = () => {
+      void handleReconnectServer();
+    };
+    window.addEventListener('online', onBackOnline);
+    return () => window.removeEventListener('online', onBackOnline);
+  }, [serverMode, offlineFallbackMode, handleReconnectServer]);
 
   // Live SSE push + offline queue replay + fallback focus/visibility sync in serverMode
   useEffect(() => {
@@ -658,15 +819,26 @@ export default function App() {
     };
   }, [serverMode, currentUser, serverBusy, queueJobs.length]);
 
-  // Persist local demo state only in preview mode
+  // Persist local demo state in preview mode, and keep recent cached snapshot in server mode
   useEffect(() => {
-    if (serverMode) return;
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      // Ignore storage quota errors
+    if (!serverMode) {
+      try {
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return;
     }
-  }, [serverMode, state]);
+    if (!currentUser && !offlineFallbackMode) return;
+    const timer = window.setTimeout(() => {
+      const savedAt = saveServerSnapshot(
+        currentUser?.username || initialServerSnapshot?.username || 'Haushalt',
+        state
+      );
+      setLastSnapshotAt(savedAt);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [serverMode, currentUser, offlineFallbackMode, initialServerSnapshot, state]);
 
   const applyRemoteHouseholdInit = useCallback(
     (res: EnsureHouseholdResult) => {
@@ -891,7 +1063,15 @@ export default function App() {
   }, [serverMode, firebaseUser, syncGroupId, localDevice, activeTab, viewMode]);
 
   useEffect(() => {
-    if (serverMode && !currentUser) return;
+    if (serverMode && !currentUser && !offlineFallbackMode) return;
+    try {
+      window.localStorage.setItem(
+        UI_SESSION_STORAGE_KEY,
+        JSON.stringify({ tab: activeTab, view: viewMode, savedAt: new Date().toISOString() })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
     const params = new URLSearchParams(window.location.search);
     params.set('tab', activeTab);
     if (viewMode === 'mobile') {
@@ -901,7 +1081,7 @@ export default function App() {
     }
     const nextUrl = `${window.location.pathname}?${params.toString()}`;
     window.history.replaceState(null, '', nextUrl);
-  }, [activeTab, viewMode, serverMode, currentUser]);
+  }, [activeTab, viewMode, serverMode, currentUser, offlineFallbackMode]);
 
   // Daily browser expiry & thaw reminder notification check
   useEffect(() => {
@@ -1910,8 +2090,15 @@ export default function App() {
       // Clear local session view regardless
     }
     setCurrentUser(null);
+    setOfflineFallbackMode(false);
+    setLastSnapshotAt('');
     setPendingShopping({});
     setQueueJobs([]);
+    try {
+      window.localStorage.removeItem(SERVER_SNAPSHOT_STORAGE_KEY);
+    } catch {
+      // Ignore storage restriction
+    }
   }
 
   const cookingSpentCurrent = useMemo(
@@ -1973,12 +2160,13 @@ export default function App() {
     );
   }
 
-  if (serverMode && !currentUser) {
+  if (serverMode && !currentUser && !offlineFallbackMode) {
     return (
       <AuthScreen
         needsSetup={needsSetup}
         onAuthenticated={(user) => {
           setNeedsSetup(false);
+          setOfflineFallbackMode(false);
           setCurrentUser(user);
           void refreshServerState();
         }}
@@ -2385,10 +2573,8 @@ export default function App() {
   }
 
   function computeInitialMobileTab(): MobileTab {
-    const params = new URLSearchParams(window.location.search);
-    const hasExplicitTab = params.has('tab');
-    if (hasExplicitTab) {
-      if (activeTab === 'wochenplan') return 'shopping';
+    if (initialQuery.explicitTab) {
+      if (activeTab === 'wochenplan' || activeTab === 'angebote') return 'shopping';
       if (activeTab === 'vorrat') return 'inventory';
       if (activeTab === 'kochen') return 'cook';
       if (activeTab === 'inbox') return 'camera';
@@ -2398,7 +2584,11 @@ export default function App() {
 
   async function handleRefreshSync(): Promise<void> {
     if (serverMode) {
-      await refreshServerState();
+      if (offlineFallbackMode || !currentUser) {
+        await handleReconnectServer();
+      } else {
+        await refreshServerState();
+      }
     } else if (firebaseUser && syncGroupId) {
       setCloudSyncing(true);
       try {
@@ -2667,6 +2857,117 @@ export default function App() {
     />
   );
 
+  function handleUpdateOfferExclusions(offerExclusions: OfferExclusionPreferences) {
+    setState((prev) => ({
+      ...prev,
+      preferences: { ...prev.preferences, offerExclusions },
+    }));
+    if (serverMode && currentUser && !offlineFallbackMode) {
+      void runServerMutation(() => api.patchPreferences({ offerExclusions }), {
+        refresh: false,
+      }).catch(() => {});
+    }
+  }
+
+  function handleAddOfferToShopping(offer: WeeklyOffer) {
+    const label = offer.unit ? `${offer.product} ${offer.unit}` : offer.product;
+    handleQuickAddShopping({
+      item: label,
+      store: offer.store,
+      offerStore: offer.store,
+      offerPrice: offer.price,
+    });
+    if (!stateRef.current.preferences.selectedStores.some((s) => storeMatches(s, offer.store))) {
+      emitTasteSignal({ signalType: 'store_shopped', targetLabel: offer.store });
+    }
+  }
+
+  async function handleFetchWeeklyOffers(
+    storeFilter: string,
+    opts?: {
+      fetchAllCatalog?: boolean;
+      allStoreNames?: string[];
+      onProgress?: (message: string) => void;
+      signal?: AbortSignal;
+    }
+  ): Promise<OfferFetchReport | void> {
+    if (serverMode) {
+      const storesArg = opts?.fetchAllCatalog
+        ? opts.allStoreNames
+        : storeFilter === 'Alle'
+          ? undefined
+          : [storeFilter];
+      let latestReport: OfferFetchReport | undefined;
+      await runServerMutation(
+        async () => {
+          const report = await api.fetchWeeklyOffers(storesArg, {
+            includeSnacks: stateRef.current.preferences.includeSnacksInOffers,
+            includeNonFood: stateRef.current.preferences.includeNonFoodInOffers,
+            fetchAllCatalog: Boolean(opts?.fetchAllCatalog),
+            onProgress: opts?.onProgress,
+            signal: opts?.signal,
+          });
+          latestReport = report;
+          setState((prev) => ({ ...prev, lastOfferFetchReport: report }));
+        },
+        { trackBusy: true }
+      );
+      return latestReport;
+    }
+
+    const targetStores = opts?.fetchAllCatalog
+      ? (opts.allStoreNames ?? [])
+      : storeFilter === 'Alle'
+        ? stateRef.current.preferences.selectedStores
+        : [storeFilter];
+    const res = await api.fetchOffersDirect({
+      stores: targetStores,
+      postalCode: stateRef.current.preferences.postalCode,
+      reweMarketId: stateRef.current.preferences.reweMarketId,
+      customStores: (stateRef.current.customStores ?? []).map((cs) => ({
+        name: cs.name,
+        flyerUrl: cs.flyerUrl,
+        searchQuery: cs.searchQuery,
+      })),
+      bulk: Boolean(opts?.fetchAllCatalog),
+      onProgress: opts?.onProgress,
+      signal: opts?.signal,
+    });
+    const storesToReplace = new Set(
+      (res.report.storeReports ?? [])
+        .filter((r) => r.savedCount > 0 || (r.status === 'no_offers' && !r.error))
+        .map((r) => r.store)
+    );
+    setState((prev) => {
+      const kept =
+        storesToReplace.size === 0
+          ? prev.offers
+          : prev.offers.filter(
+              (o) => !Array.from(storesToReplace).some((st) => storeMatches(o.store, st))
+            );
+      const prevReports = prev.lastOfferFetchReport?.storeReports ?? [];
+      const mergedReports: OfferStoreReport[] = [...prevReports];
+      for (const rep of res.report.storeReports ?? []) {
+        const idx = mergedReports.findIndex((existing) => storeMatches(existing.store, rep.store));
+        if (idx >= 0) {
+          mergedReports[idx] = rep;
+        } else {
+          mergedReports.push(rep);
+        }
+      }
+      const mergedReport: OfferFetchReport = {
+        ...res.report,
+        storeReports: mergedReports.length > 0 ? mergedReports : res.report.storeReports,
+      };
+      return {
+        ...prev,
+        offers: [...res.offers, ...kept],
+        lastOfferFetchReport: mergedReport,
+      };
+    });
+    return res.report;
+  }
+
   const renderOffersTab = () => (
     <OffersTab
       offers={state.offers}
@@ -2678,6 +2979,11 @@ export default function App() {
       selectedStores={state.preferences.selectedStores}
       includeSnacks={state.preferences.includeSnacksInOffers}
       includeNonFood={state.preferences.includeNonFoodInOffers}
+      offerExclusions={state.preferences.offerExclusions}
+      onUpdateOfferExclusions={handleUpdateOfferExclusions}
+      inventoryItems={state.inventory}
+      shoppingList={state.shoppingList}
+      onOpenInbox={() => handleSelectTab('inbox')}
       todayIso={todayIso}
       display={effectiveDisplay}
       onChangeDisplay={handleChangeDisplay}
@@ -2686,70 +2992,7 @@ export default function App() {
       onProbeCustomStore={!serverMode ? handleProbeCustomStore : undefined}
       onDeleteCustomStore={handleDeleteCustomStore}
       onEnrichImages={() => handleEnrichImages('offers')}
-      onFetchWeeklyOffers={
-        serverMode
-          ? async (storeFilter, opts) => {
-              const storesArg = opts?.fetchAllCatalog
-                ? opts.allStoreNames
-                : storeFilter === 'Alle'
-                  ? undefined
-                  : [storeFilter];
-              let latestReport: OfferFetchReport | undefined;
-              await runServerMutation(
-                async () => {
-                  const report = await api.fetchWeeklyOffers(storesArg, {
-                    includeSnacks: stateRef.current.preferences.includeSnacksInOffers,
-                    includeNonFood: stateRef.current.preferences.includeNonFoodInOffers,
-                    fetchAllCatalog: Boolean(opts?.fetchAllCatalog),
-                    onProgress: opts?.onProgress,
-                    signal: opts?.signal,
-                  });
-                  latestReport = report;
-                  setState((prev) => ({ ...prev, lastOfferFetchReport: report }));
-                },
-                { trackBusy: true }
-              );
-              return latestReport;
-            }
-          : async (storeFilter, opts) => {
-              const targetStores = opts?.fetchAllCatalog
-                ? (opts.allStoreNames ?? [])
-                : storeFilter === 'Alle'
-                  ? stateRef.current.preferences.selectedStores
-                  : [storeFilter];
-              const res = await api.fetchOffersDirect({
-                stores: targetStores,
-                postalCode: stateRef.current.preferences.postalCode,
-                customStores: (stateRef.current.customStores ?? []).map((cs) => ({
-                  name: cs.name,
-                  flyerUrl: cs.flyerUrl,
-                  searchQuery: cs.searchQuery,
-                })),
-                bulk: Boolean(opts?.fetchAllCatalog),
-                onProgress: opts?.onProgress,
-                signal: opts?.signal,
-              });
-              const updatedStores = new Set(
-                (res.report.storeReports ?? [])
-                  .filter((r) => r.savedCount > 0)
-                  .map((r) => r.store)
-              );
-              setState((prev) => {
-                const kept =
-                  updatedStores.size === 0
-                    ? prev.offers
-                    : prev.offers.filter(
-                        (o) => !Array.from(updatedStores).some((st) => storeMatches(o.store, st))
-                      );
-                return {
-                  ...prev,
-                  offers: [...res.offers, ...kept],
-                  lastOfferFetchReport: res.report,
-                };
-              });
-              return res.report;
-            }
-      }
+      onFetchWeeklyOffers={handleFetchWeeklyOffers}
       onToggleIncludeSnacks={(includeSnacksInOffers) => {
         setState((prev) => ({
           ...prev,
@@ -2768,37 +3011,7 @@ export default function App() {
           void runServerMutation(() => api.patchPreferences({ includeNonFoodInOffers }), { refresh: false }).catch(() => {});
         }
       }}
-      onAddToShopping={(offer) => {
-        const label = offer.unit ? `${offer.product} ${offer.unit}` : offer.product;
-        setState((prev) => ({
-          ...prev,
-          shoppingList: mergeShoppingItems(
-            prev.shoppingList,
-            [
-              {
-                item: label,
-                store: offer.store,
-                offerStore: offer.store,
-                offerPrice: offer.price,
-              },
-            ],
-            []
-          ),
-        }));
-        if (!stateRef.current.preferences.selectedStores.some((s) => storeMatches(s, offer.store))) {
-          emitTasteSignal({ signalType: 'store_shopped', targetLabel: offer.store });
-        }
-        if (serverMode) {
-          void runServerMutation(() =>
-            api.createShoppingItem({
-              item: label,
-              store: offer.store,
-              offerStore: offer.store,
-              offerPrice: offer.price,
-            })
-          ).catch(() => {});
-        }
-      }}
+      onAddToShopping={handleAddOfferToShopping}
       onAddManualOffer={(offer) => {
         if (serverMode) {
           void runServerMutation(() => api.createOffer(offer)).catch(() => {});
@@ -3356,14 +3569,65 @@ export default function App() {
         </div>
       )}
 
+      {serverMode && offlineFallbackMode && viewMode === 'desktop' && (
+        <div className="max-w-[1320px] mx-auto px-4 sm:px-6 pt-3">
+          <div
+            role="status"
+            className="rounded-lg bg-[#E4B45C]/15 border border-[#E4B45C]/40 px-4 py-2 text-xs text-[#F5D99B] flex flex-wrap items-center justify-between gap-3"
+          >
+            <span className="inline-flex items-center gap-2">
+              <WifiOff className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                Offline-Modus aktiv — letzter Stand
+                {lastSnapshotAt
+                  ? ` (${new Date(lastSnapshotAt).toLocaleString('de-DE', {
+                      day: '2-digit',
+                      month: '2-digit',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })})`
+                  : ''}
+                . Vorrat, Einkauf &amp; Koch-Modus bleiben bedienbar.
+              </span>
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleReconnectServer()}
+                className="px-2.5 py-1 rounded bg-[#6D214F] hover:bg-[#822B60] text-[#F5EFF3] font-medium"
+              >
+                Verbinden
+              </button>
+              <button
+                type="button"
+                onClick={() => setOfflineFallbackMode(false)}
+                className="px-2.5 py-1 rounded bg-[#1D1620] border border-[#F5EFF3]/15 text-[#CFC1CB] hover:text-[#F5EFF3]"
+              >
+                Anmelden
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <main className={viewMode === 'mobile' ? '' : 'max-w-[1320px] mx-auto px-4 sm:px-6 py-6 sm:py-8'}>
         {viewMode === 'mobile' ? (
           <MobileView
             initialTab={computeInitialMobileTab()}
+            explicitInitialTab={initialQuery.explicitTab}
             inboxCount={state.inbox.length}
             inventory={state.inventory}
             shoppingList={state.shoppingList}
+            offers={state.offers}
+            customStores={state.customStores ?? []}
+            lastOfferFetchReport={state.lastOfferFetchReport ?? null}
+            offerExclusions={state.preferences.offerExclusions}
+            onUpdateOfferExclusions={handleUpdateOfferExclusions}
+            plannedRecipes={state.plannedRecipes}
             activePlanned={activePlanned}
+            onSelectActiveCook={(activeCookRecipeId) =>
+              setState((prev) => ({ ...prev, activeCookRecipeId }))
+            }
             checkedSteps={state.checkedCookSteps}
             selectedStores={state.preferences.selectedStores}
             todayIso={todayIso}
@@ -3372,7 +3636,11 @@ export default function App() {
             expiryNotifications={state.preferences.expiryNotifications}
             serverMode={serverMode}
             syncingNow={syncing || cloudSyncing}
+            offlineFallbackMode={offlineFallbackMode}
+            lastSnapshotAt={lastSnapshotAt}
+            onReconnectServer={serverMode ? handleReconnectServer : undefined}
             onRefresh={handleRefreshSync}
+            onFetchWeeklyOffers={(store) => handleFetchWeeklyOffers(store)}
             onUploadScanFiles={serverMode ? handleUploadScanFiles : undefined}
             onStageScan={handleStageScan}
             onUpdateInventoryItems={handleUpdateInventoryItems}
@@ -3380,6 +3648,7 @@ export default function App() {
             onAddShoppingItem={(itemName, store) => {
               handleQuickAddShopping({ item: itemName, store });
             }}
+            onAddOfferToShopping={handleAddOfferToShopping}
             onClearCheckedShopping={handleClearCheckedShopping}
             onToggleStep={(key) =>
               setState((prev) => ({

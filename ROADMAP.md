@@ -72,6 +72,8 @@ Fortschritt wird direkt per Checkbox gepflegt und bei jedem Release aktualisiert
 - [x] **PWA-Schnellaktionen (App-Shortcuts)** für „Einkaufsliste“, „Bon scannen“, „Koch-Modus“ und „Kalender“
 - [x] Pull-to-Refresh und feinere Touch-Ziele (`≥ 44 px`) für einhändige Bedienung
 - [x] **Portions-Skalierer & automatische Batch-Reste**: `1–8 Portionen` direkt auf Reste-Retter-Rezeptkarten, im aktiven Koch-Modus und mobil skalieren sowie übrige Portionen beim Abhaken als Vollgericht-Komponente (`Kühlschrank` 3 T. / `Gefrierfach` 60 T.) im Batch-Kalender sichern
+- [x] **Native Mobil-Angebote, Einkaufssummen & Koch-Timer**: Touch-optimierter `Angebote`-Browser direkt in `MobileView` inkl. Leer-Status-Tags & Themen-Ausschlüssen, Markt-Gruppierung + Korb-Summe in der Einkaufsliste sowie Rezept-Umschalter, abhakbare Zutaten und persistenter Küchen-Timer im Koch-Modus
+- [x] **Letzter-Stand-Modus (Offline & Hintergrund-Resumption)**: Lokaler Snapshot-Cache (`sparkueche_server_snapshot_v1`, `sparkueche_ui_session_v1`, `sparkueche_mobile_session_v1`), damit die App beim Wiederöffnen oder Server-/Netzwerkausfall direkt mit dem letzten bekannten Stand startet und Vorrat, Einkaufsliste & Koch-Modus jederzeit bedienbar bleiben
 
 ---
 
@@ -104,6 +106,14 @@ Fortschritt wird direkt per Checkbox gepflegt und bei jedem Release aktualisiert
 - [x] **Geräte-übergreifende Echtzeit-Synchronisation (SSE + Tab-Handoff)**: Server-Sent-Events-Stream (`GET /api/events`) auf dem Heimserver sowie optionaler Cloud-/Kopplungs-Abgleich (`6-stelliger Code` & QR-Code `?pair=...`, Live-Präsenz, Umbenennen/Trennen, 1-Klick **Tab-Handoff** ans Handy)
 - [x] **Vereinfachte Kalender-Übernahme auf Geräte**: Zielgeräte-Assistent (`iPhone/iPad`, `Android`, `Google Kalender`, `Mac/Outlook`), Bereichsfilter (`Alle`, `Nur Kochen & Batch`, `Nur Einkauf & Auftauen`), natives Direkt-Teilen (`.ics` via Web Share API), 1-Klick Google-Kalender-Termine und QR-Code-Übergabe aufs Handy
 - [x] **Normalisierter Grundpreis-Vergleich (`€/kg`, `€/l`, `€/WL`, `€/Stk.`)**: Parsing deutscher Grundpreis-Angaben in **Angebote** & **Wochenplan** inkl. Markierung `Bester Grundpreis` bei vergleichbaren Produkten
+
+---
+
+## Phase 3.7 — Vollständiger Angebotsabruf, Status-Tags & Themen-Ausschlüsse (`v2.6`)
+
+- [x] **Direkter REWE-Stationär-Adapter & breiterer Aggregator-Abruf**: Direkte Abfrage von `mobile-clients-api.rewe.de` inkl. Web-Fallback sowie erweiterte Prospekt-/Seitenabdeckung bei KaufDA & Marktguru
+- [x] **Klare Leer-Status-Tags auf Markt-Chips**: Eindeutige Badges direkt am Markt-Chip bei `0` sichtbaren Angeboten (`Bot-Schutz`, `PDF/JS`, `Kein Feed`, `Fehler`, `Limit`, `0 · offen`, `0/N`) inkl. Ursache & schneller Prospekt-/Scan-Aktion
+- [x] **Dauerhafte Angebots-Ausschlüsse & Küchen-Relevanzfilter**: 11 Themen-Gruppen (u. a. *Tierbedarf / Katzen- & Hundefutter*, *Baby*, *Alkohol & Tabak*, *Fleisch*, *Fisch*, *Süßigkeiten*, *Softdrinks*), eigene Stichwort-Sperren, 1-Klick Ausblenden pro Produkt, Preisobergrenze (€), Mindest-Rabatt (%) und Filter *„Passend zu Liste / knappem Vorrat“*
 
 ---
 

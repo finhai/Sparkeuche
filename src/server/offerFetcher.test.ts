@@ -18,6 +18,7 @@ import {
 } from './offerFetcher';
 import { parseHitAngeboteHtml } from './offers/adapters/hitAdapter';
 import { normalizeMarktguruOffer } from './offers/adapters/marktguruAdapter';
+import { parseReweStationaryPayload, sanitizeReweMarketId } from './offers/adapters/reweAdapter';
 
 test('splitDescriptionUnitAndBasePrice splits Penny unit and basePrice', () => {
   const res1 = splitDescriptionUnitAndBasePrice('je 200 g (1 kg = 13.95)');
@@ -352,5 +353,57 @@ test('parseHitAngeboteHtml, normalizeMarktguruOffer, and deduplicateStoreOffers 
   assert.equal(ranked[0].imageUrl, 'https://mg2de.b-cdn.net/api/v1/offers/99001/images/default/0/large.webp');
   assert.equal(ranked[1].imageUrl, 'https://mg2de.b-cdn.net/api/v1/offers/99001/images/default/0/large.webp');
 });
+
+test('sanitizeReweMarketId and parseReweStationaryPayload extract offers, prices, and unit metadata', () => {
+  assert.equal(sanitizeReweMarketId('840-153'), '840153');
+  assert.equal(sanitizeReweMarketId('abc'), '840153');
+
+  const offers = parseReweStationaryPayload(
+    {
+      fromDate: '2026-12-14',
+      untilDate: '2026-12-19',
+      categories: [
+        {
+          title: 'Obst & Gemüse',
+          offers: [
+            {
+              title: 'REWE Bio Bananen',
+              subtitle: 'je 1 kg',
+              priceData: {
+                price: 169,
+                regularPriceCents: 219,
+                basePrice: '1,69 €/kg',
+              },
+              images: ['https://img.rewe-static.de/bananas.png'],
+            },
+          ],
+        },
+        {
+          title: 'Tiernahrung',
+          offers: [
+            {
+              title: 'Ja! Katzennahrung',
+              subtitle: '100 g Schale',
+              priceData: { price: 35 },
+              images: [],
+            },
+          ],
+        },
+      ],
+    },
+    '2026-W51'
+  );
+
+  assert.equal(offers.length, 2);
+  assert.equal(offers[0].store, 'Rewe');
+  assert.equal(offers[0].product, 'REWE Bio Bananen');
+  assert.equal(offers[0].price, 1.69);
+  assert.equal(offers[0].originalPrice, 2.19);
+  assert.equal(offers[0].basePrice, '1,69 €/kg');
+  assert.equal(offers[0].validUntil, '2026-12-19');
+  assert.equal(offers[1].product, 'Ja! Katzennahrung');
+  assert.equal(offers[1].price, 0.35);
+});
+
 
 

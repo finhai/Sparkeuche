@@ -17,6 +17,7 @@ import type { AdapterFetchResult, CustomStoreInput, OfferAdapterContext } from '
 export interface FetchOffersDirectOptions {
   stores?: string[];
   postalCode?: string;
+  reweMarketId?: string;
   customStores?: CustomStoreInput[];
   bulk?: boolean;
   forceRefresh?: boolean;
@@ -262,9 +263,13 @@ export async function fetchWeeklyOffersDeterministic(
     }
 
     const customCfg = customMap.get(store.toLowerCase());
+    const marketSig =
+      store.trim().toLowerCase() === 'rewe' && options.reweMarketId
+        ? options.reweMarketId.replace(/\D+/g, '').slice(0, 12) || 'default'
+        : 'default';
     const cfgSignature = customCfg
       ? hashKeyPart(`${customCfg.flyerUrl || ''}::${customCfg.searchQuery || ''}`)
-      : 'default';
+      : marketSig;
     const cacheKey = `${weekKey}::${zipCode}::${store.toLowerCase()}::${capPerStore}::${cfgSignature}`;
 
     const cached = !options.forceRefresh ? storeOffersCache.get(cacheKey) : undefined;
@@ -277,6 +282,7 @@ export async function fetchWeeklyOffersDeterministic(
     const { results, rawOffers, sourcesUsed, pagesFetched, truncated } = await runAdaptersForStore({
       store,
       zipCode,
+      reweMarketId: options.reweMarketId,
       weekKey,
       cap: capPerStore,
       customConfig: customCfg,

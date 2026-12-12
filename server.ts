@@ -248,6 +248,7 @@ async function createServer() {
     const body = (req.body || {}) as {
       stores?: unknown;
       postalCode?: unknown;
+      reweMarketId?: unknown;
       customStores?: unknown;
       bulk?: unknown;
       forceRefresh?: unknown;
@@ -261,6 +262,7 @@ async function createServer() {
       : undefined;
 
     const postalCode = typeof body.postalCode === 'string' ? body.postalCode.trim() : '85635';
+    const reweMarketId = typeof body.reweMarketId === 'string' ? body.reweMarketId.trim() : '';
     const customStores: CustomStoreInput[] = Array.isArray(body.customStores)
       ? body.customStores
           .filter((cs): cs is Record<string, unknown> => Boolean(cs && typeof cs === 'object'))
@@ -285,6 +287,7 @@ async function createServer() {
       const result = await fetchWeeklyOffersDeterministic({
         stores,
         postalCode,
+        reweMarketId,
         customStores,
         bulk: Boolean(body.bulk),
         forceRefresh: Boolean(body.forceRefresh),
