@@ -1,8 +1,12 @@
 import type {
   DisplayDensity,
   DisplayPreferences,
+  InventoryCategory,
+  OfferCategory,
   SkillLevel,
   SpiceLevel,
+  StapleBuyStrategy,
+  StapleGroup,
   StockUnit,
   StorageLocation,
   ThemeId,
@@ -738,3 +742,370 @@ export const DISPLAY_FIELD_LABELS: {
     { key: 'showOpenedFlag', label: 'Hinweis „angebrochen“' },
   ],
 };
+
+export interface StapleGroupMeta {
+  id: StapleGroup;
+  label: string;
+  shortLabel: string;
+  hint: string;
+}
+
+export const STAPLE_GROUP_META: readonly StapleGroupMeta[] = [
+  {
+    id: 'kueche',
+    label: 'Küche & Vorrat',
+    shortLabel: 'Küche',
+    hint: 'Grundzutaten, Öle, Trockenvorräte & Getränke für den Alltag',
+  },
+  {
+    id: 'haarpflege_bad',
+    label: 'Haarpflege & Bad',
+    shortLabel: 'Haare & Bad',
+    hint: 'Shampoo, Spülung, Haarstyling, Duschgel, Zahnpasta, Deo & Pflege',
+  },
+  {
+    id: 'reinigung_papier',
+    label: 'Papier, Wäsche & Reinigung',
+    shortLabel: 'Haushalt & Papier',
+    hint: 'Toilettenpapier, Küchenrolle, Waschmittel, Tabs, Spüli & Müllbeutel',
+  },
+  {
+    id: 'sonstiges',
+    label: 'Sonstiges & Eigene',
+    shortLabel: 'Sonstiges',
+    hint: 'Individuelle Alltagshelfer, Technik-Verbrauch oder Hobby-Bedarf',
+  },
+];
+
+export interface ModularNecessityTemplate {
+  key: string;
+  name: string;
+  defaultAmount: string;
+  minQuantity: number;
+  category: InventoryCategory;
+  group: StapleGroup;
+  preferredStore: string;
+  buyStrategy: StapleBuyStrategy;
+  preferredVariant?: string;
+}
+
+export interface ModularNecessityModule {
+  id: string;
+  title: string;
+  subtitle: string;
+  group: StapleGroup;
+  items: readonly ModularNecessityTemplate[];
+}
+
+export const MODULAR_NECESSITY_MODULES: readonly ModularNecessityModule[] = [
+  {
+    id: 'mod_papier_hygiene',
+    title: 'Papier & Bad-Basis',
+    subtitle: 'Wichtige Papierwaren & Alltags-Hygiene',
+    group: 'reinigung_papier',
+    items: [
+      {
+        key: 'tp',
+        name: 'Toilettenpapier',
+        defaultAmount: '10 Rollen',
+        minQuantity: 1,
+        category: 'Haushalt & Drogerie',
+        group: 'reinigung_papier',
+        preferredStore: 'dm',
+        buyStrategy: 'always_when_low',
+        preferredVariant: '3-lagig / 4-lagig',
+      },
+      {
+        key: 'kuechenrolle',
+        name: 'Küchenrolle',
+        defaultAmount: '4 Rollen',
+        minQuantity: 1,
+        category: 'Haushalt & Drogerie',
+        group: 'reinigung_papier',
+        preferredStore: 'Aldi Süd',
+        buyStrategy: 'only_offer',
+      },
+      {
+        key: 'taschentuecher',
+        name: 'Taschentücher',
+        defaultAmount: '1 Box / Pack',
+        minQuantity: 1,
+        category: 'Haushalt & Drogerie',
+        group: 'reinigung_papier',
+        preferredStore: 'dm',
+        buyStrategy: 'only_offer',
+      },
+      {
+        key: 'wattepads',
+        name: 'Wattepads',
+        defaultAmount: '140 Stk.',
+        minQuantity: 1,
+        category: 'Haushalt & Drogerie',
+        group: 'reinigung_papier',
+        preferredStore: 'dm',
+        buyStrategy: 'only_offer',
+      },
+    ],
+  },
+  {
+    id: 'mod_haarpflege_bad',
+    title: 'Haarpflege & Körperpflege',
+    subtitle: 'Shampoo, Styling, Duschgel & persönliche Favoriten',
+    group: 'haarpflege_bad',
+    items: [
+      {
+        key: 'shampoo',
+        name: 'Shampoo',
+        defaultAmount: '300 ml',
+        minQuantity: 1,
+        category: 'Haushalt & Drogerie',
+        group: 'haarpflege_bad',
+        preferredStore: 'dm',
+        buyStrategy: 'only_offer',
+      },
+      {
+        key: 'conditioner',
+        name: 'Haarspülung / Conditioner',
+        defaultAmount: '250 ml',
+        minQuantity: 1,
+        category: 'Haushalt & Drogerie',
+        group: 'haarpflege_bad',
+        preferredStore: 'dm',
+        buyStrategy: 'only_offer',
+      },
+      {
+        key: 'haarstyling',
+        name: 'Haargel / Haarwachs',
+        defaultAmount: '150 ml',
+        minQuantity: 1,
+        category: 'Haushalt & Drogerie',
+        group: 'haarpflege_bad',
+        preferredStore: 'dm',
+        buyStrategy: 'only_offer',
+      },
+      {
+        key: 'haarkur',
+        name: 'Haarkur / Haaröl',
+        defaultAmount: '150 ml',
+        minQuantity: 1,
+        category: 'Haushalt & Drogerie',
+        group: 'haarpflege_bad',
+        preferredStore: 'dm',
+        buyStrategy: 'only_offer',
+      },
+      {
+        key: 'duschgel',
+        name: 'Duschgel',
+        defaultAmount: '300 ml',
+        minQuantity: 1,
+        category: 'Haushalt & Drogerie',
+        group: 'haarpflege_bad',
+        preferredStore: 'dm',
+        buyStrategy: 'only_offer',
+      },
+      {
+        key: 'deo',
+        name: 'Deo / Deodorant',
+        defaultAmount: '150 ml',
+        minQuantity: 1,
+        category: 'Haushalt & Drogerie',
+        group: 'haarpflege_bad',
+        preferredStore: 'dm',
+        buyStrategy: 'always_when_low',
+      },
+      {
+        key: 'zahnpasta',
+        name: 'Zahnpasta',
+        defaultAmount: '75 ml',
+        minQuantity: 1,
+        category: 'Haushalt & Drogerie',
+        group: 'haarpflege_bad',
+        preferredStore: 'dm',
+        buyStrategy: 'always_when_low',
+      },
+      {
+        key: 'handseife',
+        name: 'Handseife',
+        defaultAmount: '500 ml',
+        minQuantity: 1,
+        category: 'Haushalt & Drogerie',
+        group: 'haarpflege_bad',
+        preferredStore: 'dm',
+        buyStrategy: 'only_offer',
+      },
+    ],
+  },
+  {
+    id: 'mod_waschen_putzen',
+    title: 'Waschen, Spülen & Haushalt',
+    subtitle: 'Sauberkeit, Spülmaschine, Wäsche & Beutel',
+    group: 'reinigung_papier',
+    items: [
+      {
+        key: 'waschmittel',
+        name: 'Waschmittel',
+        defaultAmount: '20 WL',
+        minQuantity: 1,
+        category: 'Haushalt & Drogerie',
+        group: 'reinigung_papier',
+        preferredStore: 'dm',
+        buyStrategy: 'only_offer',
+      },
+      {
+        key: 'spueltabs',
+        name: 'Spülmaschinentabs',
+        defaultAmount: '40 Tabs',
+        minQuantity: 1,
+        category: 'Haushalt & Drogerie',
+        group: 'reinigung_papier',
+        preferredStore: 'dm',
+        buyStrategy: 'only_offer',
+      },
+      {
+        key: 'spuelmittel',
+        name: 'Spülmittel',
+        defaultAmount: '500 ml',
+        minQuantity: 1,
+        category: 'Haushalt & Drogerie',
+        group: 'reinigung_papier',
+        preferredStore: 'dm',
+        buyStrategy: 'always_when_low',
+      },
+      {
+        key: 'muellbeutel',
+        name: 'Müllbeutel',
+        defaultAmount: '1 Rolle',
+        minQuantity: 1,
+        category: 'Haushalt & Drogerie',
+        group: 'reinigung_papier',
+        preferredStore: 'Aldi Süd',
+        buyStrategy: 'always_when_low',
+      },
+      {
+        key: 'reiniger',
+        name: 'Allzweckreiniger',
+        defaultAmount: '750 ml',
+        minQuantity: 1,
+        category: 'Haushalt & Drogerie',
+        group: 'reinigung_papier',
+        preferredStore: 'dm',
+        buyStrategy: 'only_offer',
+      },
+      {
+        key: 'backpapier',
+        name: 'Backpapier',
+        defaultAmount: '1 Rolle / 30 Bogen',
+        minQuantity: 1,
+        category: 'Küche & Non-Food',
+        group: 'reinigung_papier',
+        preferredStore: 'Aldi Süd',
+        buyStrategy: 'only_offer',
+      },
+    ],
+  },
+  {
+    id: 'mod_kueche_basics',
+    title: 'Küche & Getränke-Basics',
+    subtitle: 'Beliebte Grundvorräte für Vorratsschrank & Morgenroutine',
+    group: 'kueche',
+    items: [
+      {
+        key: 'olivenoel',
+        name: 'Olivenöl',
+        defaultAmount: '500 ml',
+        minQuantity: 1,
+        category: 'Trocken & Konserven',
+        group: 'kueche',
+        preferredStore: 'Aldi Süd',
+        buyStrategy: 'only_offer',
+      },
+      {
+        key: 'kaffee',
+        name: 'Kaffee / Bohnen',
+        defaultAmount: '500 g',
+        minQuantity: 1,
+        category: 'Getränke',
+        group: 'kueche',
+        preferredStore: 'Rewe',
+        buyStrategy: 'only_offer',
+      },
+      {
+        key: 'haferflocken',
+        name: 'Haferflocken',
+        defaultAmount: '500 g',
+        minQuantity: 1,
+        category: 'Trocken & Konserven',
+        group: 'kueche',
+        preferredStore: 'Aldi Süd',
+        buyStrategy: 'only_offer',
+      },
+      {
+        key: 'zwiebeln',
+        name: 'Zwiebeln',
+        defaultAmount: '1 kg',
+        minQuantity: 1,
+        category: 'Frisch & Gemüse',
+        group: 'kueche',
+        preferredStore: 'Penny',
+        buyStrategy: 'always_when_low',
+      },
+      {
+        key: 'reis',
+        name: 'Jasminreis / Basmati',
+        defaultAmount: '1 kg',
+        minQuantity: 1,
+        category: 'Trocken & Konserven',
+        group: 'kueche',
+        preferredStore: 'Go Asia',
+        buyStrategy: 'only_offer',
+      },
+    ],
+  },
+];
+
+const HAIR_BATH_RE =
+  /(shampoo|spülung|conditioner|haargel|haarwachs|haarspray|haarkur|haaröl|haarfarbe|trockenshampoo|bürste|kamm|duschgel|duschbad|seife|handseife|zahnpasta|zahncreme|zahnbürste|mundspülung|deo|deodorant|creme|lotion|rasier|bart|pflege|balea|alverde|head.*shoulders|pantene|garnier|schwarzkopf|nivea)/i;
+
+const CLEAN_PAPER_RE =
+  /(toilettenpapier|klopapier|küchenrolle|küchentücher|zewa|taschentücher|wattepads|wattestäbchen|feuchttücher|waschmittel|weichspüler|spülmaschinen|spültabs|spülmittel|reiniger|putzmittel|entkalker|müllbeutel|mülltüten|gefrierbeutel|backpapier|alufolie|frischhaltefolie|schwamm|lappen|batterie)/i;
+
+export function inferStapleGroup(
+  name: string,
+  category?: InventoryCategory,
+  explicit?: StapleGroup
+): StapleGroup {
+  if (explicit) return explicit;
+  const low = name.toLowerCase();
+  if (HAIR_BATH_RE.test(low)) return 'haarpflege_bad';
+  if (CLEAN_PAPER_RE.test(low)) return 'reinigung_papier';
+  if (category === 'Haushalt & Drogerie') return 'haarpflege_bad';
+  if (category === 'Küche & Non-Food') return 'reinigung_papier';
+  return 'kueche';
+}
+
+export function inferDefaultBuyStrategy(
+  group: StapleGroup,
+  explicit?: StapleBuyStrategy
+): StapleBuyStrategy {
+  if (explicit) return explicit;
+  if (group === 'reinigung_papier' || group === 'haarpflege_bad') return 'only_offer';
+  return 'only_offer';
+}
+
+export function mapOfferCategoryToInventoryCategory(
+  offerCategory?: OfferCategory,
+  productName = ''
+): InventoryCategory {
+  if (offerCategory === 'Drogerie & Pflege') return 'Haushalt & Drogerie';
+  if (offerCategory === 'Haushalt & Reinigung') {
+    const g = inferStapleGroup(productName);
+    return g === 'haarpflege_bad' ? 'Haushalt & Drogerie' : 'Küche & Non-Food';
+  }
+  if (offerCategory === 'Küche & Wohnen') return 'Küche & Non-Food';
+  if (offerCategory === 'Snacks & Getränke') return 'Snacks & Süßes';
+  const inferred = inferStapleGroup(productName);
+  if (inferred === 'haarpflege_bad') return 'Haushalt & Drogerie';
+  if (inferred === 'reinigung_papier') return 'Küche & Non-Food';
+  return 'Trocken & Konserven';
+}
+

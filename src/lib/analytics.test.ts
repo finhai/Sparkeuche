@@ -56,8 +56,41 @@ test('computePantryAndKitchenStats computes inventory value, waste rescue score,
   assert.ok(stats.activeOffersCount > 0);
 });
 
-test('evaluateStapleRules flags missing or low staple items accurately', () => {
+test('evaluateStapleRules flags missing or low staple items accurately and respects zero quantities and household synonyms', () => {
   const seed = createInitialState();
+  const customInventory = [
+    ...seed.inventory,
+    {
+      id: 'inv-empty-shampoo',
+      name: 'Balea Kokos Shampoo',
+      quantity: 0,
+      amount: '300 ml',
+      category: 'Haushalt & Drogerie' as const,
+      location: 'Bad' as const,
+      expiresAt: '2028-01-01',
+      shelfLifeDays: 365,
+      status: 'Vorrat (haltbar)' as const,
+      store: 'dm',
+      addedAt: REFERENCE_TODAY_ISO,
+      iconKey: 'shower_gel',
+      photoVerified: false,
+    },
+    {
+      id: 'inv-tp-stocked',
+      name: 'Sanft&Sicher Klopapier 10er',
+      quantity: 2,
+      amount: '10 Rollen',
+      category: 'Küche & Non-Food' as const,
+      location: 'Abstellraum' as const,
+      expiresAt: '2029-01-01',
+      shelfLifeDays: 730,
+      status: 'Vorrat (haltbar)' as const,
+      store: 'dm',
+      addedAt: REFERENCE_TODAY_ISO,
+      iconKey: 'paper_rolls',
+      photoVerified: false,
+    },
+  ];
   const statuses = evaluateStapleRules(
     [
       {
@@ -78,13 +111,42 @@ test('evaluateStapleRules flags missing or low staple items accurately', () => {
         preferredStore: 'Rewe',
         enabled: true,
       },
+      {
+        id: 'st-shampoo-zero',
+        name: 'Shampoo',
+        minQuantity: 1,
+        defaultAmount: '300 ml',
+        category: 'Haushalt & Drogerie',
+        preferredStore: 'dm',
+        preferredVariant: 'Balea Kokos Shampoo',
+        enabled: true,
+      },
+      {
+        id: 'st-tp-synonym',
+        name: 'Toilettenpapier',
+        minQuantity: 1,
+        defaultAmount: '1 Packung',
+        category: 'Küche & Non-Food',
+        preferredStore: 'dm',
+        enabled: true,
+      },
     ],
-    seed.inventory
+    customInventory
   );
   const missingRule = statuses.find((s) => s.rule.id === 'st-missing');
   assert.ok(missingRule);
   assert.equal(missingRule.isLow, true);
   assert.equal(missingRule.currentQuantity, 0);
+
+  const zeroShampooRule = statuses.find((s) => s.rule.id === 'st-shampoo-zero');
+  assert.ok(zeroShampooRule);
+  assert.equal(zeroShampooRule.isLow, true);
+  assert.equal(zeroShampooRule.currentQuantity, 0);
+
+  const tpRule = statuses.find((s) => s.rule.id === 'st-tp-synonym');
+  assert.ok(tpRule);
+  assert.equal(tpRule.isLow, false);
+  assert.equal(tpRule.currentQuantity, 2);
 });
 
 test('CSV and Markdown exporters format quarterly reviews, expenses, and inventory cleanly', () => {

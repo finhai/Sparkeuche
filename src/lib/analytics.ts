@@ -6,6 +6,7 @@ import {
   isNonFoodOfferCategory,
 } from './domain';
 import { computeStockMetrics } from './stock';
+import { matchesWithSynonyms } from './smartPlanner';
 import type {
   AppState,
   BudgetCategory,
@@ -656,12 +657,13 @@ export function evaluateStapleRules(
   return rules
     .filter((r) => r.enabled)
     .map((rule) => {
-      const needle = rule.name.trim().toLowerCase();
       const matching = inventory.filter((it) => {
-        const hay = it.name.trim().toLowerCase();
-        return hay === needle || hay.includes(needle) || needle.includes(hay);
+        if (it.quantity <= 0) return false;
+        if (matchesWithSynonyms(rule.name, it.name)) return true;
+        if (rule.preferredVariant && matchesWithSynonyms(rule.preferredVariant, it.name)) return true;
+        return false;
       });
-      const currentQuantity = matching.reduce((sum, it) => sum + Math.max(1, it.quantity || 1), 0);
+      const currentQuantity = matching.reduce((sum, it) => sum + it.quantity, 0);
       const missingQuantity = Math.max(0, rule.minQuantity - currentQuantity);
       return {
         rule,

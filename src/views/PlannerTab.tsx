@@ -8,6 +8,7 @@ import {
   CalendarDays,
   ChevronDown,
   ExternalLink,
+  Heart,
   MapPin,
   MessageSquare,
   Plus,
@@ -27,7 +28,12 @@ import { ProductGlyph } from '../components/ProductGlyph';
 import { SortControl, type SortOption } from '../components/SortControl';
 import { SubTabBar } from '../components/SubTabBar';
 import { WeekPlanChatPanel } from '../components/WeekPlanChatPanel';
-import { DEFAULT_DISPLAY_PREFERENCES } from '../lib/catalogs';
+import {
+  DEFAULT_DISPLAY_PREFERENCES,
+  MODULAR_NECESSITY_MODULES,
+  STAPLE_GROUP_META,
+  inferStapleGroup,
+} from '../lib/catalogs';
 import {
   DEFAULT_STORES,
   INVENTORY_CATEGORIES,
@@ -47,7 +53,7 @@ import {
   resolveDayScheduleType,
 } from '../lib/plannerLogic';
 import { QUICK_SNACK_PRESETS, type QuickSnackPreset } from '../lib/seedData';
-import { evaluatePlanStapleAdvisories, getStorePlaceMeta } from '../lib/smartPlanner';
+import { evaluatePlanStapleAdvisories, getStorePlaceMeta, matchesWithSynonyms } from '../lib/smartPlanner';
 import {
   addDaysIso,
   isExclusionActiveOn,
@@ -72,6 +78,8 @@ import type {
   ShoppingItem,
   ShoppingPriority,
   SortDirection,
+  StapleBuyStrategy,
+  StapleGroup,
   StapleRule,
   StorePlaceMeta,
   UserPreferences,
@@ -155,6 +163,7 @@ interface PlannerTabProps {
   cookedComponents?: CookedComponent[];
   stapleRules?: StapleRule[];
   onAddStapleRule?: (rule: Omit<StapleRule, 'id'>) => void;
+  onUpdateStapleRules?: (next: StapleRule[]) => void;
   preferences?: UserPreferences;
   calendarDays?: CalendarDayEntry[];
   onOpenCalendar?: () => void;
@@ -224,6 +233,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
   cookedComponents = [],
   stapleRules = [],
   onAddStapleRule,
+  onUpdateStapleRules,
   preferences,
   calendarDays = [],
   onOpenCalendar,
@@ -271,6 +281,11 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
   const [showAddStaple, setShowAddStaple] = useState(false);
   const [stapleNameInput, setStapleNameInput] = useState('');
   const [stapleAmountInput, setStapleAmountInput] = useState('1 Packung');
+  const [stapleGroupInput, setStapleGroupInput] = useState<StapleGroup>('reinigung_papier');
+  const [stapleVariantInput, setStapleVariantInput] = useState('');
+  const [stapleStrategyInput, setStapleStrategyInput] = useState<StapleBuyStrategy>('only_offer');
+  const [stapleLikedInput, setStapleLikedInput] = useState(true);
+  const [stapleWatchFilter, setStapleWatchFilter] = useState<'all' | 'kueche' | 'household' | 'liked'>('all');
 
   const liveStapleAdvisories = useMemo(() => {
     if (stapleRules.length > 0 && preferences) {
@@ -888,26 +903,45 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
           </div>
 
           {(liveStapleAdvisories.length > 0 || onAddStapleRule) && (() => {
-            const waitingItems = liveStapleAdvisories.filter((a) => a.status === 'waiting_for_offer');
-            const offerItems = liveStapleAdvisories.filter((a) => a.status === 'buy_offer_now');
-            const stockedItems = liveStapleAdvisories.filter((a) => a.status === 'stocked');
-            const isOnShoppingList = (name: string) => {
-              const needle = name.trim().toLowerCase();
-              return shoppingList.some((s) => {
-                if (s.checked) return false;
-                const hay = s.item.toLowerCase();
-                return hay.includes(needle) || needle.includes(s.baseItem.toLowerCase());
-              });
+            const matchesWatchFilter = (adv: (typeof liveStapleAdvisories)[number]) => {
+              const g = adv.group ?? inferStapleGroup(adv.name, adv.category);
+              if (stapleWatchFilter === 'kueche') return g === 'kueche';
+              if (stapleWatchFilter === 'household') return g !== 'kueche';
+              if (stapleWatchFilter === 'liked') return Boolean(adv.liked);
+              return true;
             };
+            const filteredAdvisories = liveStapleAdvisories.filter(matchesWatchFilter);
+            const waitingItems = filteredAdvisories.filter((a) => a.status === 'waiting_for_offer');
+            const offerItems = filteredAdvisories.filter((a) => a.status === 'buy_offer_now');
+            const stockedItems = filteredAdvisories.filter((a) => a.status === 'stocked');
+            const isOnShoppingList = (name: string, variant?: string) =>
+              shoppingList.some((s) => {
+                if (s.checked) return false;
+                return (
+                  matchesWithSynonyms(name, s.item) ||
+                  matchesWithSynonyms(name, s.baseItem) ||
+                  (variant ? matchesWithSynonyms(variant, s.item) : false)
+                );
+              });
+            const categoryForGroup = (g: StapleGroup): InventoryCategory => {
+              if (g === 'haarpflege_bad') return 'Haushalt & Drogerie';
+              if (g === 'reinigung_papier') return 'Küche & Non-Food';
+              return 'Trocken & Konserven';
+            };
+            const quickTemplates = MODULAR_NECESSITY_MODULES.flatMap((m) => [...m.items]).filter((tpl) =>
+              ['toilettenpapier', 'shampoo', 'duschgel', 'waschmittel', 'spueltaps', 'olivenoel', 'kaffee'].includes(
+                tpl.key
+              )
+            );
             return (
               <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="text-sm font-semibold text-[#F5EFF3]">
-                      Grundzutaten &amp; Angebots-Wache
+                      Vorrats- &amp; Haushalts-Wache
                     </h2>
                     <p className="text-xs text-[#A896A3] mt-0.5">
-                      Fehlende Basis-Vorräte werden nur bei echtem Spar-Angebot eingeplant. Wo wir noch warten, kannst du jederzeit mit 1 Klick manuell nachkaufen.
+                      Küche, Bad, Haarpflege &amp; Haushalt: Angebotsartikel warten auf echte Rabatte, Pflichtartikel werden direkt nachgekauft.
                     </p>
                   </div>
                   {onAddStapleRule && (
@@ -917,59 +951,187 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                       className="h-8 px-2.5 inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                      Grundzutat merken
+                      Produkt / Favorit merken
                     </button>
                   )}
                 </div>
 
+                {liveStapleAdvisories.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    {(
+                      [
+                        ['all', `Alle (${liveStapleAdvisories.length})`],
+                        [
+                          'kueche',
+                          `Küche (${liveStapleAdvisories.filter((a) => (a.group ?? inferStapleGroup(a.name, a.category)) === 'kueche').length})`,
+                        ],
+                        [
+                          'household',
+                          `Haushalt & Haare (${liveStapleAdvisories.filter((a) => (a.group ?? inferStapleGroup(a.name, a.category)) !== 'kueche').length})`,
+                        ],
+                        [
+                          'liked',
+                          `Favoriten (${liveStapleAdvisories.filter((a) => a.liked).length})`,
+                        ],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setStapleWatchFilter(key)}
+                        className={`h-7 px-2.5 rounded-md border transition-colors cursor-pointer tabular-nums ${
+                          stapleWatchFilter === key
+                            ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                            : 'bg-[#18121B] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 {showAddStaple && onAddStapleRule && (
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const clean = stapleNameInput.trim();
-                      if (!clean) return;
-                      onAddStapleRule({
-                        name: clean,
-                        minQuantity: 1,
-                        defaultAmount: stapleAmountInput.trim() || '1 Packung',
-                        category: 'Trocken & Konserven',
-                        preferredStore: storeOptions[0] ?? 'Aldi Süd',
-                        enabled: true,
-                      });
-                      setStapleNameInput('');
-                      setShowAddStaple(false);
-                    }}
-                    className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[#F5EFF3]/[0.08]"
-                  >
-                    <input
-                      type="text"
-                      value={stapleNameInput}
-                      onChange={(e) => setStapleNameInput(e.target.value)}
-                      placeholder="z. B. Olivenöl, Haferflocken, Jasminreis …"
-                      className="flex-1 min-w-[170px] h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
-                    />
-                    <input
-                      type="text"
-                      value={stapleAmountInput}
-                      onChange={(e) => setStapleAmountInput(e.target.value)}
-                      placeholder="Menge"
-                      className="w-28 h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
-                    />
-                    <button
-                      type="submit"
-                      className="h-8 px-3 rounded-md bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] cursor-pointer"
+                  <div className="pt-2.5 border-t border-[#F5EFF3]/[0.08] space-y-2.5">
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const clean = stapleNameInput.trim();
+                        if (!clean) return;
+                        onAddStapleRule({
+                          name: clean,
+                          minQuantity: 1,
+                          defaultAmount: stapleAmountInput.trim() || '1 Packung',
+                          category: categoryForGroup(stapleGroupInput),
+                          preferredStore: storeOptions[0] ?? 'Aldi Süd',
+                          enabled: true,
+                          group: stapleGroupInput,
+                          liked: stapleLikedInput,
+                          preferredVariant: stapleVariantInput.trim() || undefined,
+                          buyStrategy: stapleStrategyInput,
+                        });
+                        setStapleNameInput('');
+                        setStapleVariantInput('');
+                        setShowAddStaple(false);
+                      }}
+                      className="grid grid-cols-1 sm:grid-cols-12 gap-1.5"
                     >
-                      Speichern
-                    </button>
-                  </form>
+                      <input
+                        type="text"
+                        value={stapleNameInput}
+                        onChange={(e) => setStapleNameInput(e.target.value)}
+                        placeholder="z. B. Toilettenpapier, Shampoo, Haargel, Olivenöl …"
+                        className="sm:col-span-4 h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
+                      />
+                      <select
+                        aria-label="Bereich"
+                        value={stapleGroupInput}
+                        onChange={(e) => setStapleGroupInput(e.target.value as StapleGroup)}
+                        className="sm:col-span-2 h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+                      >
+                        {STAPLE_GROUP_META.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.shortLabel}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="text"
+                        value={stapleVariantInput}
+                        onChange={(e) => setStapleVariantInput(e.target.value)}
+                        placeholder="Lieblingssorte (opt.)"
+                        className="sm:col-span-2 h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
+                      />
+                      <input
+                        type="text"
+                        value={stapleAmountInput}
+                        onChange={(e) => setStapleAmountInput(e.target.value)}
+                        placeholder="Menge"
+                        className="sm:col-span-1 h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+                      />
+                      <select
+                        aria-label="Einkaufsstrategie"
+                        value={stapleStrategyInput}
+                        onChange={(e) => setStapleStrategyInput(e.target.value as StapleBuyStrategy)}
+                        className="sm:col-span-2 h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+                      >
+                        <option value="only_offer">Auf Angebot warten</option>
+                        <option value="always_when_low">Sofort wenn leer</option>
+                      </select>
+                      <div className="sm:col-span-1 flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setStapleLikedInput((v) => !v)}
+                          aria-pressed={stapleLikedInput}
+                          title="Als gemochten Favoriten markieren"
+                          className={`h-8 w-8 rounded-md border inline-flex items-center justify-center shrink-0 cursor-pointer ${
+                            stapleLikedInput
+                              ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                              : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#A896A3]'
+                          }`}
+                        >
+                          <Heart className={`w-3.5 h-3.5 ${stapleLikedInput ? 'fill-current' : ''}`} />
+                        </button>
+                        <button
+                          type="submit"
+                          className="flex-1 h-8 px-2.5 rounded-md bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] cursor-pointer"
+                        >
+                          OK
+                        </button>
+                      </div>
+                    </form>
+
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="text-[#A896A3] mr-1">Schnellbausteine:</span>
+                      {quickTemplates.map((tpl) => {
+                        const exists = stapleRules.some((r) => matchesWithSynonyms(r.name, tpl.name));
+                        return (
+                          <button
+                            key={tpl.key}
+                            type="button"
+                            disabled={exists}
+                            onClick={() => {
+                              onAddStapleRule({
+                                name: tpl.name,
+                                minQuantity: tpl.minQuantity,
+                                defaultAmount: tpl.defaultAmount,
+                                category: tpl.category,
+                                preferredStore: tpl.preferredStore,
+                                enabled: true,
+                                group: tpl.group,
+                                buyStrategy: tpl.buyStrategy,
+                                liked: true,
+                              });
+                            }}
+                            className={`h-6 px-2 rounded border transition-colors ${
+                              exists
+                                ? 'bg-[#18121B] border-[#6EC494]/35 text-[#6EC494]'
+                                : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer'
+                            }`}
+                          >
+                            {exists ? `✓ ${tpl.name}` : `+ ${tpl.name}`}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 )}
 
                 {(offerItems.length > 0 || waitingItems.length > 0) && (
                   <ul className="divide-y divide-[#F5EFF3]/[0.08] border-t border-[#F5EFF3]/[0.08]">
                     {offerItems.map((adv) => {
-                      const listed = isOnShoppingList(adv.name);
+                      const listed = isOnShoppingList(adv.name, adv.preferredVariant);
                       const targetStore =
                         adv.offerMatch?.store || adv.preferredStore || storeOptions[0] || 'Beliebig';
+                      const itemTitle =
+                        adv.preferredVariant &&
+                        !adv.preferredVariant.toLowerCase().includes(adv.name.toLowerCase())
+                          ? `${adv.name} (${adv.preferredVariant})`
+                          : adv.preferredVariant || adv.name;
+                      const groupLabel =
+                        STAPLE_GROUP_META.find(
+                          (m) => m.id === (adv.group ?? inferStapleGroup(adv.name, adv.category))
+                        )?.shortLabel ?? 'Vorrat';
                       return (
                         <li
                           key={adv.ruleId}
@@ -977,50 +1139,93 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                         >
                           <div className="min-w-0 space-y-0.5">
                             <div className="flex flex-wrap items-center gap-2 tabular-nums">
+                              {adv.liked && <Heart className="w-3.5 h-3.5 text-[#F092BA] fill-current shrink-0" />}
                               <span className="font-semibold text-[#F5EFF3]">{adv.name}</span>
+                              {adv.preferredVariant && adv.preferredVariant !== adv.name && (
+                                <span className="text-[#CFC1CB]">({adv.preferredVariant})</span>
+                              )}
                               <span className="text-[#6EC494] font-medium">
-                                Jetzt günstig im Angebot
+                                {adv.buyStrategy === 'always_when_low' && !adv.offerMatch
+                                  ? 'Sofort nachkaufen'
+                                  : 'Jetzt günstig im Angebot'}
                               </span>
                               <span className="text-[#A896A3]">
-                                Vorrat {adv.currentQuantity}/{adv.minQuantity} · {adv.defaultAmount}
+                                {groupLabel} · Vorrat {adv.currentQuantity}/{adv.minQuantity} · {adv.defaultAmount}
                               </span>
                             </div>
                             <p className="text-[11px] text-[#CFC1CB]">{adv.reason}</p>
                           </div>
-                          <button
-                            type="button"
-                            disabled={listed}
-                            onClick={() => {
-                              onAddShoppingItem(
-                                `${adv.name}${adv.offerMatch?.unit ? ` (${adv.offerMatch.unit})` : ''}`,
-                                targetStore,
-                                {
-                                  category: adv.category,
-                                  offerPrice: adv.offerMatch?.price,
-                                  note: `Grundvorrat-Angebot (${adv.offerMatch?.discountPct ? `−${adv.offerMatch.discountPct}%` : 'Aktion'})`,
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {onUpdateStapleRules && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateStapleRules(
+                                    stapleRules.map((r) =>
+                                      r.id === adv.ruleId ? { ...r, liked: !r.liked } : r
+                                    )
+                                  )
                                 }
-                              );
-                              markDayAdded(`staple-${adv.ruleId}`);
-                            }}
-                            className={`h-8 px-2.5 rounded-md border text-xs font-medium inline-flex items-center gap-1 shrink-0 ${
-                              listed || addedDayKeys[`staple-${adv.ruleId}`]
-                                ? 'bg-[#18121B] border-[#6EC494]/35 text-[#6EC494]'
-                                : 'bg-[#241B28] border-[#6EC494]/45 hover:bg-[#6EC494]/15 text-[#6EC494] cursor-pointer'
-                            }`}
-                          >
-                            <ShoppingCart className="w-3 h-3" />
-                            {listed || addedDayKeys[`staple-${adv.ruleId}`]
-                              ? 'Auf Liste ✓'
-                              : '+ Angebot auf Liste'}
-                          </button>
+                                title="Favorit umschalten"
+                                aria-label={`Favorit für ${adv.name} umschalten`}
+                                className={`h-8 w-8 rounded-md border inline-flex items-center justify-center cursor-pointer ${
+                                  adv.liked
+                                    ? 'bg-[#241B28] border-[#C94B82]/50 text-[#F092BA]'
+                                    : 'bg-[#18121B] border-[#F5EFF3]/10 text-[#A896A3] hover:text-[#F092BA]'
+                                }`}
+                              >
+                                <Heart className={`w-3.5 h-3.5 ${adv.liked ? 'fill-current' : ''}`} />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={listed}
+                              onClick={() => {
+                                onAddShoppingItem(
+                                  `${itemTitle}${adv.offerMatch?.unit ? ` (${adv.offerMatch.unit})` : ''}`,
+                                  targetStore,
+                                  {
+                                    category: adv.category,
+                                    offerPrice: adv.offerMatch?.price,
+                                    priority: adv.buyStrategy === 'always_when_low' ? 'hoch' : 'normal',
+                                    note: adv.offerMatch
+                                      ? `Grundvorrat-Angebot (${adv.offerMatch.discountPct ? `−${adv.offerMatch.discountPct}%` : 'Aktion'})`
+                                      : 'Notwendiger Hausbedarf (sofort nachkaufen)',
+                                  }
+                                );
+                                markDayAdded(`staple-${adv.ruleId}`);
+                              }}
+                              className={`h-8 px-2.5 rounded-md border text-xs font-medium inline-flex items-center gap-1 shrink-0 ${
+                                listed || addedDayKeys[`staple-${adv.ruleId}`]
+                                  ? 'bg-[#18121B] border-[#6EC494]/35 text-[#6EC494]'
+                                  : 'bg-[#241B28] border-[#6EC494]/45 hover:bg-[#6EC494]/15 text-[#6EC494] cursor-pointer'
+                              }`}
+                            >
+                              <ShoppingCart className="w-3 h-3" />
+                              {listed || addedDayKeys[`staple-${adv.ruleId}`]
+                                ? 'Auf Liste ✓'
+                                : adv.offerMatch
+                                  ? '+ Angebot auf Liste'
+                                  : '+ Sofort auf Liste'}
+                            </button>
+                          </div>
                         </li>
                       );
                     })}
 
                     {waitingItems.map((adv) => {
-                      const listed = isOnShoppingList(adv.name);
+                      const listed = isOnShoppingList(adv.name, adv.preferredVariant);
                       const fallbackStore =
                         adv.offerMatch?.store || adv.preferredStore || storeOptions[0] || 'Beliebig';
+                      const itemTitle =
+                        adv.preferredVariant &&
+                        !adv.preferredVariant.toLowerCase().includes(adv.name.toLowerCase())
+                          ? `${adv.name} (${adv.preferredVariant})`
+                          : adv.preferredVariant || adv.name;
+                      const groupLabel =
+                        STAPLE_GROUP_META.find(
+                          (m) => m.id === (adv.group ?? inferStapleGroup(adv.name, adv.category))
+                        )?.shortLabel ?? 'Vorrat';
                       return (
                         <li
                           key={adv.ruleId}
@@ -1028,38 +1233,65 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                         >
                           <div className="min-w-0 space-y-0.5">
                             <div className="flex flex-wrap items-center gap-2 tabular-nums">
+                              {adv.liked && <Heart className="w-3.5 h-3.5 text-[#F092BA] fill-current shrink-0" />}
                               <span className="font-semibold text-[#F5EFF3]">{adv.name}</span>
+                              {adv.preferredVariant && adv.preferredVariant !== adv.name && (
+                                <span className="text-[#CFC1CB]">({adv.preferredVariant})</span>
+                              )}
                               <span className="text-[#E4B45C] font-medium">
                                 Wartet auf Angebot
                               </span>
                               <span className="text-[#A896A3]">
-                                Vorrat {adv.currentQuantity}/{adv.minQuantity} · {adv.defaultAmount}
+                                {groupLabel} · Vorrat {adv.currentQuantity}/{adv.minQuantity} · {adv.defaultAmount}
                               </span>
                             </div>
                             <p className="text-[11px] text-[#CFC1CB]">{adv.reason}</p>
                           </div>
-                          <button
-                            type="button"
-                            disabled={listed}
-                            onClick={() => {
-                              onAddShoppingItem(adv.name, fallbackStore, {
-                                category: adv.category,
-                                priority: 'normal',
-                                note: 'Grundvorrat (manuell statt auf Angebot zu warten)',
-                              });
-                              markDayAdded(`staple-${adv.ruleId}`);
-                            }}
-                            className={`h-8 px-2.5 rounded-md border text-xs font-medium inline-flex items-center gap-1 shrink-0 ${
-                              listed || addedDayKeys[`staple-${adv.ruleId}`]
-                                ? 'bg-[#18121B] border-[#6EC494]/35 text-[#6EC494]'
-                                : 'bg-[#241B28] border-[#F5EFF3]/15 hover:border-[#E4B45C]/60 text-[#F5EFF3] cursor-pointer'
-                            }`}
-                          >
-                            <Plus className="w-3 h-3 text-[#E4B45C]" />
-                            {listed || addedDayKeys[`staple-${adv.ruleId}`]
-                              ? 'Auf Liste ✓'
-                              : 'Trotzdem auf Liste'}
-                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {onUpdateStapleRules && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateStapleRules(
+                                    stapleRules.map((r) =>
+                                      r.id === adv.ruleId ? { ...r, liked: !r.liked } : r
+                                    )
+                                  )
+                                }
+                                title="Favorit umschalten"
+                                aria-label={`Favorit für ${adv.name} umschalten`}
+                                className={`h-8 w-8 rounded-md border inline-flex items-center justify-center cursor-pointer ${
+                                  adv.liked
+                                    ? 'bg-[#241B28] border-[#C94B82]/50 text-[#F092BA]'
+                                    : 'bg-[#18121B] border-[#F5EFF3]/10 text-[#A896A3] hover:text-[#F092BA]'
+                                }`}
+                              >
+                                <Heart className={`w-3.5 h-3.5 ${adv.liked ? 'fill-current' : ''}`} />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={listed}
+                              onClick={() => {
+                                onAddShoppingItem(itemTitle, fallbackStore, {
+                                  category: adv.category,
+                                  priority: 'normal',
+                                  note: 'Stammartikel (manuell statt auf Angebot zu warten)',
+                                });
+                                markDayAdded(`staple-${adv.ruleId}`);
+                              }}
+                              className={`h-8 px-2.5 rounded-md border text-xs font-medium inline-flex items-center gap-1 shrink-0 ${
+                                listed || addedDayKeys[`staple-${adv.ruleId}`]
+                                  ? 'bg-[#18121B] border-[#6EC494]/35 text-[#6EC494]'
+                                  : 'bg-[#241B28] border-[#F5EFF3]/15 hover:border-[#E4B45C]/60 text-[#F5EFF3] cursor-pointer'
+                              }`}
+                            >
+                              <Plus className="w-3 h-3 text-[#E4B45C]" />
+                              {listed || addedDayKeys[`staple-${adv.ruleId}`]
+                                ? 'Auf Liste ✓'
+                                : 'Trotzdem auf Liste'}
+                            </button>
+                          </div>
                         </li>
                       );
                     })}
@@ -1070,7 +1302,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                   <p className="text-[11px] text-[#A896A3] pt-1 border-t border-[#F5EFF3]/[0.06] tabular-nums">
                     <span className="text-[#6EC494] font-medium">Vorrätig: </span>
                     {stockedItems
-                      .map((a) => `${a.name} (${a.currentQuantity}/${a.minQuantity})`)
+                      .map((a) => `${a.liked ? '♥ ' : ''}${a.name} (${a.currentQuantity}/${a.minQuantity})`)
                       .join(' · ')}
                   </p>
                 )}

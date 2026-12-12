@@ -7,6 +7,7 @@ import {
   Database,
   Download,
   Eye,
+  Heart,
   KeyRound,
   Link2,
   Lock,
@@ -62,8 +63,10 @@ import {
   REGIONAL_CUISINE_OPTIONS,
   SKILL_LEVEL_OPTIONS,
   SPICE_LEVEL_OPTIONS,
+  STAPLE_GROUP_META,
   STORE_GROUPS,
   THEME_OPTIONS,
+  inferStapleGroup,
   mergeDisplayPreferences,
 } from '../lib/catalogs';
 import {
@@ -98,6 +101,8 @@ import type {
   SkillLevel,
   SortDirection,
   SpiceLevel,
+  StapleBuyStrategy,
+  StapleGroup,
   StapleRule,
   StockUpMode,
   StorageContainer,
@@ -206,6 +211,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [stapleAmount, setStapleAmount] = useState('1 Stk.');
   const [stapleCat, setStapleCat] = useState<InventoryCategory>('Trocken & Konserven');
   const [stapleStore, setStapleStore] = useState('');
+  const [stapleGroup, setStapleGroup] = useState<StapleGroup>('kueche');
+  const [stapleVariant, setStapleVariant] = useState('');
+  const [stapleBuyStrategy, setStapleBuyStrategy] = useState<StapleBuyStrategy>('only_offer');
+  const [stapleLiked, setStapleLiked] = useState(false);
   const [customInvCatDraft, setCustomInvCatDraft] = useState('');
   const [dataMsg, setDataMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
@@ -658,11 +667,17 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       category: stapleCat,
       preferredStore: stapleStore.trim() || undefined,
       enabled: true,
+      group: stapleGroup,
+      liked: stapleLiked,
+      preferredVariant: stapleVariant.trim() || undefined,
+      buyStrategy: stapleBuyStrategy,
     };
     onUpdateStapleRules([nextRule, ...stapleRules]);
     setStapleName('');
+    setStapleVariant('');
     setStapleAmount('1 Stk.');
     setStapleStore('');
+    setStapleLiked(false);
   }
 
   async function handleExportVerifiedBackup() {
@@ -2352,10 +2367,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               <div>
                 <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
                   <Database className="w-4 h-4 text-[#DE6B9C]" />
-                  Grundvorrats-Regeln (Staples · {stapleRules.length})
+                  Grundvorrats- &amp; Haushaltsregeln ({stapleRules.length})
                 </h2>
                 <p className="text-xs text-[#A896A3] mt-0.5">
-                  Basisartikel mit Mindestbestand — fehlende Mengen erscheinen im Vorrat unter „Grundvorrat &amp; Aufräumen“ mit 1-Klick für die Einkaufsliste.
+                  Küche, Haarpflege, Bad &amp; Haushalt mit Mindestbestand, Lieblingssorte und Angebots-/Sofort-Nachkaufregel.
                 </p>
               </div>
             </div>
@@ -2366,8 +2381,32 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   type="text"
                   value={stapleName}
                   onChange={(e) => setStapleName(e.target.value)}
-                  placeholder="Basisartikel (z. B. Olivenöl)"
-                  className="sm:col-span-4 h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-3 text-xs text-[#F5EFF3]"
+                  placeholder="Artikel (z. B. Olivenöl, Shampoo, Toilettenpapier)"
+                  className="sm:col-span-3 h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-3 text-xs text-[#F5EFF3]"
+                />
+                <select
+                  aria-label="Bereich"
+                  value={stapleGroup}
+                  onChange={(e) => {
+                    const g = e.target.value as StapleGroup;
+                    setStapleGroup(g);
+                    if (g === 'haarpflege_bad') setStapleCat('Haushalt & Drogerie');
+                    else if (g === 'reinigung_papier') setStapleCat('Küche & Non-Food');
+                  }}
+                  className="sm:col-span-2 h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+                >
+                  {STAPLE_GROUP_META.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.shortLabel}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  value={stapleVariant}
+                  onChange={(e) => setStapleVariant(e.target.value)}
+                  placeholder="Lieblingssorte (opt.)"
+                  className="sm:col-span-2 h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
                 />
                 <input
                   type="number"
@@ -2376,72 +2415,133 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   aria-label="Mindestbestand"
                   value={stapleMinQty}
                   onChange={(e) => setStapleMinQty(Math.max(1, Number(e.target.value) || 1))}
-                  className="sm:col-span-2 h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] tabular-nums"
+                  className="sm:col-span-1 h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3] tabular-nums"
                 />
                 <input
                   type="text"
                   value={stapleAmount}
                   onChange={(e) => setStapleAmount(e.target.value)}
-                  placeholder="Menge (z. B. 500 ml)"
-                  className="sm:col-span-2 h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+                  placeholder="Menge"
+                  className="sm:col-span-1 h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
                 />
                 <select
-                  aria-label="Kategorie für Grundvorrat"
-                  value={stapleCat}
-                  onChange={(e) => setStapleCat(e.target.value as InventoryCategory)}
+                  aria-label="Nachkaufregel"
+                  value={stapleBuyStrategy}
+                  onChange={(e) => setStapleBuyStrategy(e.target.value as StapleBuyStrategy)}
                   className="sm:col-span-2 h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
                 >
-                  {INVENTORY_CATEGORIES.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
+                  <option value="only_offer">Nur Angebot</option>
+                  <option value="always_when_low">Sofort wenn leer</option>
                 </select>
-                <button
-                  type="submit"
-                  className="sm:col-span-2 h-9 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-1"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  Regel
-                </button>
+                <div className="sm:col-span-1 flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setStapleLiked((v) => !v)}
+                    aria-pressed={stapleLiked}
+                    title="Als Favorit merken"
+                    className={`h-9 w-9 rounded-lg border inline-flex items-center justify-center shrink-0 cursor-pointer ${
+                      stapleLiked
+                        ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                        : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#A896A3]'
+                    }`}
+                  >
+                    <Heart className={`w-3.5 h-3.5 ${stapleLiked ? 'fill-current' : ''}`} />
+                  </button>
+                  <button
+                    type="submit"
+                    className="flex-1 h-9 px-2 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </form>
             )}
 
             {stapleRules.length > 0 && (
               <ul className="divide-y divide-[#F5EFF3]/[0.07] text-xs">
-                {stapleRules.map((rule) => (
-                  <li key={rule.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
-                    <label className="inline-flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={rule.enabled}
-                        onChange={() =>
-                          onUpdateStapleRules?.(
-                            stapleRules.map((r) => (r.id === rule.id ? { ...r, enabled: !r.enabled } : r))
-                          )
-                        }
-                        className="accent-[#C94B82]"
-                      />
-                      <span className={`font-medium ${rule.enabled ? 'text-[#F5EFF3]' : 'text-[#A896A3] line-through'}`}>
-                        {rule.name}
-                      </span>
-                      <span className="text-[#A896A3] tabular-nums">
-                        · min. {rule.minQuantity} × {rule.defaultAmount} · {rule.category}
-                        {rule.preferredStore ? ` · ${rule.preferredStore}` : ''}
-                      </span>
-                    </label>
-                    {onUpdateStapleRules && (
-                      <button
-                        type="button"
-                        onClick={() => onUpdateStapleRules(stapleRules.filter((r) => r.id !== rule.id))}
-                        aria-label={`Grundvorratsregel ${rule.name} löschen`}
-                        className="p-1 text-[#A896A3] hover:text-[#E66A6A]"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </li>
-                ))}
+                {stapleRules.map((rule) => {
+                  const group = inferStapleGroup(rule.name, rule.category, rule.group);
+                  const groupShort =
+                    STAPLE_GROUP_META.find((m) => m.id === group)?.shortLabel ?? 'Vorrat';
+                  const strategy = rule.buyStrategy ?? 'only_offer';
+                  return (
+                    <li key={rule.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 cursor-pointer min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={rule.enabled}
+                          onChange={() =>
+                            onUpdateStapleRules?.(
+                              stapleRules.map((r) => (r.id === rule.id ? { ...r, enabled: !r.enabled } : r))
+                            )
+                          }
+                          className="accent-[#C94B82]"
+                        />
+                        <span className={`font-medium ${rule.enabled ? 'text-[#F5EFF3]' : 'text-[#A896A3] line-through'}`}>
+                          {rule.name}
+                        </span>
+                        {rule.preferredVariant && (
+                          <span className="text-[#CFC1CB]">({rule.preferredVariant})</span>
+                        )}
+                        <span className="text-[#A896A3] tabular-nums">
+                          · {groupShort} · min. {rule.minQuantity} × {rule.defaultAmount}
+                          {rule.preferredStore ? ` · ${rule.preferredStore}` : ''}
+                        </span>
+                      </label>
+                      {onUpdateStapleRules && (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateStapleRules(
+                                stapleRules.map((r) => (r.id === rule.id ? { ...r, liked: !r.liked } : r))
+                              )
+                            }
+                            aria-label={`Favorit für ${rule.name} umschalten`}
+                            className={`h-7 w-7 rounded border inline-flex items-center justify-center cursor-pointer ${
+                              rule.liked
+                                ? 'bg-[#241B28] border-[#C94B82]/50 text-[#F092BA]'
+                                : 'bg-[#18121B] border-[#F5EFF3]/10 text-[#A896A3] hover:text-[#F092BA]'
+                            }`}
+                          >
+                            <Heart className={`w-3 h-3 ${rule.liked ? 'fill-current' : ''}`} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateStapleRules(
+                                stapleRules.map((r) =>
+                                  r.id === rule.id
+                                    ? {
+                                        ...r,
+                                        buyStrategy:
+                                          strategy === 'only_offer' ? 'always_when_low' : 'only_offer',
+                                      }
+                                    : r
+                                )
+                              )
+                            }
+                            className={`h-7 px-2 rounded border text-[11px] cursor-pointer ${
+                              strategy === 'always_when_low'
+                                ? 'bg-[#241B28] border-[#6EC494]/40 text-[#6EC494]'
+                                : 'bg-[#241B28] border-[#E4B45C]/35 text-[#E4B45C]'
+                            }`}
+                          >
+                            {strategy === 'always_when_low' ? 'Sofort' : 'Angebot'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onUpdateStapleRules(stapleRules.filter((r) => r.id !== rule.id))}
+                            aria-label={`Grundvorratsregel ${rule.name} löschen`}
+                            className="p-1 text-[#A896A3] hover:text-[#E66A6A]"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             )}
 

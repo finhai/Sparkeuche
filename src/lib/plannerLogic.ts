@@ -321,7 +321,7 @@ export function isOfferStale(offer: WeeklyOffer, todayIso: string, staleAfterDay
 }
 
 const DRY_STAPLE_RE =
-  /(reis|pasta|spaghetti|nudel|ramen|udon|soba|linse|bohne|kichererbse|dose|passata|tomatenmark|kokosmilch|haferdrink|hafermilch|pflanzendrink|sojadrink|mandeldrink|h-milch|mehl|haferflocken|öl|olivenöl|sesamöl|chiliöl|sojasauce|sojasoße|sriracha|teriyaki|essig|gewürz|currypaste|miso|gochujang|erdnussbutter|kaffee|tee|brühe|zucker|salz|thunfisch|pesto|glas|konserve|wrap|knäckebrot)/i;
+  /(reis|pasta|spaghetti|nudel|ramen|udon|soba|linse|bohne|kichererbse|dose|passata|tomatenmark|kokosmilch|haferdrink|hafermilch|pflanzendrink|sojadrink|mandeldrink|h-milch|mehl|haferflocken|öl|olivenöl|sesamöl|chiliöl|sojasauce|sojasoße|sriracha|teriyaki|essig|gewürz|currypaste|miso|gochujang|erdnussbutter|kaffee|tee|brühe|zucker|salz|thunfisch|pesto|glas|konserve|wrap|knäckebrot|toilettenpapier|klopapier|küchenrolle|küchentücher|taschentücher|wattepads|shampoo|spülung|conditioner|haargel|haarwachs|haarspray|haarkur|haaröl|duschgel|duschbad|seife|handseife|zahnpasta|zahncreme|deo|deodorant|waschmittel|weichspüler|spülmaschinentabs|spültabs|spülmittel|reiniger|allzweckreiniger|badreiniger|müllbeutel|backpapier|alufolie|frischhaltefolie|lotion|creme|batterie)/i;
 
 const FROZEN_OFFER_RE = /(tiefkühl|\btk\b|gyoza|dumpling|edamame|pizza|spinat.*tk|tk.*|beeren.*tk|gefroren)/i;
 

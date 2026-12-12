@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookmarkPlus,
   Camera,
   ChevronDown,
   ClipboardList,
@@ -8,6 +9,7 @@ import {
   EyeOff,
   Filter,
   Globe,
+  Heart,
   ImageDown,
   Package,
   Plus,
@@ -25,7 +27,13 @@ import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
 import { ProductGlyph } from '../components/ProductGlyph';
 import { SortControl, type SortOption } from '../components/SortControl';
 import { SubTabBar } from '../components/SubTabBar';
-import { DEFAULT_DISPLAY_PREFERENCES, EXPANDED_STORE_CATALOG } from '../lib/catalogs';
+import {
+  DEFAULT_DISPLAY_PREFERENCES,
+  EXPANDED_STORE_CATALOG,
+  inferDefaultBuyStrategy,
+  inferStapleGroup,
+  mapOfferCategoryToInventoryCategory,
+} from '../lib/catalogs';
 import {
   DEFAULT_OFFER_EXCLUSIONS,
   DEFAULT_STORES,
@@ -47,7 +55,7 @@ import {
 } from '../lib/domain';
 import { isOfferStale } from '../lib/plannerLogic';
 import { REFERENCE_TODAY_ISO, REFERENCE_WEEK_KEY } from '../lib/seedData';
-import { getStorePlaceMeta } from '../lib/smartPlanner';
+import { getStorePlaceMeta, matchesWithSynonyms } from '../lib/smartPlanner';
 import { parseUnitComparableSize } from '../lib/stock';
 import type {
   CustomStoreSource,
@@ -62,6 +70,7 @@ import type {
   PhotoMode,
   ShoppingItem,
   SortDirection,
+  StapleRule,
   StorePlaceMeta,
   WeeklyOffer,
 } from '../lib/types';
@@ -129,6 +138,8 @@ interface OffersTabProps {
   onUpdateOfferExclusions?: (next: OfferExclusionPreferences) => void;
   inventoryItems?: InventoryItem[];
   shoppingList?: ShoppingItem[];
+  stapleRules?: StapleRule[];
+  onUpsertStapleRule?: (rule: Omit<StapleRule, 'id'> & { id?: string }) => void;
   onOpenInbox?: () => void;
   todayIso?: string;
   display?: DisplayPreferences;
@@ -206,6 +217,8 @@ export const OffersTab: React.FC<OffersTabProps> = ({
   onUpdateOfferExclusions,
   inventoryItems = [],
   shoppingList = [],
+  stapleRules = [],
+  onUpsertStapleRule,
   onOpenInbox,
   todayIso = REFERENCE_TODAY_ISO,
   display = DEFAULT_DISPLAY_PREFERENCES,
@@ -1792,6 +1805,25 @@ export const OffersTab: React.FC<OffersTabProps> = ({
         </p>
       )}
 
+      {!includeNonFood &&
+        stapleRules.some(
+          (r) => r.enabled && inferStapleGroup(r.name, r.category, r.group) !== 'kueche'
+        ) && (
+          <div className="rounded-lg bg-[#18121B] border border-[#E4B45C]/30 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-[#CFC1CB]">
+              Du hast Haushalts- oder Haarpflege-Stammartikel gespeichert, aber{' '}
+              <strong className="text-[#F5EFF3]">Non-Food &amp; Haushalt</strong> ist aktuell ausgeblendet.
+            </span>
+            <button
+              type="button"
+              onClick={() => onToggleIncludeNonFood(true)}
+              className="h-7 px-2.5 rounded-md bg-[#241B28] border border-[#E4B45C]/45 hover:border-[#E4B45C] text-[#E4B45C] font-medium cursor-pointer shrink-0"
+            >
+              Haushalt &amp; Drogerie einblenden
+            </button>
+          </div>
+        )}
+
       {filtered.length === 0 ? (
         (() => {
           const singleStore = storeFilter !== 'Alle' ? storeFilter : null;
@@ -1903,6 +1935,12 @@ export const OffersTab: React.FC<OffersTabProps> = ({
             const nonFood = isNonFoodOfferCategory(offer.offerCategory);
             const offerStale = isOfferStale(offer, todayIso, offersStaleAfterDays);
             const offerPlace = getStorePlaceMeta(offer.store, storePlaces);
+            const matchedRule = stapleRules.find(
+              (r) =>
+                r.enabled &&
+                (matchesWithSynonyms(r.name, offer.product) ||
+                  (r.preferredVariant && matchesWithSynonyms(r.preferredVariant, offer.product)))
+            );
             const pkgLabel = vis.showPackaging
               ? getPackagingLabel(detectContainerKind(`${offer.product} ${offer.unit}`, true))
               : '';
@@ -1930,6 +1968,12 @@ export const OffersTab: React.FC<OffersTabProps> = ({
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2 min-w-0">
                       <p className="text-sm font-medium text-[#F5EFF3] truncate">{offer.product}</p>
+                      {matchedRule && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#F092BA] shrink-0">
+                          {matchedRule.liked && <Heart className="w-3 h-3 fill-current" />}
+                          Stammartikel
+                        </span>
+                      )}
                       {vis.showSaleLabel && offer.saleLabel && (
                         <span className="text-[11px] font-medium text-[#DE6B9C] bg-[#6D214F]/30 border border-[#C94B82]/35 rounded px-1.5 py-0.5 shrink-0">
                           {offer.saleLabel}
@@ -1982,6 +2026,44 @@ export const OffersTab: React.FC<OffersTabProps> = ({
                       </span>
                     )}
                   </div>
+                  {onUpsertStapleRule && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const invCat = mapOfferCategoryToInventoryCategory(offer.offerCategory, offer.product);
+                        const group = inferStapleGroup(offer.product, invCat);
+                        onUpsertStapleRule({
+                          id: matchedRule?.id,
+                          name: matchedRule?.name || offer.product,
+                          minQuantity: matchedRule?.minQuantity ?? 1,
+                          defaultAmount: matchedRule?.defaultAmount || offer.unit || '1 Packung',
+                          category: matchedRule?.category || invCat,
+                          preferredStore: offer.store,
+                          enabled: true,
+                          group: matchedRule?.group || group,
+                          liked: matchedRule ? !matchedRule.liked : true,
+                          preferredVariant: offer.product,
+                          buyStrategy: matchedRule?.buyStrategy ?? inferDefaultBuyStrategy(group),
+                        });
+                        setAddedHintTone('ok');
+                        setAddedHint(
+                          matchedRule?.liked
+                            ? `„${offer.product}“ von Favoriten entfernt (bleibt als Stammartikel).`
+                            : `„${offer.product}“ als Favorit & regelmäßiger Bedarf gespeichert.`
+                        );
+                      }}
+                      title="Dieses Produkt als Favorit & regelmäßigen Bedarf merken"
+                      aria-label={`${offer.product} als Stammartikel merken`}
+                      className={`h-8 px-2.5 inline-flex items-center gap-1 rounded-lg bg-[#241B28] border text-xs font-medium cursor-pointer ${
+                        matchedRule?.liked
+                          ? 'border-[#C94B82]/55 text-[#F092BA]'
+                          : 'border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                      }`}
+                    >
+                      <BookmarkPlus className="w-3.5 h-3.5" />
+                      <span className="hidden md:inline">{matchedRule?.liked ? 'Gemerkt' : 'Merken'}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {

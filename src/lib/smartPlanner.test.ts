@@ -513,4 +513,120 @@ test('generateGuidedMealPlan supports flexible_focus lifestyle, tight budget, an
   assert.match(plan.weekSummary, /Grundzutat.*warten auf.*Angebot/i);
 });
 
+test('evaluatePlanStapleAdvisories handles household/haircare offers, preferredVariant boost, liked sorting, and always_when_low restock', () => {
+  const initial = createInitialState();
+  const householdOffers: WeeklyOffer[] = [
+    {
+      id: 'off-tp-22',
+      store: 'Rossmann',
+      product: 'Alouette Klopapier 3-lagig 10er',
+      price: 2.79,
+      originalPrice: 3.59, // ~22% off -> triggers DRY_STAPLE_RE 20% threshold
+      unit: '10 Rollen',
+      basePrice: '0,28 €/Rolle',
+      validUntil: '2026-12-16',
+      offerCategory: 'Haushalt & Reinigung',
+      weekKey: '2026-W50',
+    },
+    {
+      id: 'off-shampoo-generic',
+      store: 'Aldi Süd',
+      product: 'Kür Shampoo Kräuter',
+      price: 1.19,
+      originalPrice: 1.59, // ~25% off
+      unit: '300 ml',
+      basePrice: '3,97 €/l',
+      validUntil: '2026-12-16',
+      offerCategory: 'Drogerie & Pflege',
+      weekKey: '2026-W50',
+    },
+    {
+      id: 'off-shampoo-fav',
+      store: 'dm',
+      product: 'Balea Feuchtigkeits-Shampoo Kokos',
+      price: 0.79,
+      originalPrice: 0.99, // ~20% off, matches preferredVariant
+      unit: '300 ml',
+      basePrice: '2,63 €/l',
+      validUntil: '2026-12-16',
+      offerCategory: 'Drogerie & Pflege',
+      weekKey: '2026-W50',
+    },
+  ];
 
+  // Check 22% household paper bargain counts as cheap (dry/non-food threshold = 20%, not 30%)
+  const tpBargainEval = evaluateCheapOffer(
+    householdOffers[0],
+    TODAY_ISO,
+    initial.preferences.stockUpStrategy,
+    7
+  );
+  assert.equal(tpBargainEval.isCheap, true);
+
+  const rules: StapleRule[] = [
+    {
+      id: 'st-tp-necessary',
+      name: 'Toilettenpapier',
+      minQuantity: 1,
+      defaultAmount: '1 Packung',
+      category: 'Küche & Non-Food',
+      preferredStore: 'Rossmann',
+      enabled: true,
+      group: 'reinigung_papier',
+      buyStrategy: 'always_when_low',
+      liked: false,
+    },
+    {
+      id: 'st-shampoo-fav',
+      name: 'Shampoo',
+      minQuantity: 1,
+      defaultAmount: '1 Flasche',
+      category: 'Haushalt & Drogerie',
+      preferredStore: 'dm',
+      enabled: true,
+      group: 'haarpflege_bad',
+      buyStrategy: 'only_offer',
+      preferredVariant: 'Balea Feuchtigkeits-Shampoo',
+      liked: true,
+    },
+    {
+      id: 'st-dish-always',
+      name: 'Spülmittel',
+      minQuantity: 1,
+      defaultAmount: '1 Flasche',
+      category: 'Küche & Non-Food',
+      preferredStore: 'dm',
+      enabled: true,
+      group: 'reinigung_papier',
+      buyStrategy: 'always_when_low',
+      liked: false,
+    },
+  ];
+
+  const advisories = evaluatePlanStapleAdvisories({
+    stapleRules: rules,
+    inventory: [],
+    offers: householdOffers,
+    preferences: initial.preferences,
+    todayIso: TODAY_ISO,
+    strictCheapOffersOnly: true,
+  });
+
+  // Liked shampoo should sort ahead of unliked items within buy_offer_now
+  assert.equal(advisories[0].ruleId, 'st-shampoo-fav');
+  assert.equal(advisories[0].status, 'buy_offer_now');
+  assert.equal(advisories[0].offerMatch?.product, 'Balea Feuchtigkeits-Shampoo Kokos');
+  assert.equal(advisories[0].group, 'haarpflege_bad');
+
+  const tp = advisories.find((a) => a.ruleId === 'st-tp-necessary');
+  assert.ok(tp);
+  assert.equal(tp.status, 'buy_offer_now');
+  assert.equal(tp.offerMatch?.product, 'Alouette Klopapier 3-lagig 10er');
+
+  // Spülmittel has no offer, yet buyStrategy='always_when_low' & qty=0 => immediate restock!
+  const dish = advisories.find((a) => a.ruleId === 'st-dish-always');
+  assert.ok(dish);
+  assert.equal(dish.status, 'buy_offer_now');
+  assert.equal(dish.offerMatch, undefined);
+  assert.match(dish.reason, /Pflichtartikel|Sofort nachkaufen/i);
+});

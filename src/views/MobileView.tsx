@@ -5,6 +5,7 @@ import {
   BarChart3,
   Bell,
   BookMarked,
+  BookmarkPlus,
   CalendarCheck2,
   CalendarDays,
   Camera,
@@ -19,6 +20,7 @@ import {
   EyeOff,
   FileText,
   Filter,
+  Heart,
   HelpCircle,
   Home,
   ImageDown,
@@ -78,8 +80,12 @@ import {
   DISPLAY_PRESETS,
   EQUIPMENT_GROUPS,
   EXPANDED_STORE_CATALOG,
+  MODULAR_NECESSITY_MODULES,
   STORAGE_LOCATIONS,
   THEME_OPTIONS,
+  inferDefaultBuyStrategy,
+  inferStapleGroup,
+  mapOfferCategoryToInventoryCategory,
 } from '../lib/catalogs';
 import {
   BUDGET_CATEGORIES,
@@ -146,7 +152,7 @@ import {
   SAMPLE_SCANS,
   type QuickSnackPreset,
 } from '../lib/seedData';
-import { evaluatePlanStapleAdvisories } from '../lib/smartPlanner';
+import { evaluatePlanStapleAdvisories, matchesWithSynonyms } from '../lib/smartPlanner';
 import {
   addSealedPacks,
   computeStockMetrics,
@@ -280,7 +286,14 @@ interface MobileViewProps {
   onAddShoppingItem?: (
     itemName: string,
     store?: string,
-    extra?: { priority?: ShoppingPriority; scope?: ScopeMode }
+    extra?: {
+      category?: InventoryCategory;
+      priority?: ShoppingPriority;
+      note?: string;
+      offerStore?: string;
+      offerPrice?: number;
+      scope?: ScopeMode;
+    }
   ) => void;
   onRemoveShoppingItem?: (id: string) => void;
   onSwapShoppingOffer?: (shoppingId: string, offer: WeeklyOffer) => void;
@@ -351,6 +364,8 @@ interface MobileViewProps {
   onUploadReceiptText?: (text: string, store?: string) => Promise<void>;
   mealPlan?: MealPlan;
   stapleRules?: StapleRule[];
+  onUpdateStapleRules?: (next: StapleRule[]) => void;
+  onUpsertStapleRule?: (rule: Omit<StapleRule, 'id'> & { id?: string }) => void;
   chatMessages?: MealPlanChatMessage[];
   weekPlanContext?: WeekPlanChatContextInput;
   onAppendChatMessages?: (msgs: MealPlanChatMessage[]) => void;
@@ -636,6 +651,8 @@ export const MobileView: React.FC<MobileViewProps> = ({
   onUploadReceiptText,
   mealPlan,
   stapleRules = [],
+  onUpdateStapleRules,
+  onUpsertStapleRule,
   chatMessages = [],
   weekPlanContext,
   onAppendChatMessages,
@@ -813,6 +830,8 @@ export const MobileView: React.FC<MobileViewProps> = ({
   const [reloadingOfferId, setReloadingOfferId] = useState<string | null>(null);
   const [showPlannerBasketCompare, setShowPlannerBasketCompare] = useState(false);
   const [showMobileWizard, setShowMobileWizard] = useState(false);
+  const [showMobileStapleAdd, setShowMobileStapleAdd] = useState(false);
+  const [mobileStapleDraft, setMobileStapleDraft] = useState('');
   const [mobileQuickDayIdx, setMobileQuickDayIdx] = useState<number | null>(null);
   const [mobileQuickCustom, setMobileQuickCustom] = useState('');
   const [liveRescueRecipes, setLiveRescueRecipes] = useState<RecipeCard[] | null>(null);
@@ -3089,11 +3108,71 @@ export const MobileView: React.FC<MobileViewProps> = ({
                                       <span>Details</span>
                                     </button>
                                   )}
+                                  {(onUpsertStapleRule || onUpdateStapleRules) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const existing = stapleRules.find((r) =>
+                                          matchesWithSynonyms(r.name, item.name)
+                                        );
+                                        const group = inferStapleGroup(item.name, item.category);
+                                        const payload = {
+                                          id: existing?.id,
+                                          name: existing?.name || item.name,
+                                          minQuantity: existing?.minQuantity ?? 1,
+                                          defaultAmount:
+                                            existing?.defaultAmount || item.amount || '1 Packung',
+                                          category: existing?.category || item.category,
+                                          preferredStore: item.store,
+                                          enabled: true,
+                                          group: existing?.group || group,
+                                          liked: existing ? !existing.liked : true,
+                                          preferredVariant: item.name,
+                                          buyStrategy:
+                                            existing?.buyStrategy ?? inferDefaultBuyStrategy(group),
+                                        };
+                                        if (onUpsertStapleRule) {
+                                          onUpsertStapleRule(payload);
+                                        } else if (onUpdateStapleRules) {
+                                          if (existing) {
+                                            onUpdateStapleRules(
+                                              stapleRules.map((r) =>
+                                                r.id === existing.id ? { ...r, ...payload, id: existing.id } : r
+                                              )
+                                            );
+                                          } else {
+                                            onUpdateStapleRules([
+                                              { ...payload, id: `staple-${Date.now().toString(36)}` },
+                                              ...stapleRules,
+                                            ]);
+                                          }
+                                        }
+                                        setInvFeedback(
+                                          existing?.liked
+                                            ? `${item.name} aus Favoriten entfernt.`
+                                            : `${item.name} als regelmäßigen Favorit gemerkt.`
+                                        );
+                                      }}
+                                      aria-label={`${item.name} als Stammartikel merken`}
+                                      title="Als Favorit & regelmäßigen Bedarf merken"
+                                      className={`min-w-[38px] min-h-[36px] px-2 rounded-lg bg-[#241B28] border inline-flex items-center justify-center ${
+                                        stapleRules.some(
+                                          (r) => r.liked && matchesWithSynonyms(r.name, item.name)
+                                        )
+                                          ? 'border-[#C94B82]/55 text-[#F092BA]'
+                                          : 'border-[#F5EFF3]/10 text-[#CFC1CB] hover:border-[#C94B82]/50'
+                                      }`}
+                                    >
+                                      <BookmarkPlus className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
                                   {onAddShoppingItem && (
                                     <button
                                       type="button"
                                       onClick={() => {
-                                        onAddShoppingItem(item.name, item.store);
+                                        onAddShoppingItem(item.name, item.store, {
+                                          category: item.category,
+                                        });
                                         setInvFeedback(`${item.name} auf die Einkaufsliste gesetzt.`);
                                       }}
                                       aria-label={`${item.name} auf Einkaufsliste setzen`}
@@ -3325,7 +3404,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
                       />
                     )}
 
-                    {stapleRules.length > 0 && preferences && (() => {
+                    {(stapleRules.length > 0 || onUpsertStapleRule) && preferences && (() => {
                       const mobileStaples = evaluatePlanStapleAdvisories({
                         stapleRules,
                         inventory,
@@ -3336,24 +3415,134 @@ export const MobileView: React.FC<MobileViewProps> = ({
                       });
                       const offerStaples = mobileStaples.filter((a) => a.status === 'buy_offer_now');
                       const waitingStaples = mobileStaples.filter((a) => a.status === 'waiting_for_offer');
-                      if (offerStaples.length === 0 && waitingStaples.length === 0) return null;
+                      const quickHouseholdTpls = MODULAR_NECESSITY_MODULES.flatMap((m) => [...m.items]).filter(
+                        (tpl) =>
+                          ['toilettenpapier', 'shampoo', 'duschgel', 'waschmittel', 'spueltaps', 'olivenoel'].includes(
+                            tpl.key
+                          )
+                      );
+                      if (offerStaples.length === 0 && waitingStaples.length === 0 && !onUpsertStapleRule) {
+                        return null;
+                      }
                       return (
                         <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3 space-y-2 text-xs">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold text-[#F5EFF3]">Grundzutaten &amp; Angebots-Wache</span>
-                            <span className="text-[11px] text-[#A896A3] tabular-nums">
-                              {offerStaples.length} Angebot · {waitingStaples.length} wartend
-                            </span>
+                            <span className="font-semibold text-[#F5EFF3]">Vorrats- &amp; Haushalts-Wache</span>
+                            <div className="flex items-center gap-2">
+                              <span className="text-[11px] text-[#A896A3] tabular-nums">
+                                {offerStaples.length} sofort/Angebot · {waitingStaples.length} wartend
+                              </span>
+                              {onUpsertStapleRule && (
+                                <button
+                                  type="button"
+                                  onClick={() => setShowMobileStapleAdd((v) => !v)}
+                                  className="h-7 px-2 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 text-[11px] text-[#DE6B9C] font-medium"
+                                >
+                                  + Merken
+                                </button>
+                              )}
+                            </div>
                           </div>
+
+                          {showMobileStapleAdd && onUpsertStapleRule && (
+                            <div className="space-y-2 pt-1.5 border-t border-[#F5EFF3]/[0.08]">
+                              <form
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  const clean = mobileStapleDraft.trim();
+                                  if (!clean) return;
+                                  const grp = inferStapleGroup(clean);
+                                  onUpsertStapleRule({
+                                    name: clean,
+                                    minQuantity: 1,
+                                    defaultAmount: '1 Packung',
+                                    category:
+                                      grp === 'haarpflege_bad'
+                                        ? 'Haushalt & Drogerie'
+                                        : grp === 'reinigung_papier'
+                                          ? 'Küche & Non-Food'
+                                          : 'Trocken & Konserven',
+                                    preferredStore: storeOptions[0],
+                                    enabled: true,
+                                    group: grp,
+                                    liked: true,
+                                    buyStrategy: inferDefaultBuyStrategy(grp),
+                                  });
+                                  setMobileStapleDraft('');
+                                  setShowMobileStapleAdd(false);
+                                  setFeedback({ tone: 'ok', text: `${clean} gemerkt.` });
+                                }}
+                                className="flex gap-1.5"
+                              >
+                                <input
+                                  type="text"
+                                  value={mobileStapleDraft}
+                                  onChange={(e) => setMobileStapleDraft(e.target.value)}
+                                  placeholder="z. B. Toilettenpapier, Shampoo, Haargel …"
+                                  className="flex-1 min-w-0 h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+                                />
+                                <button
+                                  type="submit"
+                                  className="h-8 px-2.5 rounded-lg bg-[#6D214F] text-xs font-semibold text-[#F5EFF3]"
+                                >
+                                  OK
+                                </button>
+                              </form>
+                              <div className="flex flex-wrap gap-1">
+                                {quickHouseholdTpls.map((tpl) => {
+                                  const exists = stapleRules.some((r) => matchesWithSynonyms(r.name, tpl.name));
+                                  return (
+                                    <button
+                                      key={tpl.key}
+                                      type="button"
+                                      disabled={exists}
+                                      onClick={() =>
+                                        onUpsertStapleRule({
+                                          name: tpl.name,
+                                          minQuantity: tpl.minQuantity,
+                                          defaultAmount: tpl.defaultAmount,
+                                          category: tpl.category,
+                                          preferredStore: tpl.preferredStore,
+                                          enabled: true,
+                                          group: tpl.group,
+                                          liked: true,
+                                          buyStrategy: tpl.buyStrategy,
+                                        })
+                                      }
+                                      className={`h-6 px-2 rounded border text-[11px] ${
+                                        exists
+                                          ? 'bg-[#18121B] border-[#6EC494]/35 text-[#6EC494]'
+                                          : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                                      }`}
+                                    >
+                                      {exists ? `✓ ${tpl.name}` : `+ ${tpl.name}`}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+
                           <div className="divide-y divide-[#F5EFF3]/[0.08]">
                             {offerStaples.map((adv) => {
                               const alreadyListed = shoppingList.some(
-                                (s) => !s.checked && s.item.toLowerCase().includes(adv.name.toLowerCase())
+                                (s) => !s.checked && matchesWithSynonyms(adv.name, s.item)
                               );
+                              const itemTitle =
+                                adv.preferredVariant &&
+                                !adv.preferredVariant.toLowerCase().includes(adv.name.toLowerCase())
+                                  ? `${adv.name} (${adv.preferredVariant})`
+                                  : adv.preferredVariant || adv.name;
                               return (
                                 <div key={adv.ruleId} className="py-2 flex items-center justify-between gap-2">
                                   <div className="min-w-0">
-                                    <p className="font-medium text-[#6EC494] truncate">{adv.name} · Angebot</p>
+                                    <p className="font-medium text-[#6EC494] truncate inline-flex items-center gap-1">
+                                      {adv.liked && <Heart className="w-3 h-3 text-[#F092BA] fill-current shrink-0" />}
+                                      {adv.name} ·{' '}
+                                      {adv.buyStrategy === 'always_when_low' && !adv.offerMatch
+                                        ? 'Sofort nachkaufen'
+                                        : 'Angebot'}
+                                    </p>
                                     <p className="text-[11px] text-[#CFC1CB]">{adv.reason}</p>
                                   </div>
                                   {onAddShoppingItem && (
@@ -3362,14 +3551,23 @@ export const MobileView: React.FC<MobileViewProps> = ({
                                       disabled={alreadyListed}
                                       onClick={() => {
                                         onAddShoppingItem(
-                                          `${adv.name}${adv.offerMatch?.unit ? ` (${adv.offerMatch.unit})` : ''}`,
-                                          adv.offerMatch?.store || adv.preferredStore || storeOptions[0]
+                                          `${itemTitle}${adv.offerMatch?.unit ? ` (${adv.offerMatch.unit})` : ''}`,
+                                          adv.offerMatch?.store || adv.preferredStore || storeOptions[0],
+                                          {
+                                            category: adv.category,
+                                            offerPrice: adv.offerMatch?.price,
+                                            priority: adv.buyStrategy === 'always_when_low' ? 'hoch' : 'normal',
+                                          }
                                         );
-                                        setFeedback({ tone: 'ok', text: `${adv.name} als Angebot zur Liste hinzugefügt.` });
+                                        setFeedback({ tone: 'ok', text: `${adv.name} zur Liste hinzugefügt.` });
                                       }}
                                       className="min-h-[34px] px-2.5 rounded-lg bg-[#241B28] border border-[#6EC494]/45 text-[11px] font-medium text-[#6EC494] shrink-0"
                                     >
-                                      {alreadyListed ? 'Auf Liste ✓' : '+ Angebot'}
+                                      {alreadyListed
+                                        ? 'Auf Liste ✓'
+                                        : adv.offerMatch
+                                          ? '+ Angebot'
+                                          : '+ Sofort'}
                                     </button>
                                   )}
                                 </div>
@@ -3377,12 +3575,15 @@ export const MobileView: React.FC<MobileViewProps> = ({
                             })}
                             {waitingStaples.map((adv) => {
                               const alreadyListed = shoppingList.some(
-                                (s) => !s.checked && s.item.toLowerCase().includes(adv.name.toLowerCase())
+                                (s) => !s.checked && matchesWithSynonyms(adv.name, s.item)
                               );
                               return (
                                 <div key={adv.ruleId} className="py-2 flex items-center justify-between gap-2">
                                   <div className="min-w-0">
-                                    <p className="font-medium text-[#E4B45C] truncate">{adv.name} · Wartet auf Angebot</p>
+                                    <p className="font-medium text-[#E4B45C] truncate inline-flex items-center gap-1">
+                                      {adv.liked && <Heart className="w-3 h-3 text-[#F092BA] fill-current shrink-0" />}
+                                      {adv.name} · Wartet auf Angebot
+                                    </p>
                                     <p className="text-[11px] text-[#CFC1CB]">{adv.reason}</p>
                                   </div>
                                   {onAddShoppingItem && (
@@ -3390,7 +3591,11 @@ export const MobileView: React.FC<MobileViewProps> = ({
                                       type="button"
                                       disabled={alreadyListed}
                                       onClick={() => {
-                                        onAddShoppingItem(adv.name, adv.preferredStore || storeOptions[0]);
+                                        onAddShoppingItem(
+                                          adv.preferredVariant || adv.name,
+                                          adv.preferredStore || storeOptions[0],
+                                          { category: adv.category }
+                                        );
                                         setFeedback({ tone: 'ok', text: `${adv.name} manuell auf die Einkaufsliste gesetzt.` });
                                       }}
                                       className="min-h-[34px] px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 text-[11px] font-medium text-[#F5EFF3] shrink-0"
@@ -4553,6 +4758,54 @@ export const MobileView: React.FC<MobileViewProps> = ({
                           </div>
 
                           <div className="flex flex-wrap items-center justify-end gap-1.5">
+                            {onUpsertStapleRule && (() => {
+                              const matched = stapleRules.find(
+                                (r) =>
+                                  r.enabled &&
+                                  (matchesWithSynonyms(r.name, offer.product) ||
+                                    (r.preferredVariant &&
+                                      matchesWithSynonyms(r.preferredVariant, offer.product)))
+                              );
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const invCat = mapOfferCategoryToInventoryCategory(
+                                      offer.offerCategory,
+                                      offer.product
+                                    );
+                                    const group = inferStapleGroup(offer.product, invCat);
+                                    onUpsertStapleRule({
+                                      id: matched?.id,
+                                      name: matched?.name || offer.product,
+                                      minQuantity: matched?.minQuantity ?? 1,
+                                      defaultAmount: matched?.defaultAmount || offer.unit || '1 Packung',
+                                      category: matched?.category || invCat,
+                                      preferredStore: offer.store,
+                                      enabled: true,
+                                      group: matched?.group || group,
+                                      liked: matched ? !matched.liked : true,
+                                      preferredVariant: offer.product,
+                                      buyStrategy: matched?.buyStrategy ?? inferDefaultBuyStrategy(group),
+                                    });
+                                    setMobileOfferHint(
+                                      matched?.liked
+                                        ? `„${offer.product}“ von Favoriten entfernt.`
+                                        : `„${offer.product}“ als Favorit & regelmäßiger Bedarf gespeichert.`
+                                    );
+                                  }}
+                                  aria-label={`${offer.product} als Stammartikel merken`}
+                                  className={`min-h-[34px] px-2.5 rounded-lg bg-[#241B28] border text-xs font-medium inline-flex items-center gap-1 ${
+                                    matched?.liked
+                                      ? 'border-[#C94B82]/55 text-[#F092BA]'
+                                      : 'border-[#F5EFF3]/12 text-[#CFC1CB]'
+                                  }`}
+                                >
+                                  <BookmarkPlus className="w-3.5 h-3.5" />
+                                  {matched?.liked ? 'Gemerkt' : 'Merken'}
+                                </button>
+                              );
+                            })()}
                             {(onAddOfferToShopping || onAddShoppingItem) && (
                               <button
                                 type="button"

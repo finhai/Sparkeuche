@@ -1,3 +1,4 @@
+import { inferStapleGroup } from './catalogs';
 import { storeMatches } from './domain';
 import {
   addDaysIso,
@@ -143,14 +144,27 @@ const INGREDIENT_SYNONYM_GROUPS: Array<[RegExp, string[]]> = [
   [/\bpasta\b|\bspaghetti\b|\bpenne\b|\bnudeln?\b/i, ['pasta', 'spaghetti', 'penne', 'fusilli']],
   [/passierte\s+tomaten|passata/i, ['passierte tomaten', 'passata']],
   [/speisequark|quark/i, ['speisequark', 'quark']],
+  [/toilettenpapier|klopapier|\btp\b/i, ['toilettenpapier', 'klopapier']],
+  [/shampoo|haarwäsche/i, ['shampoo', 'haarshampoo', 'koffein-shampoo']],
+  [/haarspülung|conditioner|spülung/i, ['haarspülung', 'conditioner', 'spülung']],
+  [/haargel|haarwachs|haarstyling|pomade/i, ['haargel', 'haarwachs', 'haarstyling', 'styling-gel', 'haarcreme']],
+  [/haarkur|haaröl/i, ['haarkur', 'haaröl', 'haarmaske']],
+  [/duschgel|duschbad|shower/i, ['duschgel', 'duschbad', 'cremedusche']],
+  [/waschmittel|vollwaschmittel|colorwaschmittel/i, ['waschmittel', 'vollwaschmittel', 'colorwaschmittel', 'feinwaschmittel']],
+  [/spülmaschinentabs|geschirrspültabs|spültabs/i, ['spülmaschinentabs', 'geschirrspültabs', 'spültabs']],
+  [/küchenrolle|küchentücher|zewa/i, ['küchenrolle', 'küchentücher', 'zewa']],
+  [/müllbeutel|mülltüten/i, ['müllbeutel', 'mülltüten', 'abfallbeutel']],
+  [/zahnpasta|zahncreme/i, ['zahnpasta', 'zahncreme']],
+  [/deo|deodorant/i, ['deo', 'deodorant', 'anti-transpirant']],
 ];
 
-function matchesWithSynonyms(targetName: string, candidateText: string): boolean {
+export function matchesWithSynonyms(targetName: string, candidateText: string): boolean {
   const ingLow = targetName
     .toLowerCase()
     .replace(/\(.*?\)/g, '')
     .trim();
   const candLow = candidateText.toLowerCase();
+  if (!ingLow || !candLow) return false;
   const tokens = ingLow
     .split(/[\s,/+-]+/)
     .map((t) => t.trim())
@@ -259,9 +273,14 @@ export function evaluatePlanStapleAdvisories(params: {
   const advisories: PlanStapleAdvisory[] = [];
 
   for (const rule of activeRules) {
-    const matchingInv = inventory.filter(
-      (item) => item.quantity > 0 && matchesWithSynonyms(rule.name, item.name)
-    );
+    const group = inferStapleGroup(rule.name, rule.category, rule.group);
+    const buyStrategy = rule.buyStrategy ?? (strictCheapOffersOnly ? 'only_offer' : 'always_when_low');
+    const matchingInv = inventory.filter((item) => {
+      if (item.quantity <= 0) return false;
+      if (matchesWithSynonyms(rule.name, item.name)) return true;
+      if (rule.preferredVariant && matchesWithSynonyms(rule.preferredVariant, item.name)) return true;
+      return false;
+    });
     const currentQuantity = matchingInv.reduce((sum, item) => sum + item.quantity, 0);
     const missingQuantity = Math.max(0, rule.minQuantity - currentQuantity);
 
@@ -272,6 +291,10 @@ export function evaluatePlanStapleAdvisories(params: {
         defaultAmount: rule.defaultAmount,
         category: rule.category,
         preferredStore: rule.preferredStore,
+        group,
+        liked: Boolean(rule.liked),
+        preferredVariant: rule.preferredVariant,
+        buyStrategy,
         currentQuantity,
         minQuantity: rule.minQuantity,
         missingQuantity: 0,
@@ -282,7 +305,11 @@ export function evaluatePlanStapleAdvisories(params: {
     }
 
     const matchingOffers = offers.filter((offer) => {
-      if (offer.offerCategory !== 'Kochen' && offer.offerCategory !== 'Snacks & Getränke') {
+      if (group === 'kueche') {
+        if (offer.offerCategory !== 'Kochen' && offer.offerCategory !== 'Snacks & Getränke') {
+          return false;
+        }
+      } else if (offer.offerCategory === 'Technik, Freizeit & Sonstiges' && group !== 'sonstiges') {
         return false;
       }
       if (
@@ -291,7 +318,9 @@ export function evaluatePlanStapleAdvisories(params: {
       ) {
         return false;
       }
-      return matchesWithSynonyms(rule.name, offer.product);
+      if (matchesWithSynonyms(rule.name, offer.product)) return true;
+      if (rule.preferredVariant && matchesWithSynonyms(rule.preferredVariant, offer.product)) return true;
+      return false;
     });
 
     const rankedCandidates = matchingOffers
@@ -309,12 +338,20 @@ export function evaluatePlanStapleAdvisories(params: {
         score += Math.max(0, 10 - offer.price * 2);
         if (place.isFavorite) score += 16;
         if (typeof place.distanceKm === 'number') score -= place.distanceKm * 1.2;
+        if (rule.preferredVariant && matchesWithSynonyms(rule.preferredVariant, offer.product)) {
+          score += 14;
+        }
         return { offer, place, evalRes, score };
       })
       .sort((a, b) => b.score - a.score || a.offer.price - b.offer.price);
 
     const best = rankedCandidates[0];
-    if (best && !best.evalRes.isStale && (best.evalRes.isCheap || !strictCheapOffersOnly)) {
+    const mustRestockImmediately = buyStrategy === 'always_when_low' && currentQuantity === 0;
+    const allowOfferPurchase =
+      Boolean(best && !best.evalRes.isStale) &&
+      (best.evalRes.isCheap || !strictCheapOffersOnly || mustRestockImmediately);
+
+    if (allowOfferPurchase && best) {
       const priceText = `${best.offer.price.toFixed(2).replace('.', ',')} €`;
       advisories.push({
         ruleId: rule.id,
@@ -322,6 +359,10 @@ export function evaluatePlanStapleAdvisories(params: {
         defaultAmount: rule.defaultAmount,
         category: rule.category,
         preferredStore: best.offer.store,
+        group,
+        liked: Boolean(rule.liked),
+        preferredVariant: rule.preferredVariant,
+        buyStrategy,
         currentQuantity,
         minQuantity: rule.minQuantity,
         missingQuantity,
@@ -341,7 +382,26 @@ export function evaluatePlanStapleAdvisories(params: {
         },
         reason: best.evalRes.isCheap
           ? `Bestand niedrig (${currentQuantity}/${rule.minQuantity}) · Günstiges Angebot bei ${best.offer.store} (${priceText}${best.evalRes.discountPct > 0 ? `, −${best.evalRes.discountPct}%` : ''}) — jetzt nachkaufen lohnt sich.`
-          : `Bestand niedrig (${currentQuantity}/${rule.minQuantity}) · Angebot bei ${best.offer.store} (${priceText}) eingeplant.`,
+          : mustRestockImmediately
+            ? `Leer (${currentQuantity}/${rule.minQuantity}) · „Sofort nachkaufen“ aktiv — passendes Angebot bei ${best.offer.store} (${priceText}).`
+            : `Bestand niedrig (${currentQuantity}/${rule.minQuantity}) · Angebot bei ${best.offer.store} (${priceText}) eingeplant.`,
+      });
+    } else if (mustRestockImmediately) {
+      advisories.push({
+        ruleId: rule.id,
+        name: rule.name,
+        defaultAmount: rule.defaultAmount,
+        category: rule.category,
+        preferredStore: rule.preferredStore,
+        group,
+        liked: Boolean(rule.liked),
+        preferredVariant: rule.preferredVariant,
+        buyStrategy,
+        currentQuantity,
+        minQuantity: rule.minQuantity,
+        missingQuantity,
+        status: 'buy_offer_now',
+        reason: `Leer (0/${rule.minQuantity}) · „Sofort nachkaufen“ ist aktiv — direkt auf die Einkaufsliste setzen.`,
       });
     } else {
       const priceHint = best
@@ -353,6 +413,10 @@ export function evaluatePlanStapleAdvisories(params: {
         defaultAmount: rule.defaultAmount,
         category: rule.category,
         preferredStore: best?.offer.store ?? rule.preferredStore,
+        group,
+        liked: Boolean(rule.liked),
+        preferredVariant: rule.preferredVariant,
+        buyStrategy,
         currentQuantity,
         minQuantity: rule.minQuantity,
         missingQuantity,
@@ -376,6 +440,18 @@ export function evaluatePlanStapleAdvisories(params: {
       });
     }
   }
+
+  const statusOrder: Record<PlanStapleAdvisory['status'], number> = {
+    buy_offer_now: 0,
+    waiting_for_offer: 1,
+    stocked: 2,
+  };
+  advisories.sort((a, b) => {
+    const sDiff = statusOrder[a.status] - statusOrder[b.status];
+    if (sDiff !== 0) return sDiff;
+    if (Boolean(a.liked) !== Boolean(b.liked)) return a.liked ? -1 : 1;
+    return a.name.localeCompare(b.name, 'de');
+  });
 
   return advisories;
 }

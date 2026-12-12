@@ -476,12 +476,19 @@ export interface MealPlanDay {
 
 export type PlanStapleStatus = 'stocked' | 'buy_offer_now' | 'waiting_for_offer';
 
+export type StapleGroup = 'kueche' | 'haarpflege_bad' | 'reinigung_papier' | 'sonstiges';
+export type StapleBuyStrategy = 'only_offer' | 'always_when_low';
+
 export interface PlanStapleAdvisory {
   ruleId: string;
   name: string;
   defaultAmount: string;
   category: InventoryCategory;
   preferredStore?: string;
+  group?: StapleGroup;
+  liked?: boolean;
+  preferredVariant?: string;
+  buyStrategy?: StapleBuyStrategy;
   currentQuantity: number;
   minQuantity: number;
   missingQuantity: number;
@@ -902,6 +909,11 @@ export interface StapleRule {
   category: InventoryCategory;
   preferredStore?: string;
   enabled: boolean;
+  group?: StapleGroup;
+  liked?: boolean;
+  preferredVariant?: string;
+  buyStrategy?: StapleBuyStrategy;
+  note?: string;
 }
 
 export interface ExpiryNotificationPreferences {

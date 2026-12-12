@@ -76,6 +76,7 @@ import {
   createQuickMealSlot,
   generateGuidedMealPlan,
   getStorePlaceMeta,
+  matchesWithSynonyms,
   normalizeLegacyMealPlan,
   recomputeDayFromSlots,
 } from './lib/smartPlanner';
@@ -3055,6 +3056,8 @@ export default function App() {
           note: 'Grundvorrat auffüllen',
         });
       }}
+      onUpdateStapleRules={handleUpdateStapleRules}
+      onUpsertStapleRule={handleUpsertStapleRule}
     />
   );
 
@@ -3335,6 +3338,52 @@ export default function App() {
     if (serverMode) {
       void runServerMutation(() => api.patchPreferences(effectivePatch), { refresh: false }).catch(() => {});
     }
+  }
+
+  function handleUpdateStapleRules(nextRules: StapleRule[]) {
+    setState((prev) => ({ ...prev, stapleRules: nextRules }));
+    if (serverMode) {
+      void runServerMutation(() => api.patchPreferences({ stapleRules: nextRules }), {
+        refresh: false,
+      }).catch(() => {});
+    }
+  }
+
+  function handleUpsertStapleRule(incoming: Omit<StapleRule, 'id'> & { id?: string }) {
+    const cleanName = incoming.name.trim();
+    if (!cleanName) return;
+    const current = stateRef.current.stapleRules ?? [];
+    const existing = current.find(
+      (r) =>
+        (incoming.id && r.id === incoming.id) ||
+        matchesWithSynonyms(r.name, cleanName) ||
+        (incoming.preferredVariant &&
+          r.preferredVariant &&
+          r.preferredVariant.toLowerCase() === incoming.preferredVariant.toLowerCase())
+    );
+    const nextRules: StapleRule[] = existing
+      ? current.map((r) =>
+          r.id === existing.id
+            ? {
+                ...r,
+                ...incoming,
+                name: incoming.name || r.name,
+                id: existing.id,
+                enabled: incoming.enabled ?? true,
+              }
+            : r
+        )
+      : [
+          {
+            ...incoming,
+            name: cleanName,
+            id:
+              incoming.id ||
+              `staple-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+          },
+          ...current,
+        ];
+    handleUpdateStapleRules(nextRules);
   }
 
   function clearSetupQueryParam() {
@@ -3630,6 +3679,8 @@ export default function App() {
       onUpdateOfferExclusions={handleUpdateOfferExclusions}
       inventoryItems={state.inventory}
       shoppingList={state.shoppingList}
+      stapleRules={state.stapleRules ?? []}
+      onUpsertStapleRule={handleUpsertStapleRule}
       onOpenInbox={() => handleSelectTab('inbox')}
       todayIso={todayIso}
       display={effectiveDisplay}
@@ -3700,19 +3751,8 @@ export default function App() {
       preferences={state.preferences}
       calendarDays={state.calendarDays}
       stapleRules={state.stapleRules ?? []}
-      onAddStapleRule={(rule) => {
-        const nextRule = { ...rule, id: `staple-${Date.now().toString(36)}` };
-        const nextRules = [...(stateRef.current.stapleRules ?? []), nextRule];
-        setState((prev) => ({
-          ...prev,
-          stapleRules: [...(prev.stapleRules ?? []), nextRule],
-        }));
-        if (serverMode) {
-          void runServerMutation(() => api.patchPreferences({ stapleRules: nextRules }), {
-            refresh: false,
-          }).catch(() => {});
-        }
-      }}
+      onAddStapleRule={(rule) => handleUpsertStapleRule(rule)}
+      onUpdateStapleRules={handleUpdateStapleRules}
       onOpenCalendar={() => handleSelectTab('kalender')}
       display={effectiveDisplay}
       onChangeDisplay={handleChangeDisplay}
@@ -3947,14 +3987,7 @@ export default function App() {
       }}
       onAddExcluded={handleAddExclusion}
       onDeleteExcluded={handleDeleteExclusion}
-      onUpdateStapleRules={(stapleRules) => {
-        setState((prev) => ({ ...prev, stapleRules }));
-        if (serverMode) {
-          void runServerMutation(() => api.patchPreferences({ stapleRules }), {
-            refresh: false,
-          }).catch(() => {});
-        }
-      }}
+      onUpdateStapleRules={handleUpdateStapleRules}
       onImportStateJson={(incoming) => {
         setState((prev) => hydrateState(incoming, prev));
       }}
@@ -4320,7 +4353,11 @@ export default function App() {
               handleQuickAddShopping({
                 item: itemName,
                 store,
+                category: extra?.category,
                 priority: extra?.priority,
+                note: extra?.note,
+                offerStore: extra?.offerStore,
+                offerPrice: extra?.offerPrice,
                 scope: extra?.scope,
               });
             }}
@@ -4429,6 +4466,8 @@ export default function App() {
             onUploadReceiptText={serverMode ? handleUploadReceiptText : undefined}
             mealPlan={state.mealPlan}
             stapleRules={state.stapleRules ?? []}
+            onUpdateStapleRules={handleUpdateStapleRules}
+            onUpsertStapleRule={handleUpsertStapleRule}
             chatMessages={state.mealPlanChat ?? []}
             weekPlanContext={weekPlanChatContext}
             onAppendChatMessages={handleAppendWeekPlanChat}
