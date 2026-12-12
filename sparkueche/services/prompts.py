@@ -26,12 +26,15 @@ def build_scan_classify_prompt() -> str:
 def build_receipt_prompt() -> str:
     cats = ", ".join(INVENTORY_CATEGORIES)
     return (
-        "Du liest deutsche Supermarkt-Kassenbons. Schreibe kryptische Abkürzungen sauber aus "
-        "(z. B. 'TOM.MARK 3F' -> 'Tomatenmark 3-fach konzentriert'). "
-        "Schließe Pfand, Leergut, Tragetaschen, Drogerie- und Non-Food-Artikel aus und nenne sie kurz in 'excluded_note'. "
-        "Führe überlappende Fotos desselben langen Bons ohne Duplikate zusammen. "
-        f"Erlaubte Kategorien: {cats}. "
-        "Gib JSON mit Feldern: store, source_label, items (name, quantity, amount, category, shelf_life_days, price_eur, budget_category), "
+        "Du liest deutsche Supermarkt- und Asiamarkt-Kassenbons hochpräzise aus.\n"
+        "Regeln:\n"
+        "- Schreibe kryptische Abkürzungen sauber und vollständig auf Deutsch aus "
+        "(z. B. 'TOM.MARK 3F' -> 'Tomatenmark 3-fach konzentriert', 'JA HAFERFL.500G' -> 'ja! Haferflocken 500 g').\n"
+        "- Schließe Pfand, Leergut, Tragetaschen, Rabattzeilen und reines Non-Food aus und fasse sie kurz in 'excluded_note' zusammen.\n"
+        "- Führe überlappende Teilfotos desselben langen Bons exakt ohne Duplikate zusammen.\n"
+        "- Schätze für jedes erkannte Produkt realistische deutsche Haltbarkeitstage ('shelf_life_days') und eine klare Mengenangabe ('amount').\n"
+        f"Erlaubte Kategorien: {cats}.\n"
+        "Antworte strikt als JSON mit Feldern: store, source_label, items (name, quantity, amount, category, shelf_life_days, price_eur, budget_category), "
         "cooking_total_eur, snacks_total_eur, other_food_total_eur, excluded_note."
     )
 
@@ -39,23 +42,28 @@ def build_receipt_prompt() -> str:
 def build_product_scan_prompt() -> str:
     cats = ", ".join(INVENTORY_CATEGORIES)
     return (
-        "Erkenne alle sichtbaren Lebensmittelprodukte (Kühlschrank, Vorrat, Einkauf). "
-        "Nenne Marke + Produkt + Verpackungsform, wenn lesbar (z. B. 'San Fabio Tomatenmark' oder 'Tomatenmark (Dose)'). "
-        "Gib pro Produkt eine normalisierte Bounding-Box bbox=[ymin, xmin, ymax, xmax] im Bereich 0 bis 1000 an "
-        "und setze is_opened=true, wenn die Verpackung angebrochen oder geöffnet wirkt. "
-        f"Erlaubte Kategorien: {cats}. "
-        "Gib JSON mit Feldern: items (name, quantity, amount, category, shelf_life_days, is_opened, bbox), notes."
+        "Du bist der SparKüche Produkt-Scanner für Kühlschrank-, Vorrats- und Einkaufsfotos.\n"
+        "Regeln:\n"
+        "- Erkenne alle sichtbaren Lebensmittel und Haushaltsartikel einzeln.\n"
+        "- Nenne Marke + Produktname + Verpackungsform (z. B. 'San Fabio Tomatenmark (Tube)' oder 'Kokosmilch (Dose)').\n"
+        "- Gib pro erkanntem Artikel eine normalisierte Bounding-Box bbox=[ymin, xmin, ymax, xmax] im Bereich 0 bis 1000 an.\n"
+        "- Setze is_opened=true, wenn eine Verpackung sichtbar geöffnet, angebrochen oder nur teilweise gefüllt ist.\n"
+        "- Schätze konservative, alltagstaugliche Haltbarkeitstage ('shelf_life_days').\n"
+        f"Erlaubte Kategorien: {cats}.\n"
+        "Antworte strikt als JSON mit Feldern: items (name, quantity, amount, category, shelf_life_days, is_opened, bbox), notes."
     )
 
 
 def build_flyer_prompt(store: str) -> str:
     return (
-        f"Extrahiere alle attraktiven Angebote aus dem Prospekt von {store} — sowohl Lebensmittel und Getränke "
-        "als auch gute Deals aus Haushalt, Reinigung, Drogerie, Pflege, Küche, Wohnen, Technik, Garten oder Freizeit. "
-        "Nutze Dezimalpunkt im JSON-Feld price (z. B. 1.49). "
-        "Setze offer_category auf genau einen dieser Werte: 'Kochen', 'Snacks & Getränke', "
-        "'Haushalt & Reinigung', 'Drogerie & Pflege', 'Küche & Wohnen' oder 'Technik, Freizeit & Sonstiges'. "
-        "Gib JSON mit Feld offers: [{store, product, price, unit, base_price, valid_until, offer_category}]."
+        f"Extrahiere alle relevanten Wochenangebote aus dem Prospekt von {store} — sowohl Lebensmittel und Getränke "
+        "als auch attraktive Angebote aus Haushalt, Reinigung, Drogerie, Pflege, Küche, Wohnen, Technik, Garten oder Freizeit.\n"
+        "Regeln:\n"
+        "- Nutze im JSON-Feld 'price' immer einen Dezimalpunkt als Zahl (z. B. 1.49).\n"
+        "- Übernimm Mengenangabe/Einheit ('unit', z. B. '500 g' oder '1,5 l') und Grundpreis ('base_price') sauber.\n"
+        "- Setze 'offer_category' exakt auf einen dieser Werte: 'Kochen', 'Snacks & Getränke', "
+        "'Haushalt & Reinigung', 'Drogerie & Pflege', 'Küche & Wohnen' oder 'Technik, Freizeit & Sonstiges'.\n"
+        "Antworte strikt als JSON mit Feld offers: [{store, product, price, unit, base_price, valid_until, offer_category}]."
     )
 
 
@@ -63,9 +71,9 @@ def _format_equipment_hint(equipment: dict[str, bool]) -> str:
     available = [name for name, ok in equipment.items() if ok]
     missing = [name for name, ok in equipment.items() if not ok]
     scale_note = (
-        "Küchenwaage vorhanden: Grammangaben sind erlaubt."
+        "Küchenwaage vorhanden: präzise Gramm-/Milliliter-Angaben sind erlaubt."
         if equipment.get("Küchenwaage")
-        else "Keine Küchenwaage vorhanden: Mengen zwingend in EL, TL, Tassen, Stück oder Packungsteilen angeben."
+        else "Keine Küchenwaage vorhanden: Mengen zwingend praxisnah in EL, TL, Tassen, Stück oder Packungsteilen angeben."
     )
     return f"Verfügbare Geräte: {', '.join(available) or 'Grundausstattung'}. Nicht vorhanden: {', '.join(missing)}. {scale_note}"
 
@@ -80,18 +88,21 @@ def build_rescue_prompt(
 ) -> str:
     lines = [
         f"- {it['status']} | {it['name']} | {it['quantity']} × {it['amount'] or '1 Stk.'} | MHD: {it['expires_at'] or 'offen'}"
-        for it in inventory[:45]
+        for it in inventory[:55]
     ]
     rules = ", ".join(r["item_name"] for r in excluded_rules) or "keine"
     return (
-        "Erstelle 3 praxisnahe deutsche 'Reste-Retter'-Rezepte, die zuerst kritische (🔴) und bald ablaufende (🟡) Zutaten verbrauchen. "
-        "Wenn dringende Zutaten geschmacklich nicht zusammenpassen, fülle zusätzlich two_meal_combo (2 Titel) und combo_explanation aus.\n"
+        "Erstelle 3 praxisnahe, alltagstaugliche deutsche 'Reste-Retter'-Rezepte, die vorrangig kritische (🔴) und bald ablaufende (🟡) Zutaten vollständig oder größtenteils aufbrauchen.\n"
+        "Qualitätsregeln:\n"
+        "- Nutze nur vorhandene Geräte; beachte strikt Allergene, Dislikes und Ausschlüsse.\n"
+        "- Formuliere klare, nummerierbare Kochschritte mit konkreten Hitze- und Zeitangaben.\n"
+        "- Wenn kritische Zutaten geschmacklich nicht in ein Gericht passen, befülle zusätzlich 'two_meal_combo' (2 passende Gericht-Titel) und 'combo_explanation'.\n"
         f"Ernährung: {prefs.diet} | Küchenstile: {', '.join(prefs.cuisines)} | Portionen: {prefs.servings} | Max. Zeit: {prefs.max_prep_minutes} Min.\n"
-        f"Mag ich nicht: {prefs.dislikes or 'nichts'} | Ausschlussregeln: {rules}\n"
+        f"Mag ich nicht: {prefs.dislikes or 'nichts'} | Ausschlussregeln (strikt meiden!): {rules}\n"
         f"{_format_equipment_hint(equipment)}\n"
         f"Sonderwunsch: {wish or 'keiner'}\n"
-        "Vorrat:\n" + "\n".join(lines) + "\n"
-        "Antworte als JSON nach StructuredRecipeList (recipes, two_meal_combo, combo_explanation)."
+        "Vorrat (priorisiert):\n" + "\n".join(lines) + "\n"
+        "Antworte strikt als JSON nach StructuredRecipeList (recipes, two_meal_combo, combo_explanation)."
     )
 
 
@@ -105,13 +116,13 @@ def build_meal_plan_prompt(
     *,
     day_to_replace: str = "",
 ) -> str:
-    inv_lines = [f"- {it['status']} {it['name']} ({it['quantity']} × {it['amount']})" for it in inventory[:40]]
+    inv_lines = [f"- {it['status']} {it['name']} ({it['quantity']} × {it['amount']})" for it in inventory[:50]]
     food_offers = [
         o for o in offers if str(o.get("offer_category") or "Kochen") in ("Kochen", "Snacks & Getränke")
     ]
     offer_lines = [
         f"- {o['store']}: {o['product']} — {float(o['price']):.2f} € ({o.get('unit', '')})"
-        for o in food_offers[:45]
+        for o in food_offers[:50]
     ]
     rules = ", ".join(r["item_name"] for r in excluded_rules) or "keine"
     scope = f"Plane ausschließlich den Tag '{day_to_replace}' neu." if day_to_replace else "Plane 7 abwechslungsreiche Tage (Mo–So)."
@@ -119,15 +130,16 @@ def build_meal_plan_prompt(
         f"{scope} Region: {prefs.location_hint}.\n"
         f"Wochenziel laut Monatsbudget: {pacing.get('weekly_target', 50.0):.2f} € "
         f"(Restmonat: {pacing.get('month_remaining', 0.0):.2f} €, noch {pacing.get('days_remaining', 0)} Tage).\n"
-        "Vergleiche im Feld 'detour_recommendation' kurz die reine Preisersparnis über die aktiven Märkte "
-        "(ausschließlich Produkt- und Angebotspreise — keine Fahrt-, Sprit- oder Distanzkosten einrechnen).\n"
-        "Setze kein Leitungswasser und keine bereits ausreichend vorhandenen Vorräte auf shopping_items.\n"
+        "Regeln:\n"
+        "- Verwerte kritische (🔴) und bald ablaufende (🟡) Vorräte früh in der Woche.\n"
+        "- Vergleiche in 'detour_recommendation' ausschließlich Produkt- und Angebotspreise über aktive Märkte (keine Fahrt-/Distanzkosten!).\n"
+        "- Setze kein Leitungswasser und keine ausreichend vorhandenen Vorräte auf shopping_items.\n"
         f"Ernährung: {prefs.diet} | Küchenstile: {', '.join(prefs.cuisines)} | Portionen: {prefs.servings}\n"
-        f"Mag ich nicht: {prefs.dislikes or 'nichts'} | Ausschlüsse: {rules}\n"
+        f"Mag ich nicht: {prefs.dislikes or 'nichts'} | Ausschlüsse (strikt meiden!): {rules}\n"
         f"{_format_equipment_hint(equipment)}\n"
         "Vorrat:\n" + "\n".join(inv_lines) + "\n"
         "Wochenangebote:\n" + ("\n".join(offer_lines) or "- keine Angebote geladen") + "\n"
-        "Antworte als JSON nach StructuredMealPlan (week_summary, detour_recommendation, estimated_total_eur, days, shopping_items)."
+        "Antworte strikt als JSON nach StructuredMealPlan (week_summary, detour_recommendation, estimated_total_eur, days, shopping_items)."
     )
 
 

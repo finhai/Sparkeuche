@@ -1,0 +1,321 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isGroupMember(groupId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/syncGroups/$(groupId))
+        && request.auth.uid in get(/databases/$(database)/documents/syncGroups/$(groupId)).data.memberUids;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'activeGroupId', 'displayName', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'activeGroupId', 'displayName', 'updatedAt'])
+        && data.uid is string
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && isValidId(data.activeGroupId)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 80
+        && data.updatedAt == request.time;
+    }
+
+    function isValidSyncGroup(data) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'name',
+          'memberUids',
+          'state',
+          'version',
+          'updatedAt',
+          'updatedByDeviceId',
+          'updatedByName'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid',
+          'name',
+          'memberUids',
+          'state',
+          'version',
+          'updatedAt',
+          'updatedByDeviceId',
+          'updatedByName',
+          'joiningCode'
+        ])
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 80
+        && data.memberUids is list
+        && data.memberUids.size() >= 1
+        && data.memberUids.size() <= 12
+        && data.memberUids[0] is string
+        && data.ownerUid in data.memberUids
+        && data.state is map
+        && data.version is int
+        && data.version >= 1
+        && data.updatedAt == request.time
+        && data.updatedByDeviceId is string
+        && data.updatedByDeviceId.size() >= 1
+        && data.updatedByDeviceId.size() <= 64
+        && data.updatedByName is string
+        && data.updatedByName.size() >= 1
+        && data.updatedByName.size() <= 64
+        && (!('joiningCode' in data) || (data.joiningCode is string && data.joiningCode.size() <= 12));
+    }
+
+    function isValidLinkedDevice(data, deviceId) {
+      return data.keys().hasAll([
+          'deviceId',
+          'ownerUid',
+          'name',
+          'platform',
+          'isStandalonePwa',
+          'activeTab',
+          'activeView',
+          'statusLabel',
+          'lastSeenAt'
+        ])
+        && data.keys().hasOnly([
+          'deviceId',
+          'ownerUid',
+          'name',
+          'platform',
+          'isStandalonePwa',
+          'activeTab',
+          'activeView',
+          'statusLabel',
+          'lastSeenAt',
+          'commandTab',
+          'commandView',
+          'commandNonce',
+          'commandFrom'
+        ])
+        && data.deviceId == deviceId
+        && isValidId(data.deviceId)
+        && data.deviceId.size() <= 64
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 60
+        && data.platform in ['desktop', 'mobile', 'tablet']
+        && data.isStandalonePwa is bool
+        && data.activeTab is string
+        && data.activeTab.size() >= 1
+        && data.activeTab.size() <= 32
+        && data.activeView in ['desktop', 'mobile']
+        && data.statusLabel is string
+        && data.statusLabel.size() <= 80
+        && data.lastSeenAt == request.time
+        && (!('commandTab' in data) || (data.commandTab is string && data.commandTab.size() <= 32))
+        && (!('commandView' in data) || data.commandView in ['', 'desktop', 'mobile'])
+        && (!('commandNonce' in data) || data.commandNonce is int)
+        && (!('commandFrom' in data) || (data.commandFrom is string && data.commandFrom.size() <= 60));
+    }
+
+    function isValidPairingCode(data, codeId) {
+      return data.keys().hasAll([
+          'code',
+          'groupId',
+          'groupName',
+          'ownerUid',
+          'createdByName',
+          'createdAt',
+          'expiresAtMs'
+        ])
+        && data.keys().hasOnly([
+          'code',
+          'groupId',
+          'groupName',
+          'ownerUid',
+          'createdByName',
+          'createdAt',
+          'expiresAtMs'
+        ])
+        && data.code == codeId
+        && isValidId(data.code)
+        && data.code.size() >= 6
+        && data.code.size() <= 12
+        && isValidId(data.groupId)
+        && data.groupName is string
+        && data.groupName.size() >= 1
+        && data.groupName.size() <= 80
+        && data.ownerUid == request.auth.uid
+        && data.createdByName is string
+        && data.createdByName.size() >= 1
+        && data.createdByName.size() <= 60
+        && data.createdAt == request.time
+        && data.expiresAtMs is int
+        && data.expiresAtMs > request.time.toMillis()
+        && data.expiresAtMs <= request.time.toMillis() + 3600000;
+    }
+
+    match /userProfiles/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUserProfile(incoming(), userId);
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['activeGroupId', 'displayName', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(userId) && userId == request.auth.uid;
+    }
+
+    match /syncGroups/{groupId} {
+      allow get: if isSignedIn() && isValidId(groupId) && request.auth.uid in existing().memberUids;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+      allow create: if isVerifiedUser()
+        && isValidId(groupId)
+        && isValidSyncGroup(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && request.auth.uid in incoming().memberUids;
+      allow update: if isVerifiedUser()
+        && isValidId(groupId)
+        && isValidSyncGroup(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && (
+          // Action: Member updates shared kitchen state or household name
+          (
+            request.auth.uid in existing().memberUids
+            && incoming().memberUids == existing().memberUids
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'state',
+              'version',
+              'updatedAt',
+              'updatedByDeviceId',
+              'updatedByName',
+              'name'
+            ])
+            && incoming().version >= existing().version
+          )
+          // Action: Owner manages member list (keeps owner in list)
+          || (
+            request.auth.uid == existing().ownerUid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+            && existing().ownerUid in incoming().memberUids
+          )
+          // Action: Non-owner member leaves group cleanly
+          || (
+            request.auth.uid in existing().memberUids
+            && request.auth.uid != existing().ownerUid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+            && existing().memberUids.hasAll(incoming().memberUids)
+            && !(request.auth.uid in incoming().memberUids)
+          )
+          // Action: New member joins via valid unexpired pairing code
+          || (
+            'joiningCode' in incoming()
+            && isValidId(incoming().joiningCode)
+            && exists(/databases/$(database)/documents/pairingCodes/$(incoming().joiningCode))
+            && get(/databases/$(database)/documents/pairingCodes/$(incoming().joiningCode)).data.groupId == groupId
+            && get(/databases/$(database)/documents/pairingCodes/$(incoming().joiningCode)).data.expiresAtMs > request.time.toMillis()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'joiningCode', 'updatedAt'])
+            && incoming().memberUids.hasAll(existing().memberUids)
+            && request.auth.uid in incoming().memberUids
+            && (
+              incoming().memberUids == existing().memberUids
+              || (!(request.auth.uid in existing().memberUids) && incoming().memberUids.size() == existing().memberUids.size() + 1)
+            )
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(groupId) && existing().ownerUid == request.auth.uid;
+
+      match /devices/{deviceId} {
+        allow get: if isSignedIn() && isValidId(groupId) && isValidId(deviceId) && isGroupMember(groupId);
+        allow list: if isSignedIn() && isValidId(groupId) && isGroupMember(groupId);
+        allow create: if isVerifiedUser()
+          && isValidId(groupId)
+          && isValidId(deviceId)
+          && isValidLinkedDevice(incoming(), deviceId)
+          && incoming().ownerUid == request.auth.uid
+          && isGroupMember(groupId);
+        allow update: if isVerifiedUser()
+          && isValidId(groupId)
+          && isValidId(deviceId)
+          && isValidLinkedDevice(incoming(), deviceId)
+          && incoming().ownerUid == existing().ownerUid
+          && isGroupMember(groupId)
+          && (
+            // Action: Device owner updates presence, name, or clears handled command
+            (
+              existing().ownerUid == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'name',
+                'platform',
+                'isStandalonePwa',
+                'activeTab',
+                'activeView',
+                'statusLabel',
+                'lastSeenAt',
+                'commandTab',
+                'commandView',
+                'commandNonce',
+                'commandFrom'
+              ])
+            )
+            // Action: Household member sends a Spotify-Connect-style handoff command
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'commandTab',
+              'commandView',
+              'commandNonce',
+              'commandFrom',
+              'lastSeenAt'
+            ])
+          );
+        allow delete: if isVerifiedUser()
+          && isValidId(groupId)
+          && isValidId(deviceId)
+          && isGroupMember(groupId)
+          && (
+            existing().ownerUid == request.auth.uid
+            || get(/databases/$(database)/documents/syncGroups/$(groupId)).data.ownerUid == request.auth.uid
+          );
+      }
+    }
+
+    match /pairingCodes/{codeId} {
+      allow get: if isVerifiedUser() && isValidId(codeId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(codeId)
+        && isValidPairingCode(incoming(), codeId)
+        && isGroupMember(incoming().groupId);
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(codeId) && existing().ownerUid == request.auth.uid;
+    }
+  }
+}

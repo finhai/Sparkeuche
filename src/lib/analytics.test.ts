@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  buildExpensesCsv,
+  buildInventoryCsv,
+  buildQuarterlyReviewCsv,
+  computeMonthlyAnalytics,
+  computePantryAndKitchenStats,
+  computeQuarterlyAnalytics,
+  evaluateStapleRules,
+  formatQuarterlyReviewMarkdown,
+  getQuarterFromMonth,
+  parseQuarterKey,
+  shiftQuarterKey,
+  shiftYearMonth,
+} from './analytics.ts';
+import { REFERENCE_TODAY_ISO, createInitialState } from './seedData.ts';
+
+test('quarter and month helpers shift and parse accurately across year boundaries', () => {
+  assert.equal(getQuarterFromMonth('2026-01').key, '2026-Q1');
+  assert.equal(getQuarterFromMonth('2026-12').key, '2026-Q4');
+  assert.deepEqual(parseQuarterKey('2026-Q3').months, ['2026-07', '2026-08', '2026-09']);
+  assert.equal(shiftQuarterKey('2026-Q1', -1), '2025-Q4');
+  assert.equal(shiftQuarterKey('2026-Q4', 1), '2027-Q1');
+  assert.equal(shiftYearMonth('2026-01', -1), '2025-12');
+  assert.equal(shiftYearMonth('2026-12', 1), '2027-01');
+});
+
+test('computeMonthlyAnalytics and computeQuarterlyAnalytics aggregate spending, savings, and Q-over-Q deltas', () => {
+  const seed = createInitialState();
+  const q4 = computeQuarterlyAnalytics(seed, '2026-Q4', REFERENCE_TODAY_ISO);
+  assert.equal(q4.months.length, 3);
+  assert.equal(q4.months[0].yearMonth, '2026-10');
+  assert.equal(q4.months[2].yearMonth, '2026-12');
+  assert.ok(q4.totalSpent > 0);
+  assert.ok(q4.totalCombinedSavedEur > 0);
+  assert.ok(q4.savingsRatePct > 0);
+  assert.notEqual(q4.savedDeltaVsPrevEur, null);
+  assert.ok(q4.storeLeaderboard.length > 0);
+
+  const dec = computeMonthlyAnalytics(seed, '2026-12', REFERENCE_TODAY_ISO);
+  assert.equal(dec.yearMonth, '2026-12');
+  assert.ok(dec.totalCombinedSavedEur > 0);
+  assert.equal(dec.savingsGoalEur, 65);
+  assert.ok(dec.goalProgressPct > 0);
+});
+
+test('computePantryAndKitchenStats computes inventory value, waste rescue score, and location breakdown', () => {
+  const seed = createInitialState();
+  const stats = computePantryAndKitchenStats(seed, REFERENCE_TODAY_ISO);
+  assert.equal(stats.totalItems, seed.inventory.length);
+  assert.ok(stats.estimatedTotalValueEur > 0);
+  assert.ok(stats.wasteRescueScore >= 0 && stats.wasteRescueScore <= 100);
+  assert.ok(stats.byLocation.length > 0);
+  assert.ok(stats.byCategory.length > 0);
+  assert.ok(stats.activeOffersCount > 0);
+});
+
+test('evaluateStapleRules flags missing or low staple items accurately', () => {
+  const seed = createInitialState();
+  const statuses = evaluateStapleRules(
+    [
+      {
+        id: 'st-knobi',
+        name: 'Knoblauch',
+        minQuantity: 1,
+        defaultAmount: '1 Netz',
+        category: 'Frisch & Gemüse',
+        preferredStore: 'Penny',
+        enabled: true,
+      },
+      {
+        id: 'st-missing',
+        name: 'Tahini',
+        minQuantity: 1,
+        defaultAmount: '1 Glas',
+        category: 'Trocken & Konserven',
+        preferredStore: 'Rewe',
+        enabled: true,
+      },
+    ],
+    seed.inventory
+  );
+  const missingRule = statuses.find((s) => s.rule.id === 'st-missing');
+  assert.ok(missingRule);
+  assert.equal(missingRule.isLow, true);
+  assert.equal(missingRule.currentQuantity, 0);
+});
+
+test('CSV and Markdown exporters format quarterly reviews, expenses, and inventory cleanly', () => {
+  const seed = createInitialState();
+  const q4 = computeQuarterlyAnalytics(seed, '2026-Q4', REFERENCE_TODAY_ISO);
+  const md = formatQuarterlyReviewMarkdown(q4);
+  assert.match(md, /# SparKüche Quartalsbilanz — Q4 2026/);
+  const qCsv = buildQuarterlyReviewCsv(q4);
+  assert.match(qCsv, /Monat;Ausgaben \(EUR\)/);
+  const expCsv = buildExpensesCsv(seed.expenses);
+  assert.match(expCsv, /Datum;Markt\/Quelle;Kategorie;Betrag \(EUR\);Bereich;Notiz/);
+  const invCsv = buildInventoryCsv(seed.inventory);
+  assert.match(invCsv, /Name;Menge;Einheit\/Packung;Kategorie;Lagerort;Status;MHD;Markt;Preis \(EUR\);Bereich;Tags/);
+});

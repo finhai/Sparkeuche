@@ -38,10 +38,10 @@ DEFAULT_STOCK_UP_STRATEGY: dict[str, Any] = {
 }
 
 DEFAULT_LLM_POWER_PROFILE: dict[str, Any] = {
-    "mode": "balanced",
-    "maxThreads": 4,
-    "cooldownSeconds": 2.0,
-    "maxPromptTokens": 2800,
+    "mode": "full",
+    "maxThreads": 0,
+    "cooldownSeconds": 1.5,
+    "maxPromptTokens": 4800,
     "batchSameModel": True,
 }
 
@@ -121,22 +121,12 @@ def sanitize_stock_up_strategy(raw: Any) -> dict[str, Any]:
 
 
 def sanitize_llm_power_profile(raw: Any) -> dict[str, Any]:
-    if not isinstance(raw, dict):
-        return dict(DEFAULT_LLM_POWER_PROFILE)
-    mode = str(raw.get("mode") or "balanced")
-    if mode not in _VALID_POWER_MODES:
-        mode = "balanced"
-    return {
-        "mode": mode,
-        "maxThreads": max(0, min(32, int(raw.get("maxThreads", 4)))),
-        "cooldownSeconds": round(max(0.0, min(30.0, float(raw.get("cooldownSeconds", 2.0)))), 1),
-        "maxPromptTokens": max(1500, min(6500, int(raw.get("maxPromptTokens", 2800)))),
-        "batchSameModel": bool(raw.get("batchSameModel", True)),
-    }
+    """Systemweit einheitliches, optimales LLM-Profil — nicht mehr pro Konto drosselbar."""
+    return dict(DEFAULT_LLM_POWER_PROFILE)
 
 
 def load_planning_profiles(user_id: int) -> dict[str, Any]:
-    """Lädt Dosen-, Speicher-, Vorratskauf- und PSU-Profile sicher aus user_preferences."""
+    """Lädt Dosen-, Speicher- und Vorratskauf-Profile sowie das einheitliche System-LLM-Profil."""
     def _load_json(key: str, default: Any) -> Any:
         raw = preferences_repo.get_pref(key, "", user_id=user_id)
         if not raw:
@@ -152,7 +142,7 @@ def load_planning_profiles(user_id: int) -> dict[str, Any]:
         "containers": sanitize_containers(_load_json("containers_json", DEFAULT_CONTAINERS)),
         "storageProfile": sanitize_storage_profile(_load_json("storage_profile_json", DEFAULT_STORAGE_PROFILE)),
         "stockUpStrategy": sanitize_stock_up_strategy(_load_json("stock_up_strategy_json", DEFAULT_STOCK_UP_STRATEGY)),
-        "llmPowerProfile": sanitize_llm_power_profile(_load_json("llm_power_profile_json", DEFAULT_LLM_POWER_PROFILE)),
+        "llmPowerProfile": dict(DEFAULT_LLM_POWER_PROFILE),
     }
 
 

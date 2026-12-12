@@ -18,8 +18,10 @@ import type {
   QueueJobNotice,
   RecipeCard,
   RecipeVerifyHit,
+  SavingsEntry,
   ShoppingAction,
   StagedScanEntry,
+  StapleRule,
   TasteSignalType,
   UserPreferences,
   WeeklyOffer,
@@ -486,7 +488,13 @@ export const api = {
     requestJson<{ ok: boolean }>(`/api/expenses/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   // Preferences, Equipment & Exclusions
-  patchPreferences: (patch: Partial<UserPreferences> & { inventoryView?: 'photos' | 'compact' | 'table' }) =>
+  patchPreferences: (
+    patch: Partial<UserPreferences> & {
+      inventoryView?: 'photos' | 'compact' | 'table';
+      savingsLog?: SavingsEntry[];
+      stapleRules?: StapleRule[];
+    }
+  ) =>
     requestJson<{ ok: boolean }>('/api/preferences', {
       method: 'PATCH',
       body: JSON.stringify(patch),

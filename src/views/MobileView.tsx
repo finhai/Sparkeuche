@@ -1,22 +1,35 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bell,
+  CalendarDays,
   Camera,
   Check,
   ChefHat,
   ImagePlus,
+  Link2,
   Loader2,
+  Menu,
+  Minus,
   Monitor,
+  Package,
+  PackageOpen,
+  Plus,
+  RefreshCw,
   RotateCw,
   ScanBarcode,
   Send,
+  ShieldCheck,
   ShoppingCart,
   Sparkles,
+  Sun,
   Wrench,
   X,
 } from 'lucide-react';
 import { ApplianceIdentifyModal } from '../components/ApplianceIdentifyModal';
 import { BarcodeScannerModal, type BarcodeConfirmPayload } from '../components/BarcodeScannerModal';
-import { DEFAULT_STORES } from '../lib/domain';
+import { PWAInstallButton } from '../components/PWAInstallButton';
+import { ProductGlyph } from '../components/ProductGlyph';
+import { DEFAULT_STORES, formatExpiryLabel } from '../lib/domain';
 import {
   buildPortraitCameraConstraints,
   captureUprightVideoFrame,
@@ -27,22 +40,36 @@ import {
   rotateClockwise,
 } from '../lib/imageOrientation';
 import { lookupLocalBarcode } from '../lib/localCatalog';
-import { SAMPLE_SCANS } from '../lib/seedData';
+import {
+  DEFAULT_EXPIRY_NOTIFICATIONS,
+  buildExpiryAlertSummary,
+  getNotificationPermission,
+  isNotificationSupported,
+  requestNotificationPermission,
+  sendBrowserNotification,
+} from '../lib/notifications';
 import { previewIdentifyAppliance } from '../lib/plannerLogic';
+import { REFERENCE_TODAY_ISO, SAMPLE_SCANS } from '../lib/seedData';
+import { computeStockMetrics, consumeOneUnit, openSealedPack, suggestShelfLifeAfterOpen } from '../lib/stock';
 import type {
   ApplianceIdentifyResult,
   ApplianceProfile,
   BarcodeLookupResult,
+  CalendarDayEntry,
+  CookedComponent,
   DetectedScanType,
+  ExpiryNotificationPreferences,
+  InventoryItem,
   PlannedRecipe,
   QuarterTurn,
   ScanUploadResult,
   ScanUploadType,
   ShoppingItem,
   StagedScanEntry,
+  TabKey,
 } from '../lib/types';
 
-type MobileTab = 'camera' | 'shopping' | 'cook';
+type MobileTab = 'camera' | 'inventory' | 'shopping' | 'cook' | 'more';
 
 interface QueuedShot {
   id: string;
@@ -56,11 +83,18 @@ interface QueuedShot {
 
 interface MobileViewProps {
   inboxCount: number;
+  inventory?: InventoryItem[];
   shoppingList: ShoppingItem[];
   activePlanned: PlannedRecipe | null;
   checkedSteps: Record<string, boolean>;
   selectedStores?: string[];
+  todayIso?: string;
+  calendarDays?: CalendarDayEntry[];
+  cookedComponents?: CookedComponent[];
+  expiryNotifications?: ExpiryNotificationPreferences;
   serverMode?: boolean;
+  syncingNow?: boolean;
+  onRefresh?: () => Promise<void>;
   onUploadScanFiles?: (
     scanType: ScanUploadType,
     files: File[],
@@ -68,37 +102,124 @@ interface MobileViewProps {
     rotation?: QuarterTurn
   ) => Promise<ScanUploadResult>;
   onStageScan: (entry: StagedScanEntry, taskLabel: string) => void;
+  onUpdateInventoryItems?: (updater: (prev: InventoryItem[]) => InventoryItem[]) => void;
   onToggleShopping: (id: string) => void;
+  onAddShoppingItem?: (itemName: string, store?: string) => void;
   onToggleStep: (key: string) => void;
   onMarkCooked: (planned: PlannedRecipe) => void;
-  onSwitchToDesktop: () => void;
+  onSwitchToDesktop: (targetTab?: TabKey) => void;
+  onUpdateExpiryNotifications?: (patch: Partial<ExpiryNotificationPreferences>) => void;
   onLookupBarcode?: (ean: string) => Promise<BarcodeLookupResult>;
   onAddFromBarcode?: (payload: BarcodeConfirmPayload) => Promise<void>;
   equipmentKeys?: string[];
   onIdentifyAppliance?: (file: File, rotateDeg: QuarterTurn) => Promise<ApplianceIdentifyResult>;
   onSaveAppliance?: (payload: Omit<ApplianceProfile, 'id' | 'addedAt'>) => Promise<void> | void;
+  linkedDeviceCount?: number;
+  syncConnected?: boolean;
+  onOpenLinkedDevices?: () => void;
 }
 
 const PREVIEW_CYCLE: DetectedScanType[] = ['receipt', 'product', 'flyer'];
 
+const SwipeRow: React.FC<{
+  onSwipeLeft?: () => void;
+  onSwipeRight?: () => void;
+  leftHint?: string;
+  rightHint?: string;
+  children: React.ReactNode;
+}> = ({ onSwipeLeft, onSwipeRight, leftHint, rightHint, children }) => {
+  const startRef = useRef<{ x: number; y: number } | null>(null);
+  const [offsetX, setOffsetX] = useState(0);
+  const [lockedAxis, setLockedAxis] = useState<'h' | 'v' | null>(null);
+
+  return (
+    <div className="relative overflow-hidden bg-[#161119]">
+      {offsetX > 12 && rightHint && (
+        <div className="absolute inset-y-0 left-0 flex items-center pl-4 text-xs font-semibold text-[#6EC494] pointer-events-none">
+          {rightHint}
+        </div>
+      )}
+      {offsetX < -12 && leftHint && (
+        <div className="absolute inset-y-0 right-0 flex items-center pr-4 text-xs font-semibold text-[#DE6B9C] pointer-events-none">
+          {leftHint}
+        </div>
+      )}
+      <div
+        onTouchStart={(e) => {
+          const t = e.touches[0];
+          startRef.current = { x: t.clientX, y: t.clientY };
+          setLockedAxis(null);
+        }}
+        onTouchMove={(e) => {
+          if (!startRef.current) return;
+          const t = e.touches[0];
+          const dx = t.clientX - startRef.current.x;
+          const dy = t.clientY - startRef.current.y;
+          let axis = lockedAxis;
+          if (!axis && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
+            axis = Math.abs(dx) > Math.abs(dy) ? 'h' : 'v';
+            setLockedAxis(axis);
+          }
+          if (axis === 'h') {
+            const clamped = Math.max(onSwipeLeft ? -96 : 0, Math.min(onSwipeRight ? 96 : 0, dx));
+            setOffsetX(clamped);
+          }
+        }}
+        onTouchEnd={() => {
+          if (offsetX <= -56 && onSwipeLeft) {
+            onSwipeLeft();
+          } else if (offsetX >= 56 && onSwipeRight) {
+            onSwipeRight();
+          }
+          startRef.current = null;
+          setLockedAxis(null);
+          setOffsetX(0);
+        }}
+        onTouchCancel={() => {
+          startRef.current = null;
+          setLockedAxis(null);
+          setOffsetX(0);
+        }}
+        style={offsetX !== 0 ? { transform: `translateX(${offsetX}px)` } : undefined}
+        className="relative bg-[#1D1620] transition-transform duration-150 ease-out"
+      >
+        {children}
+      </div>
+    </div>
+  );
+};
+
 export const MobileView: React.FC<MobileViewProps> = ({
   inboxCount,
+  inventory = [],
   shoppingList,
   activePlanned,
   checkedSteps,
   selectedStores,
+  todayIso = REFERENCE_TODAY_ISO,
+  calendarDays = [],
+  cookedComponents = [],
+  expiryNotifications = DEFAULT_EXPIRY_NOTIFICATIONS,
   serverMode = false,
+  syncingNow = false,
+  onRefresh,
   onUploadScanFiles,
   onStageScan,
+  onUpdateInventoryItems,
   onToggleShopping,
+  onAddShoppingItem,
   onToggleStep,
   onMarkCooked,
   onSwitchToDesktop,
+  onUpdateExpiryNotifications,
   onLookupBarcode,
   onAddFromBarcode,
   equipmentKeys = [],
   onIdentifyAppliance,
   onSaveAppliance,
+  linkedDeviceCount = 0,
+  syncConnected = false,
+  onOpenLinkedDevices,
 }) => {
   const storeOptions = selectedStores && selectedStores.length > 0 ? selectedStores : DEFAULT_STORES;
   const [tab, setTab] = useState<MobileTab>('camera');
@@ -115,6 +236,70 @@ export const MobileView: React.FC<MobileViewProps> = ({
   const [previewIdx, setPreviewIdx] = useState(0);
   const [barcodeOpen, setBarcodeOpen] = useState(false);
   const [applianceOpen, setApplianceOpen] = useState(false);
+  const [wakeLockActive, setWakeLockActive] = useState(false);
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
+
+  // Pull-to-refresh state
+  const pullStartYRef = useRef<number | null>(null);
+  const [pullDistance, setPullDistance] = useState(0);
+  const [pullRefreshing, setPullRefreshing] = useState(false);
+
+  // Mobile Vorrat & Einkauf controls
+  const [invSearch, setInvSearch] = useState('');
+  const [invFeedback, setInvFeedback] = useState('');
+  const [quickShopName, setQuickShopName] = useState('');
+  const [quickShopStore, setQuickShopStore] = useState(storeOptions[0] ?? 'Beliebig');
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>(() =>
+    getNotificationPermission()
+  );
+
+  useEffect(() => {
+    if (tab !== 'cook' && wakeLockRef.current) {
+      void wakeLockRef.current.release().catch(() => {});
+      wakeLockRef.current = null;
+      setWakeLockActive(false);
+    }
+  }, [tab]);
+
+  useEffect(() => {
+    return () => {
+      if (wakeLockRef.current) {
+        void wakeLockRef.current.release().catch(() => {});
+        wakeLockRef.current = null;
+      }
+    };
+  }, []);
+
+  async function toggleMobileWakeLock() {
+    if (wakeLockActive && wakeLockRef.current) {
+      await wakeLockRef.current.release().catch(() => {});
+      wakeLockRef.current = null;
+      setWakeLockActive(false);
+      return;
+    }
+    try {
+      const nav = navigator as Navigator & {
+        wakeLock?: {
+          request: (
+            type: 'screen'
+          ) => Promise<{ release: () => Promise<void>; addEventListener?: (ev: string, cb: () => void) => void }>;
+        };
+      };
+      if (!nav.wakeLock?.request) {
+        setFeedback({ tone: 'info', text: 'Display-Wachhalten wird von diesem Browser nicht unterstützt.' });
+        return;
+      }
+      const sentinel = await nav.wakeLock.request('screen');
+      sentinel.addEventListener?.('release', () => {
+        wakeLockRef.current = null;
+        setWakeLockActive(false);
+      });
+      wakeLockRef.current = sentinel;
+      setWakeLockActive(true);
+    } catch {
+      setFeedback({ tone: 'err', text: 'Display konnte nicht wachgehalten werden.' });
+    }
+  }
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -129,6 +314,28 @@ export const MobileView: React.FC<MobileViewProps> = ({
   const selectedShot = useMemo(
     () => (selectedShotId ? queue.find((q) => q.id === selectedShotId) ?? null : null),
     [queue, selectedShotId]
+  );
+
+  const sortedInventory = useMemo(() => {
+    const q = invSearch.trim().toLowerCase();
+    const filtered = q
+      ? inventory.filter((it) => `${it.name} ${it.category} ${it.store ?? ''}`.toLowerCase().includes(q))
+      : inventory;
+    const rank = (s: InventoryItem['status']) =>
+      s === 'Kritisch (1-2 Tage)' ? 0 : s === 'Bald (diese Woche)' ? 1 : 2;
+    return [...filtered].sort(
+      (a, b) => rank(a.status) - rank(b.status) || (a.expiresAt || '9999').localeCompare(b.expiresAt || '9999')
+    );
+  }, [inventory, invSearch]);
+
+  const urgentCount = useMemo(
+    () => inventory.filter((it) => it.status === 'Kritisch (1-2 Tage)').length,
+    [inventory]
+  );
+
+  const expiryAlertSummary = useMemo(
+    () => buildExpiryAlertSummary(inventory, calendarDays, cookedComponents, todayIso, expiryNotifications),
+    [inventory, calendarDays, cookedComponents, todayIso, expiryNotifications]
   );
 
   const stopCamera = useCallback(() => {
@@ -190,7 +397,6 @@ export const MobileView: React.FC<MobileViewProps> = ({
     }
   }, [isSecure, stopCamera]);
 
-  // Keep camera active only on the Camera tab and not covered by a scanner modal
   useEffect(() => {
     if (tab !== 'camera' || barcodeOpen || applianceOpen) {
       stopCamera();
@@ -205,7 +411,6 @@ export const MobileView: React.FC<MobileViewProps> = ({
     return () => stopCamera();
   }, [tab, barcodeOpen, applianceOpen, isSecure, startCamera, stopCamera]);
 
-  // Re-bind portrait constraints when the phone actually rotates screen orientation
   useEffect(() => {
     if (tab !== 'camera' || cameraState !== 'active') return;
     const onOrientChange = () => {
@@ -217,7 +422,6 @@ export const MobileView: React.FC<MobileViewProps> = ({
     };
   }, [tab, cameraState, startCamera]);
 
-  // Revoke object URLs on unmount
   useEffect(() => {
     return () => {
       for (const shot of queueRef.current) {
@@ -225,6 +429,16 @@ export const MobileView: React.FC<MobileViewProps> = ({
       }
     };
   }, []);
+
+  async function triggerRefresh() {
+    if (!onRefresh || pullRefreshing) return;
+    setPullRefreshing(true);
+    try {
+      await onRefresh();
+    } finally {
+      setPullRefreshing(false);
+    }
+  }
 
   async function handleCaptureLiveFrame() {
     if (cameraState !== 'active' || !videoRef.current) {
@@ -349,7 +563,6 @@ export const MobileView: React.FC<MobileViewProps> = ({
         return;
       }
 
-      // Preview-mode heuristic classification
       const guessed = classifyPreviewScan(first.file.name, first.width, first.height, storeHint);
       const sample = SAMPLE_SCANS[guessed.scanType]();
       const suffix = files.length > 1 ? ` (+${files.length - 1} weitere)` : '';
@@ -405,6 +618,34 @@ export const MobileView: React.FC<MobileViewProps> = ({
     });
   }
 
+  function handleConsumeOneMobile(item: InventoryItem) {
+    if (!onUpdateInventoryItems) return;
+    onUpdateInventoryItems((prev) =>
+      prev.flatMap((it) => {
+        if (it.id !== item.id) return [it];
+        const next = consumeOneUnit(it, todayIso);
+        return next ? [next] : [];
+      })
+    );
+    setInvFeedback(`${item.name}: 1 Einheit verbraucht.`);
+  }
+
+  function handleOpenPackMobile(item: InventoryItem) {
+    if (!onUpdateInventoryItems) return;
+    onUpdateInventoryItems((prev) =>
+      prev.map((it) => {
+        if (it.id !== item.id) return it;
+        const m = computeStockMetrics(it);
+        return openSealedPack(it, todayIso, {
+          initialFillPercent: m.sealedCount > 0 ? 100 : undefined,
+          shelfLifeAfterOpenDays:
+            m.stock.shelfLifeAfterOpenDays ?? (suggestShelfLifeAfterOpen(it.name, it.category) || 4),
+        });
+      })
+    );
+    setInvFeedback(`${item.name}: als angebrochen markiert.`);
+  }
+
   const effectiveBarcodeLookup = useCallback(
     async (ean: string) => {
       if (onLookupBarcode) return onLookupBarcode(ean);
@@ -423,27 +664,109 @@ export const MobileView: React.FC<MobileViewProps> = ({
     });
   };
 
+  async function handleToggleExpiryPush(enable: boolean) {
+    if (!onUpdateExpiryNotifications) return;
+    if (enable && isNotificationSupported() && getNotificationPermission() === 'default') {
+      const res = await requestNotificationPermission();
+      setNotifPerm(res);
+      if (res !== 'granted') {
+        setFeedback({ tone: 'info', text: 'Bitte erlaube Benachrichtigungen im Browser für Ablauf-Hinweise.' });
+        return;
+      }
+    }
+    onUpdateExpiryNotifications({ enabled: enable });
+  }
+
   return (
-    <div className="min-h-[100svh] bg-[#120F14] text-[#F5EFF3] pb-24">
+    <div
+      className="min-h-[100svh] bg-[#120F14] text-[#F5EFF3] pb-24"
+      onTouchStart={(e) => {
+        if (typeof window !== 'undefined' && window.scrollY <= 4) {
+          pullStartYRef.current = e.touches[0].clientY;
+        }
+      }}
+      onTouchMove={(e) => {
+        if (pullStartYRef.current === null) return;
+        const dy = e.touches[0].clientY - pullStartYRef.current;
+        if (dy > 0 && (typeof window === 'undefined' || window.scrollY <= 4)) {
+          setPullDistance(Math.min(84, Math.round(dy * 0.55)));
+        } else {
+          setPullDistance(0);
+        }
+      }}
+      onTouchEnd={() => {
+        if (pullDistance >= 54) {
+          void triggerRefresh();
+        }
+        pullStartYRef.current = null;
+        setPullDistance(0);
+      }}
+    >
+      {(pullDistance > 14 || pullRefreshing) && (
+        <div
+          role="status"
+          className="max-w-md mx-auto px-4 pt-2 text-center text-xs text-[#DE6B9C] flex items-center justify-center gap-1.5"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${pullRefreshing ? 'animate-spin' : ''}`} />
+          <span>
+            {pullRefreshing
+              ? 'Aktualisiere Vorrat & Einkauf …'
+              : pullDistance >= 54
+                ? 'Zum Aktualisieren loslassen'
+                : 'Herunterziehen zum Aktualisieren'}
+          </span>
+        </div>
+      )}
+
       <div className="max-w-md mx-auto px-4 pt-3 space-y-3">
-        {/* Compact non-sticky top strip */}
-        <header className="flex items-center justify-between gap-2 h-11">
+        {/* Compact non-sticky top strip with >= 44px touch targets */}
+        <header className="flex items-center justify-between gap-2 min-h-[44px]">
           <div className="flex items-baseline gap-2 min-w-0">
             <span className="font-serif text-xl font-semibold tracking-tight text-[#F5EFF3]">
               SparKüche
             </span>
             {inboxCount > 0 && (
-              <span className="text-xs text-[#DE6B9C] tabular-nums">{inboxCount} in Inbox</span>
+              <span className="text-xs text-[#DE6B9C] tabular-nums">{inboxCount} Inbox</span>
             )}
           </div>
-          <button
-            type="button"
-            onClick={onSwitchToDesktop}
-            className="h-9 px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 shrink-0"
-          >
-            <Monitor className="w-3.5 h-3.5" />
-            PC-Ansicht
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <PWAInstallButton compact />
+            {onRefresh && (
+              <button
+                type="button"
+                onClick={() => void triggerRefresh()}
+                aria-label="Daten synchronisieren"
+                className="min-w-[44px] min-h-[44px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center"
+              >
+                <RefreshCw className={`w-4 h-4 ${pullRefreshing || syncingNow ? 'animate-spin text-[#DE6B9C]' : ''}`} />
+              </button>
+            )}
+            {onOpenLinkedDevices && (
+              <button
+                type="button"
+                onClick={onOpenLinkedDevices}
+                aria-label="Verknüpfte Geräte öffnen"
+                className="min-h-[44px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5"
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${syncConnected ? 'bg-[#6EC494]' : 'bg-[#7F6E7B]'}`}
+                />
+                <Link2 className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                {linkedDeviceCount > 0 && (
+                  <span className="tabular-nums text-[11px]">{linkedDeviceCount}</span>
+                )}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onSwitchToDesktop()}
+              aria-label="Zur PC-Ansicht wechseln"
+              className="min-h-[44px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 shrink-0"
+            >
+              <Monitor className="w-3.5 h-3.5" />
+              PC
+            </button>
+          </div>
         </header>
 
         {tab === 'camera' && (
@@ -473,7 +796,6 @@ export const MobileView: React.FC<MobileViewProps> = ({
                 />
               )}
 
-              {/* Subtle viewfinder framing brackets when live */}
               {!selectedShot && cameraState === 'active' && (
                 <div className="pointer-events-none absolute inset-6">
                   <span className="absolute top-0 left-0 w-5 h-5 border-t-2 border-l-2 border-[#F5EFF3]/55 rounded-tl-sm" />
@@ -483,7 +805,6 @@ export const MobileView: React.FC<MobileViewProps> = ({
                 </div>
               )}
 
-              {/* Fallback vertical canvas when live preview cannot run (e.g. plain LAN HTTP) */}
               {!selectedShot && cameraState !== 'active' && (
                 <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center gap-3">
                   <div className="w-14 h-14 rounded-full bg-[#241B28] border border-[#F5EFF3]/12 flex items-center justify-center">
@@ -505,7 +826,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
                     <button
                       type="button"
                       onClick={() => void startCamera()}
-                      className="h-10 px-4 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 text-xs font-medium text-[#F5EFF3]"
+                      className="min-h-[44px] px-4 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 text-xs font-medium text-[#F5EFF3]"
                     >
                       Erneut verbinden
                     </button>
@@ -513,16 +834,14 @@ export const MobileView: React.FC<MobileViewProps> = ({
                 </div>
               )}
 
-              {/* Gentle shutter flash */}
               {flashActive && <div className="pointer-events-none absolute inset-0 bg-white/60" />}
 
-              {/* Top overlay bar: back-to-live (when inspecting shot) & barcode trigger */}
               <div className="absolute inset-x-3 top-3 flex items-center justify-between gap-2">
                 {selectedShot ? (
                   <button
                     type="button"
                     onClick={() => setSelectedShotId(null)}
-                    className="h-10 px-3 rounded-lg bg-black/70 border border-[#F5EFF3]/20 text-xs font-medium text-[#F5EFF3]"
+                    className="min-h-[44px] px-3 rounded-lg bg-black/70 border border-[#F5EFF3]/20 text-xs font-medium text-[#F5EFF3]"
                   >
                     Zur Kamera
                   </button>
@@ -538,7 +857,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setApplianceOpen(true)}
-                    className="h-10 px-2.5 rounded-lg bg-black/70 border border-[#F5EFF3]/20 hover:border-[#C94B82]/70 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5"
+                    className="min-h-[44px] px-2.5 rounded-lg bg-black/70 border border-[#F5EFF3]/20 hover:border-[#C94B82]/70 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5"
                   >
                     <Wrench className="w-3.5 h-3.5 text-[#DE6B9C]" />
                     Gerät
@@ -546,7 +865,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setBarcodeOpen(true)}
-                    className="h-10 px-2.5 rounded-lg bg-black/70 border border-[#F5EFF3]/20 hover:border-[#C94B82]/70 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5"
+                    className="min-h-[44px] px-2.5 rounded-lg bg-black/70 border border-[#F5EFF3]/20 hover:border-[#C94B82]/70 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5"
                   >
                     <ScanBarcode className="w-4 h-4 text-[#DE6B9C]" />
                     Barcode
@@ -555,7 +874,6 @@ export const MobileView: React.FC<MobileViewProps> = ({
               </div>
             </div>
 
-            {/* Queued multi-shot vertical thumbnail tray (ideal for long receipts) */}
             {queue.length > 0 && (
               <div className="space-y-2.5">
                 <div className="flex items-center gap-2 overflow-x-auto py-1">
@@ -582,9 +900,9 @@ export const MobileView: React.FC<MobileViewProps> = ({
                           type="button"
                           onClick={() => removeShot(shot.id)}
                           aria-label={`Aufnahme ${idx + 1} entfernen`}
-                          className="absolute -top-1.5 -right-1.5 w-6 h-6 rounded-full bg-[#161119] border border-[#F5EFF3]/25 inline-flex items-center justify-center text-[#F5EFF3]"
+                          className="absolute -top-1.5 -right-1.5 w-7 h-7 rounded-full bg-[#161119] border border-[#F5EFF3]/25 inline-flex items-center justify-center text-[#F5EFF3]"
                         >
-                          <X className="w-3 h-3" />
+                          <X className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     );
@@ -595,7 +913,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
                   type="button"
                   disabled={uploading}
                   onClick={() => void handleSendQueue()}
-                  className="w-full h-12 rounded-xl bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-60 text-sm font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-2"
+                  className="w-full min-h-[48px] rounded-xl bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-60 text-sm font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-2"
                 >
                   {uploading ? (
                     <>
@@ -612,7 +930,6 @@ export const MobileView: React.FC<MobileViewProps> = ({
               </div>
             )}
 
-            {/* Status feedback */}
             {feedback && (
               <p
                 role={feedback.tone === 'err' ? 'alert' : 'status'}
@@ -628,7 +945,6 @@ export const MobileView: React.FC<MobileViewProps> = ({
               </p>
             )}
 
-            {/* Hidden rear-camera file input */}
             <input
               ref={nativeInputRef}
               type="file"
@@ -642,7 +958,6 @@ export const MobileView: React.FC<MobileViewProps> = ({
               }}
             />
 
-            {/* One-handed thumb-zone shutter controls */}
             <div className="pt-1 pb-1 flex items-center justify-center gap-8">
               <button
                 type="button"
@@ -678,10 +993,9 @@ export const MobileView: React.FC<MobileViewProps> = ({
               </button>
             </div>
 
-            {/* Quiet optional controls */}
             <div className="pt-2 flex flex-col items-center gap-2">
               <details className="w-full rounded-xl bg-[#1D1620] border border-[#F5EFF3]/[0.08] px-3.5 py-2.5">
-                <summary className="text-xs text-[#A896A3] cursor-pointer select-none flex items-center justify-between">
+                <summary className="text-xs text-[#A896A3] cursor-pointer select-none flex items-center justify-between min-h-[32px]">
                   <span>Markt optional vorgeben</span>
                   <span className="text-[#CFC1CB]">{storeHint || 'Automatisch'}</span>
                 </summary>
@@ -709,13 +1023,130 @@ export const MobileView: React.FC<MobileViewProps> = ({
                 <button
                   type="button"
                   onClick={handlePreviewDemoShot}
-                  className="text-xs text-[#A896A3] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 py-1"
+                  className="min-h-[44px] px-3 text-xs text-[#A896A3] hover:text-[#F5EFF3] inline-flex items-center gap-1.5"
                 >
                   <Sparkles className="w-3.5 h-3.5 text-[#DE6B9C]" />
                   Beispiel-Aufnahme automatisch testen
                 </button>
               )}
             </div>
+          </section>
+        )}
+
+        {tab === 'inventory' && (
+          <section className="space-y-3" aria-label="Mobiler Vorrat">
+            <div className="flex items-baseline justify-between gap-2">
+              <h1 className="font-serif text-2xl font-medium text-[#F5EFF3]">Vorrat</h1>
+              <span className="text-xs text-[#A896A3] tabular-nums">
+                {inventory.length} Artikel{urgentCount > 0 ? ` · ${urgentCount} kritisch` : ''}
+              </span>
+            </div>
+
+            <input
+              type="search"
+              value={invSearch}
+              onChange={(e) => setInvSearch(e.target.value)}
+              placeholder="Vorrat durchsuchen …"
+              aria-label="Vorrat durchsuchen"
+              className="w-full min-h-[44px] rounded-xl bg-[#1D1620] border border-[#F5EFF3]/12 px-3.5 text-sm text-[#F5EFF3] placeholder:text-[#A896A3]"
+            />
+
+            <p className="text-[11px] text-[#A896A3]">
+              Tipp: Links wischen = −1 verbraucht · Rechts wischen = Anbruch
+            </p>
+
+            {invFeedback && (
+              <div
+                role="status"
+                className="rounded-lg bg-[#6EC494]/12 border border-[#6EC494]/35 px-3 py-2 text-xs text-[#6EC494] flex items-center justify-between gap-2"
+              >
+                <span>{invFeedback}</span>
+                <button
+                  type="button"
+                  onClick={() => setInvFeedback('')}
+                  aria-label="Hinweis schließen"
+                  className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {sortedInventory.length === 0 ? (
+              <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-6 text-center text-sm text-[#CFC1CB]">
+                Keine passenden Artikel gefunden.
+              </div>
+            ) : (
+              <ul className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07] overflow-hidden">
+                {sortedInventory.map((item) => {
+                  const expiry = formatExpiryLabel(item.expiresAt, todayIso);
+                  const m = computeStockMetrics(item);
+                  return (
+                    <li key={item.id}>
+                      <SwipeRow
+                        leftHint="−1 Verbraucht"
+                        rightHint="Anbruch"
+                        onSwipeLeft={onUpdateInventoryItems ? () => handleConsumeOneMobile(item) : undefined}
+                        onSwipeRight={onUpdateInventoryItems ? () => handleOpenPackMobile(item) : undefined}
+                      >
+                        <div className="px-3.5 py-2.5 flex items-center gap-3 min-h-[60px]">
+                          <ProductGlyph
+                            iconKey={item.iconKey}
+                            customImageDataUrl={item.customImageDataUrl}
+                            size="sm"
+                            label={item.name}
+                            amount={item.amount}
+                            zoomable
+                          />
+                          <div className="flex-1 min-w-0">
+                            <p className="text-sm font-medium text-[#F5EFF3] truncate">{item.name}</p>
+                            <p className="text-xs text-[#A896A3] truncate tabular-nums">
+                              {item.quantity} × {item.amount || 'Stk.'} ·{' '}
+                              <span
+                                className={
+                                  expiry.tone === 'urgent'
+                                    ? 'text-[#E66A6A] font-medium'
+                                    : expiry.tone === 'soon'
+                                      ? 'text-[#E4B45C]'
+                                      : 'text-[#CFC1CB]'
+                                }
+                              >
+                                {expiry.text}
+                              </span>
+                            </p>
+                            {m.hasOpened && (
+                              <p className="text-[11px] text-[#DE6B9C] tabular-nums">
+                                {m.openCount} angebrochen · {m.sealedCount} ungeöffnet
+                              </p>
+                            )}
+                          </div>
+                          {onUpdateInventoryItems && (
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenPackMobile(item)}
+                                aria-label={`${item.name} als angebrochen markieren`}
+                                className="min-w-[44px] min-h-[44px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center"
+                              >
+                                <PackageOpen className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleConsumeOneMobile(item)}
+                                aria-label={`${item.name} 1 Einheit verbrauchen`}
+                                className="min-w-[44px] min-h-[44px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-[#DE6B9C] hover:border-[#C94B82]/50 inline-flex items-center justify-center"
+                              >
+                                <Minus className="w-4 h-4" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </SwipeRow>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </section>
         )}
 
@@ -726,36 +1157,85 @@ export const MobileView: React.FC<MobileViewProps> = ({
               <span className="text-xs text-[#A896A3] tabular-nums">{openShopping.length} offen</span>
             </div>
 
+            {onAddShoppingItem && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!quickShopName.trim()) return;
+                  onAddShoppingItem(quickShopName.trim(), quickShopStore);
+                  setQuickShopName('');
+                }}
+                className="flex gap-2"
+              >
+                <input
+                  type="text"
+                  value={quickShopName}
+                  onChange={(e) => setQuickShopName(e.target.value)}
+                  placeholder="Schnell ergänzen (z. B. Hafermilch)"
+                  aria-label="Artikel zur Einkaufsliste hinzufügen"
+                  className="flex-1 min-h-[44px] rounded-xl bg-[#1D1620] border border-[#F5EFF3]/12 px-3 text-sm text-[#F5EFF3] placeholder:text-[#A896A3]"
+                />
+                <select
+                  aria-label="Markt auswählen"
+                  value={quickShopStore}
+                  onChange={(e) => setQuickShopStore(e.target.value)}
+                  className="min-h-[44px] rounded-xl bg-[#1D1620] border border-[#F5EFF3]/12 px-2 text-xs text-[#CFC1CB] max-w-[100px]"
+                >
+                  {storeOptions.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                  <option value="Beliebig">Beliebig</option>
+                </select>
+                <button
+                  type="submit"
+                  aria-label="Hinzufügen"
+                  className="min-w-[44px] min-h-[44px] rounded-xl bg-[#C94B82] hover:bg-[#d65a90] text-[#F5EFF3] inline-flex items-center justify-center"
+                >
+                  <Plus className="w-5 h-5" />
+                </button>
+              </form>
+            )}
+
             {openShopping.length === 0 ? (
               <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-6 text-center text-sm text-[#CFC1CB]">
                 Alles erledigt — keine offenen Artikel.
               </div>
             ) : (
-              <ul className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07] overflow-hidden">
-                {openShopping.map((item) => (
-                  <li key={item.id}>
-                    <button
-                      type="button"
-                      onClick={() => onToggleShopping(item.id)}
-                      className="w-full min-h-[54px] px-4 py-3 flex items-center gap-3 text-left active:bg-[#241B28]"
-                    >
-                      <span className="w-5 h-5 rounded-md border border-[#F5EFF3]/30 shrink-0" />
-                      <div className="flex-1 min-w-0">
-                        <p className="text-sm font-medium text-[#F5EFF3] truncate">{item.item}</p>
-                        <p className="text-xs text-[#A896A3] truncate">
-                          {item.offerStore || item.store}
-                          {item.note ? ` · ${item.note}` : ''}
-                        </p>
-                      </div>
-                      {typeof item.offerPrice === 'number' && (
-                        <span className="text-xs font-semibold text-[#6EC494] tabular-nums shrink-0">
-                          {item.offerPrice.toFixed(2).replace('.', ',')} €
-                        </span>
-                      )}
-                    </button>
-                  </li>
-                ))}
-              </ul>
+              <div className="space-y-1.5">
+                <p className="text-[11px] text-[#A896A3]">Tippen oder rechts wischen zum Abhaken</p>
+                <ul className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07] overflow-hidden">
+                  {openShopping.map((item) => (
+                    <li key={item.id}>
+                      <SwipeRow
+                        rightHint="Erledigt ✓"
+                        onSwipeRight={() => onToggleShopping(item.id)}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onToggleShopping(item.id)}
+                          className="w-full min-h-[54px] px-4 py-3 flex items-center gap-3 text-left active:bg-[#241B28]"
+                        >
+                          <span className="w-5 h-5 rounded-md border border-[#F5EFF3]/30 shrink-0" />
+                          <div className="flex-1 min-w-0">
+                            <p className="text-sm font-medium text-[#F5EFF3] truncate">{item.item}</p>
+                            <p className="text-xs text-[#A896A3] truncate">
+                              {item.offerStore || item.store}
+                              {item.note ? ` · ${item.note}` : ''}
+                            </p>
+                          </div>
+                          {typeof item.offerPrice === 'number' && (
+                            <span className="text-xs font-semibold text-[#6EC494] tabular-nums shrink-0">
+                              {item.offerPrice.toFixed(2).replace('.', ',')} €
+                            </span>
+                          )}
+                        </button>
+                      </SwipeRow>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
 
             {doneShopping.length > 0 && (
@@ -788,18 +1268,33 @@ export const MobileView: React.FC<MobileViewProps> = ({
               <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-6 text-center space-y-2">
                 <p className="font-serif text-lg text-[#F5EFF3]">Kein Gericht geplant</p>
                 <p className="text-xs text-[#A896A3]">
-                  Wähle am PC ein Rezept unter Kochen aus — es erscheint hier sofort Schritt für Schritt.
+                  Wähle ein Rezept unter Kochen aus — es erscheint hier sofort Schritt für Schritt.
                 </p>
               </div>
             ) : (
               <>
-                <div>
-                  <h1 className="font-serif text-2xl font-medium text-[#F5EFF3]">
-                    {activePlanned.recipe.title}
-                  </h1>
-                  <p className="mt-1 text-xs text-[#A896A3] tabular-nums">
-                    {activePlanned.recipe.prepTime} · {activePlanned.recipe.servings} Portionen
-                  </p>
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h1 className="font-serif text-2xl font-medium text-[#F5EFF3]">
+                      {activePlanned.recipe.title}
+                    </h1>
+                    <p className="mt-1 text-xs text-[#A896A3] tabular-nums">
+                      {activePlanned.recipe.prepTime} · {activePlanned.recipe.servings} Portionen
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void toggleMobileWakeLock()}
+                    aria-pressed={wakeLockActive}
+                    className={`min-h-[44px] px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 shrink-0 ${
+                      wakeLockActive
+                        ? 'bg-[#6D214F]/45 border-[#C94B82] text-[#F5EFF3]'
+                        : 'bg-[#1D1620] border-[#F5EFF3]/15 text-[#CFC1CB]'
+                    }`}
+                  >
+                    <Sun className={`w-3.5 h-3.5 ${wakeLockActive ? 'text-[#E4B45C]' : 'text-[#A896A3]'}`} />
+                    {wakeLockActive ? 'Wach' : 'Display an'}
+                  </button>
                 </div>
 
                 <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-2">
@@ -846,7 +1341,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onMarkCooked(activePlanned)}
-                  className="w-full h-12 rounded-xl bg-[#C94B82] hover:bg-[#d65a90] text-sm font-semibold text-[#F5EFF3]"
+                  className="w-full min-h-[48px] rounded-xl bg-[#C94B82] hover:bg-[#d65a90] text-sm font-semibold text-[#F5EFF3]"
                 >
                   Als gekocht abhaken
                 </button>
@@ -854,19 +1349,146 @@ export const MobileView: React.FC<MobileViewProps> = ({
             )}
           </section>
         )}
+
+        {tab === 'more' && (
+          <section className="space-y-4" aria-label="Weitere Funktionen & Geräte">
+            <h1 className="font-serif text-2xl font-medium text-[#F5EFF3]">Mehr &amp; Sync</h1>
+
+            <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-sm font-semibold text-[#F5EFF3]">Verknüpfte Geräte &amp; Live-Sync</p>
+                  <p className="text-xs text-[#A896A3] mt-0.5">
+                    {syncConnected
+                      ? `${linkedDeviceCount} Gerät(e) im Haushalt verbunden`
+                      : 'Mit Kopplungscode blitzschnell zwischen Handy und PC synchronisieren'}
+                  </p>
+                </div>
+                <span
+                  className={`h-2.5 w-2.5 rounded-full shrink-0 ${
+                    syncConnected ? 'bg-[#6EC494]' : 'bg-[#7F6E7B]'
+                  }`}
+                />
+              </div>
+              {onOpenLinkedDevices && (
+                <button
+                  type="button"
+                  onClick={onOpenLinkedDevices}
+                  className="w-full min-h-[44px] rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-2"
+                >
+                  <Link2 className="w-4 h-4" />
+                  Geräte &amp; Sync öffnen
+                </button>
+              )}
+            </div>
+
+            <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5">
+                    <Bell className="w-4 h-4 text-[#DE6B9C]" />
+                    Ablauf-Erinnerungen
+                  </p>
+                  <p className="text-xs text-[#A896A3] mt-0.5">
+                    {expiryAlertSummary.count > 0
+                      ? `${expiryAlertSummary.count} aktuelle Hinweise (MHD & Auftauen)`
+                      : 'Aktuell alles frisch — keine dringenden Abläufe'}
+                  </p>
+                </div>
+                {onUpdateExpiryNotifications && (
+                  <button
+                    type="button"
+                    aria-pressed={Boolean(expiryNotifications?.enabled)}
+                    onClick={() => void handleToggleExpiryPush(!expiryNotifications?.enabled)}
+                    className={`min-h-[44px] px-3 rounded-lg border text-xs font-semibold shrink-0 ${
+                      expiryNotifications?.enabled
+                        ? 'bg-[#6EC494]/18 border-[#6EC494]/50 text-[#6EC494]'
+                        : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                    }`}
+                  >
+                    {expiryNotifications?.enabled ? 'Aktiv' : 'Aktivieren'}
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  const perm = await requestNotificationPermission();
+                  setNotifPerm(perm);
+                  if (perm === 'granted') {
+                    sendBrowserNotification(
+                      expiryAlertSummary.title,
+                      expiryAlertSummary.body,
+                      `test-${Date.now()}`
+                    );
+                    setFeedback({ tone: 'ok', text: 'Test-Benachrichtigung gesendet.' });
+                  } else {
+                    setFeedback({
+                      tone: 'info',
+                      text: `Mitteilungsstatus: ${perm === 'unsupported' ? 'Nicht unterstützt' : 'Bitte im Browser erlauben'}.`,
+                    });
+                  }
+                }}
+                className="w-full min-h-[44px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3]"
+              >
+                Test-Benachrichtigung senden ({notifPerm === 'granted' ? 'erlaubt' : 'prüfen'})
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-2">
+              <p className="text-xs font-semibold text-[#CFC1CB]">Direkt zur PC-Ansicht wechseln</p>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => onSwitchToDesktop('kalender')}
+                  className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-2"
+                >
+                  <CalendarDays className="w-4 h-4 text-[#DE6B9C]" />
+                  Kalender-Sync
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSwitchToDesktop('einstellungen')}
+                  className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-2"
+                >
+                  <ShieldCheck className="w-4 h-4 text-[#6EC494]" />
+                  Backups &amp; VPN
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSwitchToDesktop('angebote')}
+                  className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-2"
+                >
+                  <Sparkles className="w-4 h-4 text-[#DE6B9C]" />
+                  Angebote
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSwitchToDesktop('budget')}
+                  className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-2"
+                >
+                  <Monitor className="w-4 h-4 text-[#CFC1CB]" />
+                  Spar-Statistik
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
       </div>
 
-      {/* Fixed one-handed bottom thumb navigation bar (64px height) */}
+      {/* Fixed one-handed 5-tab bottom navigation bar (>= 44px touch targets) */}
       <nav
         aria-label="Handy-Navigation"
         className="fixed inset-x-0 bottom-0 z-30 h-16 bg-[#161119]/95 backdrop-blur-md border-t border-[#F5EFF3]/12"
       >
-        <div className="max-w-md mx-auto h-full grid grid-cols-3">
+        <div className="max-w-md mx-auto h-full grid grid-cols-5">
           {(
             [
               { key: 'camera', label: 'Kamera', icon: Camera, count: 0 },
+              { key: 'inventory', label: 'Vorrat', icon: Package, count: urgentCount },
               { key: 'shopping', label: 'Einkauf', icon: ShoppingCart, count: openShopping.length },
               { key: 'cook', label: 'Kochen', icon: ChefHat, count: activePlanned ? 1 : 0 },
+              { key: 'more', label: 'Mehr', icon: Menu, count: 0 },
             ] as const
           ).map(({ key, label, icon: Icon, count }) => {
             const active = tab === key;
@@ -876,12 +1498,12 @@ export const MobileView: React.FC<MobileViewProps> = ({
                 type="button"
                 onClick={() => setTab(key)}
                 aria-current={active ? 'page' : undefined}
-                className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors ${
+                className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
                   active ? 'text-[#DE6B9C]' : 'text-[#A896A3] hover:text-[#F5EFF3]'
                 }`}
               >
                 <Icon className="w-5 h-5" />
-                <span className="tabular-nums">
+                <span className="tabular-nums truncate max-w-full px-0.5">
                   {label}
                   {count > 0 ? ` (${count})` : ''}
                 </span>
@@ -891,7 +1513,6 @@ export const MobileView: React.FC<MobileViewProps> = ({
         </div>
       </nav>
 
-      {/* Portrait one-handed Barcode Scanner */}
       <BarcodeScannerModal
         open={barcodeOpen}
         mode="add"
@@ -903,7 +1524,6 @@ export const MobileView: React.FC<MobileViewProps> = ({
         onConfirm={handleBarcodeConfirm}
       />
 
-      {/* Portrait one-handed Appliance Photo Scanner */}
       <ApplianceIdentifyModal
         open={applianceOpen}
         serverMode={serverMode}

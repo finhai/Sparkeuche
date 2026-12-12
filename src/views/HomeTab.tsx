@@ -5,8 +5,11 @@ import {
   Check,
   ChefHat,
   Copy,
+  Eye,
+  EyeOff,
   Inbox,
   Minus,
+  PiggyBank,
   ShoppingBag,
   Smartphone,
   Snowflake,
@@ -14,6 +17,7 @@ import {
 } from 'lucide-react';
 import { PreferenceSuggestionCard } from '../components/PreferenceSuggestionCard';
 import { ProductGlyph } from '../components/ProductGlyph';
+import { computeMonthlyAnalytics, computeQuarterlyAnalytics, getQuarterFromMonth } from '../lib/analytics';
 import {
   formatEur,
   rankRescueRecipes,
@@ -32,6 +36,7 @@ import type {
   PlannedRecipe,
   PreferenceSuggestion,
   RecipeCard,
+  SavingsEntry,
   ShoppingItem,
   StagedScanEntry,
   TabKey,
@@ -55,6 +60,7 @@ interface HomeTabProps {
   activePlanned: PlannedRecipe | null;
   calendarDays?: CalendarDayEntry[];
   cookedComponents?: CookedComponent[];
+  savingsLog?: SavingsEntry[];
   recipeCatalog: RecipeCard[];
   excludedRules: ExcludedRule[];
   preferences: UserPreferences;
@@ -66,6 +72,7 @@ interface HomeTabProps {
   onSwitchToMobile: () => void;
   onConsumeOne: (item: InventoryItem) => void;
   onPlanRecipe: (recipe: RecipeCard) => void;
+  onTogglePrivacyMask?: () => void;
   preferenceSuggestions?: PreferenceSuggestion[];
   onRespondSuggestion?: (id: string, action: 'accept' | 'snooze' | 'dismiss') => void;
 }
@@ -117,6 +124,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   activePlanned,
   calendarDays = [],
   cookedComponents = [],
+  savingsLog = [],
   recipeCatalog,
   excludedRules,
   preferences,
@@ -128,10 +136,40 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   onSwitchToMobile,
   onConsumeOne,
   onPlanRecipe,
+  onTogglePrivacyMask,
   preferenceSuggestions = [],
   onRespondSuggestion,
 }) => {
   const [copiedLink, setCopiedLink] = useState(false);
+  const maskAmounts = Boolean(preferences.privacy?.maskAmountsOnHome);
+  const formatMaybeMasked = (eur: number) => (maskAmounts ? '••• €' : formatEur(eur));
+
+  const activeMonth = todayIso.slice(0, 7);
+  const activeQuarter = getQuarterFromMonth(activeMonth);
+  const analyticsSeed = useMemo(
+    () => ({
+      budgetLimits: {
+        'Kochen & Grundnahrungsmittel': cookingBudgetLimit,
+        'Snacks, Süßes & Getränke': 0,
+        'Auswärts / Bäcker / Sonstiges': 0,
+        'Haushalt, Drogerie & Non-Food': 0,
+      },
+      expenses: [],
+      receipts: [],
+      cookedRecipes: [],
+      savingsLog,
+      preferences,
+    }),
+    [cookingBudgetLimit, savingsLog, preferences]
+  );
+  const monthlySavingsSummary = useMemo(
+    () => computeMonthlyAnalytics(analyticsSeed, activeMonth, todayIso),
+    [analyticsSeed, activeMonth, todayIso]
+  );
+  const quarterlySavingsSummary = useMemo(
+    () => computeQuarterlyAnalytics(analyticsSeed, activeQuarter.key, todayIso),
+    [analyticsSeed, activeQuarter.key, todayIso]
+  );
 
   const todayCalendar = useMemo(
     () => calendarDays.find((d) => d.dateIso === todayIso) ?? null,
@@ -320,6 +358,22 @@ export const HomeTab: React.FC<HomeTabProps> = ({
             Vorrat ({inventorySummary.total})
             <ArrowRight className="w-3.5 h-3.5 text-[#A896A3]" />
           </button>
+          {onTogglePrivacyMask && (
+            <button
+              type="button"
+              onClick={onTogglePrivacyMask}
+              title={maskAmounts ? 'Euro-Beträge einblenden' : 'Euro-Beträge auf Übersicht diskret verbergen'}
+              aria-label={maskAmounts ? 'Beträge einblenden' : 'Beträge diskret verbergen'}
+              className={`h-10 px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+                maskAmounts
+                  ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
+                  : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB] hover:text-[#F5EFF3]'
+              }`}
+            >
+              {maskAmounts ? <Eye className="w-3.5 h-3.5 text-[#DE6B9C]" /> : <EyeOff className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">{maskAmounts ? 'Diskret an' : 'Diskret'}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -458,7 +512,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
             {shoppingSummary.openCount === 0
               ? 'Nichts offen'
               : `${shoppingSummary.storeCount || 1} ${shoppingSummary.storeCount === 1 ? 'Markt' : 'Märkte'}${
-                  shoppingSummary.knownTotal > 0 ? ` · ca. ${formatEur(shoppingSummary.knownTotal)}` : ''
+                  shoppingSummary.knownTotal > 0 ? ` · ca. ${formatMaybeMasked(shoppingSummary.knownTotal)}` : ''
                 }`}
           </p>
         </button>
@@ -470,18 +524,53 @@ export const HomeTab: React.FC<HomeTabProps> = ({
         >
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs text-[#A896A3]">Restbudget Kochen</p>
-            <span className="text-[11px] text-[#A896A3] tabular-nums">{budgetRatio}% genutzt</span>
+            <span className="text-[11px] text-[#A896A3] tabular-nums">{maskAmounts ? '••%' : `${budgetRatio}% genutzt`}</span>
           </div>
           <p
             className={`mt-1.5 text-2xl sm:text-3xl font-semibold tracking-tight tabular-nums ${
               budgetOver ? 'text-[#E66A6A]' : 'text-[#F5EFF3]'
             }`}
           >
-            {formatEur(cookingPacing.monthRemaining)}
+            {formatMaybeMasked(cookingPacing.monthRemaining)}
           </p>
           <p className="mt-1 text-xs text-[#CFC1CB] tabular-nums">
-            Ziel {formatEur(cookingPacing.weeklyTarget)} / Woche · noch {cookingPacing.daysRemaining} Tage
+            Ziel {formatMaybeMasked(cookingPacing.weeklyTarget)} / Woche · noch {cookingPacing.daysRemaining} Tage
           </p>
+        </button>
+      </section>
+
+      {/* Monthly & Quarterly Savings Overview Strip */}
+      <section
+        aria-label="Ersparnis-Überblick"
+        className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 px-5 py-3.5 flex flex-wrap items-center justify-between gap-4"
+      >
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs">
+          <div className="inline-flex items-center gap-2">
+            <PiggyBank className="w-4 h-4 text-[#6EC494] shrink-0" />
+            <span className="text-[#A896A3]">Monat {activeMonth}:</span>
+            <span className="font-semibold text-[#6EC494] tabular-nums">
+              {formatMaybeMasked(monthlySavingsSummary.totalCombinedSavedEur)} gespart
+            </span>
+            {monthlySavingsSummary.savingsGoalEur > 0 && (
+              <span className="text-[#A896A3] tabular-nums">
+                ({monthlySavingsSummary.goalProgressPct} % von {formatMaybeMasked(monthlySavingsSummary.savingsGoalEur)})
+              </span>
+            )}
+          </div>
+          <div className="inline-flex items-center gap-2">
+            <span className="text-[#A896A3]">Quartal {activeQuarter.label}:</span>
+            <span className="font-semibold text-[#F5EFF3] tabular-nums">
+              {formatMaybeMasked(quarterlySavingsSummary.totalCombinedSavedEur)}
+            </span>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => onNavigate('budget')}
+          className="text-xs font-medium text-[#DE6B9C] hover:text-[#f08ab5] inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+        >
+          Monats- &amp; Quartalsbilanz
+          <ArrowRight className="w-3.5 h-3.5" />
         </button>
       </section>
 

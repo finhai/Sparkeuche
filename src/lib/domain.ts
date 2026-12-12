@@ -599,6 +599,96 @@ export function applyPackagingTagToName(name: string, packaging: PackagingKind):
   return label ? `${base} (${label})` : base;
 }
 
+export interface StudioProductPhoto {
+  stem: string;
+  label: string;
+  imageUrl: string;
+  packaging: KnownPackagingKind;
+  iconKey: string;
+  keywords: string[];
+}
+
+export const STUDIO_PRODUCT_PHOTOS: ReadonlyArray<StudioProductPhoto> = [
+  { stem: 'batteries_pack', label: 'Batterien & Akkus', imageUrl: '/product-photos/batteries_pack.jpg', packaging: 'bag', iconKey: 'electronics', keywords: ['batterie', 'akku', 'varta', 'duracell', 'kabel', 'elektronik'] },
+  { stem: 'bok_choy_fresh', label: 'Pak Choi / Chinakohl', imageUrl: '/product-photos/bok_choy_fresh.jpg', packaging: 'fresh', iconKey: 'greens', keywords: ['pak choi', 'bok choy', 'chinakohl', 'blattgemüse'] },
+  { stem: 'bread_loaf', label: 'Brot, Brötchen & Toast', imageUrl: '/product-photos/bread_loaf.jpg', packaging: 'bag', iconKey: 'bread', keywords: ['brot', 'brötchen', 'toast', 'baguette', 'ciabatta', 'semmel'] },
+  { stem: 'broccoli_fresh', label: 'Brokkoli & Kohl', imageUrl: '/product-photos/broccoli_fresh.jpg', packaging: 'fresh', iconKey: 'greens', keywords: ['brokkoli', 'blumenkohl', 'kohl', 'gemüse'] },
+  { stem: 'butter_block', label: 'Butter & Margarine', imageUrl: '/product-photos/butter_block.jpg', packaging: 'block', iconKey: 'butter', keywords: ['butter', 'margarine', 'ghee', 'butterschmalz', 'kerrygold'] },
+  { stem: 'carrots_fresh', label: 'Karotten & Möhren', imageUrl: '/product-photos/carrots_fresh.jpg', packaging: 'fresh', iconKey: 'carrot', keywords: ['karotte', 'möhre', 'suppengrün', 'pastinake'] },
+  { stem: 'cheese_wedge', label: 'Käse & Parmesan', imageUrl: '/product-photos/cheese_wedge.jpg', packaging: 'block', iconKey: 'cheese', keywords: ['käse', 'gouda', 'parmesan', 'mozzarella', 'feta', 'cheddar', 'halloumi'] },
+  { stem: 'chili_oil_bottle', label: 'Chiliöl & Crispy Chili', imageUrl: '/product-photos/chili_oil_bottle.jpg', packaging: 'bottle', iconKey: 'oil', keywords: ['chiliöl', 'lao gan ma', 'laoganma', 'würzöl'] },
+  { stem: 'chips_bag', label: 'Chips & Knabbereien', imageUrl: '/product-photos/chips_bag.jpg', packaging: 'bag', iconKey: 'snack', keywords: ['chips', 'nachos', 'popcorn', 'flips', 'cracker', 'nüsse'] },
+  { stem: 'chocolate_bar', label: 'Schokolade & Riegel', imageUrl: '/product-photos/chocolate_bar.jpg', packaging: 'bag', iconKey: 'snack', keywords: ['schokolade', 'riegel', 'praline', 'keks', 'cookie'] },
+  { stem: 'coconut_milk_can', label: 'Kokosmilch (Dose)', imageUrl: '/product-photos/coconut_milk_can.jpg', packaging: 'can', iconKey: 'milk', keywords: ['kokosmilch', 'kokoscreme', 'dose'] },
+  { stem: 'coffee_bag', label: 'Kaffee, Tee & Kakao', imageUrl: '/product-photos/coffee_bag.jpg', packaging: 'bag', iconKey: 'coffee', keywords: ['kaffee', 'espresso', 'tee', 'matcha', 'kakao'] },
+  { stem: 'cola_bottle', label: 'Getränke & Schorlen', imageUrl: '/product-photos/cola_bottle.jpg', packaging: 'bottle', iconKey: 'drink', keywords: ['cola', 'limo', 'saft', 'schorle', 'eistee', 'getränk', 'bier', 'wasser'] },
+  { stem: 'cream_cheese_cup', label: 'Frischkäse & Dips', imageUrl: '/product-photos/cream_cheese_cup.jpg', packaging: 'cup', iconKey: 'cream_dairy', keywords: ['frischkäse', 'hummus', 'tzatziki', 'mascarpone', 'ricotta', 'dip'] },
+  { stem: 'cucumber_fresh', label: 'Gurke & Zucchini', imageUrl: '/product-photos/cucumber_fresh.jpg', packaging: 'fresh', iconKey: 'cucumber', keywords: ['gurke', 'zucchini', 'aubergine'] },
+  { stem: 'curry_paste_jar', label: 'Currypaste & Würzpaste', imageUrl: '/product-photos/curry_paste_jar.jpg', packaging: 'jar', iconKey: 'sauce_pot', keywords: ['currypaste', 'sambal', 'harissa', 'laksa', 'massaman'] },
+  { stem: 'detergent_bottle', label: 'Wasch- & Reinigungsmittel', imageUrl: '/product-photos/detergent_bottle.jpg', packaging: 'bottle', iconKey: 'household', keywords: ['waschmittel', 'spülmittel', 'reiniger', 'weichspüler', 'persil'] },
+  { stem: 'dish_tabs_box', label: 'Spülmaschinentabs', imageUrl: '/product-photos/dish_tabs_box.jpg', packaging: 'carton', iconKey: 'household', keywords: ['spülmaschinentabs', 'tabs', 'finish', 'somat'] },
+  { stem: 'eggs_carton', label: 'Eier-Karton', imageUrl: '/product-photos/eggs_carton.jpg', packaging: 'carton', iconKey: 'egg', keywords: ['eier', 'freilandeier', 'bio-eier'] },
+  { stem: 'fish_fresh', label: 'Lachs, Fisch & Garnelen', imageUrl: '/product-photos/fish_fresh.jpg', packaging: 'fresh', iconKey: 'fish', keywords: ['lachs', 'fisch', 'garnele', 'shrimp', 'forelle', 'kabeljau'] },
+  { stem: 'fish_sauce_bottle', label: 'Fischsauce', imageUrl: '/product-photos/fish_sauce_bottle.jpg', packaging: 'bottle', iconKey: 'sauce_bottle', keywords: ['fischsauce', 'fischsoße', 'nam pla'] },
+  { stem: 'flour_bag', label: 'Mehl, Zucker & Backzutaten', imageUrl: '/product-photos/flour_bag.jpg', packaging: 'bag', iconKey: 'flour', keywords: ['mehl', 'zucker', 'stärke', 'grieß', 'couscous', 'bulgur', 'quinoa'] },
+  { stem: 'frozen_box', label: 'Tiefkühlkost & Pizza', imageUrl: '/product-photos/frozen_box.jpg', packaging: 'frozen', iconKey: 'frozen', keywords: ['tiefkühl', 'tk', 'pizza', 'fischstäbchen', 'eis', 'pommes'] },
+  { stem: 'fruit_fresh', label: 'Frisches Obst & Beeren', imageUrl: '/product-photos/fruit_fresh.jpg', packaging: 'fresh', iconKey: 'fruit', keywords: ['obst', 'apfel', 'banane', 'birne', 'beeren', 'erdbeere', 'blaubeere', 'avocado', 'traube'] },
+  { stem: 'frying_pan', label: 'Pfanne & Küchenzubehör', imageUrl: '/product-photos/frying_pan.jpg', packaging: 'fresh', iconKey: 'kitchenware', keywords: ['pfanne', 'bratpfanne', 'topf', 'küche'] },
+  { stem: 'garlic_fresh', label: 'Knoblauch', imageUrl: '/product-photos/garlic_fresh.jpg', packaging: 'fresh', iconKey: 'garlic', keywords: ['knoblauch', 'knoblauchzehe'] },
+  { stem: 'generic_jar', label: 'Vorratsglas (allgemein)', imageUrl: '/product-photos/generic_jar.jpg', packaging: 'jar', iconKey: 'pantry_generic', keywords: ['glas', 'konserve', 'eingelegt', 'vorrat'] },
+  { stem: 'ginger_fresh', label: 'Ingwer & Kurkuma', imageUrl: '/product-photos/ginger_fresh.jpg', packaging: 'fresh', iconKey: 'greens', keywords: ['ingwer', 'galgant', 'kurkumawurzel'] },
+  { stem: 'gochujang_tub', label: 'Gochujang & Ssamjang', imageUrl: '/product-photos/gochujang_tub.jpg', packaging: 'cup', iconKey: 'sauce_pot', keywords: ['gochujang', 'ssamjang', 'doenjang'] },
+  { stem: 'gyoza_bag', label: 'Gyoza & Teigtaschen', imageUrl: '/product-photos/gyoza_bag.jpg', packaging: 'bag', iconKey: 'pasta', keywords: ['gyoza', 'dumpling', 'teigtasche', 'mandu', 'wonton'] },
+  { stem: 'honey_jar', label: 'Honig & Sirup', imageUrl: '/product-photos/honey_jar.jpg', packaging: 'jar', iconKey: 'sauce_pot', keywords: ['honig', 'ahornsirup', 'agavendicksaft'] },
+  { stem: 'jam_jar', label: 'Marmelade & Aufstrich', imageUrl: '/product-photos/jam_jar.jpg', packaging: 'jar', iconKey: 'sauce_pot', keywords: ['marmelade', 'konfitüre', 'fruchtaufstrich', 'pflaumenmus'] },
+  { stem: 'ketchup_bottle', label: 'Ketchup & BBQ-Sauce', imageUrl: '/product-photos/ketchup_bottle.jpg', packaging: 'bottle', iconKey: 'bottle', keywords: ['ketchup', 'bbq', 'grillsauce'] },
+  { stem: 'kimchi_jar', label: 'Kimchi im Glas', imageUrl: '/product-photos/kimchi_jar.jpg', packaging: 'jar', iconKey: 'greens', keywords: ['kimchi', 'fermentiert'] },
+  { stem: 'legumes_can', label: 'Hülsenfrüchte & Mais (Dose)', imageUrl: '/product-photos/legumes_can.jpg', packaging: 'can', iconKey: 'legumes', keywords: ['kichererbsen', 'kidneybohnen', 'bohnen', 'mais', 'erbsen', 'dose'] },
+  { stem: 'lemon_fresh', label: 'Zitrone & Limette', imageUrl: '/product-photos/lemon_fresh.jpg', packaging: 'fresh', iconKey: 'fruit', keywords: ['zitrone', 'limette', 'yuzu'] },
+  { stem: 'lentils_bag', label: 'Linsen & getr. Hülsenfrüchte', imageUrl: '/product-photos/lentils_bag.jpg', packaging: 'bag', iconKey: 'legumes', keywords: ['linsen', 'rote linsen', 'belugalinsen', 'kichererbsen'] },
+  { stem: 'mayo_tube', label: 'Mayonnaise & Remoulade', imageUrl: '/product-photos/mayo_tube.jpg', packaging: 'tube', iconKey: 'tube_condiment', keywords: ['mayo', 'mayonnaise', 'remoulade', 'aioli', 'kewpie'] },
+  { stem: 'meat_pack', label: 'Fleisch, Geflügel & Wurst', imageUrl: '/product-photos/meat_pack.jpg', packaging: 'block', iconKey: 'meat', keywords: ['hähnchen', 'pute', 'hackfleisch', 'rind', 'schinken', 'speck', 'wurst'] },
+  { stem: 'milk_carton', label: 'Milch, Buttermilch & Kefir', imageUrl: '/product-photos/milk_carton.jpg', packaging: 'carton', iconKey: 'milk', keywords: ['vollmilch', 'frischmilch', 'h-milch', 'milch', 'buttermilch', 'kefir'] },
+  { stem: 'miso_paste_tub', label: 'Miso-Paste', imageUrl: '/product-photos/miso_paste_tub.jpg', packaging: 'cup', iconKey: 'sauce_pot', keywords: ['miso', 'misopaste'] },
+  { stem: 'mushrooms_fresh', label: 'Pilze & Champignons', imageUrl: '/product-photos/mushrooms_fresh.jpg', packaging: 'fresh', iconKey: 'mushroom', keywords: ['champignon', 'shiitake', 'pilze', 'pfifferling', 'enoki'] },
+  { stem: 'mustard_tube', label: 'Senf, Wasabi & Paste (Tube)', imageUrl: '/product-photos/mustard_tube.jpg', packaging: 'tube', iconKey: 'tube_condiment', keywords: ['senf', 'wasabi', 'meerrettich', 'knoblauchpaste'] },
+  { stem: 'nori_sheets_pack', label: 'Nori-Blätter & Seetang', imageUrl: '/product-photos/nori_sheets_pack.jpg', packaging: 'bag', iconKey: 'greens', keywords: ['nori', 'seetang', 'sushi', 'algen'] },
+  { stem: 'oat_milk_carton', label: 'Haferdrink & Pflanzendrink', imageUrl: '/product-photos/oat_milk_carton.jpg', packaging: 'carton', iconKey: 'milk', keywords: ['haferdrink', 'hafermilch', 'sojadrink', 'mandeldrink', 'oatly', 'barista'] },
+  { stem: 'oats_bag', label: 'Haferflocken & Müsli', imageUrl: '/product-photos/oats_bag.jpg', packaging: 'bag', iconKey: 'flour', keywords: ['haferflocken', 'müsli', 'porridge', 'granola', 'cornflakes'] },
+  { stem: 'olive_oil_bottle', label: 'Speiseöl (Oliven/Raps)', imageUrl: '/product-photos/olive_oil_bottle.jpg', packaging: 'bottle', iconKey: 'oil', keywords: ['olivenöl', 'rapsöl', 'sonnenblumenöl', 'bratöl', 'leinöl'] },
+  { stem: 'onions_bag', label: 'Zwiebeln & Schalotten', imageUrl: '/product-photos/onions_bag.jpg', packaging: 'bag', iconKey: 'onion', keywords: ['zwiebel', 'schalotte'] },
+  { stem: 'panko_bag', label: 'Panko & Paniermehl', imageUrl: '/product-photos/panko_bag.jpg', packaging: 'bag', iconKey: 'flour', keywords: ['panko', 'paniermehl', 'semmelbrösel'] },
+  { stem: 'paper_rolls', label: 'Küchenrolle & Toilettenpapier', imageUrl: '/product-photos/paper_rolls.jpg', packaging: 'bag', iconKey: 'household', keywords: ['toilettenpapier', 'klopapier', 'küchenrolle', 'taschentücher'] },
+  { stem: 'passata_jar', label: 'Passierte Tomaten (Flasche/Glas)', imageUrl: '/product-photos/passata_jar.jpg', packaging: 'jar', iconKey: 'tomato_can', keywords: ['passata', 'passierte tomaten'] },
+  { stem: 'pasta_bag', label: 'Pasta (Penne/Fusilli) & Teigwaren', imageUrl: '/product-photos/pasta_bag.jpg', packaging: 'bag', iconKey: 'pasta', keywords: ['penne', 'fusilli', 'rigatoni', 'farfalle', 'tortellini', 'ravioli'] },
+  { stem: 'peanut_butter_jar', label: 'Erdnussbutter, Nussmus & Nüsse', imageUrl: '/product-photos/peanut_butter_jar.jpg', packaging: 'jar', iconKey: 'nuts', keywords: ['erdnussbutter', 'erdnussmus', 'nutella', 'mandelmus', 'tahini', 'nüsse', 'mandeln', 'walnüsse'] },
+  { stem: 'pepper_fresh', label: 'Paprika & Chili', imageUrl: '/product-photos/pepper_fresh.jpg', packaging: 'fresh', iconKey: 'pepper', keywords: ['paprika', 'chili', 'peperoni'] },
+  { stem: 'pesto_jar', label: 'Pesto im Glas', imageUrl: '/product-photos/pesto_jar.jpg', packaging: 'jar', iconKey: 'sauce_pot', keywords: ['pesto', 'basilikumpesto'] },
+  { stem: 'potatoes_bag', label: 'Kartoffeln & Gnocchi', imageUrl: '/product-photos/potatoes_bag.jpg', packaging: 'bag', iconKey: 'potato', keywords: ['kartoffel', 'süßkartoffel', 'gnocchi'] },
+  { stem: 'ramen_pack', label: 'Ramen & Instant-Nudeln', imageUrl: '/product-photos/ramen_pack.jpg', packaging: 'bag', iconKey: 'pasta', keywords: ['ramen', 'ramyun', 'buldak', 'instantnudel', 'yum yum'] },
+  { stem: 'rice_bag', label: 'Reis (Jasmin/Basmati)', imageUrl: '/product-photos/rice_bag.jpg', packaging: 'bag', iconKey: 'rice', keywords: ['reis', 'jasminreis', 'basmati', 'risotto', 'sushireis'] },
+  { stem: 'rice_noodles_bag', label: 'Reisnudeln, Glas- & Mie-Nudeln', imageUrl: '/product-photos/rice_noodles_bag.jpg', packaging: 'bag', iconKey: 'pasta', keywords: ['reisnudel', 'glasnudel', 'mienudel', 'pad thai', 'soba'] },
+  { stem: 'rice_vinegar_bottle', label: 'Reisessig, Mirin & Essig', imageUrl: '/product-photos/rice_vinegar_bottle.jpg', packaging: 'bottle', iconKey: 'sauce_bottle', keywords: ['reisessig', 'mirin', 'apfelessig', 'shaoxing'] },
+  { stem: 'sesame_oil_bottle', label: 'Sesamöl', imageUrl: '/product-photos/sesame_oil_bottle.jpg', packaging: 'bottle', iconKey: 'oil', keywords: ['sesamöl', 'sesamoel'] },
+  { stem: 'shower_gel_bottle', label: 'Drogerie, Shampoo & Pflege', imageUrl: '/product-photos/shower_gel_bottle.jpg', packaging: 'bottle', iconKey: 'drugstore', keywords: ['duschgel', 'shampoo', 'seife', 'balea', 'creme', 'lotion', 'zahnpasta'] },
+  { stem: 'soy_sauce_bottle', label: 'Sojasauce & Asiasaucen', imageUrl: '/product-photos/soy_sauce_bottle.jpg', packaging: 'bottle', iconKey: 'sauce_bottle', keywords: ['sojasauce', 'sojasoße', 'teriyaki', 'tamari', 'hoisin', 'balsamico', 'essig'] },
+  { stem: 'spaghetti_carton', label: 'Spaghetti & Bandnudeln', imageUrl: '/product-photos/spaghetti_carton.jpg', packaging: 'carton', iconKey: 'pasta', keywords: ['spaghetti', 'tagliatelle', 'linguine', 'nudeln', 'pasta'] },
+  { stem: 'spice_jar', label: 'Gewürze, Salz & Brühe', imageUrl: '/product-photos/spice_jar.jpg', packaging: 'jar', iconKey: 'salt', keywords: ['gewürz', 'salz', 'pfeffer', 'paprikapulver', 'currypulver', 'brühe', 'sesam'] },
+  { stem: 'spinach_fresh', label: 'Spinat, Salat & Kräuter', imageUrl: '/product-photos/spinach_fresh.jpg', packaging: 'fresh', iconKey: 'greens', keywords: ['spinat', 'salat', 'rucola', 'basilikum', 'petersilie', 'koriander'] },
+  { stem: 'spring_onions_fresh', label: 'Frühlingszwiebeln & Lauch', imageUrl: '/product-photos/spring_onions_fresh.jpg', packaging: 'fresh', iconKey: 'onion', keywords: ['frühlingszwiebel', 'lauch', 'porree', 'schnittlauch', 'zitronengras'] },
+  { stem: 'sriracha_bottle', label: 'Sriracha & Chilisauce', imageUrl: '/product-photos/sriracha_bottle.jpg', packaging: 'bottle', iconKey: 'bottle', keywords: ['sriracha', 'chilisauce', 'sweet chili', 'hot sauce'] },
+  { stem: 'tofu_block', label: 'Tofu, Tempeh & Seitan', imageUrl: '/product-photos/tofu_block.jpg', packaging: 'block', iconKey: 'tofu', keywords: ['tofu', 'räuchertofu', 'tempeh', 'seitan'] },
+  { stem: 'tomato_can', label: 'Dosentomaten / Polpa', imageUrl: '/product-photos/tomato_can.jpg', packaging: 'can', iconKey: 'tomato_can', keywords: ['dosentomaten', 'polpa', 'gehackte tomaten', 'tomaten dose'] },
+  { stem: 'tomato_fresh', label: 'Frische Tomaten', imageUrl: '/product-photos/tomato_fresh.jpg', packaging: 'fresh', iconKey: 'tomato', keywords: ['tomaten', 'cherrytomaten', 'rispentomaten'] },
+  { stem: 'tomato_paste_can', label: 'Tomatenmark (Dose)', imageUrl: '/product-photos/tomato_paste_can.jpg', packaging: 'can', iconKey: 'tomato_can', keywords: ['tomatenmark dose', 'mutti'] },
+  { stem: 'tomato_paste_tube', label: 'Tomatenmark (Tube)', imageUrl: '/product-photos/tomato_paste_tube.jpg', packaging: 'tube', iconKey: 'tomato_paste', keywords: ['tomatenmark', 'tomatenmark tube', 'san fabio'] },
+  { stem: 'tomato_sauce_jar', label: 'Tomatensauce & Sugo (Glas)', imageUrl: '/product-photos/tomato_sauce_jar.jpg', packaging: 'jar', iconKey: 'sauce_pot', keywords: ['tomatensauce', 'sugo', 'bolognese', 'arrabbiata'] },
+  { stem: 'tortilla_wraps_pack', label: 'Tortilla-Wraps & Fladenbrot', imageUrl: '/product-photos/tortilla_wraps_pack.jpg', packaging: 'bag', iconKey: 'bread', keywords: ['tortilla', 'wrap', 'fladenbrot', 'naan', 'pita', 'pizzateig'] },
+  { stem: 'tuna_can', label: 'Thunfisch & Fischkonserve', imageUrl: '/product-photos/tuna_can.jpg', packaging: 'can', iconKey: 'fish', keywords: ['thunfisch', 'sardine', 'makrele'] },
+  { stem: 'udon_noodles_pack', label: 'Udon-Nudeln', imageUrl: '/product-photos/udon_noodles_pack.jpg', packaging: 'bag', iconKey: 'pasta', keywords: ['udon'] },
+  { stem: 'yogurt_cup', label: 'Joghurt, Quark, Skyr & Sahne', imageUrl: '/product-photos/yogurt_cup.jpg', packaging: 'cup', iconKey: 'cream_dairy', keywords: ['joghurt', 'quark', 'skyr', 'sahne', 'schmand', 'crème fraîche'] },
+];
+
 const PACKAGING_FALLBACK_PHOTO: Record<KnownPackagingKind, string> = {
   tube: 'tomato_paste_tube',
   can: 'legumes_can',
@@ -614,6 +704,28 @@ const PACKAGING_FALLBACK_PHOTO: Record<KnownPackagingKind, string> = {
 
 function photoPath(stem: string): string {
   return `/product-photos/${stem}.jpg`;
+}
+
+export function findMatchingStudioPhotos(query: string, limit = 8): StudioProductPhoto[] {
+  const clean = query.trim().toLowerCase();
+  if (!clean) return STUDIO_PRODUCT_PHOTOS.slice(0, limit);
+  const tokens = clean.split(/[^a-zäöüß0-9]+/).filter((t) => t.length >= 2);
+  const primaryUrl = resolveProductPhotoUrl(query);
+  return [...STUDIO_PRODUCT_PHOTOS]
+    .map((photo) => {
+      let score = photo.imageUrl === primaryUrl ? 10 : 0;
+      const hay = `${photo.label} ${photo.keywords.join(' ')} ${photo.stem.replace(/_/g, ' ')}`.toLowerCase();
+      if (hay.includes(clean)) score += 6;
+      for (const tok of tokens) {
+        if (photo.keywords.some((kw) => kw.includes(tok) || tok.includes(kw))) score += 3;
+        else if (hay.includes(tok)) score += 1.5;
+      }
+      return { photo, score };
+    })
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map((x) => x.photo);
 }
 
 /**
@@ -871,7 +983,24 @@ export function resolveProductPhotoUrl(
   if (key === 'tube_condiment' || combined.includes('senf') || combined.includes('wasabi') || combined.includes('meerrettich')) {
     return photoPath('mustard_tube');
   }
-  if (key === 'nuts' || combined.includes('erdnussbutter') || combined.includes('erdnussmus') || combined.includes('mandelmus') || combined.includes('cashewmus') || combined.includes('tahini') || combined.includes('sesampaste')) {
+  if (
+    combined.includes('nutella') ||
+    combined.includes('nuss-nougat') ||
+    combined.includes('nuss nougat') ||
+    combined.includes('schokocreme') ||
+    key === 'nuts' ||
+    combined.includes('erdnussbutter') ||
+    combined.includes('erdnussmus') ||
+    combined.includes('mandelmus') ||
+    combined.includes('cashewmus') ||
+    combined.includes('tahini') ||
+    combined.includes('sesampaste') ||
+    combined.includes('mandeln') ||
+    combined.includes('walnuss') ||
+    combined.includes('walnüsse') ||
+    combined.includes('cashew') ||
+    combined.includes('erdnüsse')
+  ) {
     return photoPath('peanut_butter_jar');
   }
   if (key === 'salt' || combined.includes('paprikapulver') || combined.includes('gewürz') || combined.includes('salz') || combined.includes('pfeffer') || combined.includes('currypulver') || combined.includes('kreuzkümmel') || combined.includes('kurkuma') || combined.includes('furikake') || combined.includes('sesam') || combined.includes('brühe') || combined.includes('dashi')) {
@@ -950,7 +1079,24 @@ export function resolveProductPhotoUrl(
   if (key === 'mushroom' || combined.includes('champignon') || combined.includes('shiitake') || combined.includes('enoki') || combined.includes('pilz')) {
     return photoPath('mushrooms_fresh');
   }
-  if (key === 'fruit') {
+  if (
+    key === 'fruit' ||
+    combined.includes('erdbeer') ||
+    combined.includes('blaubeer') ||
+    combined.includes('heidelbeer') ||
+    combined.includes('himbeer') ||
+    combined.includes('brombeer') ||
+    combined.includes('banane') ||
+    combined.includes('apfel') ||
+    combined.includes('birne') ||
+    combined.includes('mango') ||
+    combined.includes('kiwi') ||
+    combined.includes('avocado') ||
+    combined.includes('mandarine') ||
+    combined.includes('orange') ||
+    combined.includes('traube') ||
+    combined.includes('beeren')
+  ) {
     return photoPath('fruit_fresh');
   }
 
@@ -1182,7 +1328,28 @@ export function buildPhotoCandidatesForQuery(
           },
         ];
 
-  return raw.map((entry) => scorePhotoCandidate(effectiveQuery, entry)).sort((a, b) => b.score - a.score);
+  const primaryScored = raw
+    .map((entry) => scorePhotoCandidate(effectiveQuery, entry))
+    .sort((a, b) => b.score - a.score);
+
+  const seenUrls = new Set(primaryScored.map((c) => c.imageUrl).filter(Boolean));
+  const studioExtras = findMatchingStudioPhotos(effectiveQuery, 4)
+    .filter((st) => !seenUrls.has(st.imageUrl))
+    .map((st) =>
+      scorePhotoCandidate(effectiveQuery, {
+        id: `cand-studio-${st.stem}`,
+        title: st.label,
+        brand: 'Studio-Foto',
+        packaging: PACKAGING_LABELS[st.packaging] || '',
+        packagingLabel: PACKAGING_LABELS[st.packaging] || '',
+        quantity: '',
+        iconKey: st.iconKey,
+        imageUrl: st.imageUrl,
+        source: 'studio',
+      })
+    );
+
+  return [...primaryScored, ...studioExtras];
 }
 
 const FILL_RE =

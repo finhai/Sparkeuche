@@ -153,6 +153,8 @@ export type PackagingKind =
   | 'fresh'
   | 'frozen';
 
+export type ScopeMode = 'household' | 'private';
+
 export interface InventoryItem {
   id: string;
   name: string;
@@ -173,6 +175,7 @@ export interface InventoryItem {
   tags?: string[];
   notes?: string;
   barcode?: string;
+  scope?: ScopeMode;
 }
 
 export type PhotoCandidateSource =
@@ -181,7 +184,8 @@ export type PhotoCandidateSource =
   | 'openfoodfacts'
   | 'openbeautyfacts'
   | 'openproductsfacts'
-  | 'searxng';
+  | 'searxng'
+  | 'studio';
 
 export interface PhotoCandidate {
   id: string;
@@ -377,6 +381,7 @@ export interface ShoppingItem {
   checked: boolean;
   iconKey?: string;
   imageUrl?: string;
+  scope?: ScopeMode;
 }
 
 export interface ExpenseEntry {
@@ -386,6 +391,7 @@ export interface ExpenseEntry {
   budgetCategory: BudgetCategory;
   note: string;
   spentAt: string;
+  scope?: ScopeMode;
 }
 
 export interface ArchivedReceipt {
@@ -662,6 +668,51 @@ export interface TasteMemoryState {
   dismissedKeys: string[];
 }
 
+export type SavingsKind =
+  | 'offer_discount'
+  | 'basket_swap'
+  | 'rescued_food'
+  | 'home_cooked'
+  | 'manual_goal';
+
+export interface SavingsEntry {
+  id: string;
+  dateIso: string;
+  kind: SavingsKind;
+  amountEur: number;
+  label: string;
+  store?: string;
+  note?: string;
+  scope?: ScopeMode;
+}
+
+export interface StapleRule {
+  id: string;
+  name: string;
+  minQuantity: number;
+  defaultAmount: string;
+  category: InventoryCategory;
+  preferredStore?: string;
+  enabled: boolean;
+}
+
+export interface ExpiryNotificationPreferences {
+  enabled: boolean;
+  notifyCritical: boolean;
+  notifySoon: boolean;
+  notifyThaw: boolean;
+  lastNotifiedDate?: string;
+}
+
+export interface PrivacyPreferences {
+  maskAmountsOnHome: boolean;
+  hideSensitiveNotes: boolean;
+  excludeExternalImageEnrichment: boolean;
+  localOnlyStrict: boolean;
+  defaultScope: ScopeMode;
+  autoPurgeReceiptsDays: number;
+}
+
 export interface UserPreferences {
   diet: string;
   cuisines: string[];
@@ -684,8 +735,14 @@ export interface UserPreferences {
   adaptivePromptsEnabled?: boolean;
   defaultOpenShelfLifeDays?: number;
   expiryWarningDays?: number;
+  expiryNotifications?: ExpiryNotificationPreferences;
   assumeBasicPantry?: boolean;
   customTags?: string[];
+  customInventoryCategories?: string[];
+  customBudgetCategories?: string[];
+  monthlySavingsGoalEur?: number;
+  eatingOutBaselineEur?: number;
+  privacy?: PrivacyPreferences;
   locationHint: string;
   postalCode: string;
   city: string;
@@ -728,6 +785,8 @@ export interface AppState {
   budgetLimits: Record<BudgetCategory, number>;
   expenses: ExpenseEntry[];
   receipts: ArchivedReceipt[];
+  savingsLog?: SavingsEntry[];
+  stapleRules?: StapleRule[];
   excludedRules: ExcludedRule[];
   preferenceSuggestions?: PreferenceSuggestion[];
   tasteMemory?: TasteMemoryState;

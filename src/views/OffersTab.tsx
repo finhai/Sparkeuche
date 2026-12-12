@@ -2,19 +2,25 @@ import React, { useMemo, useState } from 'react';
 import {
   ChevronDown,
   ClipboardList,
+  Coffee,
   Filter,
   Globe,
   ImageDown,
+  Package,
   Plus,
   Search,
   ShoppingBasket,
   Sparkles,
+  Store,
+  Tag,
   Trash2,
+  Utensils,
   X,
 } from 'lucide-react';
 import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
 import { ProductGlyph } from '../components/ProductGlyph';
 import { SortControl, type SortOption } from '../components/SortControl';
+import { SubTabBar } from '../components/SubTabBar';
 import { DEFAULT_DISPLAY_PREFERENCES, EXPANDED_STORE_CATALOG } from '../lib/catalogs';
 import {
   DEFAULT_STORES,
@@ -42,6 +48,7 @@ import type {
   WeeklyOffer,
 } from '../lib/types';
 
+type OffersSubTab = 'all' | 'cooking' | 'snacks' | 'nonfood' | 'sources';
 type OfferSortKey = 'price' | 'unit_price' | 'discount' | 'store' | 'name' | 'category' | 'size' | 'valid_until';
 
 interface OffersTabProps {
@@ -139,6 +146,7 @@ export const OffersTab: React.FC<OffersTabProps> = ({
     [storeOptions]
   );
 
+  const [activeSubTab, setActiveSubTab] = useState<OffersSubTab>('all');
   const [storeFilter, setStoreFilter] = useState<string>('Alle');
   const [showAllStores, setShowAllStores] = useState(false);
   const [showCustomStoreForm, setShowCustomStoreForm] = useState(false);
@@ -202,14 +210,31 @@ export const OffersTab: React.FC<OffersTabProps> = ({
   const activeExtraFilterCount =
     Number(includeSnacks) + Number(includeNonFood) + Number(onlyDiscount) + Number(onlyWithBasePrice) + Number(onlyActive);
 
+  const subTabCounts = useMemo(() => {
+    let cooking = 0;
+    let snacks = 0;
+    let nonfood = 0;
+    for (const o of offers) {
+      if (o.offerCategory === 'Kochen') cooking += 1;
+      else if (o.offerCategory === 'Snacks & Getränke') snacks += 1;
+      else nonfood += 1;
+    }
+    return { cooking, snacks, nonfood };
+  }, [offers]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = offers.filter((o) => {
-      if (!includeSnacks && o.offerCategory === 'Snacks & Getränke' && catFilter !== 'Snacks & Getränke') {
-        return false;
-      }
-      if (!includeNonFood && isNonFoodOfferCategory(o.offerCategory) && catFilter !== o.offerCategory) {
-        return false;
+      if (activeSubTab === 'cooking' && o.offerCategory !== 'Kochen') return false;
+      if (activeSubTab === 'snacks' && o.offerCategory !== 'Snacks & Getränke') return false;
+      if (activeSubTab === 'nonfood' && !isNonFoodOfferCategory(o.offerCategory)) return false;
+      if (activeSubTab === 'all') {
+        if (!includeSnacks && o.offerCategory === 'Snacks & Getränke' && catFilter !== 'Snacks & Getränke') {
+          return false;
+        }
+        if (!includeNonFood && isNonFoodOfferCategory(o.offerCategory) && catFilter !== o.offerCategory) {
+          return false;
+        }
       }
       if (storeFilter !== 'Alle' && !storeMatches(o.store, storeFilter)) return false;
       if (catFilter !== 'Alle' && o.offerCategory !== catFilter) return false;
@@ -281,6 +306,7 @@ export const OffersTab: React.FC<OffersTabProps> = ({
     });
   }, [
     offers,
+    activeSubTab,
     storeFilter,
     catFilter,
     includeSnacks,
@@ -435,8 +461,49 @@ export const OffersTab: React.FC<OffersTabProps> = ({
         </div>
       </div>
 
+      <SubTabBar<OffersSubTab>
+        ariaLabel="Angebote Unterbereiche"
+        active={activeSubTab}
+        onChange={(next) => {
+          setActiveSubTab(next);
+          if (next === 'cooking') setCatFilter('Kochen');
+          else if (next === 'snacks') setCatFilter('Snacks & Getränke');
+          else if (next === 'all') setCatFilter('Alle');
+          else if (next === 'nonfood' && (catFilter === 'Kochen' || catFilter === 'Snacks & Getränke')) {
+            setCatFilter('Alle');
+          }
+        }}
+        items={[
+          { key: 'all', label: 'Alle Angebote', icon: <Tag className="w-3.5 h-3.5" />, badge: offers.length },
+          {
+            key: 'cooking',
+            label: 'Kochen & Frische',
+            icon: <Utensils className="w-3.5 h-3.5" />,
+            badge: subTabCounts.cooking,
+          },
+          {
+            key: 'snacks',
+            label: 'Snacks & Getränke',
+            icon: <Coffee className="w-3.5 h-3.5" />,
+            badge: subTabCounts.snacks,
+          },
+          {
+            key: 'nonfood',
+            label: 'Non-Food & Haushalt',
+            icon: <Package className="w-3.5 h-3.5" />,
+            badge: subTabCounts.nonfood,
+          },
+          {
+            key: 'sources',
+            label: 'Märkte & Abruf',
+            icon: <Store className="w-3.5 h-3.5" />,
+            badge: storeOptions.length,
+          },
+        ]}
+      />
+
       {/* Collapsible Filter Panel */}
-      {showFilters && (
+      {showFilters && activeSubTab !== 'sources' && (
         <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 px-4 py-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[#CFC1CB]">
           <label className="inline-flex items-center gap-2 cursor-pointer">
             <input
@@ -492,8 +559,8 @@ export const OffersTab: React.FC<OffersTabProps> = ({
                 onChange={(e) => onChangePhotoMode(e.target.value as PhotoMode)}
                 className="h-7 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
               >
+                <option value="all">Automatisch (Echte + Produktfotos)</option>
                 <option value="real_only">Nur echte Fotos &amp; Symbole</option>
-                <option value="all">Inkl. Studio-Symbole</option>
                 <option value="icons_only">Nur Symbole</option>
               </select>
             </div>
@@ -501,6 +568,8 @@ export const OffersTab: React.FC<OffersTabProps> = ({
         </div>
       )}
 
+      {activeSubTab === 'sources' && (
+      <div className="space-y-4">
       {lastFetchReport?.storeReports && lastFetchReport.storeReports.length > 0 && (
         <div className="rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 px-3.5 py-2.5 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -766,6 +835,43 @@ export const OffersTab: React.FC<OffersTabProps> = ({
             )}
           </div>
         )}
+      </div>
+      </div>
+      )}
+
+      {activeSubTab !== 'sources' && (
+      <div className="space-y-4">
+      {/* Compact Store Strip for fast deal filtering */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <div className="inline-flex flex-wrap items-center gap-0.5 rounded-lg bg-[#1D1620] p-1 border border-[#F5EFF3]/10">
+          <button
+            type="button"
+            onClick={() => setStoreFilter('Alle')}
+            aria-pressed={storeFilter === 'Alle'}
+            className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors ${
+              storeFilter === 'Alle' ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
+            }`}
+          >
+            Alle Märkte
+          </button>
+          {storeOptions.map((s) => {
+            const count = visibleStoreCounts.get(s) ?? 0;
+            return (
+              <button
+                key={s}
+                type="button"
+                onClick={() => setStoreFilter(s)}
+                aria-pressed={storeFilter === s}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors tabular-nums ${
+                  storeFilter === s ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
+                }`}
+              >
+                {s}
+                {count > 0 && <span className="ml-1 text-[10px] opacity-75">({count})</span>}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Search, Category & Sort */}
@@ -1109,6 +1215,8 @@ export const OffersTab: React.FC<OffersTabProps> = ({
             );
           })}
         </ul>
+      )}
+      </div>
       )}
     </div>
   );

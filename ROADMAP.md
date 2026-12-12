@@ -64,37 +64,54 @@ Fortschritt wird direkt per Checkbox gepflegt und bei jedem Release aktualisiert
 
 ## Phase 2 — Mobile- & PWA-Ausbau (`v2.3`)
 
-- [ ] Feste **untere Navigationsleiste** auf Smartphones (Vorrat, Scannen, Einkauf, Kochen, Mehr) statt horizontal scrollender Tabs
-- [ ] **Offline-Modus** (IndexedDB + Service Worker): Einkaufsliste im Supermarkt und aktives Rezept ohne WLAN/VPN nutzbar, automatischer Abgleich bei Rückkehr
-- [ ] **Kamera-Barcode-Scanner** (EAN/GTIN direkt im Browser) mit Abgleich gegen OpenFoodFacts DE & automatischer Befüllung von Name, Marke, Menge und Foto
-- [ ] **Mehr-Foto-Aufnahme** über die Rückkamera mit clientseitiger Komprimierung (schnellere Uploads bei langen Kassenbons)
-- [ ] **Wake Lock** im Koch-Modus, damit das Handy-Display beim Kochen nicht ausgeht
-- [ ] PWA-Schnellaktionen (App-Shortcuts) für „Bon scannen“ und „Einkaufsliste“
-- [ ] Pull-to-Refresh und feinere Touch-Ziele (`≥ 44 px`) für einhändige Bedienung
+- [x] Feste **untere Navigationsleiste** auf Smartphones (`Kamera`, `Vorrat`, `Einkauf`, `Kochen`, `Mehr` in `MobileView`)
+- [x] **Offline-Modus & PWA-Installation** (Workbox Service Worker + lokaler Speicher + In-App-Installationsdialog + Offline-Banner)
+- [x] **Kamera-Barcode-Scanner** (`BarcodeScannerModal` via `@zxing/browser` direkt im Browser) mit Abgleich gegen OpenFoodFacts DE & automatischer Befüllung von Name, Marke, Menge und Foto
+- [x] **Mehr-Foto-Aufnahme** über die Rückkamera mit clientseitiger Komprimierung (`imageOrientation.ts` + Multi-Shot-Tray in `MobileView`)
+- [x] **Wake Lock** im Koch-Modus (`CookingTab` & `MobileView` via Screen Wake Lock API), damit das Handy-Display beim Kochen nicht ausgeht
+- [x] **PWA-Schnellaktionen (App-Shortcuts)** für „Einkaufsliste“, „Bon scannen“, „Koch-Modus“ und „Kalender“
+- [x] Pull-to-Refresh und feinere Touch-Ziele (`≥ 44 px`) für einhändige Bedienung
 
 ---
 
-## Phase 3 — Erweiterte Kategorien, Tags & Küchen-Ergonomie (`v2.2`)
+## Phase 3 — Erweiterte Kategorien, Tags & Küchen-Ergonomie (`v2.3`)
 
-- [ ] **Erweiterte & anpassbare Kategorien** (z. B. Obst, Gemüse & Kräuter, Milchprodukte & Eier, Fleisch & Geflügel, Fisch & Meeresfrüchte, Pflanzliche Alternativen, Nudeln/Reis/Getreide, Konserven & Gläser, Öle/Essig/Soßen, Gewürze & Backzutaten, Aufstriche & Frühstück, Snacks & Süßes, Getränke, Tiefkühl, Haushalt & Sonstiges — plus eigene Kategorien pro Konto/Haushalt)
-- [ ] **Freie Tags & Labels** für Artikel und Rezepte (z. B. `Bio`, `Angebrochen`, `Meal-Prep`, `Rest`, `Vorrat-Basis`, `Scharf`, `Schnell`, `Günstig`, `Saisonal`, eigene Tags mit Farbmarkierung & Filterung)
-- [ ] **Lagerorte** (`Kühlschrank`, `Gemüsefach`, `Tiefkühlfach`, `Vorratsschrank`, `Keller`, `Gewürzregal`, `Obstkorb`, `Eigener Ort`) inkl. Filter & Sortierung
-- [ ] **Erweiterte Einheiten & Umrechnungen** (`g`, `kg`, `ml`, `l`, `Stück`, `Bund`, `Packung`, `Dose`, `Glas`, `Tube`, `Flasche`, `Becher`, `Scheiben`, `EL`, `TL`, `Prise`)
-- [ ] **Allergene, Unverträglichkeiten & Ernährungs-Tags** (strukturierte Mehrfachauswahl statt nur Freitext: Laktosefrei, Glutenfrei, Nussfrei, Sojafrei, Vegetarisch, Vegan, Pescatarisch, High-Protein, Low-Carb, Halal)
-- [ ] **Ausbaubare Budget- & Angebots-Optionen** (eigene Budget-Kategorien, benutzerdefinierte Supermärkte/Filialen, Lieblingsprodukte mit Preisalarm)
-- [ ] **Haushalts- vs. Privatmodus**: Umschalter pro Artikel, Einkaufsliste und Budget-Eintrag (gemeinsamer Haushaltsvorrat vs. eigene Vorräte/Ausgaben)
-- [ ] **Wischgesten (Swipe)** mobil für `-1`, „Angebrochen“ und „Erledigt“
-- [ ] **Batch-Foto-Audit** und schnelle Mehrfachauswahl zum Löschen/Verschieben/Taggen
-- [ ] **Grundvorrats-Regeln (Staples)**: automatische Erinnerung bzw. Vorschlag für die Einkaufsliste, wenn definierte Basisartikel (z. B. Hafermilch, Olivenöl, Knoblauch, Zwiebeln) knapp werden
+- [x] **Erweiterte & anpassbare Kategorien** (`INVENTORY_CATEGORIES` inkl. Vorrat/Kühl/Tiefkühl/Haushalt + eigene Kategorien pro Konto in `Einstellungen`)
+- [x] **Freie Tags & Labels** für Artikel und Rezepte (`tags[]`, `customTags`, Filterung im Vorrat)
+- [x] **Lagerorte** (`Kühlschrank`, `Gefrierfach`, `Vorratsschrank`, `Obstkorb`, `Eigener Ort` inkl. Filter, Sortierung & Massenverschiebung)
+- [x] **Erweiterte Einheiten & Umrechnungen** (`g`, `kg`, `ml`, `l`, `Stück`, `Bund`, `Packung`, `Dose`, `Glas`, `Tube`, `Flasche`, `Becher` inkl. Portions-/Füllstandslogik)
+- [x] **Allergene, Unverträglichkeiten & Ernährungs-Tags** (`DIETARY_TAG_OPTIONS`, Ausschlussregeln inkl. 7-Tage-Pause & dauerhafte Sperren, adaptive Geschmacks-Vorschläge)
+- [x] **Ausbaubare Budget- & Angebots-Optionen** (eigene Budget-Kategorien, benutzerdefinierte Supermärkte/Prospekt-URLs, Monats-Sparziel)
+- [x] **Haushalts- vs. Privatmodus**: Umschalter (`Haushalt` / `Privat`) pro Artikel, Einkaufsliste und Budget-Eintrag inkl. Bereichs-Filter
+- [x] **Wischgesten (Swipe)** mobil für `-1`, „Angebrochen“ und „Erledigt“ (`SwipeRow` in `MobileView`)
+- [x] **Batch-Foto-Audit** (`Foto-Prüfung & Katalog`) und schnelle **Mehrfachauswahl** im Vorrat (Sammel-Löschen, Sammel-Verschieben, Haushalt/Privat-Umschaltung)
+- [x] **Grundvorrats-Regeln (Staples)**: automatische Prüfung knapper Basisartikel (`Grundvorrat & Aufräumen`) mit 1-Klick-Übernahme auf die Einkaufsliste
+
+---
+
+## Phase 3.5 — Monats-/Quartalsbilanzen, Datenschutz & Tab-Fokus (`v2.4`)
+
+- [x] **Spar- & Monats-/Quartalsbilanzen**: automatisches Ersparnis-Protokoll (`Korb-Wechsel`, `Lebensmittel gerettet`, `Selbst gekocht`, `Angebots-Rabatt`, `Manuell`), Quartalsauswertung **Q1–Q4** mit Vorquartalsvergleich (`Q-over-Q`), 3-Monats-Verlauf, Sparquellen-Mix & Top-Märkte
+- [x] **Vorratswert- & Küchenstatistik**: geschätzter Vorratswert, gefährdeter MHD-Wert, `Waste-Rescue-Score (0–100)`, Lagerort-/Kategorieverteilung & Export als **CSV** und **Markdown-Quartalsbericht**
+- [x] **Power- & Datenschutz-Werkzeuge**: vollständiger JSON-Export/-Import, gezieltes Bereinigen alter Bons/Historie, „Diskret“-Modus (Beträge auf Übersicht maskieren), Notizen im Budget ausblenden, strikte lokale Bildauswahl (`icons_only`)
+- [x] **Klare Tab-Unterkategorien**: fokussierte Sub-Navigation in **Vorrat**, **Kochen**, **Angebote**, **Wochenplan**, **Budget**, **Kalender** und **Einstellungen** (1-Klick „Alle Spar-Wechsel übernehmen“ im Korbvergleich)
+
+---
+
+## Phase 3.6 — Verknüpfte Geräte & einfacher Geräte-Kalender (`v2.5`)
+
+- [x] **Spotify-ähnliche „Verknüpfte Geräte“ & Live-Sync**: Echtzeit-Haushaltssynchronisation über Google-Anmeldung, 6-stelligen Kopplungscode & QR-Code (`?pair=...`), Live-Präsenz aller Geräte, Umbenennen/Trennen sowie 1-Klick **Tab-Handoff** („Einkaufsliste ans Handy senden“ / „Tab auf anderem Gerät öffnen“)
+- [x] **Vereinfachte Kalender-Übernahme auf Geräte**: Zielgeräte-Assistent (`iPhone/iPad`, `Android`, `Google Kalender`, `Mac/Outlook`), Bereichsfilter (`Alle`, `Nur Kochen & Batch`, `Nur Einkauf & Auftauen`), natives Direkt-Teilen (`.ics` via Web Share API), 1-Klick Google-Kalender-Termine und QR-Code-Übergabe aufs Handy
 
 ---
 
 ## Phase 4 — Sicherer Fernzugriff & Wartungskomfort (`v2.3`)
 
-- [ ] Kurzanleitung & Setup-Vorlage für **WireGuard oder Tailscale** (sicherer Zugriff unterwegs im Supermarkt, ohne öffentliche Ports am Router zu öffnen)
-- [ ] **Admin-Backup-Download & Integritätsprüfung** direkt in **7. Einstellungen** (inkl. Anzeige des letzten erfolgreichen Backup-Laufs)
-- [ ] **Automatisiertes Update-Skript** mit Vorab-Backup, Migrations-Check und einfachem Rollback
-- [ ] Konfigurierbare **Ablauf-Benachrichtigungen** (z. B. lokale Web-Push / ntfy / E-Mail-Digest)
+- [x] Kurzanleitung & Setup-Vorlage für **WireGuard oder Tailscale** direkt in **7. Einstellungen** (sicherer Zugriff unterwegs im Supermarkt, ohne öffentliche Ports am Router zu öffnen)
+- [x] **Backup-Download & SHA-256-Integritätsprüfung** direkt in **7. Einstellungen** (inkl. Anzeige des letzten Backup-Laufs & Prüfsummen-Verifikation)
+- [x] **Automatisiertes Update- & Migrations-Skript** mit Vorab-WAL-Backup, Frontend-Build (`npm run build:server`), Prüflauf und `deploy_server.sh` (`scripts/migrate_to_local_server.sh` & `sparkueche/scripts/update_server.sh`)
+- [x] Konfigurierbare **Ablauf- & Auftau-Benachrichtigungen** (lokale Browser-Push-Benachrichtigungen mit Vorlaufzeit & Test-Versand in **7. Einstellungen** & mobil unter **Mehr**)
+- [x] **Systemgesteuerte FIFO-LLM-Warteschlange & automatische Produktfoto-Zuordnung** (volle lokale LLM-Leistung ohne manuelle Budget-/Thread-Regler sowie automatische Foto-Auswahl über 78 Studio-Fotos, Katalog & OpenFoodFacts DE)
 - [ ] Optionaler **Dual-LLM-RAM/VRAM-Betrieb** (kleines RAM-Modell parallel für schnelle Kategorisierung/JSON-Bereinigung, VRAM für Vision & Rezepte — strikt konfigurierbar nach freiem Arbeitsspeicher)
 
 ---

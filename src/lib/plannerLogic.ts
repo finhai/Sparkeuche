@@ -45,10 +45,10 @@ export const DEFAULT_STOCK_UP_STRATEGY: StockUpStrategy = {
 };
 
 export const DEFAULT_LLM_POWER_PROFILE: LlmPowerProfile = {
-  mode: 'balanced',
-  maxThreads: 4,
-  cooldownSeconds: 2,
-  maxPromptTokens: 2800,
+  mode: 'full',
+  maxThreads: 0,
+  cooldownSeconds: 1.5,
+  maxPromptTokens: 4800,
   batchSameModel: true,
 };
 

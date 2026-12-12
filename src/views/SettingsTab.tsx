@@ -1,24 +1,52 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bell,
   Box,
-  Cpu,
+  Check,
+  Copy,
+  Database,
   Download,
   Eye,
   KeyRound,
+  Link2,
+  Lock,
   MapPin,
   Plus,
   Search,
   Server,
   Shield,
+  ShieldCheck,
   Smartphone,
   Store,
   Trash2,
+  Upload,
   UserPlus,
+  Utensils,
   Wrench,
   X,
 } from 'lucide-react';
+import { PWAInstallButton } from '../components/PWAInstallButton';
 import { SortControl, type SortOption } from '../components/SortControl';
+import { SubTabBar, type SubTabItem } from '../components/SubTabBar';
 import { api, type AuthUser, type ReweMarketOption, type SystemStatusResponse } from '../lib/api';
+import {
+  DEFAULT_PRIVACY_PREFERENCES,
+  buildExpensesCsv,
+  buildInventoryCsv,
+  downloadTextFile,
+} from '../lib/analytics';
+import {
+  createVerifiedBackupEnvelope,
+  loadLastBackupMeta,
+  verifyBackupPayload,
+  type VerifiedBackupMeta,
+} from '../lib/backupVerify';
+import {
+  DEFAULT_EXPIRY_NOTIFICATIONS,
+  getNotificationPermission,
+  requestNotificationPermission,
+  sendBrowserNotification,
+} from '../lib/notifications';
 import {
   COOKING_STYLE_OPTIONS,
   DIETARY_TAG_OPTIONS,
@@ -37,6 +65,7 @@ import {
 import {
   AVAILABLE_MODELS,
   DIET_OPTIONS,
+  INVENTORY_CATEGORIES,
   STORE_CATALOG,
   detectAldiRegion,
   formatLocationHint,
@@ -45,7 +74,6 @@ import {
   CONTAINER_PRESETS,
   COOKING_RHYTHM_LABELS,
   DEFAULT_CONTAINERS,
-  DEFAULT_LLM_POWER_PROFILE,
   DEFAULT_STOCK_UP_STRATEGY,
   DEFAULT_STORAGE_PROFILE,
   STORAGE_TIER_LABELS,
@@ -53,20 +81,25 @@ import {
 import type {
   AldiRegion,
   ApplianceProfile,
+  AppState,
   CookingRhythm,
   DisplayDensity,
   DisplayPreferences,
   ExcludedRule,
-  LlmPowerMode,
+  InventoryCategory,
+  PrivacyPreferences,
+  ScopeMode,
   SkillLevel,
   SortDirection,
   SpiceLevel,
+  StapleRule,
   StockUpMode,
   StorageContainer,
   StorageProfile,
   UserPreferences,
 } from '../lib/types';
 
+type SettingsSubTab = 'display' | 'cooking' | 'storage' | 'stores' | 'privacy' | 'system';
 type DisplaySectionKey = Exclude<keyof DisplayPreferences, 'density'>;
 type RuleSortKey = 'name' | 'mode' | 'param';
 type UserSortKey = 'displayName' | 'username' | 'role' | 'isActive';
@@ -104,16 +137,26 @@ interface SettingsTabProps {
   equipment: Record<string, boolean>;
   appliances?: ApplianceProfile[];
   excludedRules: ExcludedRule[];
+  stapleRules?: StapleRule[];
+  fullState?: AppState;
   onUpdatePreferences: (patch: Partial<UserPreferences>) => void;
   onToggleEquipment: (name: string) => void;
   onDeleteAppliance?: (id: string) => void;
   onSwitchToMobile?: () => void;
   onAddExcluded: (rule: Omit<ExcludedRule, 'id'>) => void;
   onDeleteExcluded: (id: string) => void;
+  onUpdateStapleRules?: (next: StapleRule[]) => void;
+  onImportStateJson?: (incoming: Partial<AppState>) => void;
+  onPurgeOldReceipts?: (olderThanDays: number) => number;
+  onClearCookedHistory?: () => void;
+  onClearSavingsLog?: () => void;
   onResetTasteMemory?: () => void;
   onResetDemoData: () => void;
   serverMode?: boolean;
   currentUser?: AuthUser | null;
+  syncConnected?: boolean;
+  linkedDeviceCount?: number;
+  onOpenLinkedDevices?: () => void;
 }
 
 export const SettingsTab: React.FC<SettingsTabProps> = ({
@@ -121,20 +164,49 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   equipment,
   appliances = [],
   excludedRules,
+  stapleRules = [],
+  fullState,
   onUpdatePreferences,
   onToggleEquipment,
   onDeleteAppliance,
   onSwitchToMobile,
   onAddExcluded,
   onDeleteExcluded,
+  onUpdateStapleRules,
+  onImportStateJson,
+  onPurgeOldReceipts,
+  onClearCookedHistory,
+  onClearSavingsLog,
   onResetTasteMemory,
   onResetDemoData,
   serverMode = false,
   currentUser = null,
+  syncConnected = false,
+  linkedDeviceCount = 0,
+  onOpenLinkedDevices,
 }) => {
+  const [activeSubTab, setActiveSubTab] = useState<SettingsSubTab>('display');
   const [term, setTerm] = useState('');
   const [mode, setMode] = useState<ExcludedRule['mode']>('never');
   const [param, setParam] = useState('');
+  const [stapleName, setStapleName] = useState('');
+  const [stapleMinQty, setStapleMinQty] = useState(1);
+  const [stapleAmount, setStapleAmount] = useState('1 Stk.');
+  const [stapleCat, setStapleCat] = useState<InventoryCategory>('Trocken & Konserven');
+  const [stapleStore, setStapleStore] = useState('');
+  const [customInvCatDraft, setCustomInvCatDraft] = useState('');
+  const [dataMsg, setDataMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+  const verifyInputRef = useRef<HTMLInputElement | null>(null);
+  const [lastBackupMeta, setLastBackupMeta] = useState<VerifiedBackupMeta | null>(() =>
+    loadLastBackupMeta()
+  );
+  const [vpnMode, setVpnMode] = useState<'tailscale' | 'wireguard'>('tailscale');
+  const [vpnCopied, setVpnCopied] = useState(false);
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>(() =>
+    getNotificationPermission()
+  );
+  const [notifStatusMsg, setNotifStatusMsg] = useState('');
   const [downloadError, setDownloadError] = useState('');
   const [downloading, setDownloading] = useState(false);
   const [newBoxLabel, setNewBoxLabel] = useState('');
@@ -144,7 +216,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const containers = preferences.containers?.length ? preferences.containers : DEFAULT_CONTAINERS;
   const storageProfile = preferences.storageProfile ?? DEFAULT_STORAGE_PROFILE;
   const stockUpStrategy = preferences.stockUpStrategy ?? DEFAULT_STOCK_UP_STRATEGY;
-  const powerProfile = preferences.llmPowerProfile ?? DEFAULT_LLM_POWER_PROFILE;
   const cookingRhythm = preferences.cookingRhythm ?? 'batch';
 
   function updateContainer(id: string, patch: Partial<StorageContainer>) {
@@ -179,22 +250,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       ],
     });
     setNewBoxLabel('');
-  }
-
-  function applyPowerPreset(preset: LlmPowerMode) {
-    if (preset === 'eco') {
-      onUpdatePreferences({
-        llmPowerProfile: { ...powerProfile, mode: 'eco', maxThreads: 2, cooldownSeconds: 4, batchSameModel: true },
-      });
-    } else if (preset === 'full') {
-      onUpdatePreferences({
-        llmPowerProfile: { ...powerProfile, mode: 'full', maxThreads: 0, cooldownSeconds: 0.5, batchSameModel: true },
-      });
-    } else {
-      onUpdatePreferences({
-        llmPowerProfile: { ...powerProfile, mode: 'balanced', maxThreads: 4, cooldownSeconds: 2, batchSameModel: true },
-      });
-    }
   }
 
   // Sorting for rules and admin user list
@@ -570,20 +625,118 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
   const storeQuery = storeSearch.trim().toLowerCase();
   const equipQuery = equipSearch.trim().toLowerCase();
+  const privacy: PrivacyPreferences = {
+    ...DEFAULT_PRIVACY_PREFERENCES,
+    ...(preferences.privacy ?? {}),
+  };
+
+  function updatePrivacy(patch: Partial<PrivacyPreferences>) {
+    onUpdatePreferences({ privacy: { ...privacy, ...patch } });
+  }
+
+  function handleAddStaple(e: React.FormEvent) {
+    e.preventDefault();
+    const clean = stapleName.trim();
+    if (!clean || !onUpdateStapleRules) return;
+    const nextRule: StapleRule = {
+      id: `staple-${Date.now()}`,
+      name: clean,
+      minQuantity: Math.max(1, Math.round(stapleMinQty || 1)),
+      defaultAmount: stapleAmount.trim() || '1 Stk.',
+      category: stapleCat,
+      preferredStore: stapleStore.trim() || undefined,
+      enabled: true,
+    };
+    onUpdateStapleRules([nextRule, ...stapleRules]);
+    setStapleName('');
+    setStapleAmount('1 Stk.');
+    setStapleStore('');
+  }
+
+  async function handleExportVerifiedBackup() {
+    if (!fullState) return;
+    const { json, meta } = await createVerifiedBackupEnvelope(fullState);
+    setLastBackupMeta(meta);
+    downloadTextFile(
+      `sparkueche-backup-${meta.exportedAt.slice(0, 10)}.json`,
+      json,
+      'application/json;charset=utf-8'
+    );
+    setDataMsg({
+      ok: true,
+      text: `Voll-Backup mit SHA-256 Prüfsumme erstellt (${meta.sha256.slice(0, 12)}…).`,
+    });
+  }
+
+  async function handleVerifyBackupFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const verified = await verifyBackupPayload(text);
+      setDataMsg({ ok: verified.ok, text: verified.summary });
+    } catch {
+      setDataMsg({ ok: false, text: 'Backup-Datei konnte nicht verifiziert werden (ungültiges JSON).' });
+    }
+  }
+
+  async function handleJsonImportFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onImportStateJson) return;
+    try {
+      const text = await file.text();
+      const verified = await verifyBackupPayload(text);
+      if (verified.hasEnvelope && verified.validChecksum === false) {
+        setDataMsg({ ok: false, text: verified.summary });
+        return;
+      }
+      const parsed = verified.state;
+      if (!parsed || !Array.isArray(parsed.inventory) || !parsed.preferences) {
+        setDataMsg({ ok: false, text: 'Ungültige SparKüche-Sicherungsdatei (inventory oder preferences fehlt).' });
+        return;
+      }
+      onImportStateJson(parsed);
+      setDataMsg({
+        ok: true,
+        text: `Sicherung wiederhergestellt (${parsed.inventory.length} Artikel) · SHA-256 ${verified.sha256.slice(0, 12)}…`,
+      });
+    } catch {
+      setDataMsg({ ok: false, text: 'JSON-Datei konnte nicht gelesen werden.' });
+    }
+  }
+
+  const subTabs: Array<SubTabItem<SettingsSubTab>> = [
+    { key: 'display', label: 'Oberfläche & Ansicht', icon: <Eye className="w-3.5 h-3.5" /> },
+    { key: 'cooking', label: 'Küche & Vorlieben', icon: <Utensils className="w-3.5 h-3.5" /> },
+    { key: 'storage', label: 'Vorrat, Dosen & Regeln', badge: stapleRules.length || undefined, icon: <Box className="w-3.5 h-3.5" /> },
+    { key: 'stores', label: 'Standort & Märkte', badge: preferences.selectedStores.length, icon: <MapPin className="w-3.5 h-3.5" /> },
+    { key: 'privacy', label: 'Datenschutz & Daten', icon: <Lock className="w-3.5 h-3.5" /> },
+    { key: 'system', label: 'System & Konto', icon: <Server className="w-3.5 h-3.5" /> },
+  ];
 
   return (
     <div className="space-y-6">
       <div>
         <h1 className="font-serif text-2xl sm:text-3xl font-medium tracking-tight text-[#F5EFF3]">
-          Einstellungen
+          Einstellungen &amp; Kontrolle
         </h1>
         <p className="mt-1 text-sm text-[#CFC1CB]">
-          Wichtige Optionen liegen direkt griffbereit — alles Weitere lässt sich bei Bedarf aufklappen.
+          Klar unterteilt nach Oberfläche, Küche, Vorrats-Regeln, Märkten, Datenschutz &amp; System.
         </p>
       </div>
 
-      {/* Display Density & Visibility Controls */}
-      <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-4">
+      <SubTabBar
+        ariaLabel="Einstellungsbereiche"
+        items={subTabs}
+        active={activeSubTab}
+        onChange={setActiveSubTab}
+      />
+
+      {/* SUB-TAB 1: Oberfläche & Ansicht */}
+      {activeSubTab === 'display' && (
+        <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
@@ -619,18 +772,18 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             <div>
               <p className="text-xs font-semibold text-[#F5EFF3]">Produktbilder-Modus</p>
               <p className="text-[11px] text-[#A896A3] mt-0.5">
-                Standardmäßig werden nur echte hochgeladene, Barcode- oder Prospektfotos angezeigt — statt unpassender allgemeiner Symbolfotos.
+                Standardmäßig werden automatisch echte Produktfotos oder passende Studio-Produktbilder angezeigt — ganz ohne eigenes Fotografieren.
               </p>
             </div>
             <div className="inline-flex flex-wrap rounded-lg bg-[#120F14] p-1 border border-[#F5EFF3]/10 gap-0.5">
               {(
                 [
+                  { key: 'all', label: 'Automatisch (Echte + Produktfotos)' },
                   { key: 'real_only', label: 'Nur echte Fotos & Symbole' },
-                  { key: 'all', label: 'Inkl. Studio-Symbole' },
                   { key: 'icons_only', label: 'Nur Symbole' },
                 ] as const
               ).map((opt) => {
-                const active = (preferences.photoMode ?? 'real_only') === opt.key;
+                const active = (preferences.photoMode ?? 'all') === opt.key;
                 return (
                   <button
                     key={opt.key}
@@ -714,10 +867,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             })}
           </div>
         </details>
-      </section>
+        </section>
+      )}
 
-      {/* Preview Mode: Self-Hosted Server Bundle Download */}
-      {!serverMode && (
+      {/* SUB-TAB 6: System & Konto (Teil 1) */}
+      {activeSubTab === 'system' && !serverMode && (
         <section className="rounded-xl bg-[#1D1620] border border-[#C94B82]/35 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
             <h2 className="text-sm font-semibold text-[#F5EFF3]">
@@ -743,7 +897,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       )}
 
       {/* Server Mode: Account & Change Password */}
-      {serverMode && currentUser && (
+      {activeSubTab === 'system' && serverMode && currentUser && (
         <section className="rounded-xl bg-[#1D1620] border border-[#C94B82]/30 p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
@@ -804,7 +958,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       )}
 
       {/* Server Mode: Admin User Management */}
-      {isAdmin && (
+      {activeSubTab === 'system' && isAdmin && (
         <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
@@ -941,7 +1095,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       )}
 
       {/* Server Mode: Local Ollama & Hardware Snapshot */}
-      {serverMode && sysStatus && (
+      {activeSubTab === 'system' && serverMode && sysStatus && (
         <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-2">
           <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
             <Server className="w-4 h-4 text-[#DE6B9C]" />
@@ -966,7 +1120,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       )}
 
       {/* Location & Active Stores */}
-      <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-5">
+      {activeSubTab === 'stores' && (
+        <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
@@ -1249,10 +1404,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </button>
           </form>
         </div>
-      </section>
+        </section>
+      )}
 
-      {/* Cooking & Offer Preferences */}
-      <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-4">
+      {/* SUB-TAB 2: Küche & Vorlieben */}
+      {activeSubTab === 'cooking' && (
+        <div className="space-y-6">
+          <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-4">
         <h2 className="text-sm font-semibold text-[#F5EFF3]">Koch- &amp; Angebotspräferenzen</h2>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div>
@@ -1881,10 +2039,196 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </li>
           ))}
         </ul>
-      </section>
+          </section>
+        </div>
+      )}
 
-      {/* Vorratsdosen (500 ml Tupperware), Stauraum & Kochrhythmus */}
-      <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-5">
+      {/* SUB-TAB 3: Vorrat, Dosen & Regeln */}
+      {activeSubTab === 'storage' && (
+        <div className="space-y-6">
+          {/* Grundvorrats-Regeln (Staples) */}
+          <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
+                  <Database className="w-4 h-4 text-[#DE6B9C]" />
+                  Grundvorrats-Regeln (Staples · {stapleRules.length})
+                </h2>
+                <p className="text-xs text-[#A896A3] mt-0.5">
+                  Basisartikel mit Mindestbestand — fehlende Mengen erscheinen im Vorrat unter „Grundvorrat &amp; Aufräumen“ mit 1-Klick für die Einkaufsliste.
+                </p>
+              </div>
+            </div>
+
+            {onUpdateStapleRules && (
+              <form onSubmit={handleAddStaple} className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                <input
+                  type="text"
+                  value={stapleName}
+                  onChange={(e) => setStapleName(e.target.value)}
+                  placeholder="Basisartikel (z. B. Olivenöl)"
+                  className="sm:col-span-4 h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-3 text-xs text-[#F5EFF3]"
+                />
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  aria-label="Mindestbestand"
+                  value={stapleMinQty}
+                  onChange={(e) => setStapleMinQty(Math.max(1, Number(e.target.value) || 1))}
+                  className="sm:col-span-2 h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] tabular-nums"
+                />
+                <input
+                  type="text"
+                  value={stapleAmount}
+                  onChange={(e) => setStapleAmount(e.target.value)}
+                  placeholder="Menge (z. B. 500 ml)"
+                  className="sm:col-span-2 h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+                />
+                <select
+                  aria-label="Kategorie für Grundvorrat"
+                  value={stapleCat}
+                  onChange={(e) => setStapleCat(e.target.value as InventoryCategory)}
+                  className="sm:col-span-2 h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+                >
+                  {INVENTORY_CATEGORIES.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="submit"
+                  className="sm:col-span-2 h-9 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-1"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Regel
+                </button>
+              </form>
+            )}
+
+            {stapleRules.length > 0 && (
+              <ul className="divide-y divide-[#F5EFF3]/[0.07] text-xs">
+                {stapleRules.map((rule) => (
+                  <li key={rule.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={rule.enabled}
+                        onChange={() =>
+                          onUpdateStapleRules?.(
+                            stapleRules.map((r) => (r.id === rule.id ? { ...r, enabled: !r.enabled } : r))
+                          )
+                        }
+                        className="accent-[#C94B82]"
+                      />
+                      <span className={`font-medium ${rule.enabled ? 'text-[#F5EFF3]' : 'text-[#A896A3] line-through'}`}>
+                        {rule.name}
+                      </span>
+                      <span className="text-[#A896A3] tabular-nums">
+                        · min. {rule.minQuantity} × {rule.defaultAmount} · {rule.category}
+                        {rule.preferredStore ? ` · ${rule.preferredStore}` : ''}
+                      </span>
+                    </label>
+                    {onUpdateStapleRules && (
+                      <button
+                        type="button"
+                        onClick={() => onUpdateStapleRules(stapleRules.filter((r) => r.id !== rule.id))}
+                        aria-label={`Grundvorratsregel ${rule.name} löschen`}
+                        className="p-1 text-[#A896A3] hover:text-[#E66A6A]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {/* Eigene Vorrats-Kategorien & Sparziel */}
+            <div className="pt-3 border-t border-[#F5EFF3]/10 grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-[#F5EFF3]">Eigene Vorrats-Labels / Unterkategorien</p>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={customInvCatDraft}
+                    onChange={(e) => setCustomInvCatDraft(e.target.value)}
+                    placeholder="z. B. Fermente, Babybedarf, Backzutaten"
+                    className="flex-1 h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const clean = customInvCatDraft.trim();
+                      if (!clean) return;
+                      const prevList = preferences.customInventoryCategories ?? [];
+                      if (!prevList.includes(clean)) {
+                        onUpdatePreferences({ customInventoryCategories: [...prevList, clean] });
+                      }
+                      setCustomInvCatDraft('');
+                    }}
+                    className="h-8 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#C94B82]/50 text-xs text-[#F5EFF3]"
+                  >
+                    + Label
+                  </button>
+                </div>
+                {(preferences.customInventoryCategories ?? []).length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {(preferences.customInventoryCategories ?? []).map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() =>
+                          onUpdatePreferences({
+                            customInventoryCategories: (preferences.customInventoryCategories ?? []).filter(
+                              (c) => c !== cat
+                            ),
+                          })
+                        }
+                        className="h-7 px-2.5 rounded-md bg-[#6D214F]/35 border border-[#C94B82]/40 text-[11px] text-[#F5EFF3] inline-flex items-center gap-1"
+                      >
+                        {cat}
+                        <X className="w-3 h-3" />
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="space-y-1 text-xs">
+                  <span className="text-[#A896A3]">Monats-Sparziel (€)</span>
+                  <input
+                    type="number"
+                    min={5}
+                    step={5}
+                    value={preferences.monthlySavingsGoalEur ?? 65}
+                    onChange={(e) =>
+                      onUpdatePreferences({ monthlySavingsGoalEur: Math.max(5, Number(e.target.value) || 5) })
+                    }
+                    className="w-full h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1 text-xs">
+                  <span className="text-[#A896A3]">Referenz Auswärtsessen (€)</span>
+                  <input
+                    type="number"
+                    min={3}
+                    step={0.5}
+                    value={preferences.eatingOutBaselineEur ?? 12.5}
+                    onChange={(e) =>
+                      onUpdatePreferences({ eatingOutBaselineEur: Math.max(3, Number(e.target.value) || 12.5) })
+                    }
+                    className="w-full h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] tabular-nums"
+                  />
+                </label>
+              </div>
+            </div>
+          </section>
+
+          {/* Vorratsdosen (500 ml Tupperware), Stauraum & Kochrhythmus */}
+          <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
@@ -2271,10 +2615,316 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             ))}
           </ul>
         )}
-      </section>
+          </section>
+        </div>
+      )}
 
-      {/* Local Ollama Model Picker & PSU Power Profile */}
-      <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-4">
+      {/* SUB-TAB 5: Datenschutz & Datenverwaltung */}
+      {activeSubTab === 'privacy' && (
+        <div className="space-y-6">
+          <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-4">
+            <div>
+              <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
+                <Lock className="w-4 h-4 text-[#DE6B9C]" />
+                Datenschutz &amp; Privatsphäre
+              </h2>
+              <p className="text-xs text-[#A896A3] mt-0.5">
+                Alle Vorrats-, Bon- und Budgetdaten bleiben standardmäßig 100 % lokal. Hier steuerst du Sichtbarkeit, Bereichstrennung und Aufbewahrung.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              <label className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.08] p-3.5 flex items-start justify-between gap-3 cursor-pointer">
+                <div>
+                  <p className="font-semibold text-[#F5EFF3]">Euro-Beträge auf Übersicht verbergen</p>
+                  <p className="text-[11px] text-[#A896A3] mt-0.5">
+                    Maskiert Budget- und Ersparniszahlen auf der Startseite („••• €“), ideal bei geteilten Bildschirmen.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={privacy.maskAmountsOnHome}
+                  onChange={(e) => updatePrivacy({ maskAmountsOnHome: e.target.checked })}
+                  className="mt-0.5 accent-[#C94B82] shrink-0"
+                />
+              </label>
+
+              <label className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.08] p-3.5 flex items-start justify-between gap-3 cursor-pointer">
+                <div>
+                  <p className="font-semibold text-[#F5EFF3]">Notizen im Ausgabenbuch ausblenden</p>
+                  <p className="text-[11px] text-[#A896A3] mt-0.5">
+                    Zeigt nur Markt, Kategorie und Betrag, ohne persönliche Bemerkungen direkt einzublenden.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={privacy.hideSensitiveNotes}
+                  onChange={(e) => updatePrivacy({ hideSensitiveNotes: e.target.checked })}
+                  className="mt-0.5 accent-[#C94B82] shrink-0"
+                />
+              </label>
+
+              <label className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.08] p-3.5 flex items-start justify-between gap-3 cursor-pointer">
+                <div>
+                  <p className="font-semibold text-[#F5EFF3]">Strikter Lokal-Modus (keine externen Bildabrufe)</p>
+                  <p className="text-[11px] text-[#A896A3] mt-0.5">
+                    Nutzt ausschließlich lokale Studio-Fotos, eigene Uploads und lokale Katalogdaten ohne externe Bildsuchen.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={privacy.localOnlyStrict}
+                  onChange={(e) =>
+                    updatePrivacy({
+                      localOnlyStrict: e.target.checked,
+                      excludeExternalImageEnrichment: e.target.checked,
+                    })
+                  }
+                  className="mt-0.5 accent-[#C94B82] shrink-0"
+                />
+              </label>
+
+              <div className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.08] p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[#F5EFF3]">Standard-Bereich für neue Einträge</span>
+                  <select
+                    aria-label="Standard-Bereich"
+                    value={privacy.defaultScope}
+                    onChange={(e) => updatePrivacy({ defaultScope: e.target.value as ScopeMode })}
+                    className="h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+                  >
+                    <option value="household">Haushalt</option>
+                    <option value="private">Privat</option>
+                  </select>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#CFC1CB]">Kassenbons älter als (Tage, 0 = behalten)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={3650}
+                    step={30}
+                    aria-label="Aufbewahrung Kassenbons in Tagen"
+                    value={privacy.autoPurgeReceiptsDays}
+                    onChange={(e) =>
+                      updatePrivacy({ autoPurgeReceiptsDays: Math.max(0, Number(e.target.value) || 0) })
+                    }
+                    className="w-20 h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3] tabular-nums"
+                  />
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Data Export / Import / Selective Cleanup */}
+          <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-4">
+            <div>
+              <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
+                <Database className="w-4 h-4 text-[#DE6B9C]" />
+                Datenportabilität, Backup &amp; Bereinigung
+              </h2>
+              <p className="text-xs text-[#A896A3] mt-0.5">
+                Exportiere deine kompletten Daten als JSON-Sicherung oder CSV-Tabellen und bereinige gezielt einzelne Verläufe.
+              </p>
+            </div>
+
+            {dataMsg && (
+              <div
+                className={`rounded-lg border px-3 py-2 text-xs ${
+                  dataMsg.ok
+                    ? 'bg-[#6EC494]/15 border-[#6EC494]/40 text-[#9CE3B8]'
+                    : 'bg-[#E66A6A]/15 border-[#E66A6A]/40 text-[#F5B5B5]'
+                }`}
+              >
+                {dataMsg.text}
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2">
+              {fullState && (
+                <button
+                  type="button"
+                  onClick={() => void handleExportVerifiedBackup()}
+                  className="h-9 px-3.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Voll-Backup (.json · SHA-256)
+                </button>
+              )}
+
+              <input
+                ref={verifyInputRef}
+                type="file"
+                accept="application/json,.json"
+                onChange={(e) => void handleVerifyBackupFile(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => verifyInputRef.current?.click()}
+                className="h-9 px-3.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#6EC494]/60 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-[#6EC494]" />
+                Integrität prüfen (.json)
+              </button>
+
+              {onImportStateJson && !serverMode && (
+                <>
+                  <input
+                    ref={importInputRef}
+                    type="file"
+                    accept="application/json,.json"
+                    onChange={(e) => void handleJsonImportFile(e)}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => importInputRef.current?.click()}
+                    className="h-9 px-3.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#C94B82]/55 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                    JSON-Backup importieren
+                  </button>
+                </>
+              )}
+
+              {fullState && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      downloadTextFile(
+                        `sparkueche-vorrat-${new Date().toISOString().slice(0, 10)}.csv`,
+                        buildInventoryCsv(fullState.inventory),
+                        'text/csv;charset=utf-8'
+                      );
+                      setDataMsg({ ok: true, text: `${fullState.inventory.length} Vorratsartikel als CSV exportiert.` });
+                    }}
+                    className="h-9 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs text-[#F5EFF3] inline-flex items-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                    Vorrat (.csv)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      downloadTextFile(
+                        `sparkueche-ausgaben-alle.csv`,
+                        buildExpensesCsv(fullState.expenses),
+                        'text/csv;charset=utf-8'
+                      );
+                      setDataMsg({ ok: true, text: `${fullState.expenses.length} Ausgaben als CSV exportiert.` });
+                    }}
+                    className="h-9 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs text-[#F5EFF3] inline-flex items-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                    Alle Ausgaben (.csv)
+                  </button>
+                </>
+              )}
+            </div>
+
+            {lastBackupMeta && (
+              <div className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.08] px-3.5 py-2.5 text-[11px] text-[#CFC1CB] flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                <span>
+                  Letztes geprüftes Backup: <strong className="text-[#F5EFF3]">{lastBackupMeta.exportedAt.slice(0, 16).replace('T', ' ')} UTC</strong> · {lastBackupMeta.itemCount} Artikel
+                </span>
+                <code className="text-[#6EC494]">SHA-256: {lastBackupMeta.sha256.slice(0, 18)}…</code>
+              </div>
+            )}
+
+            <div className="pt-3 border-t border-[#F5EFF3]/10 flex flex-wrap gap-2">
+              {onPurgeOldReceipts && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const days = Math.max(30, privacy.autoPurgeReceiptsDays || 90);
+                    const removed = onPurgeOldReceipts(days);
+                    setDataMsg({
+                      ok: true,
+                      text:
+                        removed > 0
+                          ? `${removed} archivierte Kassenbons älter als ${days} Tage entfernt.`
+                          : `Keine Kassenbons älter als ${days} Tage gefunden.`,
+                    });
+                  }}
+                  className="h-8 px-3 rounded-lg border border-[#F5EFF3]/12 bg-[#161119] hover:border-[#E4B45C]/50 text-xs text-[#CFC1CB] hover:text-[#F5EFF3]"
+                >
+                  Alte Bons bereinigen (&gt; {Math.max(30, privacy.autoPurgeReceiptsDays || 90)} T.)
+                </button>
+              )}
+              {onResetTasteMemory && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onResetTasteMemory();
+                    setDataMsg({ ok: true, text: 'Lernverlauf für Geschmacksvorlieben gelöscht.' });
+                  }}
+                  className="h-8 px-3 rounded-lg border border-[#F5EFF3]/12 bg-[#161119] hover:border-[#E4B45C]/50 text-xs text-[#CFC1CB] hover:text-[#F5EFF3]"
+                >
+                  Lernverlauf leeren
+                </button>
+              )}
+              {onClearCookedHistory && !serverMode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClearCookedHistory();
+                    setDataMsg({ ok: true, text: 'Kochhistorie geleert.' });
+                  }}
+                  className="h-8 px-3 rounded-lg border border-[#F5EFF3]/12 bg-[#161119] hover:border-[#E66A6A]/50 text-xs text-[#CFC1CB] hover:text-[#F5EFF3]"
+                >
+                  Kochhistorie leeren
+                </button>
+              )}
+              {onClearSavingsLog && !serverMode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClearSavingsLog();
+                    setDataMsg({ ok: true, text: 'Sparbuchungs-Protokoll geleert.' });
+                  }}
+                  className="h-8 px-3 rounded-lg border border-[#F5EFF3]/12 bg-[#161119] hover:border-[#E66A6A]/50 text-xs text-[#CFC1CB] hover:text-[#F5EFF3]"
+                >
+                  Sparprotokoll leeren
+                </button>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* SUB-TAB 6: System & Konto (Teil 2 - Geräte-Sync, PWA & Ollama) */}
+      {activeSubTab === 'system' && (
+        <div className="space-y-6">
+          <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
+                <Link2 className="w-4 h-4 text-[#DE6B9C]" />
+                Geräte-Sync &amp; App-Installation (PWA)
+              </h2>
+              <p className="text-xs text-[#A896A3] mt-0.5">
+                {syncConnected
+                  ? `Echtzeit-Sync aktiv (${linkedDeviceCount || 1} verknüpftes Gerät/e) — Tabs & Einkaufsliste nahtlos weiterführen.`
+                  : 'Verbinde PC, Smartphone & Tablet in Echtzeit oder installiere SparKüche als offline-fähige App.'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <PWAInstallButton showGuideFallback />
+              {onOpenLinkedDevices && (
+                <button
+                  type="button"
+                  onClick={onOpenLinkedDevices}
+                  className="h-10 px-3.5 rounded-lg bg-[#6D214F] hover:bg-[#822960] text-xs font-semibold text-[#FAF5F8] inline-flex items-center gap-2"
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  Verknüpfte Geräte verwalten
+                </button>
+              )}
+            </div>
+          </section>
+
+        <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-[#F5EFF3]">Lokale Ollama-Modelle</h2>
           <span className="text-xs text-[#A896A3]">Ausschließlich Loopback (127.0.0.1:11434)</span>
@@ -2316,107 +2966,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           </div>
         </div>
 
-        <details className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/[0.08] px-3.5 py-2.5">
-          <summary className="text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer inline-flex items-center gap-2 tabular-nums">
-            <Cpu className="w-3.5 h-3.5 text-[#DE6B9C]" />
-            Netzteil-Limit (PSU) &amp; Kontext-Budget ·{' '}
-            {powerProfile.maxThreads === 0 ? 'Auto-Threads' : `${powerProfile.maxThreads} Threads`} ·{' '}
-            {powerProfile.cooldownSeconds} s Pause · max. {powerProfile.maxPromptTokens} Tokens
-          </summary>
-          <div className="mt-3 space-y-3">
-            <div className="grid grid-cols-3 gap-2">
-              {(
-                [
-                  ['eco', 'Sparsam', '2 Threads · 4 s Pause'],
-                  ['balanced', 'Ausgewogen', '4 Threads · 2 s Pause'],
-                  ['full', 'Volle Leistung', 'Auto · 0,5 s Pause'],
-                ] as const
-              ).map(([preset, title, sub]) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => applyPowerPreset(preset)}
-                  className={`rounded-lg border p-2 text-left text-xs ${
-                    powerProfile.mode === preset
-                      ? 'border-[#C94B82] bg-[#6D214F]/45 text-[#F5EFF3]'
-                      : 'border-[#F5EFF3]/10 bg-[#241B28] text-[#CFC1CB]'
-                  }`}
-                >
-                  <div className="font-semibold">{title}</div>
-                  <div className="text-[11px] text-[#A896A3] tabular-nums">{sub}</div>
-                </button>
-              ))}
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <label className="space-y-1">
-                <span className="text-[#A896A3]">Max. CPU-Threads (0 = Auto)</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={32}
-                  value={powerProfile.maxThreads}
-                  onChange={(e) =>
-                    onUpdatePreferences({
-                      llmPowerProfile: { ...powerProfile, maxThreads: Math.max(0, Math.min(32, Number(e.target.value) || 0)) },
-                    })
-                  }
-                  className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-[#F5EFF3] tabular-nums"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[#A896A3]">Pause zwischen Jobs (Sek.)</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={30}
-                  step={0.5}
-                  value={powerProfile.cooldownSeconds}
-                  onChange={(e) =>
-                    onUpdatePreferences({
-                      llmPowerProfile: {
-                        ...powerProfile,
-                        cooldownSeconds: Math.max(0, Math.min(30, Number(e.target.value) || 0)),
-                      },
-                    })
-                  }
-                  className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-[#F5EFF3] tabular-nums"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[#A896A3]">Max. Prompt-Tokens</span>
-                <input
-                  type="number"
-                  min={1500}
-                  max={6500}
-                  step={100}
-                  value={powerProfile.maxPromptTokens}
-                  onChange={(e) =>
-                    onUpdatePreferences({
-                      llmPowerProfile: {
-                        ...powerProfile,
-                        maxPromptTokens: Math.max(1500, Math.min(6500, Number(e.target.value) || 2800)),
-                      },
-                    })
-                  }
-                  className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-[#F5EFF3] tabular-nums"
-                />
-              </label>
-            </div>
-            <label className="flex items-center gap-2 text-xs text-[#CFC1CB] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={powerProfile.batchSameModel}
-                onChange={(e) =>
-                  onUpdatePreferences({
-                    llmPowerProfile: { ...powerProfile, batchSameModel: e.target.checked },
-                  })
-                }
-                className="accent-[#C94B82]"
-              />
-              Aufgaben für dasselbe Modell bündeln (vermeidet Lastspitzen durch ständiges Nachladen)
-            </label>
-          </div>
-        </details>
+        <p className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/[0.08] px-3.5 py-2.5 text-[11px] leading-relaxed text-[#A896A3]">
+          Lokale KI-Aufgaben laufen für alle Konten automatisch mit voller Modellkapazität über eine serielle
+          FIFO-Warteschlange mit Modell-Bündelung — ohne manuelle Thread- oder Token-Konfiguration.
+        </p>
         {!serverMode && (
           <div className="pt-2 border-t border-[#F5EFF3]/10 flex justify-end">
             <button
@@ -2428,7 +2981,199 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </button>
           </div>
         )}
-      </section>
+        </section>
+
+        {/* Browser Push Expiry & Thaw Notifications */}
+        <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-4">
+          {(() => {
+            const notifCfg = preferences.expiryNotifications ?? DEFAULT_EXPIRY_NOTIFICATIONS;
+            const updateNotif = (patch: Partial<typeof notifCfg>) =>
+              onUpdatePreferences({ expiryNotifications: { ...notifCfg, ...patch } });
+            return (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
+                      <Bell className="w-4 h-4 text-[#DE6B9C]" />
+                      Ablauf- &amp; Auftau-Benachrichtigungen (Browser-Push)
+                    </h2>
+                    <p className="text-xs text-[#A896A3] mt-0.5">
+                      Erinnert einmal täglich direkt im Browser oder auf dem Handy an ablaufende Vorräte und Auftau-Komponenten.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-pressed={notifCfg.enabled}
+                    onClick={async () => {
+                      if (!notifCfg.enabled && getNotificationPermission() === 'default') {
+                        const perm = await requestNotificationPermission();
+                        setNotifPerm(perm);
+                        if (perm !== 'granted') {
+                          setNotifStatusMsg('Browser-Berechtigung wurde noch nicht erteilt.');
+                          return;
+                        }
+                      }
+                      updateNotif({ enabled: !notifCfg.enabled });
+                      setNotifStatusMsg('');
+                    }}
+                    className={`h-9 px-3.5 rounded-lg border text-xs font-semibold ${
+                      notifCfg.enabled
+                        ? 'bg-[#6EC494]/18 border-[#6EC494]/50 text-[#6EC494]'
+                        : 'bg-[#241B28] border-[#F5EFF3]/15 text-[#F5EFF3]'
+                    }`}
+                  >
+                    {notifCfg.enabled ? 'Aktiviert' : 'Aktivieren'}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                  <label className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.08] p-3 flex items-center justify-between gap-2 cursor-pointer">
+                    <span className="text-[#F5EFF3]">Kritisch (1–2 Tage)</span>
+                    <input
+                      type="checkbox"
+                      checked={notifCfg.notifyCritical}
+                      onChange={(e) => updateNotif({ notifyCritical: e.target.checked })}
+                      className="accent-[#C94B82]"
+                    />
+                  </label>
+                  <label className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.08] p-3 flex items-center justify-between gap-2 cursor-pointer">
+                    <span className="text-[#F5EFF3]">Bald fällig (diese Woche)</span>
+                    <input
+                      type="checkbox"
+                      checked={notifCfg.notifySoon}
+                      onChange={(e) => updateNotif({ notifySoon: e.target.checked })}
+                      className="accent-[#C94B82]"
+                    />
+                  </label>
+                  <label className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.08] p-3 flex items-center justify-between gap-2 cursor-pointer">
+                    <span className="text-[#F5EFF3]">Auftau-Hinweise (Vortag)</span>
+                    <input
+                      type="checkbox"
+                      checked={notifCfg.notifyThaw}
+                      onChange={(e) => updateNotif({ notifyThaw: e.target.checked })}
+                      className="accent-[#C94B82]"
+                    />
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-[#A896A3]">
+                    Browser-Status:{' '}
+                    <strong className="text-[#CFC1CB]">
+                      {notifPerm === 'granted'
+                        ? 'Freigegeben'
+                        : notifPerm === 'denied'
+                          ? 'Blockiert'
+                          : notifPerm === 'unsupported'
+                            ? 'Nicht unterstützt'
+                            : 'Noch nicht gefragt'}
+                    </strong>
+                    {notifStatusMsg ? ` · ${notifStatusMsg}` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const perm = await requestNotificationPermission();
+                      setNotifPerm(perm);
+                      if (perm === 'granted') {
+                        sendBrowserNotification(
+                          'SparKüche Test-Erinnerung',
+                          'Ablauf- und Auftau-Hinweise funktionieren auf diesem Gerät.',
+                          `test-${Date.now()}`
+                        );
+                        setNotifStatusMsg('Test-Benachrichtigung gesendet.');
+                      } else {
+                        setNotifStatusMsg('Bitte Mitteilungen im Browser zulassen.');
+                      }
+                    }}
+                    className="h-8 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs text-[#F5EFF3]"
+                  >
+                    Test-Benachrichtigung senden
+                  </button>
+                </div>
+              </>
+            );
+          })()}
+        </section>
+
+        {/* WireGuard & Tailscale Remote Access Assistant */}
+        <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-4">
+          {(() => {
+            const host = typeof window !== 'undefined' && window.location.hostname ? window.location.hostname : 'sparkueche.local';
+            const snippet =
+              vpnMode === 'tailscale'
+                ? `# Auf dem SparKüche-Heimserver (ohne Router-Portfreigabe):\ncurl -fsSL https://tailscale.com/install.sh | sh\nsudo tailscale up --ssh\n\n# Danach auf dem Handy in der Tailscale-App anmelden und öffnen:\nhttps://${host === 'localhost' ? 'sparkueche' : host}:3000/?view=mobile`
+                : `[Interface]\nPrivateKey = <CLIENT_PRIVATE_KEY>\nAddress = 10.66.66.2/32\nDNS = 192.168.178.1\n\n[Peer]\nPublicKey = <SERVER_PUBLIC_KEY>\nAllowedIPs = 192.168.178.0/24\nEndpoint = <DYNDNS_OR_IP>:51820\nPersistentKeepalive = 25`;
+            return (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
+                      <Shield className="w-4 h-4 text-[#6EC494]" />
+                      Sicherer Fernzugriff für unterwegs (WireGuard &amp; Tailscale)
+                    </h2>
+                    <p className="text-xs text-[#A896A3] mt-0.5">
+                      Greife im Supermarkt direkt auf Einkaufsliste &amp; Vorrat zu — ohne offene Router-Ports im Internet.
+                    </p>
+                  </div>
+                  <div className="inline-flex rounded-lg bg-[#120F14] p-1 border border-[#F5EFF3]/10">
+                    {(
+                      [
+                        ['tailscale', 'Tailscale (einfach)'],
+                        ['wireguard', 'WireGuard (.conf)'],
+                      ] as const
+                    ).map(([k, lbl]) => (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => setVpnMode(k)}
+                        className={`h-7 px-2.5 rounded-md text-[11px] font-medium ${
+                          vpnMode === k ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB]'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="relative rounded-lg bg-[#120F14] border border-[#F5EFF3]/10 p-3">
+                  <pre className="text-[11px] leading-relaxed text-[#CFC1CB] overflow-x-auto pr-20">{snippet}</pre>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(snippet).then(() => {
+                        setVpnCopied(true);
+                        window.setTimeout(() => setVpnCopied(false), 1800);
+                      });
+                    }}
+                    className="absolute top-2.5 right-2.5 h-8 px-2.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 text-[11px] font-medium text-[#F5EFF3] inline-flex items-center gap-1"
+                  >
+                    {vpnCopied ? <Check className="w-3.5 h-3.5 text-[#6EC494]" /> : <Copy className="w-3.5 h-3.5" />}
+                    {vpnCopied ? 'Kopiert' : 'Kopieren'}
+                  </button>
+                </div>
+
+                <ol className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] text-[#A896A3]">
+                  <li className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.06] p-2.5">
+                    <strong className="text-[#F5EFF3] block mb-0.5">1. Heimserver verbinden</strong>
+                    Tailscale oder WireGuard auf dem Host aktivieren (100 % verschlüsselter Tunnel).
+                  </li>
+                  <li className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.06] p-2.5">
+                    <strong className="text-[#F5EFF3] block mb-0.5">2. Handy koppeln</strong>
+                    App am Smartphone starten — keine Firewall- oder Port-Freigabe am Router nötig.
+                  </li>
+                  <li className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.06] p-2.5">
+                    <strong className="text-[#F5EFF3] block mb-0.5">3. PWA unterwegs nutzen</strong>
+                    Installierte SparKüche-App öffnet direkt Vorrat, Barcode &amp; Live-Einkaufsliste.
+                  </li>
+                </ol>
+              </>
+            );
+          })()}
+        </section>
+        </div>
+      )}
     </div>
   );
 };

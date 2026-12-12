@@ -7,13 +7,17 @@ import {
   ChevronDown,
   Plus,
   RefreshCw,
+  ShoppingCart,
+  Sparkles,
   Tag,
+  Utensils,
   X,
 } from 'lucide-react';
 import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
 import { PreferenceSuggestionCard } from '../components/PreferenceSuggestionCard';
 import { ProductGlyph } from '../components/ProductGlyph';
 import { SortControl, type SortOption } from '../components/SortControl';
+import { SubTabBar } from '../components/SubTabBar';
 import { DEFAULT_DISPLAY_PREFERENCES } from '../lib/catalogs';
 import {
   DEFAULT_STORES,
@@ -39,6 +43,7 @@ import type {
   InventoryCategory,
   MealPlan,
   PreferenceSuggestion,
+  ScopeMode,
   ShoppingAction,
   ShoppingItem,
   ShoppingPriority,
@@ -46,6 +51,7 @@ import type {
   WeeklyOffer,
 } from '../lib/types';
 
+type PlannerSubTab = 'week' | 'shopping' | 'compare';
 type BasketSortKey = 'subtotal' | 'store' | 'count';
 type MatchSortKey = 'savings' | 'price' | 'store' | 'item';
 type DaySortKey = 'date' | 'prep_time' | 'cost' | 'title' | 'store' | 'buy_count';
@@ -228,6 +234,8 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
     }
   }
 
+  const [activeSubTab, setActiveSubTab] = useState<PlannerSubTab>('week');
+  const [scopeFilter, setScopeFilter] = useState<'all' | ScopeMode>('all');
   const [basketSort, setBasketSort] = useState<BasketSortKey>('subtotal');
   const [basketSortDir, setBasketSortDir] = useState<SortDirection>('desc');
   const [matchSort, setMatchSort] = useState<MatchSortKey>('savings');
@@ -243,7 +251,11 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
 
   const sortedShopping = useMemo(() => {
     const factor = shopSortDir === 'asc' ? 1 : -1;
-    return [...shoppingList].sort((a, b) => {
+    const scoped = shoppingList.filter((item) => {
+      if (scopeFilter === 'all') return true;
+      return (item.scope ?? 'household') === scopeFilter;
+    });
+    return [...scoped].sort((a, b) => {
       let cmp = 0;
       switch (shopSort) {
         case 'item':
@@ -277,7 +289,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
       }
       return cmp * factor || a.item.localeCompare(b.item, 'de');
     });
-  }, [shoppingList, shopSort, shopSortDir]);
+  }, [shoppingList, scopeFilter, shopSort, shopSortDir]);
 
   const grouped = useMemo(() => {
     if (shopGroup === 'flat') {
@@ -448,7 +460,29 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
         </div>
       )}
 
+      <SubTabBar<PlannerSubTab>
+        ariaLabel="Wochenplan Unterbereiche"
+        active={activeSubTab}
+        onChange={setActiveSubTab}
+        items={[
+          { key: 'week', label: 'Wochenplan', icon: <Utensils className="w-3.5 h-3.5" />, badge: mealPlan.days.length },
+          {
+            key: 'shopping',
+            label: 'Einkaufsliste',
+            icon: <ShoppingCart className="w-3.5 h-3.5" />,
+            badge: shoppingList.filter((i) => !i.checked).length,
+          },
+          {
+            key: 'compare',
+            label: 'Korb- & Sparvergleich',
+            icon: <Tag className="w-3.5 h-3.5" />,
+            badge: sortedMatches.length > 0 ? sortedMatches.length : undefined,
+          },
+        ]}
+      />
+
       {/* Pure Product-Price Basket Comparison */}
+      {activeSubTab === 'compare' && (
       <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -509,25 +543,39 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
 
         {sortedMatches.length > 0 && (
           <div className="border-t border-[#F5EFF3]/[0.08] pt-2.5 space-y-1.5">
-            {sortedMatches.length > 1 && (
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-medium text-[#A896A3]">
-                  Günstigere Treffer ({sortedMatches.length})
-                </span>
-                <SortControl
-                  id="match-sort"
-                  label="Angebotstreffer sortieren"
-                  options={MATCH_SORT_OPTIONS}
-                  value={matchSort}
-                  direction={matchSortDir}
-                  onChangeValue={(next) => {
-                    setMatchSort(next);
-                    setMatchSortDir(next === 'savings' ? 'desc' : 'asc');
-                  }}
-                  onToggleDirection={() => setMatchSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
-                />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-[#A896A3]">
+                Günstigere Treffer ({sortedMatches.length})
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {sortedMatches.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sortedMatches.forEach((m) => onSwapShoppingOffer(m.shoppingItemId, m.offer));
+                    }}
+                    className="h-7 px-2.5 inline-flex items-center gap-1 rounded-md bg-[#6D214F] hover:bg-[#82285f] text-[11px] font-semibold text-[#F5EFF3] cursor-pointer tabular-nums"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    Alle Spar-Wechsel übernehmen (−{formatEur(costSummary.potentialSavingsEur)})
+                  </button>
+                )}
+                {sortedMatches.length > 1 && (
+                  <SortControl
+                    id="match-sort"
+                    label="Angebotstreffer sortieren"
+                    options={MATCH_SORT_OPTIONS}
+                    value={matchSort}
+                    direction={matchSortDir}
+                    onChangeValue={(next) => {
+                      setMatchSort(next);
+                      setMatchSortDir(next === 'savings' ? 'desc' : 'asc');
+                    }}
+                    onToggleDirection={() => setMatchSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+                  />
+                )}
               </div>
-            )}
+            </div>
             <ul className="divide-y divide-[#F5EFF3]/[0.07]">
               {sortedMatches.map((match) => (
                 <li
@@ -570,10 +618,11 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
           <p className="text-xs text-[#A896A3]">{mealPlan.detourRecommendation}</p>
         )}
       </section>
+      )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* 7-Day Schedule */}
-        <section className="lg:col-span-7 space-y-2.5">
+      {/* 7-Day Schedule */}
+      {activeSubTab === 'week' && (
+        <section className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-[#F5EFF3]">7-Tage-Plan</h2>
             <div className="flex flex-wrap items-center gap-2">
@@ -783,9 +832,11 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
             </p>
           )}
         </section>
+      )}
 
-        {/* Shopping List */}
-        <section className="lg:col-span-5 rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3.5">
+      {/* Shopping List */}
+      {activeSubTab === 'shopping' && (
+        <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-[#F5EFF3]">
               Einkaufsliste ({shoppingList.filter((i) => !i.checked).length} offen)
@@ -802,26 +853,49 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex rounded-lg bg-[#140F17] p-0.5 border border-[#F5EFF3]/10 text-[11px]">
-              {(
-                [
-                  ['store', 'Markt'],
-                  ['category', 'Kategorie'],
-                  ['flat', 'Liste'],
-                ] as const
-              ).map(([key, lbl]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setShopGroup(key)}
-                  aria-pressed={shopGroup === key}
-                  className={`h-7 px-2 rounded-md font-medium transition-colors ${
-                    shopGroup === key ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
-                  }`}
-                >
-                  {lbl}
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-lg bg-[#140F17] p-0.5 border border-[#F5EFF3]/10 text-[11px]">
+                {(
+                  [
+                    ['store', 'Markt'],
+                    ['category', 'Kategorie'],
+                    ['flat', 'Liste'],
+                  ] as const
+                ).map(([key, lbl]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setShopGroup(key)}
+                    aria-pressed={shopGroup === key}
+                    className={`h-7 px-2 rounded-md font-medium transition-colors ${
+                      shopGroup === key ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+              <div className="inline-flex rounded-lg bg-[#140F17] p-0.5 border border-[#F5EFF3]/10 text-[11px]">
+                {(
+                  [
+                    ['all', 'Alle'],
+                    ['household', 'Haushalt'],
+                    ['private', 'Privat'],
+                  ] as const
+                ).map(([key, lbl]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setScopeFilter(key)}
+                    aria-pressed={scopeFilter === key}
+                    className={`h-7 px-2 rounded-md font-medium transition-colors ${
+                      scopeFilter === key ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
             </div>
             <SortControl
               id="shop-sort"
@@ -1030,7 +1104,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
             </div>
           )}
         </section>
-      </div>
+      )}
     </div>
   );
 };

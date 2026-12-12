@@ -1,0 +1,205 @@
+import { addDaysIso, buildIcsCalendar } from './plannerLogic';
+import type { CalendarDayEntry, CookedComponent, MealPlan } from './types';
+
+export type CalendarSyncScope = 'all' | 'shopping_thaw' | 'cooking_only';
+export type CalendarDeviceTarget = 'ios' | 'android' | 'google' | 'desktop';
+
+export interface UpcomingCalendarEvent {
+  id: string;
+  kind: 'cook' | 'shop' | 'thaw' | 'off';
+  dateIso: string;
+  startTime: string;
+  durationMinutes: number;
+  allDay?: boolean;
+  title: string;
+  description: string;
+}
+
+export function filterCalendarPayloadByScope(
+  calendarDays: CalendarDayEntry[],
+  mealPlan: MealPlan | null,
+  scope: CalendarSyncScope
+): { days: CalendarDayEntry[]; mealPlan: MealPlan | null } {
+  if (scope === 'all') {
+    return { days: calendarDays, mealPlan };
+  }
+  if (scope === 'shopping_thaw') {
+    const days = calendarDays
+      .filter((d) => d.hasShopping || d.dayMode === 'shopping' || Boolean(d.componentId && d.needsThawReminder !== false))
+      .map((d) => ({
+        ...d,
+        plannedTitle: '',
+        skipStorageConsumption: false,
+        dayMode: d.hasShopping || d.dayMode === 'shopping' ? 'shopping' : d.dayMode,
+      })) as CalendarDayEntry[];
+    return { days, mealPlan: null };
+  }
+  // cooking_only
+  const days = calendarDays.map((d) => ({
+    ...d,
+    hasShopping: false,
+    dayMode: d.dayMode === 'shopping' ? 'normal' : d.dayMode,
+  })) as CalendarDayEntry[];
+  return { days, mealPlan };
+}
+
+export function buildScopedIcsContent(
+  calendarDays: CalendarDayEntry[],
+  cookedComponents: CookedComponent[],
+  mealPlan: MealPlan | null,
+  scope: CalendarSyncScope
+): string {
+  const filtered = filterCalendarPayloadByScope(calendarDays, mealPlan, scope);
+  return buildIcsCalendar(filtered.days, cookedComponents, filtered.mealPlan);
+}
+
+function normalizeTime(raw: string | undefined, fallback: string): string {
+  if (raw && /^\d{1,2}:\d{2}$/.test(raw.trim())) {
+    const [h, m] = raw.trim().split(':');
+    return `${h.padStart(2, '0')}:${m}`;
+  }
+  return fallback;
+}
+
+export function buildUpcomingCalendarEvents(
+  calendarDays: CalendarDayEntry[],
+  cookedComponents: CookedComponent[],
+  mealPlan: MealPlan | null,
+  todayIso: string,
+  scope: CalendarSyncScope = 'all',
+  maxEvents = 12
+): UpcomingCalendarEvent[] {
+  const filtered = filterCalendarPayloadByScope(calendarDays, mealPlan, scope);
+  const compById = new Map(cookedComponents.map((c) => [c.id, c]));
+  const dayByDate = new Map(filtered.days.map((d) => [d.dateIso, d]));
+  const planByDate = new Map((filtered.mealPlan?.days ?? []).map((d) => [d.dateIso, d]));
+  const allDates = Array.from(
+    new Set([...dayByDate.keys(), ...planByDate.keys()])
+  )
+    .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= todayIso)
+    .sort();
+
+  const events: UpcomingCalendarEvent[] = [];
+
+  for (const dateIso of allDates) {
+    const entry = dayByDate.get(dateIso);
+    const planDay = planByDate.get(dateIso);
+
+    if (entry?.hasShopping || entry?.dayMode === 'shopping') {
+      const store = entry.shoppingStore || planDay?.storeHint || 'Supermarkt';
+      events.push({
+        id: `shop-${dateIso}`,
+        kind: 'shop',
+        dateIso,
+        startTime: normalizeTime(entry.shoppingTime, '17:00'),
+        durationMinutes: 45,
+        title: `Einkaufen: ${store}`,
+        description: entry.note || 'Einkaufsliste in SparKüche öffnen.',
+      });
+    }
+
+    if (scope !== 'shopping_thaw') {
+      if (entry?.skipStorageConsumption || entry?.dayMode === 'away' || entry?.dayMode === 'eating_out') {
+        events.push({
+          id: `off-${dateIso}`,
+          kind: 'off',
+          dateIso,
+          startTime: '00:00',
+          durationMinutes: 1440,
+          allDay: true,
+          title: entry.dayMode === 'eating_out' ? 'Auswärts essen (kein Kochen)' : 'Kein Kochen / Vorrat frei',
+          description: entry.note || 'Kein Verbrauch aus dem Vorrat eingeplant.',
+        });
+        continue;
+      }
+
+      const comp = entry?.componentId ? compById.get(entry.componentId) : undefined;
+      const title =
+        entry?.plannedTitle ||
+        (comp ? `${comp.name}${entry?.freshBase ? ` + ${entry.freshBase}` : ''}` : planDay?.mealTitle || '');
+      if (title) {
+        const mode = entry?.dayMode ?? 'normal';
+        const prefix =
+          mode === 'batch'
+            ? 'Batch kochen: '
+            : mode === 'quick_reheat'
+              ? 'Aufwärmen: '
+              : mode === 'guests'
+                ? `Kochen (${entry?.servings ?? 2} P.): `
+                : 'Kochen: ';
+        const duration = mode === 'batch' ? 60 : mode === 'quick_reheat' ? 15 : 30;
+        const parts: string[] = [];
+        if (entry) parts.push(`${entry.servings} ${entry.servings === 1 ? 'Person' : 'Personen'}`);
+        if (comp) {
+          parts.push(`Aus ${comp.storage === 'freezer' ? 'Gefrierfach' : 'Kühlschrank'} (${comp.containerVolumeMl} ml)`);
+        }
+        if (entry?.freshBase) parts.push(`Frisch dazu: ${entry.freshBase}`);
+        if (entry?.note) parts.push(entry.note);
+        events.push({
+          id: `cook-${dateIso}`,
+          kind: 'cook',
+          dateIso,
+          startTime: normalizeTime(entry?.cookTime, '18:00'),
+          durationMinutes: duration,
+          title: `${prefix}${title}`,
+          description: parts.join(' · ') || 'Geplant mit SparKüche.',
+        });
+      }
+    }
+
+    const thawComp = entry?.componentId ? compById.get(entry.componentId) : undefined;
+    if (thawComp && thawComp.storage === 'freezer' && (entry?.needsThawReminder ?? true)) {
+      const thawIso = addDaysIso(dateIso, -1);
+      if (thawIso >= todayIso) {
+        events.push({
+          id: `thaw-${dateIso}`,
+          kind: 'thaw',
+          dateIso: thawIso,
+          startTime: '19:00',
+          durationMinutes: 15,
+          title: `Auftauen für morgen: ${thawComp.name}`,
+          description: `${entry?.servings ?? 1} Portion(en) (${thawComp.containerVolumeMl} ml Dose) über Nacht in den Kühlschrank stellen.`,
+        });
+      }
+    }
+  }
+
+  events.sort((a, b) => `${a.dateIso} ${a.startTime}`.localeCompare(`${b.dateIso} ${b.startTime}`));
+  return events.slice(0, maxEvents);
+}
+
+function toCompactDateTime(dateIso: string, startTime: string, addMinutes = 0): string {
+  const [y, m, d] = dateIso.split('-').map(Number);
+  const [hh, mm] = startTime.split(':').map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1, hh || 0, (mm || 0) + addMinutes));
+  const yy = dt.getUTCFullYear();
+  const mo = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const da = String(dt.getUTCDate()).padStart(2, '0');
+  const hStr = String(dt.getUTCHours()).padStart(2, '0');
+  const mStr = String(dt.getUTCMinutes()).padStart(2, '0');
+  return `${yy}${mo}${da}T${hStr}${mStr}00`;
+}
+
+export function buildGoogleCalendarEventUrl(event: UpcomingCalendarEvent): string {
+  const params = new URLSearchParams();
+  params.set('action', 'TEMPLATE');
+  params.set('text', event.title);
+  if (event.allDay) {
+    const startCompact = event.dateIso.replace(/-/g, '');
+    const endCompact = addDaysIso(event.dateIso, 1).replace(/-/g, '');
+    params.set('dates', `${startCompact}/${endCompact}`);
+  } else {
+    const start = toCompactDateTime(event.dateIso, event.startTime, 0);
+    const end = toCompactDateTime(event.dateIso, event.startTime, event.durationMinutes);
+    params.set('dates', `${start}/${end}`);
+  }
+  if (event.description) {
+    params.set('details', event.description);
+  }
+  return `https://calendar.google.com/calendar/render?${params.toString()}`;
+}
+
+export function buildCalendarHandoffUrl(origin: string, scope: CalendarSyncScope): string {
+  const base = origin.replace(/\/+$/, '');
+  return `${base}/?tab=kalender&quickcal=${encodeURIComponent(scope)}&view=mobile`;
+}

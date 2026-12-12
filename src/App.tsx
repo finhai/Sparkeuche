@@ -1,7 +1,31 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { LogOut, Monitor, RefreshCw, Smartphone, X } from 'lucide-react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User as FirebaseUser } from 'firebase/auth';
+import { ArrowRightLeft, Link2, LogOut, Monitor, RefreshCw, Smartphone, X } from 'lucide-react';
+import { LinkedDevicesModal } from './components/LinkedDevicesModal';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { ApiError, api, getLocalTodayIso, isServerMode, type AuthUser } from './lib/api';
+import { DEFAULT_PRIVACY_PREFERENCES } from './lib/analytics';
+import type { CalendarSyncScope } from './lib/calendarSync';
 import { mergeDisplayPreferences } from './lib/catalogs';
+import {
+  ensureHouseholdForUser,
+  generatePairingCode,
+  getOrCreateLocalDevice,
+  joinHouseholdByPairingCode,
+  leaveHouseholdGroup,
+  pushStateToGroup,
+  removeLinkedDevice,
+  sanitizeStateForFirestore,
+  saveLocalDeviceName,
+  sendDeviceHandoff,
+  subscribeHouseholdState,
+  subscribeLinkedDevices,
+  upsertDevicePresence,
+  type LinkedDeviceRecord,
+  type LocalDeviceMeta,
+  type PairingCodeResult,
+} from './lib/deviceSync';
+import { auth, googleProvider } from './lib/firebase';
 import {
   DEFAULT_EQUIPMENT,
   STORE_CATALOG,
@@ -39,6 +63,17 @@ import {
 } from './lib/plannerLogic';
 import { PhotoModeContext } from './lib/photoModeContext';
 import {
+  DEFAULT_EXPIRY_NOTIFICATIONS,
+  buildExpiryAlertSummary,
+  isNotificationSupported,
+  sendBrowserNotification,
+} from './lib/notifications';
+import {
+  autoAssociatePhotoForProduct,
+  enrichInventoryPhotosClient,
+  searchClientPhotoCandidates,
+} from './lib/productPhotoFinder';
+import {
   EMPTY_TASTE_MEMORY,
   addDaysIso,
   findMatchingExclusions,
@@ -57,6 +92,8 @@ import type {
   CookedComponent,
   DisplayPreferences,
   ExcludedRule,
+  ExpiryNotificationPreferences,
+  InventoryCategory,
   InventoryItem,
   MealPlanDay,
   PackagingKind,
@@ -66,10 +103,12 @@ import type {
   QuarterTurn,
   QueueJobNotice,
   RecipeCard,
+  SavingsEntry,
   ScanUploadResult,
   ScanUploadType,
   ShoppingAction,
   StagedScanEntry,
+  StapleRule,
   TabKey,
   TasteSignalType,
   ViewMode,
@@ -101,7 +140,12 @@ const TABS: Array<{ key: TabKey; label: string }> = [
   { key: 'einstellungen', label: 'Einstellungen' },
 ];
 
-function readInitialQuery(): { tab: TabKey; view: ViewMode } {
+function readInitialQuery(): {
+  tab: TabKey;
+  view: ViewMode;
+  pairCode: string;
+  quickCal: CalendarSyncScope | null;
+} {
   const params = new URLSearchParams(window.location.search);
   const rawTab = (params.get('tab') || 'home').toLowerCase() as TabKey;
   const tab = TABS.some((t) => t.key === rawTab) ? rawTab : 'home';
@@ -118,7 +162,13 @@ function readInitialQuery(): { tab: TabKey; view: ViewMode } {
   ) {
     view = 'mobile';
   }
-  return { tab, view };
+  const pairCode = (params.get('pair') || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+  const rawQuickCal = params.get('quickcal');
+  const quickCal: CalendarSyncScope | null =
+    rawQuickCal === 'all' || rawQuickCal === 'shopping_thaw' || rawQuickCal === 'cooking_only'
+      ? rawQuickCal
+      : null;
+  return { tab, view, pairCode, quickCal };
 }
 
 function validatePreviewStoreUrl(raw: string): string {
@@ -166,7 +216,7 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
   const photoMode: PhotoMode =
     rawPhotoMode === 'all' || rawPhotoMode === 'icons_only' || rawPhotoMode === 'real_only'
       ? rawPhotoMode
-      : 'real_only';
+      : 'all';
   return {
     ...base,
     ...incoming,
@@ -219,11 +269,33 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
         ...(incoming.preferences?.llmPowerProfile ?? {}),
       },
       display: mergeDisplayPreferences(incoming.preferences?.display),
+      monthlySavingsGoalEur:
+        incoming.preferences?.monthlySavingsGoalEur ?? base.preferences.monthlySavingsGoalEur ?? 65,
+      eatingOutBaselineEur:
+        incoming.preferences?.eatingOutBaselineEur ?? base.preferences.eatingOutBaselineEur ?? 12.5,
+      customInventoryCategories: Array.isArray(incoming.preferences?.customInventoryCategories)
+        ? incoming.preferences.customInventoryCategories
+        : (base.preferences.customInventoryCategories ?? []),
+      customBudgetCategories: Array.isArray(incoming.preferences?.customBudgetCategories)
+        ? incoming.preferences.customBudgetCategories
+        : (base.preferences.customBudgetCategories ?? []),
+      privacy: {
+        ...DEFAULT_PRIVACY_PREFERENCES,
+        ...(base.preferences.privacy ?? {}),
+        ...(incoming.preferences?.privacy ?? {}),
+      },
+      expiryNotifications: {
+        ...DEFAULT_EXPIRY_NOTIFICATIONS,
+        ...(base.preferences.expiryNotifications ?? {}),
+        ...(incoming.preferences?.expiryNotifications ?? {}),
+      },
     },
     budgetLimits: {
       ...base.budgetLimits,
       ...(incoming.budgetLimits ?? {}),
     },
+    savingsLog: Array.isArray(incoming.savingsLog) ? incoming.savingsLog : (base.savingsLog ?? []),
+    stapleRules: Array.isArray(incoming.stapleRules) ? incoming.stapleRules : (base.stapleRules ?? []),
   };
 }
 
@@ -267,6 +339,27 @@ export default function App() {
   const [serverBusy, setServerBusy] = useState(0);
   const [apiError, setApiError] = useState('');
 
+  // Spotify-style Linked Devices & Cross-Device Sync (Firebase)
+  const [localDevice, setLocalDevice] = useState<LocalDeviceMeta>(() => getOrCreateLocalDevice());
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [firebaseAuthBusy, setFirebaseAuthBusy] = useState(false);
+  const [syncGroupId, setSyncGroupId] = useState('');
+  const [syncGroupName, setSyncGroupName] = useState('Mein Haushalt');
+  const [syncGroupOwnerUid, setSyncGroupOwnerUid] = useState('');
+  const [syncMemberCount, setSyncMemberCount] = useState(1);
+  const [linkedDevices, setLinkedDevices] = useState<LinkedDeviceRecord[]>([]);
+  const [devicesModalOpen, setDevicesModalOpen] = useState(Boolean(initialQuery.pairCode));
+  const [pairingCode, setPairingCode] = useState<PairingCodeResult | null>(null);
+  const [syncStatusError, setSyncStatusError] = useState('');
+  const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [lastSyncedFrom, setLastSyncedFrom] = useState('');
+  const [handoffNotice, setHandoffNotice] = useState('');
+  const pendingPairCodeRef = useRef(initialQuery.pairCode);
+  const syncVersionRef = useRef(1);
+  const applyingRemoteRef = useRef(false);
+  const lastPushedJsonRef = useRef('');
+  const lastHandledCommandNonceRef = useRef(0);
+
   const handleApiFailure = useCallback((err: unknown, fallback = 'Aktion fehlgeschlagen.') => {
     if (err instanceof ApiError && err.status === 401) {
       setCurrentUser(null);
@@ -282,7 +375,11 @@ export default function App() {
     try {
       const remote = await api.getState();
       setState((prev) => ({
-        ...hydrateState(remote, createInitialState()),
+        ...hydrateState(remote, {
+          ...createInitialState(),
+          savingsLog: prev.savingsLog ?? [],
+          stapleRules: prev.stapleRules ?? [],
+        }),
         checkedCookSteps: prev.checkedCookSteps,
         replanNotice: prev.replanNotice,
       }));
@@ -371,6 +468,162 @@ export default function App() {
     }
   }, [serverMode, state]);
 
+  // Firebase Auth listener for Linked Devices & Live Cross-Device Sync (disabled in local serverMode)
+  useEffect(() => {
+    if (serverMode) return;
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setSyncStatusError('');
+      if (!user) {
+        setSyncGroupId('');
+        setLinkedDevices([]);
+        setPairingCode(null);
+        return;
+      }
+      void (async () => {
+        try {
+          if (pendingPairCodeRef.current) {
+            const code = pendingPairCodeRef.current;
+            pendingPairCodeRef.current = '';
+            try {
+              const joined = await joinHouseholdByPairingCode(code, user);
+              setSyncGroupId(joined.groupId);
+              setSyncGroupName(joined.groupName);
+              const url = new URL(window.location.href);
+              url.searchParams.delete('pair');
+              window.history.replaceState(null, '', url.toString());
+              return;
+            } catch (err) {
+              setSyncStatusError(err instanceof Error ? err.message : 'Kopplung fehlgeschlagen.');
+            }
+          }
+          const groupId = await ensureHouseholdForUser(user, stateRef.current, localDevice);
+          setSyncGroupId(groupId);
+        } catch (err) {
+          setSyncStatusError(
+            err instanceof Error ? err.message : 'Geräte-Synchronisation konnte nicht initialisiert werden.'
+          );
+        }
+      })();
+    });
+    return unsubscribe;
+  }, [serverMode, localDevice]);
+
+  // Subscribe to household state & linked devices when signed in
+  useEffect(() => {
+    if (serverMode || !firebaseUser || !syncGroupId) return;
+    const unsubState = subscribeHouseholdState(
+      syncGroupId,
+      (remote) => {
+        setSyncGroupName(remote.groupName);
+        setSyncGroupOwnerUid(remote.ownerUid);
+        setSyncMemberCount(Math.max(1, remote.memberUids.length));
+        if (remote.updatedByDeviceId !== localDevice.deviceId && remote.version >= syncVersionRef.current) {
+          syncVersionRef.current = remote.version;
+          const nextHydrated = hydrateState(remote.state, stateRef.current);
+          lastPushedJsonRef.current = JSON.stringify(sanitizeStateForFirestore(nextHydrated));
+          applyingRemoteRef.current = true;
+          setState(nextHydrated);
+          setLastSyncedFrom(remote.updatedByName || 'Anderes Gerät');
+          queueMicrotask(() => {
+            applyingRemoteRef.current = false;
+          });
+        } else if (remote.version > syncVersionRef.current) {
+          syncVersionRef.current = remote.version;
+        }
+      },
+      (err) => setSyncStatusError(err.message)
+    );
+
+    const unsubDevices = subscribeLinkedDevices(
+      syncGroupId,
+      (list) => {
+        setLinkedDevices(list);
+        const selfRecord = list.find((d) => d.deviceId === localDevice.deviceId);
+        if (
+          selfRecord &&
+          selfRecord.commandTab &&
+          selfRecord.commandNonce &&
+          selfRecord.commandNonce > lastHandledCommandNonceRef.current
+        ) {
+          lastHandledCommandNonceRef.current = selfRecord.commandNonce;
+          const targetTab = selfRecord.commandTab as TabKey;
+          if (TABS.some((t) => t.key === targetTab)) {
+            setActiveTab(targetTab);
+          }
+          if (selfRecord.commandView === 'mobile' || selfRecord.commandView === 'desktop') {
+            setViewMode(selfRecord.commandView);
+          }
+          setHandoffNotice(`Von ${selfRecord.commandFrom || 'anderem Gerät'} geöffnet`);
+          window.setTimeout(() => setHandoffNotice(''), 4200);
+          void upsertDevicePresence(
+            syncGroupId,
+            firebaseUser.uid,
+            localDevice,
+            TABS.some((t) => t.key === targetTab) ? targetTab : activeTab,
+            selfRecord.commandView === 'mobile' || selfRecord.commandView === 'desktop'
+              ? selfRecord.commandView
+              : viewMode,
+            '',
+            true
+          ).catch(() => {});
+        }
+      },
+      (err) => setSyncStatusError(err.message)
+    );
+
+    return () => {
+      unsubState();
+      unsubDevices();
+    };
+  }, [firebaseUser, syncGroupId, localDevice, activeTab, viewMode]);
+
+  // Debounced push of state changes to linked household devices
+  useEffect(() => {
+    if (serverMode || !firebaseUser || !syncGroupId || applyingRemoteRef.current) return;
+    const serialized = JSON.stringify(sanitizeStateForFirestore(state));
+    if (serialized === lastPushedJsonRef.current) return;
+    const timer = window.setTimeout(() => {
+      if (applyingRemoteRef.current) return;
+      const latest = stateRef.current;
+      const latestJson = JSON.stringify(sanitizeStateForFirestore(latest));
+      if (latestJson === lastPushedJsonRef.current) return;
+      lastPushedJsonRef.current = latestJson;
+      syncVersionRef.current += 1;
+      setCloudSyncing(true);
+      void pushStateToGroup(syncGroupId, latest, syncVersionRef.current, localDevice, syncGroupName)
+        .then(() => {
+          setLastSyncedFrom(`${localDevice.name} (eben)`);
+        })
+        .catch((err) => {
+          setSyncStatusError(err instanceof Error ? err.message : 'Sync fehlgeschlagen.');
+        })
+        .finally(() => {
+          setCloudSyncing(false);
+        });
+    }, 1400);
+    return () => window.clearTimeout(timer);
+  }, [state, serverMode, firebaseUser, syncGroupId, localDevice, syncGroupName]);
+
+  // Update active device presence on tab/view/name changes
+  useEffect(() => {
+    if (serverMode || !firebaseUser || !syncGroupId) return;
+    const openShop = stateRef.current.shoppingList.filter((s) => !s.checked).length;
+    const statusLabel =
+      activeTab === 'wochenplan'
+        ? `${openShop} Einkaufs-Artikel offen`
+        : activeTab === 'vorrat'
+          ? `${stateRef.current.inventory.length} Vorratsartikel`
+          : activeTab === 'kochen'
+            ? 'Koch-Modus aktiv'
+            : activeTab === 'kalender'
+              ? `${stateRef.current.calendarDays.length} Kalendertage`
+              : '';
+    void upsertDevicePresence(syncGroupId, firebaseUser.uid, localDevice, activeTab, viewMode, statusLabel).catch(
+      () => {}
+    );
+  }, [firebaseUser, syncGroupId, localDevice, activeTab, viewMode]);
+
   useEffect(() => {
     if (serverMode && !currentUser) return;
     const params = new URLSearchParams(window.location.search);
@@ -383,6 +636,39 @@ export default function App() {
     const nextUrl = `${window.location.pathname}?${params.toString()}`;
     window.history.replaceState(null, '', nextUrl);
   }, [activeTab, viewMode, serverMode, currentUser]);
+
+  // Daily browser expiry & thaw reminder notification check
+  useEffect(() => {
+    const notifPrefs = state.preferences.expiryNotifications;
+    if (!notifPrefs?.enabled || notifPrefs.lastNotifiedDate === todayIso) return;
+    if (!isNotificationSupported() || Notification.permission !== 'granted') return;
+    const summary = buildExpiryAlertSummary(
+      state.inventory,
+      state.calendarDays,
+      state.cookedComponents,
+      todayIso,
+      notifPrefs
+    );
+    if (summary.count > 0) {
+      sendBrowserNotification(summary.title, summary.body);
+    }
+    setState((prev) => ({
+      ...prev,
+      preferences: {
+        ...prev.preferences,
+        expiryNotifications: {
+          ...(prev.preferences.expiryNotifications ?? DEFAULT_EXPIRY_NOTIFICATIONS),
+          lastNotifiedDate: todayIso,
+        },
+      },
+    }));
+  }, [
+    state.preferences.expiryNotifications,
+    state.inventory,
+    state.calendarDays,
+    state.cookedComponents,
+    todayIso,
+  ]);
 
   function pushQueueNotice(label: string, model: string, durationMs = 1400) {
     if (serverMode) return;
@@ -738,6 +1024,7 @@ export default function App() {
     }
     setState((prev) => {
       const deducted: string[] = [];
+      let rescuedEur = 0;
       const nextInventory = prev.inventory.flatMap((it) => {
         const iLow = it.name.toLowerCase();
         const usedMatch = planned.recipe.usedIngredients.some((u) => {
@@ -745,6 +1032,10 @@ export default function App() {
           return iLow.includes(uLow) || uLow.includes(iLow);
         });
         if (!usedMatch) return [it];
+        const isAtRisk = it.status === 'Kritisch (1-2 Tage)' || it.status === 'Bald (diese Woche)';
+        if (isAtRisk) {
+          rescuedEur += it.priceEur && it.priceEur > 0 ? it.priceEur * 0.5 : 1.75;
+        }
         const ingMatch = planned.recipe.ingredients.find((ing) => {
           const ingLow = ing.name.toLowerCase();
           return iLow.includes(ingLow) || ingLow.includes(iLow);
@@ -762,12 +1053,40 @@ export default function App() {
         return updated ? [updated] : [];
       });
 
+      const autoSavingsEntry: SavingsEntry | null =
+        rescuedEur >= 0.5
+          ? {
+              id: `sav-rescue-${Date.now()}`,
+              kind: 'rescued_food',
+              amountEur: Math.round(rescuedEur * 100) / 100,
+              label: `Gerettet: ${planned.recipe.title}`,
+              dateIso: todayIso,
+            }
+          : prev.preferences.eatingOutBaselineEur && prev.preferences.eatingOutBaselineEur > 4
+            ? {
+                id: `sav-cook-${Date.now()}`,
+                kind: 'home_cooked',
+                amountEur:
+                  Math.round(
+                    Math.max(
+                      2,
+                      (prev.preferences.eatingOutBaselineEur ?? 12.5) -
+                        Math.max(0, planned.recipe.estimatedExtraCostEur) -
+                        3.5
+                    ) * 100
+                  ) / 100,
+                label: `Selbst gekocht: ${planned.recipe.title}`,
+                dateIso: todayIso,
+              }
+            : null;
+
       const remainingPlanned = prev.plannedRecipes.filter((p) => p.id !== planned.id);
       const nextBase: AppState = {
         ...prev,
         inventory: nextInventory,
         plannedRecipes: remainingPlanned,
         activeCookRecipeId: remainingPlanned[0]?.id ?? null,
+        savingsLog: autoSavingsEntry ? [autoSavingsEntry, ...(prev.savingsLog ?? [])] : (prev.savingsLog ?? []),
         cookedRecipes: [
           {
             id: `cook-${Date.now()}`,
@@ -805,22 +1124,46 @@ export default function App() {
   }
 
   function handleSwapShoppingOffer(itemId: string, offer: WeeklyOffer) {
-    setState((prev) => ({
-      ...prev,
-      shoppingList: prev.shoppingList.map((s) =>
-        s.id === itemId
+    setState((prev) => {
+      const target = prev.shoppingList.find((s) => s.id === itemId);
+      const refPrice =
+        target && typeof target.offerPrice === 'number' && target.offerPrice > offer.price
+          ? target.offerPrice
+          : offer.originalPrice && offer.originalPrice > offer.price
+            ? offer.originalPrice
+            : undefined;
+      const savedDelta =
+        refPrice && refPrice > offer.price ? Math.round((refPrice - offer.price) * 100) / 100 : 0;
+      const swapSaving: SavingsEntry | null =
+        savedDelta >= 0.05 && target
           ? {
-              ...s,
+              id: `sav-swap-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              kind: 'basket_swap',
+              amountEur: savedDelta,
               store: offer.store,
-              offerStore: offer.store,
-              offerPrice: offer.price,
-              iconKey: offer.iconKey || s.iconKey || resolveIngredientIconKey(s.item),
-              imageUrl: offer.imageUrl || s.imageUrl,
+              label: `Spar-Wechsel: ${target.item} → ${offer.store}`,
+              dateIso: todayIso,
             }
-          : s
-      ),
-      replanNotice: `Auf ${offer.store} (${offer.price.toFixed(2).replace('.', ',')} €) umgestellt.`,
-    }));
+          : null;
+
+      return {
+        ...prev,
+        shoppingList: prev.shoppingList.map((s) =>
+          s.id === itemId
+            ? {
+                ...s,
+                store: offer.store,
+                offerStore: offer.store,
+                offerPrice: offer.price,
+                iconKey: offer.iconKey || s.iconKey || resolveIngredientIconKey(s.item),
+                imageUrl: offer.imageUrl || s.imageUrl,
+              }
+            : s
+        ),
+        savingsLog: swapSaving ? [swapSaving, ...(prev.savingsLog ?? [])] : (prev.savingsLog ?? []),
+        replanNotice: `Auf ${offer.store} (${offer.price.toFixed(2).replace('.', ',')} €) umgestellt.`,
+      };
+    });
     if (serverMode) {
       void runServerMutation(() =>
         api.updateShoppingItemOffer(itemId, {
@@ -833,7 +1176,51 @@ export default function App() {
     }
   }
 
+  function handleAutoFindItemPhoto(item: InventoryItem) {
+    if (serverMode) return;
+    const privacy = stateRef.current.preferences.privacy;
+    void autoAssociatePhotoForProduct(item.name, {
+      ean: item.barcode,
+      category: item.category,
+      amount: item.amount,
+      localOnlyStrict: Boolean(privacy?.localOnlyStrict),
+      excludeExternalImageEnrichment: Boolean(privacy?.excludeExternalImageEnrichment),
+      existingOffers: stateRef.current.offers,
+    }).then((found) => {
+      if (!found.imageUrl) return;
+      setState((prev) => ({
+        ...prev,
+        inventory: prev.inventory.map((it) => {
+          if (it.id !== item.id) return it;
+          const alreadyReal = Boolean(
+            it.customImageDataUrl && !it.customImageDataUrl.startsWith('/product-photos/')
+          );
+          if (alreadyReal) return it;
+          return {
+            ...it,
+            customImageDataUrl: found.imageUrl,
+            barcode: found.ean || it.barcode,
+            iconKey: found.iconKey || it.iconKey,
+            photoVerified: found.photoVerified || it.photoVerified,
+          };
+        }),
+      }));
+    });
+  }
+
   async function handleEnrichImages(scope: 'offers' | 'inventory' | 'all'): Promise<string> {
+    if (!serverMode) {
+      const privacy = stateRef.current.preferences.privacy;
+      const result = await enrichInventoryPhotosClient(stateRef.current.inventory, {
+        localOnlyStrict: Boolean(privacy?.localOnlyStrict),
+        excludeExternalImageEnrichment: Boolean(privacy?.excludeExternalImageEnrichment),
+        existingOffers: stateRef.current.offers,
+      });
+      if (result.realUpdatedCount > 0 || result.studioAssignedCount > 0) {
+        setState((prev) => ({ ...prev, inventory: result.updatedItems }));
+      }
+      return result.message;
+    }
     const res = await api.enrichImages(scope, 24);
     await refreshServerState();
     const totalUpdated = (res.offersUpdated || 0) + (res.inventoryUpdated || 0);
@@ -849,6 +1236,18 @@ export default function App() {
     packaging: PackagingKind,
     ean = ''
   ): Promise<PhotoCandidate[]> {
+    if (!serverMode) {
+      const privacy = stateRef.current.preferences.privacy;
+      const item = stateRef.current.inventory.find((i) => i.id === itemId);
+      return searchClientPhotoCandidates(query, {
+        packaging,
+        ean: ean || item?.barcode,
+        category: item?.category,
+        localOnlyStrict: Boolean(privacy?.localOnlyStrict),
+        excludeExternalImageEnrichment: Boolean(privacy?.excludeExternalImageEnrichment),
+        existingOffers: stateRef.current.offers,
+      });
+    }
     const res = await api.getInventoryPhotoCandidates(itemId, query, packaging, ean);
     return (res.candidates || []).map((c, idx) => {
       const title = c.title || query;
@@ -1464,11 +1863,47 @@ export default function App() {
     }
   }
 
+  function handleUpdateExpiryNotifications(patch: Partial<ExpiryNotificationPreferences>) {
+    const nextPrefs = {
+      ...(stateRef.current.preferences.expiryNotifications ?? DEFAULT_EXPIRY_NOTIFICATIONS),
+      ...patch,
+    };
+    setState((prev) => ({
+      ...prev,
+      preferences: {
+        ...prev.preferences,
+        expiryNotifications: nextPrefs,
+      },
+    }));
+    if (serverMode) {
+      void runServerMutation(() => api.patchPreferences({ expiryNotifications: nextPrefs }), {
+        refresh: false,
+      }).catch(() => {});
+    }
+  }
+
+  async function handleRefreshSync(): Promise<void> {
+    if (serverMode) {
+      await refreshServerState();
+    } else if (firebaseUser && syncGroupId) {
+      setCloudSyncing(true);
+      try {
+        syncVersionRef.current += 1;
+        await pushStateToGroup(syncGroupId, stateRef.current, syncVersionRef.current, localDevice, syncGroupName);
+        setLastSyncedFrom(`${localDevice.name} (eben)`);
+      } finally {
+        setCloudSyncing(false);
+      }
+    } else {
+      setState(loadState());
+    }
+  }
+
   const visibleSuggestions =
     state.preferences.adaptivePromptsEnabled === false ? [] : (state.preferenceSuggestions ?? []);
 
   return (
-    <PhotoModeContext.Provider value={state.preferences.photoMode ?? 'real_only'}>
+    <PhotoModeContext.Provider value={state.preferences.photoMode ?? 'all'}>
     <div className="min-h-screen bg-[#120F14] text-[#F5EFF3]">
       {viewMode === 'desktop' && (
         <header className="border-b border-[#F5EFF3]/10 bg-[#161119]">
@@ -1511,13 +1946,33 @@ export default function App() {
                   <span>Handy-Modus</span>
                 </button>
               </div>
+              <PWAInstallButton compact />
               <button
                 type="button"
-                onClick={() => (serverMode ? void refreshServerState() : setState(loadState()))}
+                onClick={() => setDevicesModalOpen(true)}
+                aria-label="Verknüpfte Geräte & Live-Sync"
+                className="h-10 px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    (serverMode && currentUser) || firebaseUser ? 'bg-[#6EC494]' : 'bg-[#7F6E7B]'
+                  }`}
+                />
+                <Link2 className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                <span className="hidden sm:inline">Geräte</span>
+                {!serverMode && firebaseUser && linkedDevices.length > 0 && (
+                  <span className="tabular-nums text-[11px] text-[#A896A3]">
+                    ({linkedDevices.length})
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleRefreshSync()}
                 aria-label="Ansicht synchronisieren"
                 className="h-10 px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`w-3.5 h-3.5 ${syncing || cloudSyncing ? 'animate-spin' : ''}`} />
                 <span className="hidden sm:inline">Sync</span>
               </button>
               {serverMode && currentUser && (
@@ -1602,14 +2057,40 @@ export default function App() {
         {viewMode === 'mobile' ? (
           <MobileView
             inboxCount={state.inbox.length}
+            inventory={state.inventory}
             shoppingList={state.shoppingList}
             activePlanned={activePlanned}
             checkedSteps={state.checkedCookSteps}
             selectedStores={state.preferences.selectedStores}
+            todayIso={todayIso}
+            calendarDays={state.calendarDays}
+            cookedComponents={state.cookedComponents}
+            expiryNotifications={state.preferences.expiryNotifications}
             serverMode={serverMode}
+            syncingNow={syncing || cloudSyncing}
+            onRefresh={handleRefreshSync}
             onUploadScanFiles={serverMode ? handleUploadScanFiles : undefined}
             onStageScan={handleStageScan}
+            onUpdateInventoryItems={handleUpdateInventoryItems}
             onToggleShopping={handleToggleShopping}
+            onAddShoppingItem={(itemName, store) => {
+              const clean = itemName.trim();
+              if (!clean) return;
+              const targetStore = store || (stateRef.current.preferences.selectedStores[0] ?? 'Beliebig');
+              setState((prev) => ({
+                ...prev,
+                shoppingList: mergeShoppingItems(
+                  prev.shoppingList,
+                  [{ item: clean, store: targetStore, priority: 'normal' }],
+                  []
+                ),
+              }));
+              if (serverMode) {
+                void runServerMutation(() =>
+                  api.createShoppingItem({ item: clean, store: targetStore, priority: 'normal' })
+                ).catch(() => {});
+              }
+            }}
             onToggleStep={(key) =>
               setState((prev) => ({
                 ...prev,
@@ -1617,12 +2098,19 @@ export default function App() {
               }))
             }
             onMarkCooked={handleMarkCooked}
-            onSwitchToDesktop={() => setViewMode('desktop')}
+            onSwitchToDesktop={(targetTab) => {
+              if (targetTab) handleSelectTab(targetTab);
+              setViewMode('desktop');
+            }}
+            onUpdateExpiryNotifications={handleUpdateExpiryNotifications}
             onLookupBarcode={serverMode ? handleLookupBarcodeServer : undefined}
             onAddFromBarcode={serverMode ? handleAddFromBarcodeServer : handleAddFromBarcodeLocal}
             equipmentKeys={Object.keys(state.equipment)}
             onIdentifyAppliance={handleIdentifyAppliance}
             onSaveAppliance={handleSaveAppliance}
+            linkedDeviceCount={linkedDevices.length}
+            syncConnected={Boolean(firebaseUser && syncGroupId)}
+            onOpenLinkedDevices={() => setDevicesModalOpen(true)}
           />
         ) : activeTab === 'home' ? (
           <HomeTab
@@ -1635,6 +2123,7 @@ export default function App() {
             activePlanned={activePlanned}
             calendarDays={state.calendarDays}
             cookedComponents={state.cookedComponents}
+            savingsLog={state.savingsLog ?? []}
             recipeCatalog={RECIPE_CATALOG}
             excludedRules={state.excludedRules}
             preferences={state.preferences}
@@ -1646,6 +2135,14 @@ export default function App() {
             onSwitchToMobile={() => setViewMode('mobile')}
             onConsumeOne={handleConsumeOneFromHome}
             onPlanRecipe={handlePlanRecipe}
+            onTogglePrivacyMask={() => {
+              const cur = stateRef.current.preferences.privacy ?? DEFAULT_PRIVACY_PREFERENCES;
+              const nextPrivacy = { ...cur, maskAmountsOnHome: !cur.maskAmountsOnHome };
+              setState((prev) => ({
+                ...prev,
+                preferences: { ...prev.preferences, privacy: nextPrivacy },
+              }));
+            }}
             preferenceSuggestions={visibleSuggestions}
             onRespondSuggestion={handleRespondSuggestion}
           />
@@ -1654,6 +2151,8 @@ export default function App() {
             items={state.inventory}
             viewStyle={state.inventoryView}
             receipts={state.receipts}
+            stapleRules={state.stapleRules ?? []}
+            defaultScope={state.preferences.privacy?.defaultScope ?? 'household'}
             todayIso={todayIso}
             selectedStores={state.preferences.selectedStores}
             defaultOpenShelfLifeDays={state.preferences.defaultOpenShelfLifeDays}
@@ -1661,8 +2160,9 @@ export default function App() {
             display={effectiveDisplay}
             onChangeDisplay={handleChangeDisplay}
             serverMode={serverMode}
-            onEnrichImages={serverMode ? () => handleEnrichImages('inventory') : undefined}
-            onFetchPhotoCandidates={serverMode ? handleFetchPhotoCandidates : undefined}
+            onEnrichImages={() => handleEnrichImages('inventory')}
+            onFetchPhotoCandidates={handleFetchPhotoCandidates}
+            onAutoFindItemPhoto={serverMode ? undefined : handleAutoFindItemPhoto}
             onPickPhotoCandidate={serverMode ? handlePickPhotoCandidate : undefined}
             onUploadPhoto={serverMode ? handleUploadInventoryPhoto : undefined}
             onClearPhoto={serverMode ? handleClearInventoryPhoto : undefined}
@@ -1676,6 +2176,36 @@ export default function App() {
               }
             }}
             onUpdateItems={handleUpdateInventoryItems}
+            onAddStapleToShopping={(item: string, store: string, category: InventoryCategory) => {
+              const targetStore = store || (stateRef.current.preferences.selectedStores[0] ?? 'Beliebig');
+              setState((prev) => ({
+                ...prev,
+                shoppingList: mergeShoppingItems(
+                  prev.shoppingList,
+                  [
+                    {
+                      item,
+                      store: targetStore,
+                      category,
+                      priority: 'hoch',
+                      note: 'Grundvorrat auffüllen',
+                    },
+                  ],
+                  []
+                ),
+              }));
+              if (serverMode) {
+                void runServerMutation(() =>
+                  api.createShoppingItem({
+                    item,
+                    store: targetStore,
+                    category,
+                    priority: 'hoch',
+                    note: 'Grundvorrat auffüllen',
+                  })
+                ).catch(() => {});
+              }
+            }}
           />
         ) : activeTab === 'inbox' ? (
           <InboxTab
@@ -1780,7 +2310,7 @@ export default function App() {
             offers={state.offers}
             customStores={state.customStores ?? []}
             lastFetchReport={state.lastOfferFetchReport ?? null}
-            photoMode={state.preferences.photoMode ?? 'real_only'}
+            photoMode={state.preferences.photoMode ?? 'all'}
             onChangePhotoMode={handleChangePhotoMode}
             locationHint={state.preferences.locationHint}
             selectedStores={state.preferences.selectedStores}
@@ -1792,7 +2322,7 @@ export default function App() {
             onClearOfferPhoto={handleClearOfferPhoto}
             onAddCustomStore={handleAddCustomStore}
             onDeleteCustomStore={handleDeleteCustomStore}
-            onEnrichImages={serverMode ? () => handleEnrichImages('offers') : undefined}
+            onEnrichImages={() => handleEnrichImages('offers')}
             onFetchWeeklyOffers={
               serverMode
                 ? async (storeFilter, opts) => {
@@ -2050,12 +2580,20 @@ export default function App() {
             }}
             onLoadFeedToken={serverMode ? () => api.getCalendarToken() : undefined}
             onRotateFeedToken={serverMode ? () => api.rotateCalendarToken() : undefined}
+            initialOpenSync={Boolean(initialQuery.quickCal)}
+            initialSyncScope={initialQuery.quickCal ?? 'all'}
+            onOpenLinkedDevices={() => setDevicesModalOpen(true)}
           />
         ) : activeTab === 'budget' ? (
           <BudgetTab
             limits={state.budgetLimits}
             expenses={state.expenses}
             receipts={state.receipts}
+            savingsLog={state.savingsLog ?? []}
+            inventory={state.inventory}
+            cookedRecipes={state.cookedRecipes}
+            offers={state.offers}
+            preferences={state.preferences}
             todayIso={todayIso}
             selectedStores={state.preferences.selectedStores}
             display={effectiveDisplay}
@@ -2089,6 +2627,41 @@ export default function App() {
                 void runServerMutation(() => api.deleteExpense(id)).catch(() => {});
               }
             }}
+            onAddSavings={(entry) => {
+              const nextLog = [{ ...entry, id: `sav-${Date.now()}` }, ...(stateRef.current.savingsLog ?? [])];
+              setState((prev) => ({
+                ...prev,
+                savingsLog: nextLog,
+              }));
+              if (serverMode) {
+                void runServerMutation(() => api.patchPreferences({ savingsLog: nextLog }), {
+                  refresh: false,
+                }).catch(() => {});
+              }
+            }}
+            onDeleteSavings={(id) => {
+              const nextLog = (stateRef.current.savingsLog ?? []).filter((s) => s.id !== id);
+              setState((prev) => ({
+                ...prev,
+                savingsLog: nextLog,
+              }));
+              if (serverMode) {
+                void runServerMutation(() => api.patchPreferences({ savingsLog: nextLog }), {
+                  refresh: false,
+                }).catch(() => {});
+              }
+            }}
+            onUpdateMonthlySavingsGoal={(monthlySavingsGoalEur) => {
+              setState((prev) => ({
+                ...prev,
+                preferences: { ...prev.preferences, monthlySavingsGoalEur },
+              }));
+              if (serverMode) {
+                void runServerMutation(() => api.patchPreferences({ monthlySavingsGoalEur }), {
+                  refresh: false,
+                }).catch(() => {});
+              }
+            }}
           />
         ) : (
           <SettingsTab
@@ -2096,6 +2669,8 @@ export default function App() {
             equipment={state.equipment}
             appliances={state.appliances}
             excludedRules={state.excludedRules}
+            stapleRules={state.stapleRules ?? []}
+            fullState={state}
             onDeleteAppliance={handleDeleteAppliance}
             onSwitchToMobile={() => setViewMode('mobile')}
             serverMode={serverMode}
@@ -2140,15 +2715,161 @@ export default function App() {
             }}
             onAddExcluded={handleAddExclusion}
             onDeleteExcluded={handleDeleteExclusion}
+            onUpdateStapleRules={(stapleRules) => {
+              setState((prev) => ({ ...prev, stapleRules }));
+              if (serverMode) {
+                void runServerMutation(() => api.patchPreferences({ stapleRules }), {
+                  refresh: false,
+                }).catch(() => {});
+              }
+            }}
+            onImportStateJson={(incoming) => {
+              setState((prev) => hydrateState(incoming, prev));
+            }}
+            onPurgeOldReceipts={(olderThanDays) => {
+              const cutoff = addDaysIso(-olderThanDays, new Date(`${todayIso}T12:00:00Z`));
+              const before = stateRef.current.receipts.length;
+              const kept = stateRef.current.receipts.filter((r) => r.scannedAt >= cutoff);
+              setState((prev) => ({ ...prev, receipts: kept }));
+              return before - kept.length;
+            }}
+            onClearCookedHistory={() => setState((prev) => ({ ...prev, cookedRecipes: [] }))}
+            onClearSavingsLog={() => {
+              setState((prev) => ({ ...prev, savingsLog: [] }));
+              if (serverMode) {
+                void runServerMutation(() => api.patchPreferences({ savingsLog: [] }), {
+                  refresh: false,
+                }).catch(() => {});
+              }
+            }}
             onResetTasteMemory={handleResetTasteMemory}
             onResetDemoData={() => {
               window.localStorage.removeItem(STORAGE_KEY);
               setState(createInitialState());
               setPendingShopping({});
             }}
+            syncConnected={Boolean((serverMode && currentUser) || (firebaseUser && syncGroupId))}
+            linkedDeviceCount={linkedDevices.length}
+            onOpenLinkedDevices={() => setDevicesModalOpen(true)}
           />
         )}
       </main>
+
+      {handoffNotice && (
+        <div
+          role="status"
+          className="fixed bottom-16 sm:bottom-4 right-4 z-50 flex items-center gap-2 rounded-xl border border-[#C94B82]/55 bg-[#1D1620] px-4 py-2.5 text-xs font-medium text-[#FAF5F8] shadow-lg"
+        >
+          <ArrowRightLeft className="w-3.5 h-3.5 text-[#DE6B9C]" />
+          <span>{handoffNotice}</span>
+        </div>
+      )}
+
+      <OfflineIndicator />
+
+      <LinkedDevicesModal
+        open={devicesModalOpen}
+        onClose={() => setDevicesModalOpen(false)}
+        serverMode={serverMode}
+        serverUser={currentUser}
+        onRefreshServerSync={handleRefreshSync}
+        firebaseUser={firebaseUser}
+        authBusy={firebaseAuthBusy}
+        syncError={syncStatusError}
+        groupId={syncGroupId}
+        groupName={syncGroupName}
+        groupOwnerUid={syncGroupOwnerUid}
+        memberCount={syncMemberCount}
+        localDevice={localDevice}
+        devices={linkedDevices}
+        activeTab={activeTab}
+        activeView={viewMode}
+        lastSyncedFrom={lastSyncedFrom}
+        syncingNow={cloudSyncing}
+        pairingCode={pairingCode}
+        initialJoinCode={initialQuery.pairCode}
+        onSignInGoogle={async () => {
+          setFirebaseAuthBusy(true);
+          setSyncStatusError('');
+          try {
+            await signInWithPopup(auth, googleProvider);
+          } catch (err) {
+            setSyncStatusError(err instanceof Error ? err.message : 'Google-Anmeldung fehlgeschlagen.');
+          } finally {
+            setFirebaseAuthBusy(false);
+          }
+        }}
+        onSignOutGoogle={async () => {
+          await signOut(auth);
+          setSyncGroupId('');
+          setLinkedDevices([]);
+        }}
+        onRenameLocalDevice={(nextName) => {
+          const cleaned = saveLocalDeviceName(nextName);
+          setLocalDevice((prev) => ({ ...prev, name: cleaned }));
+        }}
+        onCreatePairingCode={async () => {
+          if (!syncGroupId) return;
+          setSyncStatusError('');
+          try {
+            const res = await generatePairingCode(syncGroupId, syncGroupName, localDevice.name);
+            setPairingCode(res);
+          } catch (err) {
+            setSyncStatusError(err instanceof Error ? err.message : 'Code konnte nicht erzeugt werden.');
+          }
+        }}
+        onJoinByCode={async (rawCode) => {
+          if (!firebaseUser) return;
+          setSyncStatusError('');
+          try {
+            const joined = await joinHouseholdByPairingCode(rawCode, firebaseUser);
+            setSyncGroupId(joined.groupId);
+            setSyncGroupName(joined.groupName);
+            setPairingCode(null);
+          } catch (err) {
+            setSyncStatusError(err instanceof Error ? err.message : 'Beitritt fehlgeschlagen.');
+          }
+        }}
+        onPushNow={async () => {
+          if (!syncGroupId) return;
+          setCloudSyncing(true);
+          setSyncStatusError('');
+          try {
+            syncVersionRef.current += 1;
+            await pushStateToGroup(syncGroupId, stateRef.current, syncVersionRef.current, localDevice, syncGroupName);
+            setLastSyncedFrom(`${localDevice.name} (eben)`);
+          } catch (err) {
+            setSyncStatusError(err instanceof Error ? err.message : 'Synchronisation fehlgeschlagen.');
+          } finally {
+            setCloudSyncing(false);
+          }
+        }}
+        onHandoffToDevice={async (targetDeviceId, tab, view) => {
+          if (!syncGroupId) return;
+          await sendDeviceHandoff(syncGroupId, targetDeviceId, tab, view, localDevice.name);
+        }}
+        onPullDeviceTabHere={(dev) => {
+          if (TABS.some((t) => t.key === dev.activeTab)) {
+            setActiveTab(dev.activeTab);
+          }
+          setDevicesModalOpen(false);
+        }}
+        onRemoveDevice={async (deviceId) => {
+          if (!syncGroupId) return;
+          await removeLinkedDevice(syncGroupId, deviceId);
+        }}
+        onLeaveHousehold={async () => {
+          if (!syncGroupId || !firebaseUser) return;
+          const nextGroupId = await leaveHouseholdGroup(
+            syncGroupId,
+            firebaseUser,
+            stateRef.current,
+            localDevice
+          );
+          setSyncGroupId(nextGroupId);
+          setPairingCode(null);
+        }}
+      />
     </div>
     </PhotoModeContext.Provider>
   );

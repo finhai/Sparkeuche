@@ -1,0 +1,227 @@
+{
+  "entities": {
+    "UserSyncProfile": {
+      "title": "UserSyncProfile",
+      "description": "Maps an authenticated user to their active household sync group.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "activeGroupId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "activeGroupId", "displayName", "updatedAt"]
+    },
+    "SyncGroup": {
+      "title": "SyncGroup",
+      "description": "Household synchronization group holding shared SparKüche state and member UIDs.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Bounded list of member UIDs (max 12) belonging to this household."
+        },
+        "state": {
+          "type": "object",
+          "description": "Structured kitchen, inventory, shopping, calendar, and budget state map."
+        },
+        "version": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedByDeviceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "updatedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "joiningCode": {
+          "type": "string",
+          "maxLength": 12,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "name",
+        "memberUids",
+        "state",
+        "version",
+        "updatedAt",
+        "updatedByDeviceId",
+        "updatedByName"
+      ]
+    },
+    "LinkedDevice": {
+      "title": "LinkedDevice",
+      "description": "Spotify-Connect-style active device entry supporting live presence and tab handoff.",
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["desktop", "mobile", "tablet"]
+        },
+        "isStandalonePwa": {
+          "type": "boolean"
+        },
+        "activeTab": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "activeView": {
+          "type": "string",
+          "enum": ["desktop", "mobile"]
+        },
+        "statusLabel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "commandTab": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "commandView": {
+          "type": "string",
+          "enum": ["", "desktop", "mobile"]
+        },
+        "commandNonce": {
+          "type": "integer"
+        },
+        "commandFrom": {
+          "type": "string",
+          "maxLength": 60
+        }
+      },
+      "required": [
+        "deviceId",
+        "ownerUid",
+        "name",
+        "platform",
+        "isStandalonePwa",
+        "activeTab",
+        "activeView",
+        "statusLabel",
+        "lastSeenAt"
+      ]
+    },
+    "PairingCode": {
+      "title": "PairingCode",
+      "description": "Short-lived 6-to-12 character pairing code linking a new device or user into a SyncGroup.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 12,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expiresAtMs": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "code",
+        "groupId",
+        "groupName",
+        "ownerUid",
+        "createdByName",
+        "createdAt",
+        "expiresAtMs"
+      ]
+    }
+  },
+  "firestore": {
+    "/userProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/UserSyncProfile" },
+      "description": "Per-user active household pointer."
+    },
+    "/syncGroups/{groupId}": {
+      "schema": { "$ref": "#/entities/SyncGroup" },
+      "description": "Shared kitchen state document for linked devices and household members."
+    },
+    "/syncGroups/{groupId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/LinkedDevice" },
+      "description": "Active linked devices belonging to a household sync group."
+    },
+    "/pairingCodes/{codeId}": {
+      "schema": { "$ref": "#/entities/PairingCode" },
+      "description": "Ephemeral secret pairing codes for device/household linking (get-only, no listing)."
+    }
+  }
+}

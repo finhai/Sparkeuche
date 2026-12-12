@@ -5,10 +5,13 @@ import {
   CheckCircle2,
   ExternalLink,
   Filter,
+  Flame,
+  History,
   Loader2,
   RotateCcw,
   Search,
   Send,
+  Sun,
   ThumbsUp,
   Utensils,
   X,
@@ -16,6 +19,7 @@ import {
 import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
 import { PreferenceSuggestionCard } from '../components/PreferenceSuggestionCard';
 import { SortControl, type SortOption } from '../components/SortControl';
+import { SubTabBar } from '../components/SubTabBar';
 import { DEFAULT_DISPLAY_PREFERENCES, SPICE_LEVEL_OPTIONS } from '../lib/catalogs';
 import { answerCookingQuestion, formatEur, rankRescueRecipes } from '../lib/domain';
 import { RECIPE_CATALOG, REFERENCE_TODAY_ISO } from '../lib/seedData';
@@ -41,6 +45,7 @@ import type {
   SpiceLevel,
 } from '../lib/types';
 
+type CookingSubTab = 'rescue' | 'active' | 'history';
 type RecipeSortKey = 'score' | 'missing' | 'prep_time' | 'cost' | 'servings' | 'title' | 'spice';
 type PlannedSortKey = 'cookDate' | 'priority' | 'title' | 'prep_time' | 'cost';
 type HistorySortKey = 'cookedAt' | 'title' | 'prep_time' | 'deducted';
@@ -182,6 +187,45 @@ export const CookingTab: React.FC<CookingTabProps> = ({
   const [rescueLoading, setRescueLoading] = useState(false);
   const [liveRecipes, setLiveRecipes] = useState<RecipeCard[] | null>(null);
   const [liveCombo, setLiveCombo] = useState<{ titles: string[]; note: string } | null>(null);
+  const [activeSubTab, setActiveSubTab] = useState<CookingSubTab>('rescue');
+  const [wakeLockActive, setWakeLockActive] = useState(false);
+  const wakeLockRef = React.useRef<{ release: () => Promise<void> } | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      if (wakeLockRef.current) {
+        void wakeLockRef.current.release().catch(() => {});
+        wakeLockRef.current = null;
+      }
+    };
+  }, []);
+
+  async function toggleWakeLock() {
+    if (wakeLockActive && wakeLockRef.current) {
+      await wakeLockRef.current.release().catch(() => {});
+      wakeLockRef.current = null;
+      setWakeLockActive(false);
+      return;
+    }
+    try {
+      const nav = navigator as Navigator & {
+        wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void>; addEventListener?: (ev: string, cb: () => void) => void }> };
+      };
+      if (!nav.wakeLock?.request) {
+        setStatusMsg('Display-Wachhalten wird von diesem Browser nicht unterstützt.');
+        return;
+      }
+      const sentinel = await nav.wakeLock.request('screen');
+      sentinel.addEventListener?.('release', () => {
+        wakeLockRef.current = null;
+        setWakeLockActive(false);
+      });
+      wakeLockRef.current = sentinel;
+      setWakeLockActive(true);
+    } catch {
+      setStatusMsg('Display konnte nicht wachgehalten werden.');
+    }
+  }
 
   const activeExclusions = useMemo(
     () => excludedRules.filter((r) => isExclusionActiveOn(r, todayIso)),
@@ -456,7 +500,29 @@ export const CookingTab: React.FC<CookingTabProps> = ({
         </div>
       )}
 
+      <SubTabBar<CookingSubTab>
+        ariaLabel="Kochen Unterbereiche"
+        active={activeSubTab}
+        onChange={setActiveSubTab}
+        items={[
+          { key: 'rescue', label: 'Reste-Retter', icon: <Flame className="w-3.5 h-3.5" />, badge: ranked.length },
+          {
+            key: 'active',
+            label: 'Aktiver Koch-Modus',
+            icon: <Utensils className="w-3.5 h-3.5" />,
+            badge: sortedPlanned.length,
+          },
+          {
+            key: 'history',
+            label: 'Kochhistorie',
+            icon: <History className="w-3.5 h-3.5" />,
+            badge: cookedRecipes.length,
+          },
+        ]}
+      />
+
       {/* Reste-Retter */}
+      {activeSubTab === 'rescue' && (
       <section className="space-y-4" aria-label="Reste-Retter Vorschläge">
         <div className="flex flex-wrap items-center gap-2.5">
           <form
@@ -902,40 +968,56 @@ export const CookingTab: React.FC<CookingTabProps> = ({
           </div>
         )}
       </section>
+      )}
 
-      {/* Active Cooker Mode & Planned / History */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <section className="lg:col-span-7 rounded-xl bg-[#1D1620] border border-[#C94B82]/30 p-5 space-y-4">
+      {/* Active Cooker Mode */}
+      {activeSubTab === 'active' && (
+        <section className="rounded-xl bg-[#1D1620] border border-[#C94B82]/30 p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
               <Utensils className="w-4 h-4 text-[#DE6B9C]" />
               Aktiver Koch-Modus{sortedPlanned.length > 0 ? ` (${sortedPlanned.length} geplant)` : ''}
             </h2>
-            {sortedPlanned.length > 1 && (
-              <div className="flex flex-wrap items-center gap-2">
-                <SortControl
-                  id="planned-sort"
-                  label="Geplante Rezepte sortieren"
-                  options={PLANNED_SORT_OPTIONS}
-                  value={plannedSort}
-                  direction={plannedSortDir}
-                  onChangeValue={setPlannedSort}
-                  onToggleDirection={() => setPlannedSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
-                />
-                <select
-                  aria-label="Aktives Rezept wählen"
-                  value={activePlanned?.id ?? ''}
-                  onChange={(e) => onSelectActiveCook(e.target.value)}
-                  className="h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3] max-w-[200px]"
-                >
-                  {sortedPlanned.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.cookDate} · {p.recipe.title}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void toggleWakeLock()}
+                aria-pressed={wakeLockActive}
+                className={`h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
+                  wakeLockActive
+                    ? 'bg-[#6D214F]/45 border-[#C94B82] text-[#F5EFF3]'
+                    : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                }`}
+              >
+                <Sun className={`w-3.5 h-3.5 ${wakeLockActive ? 'text-[#E4B45C]' : 'text-[#A896A3]'}`} />
+                {wakeLockActive ? 'Display bleibt an' : 'Display wach halten'}
+              </button>
+              {sortedPlanned.length > 1 && (
+                <>
+                  <SortControl
+                    id="planned-sort"
+                    label="Geplante Rezepte sortieren"
+                    options={PLANNED_SORT_OPTIONS}
+                    value={plannedSort}
+                    direction={plannedSortDir}
+                    onChangeValue={setPlannedSort}
+                    onToggleDirection={() => setPlannedSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+                  />
+                  <select
+                    aria-label="Aktives Rezept wählen"
+                    value={activePlanned?.id ?? ''}
+                    onChange={(e) => onSelectActiveCook(e.target.value)}
+                    className="h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3] max-w-[200px]"
+                  >
+                    {sortedPlanned.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.cookDate} · {p.recipe.title}
+                      </option>
+                    ))}
+                  </select>
+                </>
+              )}
+            </div>
           </div>
 
           {!activePlanned ? (
@@ -998,8 +1080,10 @@ export const CookingTab: React.FC<CookingTabProps> = ({
             </div>
           )}
         </section>
+      )}
 
-        <section className="lg:col-span-5 rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-3">
+      {activeSubTab === 'history' && (
+        <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-[#F5EFF3]">
               Gekochte Historie ({cookedRecipes.length})
@@ -1068,7 +1152,7 @@ export const CookingTab: React.FC<CookingTabProps> = ({
             </ul>
           )}
         </section>
-      </div>
+      )}
     </div>
   );
 };

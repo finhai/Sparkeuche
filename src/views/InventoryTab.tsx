@@ -22,6 +22,8 @@ import { InventoryStockEditor } from '../components/InventoryStockEditor';
 import { ProductCatalogModal } from '../components/ProductCatalogModal';
 import { ProductGlyph } from '../components/ProductGlyph';
 import { SortControl, type SortOption } from '../components/SortControl';
+import { SubTabBar, type SubTabItem } from '../components/SubTabBar';
+import { evaluateStapleRules } from '../lib/analytics';
 import {
   DEFAULT_DISPLAY_PREFERENCES,
   EXPANDED_STORE_CATALOG,
@@ -32,6 +34,7 @@ import {
   DEFAULT_STORES,
   INVENTORY_CATEGORIES,
   PACKAGING_OPTIONS,
+  STUDIO_PRODUCT_PHOTOS,
   URGENCY_STATUSES,
   applyInventoryCleanup,
   applyPackagingTagToName,
@@ -46,6 +49,7 @@ import {
   parseGermanFloat,
   previewInventoryCleanup,
   resolveIngredientIconKey,
+  resolveProductPhotoUrl,
   statusFromExpiry,
   storeMatches,
 } from '../lib/domain';
@@ -60,6 +64,7 @@ import {
 } from '../lib/stock';
 import {
   deleteLocalCatalogEntry,
+  findLocalCatalogMatch,
   formatPhotoSourceLabel,
   normalizeEan,
   readFileAsDataUrl,
@@ -78,11 +83,14 @@ import type {
   ItemStock,
   PackagingKind,
   PhotoCandidate,
+  ScopeMode,
   SortDirection,
+  StapleRule,
   StorageLocation,
   UrgencyStatus,
 } from '../lib/types';
 
+type InventorySubTab = 'stock' | 'audit' | 'staples';
 type ExtendedStatusFilter = 'Alle' | UrgencyStatus | 'only_open' | 'only_leftovers' | 'multi_pack';
 type AddMode = 'sealed' | 'one_open' | 'leftover';
 
@@ -90,6 +98,8 @@ interface InventoryTabProps {
   items: InventoryItem[];
   viewStyle: InventoryViewStyle;
   receipts: ArchivedReceipt[];
+  stapleRules?: StapleRule[];
+  defaultScope?: ScopeMode;
   todayIso?: string;
   selectedStores?: string[];
   defaultOpenShelfLifeDays?: number;
@@ -99,6 +109,7 @@ interface InventoryTabProps {
   onChangeDisplay?: (next: DisplayPreferences) => void;
   onChangeView: (view: InventoryViewStyle) => void;
   onUpdateItems: (updater: (prev: InventoryItem[]) => InventoryItem[]) => void;
+  onAddStapleToShopping?: (item: string, store: string, category: InventoryCategory) => void;
   onEnrichImages?: () => Promise<string>;
   onFetchPhotoCandidates?: (
     itemId: string,
@@ -112,6 +123,7 @@ interface InventoryTabProps {
   onListCatalog?: (query: string) => Promise<CatalogEntry[]>;
   onUploadCatalogPhoto?: (entryId: string, file: File) => Promise<CatalogEntry>;
   onDeleteCatalogEntry?: (entryId: string) => Promise<void>;
+  onAutoFindItemPhoto?: (item: InventoryItem) => void;
 }
 
 const SORT_OPTIONS: Array<SortOption<InventorySortKey>> = [
@@ -160,6 +172,8 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
   items,
   viewStyle,
   receipts,
+  stapleRules = [],
+  defaultScope = 'household',
   todayIso = REFERENCE_TODAY_ISO,
   selectedStores = DEFAULT_STORES,
   defaultOpenShelfLifeDays = 4,
@@ -169,6 +183,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
   onChangeDisplay,
   onChangeView,
   onUpdateItems,
+  onAddStapleToShopping,
   onEnrichImages,
   onFetchPhotoCandidates,
   onPickPhotoCandidate,
@@ -177,8 +192,14 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
   onListCatalog,
   onUploadCatalogPhoto,
   onDeleteCatalogEntry,
+  onAutoFindItemPhoto,
 }) => {
   const vis = display.inventory;
+  const [activeSubTab, setActiveSubTab] = useState<InventorySubTab>('stock');
+  const [scopeFilter, setScopeFilter] = useState<'all' | ScopeMode>('all');
+  const [bulkMode, setBulkMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
+  const [bulkTargetLoc, setBulkTargetLoc] = useState<StorageLocation>('Kühlschrank');
 
   // Quick manual add
   const [newName, setNewName] = useState('');
@@ -257,6 +278,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
 
   // Permanent local product catalog modal
   const [catalogModalOpen, setCatalogModalOpen] = useState(false);
+  const [studioFilter, setStudioFilter] = useState('');
 
   const effectiveAuditQuery =
     activeAuditItem && showCandidatesFor === activeAuditItem.id && auditQuery.trim()
@@ -381,10 +403,17 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
     }
   }
 
+  const stapleChecks = useMemo(
+    () => evaluateStapleRules(stapleRules, items),
+    [stapleRules, items]
+  );
+  const lowStaplesCount = stapleChecks.filter((s) => s.isLow).length;
+
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = items.filter((it) => {
       const m = metricsById.get(it.id) ?? computeStockMetrics(it);
+      if (scopeFilter !== 'all' && (it.scope ?? 'household') !== scopeFilter) return false;
       if (q) {
         const hay = `${it.name} ${it.category} ${it.storageLocation ?? ''} ${it.store ?? ''} ${(it.tags ?? []).join(' ')} ${it.notes ?? ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -507,6 +536,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
       ...(parsedPrice > 0 ? { priceEur: Math.round(parsedPrice * 100) / 100 } : {}),
       ...(newTags.length > 0 ? { tags: [...newTags] } : {}),
       ...(newNotes.trim() ? { notes: newNotes.trim() } : {}),
+      scope: defaultScope,
     };
 
     const spec = parsePackSpec(normAmount);
@@ -567,7 +597,23 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
       );
     }
 
+    const catMatch = findLocalCatalogMatch(cleanName);
+    const immediatePhoto =
+      catMatch?.imageUrl ||
+      resolveProductPhotoUrl(cleanName, entry.iconKey, normAmount, newPackaging);
+    if (immediatePhoto) {
+      entry = {
+        ...entry,
+        customImageDataUrl: immediatePhoto,
+        barcode: catMatch?.ean || entry.barcode,
+        photoVerified: Boolean(catMatch?.imageUrl) || !hasBrand,
+      };
+    }
+
     onUpdateItems((prev) => [entry, ...prev]);
+    if (!catMatch?.imageUrl && onAutoFindItemPhoto) {
+      onAutoFindItemPhoto(entry);
+    }
     setNewName('');
     setNewQty('1');
     setNewAmount('');
@@ -605,6 +651,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
 
   function openPhotoPickerForItem(item: InventoryItem) {
     const explicit = (detectContainerKind(item.name, false) as PackagingKind | '') || 'auto';
+    setActiveSubTab('audit');
     setManualAuditItemId(item.id);
     setAuditTargetId(item.id);
     setAuditQuery(item.name);
@@ -911,13 +958,67 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
         </div>
       )}
 
+      <SubTabBar
+        ariaLabel="Vorrats-Bereiche"
+        items={[
+          { key: 'stock', label: 'Aktiver Vorrat', badge: counts.total },
+          {
+            key: 'audit',
+            label: 'Foto-Prüfung & Katalog',
+            badge: unverifiedItems.length > 0 ? unverifiedItems.length : undefined,
+          },
+          {
+            key: 'staples',
+            label: 'Grundvorrat & Aufräumen',
+            badge:
+              lowStaplesCount + cleanup.normalizedCount + cleanup.mergeRemoveCount > 0
+                ? lowStaplesCount + cleanup.normalizedCount + cleanup.mergeRemoveCount
+                : undefined,
+          },
+        ]}
+        active={activeSubTab}
+        onChange={setActiveSubTab}
+        rightSlot={
+          activeSubTab === 'stock' && (
+            <div className="flex items-center gap-2">
+              <select
+                aria-label="Bereich filtern"
+                value={scopeFilter}
+                onChange={(e) => setScopeFilter(e.target.value as 'all' | ScopeMode)}
+                className="h-8 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 px-2 text-xs text-[#F5EFF3]"
+              >
+                <option value="all">Alle Bereiche</option>
+                <option value="household">Nur Haushalt</option>
+                <option value="private">Nur Privat</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => {
+                  setBulkMode((v) => !v);
+                  setSelectedIds({});
+                }}
+                aria-pressed={bulkMode}
+                className={`h-8 px-2.5 rounded-lg border text-xs font-medium ${
+                  bulkMode
+                    ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                    : 'bg-[#1D1620] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                }`}
+              >
+                Mehrfachauswahl
+              </button>
+            </div>
+          )
+        }
+      />
+
       {/* Quick Manual Add (clean single row, optional advanced panel) */}
-      <form
-        onSubmit={handleAdd}
-        noValidate
-        className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3"
-        aria-label="Neuen Artikel zum Vorrat hinzufügen"
-      >
+      {activeSubTab === 'stock' && (
+        <form
+          onSubmit={handleAdd}
+          noValidate
+          className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3"
+          aria-label="Neuen Artikel zum Vorrat hinzufügen"
+        >
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
           <div className="sm:col-span-6 lg:col-span-4">
             <label htmlFor="add-name" className="block text-xs font-medium text-[#CFC1CB] mb-1">
@@ -1199,10 +1300,11 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
             {formError}
           </p>
         )}
-      </form>
+        </form>
+      )}
 
       {/* Surfaced Photo Audit Queue */}
-      {activeAuditItem && (
+      {activeSubTab === 'audit' && activeAuditItem && (
         <section
           ref={auditSectionRef}
           aria-label="Foto-Prüfung für Markenartikel"
@@ -1490,11 +1592,195 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
               )}
             </div>
           )}
+
+          <details className="pt-2 border-t border-[#F5EFF3]/10">
+            <summary className="text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer">
+              Passendes Bild aus 78 Studio-Produktfotos direkt wählen
+            </summary>
+            <div className="mt-3 space-y-2.5">
+              <input
+                type="text"
+                value={studioFilter}
+                onChange={(e) => setStudioFilter(e.target.value)}
+                placeholder="Studio-Fotos filtern (z. B. Reis, Sauce, Gemüse, Obst …)"
+                className="w-full sm:w-80 h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-3 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
+              />
+              <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2 max-h-64 overflow-y-auto pr-1">
+                {STUDIO_PRODUCT_PHOTOS.filter((st) => {
+                  const f = studioFilter.trim().toLowerCase();
+                  if (!f) return true;
+                  return (
+                    st.label.toLowerCase().includes(f) ||
+                    st.keywords.some((kw) => kw.includes(f)) ||
+                    st.stem.includes(f)
+                  );
+                }).map((st) => (
+                  <button
+                    key={st.stem}
+                    type="button"
+                    onClick={() => {
+                      if (!serverMode) {
+                        upsertLocalCatalogEntry({
+                          ean: activeAuditItem.barcode,
+                          name: activeAuditItem.name,
+                          quantityLabel: activeAuditItem.amount,
+                          category: activeAuditItem.category,
+                          store: activeAuditItem.store,
+                          defaultShelfLifeDays: activeAuditItem.shelfLifeDays,
+                          imageUrl: st.imageUrl,
+                          imageSource: 'studio',
+                          verified: true,
+                        });
+                      }
+                      patchItem(activeAuditItem.id, {
+                        iconKey: st.iconKey,
+                        customImageDataUrl: st.imageUrl,
+                        photoVerified: true,
+                      });
+                      setShowCandidatesFor(null);
+                      setManualAuditItemId(null);
+                      setQuickFeedback(`Studio-Foto „${st.label}“ für ${activeAuditItem.name} übernommen.`);
+                    }}
+                    className="rounded-lg bg-[#17121A] border border-[#F5EFF3]/10 hover:border-[#C94B82]/60 p-1.5 text-left flex flex-col gap-1 transition-colors"
+                  >
+                    <img
+                      src={st.imageUrl}
+                      alt={st.label}
+                      loading="lazy"
+                      className="w-full h-16 object-cover rounded"
+                    />
+                    <span className="text-[11px] text-[#CFC1CB] leading-tight line-clamp-2">
+                      {st.label}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </details>
         </section>
       )}
 
+      {activeSubTab === 'audit' && !activeAuditItem && (
+        <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-6 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-sm font-semibold text-[#F5EFF3]">Alle Marken- &amp; Produktfotos sind geprüft</p>
+            <p className="text-xs text-[#A896A3] mt-0.5">
+              Fehlende Fotos werden automatisch aus Open*Facts &amp; unseren 78 Studio-Produktfotos ergänzt. Du kannst jederzeit bei jedem Artikel im Vorrat auf „Foto“ klicken.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {onEnrichImages && (
+              <button
+                type="button"
+                disabled={enriching}
+                onClick={async () => {
+                  setEnriching(true);
+                  setEnrichMsg('Suche passende Produktfotos …');
+                  try {
+                    const summary = await onEnrichImages();
+                    setEnrichMsg(summary);
+                  } catch (err) {
+                    setEnrichMsg(err instanceof Error ? err.message : 'Bildersuche fehlgeschlagen.');
+                  } finally {
+                    setEnriching(false);
+                  }
+                }}
+                className="h-9 px-3.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/55 text-xs font-medium text-[#F5EFF3]"
+              >
+                {enriching ? 'Suche …' : 'Fehlende Fotos automatisch finden'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setCatalogModalOpen(true)}
+              className="h-9 px-3.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3]"
+            >
+              Produktkatalog öffnen
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* SUB-TAB: Grundvorrat & Aufräumen */}
+      {activeSubTab === 'staples' && (
+        <div className="space-y-4">
+          <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-[#F5EFF3]">
+                  Grundvorrats-Check ({stapleChecks.length} aktive Regeln)
+                </h2>
+                <p className="text-xs text-[#A896A3] mt-0.5">
+                  Vergleicht deinen aktuellen Bestand automatisch mit deinen definierten Basisartikeln.
+                </p>
+              </div>
+              {onAddStapleToShopping && lowStaplesCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    for (const chk of stapleChecks) {
+                      if (chk.isLow) {
+                        onAddStapleToShopping(
+                          `${chk.rule.name} ${chk.rule.defaultAmount}`.trim(),
+                          chk.rule.preferredStore || selectedStores[0] || 'Aldi Süd',
+                          chk.rule.category
+                        );
+                      }
+                    }
+                    setQuickFeedback(`${lowStaplesCount} fehlende Grundvorräte auf die Einkaufsliste gesetzt.`);
+                  }}
+                  className="h-9 px-3.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3]"
+                >
+                  Alle Fehlenden ({lowStaplesCount}) auf Einkaufsliste
+                </button>
+              )}
+            </div>
+            {stapleChecks.length === 0 ? (
+              <p className="text-xs text-[#A896A3]">
+                Noch keine Grundvorrats-Regeln definiert (unter Einstellungen → Vorrat, Dosen &amp; Regeln anlegen).
+              </p>
+            ) : (
+              <ul className="divide-y divide-[#F5EFF3]/[0.07] text-xs">
+                {stapleChecks.map(({ rule, currentQuantity, isLow }) => (
+                  <li key={rule.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="font-medium text-[#F5EFF3] text-sm">{rule.name}</span>{' '}
+                      <span className="text-[#A896A3] tabular-nums">
+                        · Soll: min. {rule.minQuantity} × {rule.defaultAmount} · Ist: {currentQuantity}
+                        {rule.preferredStore ? ` · ${rule.preferredStore}` : ''}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className={isLow ? 'text-[#E4B45C] font-semibold' : 'text-[#6EC494]'}>
+                        {isLow ? 'Knapp / Fehlt' : 'Ausreichend'}
+                      </span>
+                      {isLow && onAddStapleToShopping && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onAddStapleToShopping(
+                              `${rule.name} ${rule.defaultAmount}`.trim(),
+                              rule.preferredStore || selectedStores[0] || 'Aldi Süd',
+                              rule.category
+                            );
+                            setQuickFeedback(`${rule.name} auf Einkaufsliste gesetzt.`);
+                          }}
+                          className="h-7 px-2.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#C94B82]/50 text-[#F5EFF3]"
+                        >
+                          + Liste
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </div>
+      )}
+
       {/* Duplicate & Normalization Cleanup Banner */}
-      {(cleanup.normalizedCount > 0 || cleanup.mergeRemoveCount > 0) && (
+      {activeSubTab === 'staples' && (cleanup.normalizedCount > 0 || cleanup.mergeRemoveCount > 0) && (
         <div className="rounded-xl bg-[#1D1620] border border-[#E4B45C]/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="text-sm text-[#F5EFF3]">
             Aufräumvorschlag:{' '}
@@ -1526,7 +1812,8 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
       )}
 
       {/* Filters & Sort */}
-      <div className="space-y-2.5">
+      {activeSubTab === 'stock' && (
+        <div className="space-y-2.5">
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
           <div className="sm:col-span-4 relative">
             <Search className="w-4 h-4 text-[#A896A3] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1685,10 +1972,100 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
             </div>
           </div>
         )}
-      </div>
+        </div>
+      )}
+
+      {/* Bulk Action Bar */}
+      {activeSubTab === 'stock' && bulkMode && (
+        <div className="rounded-xl bg-[#241B28] border border-[#C94B82]/45 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2">
+            <span className="font-semibold text-[#F5EFF3] tabular-nums">
+              {Object.values(selectedIds).filter(Boolean).length} ausgewählt
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const next: Record<string, boolean> = {};
+                filteredItems.forEach((it) => {
+                  next[it.id] = true;
+                });
+                setSelectedIds(next);
+              }}
+              className="text-[#DE6B9C] hover:underline"
+            >
+              Alle ({filteredItems.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedIds({})}
+              className="text-[#A896A3] hover:text-[#F5EFF3]"
+            >
+              Auswahl aufheben
+            </button>
+          </div>
+          {Object.values(selectedIds).some(Boolean) && (
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Ziel-Lagerort für Auswahl"
+                value={bulkTargetLoc}
+                onChange={(e) => setBulkTargetLoc(e.target.value as StorageLocation)}
+                className="h-8 rounded-lg bg-[#120F14] border border-[#F5EFF3]/15 px-2 text-xs text-[#F5EFF3]"
+              >
+                {STORAGE_LOCATIONS.map((loc) => (
+                  <option key={loc} value={loc}>
+                    {loc}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => {
+                  const chosen = new Set(Object.entries(selectedIds).filter(([, v]) => v).map(([k]) => k));
+                  onUpdateItems((prev) =>
+                    prev.map((it) => (chosen.has(it.id) ? { ...it, storageLocation: bulkTargetLoc } : it))
+                  );
+                  setQuickFeedback(`${chosen.size} Artikel nach „${bulkTargetLoc}“ verschoben.`);
+                }}
+                className="h-8 px-2.5 rounded-lg bg-[#6D214F] text-[#F5EFF3] font-medium"
+              >
+                Verschieben
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const chosen = new Set(Object.entries(selectedIds).filter(([, v]) => v).map(([k]) => k));
+                  onUpdateItems((prev) =>
+                    prev.map((it) =>
+                      chosen.has(it.id)
+                        ? { ...it, scope: it.scope === 'private' ? 'household' : 'private' }
+                        : it
+                    )
+                  );
+                  setQuickFeedback(`Bereich Haushalt/Privat für ${chosen.size} Artikel umgeschaltet.`);
+                }}
+                className="h-8 px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/15 text-[#F5EFF3]"
+              >
+                Haushalt/Privat wechseln
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const chosen = new Set(Object.entries(selectedIds).filter(([, v]) => v).map(([k]) => k));
+                  onUpdateItems((prev) => prev.filter((it) => !chosen.has(it.id)));
+                  setSelectedIds({});
+                  setQuickFeedback(`${chosen.size} Artikel gelöscht.`);
+                }}
+                className="h-8 px-2.5 rounded-lg bg-[#E66A6A]/20 border border-[#E66A6A]/45 text-[#F5B5B5]"
+              >
+                Löschen
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Main List / Table */}
-      {filteredItems.length === 0 ? (
+      {activeSubTab === 'stock' && (filteredItems.length === 0 ? (
         <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-8 text-center text-sm text-[#CFC1CB]">
           Keine Artikel für die aktuelle Filterauswahl gefunden.
         </div>
@@ -1959,6 +2336,17 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
+                    {bulkMode && (
+                      <input
+                        type="checkbox"
+                        aria-label={`${item.name} auswählen`}
+                        checked={Boolean(selectedIds[item.id])}
+                        onChange={(e) =>
+                          setSelectedIds((prev) => ({ ...prev, [item.id]: e.target.checked }))
+                        }
+                        className="mr-1.5 accent-[#C94B82] w-4 h-4 cursor-pointer"
+                      />
+                    )}
                     <button
                       type="button"
                       onClick={() => replaceItem(item.id, consumeOneUnit(item, todayIso))}
@@ -2037,9 +2425,9 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
             );
           })}
         </ul>
-      )}
+      ))}
 
-      {cleanup.duplicateGroups.length > 0 && (
+      {activeSubTab === 'staples' && cleanup.duplicateGroups.length > 0 && (
         <details className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 px-4 py-3 text-sm text-[#CFC1CB]">
           <summary className="font-medium text-[#F5EFF3]">
             Doppelte Produktnamen mit archivierten Kassenbons abgleichen ({cleanup.duplicateGroups.length})

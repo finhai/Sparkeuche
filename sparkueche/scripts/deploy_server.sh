@@ -17,9 +17,29 @@ chmod 0700 "${ROOT}/data"
 echo "[2/7] Prüfungen (ruff + pytest) …"
 "${ROOT}/scripts/check.sh"
 
+echo "[2.5/7] Frontend-Build (frontend_dist) & Vorab-Backup prüfen …"
+REPO_PARENT="$(cd "${ROOT}/.." && pwd)"
+if [[ -f "${REPO_PARENT}/package.json" ]] && command -v npm >/dev/null 2>&1; then
+  if [[ -d "${REPO_PARENT}/node_modules" ]]; then
+    (cd "${REPO_PARENT}" && npm run build)
+    rm -rf "${ROOT}/frontend_dist"
+    cp -r "${REPO_PARENT}/dist" "${ROOT}/frontend_dist"
+  fi
+fi
+if [[ ! -f "${ROOT}/frontend_dist/index.html" ]]; then
+  echo "FEHLER: ${ROOT}/frontend_dist/index.html fehlt! Bitte zuerst 'npm run build:server' ausführen." >&2
+  exit 1
+fi
+if [[ -f "${ROOT}/spar_kueche.db" ]] && [[ -x "${ROOT}/.venv/bin/python3" ]]; then
+  PYTHONPATH="${ROOT}" "${ROOT}/.venv/bin/python3" "${ROOT}/scripts/backup_db.py" || echo "Hinweis: Vorab-Backup übersprungen."
+fi
+
 echo "[3/7] PWA-Dateien nach /var/www/sparkueche-pwa synchronisieren …"
 sudo install -d -m 0755 /var/www/sparkueche-pwa
 sudo cp -f "${ROOT}/deploy_configs/pwa/"* /var/www/sparkueche-pwa/
+if [[ -f "${ROOT}/frontend_dist/pwa-192x192.png" ]]; then
+  sudo cp -f "${ROOT}/frontend_dist/"{pwa-192x192.png,pwa-512x512.png,pwa-maskable-512x512.png,apple-touch-icon.png,icon.svg} /var/www/sparkueche-pwa/ 2>/dev/null || true
+fi
 sudo chmod 0644 /var/www/sparkueche-pwa/*
 
 echo "[4/7] systemd-Dienst & Timer installieren …"

@@ -5,19 +5,25 @@
 
 ## Nicht verhandelbare Regeln
 - **Nur lokale KI:** Sämtliche LLM- und Vision-Aufrufe laufen über `ollama.service` (`http://127.0.0.1:11434`) und die FIFO-Warteschlange in `services/llm_queue.py` (inklusive Limit pro Konto via `SPARKUECHE_MAX_LLM_PER_USER`). Keine externen KI-SDKs oder Cloud-Fallbacks (geprüft durch `tests/test_local_only.py`).
-- **Lokale Konten & Trennung:** Passwörter werden mit `scrypt` (Zufalls-Salt) gespeichert, Sitzungs-Tokens nur als SHA-256-Hash in `sessions` und clientseitig ausschließlich im Streamlit-Session-State (nie in URL-Parametern). Nach 5 Fehlversuchen greift eine 5-Minuten-Sperre. Die öffentliche Registrierung schließt sich nach dem ersten Admin-Konto automatisch; Altdaten aus Einzelbenutzer-Datenbanken werden zerstörungsfrei Konto `1` zugeordnet. Wochenangebote (`offers`) werden geteilt, alle übrigen Tabellen und hochgeladenen Produktbilder (`data/user_<id>/images/`) sind strikt pro `user_id` getrennt.
-- **Ein UI-Prozess:** Ausschließlich Streamlit (`app.py`) auf `127.0.0.1:8502` hinter Caddy (`tls internal`, nur Ports `80` und `443`) mit Handy-Modus (`/?view=mobile`) als LAN-PWA.
+- **Lokale Konten & Trennung:** Passwörter werden mit `scrypt` (Zufalls-Salt) gespeichert, Sitzungs-Tokens nur als SHA-256-Hash in `sessions` und als `HttpOnly; Secure; SameSite=Lax`-Cookie. Nach 5 Fehlversuchen greift eine 5-Minuten-Sperre. Die öffentliche Registrierung schließt sich nach dem ersten Admin-Konto automatisch; Altdaten aus Einzelbenutzer-Datenbanken werden zerstörungsfrei Konto `1` zugeordnet. Wochenangebote (`offers`) werden geteilt, alle übrigen Tabellen und hochgeladenen Produktbilder (`data/user_<id>/images/`) sind strikt pro `user_id` getrennt.
+- **Ein UI-/API-Prozess:** Ausschließlich FastAPI + Uvicorn (`server_app:app`, `--workers 1`) auf `127.0.0.1:8502` mit gebündeltem React + Tailwind PWA-Frontend (`frontend_dist/`) hinter Caddy (`tls internal`, nur Ports `80` und `443`) und Handy-Modus (`/?view=mobile`).
 - **Sicherheit:** Externe HTTP-Requests laufen ausschließlich über `services/net_safety.py`; lokale Bildpfade bleiben auf `data/user_<id>/` bzw. geteilte Icons begrenzt; HTML-Texte werden mit `html.escape(..., quote=True)` maskiert; SQL nutzt ausschließlich Parameterbindung; `.githooks/pre-commit` blockiert `.env`, Datenbanken, Zertifikate, private Nutzerbilder und Schlüssel-Muster.
 - **Strikt monatsisoliertes Budget:** Keine stillen Überträge über Monatsgrenzen.
 
-## Einrichtung auf dem Server
+## Einrichtung & Migration auf den Server
+```bash
+# Im geklonten Repository-Stamm (lokal auf dem Server oder per SSH auf faule@sparkueche.local):
+chmod +x scripts/migrate_to_local_server.sh sparkueche/scripts/*.sh sparkueche/.githooks/pre-commit
+./scripts/migrate_to_local_server.sh                # direkt auf dem Server
+# oder von deinem PC/Laptop per SSH:
+./scripts/migrate_to_local_server.sh faule@sparkueche.local
+```
+Für bestehende Installationen direkt in `/home/faule/Sparkueche`:
 ```bash
 cd /home/faule/Sparkueche
-chmod +x scripts/*.sh .githooks/pre-commit
-git config core.hooksPath .githooks
 cp -n .env.example .env && chmod 600 .env
 ./scripts/harden_host.sh
-./scripts/deploy_server.sh
+./scripts/update_server.sh
 ```
 (Vorhandene Ollama-Modelle `sparkueche-koch` und `sparkueche-scanner` bleiben unverändert; `deploy_configs/ollama/create_models.sh` ist nur bei kompletter Neuinstallation nötig.)
 

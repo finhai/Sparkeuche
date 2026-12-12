@@ -12,6 +12,7 @@ export const PHOTO_SOURCE_LABELS: Record<string, string> = {
   openfoodfacts: 'Open Food Facts',
   openbeautyfacts: 'Open Beauty Facts',
   openproductsfacts: 'Open Products Facts',
+  studio: 'Studio-Foto',
   searxng: 'SearXNG',
   none: 'Neu anlegen',
 };

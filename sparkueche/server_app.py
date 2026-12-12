@@ -100,7 +100,6 @@ from services.planner_engine import (
     build_compact_rolling_meal_prompt,
     load_planning_profiles,
     sanitize_containers,
-    sanitize_llm_power_profile,
     sanitize_stock_up_strategy,
     sanitize_storage_profile,
 )
@@ -270,15 +269,13 @@ def _make_llm_client(user: dict[str, Any]) -> LocalKitchenClient:
     uid = int(user["id"])
     recipe_model = preferences_repo.get_pref("recipe_model", config.get_default_recipe_model(), user_id=uid)
     vision_model = preferences_repo.get_pref("vision_model", config.get_default_vision_model(), user_id=uid)
-    profiles = load_planning_profiles(uid)
-    power = profiles["llmPowerProfile"]
     return LocalKitchenClient(
         recipe_model=recipe_model,
         vision_model=vision_model,
         user_label=str(user["username"]),
-        num_thread=int(power.get("maxThreads") or 0),
-        cooldown_s=float(power.get("cooldownSeconds") if power.get("cooldownSeconds") is not None else 2.0),
-        batch_same_model=bool(power.get("batchSameModel", True)),
+        num_thread=0,
+        cooldown_s=1.5,
+        batch_same_model=True,
     )
 
 
@@ -449,18 +446,90 @@ def _build_app_state(uid: int) -> dict[str, Any]:
         except ValueError:
             pass
 
-    photo_mode = preferences_repo.get_pref("photo_mode", "real_only", user_id=uid).strip()
+    photo_mode = preferences_repo.get_pref("photo_mode", "all", user_id=uid).strip()
     if photo_mode not in ("real_only", "all", "icons_only"):
-        photo_mode = "real_only"
+        photo_mode = "all"
     preferences_payload["photoMode"] = photo_mode
     preferences_payload["adaptivePromptsEnabled"] = (
         preferences_repo.get_pref("adaptive_prompts_enabled", "1", user_id=uid).strip() != "0"
     )
 
+    for pref_key, ui_key, default_val, lo, hi in (
+        ("monthly_savings_goal_eur", "monthlySavingsGoalEur", 65.0, 0.0, 5000.0),
+        ("eating_out_baseline_eur", "eatingOutBaselineEur", 12.5, 1.0, 200.0),
+    ):
+        raw_float = preferences_repo.get_pref(pref_key, "", user_id=uid).strip()
+        if raw_float:
+            try:
+                preferences_payload[ui_key] = round(max(lo, min(hi, float(raw_float))), 2)
+            except ValueError:
+                preferences_payload[ui_key] = default_val
+        else:
+            preferences_payload[ui_key] = default_val
+
+    for pref_key, ui_key in (
+        ("custom_inventory_categories", "customInventoryCategories"),
+        ("custom_budget_categories", "customBudgetCategories"),
+    ):
+        raw_cats = preferences_repo.get_pref(pref_key, "", user_id=uid)
+        if raw_cats:
+            try:
+                preferences_payload[ui_key] = sanitize_string_list(json.loads(raw_cats), max_items=30, max_len=48)
+            except ValueError:
+                pass
+
+    raw_privacy = preferences_repo.get_pref("privacy_json", "", user_id=uid)
+    if raw_privacy:
+        try:
+            parsed_priv = json.loads(raw_privacy)
+            if isinstance(parsed_priv, dict):
+                preferences_payload["privacy"] = {
+                    "localOnlyStrict": bool(parsed_priv.get("localOnlyStrict", True)),
+                    "excludeExternalImageEnrichment": bool(parsed_priv.get("excludeExternalImageEnrichment", False)),
+                    "maskAmountsInOverview": bool(parsed_priv.get("maskAmountsInOverview", False)),
+                    "hideNotesInBudget": bool(parsed_priv.get("hideNotesInBudget", False)),
+                }
+        except ValueError:
+            pass
+
+    raw_expiry_notif = preferences_repo.get_pref("expiry_notifications_json", "", user_id=uid)
+    if raw_expiry_notif:
+        try:
+            parsed_notif = json.loads(raw_expiry_notif)
+            if isinstance(parsed_notif, dict):
+                preferences_payload["expiryNotifications"] = {
+                    "enabled": bool(parsed_notif.get("enabled", False)),
+                    "notifyCritical": bool(parsed_notif.get("notifyCritical", True)),
+                    "notifySoon": bool(parsed_notif.get("notifySoon", True)),
+                    "notifyThaw": bool(parsed_notif.get("notifyThaw", True)),
+                }
+        except ValueError:
+            pass
+
+    savings_log: list[dict[str, Any]] | None = None
+    raw_savings_log = preferences_repo.get_pref("savings_log_json", "", user_id=uid)
+    if raw_savings_log:
+        try:
+            parsed_savings = json.loads(raw_savings_log)
+            if isinstance(parsed_savings, list):
+                savings_log = [e for e in parsed_savings if isinstance(e, dict)][:500]
+        except ValueError:
+            pass
+
+    staple_rules: list[dict[str, Any]] | None = None
+    raw_staples = preferences_repo.get_pref("staple_rules_json", "", user_id=uid)
+    if raw_staples:
+        try:
+            parsed_staples = json.loads(raw_staples)
+            if isinstance(parsed_staples, list):
+                staple_rules = [s for s in parsed_staples if isinstance(s, dict)][:120]
+        except ValueError:
+            pass
+
     planning_profiles = load_planning_profiles(uid)
     preferences_payload.update(planning_profiles)
 
-    return {
+    payload: dict[str, Any] = {
         "inventory": inventory,
         "inventoryView": inv_view,
         "inbox": [serialize_inbox_row(r) for r in inbox_repo.list_inbox(user_id=uid)],
@@ -485,6 +554,11 @@ def _build_app_state(uid: int) -> dict[str, Any]:
         "preferences": preferences_payload,
         "replanNotice": None,
     }
+    if savings_log is not None:
+        payload["savingsLog"] = savings_log
+    if staple_rules is not None:
+        payload["stapleRules"] = staple_rules
+    return payload
 
 
 # ---------------------------------------------------------------------------
@@ -726,6 +800,14 @@ class PreferencesPatchBody(BaseModel):
     adaptivePromptsEnabled: bool | None = None
     inventoryView: str | None = None
     display: dict[str, Any] | None = None
+    privacy: dict[str, Any] | None = None
+    expiryNotifications: dict[str, Any] | None = None
+    monthlySavingsGoalEur: float | None = None
+    eatingOutBaselineEur: float | None = None
+    customInventoryCategories: list[str] | None = None
+    customBudgetCategories: list[str] | None = None
+    savingsLog: list[dict[str, Any]] | None = None
+    stapleRules: list[dict[str, Any]] | None = None
 
 
 class CalendarDayPutBody(BaseModel):
@@ -2151,9 +2233,73 @@ def api_preferences_patch(body: PreferencesPatchBody, user: dict[str, Any] = Dep
     if body.stockUpStrategy is not None:
         clean_stock = sanitize_stock_up_strategy(body.stockUpStrategy)
         preferences_repo.set_pref("stock_up_strategy_json", json.dumps(clean_stock, ensure_ascii=False), user_id=uid)
-    if body.llmPowerProfile is not None:
-        clean_power = sanitize_llm_power_profile(body.llmPowerProfile)
-        preferences_repo.set_pref("llm_power_profile_json", json.dumps(clean_power, ensure_ascii=False), user_id=uid)
+    if body.monthlySavingsGoalEur is not None:
+        preferences_repo.set_pref(
+            "monthly_savings_goal_eur",
+            str(round(max(0.0, min(5000.0, float(body.monthlySavingsGoalEur))), 2)),
+            user_id=uid,
+        )
+    if body.eatingOutBaselineEur is not None:
+        preferences_repo.set_pref(
+            "eating_out_baseline_eur",
+            str(round(max(1.0, min(200.0, float(body.eatingOutBaselineEur))), 2)),
+            user_id=uid,
+        )
+    if body.customInventoryCategories is not None:
+        cleaned_inv_cats = sanitize_string_list(body.customInventoryCategories, max_items=30, max_len=48)
+        preferences_repo.set_pref("custom_inventory_categories", json.dumps(cleaned_inv_cats, ensure_ascii=False), user_id=uid)
+    if body.customBudgetCategories is not None:
+        cleaned_bud_cats = sanitize_string_list(body.customBudgetCategories, max_items=30, max_len=48)
+        preferences_repo.set_pref("custom_budget_categories", json.dumps(cleaned_bud_cats, ensure_ascii=False), user_id=uid)
+    if body.privacy is not None:
+        clean_priv = {
+            "localOnlyStrict": bool(body.privacy.get("localOnlyStrict", True)),
+            "excludeExternalImageEnrichment": bool(body.privacy.get("excludeExternalImageEnrichment", False)),
+            "maskAmountsInOverview": bool(body.privacy.get("maskAmountsInOverview", False)),
+            "hideNotesInBudget": bool(body.privacy.get("hideNotesInBudget", False)),
+        }
+        preferences_repo.set_pref("privacy_json", json.dumps(clean_priv, ensure_ascii=False), user_id=uid)
+    if body.expiryNotifications is not None:
+        clean_notif = {
+            "enabled": bool(body.expiryNotifications.get("enabled", False)),
+            "notifyCritical": bool(body.expiryNotifications.get("notifyCritical", True)),
+            "notifySoon": bool(body.expiryNotifications.get("notifySoon", True)),
+            "notifyThaw": bool(body.expiryNotifications.get("notifyThaw", True)),
+        }
+        preferences_repo.set_pref("expiry_notifications_json", json.dumps(clean_notif, ensure_ascii=False), user_id=uid)
+    if body.savingsLog is not None:
+        clean_savings = [
+            {
+                "id": str(e.get("id") or "")[:64],
+                "dateIso": str(e.get("dateIso") or "")[:10],
+                "source": str(e.get("source") or "Manuell")[:32],
+                "label": str(e.get("label") or "")[:120],
+                "amountEur": round(max(0.0, min(5000.0, float(e.get("amountEur") or 0.0))), 2),
+                "store": str(e.get("store") or "")[:64],
+                "scope": "private" if e.get("scope") == "private" else "household",
+            }
+            for e in body.savingsLog[:500]
+            if isinstance(e, dict)
+        ]
+        encoded_savings = json.dumps(clean_savings, ensure_ascii=False)
+        if len(encoded_savings.encode("utf-8")) <= 131072:
+            preferences_repo.set_pref("savings_log_json", encoded_savings, user_id=uid)
+    if body.stapleRules is not None:
+        clean_staples = [
+            {
+                "id": str(s.get("id") or "")[:64],
+                "name": str(s.get("name") or "")[:100],
+                "minQuantity": max(1, min(99, int(s.get("minQuantity") or 1))),
+                "preferredStore": str(s.get("preferredStore") or "")[:64],
+                "category": str(s.get("category") or "Trocken & Konserven")[:48],
+                "enabled": bool(s.get("enabled", True)),
+            }
+            for s in body.stapleRules[:120]
+            if isinstance(s, dict)
+        ]
+        encoded_staples = json.dumps(clean_staples, ensure_ascii=False)
+        if len(encoded_staples.encode("utf-8")) <= 65536:
+            preferences_repo.set_pref("staple_rules_json", encoded_staples, user_id=uid)
     if body.inventoryView is not None:
         preferences_repo.set_pref("inventory_view", inventory_view_to_db(body.inventoryView), user_id=uid)
     return {"ok": True}
