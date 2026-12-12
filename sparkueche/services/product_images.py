@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ from services.ingredient_icons import (
     PROTECTED_ICON_KEYS,
     container_search_hint,
     detect_container_kind,
+    detect_known_brands,
     is_likely_stock_or_abstract_image_url,
     resolve_ingredient_icon_key,
     score_product_photo_candidate,
@@ -294,6 +296,49 @@ def lookup_product_by_barcode(
     }
 
 
+_QUERY_QUALIFIER_RE = re.compile(
+    r"\b(?:fix|fettreduziert(?:e|er|es)?|light|fein(?:e|es|er)?|kernig(?:e|es|er)?|zart(?:e|es|er)?|extra|bio|classic|klassik|original|flüssig(?:e|es|er|en)?)\b",
+    re.IGNORECASE,
+)
+
+
+def _build_food_search_fallbacks(raw_query: str) -> tuple[str, list[str], list[str]]:
+    clean_term = re.sub(
+        r"\b\d+(?:[.,]\d+)?\s*(?:g|kg|ml|l|stk\.?|stück)\b",
+        "",
+        re.sub(r"\([^)]*\)", "", raw_query or ""),
+        flags=re.IGNORECASE,
+    )
+    clean_term = re.sub(r"\s+", " ", clean_term).strip()
+    normalized = re.sub(r"kokosnuss[-\s]?milch", "Kokosmilch", clean_term, flags=re.IGNORECASE)
+    normalized = re.sub(r"\s*&\s*", " & ", normalized)
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+    stripped_store = strip_store_line_prefix(normalized)
+
+    def _strip_qualifiers(txt: str) -> str:
+        return re.sub(r"\s+", " ", _QUERY_QUALIFIER_RE.sub(" ", txt)).strip()
+
+    branded_variants: list[str] = []
+    for cand in (clean_term, normalized, _strip_qualifiers(normalized), stripped_store, _strip_qualifiers(stripped_store)):
+        if len(cand) >= 2 and cand not in branded_variants:
+            branded_variants.append(cand)
+
+    q_brands = detect_known_brands(normalized)
+
+    def _strip_brands(txt: str) -> str:
+        out = re.sub(r"\bdr\.?\s*oetker\b", " ", txt, flags=re.IGNORECASE)
+        for br in q_brands:
+            out = re.sub(rf"(?<![a-zäöüß0-9]){re.escape(br)}(?![a-zäöüß0-9])", " ", out, flags=re.IGNORECASE)
+        return _strip_qualifiers(out).strip(" -–·:")
+
+    core_terms: list[str] = []
+    for cand in (_strip_qualifiers(stripped_store), _strip_brands(normalized), _strip_brands(stripped_store)):
+        if len(cand) >= 3 and cand not in core_terms:
+            core_terms.append(cand)
+
+    return clean_term, branded_variants, core_terms
+
+
 def _query_open_facts_text(
     host: str,
     source_name: str,
@@ -302,19 +347,22 @@ def _query_open_facts_text(
     scoring_query: str,
     seen_urls: set[str],
     page_size: int = 10,
+    country_filter: str | None = "germany",
+    original_query_brands: set[str] | None = None,
+    max_score_cap: float | None = None,
 ) -> list[dict[str, Any]]:
-    params = urlencode(
-        {
-            "search_terms": query_text,
-            "search_simple": 1,
-            "action": "process",
-            "json": 1,
-            "page_size": page_size,
-            "countries_tags_en": "germany",
-            "lc": "de",
-            "fields": _OPEN_FACTS_FIELDS,
-        }
-    )
+    query_params: dict[str, Any] = {
+        "search_terms": query_text,
+        "search_simple": 1,
+        "action": "process",
+        "json": 1,
+        "page_size": page_size,
+        "lc": "de",
+        "fields": _OPEN_FACTS_FIELDS,
+    }
+    if country_filter:
+        query_params["countries_tags_en"] = country_filter
+    params = urlencode(query_params)
     data = safe_http_get_json(f"https://{host}/cgi/search.pl?{params}", timeout=6.5, allow_private=False)
     if not isinstance(data, dict):
         return []
@@ -327,7 +375,7 @@ def _query_open_facts_text(
             or ""
         ).strip()
         title = str(prod.get("product_name_de") or prod.get("product_name") or "").strip()
-        if not img or not title or img in seen_urls:
+        if not img or not title or img in seen_urls or is_likely_stock_or_abstract_image_url(img, title):
             continue
         seen_urls.add(img)
         brands = str(prod.get("brands") or "")
@@ -342,6 +390,18 @@ def _query_open_facts_text(
             candidate_quantity=qty,
             source=source_name,
         )
+        if original_query_brands:
+            cand_brands = detect_known_brands(f"{brands} {title}")
+            if cand_brands and not (original_query_brands & cand_brands):
+                scored = {
+                    **scored,
+                    "brand_conflict": True,
+                    "auto_verify": False,
+                    "score": min(0.25, float(scored.get("score") or 0.0)),
+                    "reasons": [*list(scored.get("reasons") or []), "Markenkonflikt"],
+                }
+        if max_score_cap is not None:
+            scored = {**scored, "score": min(max_score_cap, float(scored.get("score") or 0.0))}
         pkg_kind = scored.get("actual_container") or ""
         hits.append(
             {
@@ -356,6 +416,73 @@ def _query_open_facts_text(
                 **scored,
             }
         )
+    return hits
+
+
+def _query_wikipedia_food_photos(
+    query_text: str,
+    seen_urls: set[str],
+) -> list[dict[str, Any]]:
+    _, branded_variants, core_terms = _build_food_search_fallbacks(query_text)
+    variants: list[str] = []
+    for term in (*core_terms, *branded_variants):
+        if len(term) >= 3 and term not in variants:
+            variants.append(term)
+    if not variants:
+        return []
+
+    hits: list[dict[str, Any]] = []
+    scoring_base = core_terms[0] if core_terms else variants[0]
+    for term in variants:
+        params = urlencode(
+            {
+                "action": "query",
+                "generator": "search",
+                "gsrsearch": term,
+                "gsrlimit": 4,
+                "prop": "pageimages",
+                "piprop": "thumbnail",
+                "pithumbsize": 320,
+                "format": "json",
+            }
+        )
+        data = safe_http_get_json(f"https://de.wikipedia.org/w/api.php?{params}", timeout=4.0, allow_private=False)
+        pages = (data.get("query") or {}).get("pages") if isinstance(data, dict) else None
+        if not isinstance(pages, dict):
+            continue
+        term_tokens = [tok for tok in re.split(r"[^a-zäöüß0-9]+", term.lower()) if len(tok) >= 3]
+        for page in pages.values():
+            if not isinstance(page, dict):
+                continue
+            thumb = page.get("thumbnail") or {}
+            img = str(thumb.get("source") or "").strip()
+            title = str(page.get("title") or "").strip()
+            if not img or not title or img in seen_urls or is_likely_stock_or_abstract_image_url(img, title):
+                continue
+            if int(thumb.get("width") or 0) < 80 or int(thumb.get("height") or 0) < 80:
+                continue
+            seen_urls.add(img)
+            overlap = (sum(1 for t in term_tokens if t in title.lower()) / max(1, len(term_tokens))) if term_tokens else 0.0
+            scored = score_product_photo_candidate(scoring_base, title, source="wikipedia")
+            if overlap >= 0.5 or float(scored.get("score") or 0.0) >= 0.62:
+                pkg_kind = scored.get("actual_container") or ""
+                hits.append(
+                    {
+                        **scored,
+                        "title": title,
+                        "brand": "Wikimedia Foto",
+                        "quantity": "",
+                        "packaging_kind": pkg_kind,
+                        "packaging_label": CONTAINER_LABELS_DE.get(pkg_kind, ""),
+                        "image_url": img,
+                        "source": "wikipedia",
+                        "brand_conflict": False,
+                        "score": min(0.76, max(float(scored.get("score") or 0.0), 0.72 if overlap >= 0.9 else 0.65)),
+                        "auto_verify": overlap >= 0.8 and not scored.get("container_conflict"),
+                    }
+                )
+        if hits:
+            break
     return hits
 
 
@@ -487,7 +614,7 @@ def search_product_photo_candidates(
                 }
             )
 
-    # 3. Open Food Facts DE (erst mit Verpackungshinweis, bei wenigen Treffern auch pur ohne Zusatzwort)
+    # 3. Open Food Facts DE/World + Markenkern- & Wikipedia-Fallback
     if q_clean:
         is_drugstore = category == "Haushalt & Drogerie" or resolve_ingredient_icon_key(q_clean) in ("drugstore", "household")
         if is_drugstore:
@@ -501,6 +628,8 @@ def search_product_photo_candidates(
                     page_size=8,
                 )
             )
+        _, branded_variants, core_terms = _build_food_search_fallbacks(q_clean)
+        orig_brands = detect_known_brands(q_clean)
         off_hits = _query_open_facts_text(
             "de.openfoodfacts.org",
             "openfoodfacts",
@@ -508,31 +637,69 @@ def search_product_photo_candidates(
             scoring_query=scoring_query,
             seen_urls=seen_urls,
             page_size=10,
+            original_query_brands=orig_brands,
         )
         candidates.extend(off_hits)
-        if len(off_hits) < 4 and search_query.lower() != q_clean.lower():
+
+        def _has_strong_off() -> bool:
+            return any(
+                not h.get("brand_conflict") and not h.get("container_conflict") and float(h.get("score") or 0.0) >= 0.68
+                for h in off_hits
+            )
+
+        for variant in branded_variants:
+            if _has_strong_off():
+                break
+            target_score = scoring_query if variant == q_clean else variant
             more_off = _query_open_facts_text(
                 "de.openfoodfacts.org",
                 "openfoodfacts",
-                q_clean,
-                scoring_query=scoring_query,
+                variant,
+                scoring_query=target_score,
                 seen_urls=seen_urls,
                 page_size=10,
+                original_query_brands=orig_brands,
             )
             candidates.extend(more_off)
             off_hits.extend(more_off)
-        stripped = strip_store_line_prefix(q_clean)
-        if len(off_hits) < 3 and stripped.lower() != q_clean.lower():
-            candidates.extend(
-                _query_open_facts_text(
-                    "de.openfoodfacts.org",
+
+        if not _has_strong_off():
+            for variant in branded_variants[:2]:
+                more_world = _query_open_facts_text(
+                    "world.openfoodfacts.org",
                     "openfoodfacts",
-                    stripped,
-                    scoring_query=stripped,
+                    variant,
+                    scoring_query=scoring_query if variant == q_clean else variant,
+                    seen_urls=seen_urls,
+                    page_size=10,
+                    country_filter=None,
+                    original_query_brands=orig_brands,
+                )
+                candidates.extend(more_world)
+                off_hits.extend(more_world)
+                if _has_strong_off():
+                    break
+
+        if not _has_strong_off():
+            for core in core_terms:
+                more_core = _query_open_facts_text(
+                    "world.openfoodfacts.org",
+                    "openfoodfacts",
+                    core,
+                    scoring_query=core,
                     seen_urls=seen_urls,
                     page_size=8,
+                    country_filter=None,
+                    original_query_brands=orig_brands,
+                    max_score_cap=0.75,
                 )
-            )
+                candidates.extend(more_core)
+                off_hits.extend(more_core)
+                if _has_strong_off():
+                    break
+
+        if not _has_strong_off():
+            candidates.extend(_query_wikipedia_food_photos(q_clean, seen_urls))
 
     # 4. Lokaler SearXNG-Fallback (ohne Stock-Wasserzeichen / Vektor-Clipart)
     if q_clean and len(candidates) < 4:
@@ -635,7 +802,7 @@ def resolve_missing_offer_image(
         cand_url = str(hit.get("image_url") or "").strip()
         if src == "catalog" and raw_hit_path and is_confined_data_image_path(raw_hit_path, user_id=user_id):
             return raw_hit_path
-        if src in ("openfoodfacts", "openbeautyfacts", "offer_db") and score >= 0.56 and cand_url.startswith(("http://", "https://")):
+        if src in ("openfoodfacts", "openbeautyfacts", "offer_db", "wikipedia") and score >= 0.56 and cand_url.startswith(("http://", "https://")):
             local_path = cache_offer_image(label, cand_url)
             if local_path:
                 return local_path
@@ -745,7 +912,7 @@ def enrich_missing_images(scope: str = "all", *, user_id: int = 1, limit: int = 
                     inventory_repo.update_inventory_item(int(item["id"]), {"image_url": raw_hit_path}, user_id=user_id)
                     inventory_updated += 1
                     break
-                if src in ("openfoodfacts", "openbeautyfacts") and score >= 0.58 and cand_url.startswith(("http://", "https://")):
+                if src in ("openfoodfacts", "openbeautyfacts", "wikipedia") and score >= 0.58 and cand_url.startswith(("http://", "https://")):
                     saved = download_and_cache_catalog_image(name, cand_url)
                     if saved:
                         inventory_repo.update_inventory_item(int(item["id"]), {"image_url": saved}, user_id=user_id)

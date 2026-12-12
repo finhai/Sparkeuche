@@ -2744,6 +2744,34 @@ def api_exclusion_delete(rule_id: str, user: dict[str, Any] = Depends(require_us
     return {"ok": True}
 
 
+class ResetKeepInventoryBody(BaseModel):
+    clearOffers: bool = False
+
+
+@app.post("/api/state/reset-keep-inventory")
+def api_state_reset_keep_inventory(
+    body: ResetKeepInventoryBody | None = None,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    uid = int(user["id"])
+    clear_offers = bool(body.clearOffers) if body is not None else False
+    counts = budget_repo.reset_user_history_keep_inventory(uid, clear_offers=clear_offers, clear_taste=True)
+    _notify_user_state_changed(uid, "state")
+    return {"ok": True, "counts": counts}
+
+
+@app.post("/api/admin/reset-keep-inventory")
+def api_admin_reset_keep_inventory(
+    body: ResetKeepInventoryBody | None = None,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    clear_offers = bool(body.clearOffers) if body is not None else False
+    summary = budget_repo.reset_all_users_history_keep_inventory(clear_offers=clear_offers, clear_taste=True)
+    for uid in summary.get("userIds") or [int(admin["id"])]:
+        _notify_user_state_changed(int(uid), "state")
+    return {"ok": True, **summary}
+
+
 @app.api_route("/api/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
 def api_not_found(rest: str):
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"API-Route nicht gefunden: /api/{rest}")

@@ -34,6 +34,7 @@ KNOWN_BRANDS: tuple[str, ...] = (
     "ja!",
     "rewe beste wahl",
     "gut & günstig",
+    "gut&günstig",
     "milsani",
     "weihenstephan",
     "kerrygold",
@@ -43,6 +44,8 @@ KNOWN_BRANDS: tuple[str, ...] = (
     "flying goose",
     "lee kum kee",
     "dr. oetker",
+    "dr oetker",
+    "oetker",
     "rama",
     "oatly",
     "alpro",
@@ -170,7 +173,9 @@ _PRIVATE_LABEL_PREFIXES: tuple[str, ...] = (
     "rewe feine welt",
     "rewe bio",
     "gut & günstig",
+    "gut&günstig",
     "gut und günstig",
+    "g&g",
     "best moments",
     "san fabio",
     "mike mitchell's",
@@ -221,10 +226,11 @@ _ABSTRACT_OR_WATERMARK_URL_TOKENS: tuple[str, ...] = (
 def strip_store_line_prefix(text: str) -> str:
     """Entfernt Handelsmarken-Präfixe (z. B. 'Best Moments', 'Penny', 'Ja!') für präzisere Bildsuchen."""
     cleaned = re.sub(r"\s+", " ", (text or "").strip())
-    low = cleaned.lower()
+    low = re.sub(r"\s*&\s*", " & ", cleaned.lower())
     for prefix in sorted(_PRIVATE_LABEL_PREFIXES, key=len, reverse=True):
         if low.startswith(prefix + " "):
-            rest = cleaned[len(prefix) :].strip(" -–·:")
+            normalized_clean = re.sub(r"\s*&\s*", " & ", cleaned)
+            rest = normalized_clean[len(prefix) :].strip(" -–·:")
             if len(rest) >= 3:
                 return rest
     return cleaned
@@ -323,7 +329,7 @@ _COMPOUND_ICON_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
     (("brokkoli", "blumenkohl", "spinat", "salat", "rucola", "kohl", "pak choi", "bok choy", "kimchi", "nori", "edamame"), "greens"),
     (("pilz", "champignon", "shiitake"), "mushroom"),
     (("apfel", "birne", "banane", "avocado", "zitrone", "limette", "orange", "mandarine", "traube", "erdbeer", "blaubeer", "himbeer", "beeren", "mango"), "fruit"),
-    (("milch", "hafermilch", "haferdrink", "sojamilch", "kokosmilch", "mandelmilch"), "milk"),
+    (("milch", "hafermilch", "haferdrink", "sojamilch", "kokosmilch", "kokosnuss-milch", "kokosnussmilch", "mandelmilch"), "milk"),
     (("käse", "kaese", "gouda", "mozzarella", "parmesan", "cheddar", "feta", "emmental", "camembert"), "cheese"),
     (("butter", "margarine", "butterschmalz"), "butter"),
     (("ei", "eier", "freilandeier", "bio-eier"), "egg"),
@@ -347,7 +353,35 @@ _COMPOUND_ICON_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
 )
 
 _GENERIC_STOPWORDS: frozenset[str] = frozenset(
-    {"und", "mit", "aus", "für", "fuer", "der", "die", "das", "ein", "eine", "bio", "classic", "klassik", "original", "fein", "extra", "konzentriert", "fach"}
+    {
+        "und",
+        "mit",
+        "aus",
+        "für",
+        "fuer",
+        "der",
+        "die",
+        "das",
+        "ein",
+        "eine",
+        "bio",
+        "classic",
+        "klassik",
+        "original",
+        "fein",
+        "feine",
+        "extra",
+        "konzentriert",
+        "fach",
+        "fix",
+        "fettreduziert",
+        "light",
+        "kernig",
+        "kernige",
+        "zart",
+        "zarte",
+        "dr",
+    }
 )
 
 
@@ -368,20 +402,31 @@ def resolve_ingredient_icon_key(name: str) -> str:
     return "pantry_generic"
 
 
+_BRAND_CANONICAL_ALIASES: dict[str, str] = {
+    "dr oetker": "dr. oetker",
+    "oetker": "dr. oetker",
+    "gut&günstig": "gut & günstig",
+    "gut und günstig": "gut & günstig",
+    "g&g": "gut & günstig",
+}
+
+
 def detect_known_brands(text: str) -> set[str]:
-    low = f" {(text or '').lower()} "
+    low = re.sub(r"\s*&\s*", " & ", re.sub(r"\bdr\.\s*", "dr ", f" {(text or '').lower()} "))
     found: set[str] = set()
     for brand in sorted(KNOWN_BRANDS, key=len, reverse=True):
-        if re.search(rf"(?<![a-zäöüß0-9]){re.escape(brand)}(?![a-zäöüß0-9])", low):
-            if not any(brand != existing and brand in existing for existing in found):
-                found.add(brand)
+        brand_norm = re.sub(r"\s*&\s*", " & ", re.sub(r"\bdr\.\s*", "dr ", brand))
+        if re.search(rf"(?<![a-zäöüß0-9]){re.escape(brand_norm)}(?![a-zäöüß0-9])", low):
+            canonical = _BRAND_CANONICAL_ALIASES.get(brand, brand)
+            if not any(canonical != existing and canonical in existing for existing in found):
+                found.add(canonical)
     return found
 
 
 _DEFAULT_CONTAINER_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
     (("tomatenmark", "tomato paste", "wasabi", "zahnpasta", "knoblauchpaste", "ingwerpaste"), "tube"),
     (("senf", "remoulade"), "tube"),
-    (("kokosmilch", "thunfisch", "dosentomaten", "gehackte tomaten", "stückige tomaten", "geschälte tomaten", "polpa", "pizzatomaten", "mais", "kidney"), "can"),
+    (("kokosmilch", "kokosnuss-milch", "kokosnussmilch", "kokosnuss milch", "thunfisch", "dosentomaten", "gehackte tomaten", "stückige tomaten", "geschälte tomaten", "polpa", "pizzatomaten", "mais", "kidney"), "can"),
     (("tiefkühl", "tiefkuehl", "tk-", "pizza", "fischstäbchen", "speiseeis", "eiscreme", "gyoza", "dumpling", "edamame"), "frozen"),
     (("passata", "passierte tomaten", "sojasauce", "sojasoße", "teriyaki", "fischsauce", "austernsauce", "essig", "reisessig", "mirin", "balsamico", "sriracha", "ketchup", "olivenöl", "rapsöl", "sonnenblumenöl", "sesamöl", "bratöl", "cola", "fanta", "sprite", "limo", "saft", "wasser", "sprudel", "bier", "wein", "duschgel", "shampoo", "spülung", "spülmittel", "waschmittel", "weichspüler"), "bottle"),
     (("tomatensauce", "tomatensoße", "nudelsauce", "bolognese", "sugo", "marinara", "arrabbiata", "erdnussbutter", "erdnussmus", "mandelmus", "tahini", "pesto", "honig", "marmelade", "konfitüre", "chiliöl", "chilioel", "currypaste", "kimchi", "paprikapulver", "gewürz"), "jar"),
@@ -394,7 +439,7 @@ _DEFAULT_CONTAINER_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
 
 
 def detect_container_kind(text: str, *, apply_defaults: bool = False) -> str:
-    low = (text or "").lower()
+    low = re.sub(r"kokosnuss[-\s]?milch", "kokosmilch", (text or "").lower())
     for kind, keywords in CONTAINER_KEYWORDS.items():
         if any(re.search(rf"(?<![a-zäöüß]){re.escape(kw)}(?![a-zäöüß])", low) for kw in keywords):
             return kind
@@ -417,7 +462,9 @@ def _parse_weight_grams(text: str) -> float | None:
 
 
 def _meaningful_tokens(text: str) -> set[str]:
-    tokens = re.findall(r"[a-zäöüß]{2,}", (text or "").lower())
+    norm = re.sub(r"kokosnuss[-\s]?milch", "kokosmilch", (text or "").lower())
+    norm = re.sub(r"\bflüssig(?:e|es|er|en)?\b", "flüssig", norm)
+    tokens = re.findall(r"[a-zäöüß]{2,}", norm)
     return {t for t in tokens if t not in _GENERIC_STOPWORDS}
 
 
@@ -458,12 +505,19 @@ def score_product_photo_candidate(
             brand_conflict = True
             reasons.append(f"Marke fehlt ({', '.join(sorted(q_brands))})")
 
-    expected_container = detect_container_kind(query, apply_defaults=True)
+    explicit_expected = detect_container_kind(query, apply_defaults=False)
+    expected_container = explicit_expected or detect_container_kind(query, apply_defaults=True)
     actual_container = detect_container_kind(f"{candidate_title} {candidate_packaging}")
+    is_coconut_milk = any(tok in q_low for tok in ("kokosmilch", "kokosnuss-milch", "kokosnussmilch"))
+    coconut_can_carton_ok = (
+        is_coconut_milk
+        and not explicit_expected
+        and ((expected_container == "can" and actual_container == "carton") or (expected_container == "carton" and actual_container == "can"))
+    )
     if expected_container:
         if actual_container == expected_container:
             score += 0.16
-        elif actual_container and actual_container != expected_container:
+        elif actual_container and actual_container != expected_container and not coconut_can_carton_ok:
             score -= 0.55
             container_conflict = True
             actual_lbl = CONTAINER_LABELS_DE.get(actual_container, actual_container)

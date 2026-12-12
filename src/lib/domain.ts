@@ -131,9 +131,13 @@ const KNOWN_BRANDS = [
   'oro di parma',
   'rewe beste wahl',
   'gut & günstig',
+  'gut&günstig',
+  'g&g',
   'flying goose',
   'lee kum kee',
   'dr. oetker',
+  'dr oetker',
+  'oetker',
   'develey',
   'kania',
   'alnatura',
@@ -287,7 +291,9 @@ const PRIVATE_LABEL_PREFIXES = [
   'rewe feine welt',
   'rewe bio',
   'gut & günstig',
+  'gut&günstig',
   'gut und günstig',
+  'g&g',
   'best moments',
   'san fabio',
   'mike mitchell\'s',
@@ -315,11 +321,12 @@ const PRIVATE_LABEL_PREFIXES = [
 
 export function stripStoreLinePrefix(text: string): string {
   const cleaned = (text || '').replace(/\s+/g, ' ').trim();
-  const low = cleaned.toLowerCase();
+  const low = cleaned.toLowerCase().replace(/\s*&\s*/g, ' & ');
   const sorted = [...PRIVATE_LABEL_PREFIXES].sort((a, b) => b.length - a.length);
   for (const prefix of sorted) {
     if (low.startsWith(`${prefix} `)) {
-      const rest = cleaned.slice(prefix.length).replace(/^[\s\-–·:]+/, '').trim();
+      const normalizedClean = cleaned.replace(/\s*&\s*/g, ' & ');
+      const rest = normalizedClean.slice(prefix.length).replace(/^[\s\-–·:]+/, '').trim();
       if (rest.length >= 3) return rest;
     }
   }
@@ -370,7 +377,7 @@ const CONTAINER_KEYWORDS: Record<KnownPackagingKind, string[]> = {
 
 const DEFAULT_CONTAINER_RULES: Array<[string[], KnownPackagingKind]> = [
   [['tomatenmark', 'tomato paste', 'wasabi', 'zahnpasta', 'knoblauchpaste', 'ingwerpaste', 'senf', 'remoulade'], 'tube'],
-  [['kokosmilch', 'thunfisch', 'dosentomaten', 'gehackte tomaten', 'stückige tomaten', 'geschälte tomaten', 'polpa', 'pizzatomaten', 'mais', 'kidney'], 'can'],
+  [['kokosmilch', 'kokosnuss-milch', 'kokosnussmilch', 'kokosnuss milch', 'thunfisch', 'dosentomaten', 'gehackte tomaten', 'stückige tomaten', 'geschälte tomaten', 'polpa', 'pizzatomaten', 'mais', 'kidney'], 'can'],
   [['tiefkühl', 'tiefkuehl', 'tk-', 'pizza', 'fischstäbchen', 'speiseeis', 'eiscreme'], 'frozen'],
   [['passata', 'passierte tomaten', 'sojasauce', 'sojasoße', 'teriyaki', 'essig', 'balsamico', 'sriracha', 'ketchup', 'bbq sauce', 'sweet chili', 'olivenöl', 'rapsöl', 'sonnenblumenöl', 'sesamöl', 'bratöl', 'cola', 'fanta', 'sprite', 'limo', 'saft', 'wasser', 'sprudel', 'bier', 'wein', 'duschgel', 'shampoo', 'spülung', 'spülmittel', 'waschmittel', 'weichspüler'], 'bottle'],
   [['tomatensauce', 'tomatensoße', 'nudelsauce', 'bolognese', 'sugo', 'marinara', 'arrabbiata', 'erdnussbutter', 'erdnussmus', 'mandelmus', 'tahini', 'pesto', 'honig', 'marmelade', 'konfitüre', 'chiliöl', 'chilioel', 'currypaste', 'paprikapulver', 'gewürz'], 'jar'],
@@ -550,7 +557,7 @@ const COMPOUND_ICON_RULES: Array<[string[], string]> = [
   [['brokkoli', 'blumenkohl', 'spinat', 'salat', 'rucola', 'pak choi', 'kohl'], 'greens'],
   [['champignon', 'shiitake', 'pilz'], 'mushroom'],
   [['apfel', 'birne', 'banane', 'avocado', 'zitrone', 'limette', 'orange', 'beeren', 'erdbeer', 'traube'], 'fruit'],
-  [['hafermilch', 'haferdrink', 'sojamilch', 'mandelmilch', 'milch', 'kokosmilch'], 'milk'],
+  [['hafermilch', 'haferdrink', 'sojamilch', 'mandelmilch', 'milch', 'kokosmilch', 'kokosnuss-milch', 'kokosnussmilch'], 'milk'],
   [['gouda', 'mozzarella', 'parmesan', 'cheddar', 'feta', 'emmental', 'käse'], 'cheese'],
   [['butter', 'margarine'], 'butter'],
   [['freilandeier', 'bio-eier', 'eier', 'ei'], 'egg'],
@@ -588,6 +595,17 @@ const STOPWORDS = new Set([
   'original',
   'konzentriert',
   'fach',
+  'fix',
+  'fettreduziert',
+  'light',
+  'fein',
+  'feine',
+  'kernig',
+  'kernige',
+  'zart',
+  'zarte',
+  'extra',
+  'dr',
 ]);
 
 export function formatEur(amount: number): string {
@@ -625,21 +643,41 @@ export function resolveIngredientIconKey(name: string): string {
   return 'pantry_generic';
 }
 
+const BRAND_CANONICAL_ALIASES: Record<string, string> = {
+  'dr oetker': 'dr. oetker',
+  oetker: 'dr. oetker',
+  'gut&günstig': 'gut & günstig',
+  'gut und günstig': 'gut & günstig',
+  'g&g': 'gut & günstig',
+};
+
 export function detectKnownBrands(text: string): string[] {
-  const low = text.toLowerCase();
+  const low = (text || '')
+    .toLowerCase()
+    .replace(/\bdr\.\s*/g, 'dr ')
+    .replace(/\s*&\s*/g, ' & ');
   const found: string[] = [];
   for (const brand of KNOWN_BRANDS) {
-    const escaped = brand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const brandNorm = brand.replace(/\bdr\.\s*/g, 'dr ').replace(/\s*&\s*/g, ' & ');
+    const escaped = brandNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const re = new RegExp(`(^|[^a-zäöüß0-9])${escaped}($|[^a-zäöüß0-9])`, 'i');
-    if (re.test(low) && !found.some((existing) => existing !== brand && existing.includes(brand))) {
-      found.push(brand);
+    if (re.test(low)) {
+      const canonical = BRAND_CANONICAL_ALIASES[brand] ?? brand;
+      if (
+        !found.includes(canonical) &&
+        !found.some((existing) => existing !== canonical && existing.includes(canonical))
+      ) {
+        found.push(canonical);
+      }
     }
   }
   return found;
 }
 
 export function detectContainerKind(text: string, applyDefaults = false): string {
-  const low = (text || '').toLowerCase();
+  const low = (text || '')
+    .toLowerCase()
+    .replace(/kokosnuss[-\s]?milch/g, 'kokosmilch');
   for (const [kind, words] of Object.entries(CONTAINER_KEYWORDS)) {
     for (const w of words) {
       const escaped = w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -947,7 +985,7 @@ export function resolveProductPhotoUrl(
   ) {
     return photoPath(pkg === 'can' ? 'legumes_can' : 'lentils_bag');
   }
-  if (combined.includes('kokosmilch')) {
+  if (combined.includes('kokosmilch') || combined.includes('kokosnuss-milch') || combined.includes('kokosnussmilch')) {
     return photoPath(pkg === 'carton' ? 'oat_milk_carton' : 'coconut_milk_can');
   }
   if (
@@ -1264,8 +1302,15 @@ function parseGrams(text: string): number | null {
   return unit === 'kg' || unit === 'l' ? val * 1000 : val;
 }
 
+function normalizeFoodTextTokens(text: string): string {
+  return (text || '')
+    .toLowerCase()
+    .replace(/kokosnuss[-\s]?milch/g, 'kokosmilch')
+    .replace(/\bflüssig(?:e|es|er|en)?\b/g, 'flüssig');
+}
+
 function meaningfulTokens(text: string): string[] {
-  const matches = text.toLowerCase().match(/[a-zäöüß]{2,}/g) ?? [];
+  const matches = normalizeFoodTextTokens(text).match(/[a-zäöüß]{2,}/g) ?? [];
   return Array.from(new Set(matches.filter((t) => !STOPWORDS.has(t))));
 }
 
@@ -1301,12 +1346,20 @@ export function scorePhotoCandidate(
     }
   }
 
-  const expected = detectContainerKind(query, true);
+  const explicitExpected = detectContainerKind(query, false);
+  const expected = explicitExpected || detectContainerKind(query, true);
   const actual = detectContainerKind(`${cand.title} ${cand.packaging}`);
+  const isCoconutMilk =
+    qLow.includes('kokosmilch') || qLow.includes('kokosnuss-milch') || qLow.includes('kokosnussmilch');
+  const coconutCanCartonToleration =
+    isCoconutMilk &&
+    !explicitExpected &&
+    ((expected === 'can' && actual === 'carton') || (expected === 'carton' && actual === 'can'));
+
   if (expected) {
     if (actual === expected) {
       score += 0.16;
-    } else if (actual && actual !== expected) {
+    } else if (actual && actual !== expected && !coconutCanCartonToleration) {
       score -= 0.55;
       containerConflict = true;
       reasons.push(

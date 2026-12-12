@@ -182,6 +182,14 @@ export const api = {
 
   // State, Queue & System
   getState: () => requestJson<AppState>('/api/state'),
+  resetKeepInventory: (opts?: { clearOffers?: boolean; allUsers?: boolean }) =>
+    requestJson<{ ok: boolean; counts?: Record<string, number>; usersReset?: number }>(
+      opts?.allUsers ? '/api/admin/reset-keep-inventory' : '/api/state/reset-keep-inventory',
+      {
+        method: 'POST',
+        body: JSON.stringify({ clearOffers: Boolean(opts?.clearOffers) }),
+      }
+    ),
   getQueue: () => requestJson<QueueResponse>('/api/queue'),
   getSystemStatus: () => requestJson<SystemStatusResponse>('/api/system/status'),
 

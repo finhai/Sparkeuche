@@ -88,32 +88,42 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
 
   const trimmedCustom = userCleared ? '' : (customImageDataUrl || '').trim();
   const customIsBundled = trimmedCustom.startsWith('/product-photos/');
+  const customIsGenericStudio = trimmedCustom.endsWith('/generic_jar.jpg');
+  const hasRealCustom =
+    mode !== 'icons_only' &&
+    Boolean(trimmedCustom) &&
+    !customIsBundled &&
+    !customFailed;
   const allowCustom =
     mode !== 'icons_only' &&
     Boolean(trimmedCustom) &&
     !customFailed &&
+    !customIsGenericStudio &&
     (mode === 'all' || !customIsBundled);
   const allowLazyReal =
     mode !== 'icons_only' &&
-    !allowCustom &&
+    !hasRealCustom &&
     !userCleared &&
     Boolean(lazyRealUrl) &&
     !lazyFailed;
-  const allowStudio = mode === 'all' && !allowCustom && !allowLazyReal && Boolean(studioUrl) && !studioFailed;
-  const activeSrc = allowCustom
+  const allowStudio =
+    mode === 'all' && !allowCustom && !allowLazyReal && Boolean(studioUrl) && !studioFailed;
+  const activeSrc = hasRealCustom
     ? trimmedCustom
     : allowLazyReal
       ? lazyRealUrl
-      : allowStudio
-        ? studioUrl
-        : null;
+      : allowCustom
+        ? trimmedCustom
+        : allowStudio
+          ? studioUrl
+          : null;
   const isBundledStudio = Boolean(activeSrc && activeSrc.startsWith('/product-photos/'));
-  const isRealPhoto = Boolean((allowCustom && !isBundledStudio) || allowLazyReal);
+  const isRealPhoto = Boolean(hasRealCustom || allowLazyReal);
 
   useEffect(() => {
     if (
       mode === 'icons_only' ||
-      allowCustom ||
+      hasRealCustom ||
       userCleared ||
       !label.trim() ||
       !allowExternalAutoLookup ||
@@ -157,7 +167,7 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
       cancelled = true;
       observer.disconnect();
     };
-  }, [mode, allowCustom, userCleared, label, amount, packaging, allowExternalAutoLookup]);
+  }, [mode, hasRealCustom, userCleared, label, amount, packaging, allowExternalAutoLookup]);
 
   const pkgKind =
     packaging && packaging !== 'auto'

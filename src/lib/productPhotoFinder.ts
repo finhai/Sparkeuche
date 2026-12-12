@@ -130,6 +130,63 @@ async function fetchJsonWithTimeout(
   }
 }
 
+const _QUERY_QUALIFIER_RE =
+  /\b(?:fix|fettreduziert(?:e|er|es)?|light|fein(?:e|es|er)?|kernig(?:e|es|er)?|zart(?:e|es|er)?|extra|bio|classic|klassik|original|flüssig(?:e|es|er|en)?)\b/gi;
+
+function buildFoodSearchFallbacks(rawQuery: string): {
+  cleanTerm: string;
+  brandedVariants: string[];
+  coreTerms: string[];
+} {
+  const cleanTerm = rawQuery
+    .replace(/\([^)]*\)/g, '')
+    .replace(/\b\d+(?:[.,]\d+)?\s*(?:g|kg|ml|l|stk\.?|stück)\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const normalized = cleanTerm
+    .replace(/kokosnuss[-\s]?milch/gi, 'Kokosmilch')
+    .replace(/\s*&\s*/g, ' & ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const strippedStore = stripStoreLinePrefix(normalized);
+
+  const stripQualifiers = (s: string) =>
+    s
+      .replace(_QUERY_QUALIFIER_RE, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const brandedSet = new Set<string>();
+  for (const candidate of [cleanTerm, normalized, stripQualifiers(normalized), strippedStore, stripQualifiers(strippedStore)]) {
+    if (candidate.length >= 2) brandedSet.add(candidate);
+  }
+
+  const queryBrands = detectKnownBrands(normalized);
+  const stripBrandWords = (s: string): string => {
+    let out = s.replace(/\bdr\.?\s*oetker\b/gi, ' ');
+    for (const brand of queryBrands) {
+      const escaped = brand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      out = out.replace(new RegExp(`(^|[^a-zäöüß0-9])${escaped}($|[^a-zäöüß0-9])`, 'gi'), ' ');
+    }
+    return stripQualifiers(out).replace(/^[\s\-–·:]+|[\s\-–·:]+$/g, '').trim();
+  };
+
+  const coreSet = new Set<string>();
+  for (const candidate of [
+    stripQualifiers(strippedStore),
+    stripBrandWords(normalized),
+    stripBrandWords(strippedStore),
+  ]) {
+    if (candidate.length >= 3) coreSet.add(candidate);
+  }
+
+  return {
+    cleanTerm,
+    brandedVariants: Array.from(brandedSet),
+    coreTerms: Array.from(coreSet),
+  };
+}
+
 async function fetchOpenFactsCandidates(
   query: string,
   ean: string,
@@ -159,7 +216,7 @@ async function fetchOpenFactsCandidates(
     queryLow.includes('spülmaschinentabs') ||
     queryLow.includes('reiniger');
 
-  const hosts: Array<{ host: string; source: 'openfoodfacts' | 'openbeautyfacts' }> =
+  const primaryHosts: Array<{ host: string; source: 'openfoodfacts' | 'openbeautyfacts' }> =
     isDrugstoreOrHousehold
       ? [
           { host: 'https://de.openbeautyfacts.org', source: 'openbeautyfacts' },
@@ -167,24 +224,39 @@ async function fetchOpenFactsCandidates(
         ]
       : [{ host: 'https://de.openfoodfacts.org', source: 'openfoodfacts' }];
 
+  const fallbackHosts: Array<{ host: string; source: 'openfoodfacts' | 'openbeautyfacts' }> =
+    isDrugstoreOrHousehold
+      ? [{ host: 'https://world.openbeautyfacts.org', source: 'openbeautyfacts' }]
+      : [{ host: 'https://world.openfoodfacts.org', source: 'openfoodfacts' }];
+
+  const queryBrands = detectKnownBrands(query);
+
   const mapOffProduct = (
     raw: OffProductRaw,
     source: 'openfoodfacts' | 'openbeautyfacts',
     idx: number,
-    scoringTarget: string
+    scoringTarget: string,
+    maxScoreCap?: number
   ): PhotoCandidate | null => {
     const imgUrl = raw.image_front_small_url || raw.image_front_url || raw.image_url;
     if (!isSafeHttpImageUrl(imgUrl) || seenUrls.has(imgUrl)) return null;
     const title = (raw.product_name_de || raw.product_name || query).trim();
     if (!title) return null;
     seenUrls.add(imgUrl);
+    const brandStr = (raw.brands || '').split(',')[0]?.trim() || '';
     const pkgRaw = `${raw.packaging || ''} ${title}`.trim();
     const detectedPkg = detectContainerKind(pkgRaw, false);
     const pkgLabel = getPackagingLabel(detectedPkg);
-    return scorePhotoCandidate(scoringTarget, {
+    const candBrands = detectKnownBrands(`${brandStr} ${title}`);
+    const competingBrand =
+      queryBrands.length > 0 &&
+      candBrands.length > 0 &&
+      !queryBrands.some((b) => candBrands.includes(b));
+
+    const scored = scorePhotoCandidate(scoringTarget, {
       id: `${source}-${raw.code || idx}`,
       title,
-      brand: (raw.brands || '').split(',')[0]?.trim() || '',
+      brand: brandStr,
       packaging: pkgLabel || raw.packaging || '',
       packagingLabel: pkgLabel,
       quantity: (raw.quantity || '').trim(),
@@ -193,10 +265,23 @@ async function fetchOpenFactsCandidates(
       source,
       ean: normalizeEan(raw.code) || undefined,
     });
+    const finalBrandConflict = scored.brandConflict || competingBrand;
+    const cappedScore =
+      maxScoreCap !== undefined ? Math.min(maxScoreCap, scored.score) : scored.score;
+    return {
+      ...scored,
+      score: competingBrand ? Math.min(0.25, cappedScore) : cappedScore,
+      brandConflict: finalBrandConflict,
+      autoVerify: scored.autoVerify && !finalBrandConflict,
+      reasons:
+        competingBrand && !scored.brandConflict
+          ? [...scored.reasons, `Markenkonflikt (${candBrands.join(', ')})`]
+          : scored.reasons,
+    };
   };
 
   if (ean) {
-    for (const { host, source } of hosts) {
+    for (const { host, source } of [...primaryHosts, ...fallbackHosts]) {
       const data = await fetchJsonWithTimeout(
         `${host}/api/v2/product/${encodeURIComponent(ean)}.json?fields=code,product_name,product_name_de,brands,packaging,quantity,image_front_small_url,image_front_url,image_url`,
         fetchImpl
@@ -216,35 +301,58 @@ async function fetchOpenFactsCandidates(
     }
   }
 
-  const cleanTerm = query.replace(/\([^)]*\)/g, '').trim();
-  const strippedTerm = stripStoreLinePrefix(cleanTerm);
-  const termsToTry =
-    strippedTerm && strippedTerm.toLowerCase() !== cleanTerm.toLowerCase()
-      ? [cleanTerm, strippedTerm]
-      : [cleanTerm];
-
-  for (const term of termsToTry) {
-    if (term.length < 2) continue;
-    let hitsForTerm = 0;
-    for (const hostInfo of hosts) {
+  const { cleanTerm, brandedVariants, coreTerms } = buildFoodSearchFallbacks(query);
+  const runSearchTerm = async (
+    term: string,
+    hostsToQuery: Array<{ host: string; source: 'openfoodfacts' | 'openbeautyfacts' }>,
+    scoringTarget: string,
+    maxScoreCap?: number
+  ) => {
+    if (term.length < 2) return;
+    for (const hostInfo of hostsToQuery) {
       const searchUrl =
         `${hostInfo.host}/cgi/search.pl?search_terms=${encodeURIComponent(term)}` +
-        '&search_simple=1&action=process&json=1&page_size=6' +
+        '&search_simple=1&action=process&json=1&page_size=8' +
         '&fields=code,product_name,product_name_de,brands,packaging,quantity,image_front_small_url,image_front_url,image_url';
       const data = await fetchJsonWithTimeout(searchUrl, fetchImpl);
       const products = Array.isArray(data?.products) ? (data.products as OffProductRaw[]) : [];
-      const scoringTarget = term === cleanTerm ? effectiveQuery : term;
+      let added = 0;
       for (let idx = 0; idx < products.length; idx += 1) {
-        const mapped = mapOffProduct(products[idx], hostInfo.source, idx, scoringTarget);
+        const mapped = mapOffProduct(products[idx], hostInfo.source, idx, scoringTarget, maxScoreCap);
         if (mapped) {
           results.push(mapped);
-          hitsForTerm += 1;
+          added += 1;
         }
       }
-      if (hitsForTerm > 0) break;
+      if (added > 0) break;
     }
+  };
+
+  for (const term of brandedVariants) {
+    const scoringTarget = term === cleanTerm ? effectiveQuery : term;
+    await runSearchTerm(term, primaryHosts, scoringTarget);
     if (results.some((r) => !r.brandConflict && !r.containerConflict && r.score >= 0.7)) {
-      break;
+      return results;
+    }
+  }
+
+  // Wenn DE keinen klaren Treffer liefert, international (world.openfoodfacts.org) + Markenkern-Fallback prüfen
+  if (!results.some((r) => !r.brandConflict && !r.containerConflict && r.score >= 0.68)) {
+    for (const term of brandedVariants.slice(0, 2)) {
+      await runSearchTerm(term, fallbackHosts, term === cleanTerm ? effectiveQuery : term);
+      if (results.some((r) => !r.brandConflict && !r.containerConflict && r.score >= 0.7)) {
+        return results;
+      }
+    }
+  }
+
+  if (!results.some((r) => !r.brandConflict && !r.containerConflict && r.score >= 0.64)) {
+    for (const coreTerm of coreTerms) {
+      if (brandedVariants.some((v) => v.toLowerCase() === coreTerm.toLowerCase())) continue;
+      await runSearchTerm(coreTerm, [...primaryHosts, ...fallbackHosts], coreTerm, 0.75);
+      if (results.some((r) => !r.brandConflict && !r.containerConflict && r.score >= 0.64)) {
+        break;
+      }
     }
   }
 
@@ -256,16 +364,11 @@ async function fetchWikipediaFoodPhotoCandidates(
   iconKey: string,
   fetchImpl: typeof fetch
 ): Promise<PhotoCandidate[]> {
-  const clean = stripStoreLinePrefix(query.replace(/\([^)]*\)/g, '').trim())
-    .replace(/\b\d+(?:[.,]\d+)?\s*(?:g|kg|ml|l|stk\.?|stück)\b/gi, '')
-    .trim();
-  if (clean.length < 3) return [];
-
-  const searchVariants = [clean];
-  const words = clean.split(/\s+/).filter((w) => w.length >= 3);
-  if (words.length >= 2) {
-    searchVariants.push(words[words.length - 1]);
-  }
+  const { coreTerms, brandedVariants } = buildFoodSearchFallbacks(query);
+  const searchVariants = Array.from(
+    new Set([...coreTerms, ...brandedVariants].filter((s) => s.length >= 3))
+  );
+  if (searchVariants.length === 0) return [];
 
   const results: PhotoCandidate[] = [];
   const seenUrls = new Set<string>();
@@ -292,7 +395,10 @@ async function fetchWikipediaFoodPhotoCandidates(
       seenUrls.add(imgUrl);
 
       const overlap = tokenMatchScore(term, title);
-      const scored = scorePhotoCandidate(term, {
+      // Generisches Produktfoto (Wikipedia) nur gegen den bereinigten Markenkern werten,
+      // damit fehlende Handelsmarken keine echten Zutatenfotos blockieren.
+      const scoringBase = coreTerms[0] || term;
+      const scored = scorePhotoCandidate(scoringBase, {
         id: `wiki-${page.pageid ?? results.length}`,
         title,
         brand: 'Wikimedia Foto',
@@ -306,7 +412,8 @@ async function fetchWikipediaFoodPhotoCandidates(
       if (overlap >= 0.5 || scored.score >= 0.62) {
         results.push({
           ...scored,
-          score: Math.min(0.84, Math.max(scored.score, overlap >= 0.9 ? 0.74 : 0.65)),
+          brandConflict: false,
+          score: Math.min(0.76, Math.max(scored.score, overlap >= 0.9 ? 0.72 : 0.65)),
           autoVerify: overlap >= 0.8 && !scored.containerConflict,
         });
       }

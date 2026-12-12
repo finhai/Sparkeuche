@@ -318,3 +318,78 @@ def add_excluded_item(
 def delete_excluded_item(rule_id: int, *, user_id: int = 1, db_path: str | Path | None = None) -> None:
     with get_connection(db_path) as conn:
         conn.execute("DELETE FROM excluded_items WHERE id = ? AND user_id = ?", (int(rule_id), int(user_id)))
+
+
+def reset_user_history_keep_inventory(
+    user_id: int,
+    *,
+    clear_offers: bool = False,
+    clear_taste: bool = True,
+    db_path: str | Path | None = None,
+) -> dict[str, int]:
+    """Setzt Kochhistorie, Pläne, Kalender, Einkaufsliste, Inbox, Bons & Ausgaben zurück, behält aber Vorrat, Katalog & Profil."""
+    uid = int(user_id)
+    user_tables = [
+        "cooked_recipes",
+        "planned_recipes",
+        "meal_plans",
+        "calendar_days",
+        "cooked_components",
+        "shopping_list",
+        "scan_inbox",
+        "receipts",
+        "expenses",
+    ]
+    if clear_taste:
+        user_tables.extend(["preference_signals", "preference_suggestions"])
+
+    pref_keys = ["savings_log_json", "checked_cook_steps"]
+    if clear_taste:
+        pref_keys.append("taste_dismissed_keys")
+    if clear_offers:
+        pref_keys.append("last_offer_fetch_report")
+
+    deleted_counts: dict[str, int] = {}
+    with get_connection(db_path) as conn:
+        for table in user_tables:
+            cur = conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (uid,))
+            deleted_counts[table] = max(0, int(cur.rowcount or 0))
+        placeholders = ", ".join("?" for _ in pref_keys)
+        cur_pref = conn.execute(
+            f"DELETE FROM user_preferences WHERE user_id = ? AND key IN ({placeholders})",
+            (uid, *pref_keys),
+        )
+        deleted_counts["user_preferences_history"] = max(0, int(cur_pref.rowcount or 0))
+        if clear_offers:
+            cur_off = conn.execute("DELETE FROM offers")
+            deleted_counts["offers"] = max(0, int(cur_off.rowcount or 0))
+        inv_row = conn.execute("SELECT COUNT(*) AS cnt FROM inventory WHERE user_id = ?", (uid,)).fetchone()
+        deleted_counts["inventory_preserved"] = int(inv_row["cnt"]) if inv_row else 0
+    return deleted_counts
+
+
+def reset_all_users_history_keep_inventory(
+    *,
+    clear_offers: bool = False,
+    clear_taste: bool = True,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Setzt Verläufe, Pläne, Listen, Inbox, Bons & Ausgaben für alle Konten zurück, behält aber alle Vorräte & Kataloge."""
+    with get_connection(db_path) as conn:
+        user_rows = conn.execute("SELECT id FROM users ORDER BY id ASC").fetchall()
+    user_ids = [int(r["id"]) for r in user_rows] or [1]
+    totals: dict[str, int] = {}
+    for index, uid in enumerate(user_ids):
+        counts = reset_user_history_keep_inventory(
+            uid,
+            clear_offers=clear_offers and index == 0,
+            clear_taste=clear_taste,
+            db_path=db_path,
+        )
+        for key, val in counts.items():
+            totals[key] = totals.get(key, 0) + int(val)
+    return {
+        "userIds": user_ids,
+        "usersReset": len(user_ids),
+        "counts": totals,
+    }
