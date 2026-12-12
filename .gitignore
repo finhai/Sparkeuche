@@ -1,8 +1,72 @@
+# Dependencies & package caches
 node_modules/
+.npm/
+.pnp
+.pnp.js
+
+# Foreign lockfiles (keep package-lock.json canonical)
+bun.lock
+bun.lockb
+yarn.lock
+pnpm-lock.yaml
+
+# Build & generated outputs
 build/
 dist/
+dist-ssr/
 coverage/
-.DS_Store
-*.log
+*.tsbuildinfo
+sparkueche/frontend_dist/
+
+# Generated release archives & import scratch assets
+public/assets/aistudio/
+public/sparkueche-server.tar.gz
+public/sparkueche-server.bin
+*.tar.gz
+*.tgz
+*.zip
+*.bin
+*.gguf
+
+# Python environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+
+# Local databases, uploads, secrets & certificates
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite*
+*.crt
+*.key
+*.pem
 .env*
 !.env.example
+
+# Logs, backups & diagnostics
+*.log
+npm-debug.log*
+*.bak
+*.bak.*
+*.orig
+*.tmp
+*_diagnostics.txt
+*_dump.txt
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*.swo

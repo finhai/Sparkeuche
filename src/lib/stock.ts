@@ -1,0 +1,1011 @@
+import { computeExpiresAt, extractFillTag, normalizeAmountWithFillTag, statusFromExpiry } from './domain';
+import type { FillLevelTag, InventoryCategory, InventoryItem, ItemStock, OpenUnit, StockUnit } from './types';
+
+const MASS_UNITS = new Set<StockUnit>(['g', 'kg']);
+const VOLUME_UNITS = new Set<StockUnit>(['ml', 'l']);
+
+const UNIT_DISPLAY: Record<StockUnit, string> = {
+  g: 'g',
+  kg: 'kg',
+  ml: 'ml',
+  l: 'l',
+  stk: 'Stk.',
+  pack: 'Pack.',
+  dose: 'Dose',
+  glas: 'Glas',
+  flasche: 'Flasche',
+  tube: 'Tube',
+  becher: 'Becher',
+  bund: 'Bund',
+  portion: 'Portion',
+  scheibe: 'Scheibe',
+  el: 'EL',
+  tl: 'TL',
+  wl: 'WL',
+  tab: 'Tab',
+  rolle: 'Rolle',
+};
+
+const UNIT_DISPLAY_PLURAL: Partial<Record<StockUnit, string>> = {
+  dose: 'Dosen',
+  glas: 'Gläser',
+  flasche: 'Flaschen',
+  tube: 'Tuben',
+  portion: 'Portionen',
+  scheibe: 'Scheiben',
+  tab: 'Tabs',
+  rolle: 'Rollen',
+};
+
+export function fillTagToPercent(tag: FillLevelTag | ''): number {
+  switch (tag) {
+    case 'voll':
+      return 100;
+    case '¾ voll':
+      return 75;
+    case '½ voll':
+      return 50;
+    case '¼ voll':
+      return 25;
+    case 'kleiner Rest':
+      return 10;
+    default:
+      return 100;
+  }
+}
+
+export function percentToFillTag(percent: number): FillLevelTag {
+  if (percent >= 92) return 'voll';
+  if (percent >= 63) return '¾ voll';
+  if (percent >= 38) return '½ voll';
+  if (percent >= 18) return '¼ voll';
+  return 'kleiner Rest';
+}
+
+export function normalizeRawUnit(raw: string): StockUnit | null {
+  const cleaned = raw.trim().toLowerCase().replace(/\.$/, '');
+  const map: Record<string, StockUnit> = {
+    g: 'g',
+    gramm: 'g',
+    kg: 'kg',
+    kilogramm: 'kg',
+    ml: 'ml',
+    milliliter: 'ml',
+    l: 'l',
+    liter: 'l',
+    stk: 'stk',
+    stück: 'stk',
+    stueck: 'stk',
+    knolle: 'stk',
+    knollen: 'stk',
+    zehe: 'stk',
+    zehen: 'stk',
+    kopf: 'stk',
+    pack: 'pack',
+    packung: 'pack',
+    packungen: 'pack',
+    pck: 'pack',
+    beutel: 'pack',
+    dose: 'dose',
+    dosen: 'dose',
+    glas: 'glas',
+    gläser: 'glas',
+    glaeser: 'glas',
+    flasche: 'flasche',
+    flaschen: 'flasche',
+    fl: 'flasche',
+    tube: 'tube',
+    tuben: 'tube',
+    becher: 'becher',
+    bund: 'bund',
+    bünde: 'bund',
+    portion: 'portion',
+    portionen: 'portion',
+    port: 'portion',
+    scheibe: 'scheibe',
+    scheiben: 'scheibe',
+    el: 'el',
+    esslöffel: 'el',
+    tl: 'tl',
+    teelöffel: 'tl',
+    wl: 'wl',
+    waschladungen: 'wl',
+    tab: 'tab',
+    tabs: 'tab',
+    rolle: 'rolle',
+    rollen: 'rolle',
+  };
+  return map[cleaned] ?? null;
+}
+
+export function formatNumberDe(value: number, maxDecimals = 2): string {
+  const rounded = Math.round(value * 10 ** maxDecimals) / 10 ** maxDecimals;
+  if (Number.isInteger(rounded)) return String(rounded);
+  return rounded.toFixed(maxDecimals).replace(/0+$/, '').replace('.', ',');
+}
+
+export function formatUnitValue(value: number, unit: StockUnit): string {
+  const safe = Math.max(0, value);
+  if (unit === 'g' && safe >= 1000) {
+    return `${formatNumberDe(safe / 1000, 2)} kg`;
+  }
+  if (unit === 'kg' && safe > 0 && safe < 1) {
+    return `${formatNumberDe(safe * 1000, 0)} g`;
+  }
+  if (unit === 'ml' && safe >= 1000) {
+    return `${formatNumberDe(safe / 1000, 2)} l`;
+  }
+  if (unit === 'l' && safe > 0 && safe < 1) {
+    return `${formatNumberDe(safe * 1000, 0)} ml`;
+  }
+  const rounded = unit === 'g' || unit === 'ml' ? Math.round(safe) : Math.round(safe * 100) / 100;
+  const label = rounded === 1 ? UNIT_DISPLAY[unit] : (UNIT_DISPLAY_PLURAL[unit] ?? UNIT_DISPLAY[unit]);
+  return `${formatNumberDe(rounded, 2)} ${label}`;
+}
+
+export function unitDimension(unit?: StockUnit): 'mass' | 'volume' | 'other' {
+  if (!unit) return 'other';
+  if (MASS_UNITS.has(unit)) return 'mass';
+  if (VOLUME_UNITS.has(unit)) return 'volume';
+  return 'other';
+}
+
+export function convertUnitAmount(value: number, from: StockUnit, to: StockUnit): number | null {
+  if (!Number.isFinite(value)) return null;
+  if (from === to) return value;
+  if (from === 'kg' && to === 'g') return value * 1000;
+  if (from === 'g' && to === 'kg') return value / 1000;
+  if (from === 'l' && to === 'ml') return value * 1000;
+  if (from === 'ml' && to === 'l') return value / 1000;
+  // Praktische Küchen-Umrechnung für EL/TL
+  if (from === 'el') {
+    if (to === 'ml' || to === 'g') return value * 15;
+    if (to === 'l' || to === 'kg') return (value * 15) / 1000;
+    if (to === 'tl') return value * 3;
+  }
+  if (from === 'tl') {
+    if (to === 'ml' || to === 'g') return value * 5;
+    if (to === 'l' || to === 'kg') return (value * 5) / 1000;
+    if (to === 'el') return value / 3;
+  }
+  return null;
+}
+
+export function toBaseUnit(value: number, unit: StockUnit): { value: number; unit: StockUnit } {
+  if (unit === 'kg') return { value: value * 1000, unit: 'g' };
+  if (unit === 'l') return { value: value * 1000, unit: 'ml' };
+  return { value, unit };
+}
+
+export interface ParsedPackSpec {
+  packSize?: number;
+  packUnit?: StockUnit;
+  fillTag: FillLevelTag | '';
+  fillPercent: number;
+  isExplicitlyOpen: boolean;
+}
+
+const PACK_SPEC_RE =
+  /(?:(\d+)\s*[x×]\s*)?(\d+(?:[.,]\d+)?)\s*(kg|kilogramm|g|gramm|ml|milliliter|l|liter|stk\.?|stück|stueck|knollen?|zehen?|kopf|packungen?|pack|pck\.?|beutel|dosen?|gläser|glaeser|glas|flaschen?|fl\.?|tuben?|becher|bünde|bund|portionen?|portion|port\.?|scheiben?|el|esslöffel|tl|teelöffel|wl|waschladungen|tabs?|rollen?)\b/i;
+
+export function parsePackSpec(amount: string): ParsedPackSpec {
+  const raw = (amount || '').trim();
+  const fillTag = extractFillTag(raw);
+  const low = raw.toLowerCase();
+  const isExplicitlyOpen =
+    (fillTag !== '' && fillTag !== 'voll') || /\b(offen|angebrochen|geöffnet|rest)\b/i.test(low);
+  const pctMatch = low.match(/(\d{1,3})\s*%/);
+  const fillPercent = pctMatch
+    ? Math.max(1, Math.min(100, Number.parseInt(pctMatch[1], 10)))
+    : fillTag
+      ? fillTagToPercent(fillTag)
+      : isExplicitlyOpen
+        ? 50
+        : 100;
+
+  const baseText = normalizeAmountWithFillTag(raw, '');
+  const m = baseText.match(PACK_SPEC_RE);
+  if (!m) {
+    return { fillTag, fillPercent, isExplicitlyOpen };
+  }
+  const mult = m[1] ? Math.max(1, Number.parseInt(m[1], 10)) : 1;
+  const parsedVal = Number.parseFloat(m[2].replace(',', '.')) * mult;
+  const parsedUnit = normalizeRawUnit(m[3]);
+  if (!parsedUnit || !Number.isFinite(parsedVal) || parsedVal <= 0) {
+    return { fillTag, fillPercent, isExplicitlyOpen };
+  }
+  return {
+    packSize: Math.round(parsedVal * 1000) / 1000,
+    packUnit: parsedUnit,
+    fillTag,
+    fillPercent,
+    isExplicitlyOpen,
+  };
+}
+
+export function suggestShelfLifeAfterOpen(name: string, category: InventoryCategory): number {
+  const low = (name || '').toLowerCase();
+  if (/milch|haferdrink|hafermilch|sojamilch|mandelmilch|sahne|schmand|kokosmilch/.test(low)) return 4;
+  if (/tofu|tempeh|seitan|hackfleisch|hähnchen|pute|fisch|lachs|thunfisch/.test(low)) return 3;
+  if (/frischkäse|quark|joghurt|skyr|ricotta|mascarpone|crème fraîche|hüttenkäse/.test(low)) return 5;
+  if (/passata|passierte tomaten|dosentomaten|tomatensauce|pesto/.test(low)) return 4;
+  if (/tomatenmark/.test(low)) return /\bdose\b/.test(low) ? 5 : 28;
+  if (/sojasauce|sojasoße|teriyaki|essig|reisessig|olivenöl|rapsöl|sesamöl|chiliöl|sriracha/.test(low)) return 180;
+  if (/erdnussbutter|erdnussmus|mandelmus|tahini|honig|marmelade|misopaste|gochujang|currypaste/.test(low)) return 90;
+  if (/senf|ketchup|mayo/.test(low)) return 60;
+  if (/reis|pasta|spaghetti|nudeln|linse|mehl|haferflocken|zucker|salz|gewürz|pulver/.test(low)) return 180;
+  if (/brot|toast|brötchen|wrap/.test(low)) return 4;
+  if (category === 'Frisch & Gemüse') return 3;
+  if (category === 'Kühlung (Milch/Fleisch/Tofu)') return 4;
+  if (category === 'Tiefkühl') return 60;
+  if (category === 'Asia / Spezial') return 90;
+  if (category === 'Trocken & Konserven') return 90;
+  return 7;
+}
+
+function makeOpenUnitId(): string {
+  return `open-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function normalizeOpenUnit(ou: OpenUnit, packSize?: number, packUnit?: StockUnit): OpenUnit | null {
+  const unit = ou.unit ?? packUnit;
+  let fillPercent = Number.isFinite(ou.fillPercent) ? Math.round(ou.fillPercent) : 50;
+  let remainingAmount =
+    typeof ou.remainingAmount === 'number' && Number.isFinite(ou.remainingAmount)
+      ? Math.round(ou.remainingAmount * 100) / 100
+      : undefined;
+
+  if (packSize && packSize > 0 && packUnit) {
+    if (remainingAmount !== undefined && unit) {
+      const converted = convertUnitAmount(remainingAmount, unit, packUnit);
+      if (converted !== null) {
+        if (converted <= 0.0001) return null;
+        fillPercent = Math.max(1, Math.min(100, Math.round((converted / packSize) * 100)));
+      }
+    } else if (fillPercent > 0) {
+      const base = toBaseUnit(packSize, packUnit);
+      remainingAmount =
+        base.unit === 'g' || base.unit === 'ml'
+          ? Math.max(1, Math.round((base.value * fillPercent) / 100))
+          : Math.round(((packSize * fillPercent) / 100) * 100) / 100;
+      return {
+        ...ou,
+        remainingAmount,
+        unit: base.unit === 'g' || base.unit === 'ml' ? base.unit : packUnit,
+        fillPercent: Math.max(1, Math.min(100, fillPercent)),
+      };
+    }
+  }
+
+  if (remainingAmount !== undefined && remainingAmount <= 0) return null;
+  if (remainingAmount === undefined && fillPercent <= 0) return null;
+
+  return {
+    ...ou,
+    remainingAmount,
+    unit,
+    fillPercent: Math.max(1, Math.min(100, fillPercent)),
+  };
+}
+
+export function normalizeStock(stock: ItemStock): ItemStock {
+  const packSize =
+    typeof stock.packSize === 'number' && Number.isFinite(stock.packSize) && stock.packSize > 0
+      ? Math.round(stock.packSize * 1000) / 1000
+      : undefined;
+  const packUnit = packSize ? stock.packUnit : undefined;
+  const sealedCount = Math.max(0, Math.round(Number.isFinite(stock.sealedCount) ? stock.sealedCount : 0));
+  const openUnits = (stock.openUnits || [])
+    .map((ou) => normalizeOpenUnit(ou, packSize, packUnit))
+    .filter((ou): ou is OpenUnit => ou !== null);
+  const looseAmount =
+    typeof stock.looseAmount === 'number' && Number.isFinite(stock.looseAmount) && stock.looseAmount > 0
+      ? Math.round(stock.looseAmount * 100) / 100
+      : undefined;
+  const looseUnit = looseAmount ? stock.looseUnit : undefined;
+  const portions =
+    typeof stock.portions === 'number' && Number.isFinite(stock.portions) && stock.portions > 0
+      ? Math.round(stock.portions * 10) / 10
+      : undefined;
+
+  return {
+    ...stock,
+    packSize,
+    packUnit,
+    sealedCount,
+    openUnits,
+    looseAmount,
+    looseUnit,
+    portions,
+  };
+}
+
+/**
+ * Liefert eine normalisierte ItemStock-Struktur — entweder aus `item.stock`
+ * oder rückwärtskompatibel abgeleitet aus `quantity` & `amount`.
+ */
+export function getEffectiveStock(item: InventoryItem): ItemStock {
+  if (item.stock) {
+    return normalizeStock(item.stock);
+  }
+  const spec = parsePackSpec(item.amount);
+  const rawQty = Math.max(0, Number.isFinite(item.quantity) ? item.quantity : 1);
+  const whole = Math.floor(rawQty);
+  const frac = Math.round((rawQty - whole) * 100) / 100;
+  const openUnits: OpenUnit[] = [];
+  let sealedCount = whole;
+
+  if (frac > 0.01) {
+    const pct = Math.max(1, Math.min(99, Math.round(frac * 100)));
+    openUnits.push({
+      id: `${item.id}-open-0`,
+      fillPercent: pct,
+      unit: spec.packUnit,
+    });
+  } else if (spec.isExplicitlyOpen) {
+    if (sealedCount >= 1) {
+      sealedCount -= 1;
+    }
+    openUnits.push({
+      id: `${item.id}-open-0`,
+      fillPercent: spec.fillPercent,
+      unit: spec.packUnit,
+    });
+  }
+
+  return normalizeStock({
+    packSize: spec.packSize,
+    packUnit: spec.packUnit,
+    sealedCount,
+    openUnits,
+    isLeftover: /\b(rest|übrig|vorgekocht|leftover)\b/i.test(item.name),
+    shelfLifeAfterOpenDays: suggestShelfLifeAfterOpen(item.name, item.category),
+  });
+}
+
+export function getEarliestEffectiveExpiry(item: InventoryItem, stock?: ItemStock): {
+  effectiveExpiry: string;
+  earliestOpenExpiry: string | null;
+} {
+  const st = stock ?? getEffectiveStock(item);
+  const openDates = st.openUnits
+    .map((o) => o.expiresAt)
+    .filter((d): d is string => Boolean(d && d.length >= 10))
+    .sort((a, b) => a.localeCompare(b));
+  const earliestOpenExpiry = openDates[0] ?? null;
+  if (earliestOpenExpiry && (!item.expiresAt || earliestOpenExpiry < item.expiresAt)) {
+    return { effectiveExpiry: earliestOpenExpiry, earliestOpenExpiry };
+  }
+  return { effectiveExpiry: item.expiresAt, earliestOpenExpiry };
+}
+
+export function isStockEmpty(stock: ItemStock): boolean {
+  return (
+    stock.sealedCount <= 0 &&
+    stock.openUnits.length === 0 &&
+    (!stock.looseAmount || stock.looseAmount <= 0) &&
+    !(stock.isLeftover && stock.portions && stock.portions > 0)
+  );
+}
+
+/**
+ * Synchronisiert `quantity`, `amount` und `status` rückwärtskompatibel aus `stock`.
+ */
+export function syncItemWithStock(item: InventoryItem, rawStock: ItemStock, refIso: string): InventoryItem {
+  const stock = normalizeStock(rawStock);
+  const packLabel =
+    stock.packSize && stock.packUnit ? formatUnitValue(stock.packSize, stock.packUnit) : '';
+  const totalUnits = stock.sealedCount + stock.openUnits.length;
+
+  let nextQty = totalUnits;
+  let nextAmount = packLabel;
+
+  if (stock.isLeftover && totalUnits === 0) {
+    if (stock.portions && stock.portions > 0) {
+      nextQty = stock.portions;
+      nextAmount =
+        stock.looseAmount && stock.looseUnit
+          ? `Rest (${formatUnitValue(stock.looseAmount, stock.looseUnit)})`
+          : 'Portion (Rest)';
+    } else if (stock.looseAmount && stock.looseUnit) {
+      nextQty = 1;
+      nextAmount = `${formatUnitValue(stock.looseAmount, stock.looseUnit)} (kleiner Rest)`;
+    }
+  } else if (totalUnits === 0 && stock.looseAmount && stock.looseUnit) {
+    nextQty = 1;
+    nextAmount = formatUnitValue(stock.looseAmount, stock.looseUnit);
+  } else if (stock.sealedCount === 0 && stock.openUnits.length === 1) {
+    const ou = stock.openUnits[0];
+    const tag = percentToFillTag(ou.fillPercent);
+    nextQty = 1;
+    nextAmount = packLabel
+      ? normalizeAmountWithFillTag(packLabel, tag)
+      : ou.remainingAmount && ou.unit
+        ? formatUnitValue(ou.remainingAmount, ou.unit)
+        : tag;
+  } else if (stock.openUnits.length > 0) {
+    nextQty = Math.max(1, totalUnits);
+    nextAmount = packLabel || item.amount;
+  } else {
+    nextQty = Math.max(1, stock.sealedCount);
+    nextAmount = packLabel || normalizeAmountWithFillTag(item.amount, '');
+  }
+
+  const { effectiveExpiry } = getEarliestEffectiveExpiry(item, stock);
+  return {
+    ...item,
+    stock,
+    quantity: Math.round(nextQty * 100) / 100,
+    amount: nextAmount,
+    status: statusFromExpiry(effectiveExpiry, refIso),
+  };
+}
+
+export function openSealedPack(
+  item: InventoryItem,
+  refIso: string,
+  options?: {
+    initialFillPercent?: number;
+    remainingAmount?: number;
+    shelfLifeAfterOpenDays?: number;
+    note?: string;
+  }
+): InventoryItem {
+  const st = getEffectiveStock(item);
+  const afterOpenDays =
+    options?.shelfLifeAfterOpenDays ??
+    st.shelfLifeAfterOpenDays ??
+    suggestShelfLifeAfterOpen(item.name, item.category);
+  const shortExp = computeExpiresAt(afterOpenDays, new Date(`${refIso.slice(0, 10)}T12:00:00Z`));
+  const openExp = item.expiresAt && item.expiresAt < shortExp ? item.expiresAt : shortExp;
+
+  if (st.sealedCount > 0) {
+    const pct = options?.initialFillPercent ?? 100;
+    const base = st.packSize && st.packUnit ? toBaseUnit(st.packSize, st.packUnit) : null;
+    const rem =
+      options?.remainingAmount !== undefined
+        ? options.remainingAmount
+        : base
+          ? base.unit === 'g' || base.unit === 'ml'
+            ? Math.max(1, Math.round((base.value * pct) / 100))
+            : Math.round(((base.value * pct) / 100) * 100) / 100
+          : undefined;
+    const newOpen: OpenUnit = {
+      id: makeOpenUnitId(),
+      fillPercent: pct,
+      remainingAmount: rem,
+      unit: base?.unit ?? st.packUnit,
+      openedAt: refIso.slice(0, 10),
+      expiresAt: openExp,
+      note: options?.note,
+    };
+    return syncItemWithStock(
+      item,
+      {
+        ...st,
+        sealedCount: st.sealedCount - 1,
+        openUnits: [...st.openUnits, newOpen],
+        shelfLifeAfterOpenDays: afterOpenDays,
+      },
+      refIso
+    );
+  }
+
+  // Bereits keine ungeöffnete Packung mehr: bei vorhandener geöffneter Packung Füllstand eine Stufe senken
+  if (st.openUnits.length > 0) {
+    const sortedIdx = 0;
+    const target = st.openUnits[sortedIdx];
+    const nextPct =
+      options?.initialFillPercent ??
+      (target.fillPercent > 75 ? 75 : target.fillPercent > 50 ? 50 : target.fillPercent > 25 ? 25 : 10);
+    const updatedOpen: OpenUnit = {
+      ...target,
+      fillPercent: nextPct,
+      remainingAmount: options?.remainingAmount,
+      expiresAt: target.expiresAt ?? openExp,
+    };
+    const nextUnits = st.openUnits.map((u, idx) => (idx === sortedIdx ? updatedOpen : u));
+    return syncItemWithStock(item, { ...st, openUnits: nextUnits }, refIso);
+  }
+
+  // Lose Ware / ohne Packungsanzahl als geöffnet markieren
+  const fallbackOpen: OpenUnit = {
+    id: makeOpenUnitId(),
+    fillPercent: options?.initialFillPercent ?? 75,
+    remainingAmount: options?.remainingAmount ?? st.looseAmount,
+    unit: st.looseUnit ?? st.packUnit,
+    openedAt: refIso.slice(0, 10),
+    expiresAt: openExp,
+    note: options?.note,
+  };
+  return syncItemWithStock(
+    item,
+    { ...st, looseAmount: undefined, looseUnit: undefined, openUnits: [fallbackOpen] },
+    refIso
+  );
+}
+
+export function addSealedPacks(item: InventoryItem, delta: number, refIso: string): InventoryItem | null {
+  const st = getEffectiveStock(item);
+  const nextSealed = Math.max(0, st.sealedCount + Math.round(delta));
+  const nextStock = normalizeStock({ ...st, sealedCount: nextSealed });
+  if (isStockEmpty(nextStock)) return null;
+  return syncItemWithStock(item, nextStock, refIso);
+}
+
+export function updateOpenUnit(
+  item: InventoryItem,
+  openUnitId: string,
+  patch: Partial<Pick<OpenUnit, 'remainingAmount' | 'unit' | 'fillPercent' | 'expiresAt' | 'note'>>,
+  refIso: string
+): InventoryItem | null {
+  const st = getEffectiveStock(item);
+  const nextOpen: OpenUnit[] = [];
+  for (const ou of st.openUnits) {
+    if (ou.id !== openUnitId) {
+      nextOpen.push(ou);
+      continue;
+    }
+    if (
+      (patch.remainingAmount !== undefined && patch.remainingAmount <= 0) ||
+      (patch.fillPercent !== undefined && patch.fillPercent <= 0)
+    ) {
+      continue;
+    }
+    const merged: OpenUnit = { ...ou, ...patch };
+    // Wenn Prozent explizit gesetzt wurde und Menge nicht, Menge neu berechnen lassen
+    if (patch.fillPercent !== undefined && patch.remainingAmount === undefined) {
+      merged.remainingAmount = undefined;
+    }
+    const norm = normalizeOpenUnit(merged, st.packSize, st.packUnit);
+    if (norm) nextOpen.push(norm);
+  }
+  const nextStock = normalizeStock({ ...st, openUnits: nextOpen });
+  if (isStockEmpty(nextStock)) return null;
+  return syncItemWithStock(item, nextStock, refIso);
+}
+
+export function consumeOpenUnit(item: InventoryItem, openUnitId: string, refIso: string): InventoryItem | null {
+  const st = getEffectiveStock(item);
+  const nextStock = normalizeStock({
+    ...st,
+    openUnits: st.openUnits.filter((u) => u.id !== openUnitId),
+  });
+  if (isStockEmpty(nextStock)) return null;
+  return syncItemWithStock(item, nextStock, refIso);
+}
+
+/** FIFO-Einzelverbrauch: beendet zuerst die älteste/kleinste offene Packung, sonst 1 ungeöffnete Packung. */
+export function consumeOneUnit(item: InventoryItem, refIso: string): InventoryItem | null {
+  const st = getEffectiveStock(item);
+  if (st.openUnits.length > 0) {
+    const ordered = [...st.openUnits].sort(
+      (a, b) =>
+        (a.expiresAt || '9999-12-31').localeCompare(b.expiresAt || '9999-12-31') ||
+        a.fillPercent - b.fillPercent
+    );
+    return consumeOpenUnit(item, ordered[0].id, refIso);
+  }
+  if (st.sealedCount > 0) {
+    return addSealedPacks(item, -1, refIso);
+  }
+  if (st.isLeftover && st.portions && st.portions > 1) {
+    return syncItemWithStock(item, { ...st, portions: Math.round((st.portions - 1) * 10) / 10 }, refIso);
+  }
+  return null;
+}
+
+export interface DeductResult {
+  item: InventoryItem | null;
+  openedNewPacks: number;
+  applied: boolean;
+}
+
+/**
+ * Zieht eine beliebige Menge (z. B. 150 g, 250 ml, 2 EL, 0.5 Pack., 50 %)
+ * FIFO zuerst aus geöffneten Packungen ab. Reicht der Anbruch nicht aus,
+ * wird automatisch die nächste ungeöffnete Packung geöffnet und der Rest korrekt fortgeführt.
+ */
+export function deductFromStock(
+  item: InventoryItem,
+  amount: number,
+  unit: StockUnit | 'percent_of_pack',
+  refIso: string
+): DeductResult {
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return { item, openedNewPacks: 0, applied: false };
+  }
+  const st = getEffectiveStock(item);
+  const afterOpenDays = st.shelfLifeAfterOpenDays ?? suggestShelfLifeAfterOpen(item.name, item.category);
+  const shortExp = computeExpiresAt(afterOpenDays, new Date(`${refIso.slice(0, 10)}T12:00:00Z`));
+  const openExp = item.expiresAt && item.expiresAt < shortExp ? item.expiresAt : shortExp;
+
+  // Fall 1: Prozent oder Packungsbruchteil
+  if (unit === 'percent_of_pack' || (unit === 'pack' && st.packUnit !== 'pack')) {
+    let pctToConsume = unit === 'percent_of_pack' ? amount : amount * 100;
+    let sealed = st.sealedCount;
+    let openedNewPacks = 0;
+    const open = [...st.openUnits]
+      .map((u) => ({ ...u }))
+      .sort(
+        (a, b) =>
+          (a.expiresAt || '9999-12-31').localeCompare(b.expiresAt || '9999-12-31') ||
+          a.fillPercent - b.fillPercent
+      );
+
+    for (let i = 0; i < open.length && pctToConsume > 0.01; i += 1) {
+      if (open[i].fillPercent <= pctToConsume + 0.01) {
+        pctToConsume -= open[i].fillPercent;
+        open[i].fillPercent = 0;
+        open[i].remainingAmount = 0;
+      } else {
+        open[i].fillPercent = Math.round(open[i].fillPercent - pctToConsume);
+        open[i].remainingAmount = undefined;
+        pctToConsume = 0;
+      }
+    }
+
+    while (pctToConsume > 0.01 && sealed > 0) {
+      sealed -= 1;
+      if (pctToConsume >= 99.99) {
+        pctToConsume -= 100;
+      } else {
+        openedNewPacks += 1;
+        open.push({
+          id: makeOpenUnitId(),
+          fillPercent: Math.max(1, Math.round(100 - pctToConsume)),
+          unit: st.packUnit,
+          openedAt: refIso.slice(0, 10),
+          expiresAt: openExp,
+        });
+        pctToConsume = 0;
+      }
+    }
+
+    const nextStock = normalizeStock({ ...st, sealedCount: sealed, openUnits: open });
+    return {
+      item: isStockEmpty(nextStock) ? null : syncItemWithStock(item, nextStock, refIso),
+      openedNewPacks,
+      applied: true,
+    };
+  }
+
+  // Fall 2: Portion bei Resten
+  if (unit === 'portion' && st.isLeftover && st.portions && st.portions > 0) {
+    const restPortions = Math.round((st.portions - amount) * 10) / 10;
+    const ratio = Math.max(0, restPortions / st.portions);
+    const nextStock = normalizeStock({
+      ...st,
+      portions: restPortions > 0 ? restPortions : undefined,
+      looseAmount: st.looseAmount ? Math.round(st.looseAmount * ratio) : undefined,
+    });
+    return {
+      item: isStockEmpty(nextStock) ? null : syncItemWithStock(item, nextStock, refIso),
+      openedNewPacks: 0,
+      applied: true,
+    };
+  }
+
+  // Fall 3: Kompatible physische Einheit (g/kg, ml/l, EL/TL, stk, etc.)
+  const targetUnit = st.packUnit ?? st.looseUnit ?? st.openUnits[0]?.unit;
+  if (!targetUnit) {
+    if (unit === 'stk' && Math.round(amount) >= 1) {
+      let cur: InventoryItem | null = item;
+      for (let i = 0; i < Math.round(amount) && cur; i += 1) {
+        cur = consumeOneUnit(cur, refIso);
+      }
+      return { item: cur, openedNewPacks: 0, applied: true };
+    }
+    return { item, openedNewPacks: 0, applied: false };
+  }
+
+  const baseTarget = toBaseUnit(1, targetUnit).unit;
+  const needInBase = convertUnitAmount(amount, unit, baseTarget);
+  if (needInBase === null || needInBase <= 0) {
+    return { item, openedNewPacks: 0, applied: false };
+  }
+
+  const packInBase =
+    st.packSize && st.packUnit ? (convertUnitAmount(st.packSize, st.packUnit, baseTarget) ?? 0) : 0;
+
+  let remainingNeed = needInBase;
+  let sealed = st.sealedCount;
+  let openedNewPacks = 0;
+  const open = [...st.openUnits]
+    .map((u) => {
+      const amt =
+        u.remainingAmount !== undefined && u.unit
+          ? (convertUnitAmount(u.remainingAmount, u.unit, baseTarget) ?? 0)
+          : (packInBase * u.fillPercent) / 100;
+      return { raw: { ...u }, amtBase: amt };
+    })
+    .sort(
+      (a, b) =>
+        (a.raw.expiresAt || '9999-12-31').localeCompare(b.raw.expiresAt || '9999-12-31') ||
+        a.amtBase - b.amtBase
+    );
+
+  // 3a. Zuerst geöffnete Packungen leeren (FIFO)
+  for (const entry of open) {
+    if (remainingNeed <= 0.001) break;
+    if (entry.amtBase <= remainingNeed + 0.001) {
+      remainingNeed -= entry.amtBase;
+      entry.amtBase = 0;
+    } else {
+      entry.amtBase -= remainingNeed;
+      remainingNeed = 0;
+    }
+  }
+
+  const survivingOpen: OpenUnit[] = open
+    .filter((e) => e.amtBase > 0.01)
+    .map((e) => ({
+      ...e.raw,
+      remainingAmount:
+        baseTarget === 'g' || baseTarget === 'ml'
+          ? Math.round(e.amtBase)
+          : Math.round(e.amtBase * 100) / 100,
+      unit: baseTarget,
+      fillPercent:
+        packInBase > 0 ? Math.max(1, Math.min(100, Math.round((e.amtBase / packInBase) * 100))) : e.raw.fillPercent,
+    }));
+
+  // 3b. Falls noch Bedarf offen ist: ungeöffnete Packungen anbrechen
+  if (remainingNeed > 0.01 && packInBase > 0) {
+    while (remainingNeed > 0.01 && sealed > 0) {
+      sealed -= 1;
+      if (remainingNeed >= packInBase - 0.01) {
+        remainingNeed -= packInBase;
+      } else {
+        const left = packInBase - remainingNeed;
+        openedNewPacks += 1;
+        survivingOpen.push({
+          id: makeOpenUnitId(),
+          remainingAmount:
+            baseTarget === 'g' || baseTarget === 'ml' ? Math.round(left) : Math.round(left * 100) / 100,
+          unit: baseTarget,
+          fillPercent: Math.max(1, Math.min(99, Math.round((left / packInBase) * 100))),
+          openedAt: refIso.slice(0, 10),
+          expiresAt: openExp,
+        });
+        remainingNeed = 0;
+      }
+    }
+  }
+
+  // 3c. Falls noch Bedarf offen ist: lose Menge reduzieren
+  let nextLoose = st.looseAmount;
+  let nextLooseUnit = st.looseUnit;
+  if (remainingNeed > 0.01 && st.looseAmount && st.looseUnit) {
+    const looseBase = convertUnitAmount(st.looseAmount, st.looseUnit, baseTarget);
+    if (looseBase !== null) {
+      const left = Math.max(0, looseBase - remainingNeed);
+      if (left <= 0.01) {
+        nextLoose = undefined;
+        nextLooseUnit = undefined;
+      } else {
+        nextLoose = baseTarget === 'g' || baseTarget === 'ml' ? Math.round(left) : Math.round(left * 100) / 100;
+        nextLooseUnit = baseTarget;
+      }
+    }
+  }
+
+  const nextStock = normalizeStock({
+    ...st,
+    sealedCount: sealed,
+    openUnits: survivingOpen,
+    looseAmount: nextLoose,
+    looseUnit: nextLooseUnit,
+  });
+
+  return {
+    item: isStockEmpty(nextStock) ? null : syncItemWithStock(item, nextStock, refIso),
+    openedNewPacks,
+    applied: true,
+  };
+}
+
+export interface StockMetrics {
+  stock: ItemStock;
+  sealedCount: number;
+  openCount: number;
+  totalUnits: number;
+  hasOpened: boolean;
+  isLeftover: boolean;
+  totalMassG: number | null;
+  totalVolumeMl: number | null;
+  /** Vergleichbare Zahl für die Sortierung nach Gesamtmenge (in g/ml oder Stück). */
+  sortableTotalAmount: number;
+  packLabel: string;
+  compactLabel: string;
+  totalLabel: string;
+  openSummaryLabel: string;
+  earliestOpenExpiry: string | null;
+  effectiveExpiry: string;
+}
+
+export function computeStockMetrics(item: InventoryItem): StockMetrics {
+  const stock = getEffectiveStock(item);
+  const sealedCount = stock.sealedCount;
+  const openCount = stock.openUnits.length;
+  const totalUnits = sealedCount + openCount;
+  const hasOpened = openCount > 0;
+  const packLabel =
+    stock.packSize && stock.packUnit ? formatUnitValue(stock.packSize, stock.packUnit) : '';
+
+  let massG = 0;
+  let hasMass = false;
+  let volMl = 0;
+  let hasVol = false;
+  let otherQty = 0;
+  let otherUnit: StockUnit | null = null;
+
+  const accumulate = (val: number, unit: StockUnit) => {
+    const dim = unitDimension(unit);
+    if (dim === 'mass') {
+      massG += convertUnitAmount(val, unit, 'g') ?? 0;
+      hasMass = true;
+    } else if (dim === 'volume') {
+      volMl += convertUnitAmount(val, unit, 'ml') ?? 0;
+      hasVol = true;
+    } else {
+      otherQty += val;
+      otherUnit = otherUnit ?? unit;
+    }
+  };
+
+  if (stock.packSize && stock.packUnit && sealedCount > 0) {
+    accumulate(stock.packSize * sealedCount, stock.packUnit);
+  }
+  for (const ou of stock.openUnits) {
+    if (ou.remainingAmount !== undefined && ou.unit) {
+      accumulate(ou.remainingAmount, ou.unit);
+    } else if (stock.packSize && stock.packUnit) {
+      accumulate((stock.packSize * ou.fillPercent) / 100, stock.packUnit);
+    }
+  }
+  if (stock.looseAmount && stock.looseUnit) {
+    accumulate(stock.looseAmount, stock.looseUnit);
+  }
+
+  let totalLabel = '';
+  if (hasMass) totalLabel = formatUnitValue(massG, 'g');
+  else if (hasVol) totalLabel = formatUnitValue(volMl, 'ml');
+  else if (otherUnit && otherQty > 0) totalLabel = formatUnitValue(otherQty, otherUnit);
+  else if (stock.isLeftover && stock.portions) totalLabel = formatUnitValue(stock.portions, 'portion');
+
+  const openDetails = stock.openUnits.map((ou) => {
+    if (ou.remainingAmount !== undefined && ou.unit) {
+      return `${formatUnitValue(ou.remainingAmount, ou.unit)} (${ou.fillPercent} %)`;
+    }
+    return percentToFillTag(ou.fillPercent);
+  });
+  const openSummaryLabel = openDetails.join(', ');
+
+  let compactLabel = '';
+  if (stock.isLeftover && totalUnits === 0) {
+    const parts = ['Rest'];
+    if (stock.portions) parts.push(formatUnitValue(stock.portions, 'portion'));
+    if (stock.looseAmount && stock.looseUnit) parts.push(formatUnitValue(stock.looseAmount, stock.looseUnit));
+    compactLabel = parts.join(' · ');
+  } else if (sealedCount > 0 && openCount > 0) {
+    const firstOpen = openCount === 1 ? openDetails[0] : `${openCount}× angebrochen`;
+    compactLabel = `${sealedCount} × ${packLabel || 'Stk.'} zu + ${openCount === 1 ? `1 offen: ${firstOpen}` : firstOpen}`;
+  } else if (openCount === 1) {
+    const ou = stock.openUnits[0];
+    const amtText =
+      ou.remainingAmount !== undefined && ou.unit
+        ? formatUnitValue(ou.remainingAmount, ou.unit)
+        : packLabel;
+    compactLabel = amtText
+      ? `Offen · ${amtText}${packLabel ? ` (${percentToFillTag(ou.fillPercent)})` : ''}`
+      : `Offen · ${percentToFillTag(ou.fillPercent)}`;
+  } else if (openCount > 1) {
+    compactLabel = `${openCount} offen (${openSummaryLabel})`;
+  } else if (sealedCount > 0) {
+    compactLabel = packLabel ? `${sealedCount} × ${packLabel}` : item.amount ? `${sealedCount} × ${item.amount}` : `${sealedCount} Stk.`;
+  } else if (stock.looseAmount && stock.looseUnit) {
+    compactLabel = `${formatUnitValue(stock.looseAmount, stock.looseUnit)} lose`;
+  } else {
+    compactLabel = item.amount ? `${item.quantity} × ${item.amount}` : `${item.quantity} Stk.`;
+  }
+
+  if (stock.looseAmount && stock.looseUnit && totalUnits > 0) {
+    compactLabel += ` + ${formatUnitValue(stock.looseAmount, stock.looseUnit)} lose`;
+  }
+
+  const { effectiveExpiry, earliestOpenExpiry } = getEarliestEffectiveExpiry(item, stock);
+  const sortableTotalAmount = hasMass
+    ? massG
+    : hasVol
+      ? volMl
+      : otherQty > 0
+        ? otherQty
+        : stock.portions ?? item.quantity;
+
+  return {
+    stock,
+    sealedCount,
+    openCount,
+    totalUnits,
+    hasOpened,
+    isLeftover: Boolean(stock.isLeftover),
+    totalMassG: hasMass ? Math.round(massG * 100) / 100 : null,
+    totalVolumeMl: hasVol ? Math.round(volMl * 100) / 100 : null,
+    sortableTotalAmount,
+    packLabel,
+    compactLabel,
+    totalLabel,
+    openSummaryLabel,
+    earliestOpenExpiry,
+    effectiveExpiry,
+  };
+}
+
+export function getQuickDeductPresets(unit?: StockUnit): Array<{ amount: number; unit: StockUnit | 'percent_of_pack'; label: string }> {
+  if (unit === 'g' || unit === 'kg') {
+    return [
+      { amount: 50, unit: 'g', label: '−50 g' },
+      { amount: 100, unit: 'g', label: '−100 g' },
+      { amount: 250, unit: 'g', label: '−250 g' },
+    ];
+  }
+  if (unit === 'ml' || unit === 'l') {
+    return [
+      { amount: 50, unit: 'ml', label: '−50 ml' },
+      { amount: 100, unit: 'ml', label: '−100 ml' },
+      { amount: 250, unit: 'ml', label: '−250 ml' },
+    ];
+  }
+  if (unit === 'portion') {
+    return [
+      { amount: 0.5, unit: 'portion', label: '−½ Port.' },
+      { amount: 1, unit: 'portion', label: '−1 Port.' },
+    ];
+  }
+  if (unit && (unit === 'stk' || unit === 'scheibe' || unit === 'tab' || unit === 'wl' || unit === 'rolle')) {
+    return [
+      { amount: 1, unit, label: `−1 ${UNIT_DISPLAY[unit]}` },
+      { amount: 2, unit, label: `−2 ${UNIT_DISPLAY_PLURAL[unit] ?? UNIT_DISPLAY[unit]}` },
+    ];
+  }
+  return [
+    { amount: 25, unit: 'percent_of_pack', label: '−¼ Pack.' },
+    { amount: 50, unit: 'percent_of_pack', label: '−½ Pack.' },
+  ];
+}
+
+export function mergeItemStocks(ordered: InventoryItem[]): ItemStock | undefined {
+  if (!ordered.some((i) => i.stock)) return undefined;
+  const first = getEffectiveStock(ordered[0]);
+  let sealedCount = 0;
+  const openUnits: OpenUnit[] = [];
+  let looseAmount = 0;
+  let looseUnit = first.looseUnit;
+  for (const entry of ordered) {
+    const st = getEffectiveStock(entry);
+    sealedCount += st.sealedCount;
+    for (const ou of st.openUnits) {
+      openUnits.push({ ...ou });
+    }
+    if (st.looseAmount && st.looseUnit) {
+      if (!looseUnit) looseUnit = st.looseUnit;
+      const conv = convertUnitAmount(st.looseAmount, st.looseUnit, looseUnit);
+      if (conv !== null) looseAmount += conv;
+    }
+  }
+  return normalizeStock({
+    ...first,
+    sealedCount,
+    openUnits,
+    looseAmount: looseAmount > 0 ? looseAmount : undefined,
+    looseUnit: looseAmount > 0 ? looseUnit : undefined,
+  });
+}
+
+export function parseUnitComparableSize(unitText: string, product = ''): number {
+  const spec = parsePackSpec(`${unitText} ${product}`);
+  if (!spec.packSize || !spec.packUnit) return Number.POSITIVE_INFINITY;
+  const base = toBaseUnit(spec.packSize, spec.packUnit);
+  return base.value;
+}

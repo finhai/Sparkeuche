@@ -52,29 +52,58 @@ def save_offers(offers: list[dict[str, Any]], *, week_key: str | None = None, re
     with get_connection(db_path) as conn:
         if replace_store:
             conn.execute("DELETE FROM offers WHERE store = ? AND week_key = ?", (replace_store, wk))
-        seen: set[tuple[str, str, float]] = set()
+        seen: set[tuple[str, str, float, str]] = set()
         for raw in offers:
             store = str(raw.get("store") or replace_store or "Unbekannt").strip()
             product = str(raw.get("product") or "").strip()
+            unit = str(raw.get("unit") or "").strip()
             price = round(max(0.0, float(raw.get("price") or 0.0)), 2)
             if not product:
                 continue
-            dedup_key = (store.lower(), product.lower(), price)
+            dedup_key = (store.lower(), product.lower(), price, unit.lower())
             if dedup_key in seen:
                 continue
             seen.add(dedup_key)
+            raw_orig = raw.get("original_price")
+            orig_price: float | None = None
+            if raw_orig is not None and raw_orig != "":
+                try:
+                    parsed_orig = round(float(raw_orig), 2)
+                    if parsed_orig > 0:
+                        orig_price = parsed_orig
+                except (TypeError, ValueError):
+                    orig_price = None
+            raw_tags = raw.get("tags_json")
+            if isinstance(raw.get("tags"), list):
+                tags_json = json.dumps(
+                    [str(t).strip()[:40] for t in raw["tags"][:20] if str(t).strip()],
+                    ensure_ascii=False,
+                )
+            elif isinstance(raw_tags, str) and raw_tags.strip():
+                tags_json = raw_tags.strip()
+            else:
+                tags_json = "[]"
             conn.execute(
                 """
-                INSERT INTO offers (store, product, price, unit, base_price, valid_until, offer_category, image_url, week_key)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO offers (
+                    store, product, price, original_price, unit, base_price,
+                    valid_from, valid_until, sale_label, note, tags_json,
+                    offer_category, image_url, week_key
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     store,
                     product,
                     price,
+                    orig_price,
                     str(raw.get("unit") or "").strip(),
                     str(raw.get("base_price") or "").strip(),
-                    str(raw.get("valid_until") or "").strip(),
+                    str(raw.get("valid_from") or "").strip()[:32],
+                    str(raw.get("valid_until") or "").strip()[:32],
+                    str(raw.get("sale_label") or "").strip()[:60],
+                    str(raw.get("note") or "").strip()[:300],
+                    tags_json,
                     str(raw.get("offer_category") or "Kochen").strip(),
                     str(raw.get("image_url") or "").strip(),
                     wk,
@@ -146,6 +175,8 @@ def add_shopping_item(
     offer_product: str = "",
     offer_price: float = 0.0,
     image_url: str = "",
+    priority: str = "",
+    note: str = "",
     pantry_names: set[str] | None = None,
     db_path: str | Path | None = None,
 ) -> int | None:
@@ -155,6 +186,8 @@ def add_shopping_item(
         return None
     if pantry_names and any(base == p or base in p for p in pantry_names):
         return None
+    clean_priority = priority if priority in ("hoch", "normal", "niedrig") else ""
+    clean_note = (note or "").strip()[:240]
     uid = int(user_id)
     with get_connection(db_path) as conn:
         existing = conn.execute(
@@ -165,10 +198,25 @@ def add_shopping_item(
             return int(existing["id"])
         cur = conn.execute(
             """
-            INSERT INTO shopping_list (user_id, item, base_item, store, category, offer_store, offer_product, offer_price, image_url, checked)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+            INSERT INTO shopping_list (
+                user_id, item, base_item, store, category, offer_store,
+                offer_product, offer_price, image_url, priority, note, checked
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
             """,
-            (uid, clean, base, store or "Beliebig", category, offer_store, offer_product, round(max(0.0, float(offer_price)), 2), image_url),
+            (
+                uid,
+                clean,
+                base,
+                store or "Beliebig",
+                category,
+                offer_store,
+                offer_product,
+                round(max(0.0, float(offer_price)), 2),
+                image_url,
+                clean_priority,
+                clean_note,
+            ),
         )
         return int(cur.lastrowid)
 

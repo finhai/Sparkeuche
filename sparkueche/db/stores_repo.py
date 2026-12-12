@@ -1,0 +1,168 @@
+"""Repository für benutzerdefinierte Märkte/Prospekt-URLs und den letzten Abrufbericht."""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import re
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from db.connection import get_connection
+from db.preferences_repo import get_pref, set_pref
+from services.net_safety import validate_public_http_url
+
+_REPORT_PREF_KEY = "last_offer_fetch_report"
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _clean_text(value: str, max_len: int) -> str:
+    cleaned = _CONTROL_RE.sub("", str(value or "")).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    return cleaned[:max_len]
+
+
+def _validate_flyer_url(raw_url: str, *, resolve_dns: bool = True) -> str:
+    cleaned = _clean_text(raw_url, 400)
+    if not cleaned:
+        return ""
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("Die Prospekt-URL muss mit http:// oder https:// beginnen.")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("URLs mit Zugangsdaten sind nicht zulässig.")
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host == "localhost" or host.endswith((".local", ".localhost", ".internal")):
+        raise ValueError("Lokale oder interne Adressen sind nicht zulässig.")
+    try:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        literal = None
+    if literal is not None and (
+        literal.is_private
+        or literal.is_loopback
+        or literal.is_link_local
+        or literal.is_multicast
+        or literal.is_reserved
+        or literal.is_unspecified
+    ):
+        raise ValueError("Private oder reservierte IP-Adressen sind nicht zulässig.")
+    if resolve_dns:
+        return validate_public_http_url(cleaned, allow_private=False)
+    if "." not in host:
+        raise ValueError("Bitte eine gültige öffentliche Domain angeben.")
+    return cleaned
+
+
+def _serialize_row(row: Any) -> dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "name": str(row["name"] or ""),
+        "flyerUrl": str(row["flyer_url"] or ""),
+        "searchQuery": str(row["search_query"] or ""),
+        "enabled": bool(row["enabled"]),
+        "createdAt": str(row["created_at"] or ""),
+    }
+
+
+def list_custom_stores(*, db_path: str | Path | None = None) -> list[dict[str, Any]]:
+    with get_connection(db_path) as conn:
+        rows = conn.execute(
+            "SELECT id, name, flyer_url, search_query, enabled, created_at "
+            "FROM custom_stores ORDER BY name COLLATE NOCASE ASC"
+        ).fetchall()
+    return [_serialize_row(r) for r in rows]
+
+
+def get_custom_store_config_map(*, db_path: str | Path | None = None) -> dict[str, dict[str, str]]:
+    out: dict[str, dict[str, str]] = {}
+    for item in list_custom_stores(db_path=db_path):
+        if not item.get("enabled"):
+            continue
+        key = item["name"].strip().casefold()
+        if not key:
+            continue
+        out[key] = {
+            "name": item["name"],
+            "flyer_url": item["flyerUrl"],
+            "search_query": item["searchQuery"],
+        }
+    return out
+
+
+def upsert_custom_store(
+    name: str,
+    *,
+    flyer_url: str = "",
+    search_query: str = "",
+    enabled: bool = True,
+    resolve_dns: bool = True,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    clean_name = _clean_text(name, 60)
+    if len(clean_name) < 2:
+        raise ValueError("Bitte einen gültigen Marktnamen (mind. 2 Zeichen) angeben.")
+    clean_url = _validate_flyer_url(flyer_url, resolve_dns=resolve_dns)
+    clean_query = _clean_text(search_query, 120)
+    enabled_int = 1 if enabled else 0
+    with get_connection(db_path) as conn:
+        existing = conn.execute(
+            "SELECT id FROM custom_stores WHERE name = ? COLLATE NOCASE LIMIT 1",
+            (clean_name,),
+        ).fetchone()
+        if existing:
+            store_id = int(existing["id"])
+            conn.execute(
+                "UPDATE custom_stores SET name = ?, flyer_url = ?, search_query = ?, enabled = ? "
+                "WHERE id = ?",
+                (clean_name, clean_url, clean_query, enabled_int, store_id),
+            )
+        else:
+            cur = conn.execute(
+                "INSERT INTO custom_stores (name, flyer_url, search_query, enabled) VALUES (?, ?, ?, ?)",
+                (clean_name, clean_url, clean_query, enabled_int),
+            )
+            store_id = int(cur.lastrowid)
+        row = conn.execute(
+            "SELECT id, name, flyer_url, search_query, enabled, created_at "
+            "FROM custom_stores WHERE id = ?",
+            (store_id,),
+        ).fetchone()
+    return _serialize_row(row)
+
+
+def delete_custom_store(store_id: int, *, db_path: str | Path | None = None) -> str | None:
+    sid = int(store_id)
+    with get_connection(db_path) as conn:
+        row = conn.execute("SELECT name FROM custom_stores WHERE id = ?", (sid,)).fetchone()
+        if not row:
+            return None
+        name = str(row["name"])
+        conn.execute("DELETE FROM custom_stores WHERE id = ?", (sid,))
+    return name
+
+
+def save_last_offer_fetch_report(
+    report: dict[str, Any],
+    *,
+    user_id: int = 1,
+    db_path: str | Path | None = None,
+) -> None:
+    payload = json.dumps(report, ensure_ascii=False)[:32000]
+    set_pref(_REPORT_PREF_KEY, payload, user_id=int(user_id), db_path=db_path)
+
+
+def load_last_offer_fetch_report(
+    *,
+    user_id: int = 1,
+    db_path: str | Path | None = None,
+) -> dict[str, Any] | None:
+    raw = get_pref(_REPORT_PREF_KEY, "", user_id=int(user_id), db_path=db_path)
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else None
+    except ValueError:
+        return None

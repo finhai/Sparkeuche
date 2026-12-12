@@ -204,60 +204,98 @@ class RawOffer:
     ambiguous: bool = False
 
 
+def _fold_store_key(name: str) -> str:
+    folded = (name or "").strip().lower()
+    for src, dst in (("ä", "ae"), ("ö", "oe"), ("ü", "ue"), ("ß", "ss")):
+        folded = folded.replace(src, dst)
+    return "".join(ch for ch in folded if ch.isalnum())
+
+
 def normalize_store_name(name: str, *, default_aldi: str = "Aldi Süd") -> str:
     low = (name or "").strip().lower()
-    if "aldi" in low:
-        if "nord" in low:
+    key = _fold_store_key(low)
+    if "aldi" in key:
+        if "nord" in key:
             return "Aldi Nord"
-        if "süd" in low or "sued" in low:
+        if "sued" in key:
             return "Aldi Süd"
         return default_aldi if default_aldi in ("Aldi Süd", "Aldi Nord", "Aldi") else "Aldi Süd"
-    if "penny" in low:
+    if "goasia" in key:
+        return "Go Asia"
+    if "vinhloi" in key:
+        return "Vinh-Loi"
+    if "henglong" in key:
+        return "Heng Long"
+    if "tains" in key:
+        return "Tains"
+    if "mixmarkt" in key:
+        return "Mix Markt"
+    if "denns" in key:
+        return "Denn's Biomarkt"
+    if "biocompany" in key:
+        return "Bio Company"
+    if "vollcorner" in key:
+        return "VollCorner"
+    if "penny" in key:
         return "Penny"
-    if "rewe" in low:
+    if "rewe" in key:
         return "Rewe"
-    if "edeka" in low:
+    if "edeka" in key:
         return "Edeka"
-    if "lidl" in low:
+    if "lidl" in key:
         return "Lidl"
-    if "kaufland" in low:
+    if "kaufland" in key:
         return "Kaufland"
-    if "netto" in low:
+    if "netto" in key:
+        if "scottie" in key or "schwarz" in key:
+            return "Netto (Scottie)"
         return "Netto Marken-Discount"
-    if "norma" in low:
+    if "norma" in key:
         return "Norma"
-    if "alnatura" in low:
+    if "globus" in key:
+        return "Globus"
+    if "marktkauf" in key:
+        return "Marktkauf"
+    if "famila" in key:
+        return "Famila"
+    if "tegut" in key:
+        return "Tegut"
+    if "combi" in key:
+        return "Combi"
+    if "alnatura" in key:
         return "Alnatura"
-    if "rossmann" in low:
+    if "rossmann" in key:
         return "Rossmann"
-    if "müller" in low or "mueller" in low:
+    if "budni" in key:
+        return "Budni"
+    if "mueller" in key:
         return "Müller"
-    if low == "dm" or "dm-drogerie" in low or "dm drogerie" in low:
+    if key == "dm" or "dmdrogerie" in key:
         return "dm"
-    if low == "hit" or low.startswith("hit ") or "hit markt" in low or "hit verbrauchermarkt" in low:
+    if key == "hit" or low.startswith("hit ") or "hitmarkt" in key or "hitverbrauchermarkt" in key:
         return "Hit"
     return (name or "Unbekannt").strip() or "Unbekannt"
 
 
 def store_matches(offer_store: str, filter_store: str) -> bool:
-    """Vergleicht Marktnamen fehlertolerant (z. B. historisches 'Aldi' passt zu 'Aldi Süd'/'Aldi Nord')."""
-    a = (offer_store or "").strip().lower()
-    b = (filter_store or "").strip().lower()
-    if not b or b == "alle":
+    """Vergleicht Marktnamen fehlertolerant (inkl. Go Asia, Bio-Märkte, Netto-Varianten und Aldi-Regionen)."""
+    a_raw = (offer_store or "").strip().lower()
+    b_raw = (filter_store or "").strip().lower()
+    if not b_raw or b_raw == "alle":
         return True
+    a = _fold_store_key(a_raw)
+    b = _fold_store_key(b_raw)
     if a == b:
         return True
-    if (a == "aldi" and b in ("aldi süd", "aldi sued", "aldi nord")) or (
-        b == "aldi" and a in ("aldi süd", "aldi sued", "aldi nord")
-    ):
+    if (a == "aldi" and b in ("aldisued", "aldinord")) or (b == "aldi" and a in ("aldisued", "aldinord")):
         return True
     if "netto" in a and "netto" in b:
-        return True
-    if (a == "dm" or "dm-drogerie" in a) and (b == "dm" or "dm-drogerie" in b):
-        return True
-    if a.replace("ü", "ue") == b.replace("ü", "ue"):
-        return True
-    return False
+        a_scottie = "scottie" in a or "schwarz" in a
+        b_scottie = "scottie" in b or "schwarz" in b
+        if a == "netto" or b == "netto":
+            return True
+        return a_scottie == b_scottie
+    return _fold_store_key(normalize_store_name(a_raw)) == _fold_store_key(normalize_store_name(b_raw))
 
 
 def is_non_food_offer(text: str) -> bool:

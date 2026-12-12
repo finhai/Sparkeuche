@@ -1,8 +1,35 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Camera, Check, ImageDown, ImagePlus, Minus, Pencil, Plus, Search, Trash2, Unlock, X } from 'lucide-react';
-import { ProductGlyph } from '../components/ProductGlyph';
 import {
-  FILL_LEVEL_TAGS,
+  ArrowDown,
+  ArrowUp,
+  BookMarked,
+  Check,
+  ChevronDown,
+  Filter,
+  ImageDown,
+  ImagePlus,
+  Minus,
+  PackageOpen,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
+import { InventoryStockEditor } from '../components/InventoryStockEditor';
+import { ProductCatalogModal } from '../components/ProductCatalogModal';
+import { ProductGlyph } from '../components/ProductGlyph';
+import { SortControl, type SortOption } from '../components/SortControl';
+import {
+  DEFAULT_DISPLAY_PREFERENCES,
+  EXPANDED_STORE_CATALOG,
+  INVENTORY_TAG_SUGGESTIONS,
+  STORAGE_LOCATIONS,
+} from '../lib/catalogs';
+import {
+  DEFAULT_STORES,
   INVENTORY_CATEGORIES,
   PACKAGING_OPTIONS,
   URGENCY_STATUSES,
@@ -10,49 +37,111 @@ import {
   applyPackagingTagToName,
   buildPhotoCandidatesForQuery,
   computeExpiresAt,
-  deductNumericAmount,
   detectContainerKind,
   detectKnownBrands,
+  formatEur,
   formatExpiryLabel,
   getPackagingLabel,
   normalizeAmountWithFillTag,
+  parseGermanFloat,
   previewInventoryCleanup,
   resolveIngredientIconKey,
   statusFromExpiry,
+  storeMatches,
 } from '../lib/domain';
+import {
+  addSealedPacks,
+  computeStockMetrics,
+  consumeOneUnit,
+  openSealedPack,
+  parsePackSpec,
+  suggestShelfLifeAfterOpen,
+  syncItemWithStock,
+} from '../lib/stock';
+import {
+  deleteLocalCatalogEntry,
+  formatPhotoSourceLabel,
+  normalizeEan,
+  readFileAsDataUrl,
+  searchLocalCatalog,
+  upsertLocalCatalogEntry,
+} from '../lib/localCatalog';
 import { REFERENCE_TODAY_ISO } from '../lib/seedData';
 import type {
   ArchivedReceipt,
+  CatalogEntry,
+  DisplayPreferences,
   InventoryCategory,
   InventoryItem,
   InventorySortKey,
   InventoryViewStyle,
+  ItemStock,
   PackagingKind,
   PhotoCandidate,
+  SortDirection,
+  StorageLocation,
   UrgencyStatus,
 } from '../lib/types';
+
+type ExtendedStatusFilter = 'Alle' | UrgencyStatus | 'only_open' | 'only_leftovers' | 'multi_pack';
+type AddMode = 'sealed' | 'one_open' | 'leftover';
 
 interface InventoryTabProps {
   items: InventoryItem[];
   viewStyle: InventoryViewStyle;
   receipts: ArchivedReceipt[];
+  todayIso?: string;
+  selectedStores?: string[];
+  defaultOpenShelfLifeDays?: number;
+  customTags?: string[];
+  display?: DisplayPreferences;
+  serverMode?: boolean;
+  onChangeDisplay?: (next: DisplayPreferences) => void;
   onChangeView: (view: InventoryViewStyle) => void;
   onUpdateItems: (updater: (prev: InventoryItem[]) => InventoryItem[]) => void;
   onEnrichImages?: () => Promise<string>;
-  onFetchPhotoCandidates?: (itemId: string, query: string, packaging: PackagingKind) => Promise<PhotoCandidate[]>;
+  onFetchPhotoCandidates?: (
+    itemId: string,
+    query: string,
+    packaging: PackagingKind,
+    ean?: string
+  ) => Promise<PhotoCandidate[]>;
   onPickPhotoCandidate?: (itemId: string, imageUrl: string) => Promise<string>;
   onUploadPhoto?: (itemId: string, file: File) => Promise<string>;
+  onClearPhoto?: (itemId: string) => Promise<void>;
+  onListCatalog?: (query: string) => Promise<CatalogEntry[]>;
+  onUploadCatalogPhoto?: (entryId: string, file: File) => Promise<CatalogEntry>;
+  onDeleteCatalogEntry?: (entryId: string) => Promise<void>;
 }
 
-const SORT_LABELS: Record<InventorySortKey, string> = {
-  urgency: 'Dringlichkeit',
-  expiry_asc: 'MHD aufsteigend',
-  expiry_desc: 'MHD absteigend',
-  name_asc: 'Name A → Z',
-  name_desc: 'Name Z → A',
-  category: 'Kategorie',
-  newest: 'Neueste zuerst',
-  quantity: 'Menge absteigend',
+const SORT_OPTIONS: Array<SortOption<InventorySortKey>> = [
+  { value: 'urgency', label: 'Dringlichkeit' },
+  { value: 'expiry', label: 'MHD / Ablaufdatum' },
+  { value: 'name', label: 'Name' },
+  { value: 'quantity', label: 'Anzahl / Einheiten' },
+  { value: 'total_amount', label: 'Gesamtmenge' },
+  { value: 'open_count', label: 'Offene Packungen' },
+  { value: 'category', label: 'Kategorie' },
+  { value: 'location', label: 'Lagerort' },
+  { value: 'store', label: 'Markt / Quelle' },
+  { value: 'price', label: 'Preis (€)' },
+  { value: 'shelf_life', label: 'Haltbarkeit (Tage)' },
+  { value: 'added_at', label: 'Hinzugefügt am' },
+];
+
+const DEFAULT_SORT_DIR: Record<InventorySortKey, SortDirection> = {
+  urgency: 'asc',
+  expiry: 'asc',
+  name: 'asc',
+  quantity: 'desc',
+  total_amount: 'desc',
+  open_count: 'desc',
+  category: 'asc',
+  location: 'asc',
+  store: 'asc',
+  price: 'asc',
+  shelf_life: 'asc',
+  added_at: 'desc',
 };
 
 const URGENCY_DOT: Record<UrgencyStatus, string> = {
@@ -71,36 +160,72 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
   items,
   viewStyle,
   receipts,
+  todayIso = REFERENCE_TODAY_ISO,
+  selectedStores = DEFAULT_STORES,
+  defaultOpenShelfLifeDays = 4,
+  customTags = [],
+  display = DEFAULT_DISPLAY_PREFERENCES,
+  serverMode = false,
+  onChangeDisplay,
   onChangeView,
   onUpdateItems,
   onEnrichImages,
   onFetchPhotoCandidates,
   onPickPhotoCandidate,
   onUploadPhoto,
+  onClearPhoto,
+  onListCatalog,
+  onUploadCatalogPhoto,
+  onDeleteCatalogEntry,
 }) => {
+  const vis = display.inventory;
+
+  // Quick manual add
   const [newName, setNewName] = useState('');
   const [newQty, setNewQty] = useState('1');
   const [newAmount, setNewAmount] = useState('');
   const [newCategory, setNewCategory] = useState<InventoryCategory>('Trocken & Konserven');
-  const [newPackaging, setNewPackaging] = useState<PackagingKind>('auto');
   const [newDays, setNewDays] = useState('14');
+  const [showAddOptions, setShowAddOptions] = useState(false);
+  const [newPackaging, setNewPackaging] = useState<PackagingKind>('auto');
+  const [newAddMode, setNewAddMode] = useState<AddMode>('sealed');
+  const [newOpenFill, setNewOpenFill] = useState('75');
+  const [newPortions, setNewPortions] = useState('2');
+  const [newLocation, setNewLocation] = useState<string>('');
+  const [newStore, setNewStore] = useState('');
+  const [newPrice, setNewPrice] = useState('');
+  const [newOpenDays, setNewOpenDays] = useState('');
+  const [newTags, setNewTags] = useState<string[]>([]);
+  const [newNotes, setNewNotes] = useState('');
   const [formError, setFormError] = useState('');
 
+  // Filters & sorting
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'Alle' | UrgencyStatus>('Alle');
+  const [statusFilter, setStatusFilter] = useState<ExtendedStatusFilter>('Alle');
   const [catFilter, setCatFilter] = useState<'Alle' | InventoryCategory>('Alle');
+  const [showExtraFilters, setShowExtraFilters] = useState(false);
+  const [locationFilter, setLocationFilter] = useState<string>('Alle');
+  const [storeFilter, setStoreFilter] = useState<string>('Alle');
+  const [tagFilter, setTagFilter] = useState<string>('Alle');
   const [sortBy, setSortBy] = useState<InventorySortKey>('urgency');
+  const [sortDir, setSortDir] = useState<SortDirection>('asc');
 
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [editAmountDraft, setEditAmountDraft] = useState('');
-  const [editExpiryDraft, setEditExpiryDraft] = useState('');
-  const [editPackagingDraft, setEditPackagingDraft] = useState<PackagingKind>('auto');
   const [tableDraft, setTableDraft] = useState<Record<string, Partial<InventoryItem>>>({});
   const [cleanupFeedback, setCleanupFeedback] = useState('');
   const [enriching, setEnriching] = useState(false);
   const [enrichMsg, setEnrichMsg] = useState('');
+  const [quickFeedback, setQuickFeedback] = useState('');
 
   const auditSectionRef = useRef<HTMLElement | null>(null);
+
+  const metricsById = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof computeStockMetrics>>();
+    for (const it of items) {
+      map.set(it.id, computeStockMetrics(it));
+    }
+    return map;
+  }, [items]);
 
   const unverifiedItems = useMemo(
     () =>
@@ -120,6 +245,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
     unverifiedItems[0] ??
     null;
   const [auditQuery, setAuditQuery] = useState('');
+  const [auditEan, setAuditEan] = useState('');
   const [auditPackaging, setAuditPackaging] = useState<PackagingKind>('auto');
   const [showCandidatesFor, setShowCandidatesFor] = useState<string | null>(null);
   const [remoteCandidates, setRemoteCandidates] = useState<PhotoCandidate[] | null>(null);
@@ -127,6 +253,10 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
   const [candidateError, setCandidateError] = useState('');
   const [pickingId, setPickingId] = useState<string | null>(null);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [clearingPhoto, setClearingPhoto] = useState(false);
+
+  // Permanent local product catalog modal
+  const [catalogModalOpen, setCatalogModalOpen] = useState(false);
 
   const effectiveAuditQuery =
     activeAuditItem && showCandidatesFor === activeAuditItem.id && auditQuery.trim()
@@ -134,7 +264,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
       : activeAuditItem?.name ?? '';
 
   const loadCandidatesFor = useCallback(
-    async (item: InventoryItem, queryText: string, pkg: PackagingKind) => {
+    async (item: InventoryItem, queryText: string, pkg: PackagingKind, eanText?: string) => {
       if (!onFetchPhotoCandidates) {
         setRemoteCandidates(null);
         setCandidateError('');
@@ -143,7 +273,8 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
       setCandidatesLoading(true);
       setCandidateError('');
       try {
-        const list = await onFetchPhotoCandidates(item.id, queryText.trim() || item.name, pkg);
+        const cleanEan = normalizeEan(eanText ?? item.barcode ?? '');
+        const list = await onFetchPhotoCandidates(item.id, queryText.trim() || item.name, pkg, cleanEan);
         setRemoteCandidates(list);
       } catch (err) {
         setRemoteCandidates([]);
@@ -153,6 +284,50 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
       }
     },
     [onFetchPhotoCandidates]
+  );
+
+  const effectiveListCatalog = useCallback(
+    async (q: string): Promise<CatalogEntry[]> => {
+      if (onListCatalog) return onListCatalog(q);
+      return searchLocalCatalog(q);
+    },
+    [onListCatalog]
+  );
+
+  const effectiveUploadCatalogPhoto = useCallback(
+    async (entryId: string, file: File): Promise<CatalogEntry> => {
+      if (onUploadCatalogPhoto) return onUploadCatalogPhoto(entryId, file);
+      const dataUrl = await readFileAsDataUrl(file);
+      const existing = searchLocalCatalog('').find((e) => e.id === entryId);
+      if (!existing) {
+        throw new Error('Katalogeintrag nicht gefunden.');
+      }
+      return upsertLocalCatalogEntry({
+        ean: existing.ean,
+        name: existing.name,
+        brand: existing.brand,
+        quantityLabel: existing.quantityLabel,
+        category: existing.category,
+        packaging: existing.packaging,
+        store: existing.store,
+        defaultShelfLifeDays: existing.defaultShelfLifeDays,
+        imageUrl: dataUrl,
+        imageSource: 'manual',
+        verified: true,
+      });
+    },
+    [onUploadCatalogPhoto]
+  );
+
+  const effectiveDeleteCatalogEntry = useCallback(
+    async (entryId: string): Promise<void> => {
+      if (onDeleteCatalogEntry) {
+        await onDeleteCatalogEntry(entryId);
+        return;
+      }
+      deleteLocalCatalogEntry(entryId);
+    },
+    [onDeleteCatalogEntry]
   );
 
   useEffect(() => {
@@ -171,55 +346,130 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
   );
 
   const auditCandidates = onFetchPhotoCandidates ? (remoteCandidates ?? []) : localAuditCandidates;
-
   const cleanup = useMemo(() => previewInventoryCleanup(items), [items]);
+
+  const presentStores = useMemo(
+    () =>
+      Array.from(new Set(items.map((i) => i.store).filter((s): s is string => Boolean(s)))).sort((a, b) =>
+        a.localeCompare(b, 'de')
+      ),
+    [items]
+  );
+  const presentTags = useMemo(
+    () => Array.from(new Set(items.flatMap((i) => i.tags ?? []))).sort((a, b) => a.localeCompare(b, 'de')),
+    [items]
+  );
+  const allStoreSuggestions = useMemo(
+    () => Array.from(new Set([...selectedStores, ...EXPANDED_STORE_CATALOG])),
+    [selectedStores]
+  );
+  const allTagSuggestions = useMemo(
+    () => Array.from(new Set([...INVENTORY_TAG_SUGGESTIONS, ...customTags])),
+    [customTags]
+  );
+  const activeExtraFilterCount =
+    (locationFilter !== 'Alle' ? 1 : 0) +
+    (storeFilter !== 'Alle' ? 1 : 0) +
+    (tagFilter !== 'Alle' ? 1 : 0);
+
+  function handleSelectSort(nextKey: InventorySortKey) {
+    if (nextKey === sortBy) {
+      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortBy(nextKey);
+      setSortDir(DEFAULT_SORT_DIR[nextKey]);
+    }
+  }
 
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = items.filter((it) => {
-      if (q && !it.name.toLowerCase().includes(q) && !it.category.toLowerCase().includes(q)) {
+      const m = metricsById.get(it.id) ?? computeStockMetrics(it);
+      if (q) {
+        const hay = `${it.name} ${it.category} ${it.storageLocation ?? ''} ${it.store ?? ''} ${(it.tags ?? []).join(' ')} ${it.notes ?? ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (statusFilter === 'only_open') {
+        if (!m.hasOpened) return false;
+      } else if (statusFilter === 'only_leftovers') {
+        if (!m.isLeftover) return false;
+      } else if (statusFilter === 'multi_pack') {
+        if (m.totalUnits < 2) return false;
+      } else if (statusFilter !== 'Alle' && it.status !== statusFilter) {
         return false;
       }
-      if (statusFilter !== 'Alle' && it.status !== statusFilter) return false;
       if (catFilter !== 'Alle' && it.category !== catFilter) return false;
+      if (locationFilter !== 'Alle' && (it.storageLocation ?? '—') !== locationFilter) return false;
+      if (storeFilter !== 'Alle' && (!it.store || !storeMatches(it.store, storeFilter))) return false;
+      if (tagFilter !== 'Alle' && !(it.tags ?? []).includes(tagFilter)) return false;
       return true;
     });
+
+    const factor = sortDir === 'asc' ? 1 : -1;
     return [...list].sort((a, b) => {
+      const ma = metricsById.get(a.id) ?? computeStockMetrics(a);
+      const mb = metricsById.get(b.id) ?? computeStockMetrics(b);
+      let cmp = 0;
       switch (sortBy) {
         case 'urgency':
-          return (
+          cmp =
             URGENCY_ORDER[a.status] - URGENCY_ORDER[b.status] ||
-            a.expiresAt.localeCompare(b.expiresAt) ||
-            a.name.localeCompare(b.name, 'de')
-          );
-        case 'expiry_asc':
-          return a.expiresAt.localeCompare(b.expiresAt) || a.name.localeCompare(b.name, 'de');
-        case 'expiry_desc':
-          return b.expiresAt.localeCompare(a.expiresAt) || a.name.localeCompare(b.name, 'de');
-        case 'name_asc':
-          return a.name.localeCompare(b.name, 'de');
-        case 'name_desc':
-          return b.name.localeCompare(a.name, 'de');
-        case 'category':
-          return a.category.localeCompare(b.category, 'de') || a.name.localeCompare(b.name, 'de');
+            (ma.effectiveExpiry || '9999-12-31').localeCompare(mb.effectiveExpiry || '9999-12-31');
+          break;
+        case 'expiry':
+          cmp = (ma.effectiveExpiry || '9999-12-31').localeCompare(mb.effectiveExpiry || '9999-12-31');
+          break;
+        case 'name':
+          cmp = a.name.localeCompare(b.name, 'de');
+          break;
         case 'quantity':
-          return b.quantity - a.quantity || a.name.localeCompare(b.name, 'de');
-        case 'newest':
-        default:
-          return b.addedAt.localeCompare(a.addedAt) || b.id.localeCompare(a.id);
+          cmp = (ma.totalUnits || a.quantity) - (mb.totalUnits || b.quantity);
+          break;
+        case 'total_amount':
+          cmp = ma.sortableTotalAmount - mb.sortableTotalAmount;
+          break;
+        case 'open_count':
+          cmp = ma.openCount - mb.openCount;
+          break;
+        case 'category':
+          cmp = a.category.localeCompare(b.category, 'de');
+          break;
+        case 'location':
+          cmp = (a.storageLocation || 'zzz').localeCompare(b.storageLocation || 'zzz', 'de');
+          break;
+        case 'store':
+          cmp = (a.store || 'zzz').localeCompare(b.store || 'zzz', 'de');
+          break;
+        case 'price':
+          cmp =
+            (a.priceEur ?? Number.POSITIVE_INFINITY) - (b.priceEur ?? Number.POSITIVE_INFINITY);
+          break;
+        case 'shelf_life':
+          cmp = a.shelfLifeDays - b.shelfLifeDays;
+          break;
+        case 'added_at':
+          cmp = a.addedAt.localeCompare(b.addedAt) || a.id.localeCompare(b.id);
+          break;
       }
+      return cmp * factor || a.name.localeCompare(b.name, 'de');
     });
-  }, [items, search, statusFilter, catFilter, sortBy]);
+  }, [items, metricsById, search, statusFilter, catFilter, locationFilter, storeFilter, tagFilter, sortBy, sortDir]);
 
   const counts = useMemo(() => {
     let urgent = 0;
     let soon = 0;
+    let openItems = 0;
     for (const it of items) {
       if (it.status === 'Kritisch (1-2 Tage)') urgent += 1;
       else if (it.status === 'Bald (diese Woche)') soon += 1;
+      if ((metricsById.get(it.id) ?? computeStockMetrics(it)).hasOpened) openItems += 1;
     }
-    return { total: items.length, urgent, soon };
-  }, [items]);
+    return { total: items.length, urgent, soon, openItems };
+  }, [items, metricsById]);
+
+  function replaceItem(id: string, next: InventoryItem | null) {
+    onUpdateItems((prev) => prev.flatMap((it) => (it.id === id ? (next ? [next] : []) : [it])));
+  }
 
   function handleAdd(e: React.FormEvent) {
     e.preventDefault();
@@ -229,67 +479,128 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
       return;
     }
     const cleanName = newPackaging !== 'auto' ? applyPackagingTagToName(rawClean, newPackaging) : rawClean;
-    const qty = Math.max(0.1, Number.parseFloat(newQty.replace(',', '.')) || 1);
+    const qty = Math.max(0.1, parseGermanFloat(newQty, 1));
     const days = Math.max(1, Math.min(730, Number.parseInt(newDays, 10) || 14));
-    const expiresAt = computeExpiresAt(days, new Date(`${REFERENCE_TODAY_ISO}T12:00:00Z`));
-    const status = statusFromExpiry(expiresAt, REFERENCE_TODAY_ISO);
+    const expiresAt = computeExpiresAt(days, new Date(`${todayIso}T12:00:00Z`));
     const hasBrand = detectKnownBrands(cleanName).length > 0;
+    const parsedPrice = parseGermanFloat(newPrice, 0);
+    const afterOpenDays =
+      Number.parseInt(newOpenDays, 10) > 0
+        ? Number.parseInt(newOpenDays, 10)
+        : suggestShelfLifeAfterOpen(cleanName, newCategory) || defaultOpenShelfLifeDays;
+    const normAmount = normalizeAmountWithFillTag(newAmount);
 
-    const entry: InventoryItem = {
+    let entry: InventoryItem = {
       id: `inv-${Date.now()}`,
       name: cleanName,
       quantity: Math.round(qty * 100) / 100,
-      amount: normalizeAmountWithFillTag(newAmount),
+      amount: normAmount,
       category: newCategory,
-      status,
+      status: statusFromExpiry(expiresAt, todayIso),
       shelfLifeDays: days,
       expiresAt,
       iconKey: resolveIngredientIconKey(cleanName),
       photoVerified: !hasBrand,
-      addedAt: REFERENCE_TODAY_ISO,
+      addedAt: todayIso,
+      ...(newLocation ? { storageLocation: newLocation as StorageLocation } : {}),
+      ...(newStore.trim() ? { store: newStore.trim() } : {}),
+      ...(parsedPrice > 0 ? { priceEur: Math.round(parsedPrice * 100) / 100 } : {}),
+      ...(newTags.length > 0 ? { tags: [...newTags] } : {}),
+      ...(newNotes.trim() ? { notes: newNotes.trim() } : {}),
     };
+
+    const spec = parsePackSpec(normAmount);
+    if (newAddMode === 'one_open') {
+      const totalPacks = Math.max(1, Math.round(qty));
+      const fillPct = Math.max(5, Math.min(100, Number.parseInt(newOpenFill, 10) || 75));
+      const openExp = computeExpiresAt(Math.min(days, afterOpenDays), new Date(`${todayIso}T12:00:00Z`));
+      const stock: ItemStock = {
+        packSize: spec.packSize,
+        packUnit: spec.packUnit,
+        sealedCount: Math.max(0, totalPacks - 1),
+        openUnits: [
+          {
+            id: `open-${Date.now()}`,
+            fillPercent: fillPct,
+            unit: spec.packUnit,
+            openedAt: todayIso,
+            expiresAt: openExp,
+          },
+        ],
+        shelfLifeAfterOpenDays: afterOpenDays,
+      };
+      entry = syncItemWithStock(entry, stock, todayIso);
+    } else if (newAddMode === 'leftover') {
+      const portions = Math.max(0.5, parseGermanFloat(newPortions, 2));
+      const stock: ItemStock = {
+        sealedCount: 0,
+        openUnits: [],
+        isLeftover: true,
+        portions,
+        looseAmount: spec.packSize,
+        looseUnit: spec.packUnit,
+        shelfLifeAfterOpenDays: Math.min(days, 3),
+      };
+      entry = syncItemWithStock(entry, stock, todayIso);
+    } else if (!Number.isInteger(qty)) {
+      const whole = Math.floor(qty);
+      const fracPct = Math.max(5, Math.round((qty - whole) * 100));
+      const openExp = computeExpiresAt(Math.min(days, afterOpenDays), new Date(`${todayIso}T12:00:00Z`));
+      entry = syncItemWithStock(
+        entry,
+        {
+          packSize: spec.packSize,
+          packUnit: spec.packUnit,
+          sealedCount: whole,
+          openUnits: [
+            {
+              id: `open-${Date.now()}`,
+              fillPercent: fracPct,
+              unit: spec.packUnit,
+              openedAt: todayIso,
+              expiresAt: openExp,
+            },
+          ],
+          shelfLifeAfterOpenDays: afterOpenDays,
+        },
+        todayIso
+      );
+    }
+
     onUpdateItems((prev) => [entry, ...prev]);
     setNewName('');
     setNewQty('1');
     setNewAmount('');
     setNewPackaging('auto');
+    setNewAddMode('sealed');
+    setNewOpenFill('75');
     setNewDays('14');
+    setNewLocation('');
+    setNewStore('');
+    setNewPrice('');
+    setNewOpenDays('');
+    setNewTags([]);
+    setNewNotes('');
     setFormError('');
   }
 
-  function handleConsumeOne(item: InventoryItem) {
-    onUpdateItems((prev) =>
-      prev.flatMap((it) => {
-        if (it.id !== item.id) return [it];
-        const nextQty = Math.round((it.quantity - 1) * 100) / 100;
-        return nextQty <= 0 ? [] : [{ ...it, quantity: nextQty }];
-      })
-    );
-  }
-
-  function handleMarkOpened(item: InventoryItem) {
-    const shortExp = computeExpiresAt(4, new Date(`${REFERENCE_TODAY_ISO}T12:00:00Z`));
-    const nextExp = item.expiresAt && item.expiresAt < shortExp ? item.expiresAt : shortExp;
-    const nextAmt = normalizeAmountWithFillTag(item.amount, '¾ voll');
-    onUpdateItems((prev) =>
-      prev.map((it) =>
-        it.id === item.id
-          ? { ...it, amount: nextAmt, expiresAt: nextExp, status: statusFromExpiry(nextExp, REFERENCE_TODAY_ISO) }
-          : it
-      )
-    );
-  }
-
-  function openEditor(item: InventoryItem) {
-    if (editingId === item.id) {
-      setEditingId(null);
-      return;
+  function handleQuickOpen(item: InventoryItem) {
+    const m = computeStockMetrics(item);
+    const updated = openSealedPack(item, todayIso, {
+      initialFillPercent: m.sealedCount > 0 ? 100 : undefined,
+      shelfLifeAfterOpenDays:
+        m.stock.shelfLifeAfterOpenDays ??
+        (suggestShelfLifeAfterOpen(item.name, item.category) || defaultOpenShelfLifeDays),
+    });
+    replaceItem(item.id, updated);
+    if (m.sealedCount > 1) {
+      setQuickFeedback(
+        `1 × ${item.name} geöffnet (${m.sealedCount - 1} bleiben ungeöffnet).`
+      );
+      setEditingId(item.id);
+    } else if (m.sealedCount === 1) {
+      setQuickFeedback(`${item.name} als geöffnet markiert.`);
     }
-    setEditingId(item.id);
-    setEditAmountDraft(item.amount);
-    setEditExpiryDraft(item.expiresAt);
-    const explicit = detectContainerKind(item.name, false) as PackagingKind | '';
-    setEditPackagingDraft(explicit || 'auto');
   }
 
   function openPhotoPickerForItem(item: InventoryItem) {
@@ -297,12 +608,57 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
     setManualAuditItemId(item.id);
     setAuditTargetId(item.id);
     setAuditQuery(item.name);
+    setAuditEan(item.barcode ?? '');
     setAuditPackaging(explicit);
     setShowCandidatesFor(item.id);
-    void loadCandidatesFor(item, item.name, explicit);
+    void loadCandidatesFor(item, item.name, explicit, item.barcode ?? '');
     setTimeout(() => {
       auditSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }, 30);
+  }
+
+  function addCatalogEntryToInventory(entry: CatalogEntry) {
+    const days = Math.max(1, entry.defaultShelfLifeDays || 14);
+    const expiresAt = computeExpiresAt(days, new Date(`${todayIso}T12:00:00Z`));
+    const newItem: InventoryItem = {
+      id: `inv-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      name: entry.name,
+      quantity: 1,
+      amount: normalizeAmountWithFillTag(entry.quantityLabel || ''),
+      category: entry.category,
+      status: statusFromExpiry(expiresAt, todayIso),
+      shelfLifeDays: days,
+      expiresAt,
+      iconKey: entry.iconKey || resolveIngredientIconKey(entry.name),
+      customImageDataUrl: entry.imageUrl || undefined,
+      photoVerified: true,
+      addedAt: todayIso,
+      store: entry.store || undefined,
+      barcode: entry.ean || undefined,
+    };
+    onUpdateItems((prev) => [newItem, ...prev]);
+    setQuickFeedback(`${entry.name} aus dem Produktkatalog hinzugefügt.`);
+  }
+
+  async function handleResetToStudioPhoto(item: InventoryItem) {
+    if (onClearPhoto) {
+      setClearingPhoto(true);
+      setCandidateError('');
+      try {
+        await onClearPhoto(item.id);
+        onUpdateItems((prev) =>
+          prev.map((it) => (it.id === item.id ? { ...it, customImageDataUrl: undefined, photoVerified: true } : it))
+        );
+        setQuickFeedback(`${item.name} nutzt wieder das Studio-Foto.`);
+      } catch (err) {
+        setCandidateError(err instanceof Error ? err.message : 'Foto konnte nicht zurückgesetzt werden.');
+      } finally {
+        setClearingPhoto(false);
+      }
+      return;
+    }
+    patchItem(item.id, { customImageDataUrl: undefined, photoVerified: true });
+    setQuickFeedback(`${item.name} nutzt wieder das Studio-Foto.`);
   }
 
   function patchItem(id: string, patch: Partial<InventoryItem>) {
@@ -317,7 +673,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
           merged.amount = normalizeAmountWithFillTag(patch.amount);
         }
         if (patch.expiresAt !== undefined && patch.expiresAt.length >= 10) {
-          merged.status = statusFromExpiry(patch.expiresAt, REFERENCE_TODAY_ISO);
+          merged.status = statusFromExpiry(patch.expiresAt, todayIso);
         }
         return merged;
       })
@@ -336,6 +692,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
         );
         setShowCandidatesFor(null);
         setManualAuditItemId(null);
+        setQuickFeedback(`Foto für ${item.name} dauerhaft im Produktkatalog gespeichert.`);
       } catch (err) {
         setCandidateError(err instanceof Error ? err.message : 'Upload fehlgeschlagen.');
       } finally {
@@ -346,9 +703,21 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
+        upsertLocalCatalogEntry({
+          ean: item.barcode,
+          name: item.name,
+          quantityLabel: item.amount,
+          category: item.category,
+          store: item.store,
+          defaultShelfLifeDays: item.shelfLifeDays,
+          imageUrl: reader.result,
+          imageSource: 'manual',
+          verified: true,
+        });
         patchItem(item.id, { customImageDataUrl: reader.result, photoVerified: true });
         setShowCandidatesFor(null);
         setManualAuditItemId(null);
+        setQuickFeedback(`Foto für ${item.name} im Produktkatalog gespeichert.`);
       }
     };
     reader.readAsDataURL(file);
@@ -361,10 +730,15 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
       try {
         const nextUrl = await onPickPhotoCandidate(item.id, cand.imageUrl);
         onUpdateItems((prev) =>
-          prev.map((it) => (it.id === item.id ? { ...it, customImageDataUrl: nextUrl, photoVerified: true } : it))
+          prev.map((it) =>
+            it.id === item.id
+              ? { ...it, customImageDataUrl: nextUrl, photoVerified: true, barcode: cand.ean || it.barcode }
+              : it
+          )
         );
         setShowCandidatesFor(null);
         setManualAuditItemId(null);
+        setQuickFeedback(`Foto für ${item.name} übernommen und im Katalog gemerkt.`);
       } catch (err) {
         setCandidateError(err instanceof Error ? err.message : 'Bild konnte nicht übernommen werden.');
       } finally {
@@ -372,9 +746,24 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
       }
       return;
     }
+    if (!serverMode && cand.imageUrl) {
+      upsertLocalCatalogEntry({
+        ean: cand.ean || item.barcode,
+        name: item.name,
+        brand: cand.brand,
+        quantityLabel: cand.quantity || item.amount,
+        category: item.category,
+        store: item.store,
+        defaultShelfLifeDays: item.shelfLifeDays,
+        imageUrl: cand.imageUrl,
+        imageSource: cand.source,
+        verified: true,
+      });
+    }
     patchItem(item.id, {
       iconKey: cand.iconKey,
       customImageDataUrl: cand.imageUrl,
+      barcode: cand.ean || item.barcode,
       photoVerified: true,
     });
     setShowCandidatesFor(null);
@@ -394,11 +783,29 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
           ...it,
           ...draft,
           amount: nextAmt,
-          status: statusFromExpiry(nextExp, REFERENCE_TODAY_ISO),
+          status: statusFromExpiry(nextExp, todayIso),
         };
       })
     );
     setTableDraft({});
+  }
+
+  function renderSortHeader(key: InventorySortKey, label: string, extraClass = '') {
+    const active = sortBy === key;
+    return (
+      <th className={`py-2.5 px-3 font-medium ${extraClass}`}>
+        <button
+          type="button"
+          onClick={() => handleSelectSort(key)}
+          className={`inline-flex items-center gap-1 hover:text-[#F5EFF3] transition-colors ${
+            active ? 'text-[#DE6B9C]' : 'text-[#A896A3]'
+          }`}
+        >
+          <span>{label}</span>
+          {active && (sortDir === 'asc' ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />)}
+        </button>
+      </th>
+    );
   }
 
   return (
@@ -412,16 +819,27 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
             {counts.total} Artikel ·{' '}
             <span className="text-[#E66A6A] font-medium">{counts.urgent} kritisch</span> ·{' '}
             <span className="text-[#E4B45C] font-medium">{counts.soon} diese Woche</span>
+            {counts.openItems > 0 && (
+              <span className="text-[#A896A3]"> · {counts.openItems} geöffnet</span>
+            )}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setCatalogModalOpen(true)}
+            className="h-9 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 hover:border-[#C94B82]/55 text-xs font-medium text-[#F5EFF3]"
+          >
+            <BookMarked className="w-3.5 h-3.5 text-[#DE6B9C]" />
+            Katalog
+          </button>
           {onEnrichImages && (
             <button
               type="button"
               disabled={enriching}
               onClick={async () => {
                 setEnriching(true);
-                setEnrichMsg('Lade fehlende Produktbilder …');
+                setEnrichMsg('Prüfe eindeutige Produktfotos …');
                 try {
                   const summary = await onEnrichImages();
                   setEnrichMsg(summary);
@@ -434,8 +852,15 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
               className="h-9 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 disabled:opacity-60 text-xs font-medium text-[#F5EFF3]"
             >
               <ImageDown className="w-3.5 h-3.5 text-[#DE6B9C]" />
-              {enriching ? 'Lade …' : 'Bilder nachladen'}
+              {enriching ? 'Prüfe …' : 'Bilder nachladen'}
             </button>
+          )}
+          {onChangeDisplay && (
+            <DisplayOptionsMenu
+              section="inventory"
+              display={display}
+              onChangeDisplay={onChangeDisplay}
+            />
           )}
           <div
             className="inline-flex items-center rounded-lg bg-[#1D1620] p-1 border border-[#F5EFF3]/10"
@@ -472,16 +897,29 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
           {enrichMsg}
         </p>
       )}
+      {quickFeedback && (
+        <div role="status" className="flex items-center justify-between gap-2 text-xs text-[#6EC494]">
+          <span>{quickFeedback}</span>
+          <button
+            type="button"
+            onClick={() => setQuickFeedback('')}
+            className="text-[#A896A3] hover:text-[#F5EFF3]"
+            aria-label="Hinweis schließen"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
-      {/* Quick Manual Add */}
+      {/* Quick Manual Add (clean single row, optional advanced panel) */}
       <form
         onSubmit={handleAdd}
         noValidate
-        className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4"
+        className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3"
         aria-label="Neuen Artikel zum Vorrat hinzufügen"
       >
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-          <div className="sm:col-span-6 lg:col-span-3">
+          <div className="sm:col-span-6 lg:col-span-4">
             <label htmlFor="add-name" className="block text-xs font-medium text-[#CFC1CB] mb-1">
               Produkt
             </label>
@@ -493,11 +931,11 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                 setNewName(e.target.value);
                 if (formError) setFormError('');
               }}
-              placeholder="z. B. Tomatenmark oder Kichererbsen"
+              placeholder="z. B. Jasminreis, Tomatenmark oder Curry-Rest"
               className="w-full h-10 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-3 text-sm text-[#F5EFF3] placeholder:text-[#A896A3]"
             />
           </div>
-          <div className="grid grid-cols-2 sm:col-span-6 lg:col-span-2 gap-2.5">
+          <div className="grid grid-cols-2 sm:col-span-6 lg:col-span-2 gap-2">
             <div>
               <label htmlFor="add-qty" className="block text-xs font-medium text-[#CFC1CB] mb-1">
                 Anzahl
@@ -514,19 +952,19 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
             </div>
             <div>
               <label htmlFor="add-amount" className="block text-xs font-medium text-[#CFC1CB] mb-1">
-                Menge
+                Größe
               </label>
               <input
                 id="add-amount"
                 type="text"
                 value={newAmount}
                 onChange={(e) => setNewAmount(e.target.value)}
-                placeholder="200 g"
+                placeholder="500 g"
                 className="w-full h-10 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-sm text-[#F5EFF3] placeholder:text-[#A896A3]"
               />
             </div>
           </div>
-          <div className="sm:col-span-4 lg:col-span-2">
+          <div className="sm:col-span-5 lg:col-span-2">
             <label htmlFor="add-cat" className="block text-xs font-medium text-[#CFC1CB] mb-1">
               Kategorie
             </label>
@@ -539,23 +977,6 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
               {INVENTORY_CATEGORIES.map((c) => (
                 <option key={c} value={c}>
                   {c}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="sm:col-span-4 lg:col-span-2">
-            <label htmlFor="add-packaging" className="block text-xs font-medium text-[#CFC1CB] mb-1">
-              Verpackung
-            </label>
-            <select
-              id="add-packaging"
-              value={newPackaging}
-              onChange={(e) => setNewPackaging(e.target.value as PackagingKind)}
-              className="w-full h-10 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-sm text-[#F5EFF3]"
-            >
-              {PACKAGING_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
                 </option>
               ))}
             </select>
@@ -574,24 +995,213 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
               className="w-full h-10 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-sm text-[#F5EFF3] tabular-nums"
             />
           </div>
-          <div className="sm:col-span-2 lg:col-span-2">
+          <div className="sm:col-span-5 lg:col-span-3 flex gap-2">
+            <button
+              type="button"
+              onClick={() => setShowAddOptions((v) => !v)}
+              aria-expanded={showAddOptions}
+              className={`h-10 px-2.5 inline-flex items-center gap-1 rounded-lg border text-xs font-medium shrink-0 transition-colors ${
+                showAddOptions
+                  ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
+                  : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB] hover:text-[#F5EFF3]'
+              }`}
+            >
+              <span>Optionen</span>
+              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showAddOptions ? 'rotate-180' : ''}`} />
+            </button>
             <button
               type="submit"
-              className="w-full h-10 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-[#F5EFF3] text-sm font-semibold px-3 transition-colors"
+              className="flex-1 h-10 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-[#F5EFF3] text-sm font-semibold px-3 transition-colors"
             >
               <Plus className="w-4 h-4" />
               Hinzufügen
             </button>
           </div>
         </div>
+
+        {showAddOptions && (
+          <div className="pt-3 border-t border-[#F5EFF3]/[0.08] space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+              <div className="sm:col-span-3">
+                <label htmlFor="add-mode" className="block text-[11px] text-[#A896A3] mb-1">
+                  Zustand
+                </label>
+                <select
+                  id="add-mode"
+                  value={newAddMode}
+                  onChange={(e) => setNewAddMode(e.target.value as AddMode)}
+                  className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+                >
+                  <option value="sealed">Alle ungeöffnet</option>
+                  <option value="one_open">1 davon bereits geöffnet</option>
+                  <option value="leftover">Gekochter Rest (Portionen)</option>
+                </select>
+              </div>
+              {newAddMode === 'one_open' && (
+                <div className="sm:col-span-2">
+                  <label htmlFor="add-open-fill" className="block text-[11px] text-[#A896A3] mb-1">
+                    Füllstand Anbruch (%)
+                  </label>
+                  <input
+                    id="add-open-fill"
+                    type="number"
+                    min={5}
+                    max={100}
+                    step={5}
+                    value={newOpenFill}
+                    onChange={(e) => setNewOpenFill(e.target.value)}
+                    className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] tabular-nums"
+                  />
+                </div>
+              )}
+              {newAddMode === 'leftover' && (
+                <div className="sm:col-span-2">
+                  <label htmlFor="add-portions" className="block text-[11px] text-[#A896A3] mb-1">
+                    Portionen
+                  </label>
+                  <input
+                    id="add-portions"
+                    type="text"
+                    inputMode="decimal"
+                    value={newPortions}
+                    onChange={(e) => setNewPortions(e.target.value)}
+                    className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] tabular-nums"
+                  />
+                </div>
+              )}
+              <div className="sm:col-span-2">
+                <label htmlFor="add-packaging" className="block text-[11px] text-[#A896A3] mb-1">
+                  Verpackung
+                </label>
+                <select
+                  id="add-packaging"
+                  value={newPackaging}
+                  onChange={(e) => setNewPackaging(e.target.value as PackagingKind)}
+                  className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+                >
+                  {PACKAGING_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <label htmlFor="add-location" className="block text-[11px] text-[#A896A3] mb-1">
+                  Lagerort
+                </label>
+                <select
+                  id="add-location"
+                  value={newLocation}
+                  onChange={(e) => setNewLocation(e.target.value)}
+                  className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+                >
+                  <option value="">Optional</option>
+                  {STORAGE_LOCATIONS.map((loc) => (
+                    <option key={loc} value={loc}>
+                      {loc}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className={newAddMode === 'sealed' ? 'sm:col-span-3' : 'sm:col-span-3'}>
+                <label htmlFor="add-store" className="block text-[11px] text-[#A896A3] mb-1">
+                  Markt / Quelle
+                </label>
+                <input
+                  id="add-store"
+                  type="text"
+                  list="add-store-suggestions"
+                  value={newStore}
+                  onChange={(e) => setNewStore(e.target.value)}
+                  placeholder="z. B. Go Asia"
+                  className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+                />
+                <datalist id="add-store-suggestions">
+                  {allStoreSuggestions.map((s) => (
+                    <option key={s} value={s} />
+                  ))}
+                </datalist>
+              </div>
+              <div className="sm:col-span-2">
+                <label htmlFor="add-price" className="block text-[11px] text-[#A896A3] mb-1">
+                  Preis (€)
+                </label>
+                <input
+                  id="add-price"
+                  type="text"
+                  inputMode="decimal"
+                  value={newPrice}
+                  onChange={(e) => setNewPrice(e.target.value)}
+                  placeholder="2,49"
+                  className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] tabular-nums"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label htmlFor="add-open-days" className="block text-[11px] text-[#A896A3] mb-1">
+                  Offen haltbar (T.)
+                </label>
+                <input
+                  id="add-open-days"
+                  type="number"
+                  min={1}
+                  max={730}
+                  value={newOpenDays}
+                  onChange={(e) => setNewOpenDays(e.target.value)}
+                  placeholder="auto"
+                  className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] tabular-nums"
+                />
+              </div>
+              <div className="sm:col-span-8">
+                <label htmlFor="add-notes" className="block text-[11px] text-[#A896A3] mb-1">
+                  Notiz
+                </label>
+                <input
+                  id="add-notes"
+                  type="text"
+                  value={newNotes}
+                  onChange={(e) => setNewNotes(e.target.value)}
+                  placeholder="z. B. Go Asia Sale-Vorrat, scharf …"
+                  className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] text-[#A896A3] mr-1">Tags:</span>
+              {allTagSuggestions.map((tag) => {
+                const active = newTags.includes(tag);
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() =>
+                      setNewTags((prev) =>
+                        prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
+                      )
+                    }
+                    aria-pressed={active}
+                    className={`h-6 px-2 rounded-md border text-[11px] transition-colors ${
+                      active
+                        ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                        : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#A896A3] hover:text-[#F5EFF3]'
+                    }`}
+                  >
+                    {tag}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {formError && (
-          <p role="alert" className="mt-2 text-xs text-[#E66A6A]">
+          <p role="alert" className="text-xs text-[#E66A6A]">
             {formError}
           </p>
         )}
       </form>
 
-      {/* Surfaced Photo Audit Queue (directly above list, never hidden in collapsed expander) */}
+      {/* Surfaced Photo Audit Queue */}
       {activeAuditItem && (
         <section
           ref={auditSectionRef}
@@ -637,14 +1247,27 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                   }
                   const explicit = (detectContainerKind(activeAuditItem.name, false) as PackagingKind | '') || 'auto';
                   setAuditQuery(activeAuditItem.name);
+                  setAuditEan(activeAuditItem.barcode ?? '');
                   setAuditPackaging(explicit);
                   setShowCandidatesFor(activeAuditItem.id);
-                  void loadCandidatesFor(activeAuditItem, activeAuditItem.name, explicit);
+                  void loadCandidatesFor(activeAuditItem, activeAuditItem.name, explicit, activeAuditItem.barcode ?? '');
                 }}
                 className="h-9 px-3 rounded-lg border border-[#F5EFF3]/15 bg-[#241B28] hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3]"
               >
                 {showCandidatesFor === activeAuditItem.id ? 'Kandidaten ausblenden' : 'Kandidaten prüfen'}
               </button>
+              {activeAuditItem.customImageDataUrl && (
+                <button
+                  type="button"
+                  disabled={clearingPhoto}
+                  onClick={() => void handleResetToStudioPhoto(activeAuditItem)}
+                  className="h-9 px-3 inline-flex items-center gap-1.5 rounded-lg border border-[#F5EFF3]/12 bg-[#241B28] hover:border-[#E4B45C]/50 disabled:opacity-60 text-xs text-[#CFC1CB] hover:text-[#F5EFF3]"
+                  title="Auf einheitliches Studio-Foto zurücksetzen"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  {clearingPhoto ? 'Setze zurück …' : 'Studio-Foto'}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -679,6 +1302,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                       const next = unverifiedItems[(idx + 1) % unverifiedItems.length];
                       setAuditTargetId(next.id);
                       setAuditQuery(next.name);
+                      setAuditEan(next.barcode ?? '');
                       setAuditPackaging((detectContainerKind(next.name, false) as PackagingKind | '') || 'auto');
                       setShowCandidatesFor(null);
                     }}
@@ -705,11 +1329,29 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && onFetchPhotoCandidates) {
                       e.preventDefault();
-                      void loadCandidatesFor(activeAuditItem, auditQuery, auditPackaging);
+                      void loadCandidatesFor(activeAuditItem, auditQuery, auditPackaging, auditEan);
                     }
                   }}
-                  className="flex-1 min-w-[180px] h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-3 text-xs text-[#F5EFF3]"
+                  className="flex-1 min-w-[160px] h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-3 text-xs text-[#F5EFF3]"
                   placeholder="Suchbegriff verfeinern …"
+                />
+                <label htmlFor="audit-ean" className="sr-only">
+                  EAN-Barcode (optional)
+                </label>
+                <input
+                  id="audit-ean"
+                  type="text"
+                  inputMode="numeric"
+                  value={auditEan}
+                  onChange={(e) => setAuditEan(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && onFetchPhotoCandidates) {
+                      e.preventDefault();
+                      void loadCandidatesFor(activeAuditItem, auditQuery, auditPackaging, auditEan);
+                    }
+                  }}
+                  className="w-36 h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] tabular-nums"
+                  placeholder="EAN (optional)"
                 />
                 <label htmlFor="audit-packaging" className="sr-only">
                   Verpackungsart für Fotosuche
@@ -721,7 +1363,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                     const nextPkg = e.target.value as PackagingKind;
                     setAuditPackaging(nextPkg);
                     if (onFetchPhotoCandidates) {
-                      void loadCandidatesFor(activeAuditItem, auditQuery, nextPkg);
+                      void loadCandidatesFor(activeAuditItem, auditQuery, nextPkg, auditEan);
                     }
                   }}
                   className="h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
@@ -736,15 +1378,18 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                   <button
                     type="button"
                     disabled={candidatesLoading}
-                    onClick={() => void loadCandidatesFor(activeAuditItem, auditQuery, auditPackaging)}
+                    onClick={() => void loadCandidatesFor(activeAuditItem, auditQuery, auditPackaging, auditEan)}
                     className="h-9 px-3 rounded-lg bg-[#6D214F] hover:bg-[#82285f] disabled:opacity-60 text-xs font-semibold text-[#F5EFF3]"
                   >
                     {candidatesLoading ? 'Suche …' : 'Suchen'}
                   </button>
                 )}
-                <label className={`h-9 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] cursor-pointer ${uploadingPhoto ? 'opacity-60 pointer-events-none' : ''}`}>
+                <label
+                  title="Vorhandene Bilddatei vom Computer wählen"
+                  className={`h-9 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] cursor-pointer ${uploadingPhoto ? 'opacity-60 pointer-events-none' : ''}`}
+                >
                   <ImagePlus className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                  {uploadingPhoto ? 'Lädt …' : 'Eigenes Foto'}
+                  {uploadingPhoto ? 'Lädt …' : 'Bilddatei'}
                   <input
                     type="file"
                     accept="image/*"
@@ -757,6 +1402,9 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                   />
                 </label>
               </div>
+              <p className="text-[11px] text-[#A896A3]">
+                Bestätigte Fotos landen dauerhaft im lokalen Produktkatalog. Neue Produktfotos und Barcode-Scans nimmst du direkt im Handy-Modus auf.
+              </p>
               {candidateError && (
                 <p role="alert" className="text-xs text-[#E66A6A]">
                   {candidateError}
@@ -764,67 +1412,80 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
               )}
               {candidatesLoading ? (
                 <p className="text-xs text-[#CFC1CB] py-2">
-                  Lade HD-Produktfotos aus Angeboten, OpenFoodFacts DE und SearXNG …
+                  Durchsuche deinen Katalog, Angebote, Open*Facts DE und SearXNG …
                 </p>
               ) : auditCandidates.length === 0 ? (
                 <p className="text-xs text-[#A896A3] py-2">
-                  Keine passenden Treffer — Suchbegriff oder Verpackungsart anpassen oder eigenes Foto hochladen.
+                  Keine passenden Treffer — EAN eingeben, Suchbegriff anpassen oder ein eigenes Packungsfoto aufnehmen.
                 </p>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  {auditCandidates.map((cand) => (
-                    <div
-                      key={cand.id}
-                      className={`rounded-lg p-3 border flex flex-col justify-between gap-2.5 ${
-                        cand.autoVerify
-                          ? 'bg-[#241B28] border-[#6EC494]/40'
-                          : 'bg-[#17121A] border-[#F5EFF3]/10'
-                      }`}
-                    >
-                      <div className="flex items-start gap-2.5">
-                        <ProductGlyph
-                          iconKey={cand.iconKey}
-                          customImageDataUrl={cand.imageUrl}
-                          size="md"
-                          label={cand.title}
-                          amount={cand.quantity}
-                          zoomable
-                        />
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold text-[#F5EFF3] leading-snug">
-                            {cand.brand ? `${cand.brand} · ` : ''}
-                            {cand.title}
-                          </p>
-                          <p className="mt-1 text-[11px] text-[#A896A3] tabular-nums">
-                            {cand.packagingLabel || cand.packaging || 'offen'}{' '}
-                            {cand.quantity ? `· ${cand.quantity}` : ''} · Score{' '}
-                            <span
-                              className={
-                                cand.autoVerify
-                                  ? 'text-[#6EC494] font-semibold'
-                                  : cand.brandConflict || cand.containerConflict
-                                    ? 'text-[#E66A6A] font-semibold'
-                                    : 'text-[#CFC1CB]'
-                              }
-                            >
-                              {cand.score.toFixed(2)}
-                            </span>
-                          </p>
-                          {cand.reasons.length > 0 && (
-                            <p className="mt-1 text-[11px] text-[#E66A6A]">{cand.reasons.join(' · ')}</p>
-                          )}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={pickingId !== null}
-                        onClick={() => void handlePickCandidate(activeAuditItem, cand)}
-                        className="h-8 w-full rounded-md border border-[#F5EFF3]/15 hover:border-[#C94B82]/60 disabled:opacity-60 text-xs font-medium text-[#F5EFF3]"
+                  {auditCandidates.map((cand) => {
+                    const sourceBadgeTone =
+                      cand.source === 'catalog'
+                        ? 'text-[#6EC494]'
+                        : cand.source === 'offer_db'
+                          ? 'text-[#DE6B9C]'
+                          : cand.source === 'searxng'
+                            ? 'text-[#E4B45C]'
+                            : 'text-[#CFC1CB]';
+                    return (
+                      <div
+                        key={cand.id}
+                        className={`rounded-lg p-3 border flex flex-col justify-between gap-2.5 ${
+                          cand.source === 'catalog' || cand.autoVerify
+                            ? 'bg-[#241B28] border-[#6EC494]/40'
+                            : 'bg-[#17121A] border-[#F5EFF3]/10'
+                        }`}
                       >
-                        {pickingId === cand.id ? 'Speichere …' : 'Übernehmen'}
-                      </button>
-                    </div>
-                  ))}
+                        <div className="flex items-start gap-2.5">
+                          <ProductGlyph
+                            iconKey={cand.iconKey}
+                            customImageDataUrl={cand.imageUrl}
+                            size="md"
+                            label={cand.title}
+                            amount={cand.quantity}
+                            zoomable
+                          />
+                          <div className="min-w-0">
+                            <p className={`text-[10px] font-medium uppercase tracking-wide ${sourceBadgeTone}`}>
+                              {formatPhotoSourceLabel(cand.source)}
+                            </p>
+                            <p className="mt-0.5 text-xs font-semibold text-[#F5EFF3] leading-snug">
+                              {cand.brand ? `${cand.brand} · ` : ''}
+                              {cand.title}
+                            </p>
+                            <p className="mt-1 text-[11px] text-[#A896A3] tabular-nums">
+                              {cand.packagingLabel || cand.packaging || 'offen'}{' '}
+                              {cand.quantity ? `· ${cand.quantity}` : ''} · Score{' '}
+                              <span
+                                className={
+                                  cand.autoVerify
+                                    ? 'text-[#6EC494] font-semibold'
+                                    : cand.brandConflict || cand.containerConflict
+                                      ? 'text-[#E66A6A] font-semibold'
+                                      : 'text-[#CFC1CB]'
+                                }
+                              >
+                                {cand.score.toFixed(2)}
+                              </span>
+                            </p>
+                            {cand.reasons.length > 0 && (
+                              <p className="mt-1 text-[11px] text-[#E66A6A]">{cand.reasons.join(' · ')}</p>
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={pickingId !== null}
+                          onClick={() => void handlePickCandidate(activeAuditItem, cand)}
+                          className="h-8 w-full rounded-md border border-[#F5EFF3]/15 hover:border-[#C94B82]/60 disabled:opacity-60 text-xs font-medium text-[#F5EFF3]"
+                        >
+                          {pickingId === cand.id ? 'Speichere …' : 'Übernehmen'}
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -865,74 +1526,165 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
       )}
 
       {/* Filters & Sort */}
-      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-        <div className="sm:col-span-5 relative">
-          <Search className="w-4 h-4 text-[#A896A3] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <label htmlFor="inv-search" className="sr-only">
-            Vorrat durchsuchen
-          </label>
-          <input
-            id="inv-search"
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Suchen nach Name oder Kategorie …"
-            className="w-full h-10 pl-9 pr-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 text-sm text-[#F5EFF3] placeholder:text-[#A896A3]"
-          />
+      <div className="space-y-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+          <div className="sm:col-span-4 relative">
+            <Search className="w-4 h-4 text-[#A896A3] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <label htmlFor="inv-search" className="sr-only">
+              Vorrat durchsuchen
+            </label>
+            <input
+              id="inv-search"
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Suchen (Name, Markt, Lagerort, Tag) …"
+              className="w-full h-10 pl-9 pr-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 text-sm text-[#F5EFF3] placeholder:text-[#A896A3]"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label htmlFor="inv-status-filter" className="sr-only">
+              Nach Status filtern
+            </label>
+            <select
+              id="inv-status-filter"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as ExtendedStatusFilter)}
+              className="w-full h-10 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 px-2.5 text-sm text-[#F5EFF3]"
+            >
+              <option value="Alle">Alle Zustände</option>
+              {URGENCY_STATUSES.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+              <option value="only_open">Nur geöffnet</option>
+              <option value="only_leftovers">Nur Reste</option>
+              <option value="multi_pack">Mehrfachpack (2+)</option>
+            </select>
+          </div>
+          <div className="sm:col-span-2">
+            <label htmlFor="inv-cat-filter" className="sr-only">
+              Nach Kategorie filtern
+            </label>
+            <select
+              id="inv-cat-filter"
+              value={catFilter}
+              onChange={(e) => setCatFilter(e.target.value as 'Alle' | InventoryCategory)}
+              className="w-full h-10 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 px-2.5 text-sm text-[#F5EFF3]"
+            >
+              <option value="Alle">Alle Kategorien</option>
+              {INVENTORY_CATEGORIES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="sm:col-span-3">
+            <SortControl
+              id="inv-sort"
+              label="Vorrat sortieren"
+              options={SORT_OPTIONS}
+              value={sortBy}
+              direction={sortDir}
+              onChangeValue={handleSelectSort}
+              onToggleDirection={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+              size="md"
+              className="w-full"
+            />
+          </div>
+          <div className="sm:col-span-1">
+            <button
+              type="button"
+              onClick={() => setShowExtraFilters((v) => !v)}
+              aria-expanded={showExtraFilters}
+              title="Weitere Filter (Lagerort, Markt, Tag)"
+              className={`w-full h-10 px-2 inline-flex items-center justify-center gap-1 rounded-lg border text-xs font-medium ${
+                showExtraFilters || activeExtraFilterCount > 0
+                  ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
+                  : 'bg-[#1D1620] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
+              }`}
+            >
+              <Filter className="w-3.5 h-3.5" />
+              {activeExtraFilterCount > 0 && <span className="tabular-nums">{activeExtraFilterCount}</span>}
+            </button>
+          </div>
         </div>
-        <div className="sm:col-span-2">
-          <label htmlFor="inv-status-filter" className="sr-only">
-            Nach Dringlichkeit filtern
-          </label>
-          <select
-            id="inv-status-filter"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as 'Alle' | UrgencyStatus)}
-            className="w-full h-10 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 px-2.5 text-sm text-[#F5EFF3]"
-          >
-            <option value="Alle">Alle Dringlichkeiten</option>
-            {URGENCY_STATUSES.map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="sm:col-span-3">
-          <label htmlFor="inv-cat-filter" className="sr-only">
-            Nach Kategorie filtern
-          </label>
-          <select
-            id="inv-cat-filter"
-            value={catFilter}
-            onChange={(e) => setCatFilter(e.target.value as 'Alle' | InventoryCategory)}
-            className="w-full h-10 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 px-2.5 text-sm text-[#F5EFF3]"
-          >
-            <option value="Alle">Alle Kategorien</option>
-            {INVENTORY_CATEGORIES.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="sm:col-span-2">
-          <label htmlFor="inv-sort" className="sr-only">
-            Sortierung
-          </label>
-          <select
-            id="inv-sort"
-            value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as InventorySortKey)}
-            className="w-full h-10 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 px-2.5 text-sm text-[#F5EFF3]"
-          >
-            {(Object.entries(SORT_LABELS) as Array<[InventorySortKey, string]>).map(([k, lbl]) => (
-              <option key={k} value={k}>
-                {lbl}
-              </option>
-            ))}
-          </select>
-        </div>
+
+        {showExtraFilters && (
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center rounded-xl bg-[#18121B] border border-[#F5EFF3]/[0.08] p-2.5">
+            <div className="sm:col-span-4">
+              <label htmlFor="inv-loc-filter" className="sr-only">
+                Lagerort filtern
+              </label>
+              <select
+                id="inv-loc-filter"
+                value={locationFilter}
+                onChange={(e) => setLocationFilter(e.target.value)}
+                className="w-full h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 px-2.5 text-xs text-[#F5EFF3]"
+              >
+                <option value="Alle">Alle Lagerorte</option>
+                {STORAGE_LOCATIONS.map((loc) => (
+                  <option key={loc} value={loc}>
+                    {loc}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="sm:col-span-3">
+              <label htmlFor="inv-store-filter" className="sr-only">
+                Markt filtern
+              </label>
+              <select
+                id="inv-store-filter"
+                value={storeFilter}
+                onChange={(e) => setStoreFilter(e.target.value)}
+                className="w-full h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 px-2.5 text-xs text-[#F5EFF3]"
+              >
+                <option value="Alle">Alle Märkte</option>
+                {presentStores.map((st) => (
+                  <option key={st} value={st}>
+                    {st}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="sm:col-span-3">
+              <label htmlFor="inv-tag-filter" className="sr-only">
+                Tag filtern
+              </label>
+              <select
+                id="inv-tag-filter"
+                value={tagFilter}
+                onChange={(e) => setTagFilter(e.target.value)}
+                className="w-full h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 px-2.5 text-xs text-[#F5EFF3]"
+              >
+                <option value="Alle">Alle Tags</option>
+                {presentTags.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="sm:col-span-2 flex justify-end">
+              {activeExtraFilterCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLocationFilter('Alle');
+                    setStoreFilter('Alle');
+                    setTagFilter('Alle');
+                  }}
+                  className="text-xs text-[#DE6B9C] hover:underline"
+                >
+                  Zurücksetzen
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Main List / Table */}
@@ -944,19 +1696,24 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
         <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
-              <thead className="border-b border-[#F5EFF3]/10 text-xs text-[#A896A3] bg-[#18121B]">
+              <thead className="border-b border-[#F5EFF3]/10 text-xs bg-[#18121B]">
                 <tr>
-                  <th className="py-2.5 px-3 font-medium">Produkt</th>
-                  <th className="py-2.5 px-3 font-medium w-24">Anzahl</th>
-                  <th className="py-2.5 px-3 font-medium w-40">Menge / Stand</th>
-                  <th className="py-2.5 px-3 font-medium w-48">Kategorie</th>
-                  <th className="py-2.5 px-3 font-medium w-36">MHD</th>
-                  <th className="py-2.5 px-3 font-medium w-16 text-right">Aktion</th>
+                  {renderSortHeader('name', 'Produkt')}
+                  {renderSortHeader('quantity', 'Anzahl', 'w-20')}
+                  {renderSortHeader('total_amount', 'Bestand / Stand', 'min-w-[160px]')}
+                  {vis.showCategory && renderSortHeader('category', 'Kategorie', 'w-44')}
+                  {vis.showLocation && renderSortHeader('location', 'Lagerort', 'w-32')}
+                  {vis.showStore && renderSortHeader('store', 'Markt', 'w-28')}
+                  {vis.showPrice && renderSortHeader('price', 'Preis', 'w-24')}
+                  {vis.showExpiry && renderSortHeader('expiry', 'MHD', 'w-32')}
+                  {vis.showAddedAt && renderSortHeader('added_at', 'Seit', 'w-28')}
+                  <th className="py-2.5 px-3 font-medium w-20 text-right text-[#A896A3]">Aktion</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F5EFF3]/[0.07]">
                 {filteredItems.map((it) => {
                   const d = tableDraft[it.id] ?? {};
+                  const m = metricsById.get(it.id) ?? computeStockMetrics(it);
                   return (
                     <tr key={it.id} className="hover:bg-[#F5EFF3]/[0.02]">
                       <td className="py-2 px-3">
@@ -983,40 +1740,72 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                               [it.id]: { ...prev[it.id], quantity: Math.max(0.1, Number(e.target.value) || 1) },
                             }))
                           }
-                          className="w-20 bg-transparent text-[#F5EFF3] tabular-nums border-b border-transparent focus:border-[#C94B82] focus:outline-none py-0.5"
+                          className="w-16 bg-transparent text-[#F5EFF3] tabular-nums border-b border-transparent focus:border-[#C94B82] focus:outline-none py-0.5"
                         />
                       </td>
-                      <td className="py-2 px-3">
-                        <input
-                          type="text"
-                          aria-label={`Menge von ${it.name}`}
-                          value={d.amount ?? it.amount}
-                          onChange={(e) =>
-                            setTableDraft((prev) => ({ ...prev, [it.id]: { ...prev[it.id], amount: e.target.value } }))
-                          }
-                          className="w-full bg-transparent text-[#CFC1CB] border-b border-transparent focus:border-[#C94B82] focus:outline-none py-0.5"
-                        />
+                      <td className="py-2 px-3 text-xs tabular-nums">
+                        {m.hasOpened && m.sealedCount > 0 ? (
+                          <span className="text-[#E4B45C]">{m.compactLabel}</span>
+                        ) : (
+                          <input
+                            type="text"
+                            aria-label={`Menge von ${it.name}`}
+                            value={d.amount ?? it.amount}
+                            onChange={(e) =>
+                              setTableDraft((prev) => ({ ...prev, [it.id]: { ...prev[it.id], amount: e.target.value } }))
+                            }
+                            className="w-full bg-transparent text-[#CFC1CB] border-b border-transparent focus:border-[#C94B82] focus:outline-none py-0.5"
+                          />
+                        )}
                       </td>
-                      <td className="py-2 px-3 text-xs text-[#CFC1CB]">{it.category}</td>
-                      <td className="py-2 px-3">
-                        <input
-                          type="date"
-                          aria-label={`Mindesthaltbarkeitsdatum von ${it.name}`}
-                          value={(d.expiresAt ?? it.expiresAt).slice(0, 10)}
-                          onChange={(e) =>
-                            setTableDraft((prev) => ({ ...prev, [it.id]: { ...prev[it.id], expiresAt: e.target.value } }))
-                          }
-                          className="bg-transparent text-xs text-[#CFC1CB] tabular-nums"
-                        />
-                      </td>
-                      <td className="py-2 px-3 text-right">
+                      {vis.showCategory && <td className="py-2 px-3 text-xs text-[#CFC1CB]">{it.category}</td>}
+                      {vis.showLocation && (
+                        <td className="py-2 px-3 text-xs text-[#A896A3]">{it.storageLocation || '—'}</td>
+                      )}
+                      {vis.showStore && (
+                        <td className="py-2 px-3 text-xs text-[#A896A3]">{it.store || '—'}</td>
+                      )}
+                      {vis.showPrice && (
+                        <td className="py-2 px-3 text-xs text-[#CFC1CB] tabular-nums">
+                          {it.priceEur ? formatEur(it.priceEur) : '—'}
+                        </td>
+                      )}
+                      {vis.showExpiry && (
+                        <td className="py-2 px-3">
+                          <input
+                            type="date"
+                            aria-label={`Mindesthaltbarkeitsdatum von ${it.name}`}
+                            value={(d.expiresAt ?? it.expiresAt).slice(0, 10)}
+                            onChange={(e) =>
+                              setTableDraft((prev) => ({ ...prev, [it.id]: { ...prev[it.id], expiresAt: e.target.value } }))
+                            }
+                            className="bg-transparent text-xs text-[#CFC1CB] tabular-nums"
+                          />
+                        </td>
+                      )}
+                      {vis.showAddedAt && (
+                        <td className="py-2 px-3 text-xs text-[#A896A3] tabular-nums">{it.addedAt}</td>
+                      )}
+                      <td className="py-2 px-3 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          aria-label={`Bestand von ${it.name} im Detail bearbeiten`}
+                          title="Mengen & Reste bearbeiten"
+                          onClick={() => {
+                            onChangeView('compact');
+                            setEditingId(it.id);
+                          }}
+                          className="p-1.5 text-[#A896A3] hover:text-[#F5EFF3]"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           type="button"
                           aria-label={`${it.name} löschen`}
-                          onClick={() => onUpdateItems((prev) => prev.filter((x) => x.id !== it.id))}
+                          onClick={() => replaceItem(it.id, null)}
                           className="p-1.5 text-[#A896A3] hover:text-[#E66A6A]"
                         >
-                          <Trash2 className="w-4 h-4" />
+                          <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </td>
                     </tr>
@@ -1043,7 +1832,9 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
       ) : (
         <ul className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07]">
           {filteredItems.map((item) => {
-            const exp = formatExpiryLabel(item.expiresAt, REFERENCE_TODAY_ISO);
+            const m = metricsById.get(item.id) ?? computeStockMetrics(item);
+            const exp = formatExpiryLabel(m.effectiveExpiry, todayIso);
+            const isOpenEarlier = Boolean(m.earliestOpenExpiry && m.earliestOpenExpiry < item.expiresAt);
             const isEditing = editingId === item.id;
             const expColor =
               exp.tone === 'urgent'
@@ -1053,6 +1844,12 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                   : 'text-[#A896A3]';
 
             const pkgLabel = getPackagingLabel(detectContainerKind(`${item.name} ${item.amount}`, true));
+            const firstOpenPct = m.stock.openUnits[0]?.fillPercent ?? null;
+            const showTotal =
+              vis.showTotalWeight &&
+              m.totalLabel &&
+              (m.totalUnits > 1 || (m.hasOpened && Boolean(m.stock.looseAmount)));
+
             return (
               <li key={item.id} className="px-4 py-2.5">
                 <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
@@ -1067,8 +1864,8 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                         zoomable
                       />
                     )}
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                         <span
                           className={`w-2 h-2 rounded-full shrink-0 ${URGENCY_DOT[item.status]}`}
                           title={item.status}
@@ -1076,47 +1873,135 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                         <span className="text-sm font-medium text-[#F5EFF3] truncate">
                           {item.name}
                         </span>
+                        {m.isLeftover && (
+                          <span className="text-[11px] font-medium text-[#DE6B9C]">Rest</span>
+                        )}
+                        {vis.showTags && item.tags && item.tags.length > 0 && (
+                          <span className="text-[11px] text-[#A896A3] truncate">
+                            {item.tags.join(' · ')}
+                          </span>
+                        )}
                       </div>
                       <p className="mt-0.5 text-xs text-[#CFC1CB] tabular-nums truncate">
-                        {item.amount ? `${item.quantity} × ${item.amount}` : `${item.quantity} Stk.`}
-                        <span aria-hidden="true"> · </span>
-                        <span className="text-[#A896A3]">{item.category}</span>
-                        {pkgLabel && (
+                        <span className={m.hasOpened && vis.showStockBreakdown ? 'text-[#E4B45C]' : undefined}>
+                          {vis.showStockBreakdown
+                            ? m.compactLabel
+                            : item.amount
+                              ? `${item.quantity} × ${item.amount}`
+                              : `${item.quantity} Stk.`}
+                        </span>
+                        {showTotal && (
+                          <span className="text-[#A896A3]"> (ges. {m.totalLabel})</span>
+                        )}
+                        {vis.showCategory && (
+                          <>
+                            <span aria-hidden="true"> · </span>
+                            <span className="text-[#A896A3]">{item.category}</span>
+                          </>
+                        )}
+                        {vis.showPackaging && pkgLabel && (
                           <>
                             <span aria-hidden="true"> · </span>
                             <span className="text-[#DE6B9C]/90">{pkgLabel}</span>
                           </>
                         )}
-                        <span aria-hidden="true"> · </span>
-                        <span className={expColor}>{exp.text}</span>
+                        {vis.showLocation && item.storageLocation && (
+                          <>
+                            <span aria-hidden="true"> · </span>
+                            <span className="text-[#A896A3]">{item.storageLocation}</span>
+                          </>
+                        )}
+                        {vis.showStore && item.store && (
+                          <>
+                            <span aria-hidden="true"> · </span>
+                            <span className="text-[#CFC1CB]">{item.store}</span>
+                          </>
+                        )}
+                        {vis.showPrice && typeof item.priceEur === 'number' && item.priceEur > 0 && (
+                          <>
+                            <span aria-hidden="true"> · </span>
+                            <span className="text-[#A896A3]">{formatEur(item.priceEur)}</span>
+                          </>
+                        )}
+                        {vis.showExpiry && (
+                          <>
+                            <span aria-hidden="true"> · </span>
+                            <span className={expColor}>
+                              {isOpenEarlier ? `offen: ${exp.text}` : exp.text}
+                            </span>
+                          </>
+                        )}
+                        {vis.showAddedAt && (
+                          <>
+                            <span aria-hidden="true"> · </span>
+                            <span className="text-[#A896A3]">seit {item.addedAt}</span>
+                          </>
+                        )}
                       </p>
+                      {vis.showNotes && item.notes && (
+                        <p className="mt-0.5 text-[11px] text-[#A896A3] truncate">{item.notes}</p>
+                      )}
+                      {vis.showStockBreakdown && firstOpenPct !== null && (
+                        <div className="mt-1.5 flex items-center gap-1.5 max-w-[160px]" title={`Offener Füllstand: ${m.openSummaryLabel}`}>
+                          {m.stock.openUnits.slice(0, 3).map((ou) => (
+                            <div
+                              key={ou.id}
+                              className="h-1 flex-1 rounded-full bg-[#2E2334] overflow-hidden"
+                            >
+                              <div
+                                className="h-full rounded-full bg-[#E4B45C]"
+                                style={{ width: `${ou.fillPercent}%` }}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
-                      onClick={() => handleConsumeOne(item)}
+                      onClick={() => replaceItem(item.id, consumeOneUnit(item, todayIso))}
                       aria-label={`Eine Einheit von ${item.name} verbrauchen`}
-                      title="1 Einheit verbrauchen"
+                      title={m.hasOpened ? 'Geöffnete Einheit aufbrauchen (FIFO)' : '1 Packung verbrauchen'}
                       className="w-8 h-8 rounded-lg border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 bg-[#241B28] inline-flex items-center justify-center text-[#CFC1CB] hover:text-[#F5EFF3]"
                     >
                       <Minus className="w-3.5 h-3.5" />
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleMarkOpened(item)}
-                      aria-label={`${item.name} als geöffnet markieren`}
-                      title="Als geöffnet markieren"
-                      className="w-8 h-8 rounded-lg border border-[#F5EFF3]/10 hover:border-[#E4B45C]/50 bg-[#241B28] inline-flex items-center justify-center text-[#CFC1CB] hover:text-[#E4B45C]"
+                      onClick={() => replaceItem(item.id, addSealedPacks(item, 1, todayIso))}
+                      aria-label={`Eine Packung ${item.name} hinzufügen`}
+                      title="1 ungeöffnete Packung hinzufügen"
+                      className="w-8 h-8 rounded-lg border border-[#F5EFF3]/10 hover:border-[#6EC494]/50 bg-[#241B28] inline-flex items-center justify-center text-[#CFC1CB] hover:text-[#6EC494]"
                     >
-                      <Unlock className="w-3.5 h-3.5" />
+                      <Plus className="w-3.5 h-3.5" />
                     </button>
                     <button
                       type="button"
-                      onClick={() => openEditor(item)}
+                      onClick={() => handleQuickOpen(item)}
+                      aria-label={`Eine Packung ${item.name} öffnen`}
+                      title={
+                        m.sealedCount > 1
+                          ? `1 von ${m.sealedCount} Packungen öffnen`
+                          : m.sealedCount === 1
+                            ? 'Packung öffnen'
+                            : 'Füllstand eine Stufe senken'
+                      }
+                      className={`w-8 h-8 rounded-lg border bg-[#241B28] inline-flex items-center justify-center ${
+                        m.hasOpened
+                          ? 'border-[#E4B45C]/35 text-[#E4B45C] hover:border-[#E4B45C]'
+                          : 'border-[#F5EFF3]/10 text-[#CFC1CB] hover:border-[#E4B45C]/50 hover:text-[#E4B45C]'
+                      }`}
+                    >
+                      <PackageOpen className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingId(isEditing ? null : item.id)}
                       aria-expanded={isEditing}
                       aria-label={`${item.name} bearbeiten`}
-                      title="Menge & Reststand bearbeiten"
+                      title="Mengen, Reste & Details bearbeiten"
                       className={`w-8 h-8 rounded-lg border inline-flex items-center justify-center ${
                         isEditing
                           ? 'border-[#C94B82] bg-[#6D214F]/40 text-[#F5EFF3]'
@@ -1127,7 +2012,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onUpdateItems((prev) => prev.filter((x) => x.id !== item.id))}
+                      onClick={() => replaceItem(item.id, null)}
                       aria-label={`${item.name} löschen`}
                       title="Löschen"
                       className="w-8 h-8 rounded-lg border border-[#F5EFF3]/10 hover:border-[#E66A6A]/50 bg-[#241B28] inline-flex items-center justify-center text-[#A896A3] hover:text-[#E66A6A]"
@@ -1138,104 +2023,15 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                 </div>
 
                 {isEditing && (
-                  <div className="mt-3 p-3 rounded-lg bg-[#161119] border border-[#F5EFF3]/10 space-y-3">
-                    <div className="flex flex-wrap gap-1.5">
-                      {[50, 100, 250].map((g) => (
-                        <button
-                          key={g}
-                          type="button"
-                          onClick={() => {
-                            const updated = deductNumericAmount(item.amount, g, 'g');
-                            patchItem(item.id, { amount: updated });
-                            setEditAmountDraft(updated);
-                          }}
-                          className="h-8 px-2.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/60 text-xs text-[#F5EFF3] tabular-nums"
-                        >
-                          −{g} g
-                        </button>
-                      ))}
-                      {FILL_LEVEL_TAGS.map((tag) => (
-                        <button
-                          key={tag}
-                          type="button"
-                          onClick={() => {
-                            const updated = normalizeAmountWithFillTag(item.amount, tag);
-                            patchItem(item.id, { amount: updated });
-                            setEditAmountDraft(updated);
-                          }}
-                          className="h-8 px-2.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/60 text-xs text-[#CFC1CB] hover:text-[#F5EFF3]"
-                        >
-                          {tag}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="flex flex-wrap items-end gap-3">
-                      <div className="flex-1 min-w-[150px]">
-                        <label htmlFor={`edit-amt-${item.id}`} className="block text-[11px] text-[#A896A3] mb-1">
-                          Menge / Füllstand
-                        </label>
-                        <input
-                          id={`edit-amt-${item.id}`}
-                          type="text"
-                          value={editAmountDraft}
-                          onChange={(e) => setEditAmountDraft(e.target.value)}
-                          className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
-                        />
-                      </div>
-                      <div className="w-36">
-                        <label htmlFor={`edit-pkg-${item.id}`} className="block text-[11px] text-[#A896A3] mb-1">
-                          Verpackung
-                        </label>
-                        <select
-                          id={`edit-pkg-${item.id}`}
-                          value={editPackagingDraft}
-                          onChange={(e) => setEditPackagingDraft(e.target.value as PackagingKind)}
-                          className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
-                        >
-                          {PACKAGING_OPTIONS.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className="w-36">
-                        <label htmlFor={`edit-exp-${item.id}`} className="block text-[11px] text-[#A896A3] mb-1">
-                          Haltbar bis
-                        </label>
-                        <input
-                          id={`edit-exp-${item.id}`}
-                          type="date"
-                          value={editExpiryDraft.slice(0, 10)}
-                          onChange={(e) => setEditExpiryDraft(e.target.value)}
-                          className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] tabular-nums"
-                        />
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => openPhotoPickerForItem(item)}
-                        className="h-9 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#C94B82]/55 text-xs font-medium text-[#F5EFF3]"
-                      >
-                        <Camera className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                        Foto ändern
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const nextName = applyPackagingTagToName(item.name, editPackagingDraft);
-                          patchItem(item.id, {
-                            ...(nextName !== item.name ? { name: nextName, iconKey: resolveIngredientIconKey(nextName) } : {}),
-                            amount: editAmountDraft,
-                            expiresAt: editExpiryDraft,
-                          });
-                          setEditingId(null);
-                        }}
-                        className="h-9 px-4 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3]"
-                      >
-                        Speichern
-                      </button>
-                    </div>
-                  </div>
+                  <InventoryStockEditor
+                    item={item}
+                    todayIso={todayIso}
+                    selectedStores={selectedStores}
+                    customTags={customTags}
+                    onReplaceItem={(next) => replaceItem(item.id, next)}
+                    onOpenPhotoPicker={openPhotoPickerForItem}
+                    onClose={() => setEditingId(null)}
+                  />
                 )}
               </li>
             );
@@ -1264,6 +2060,15 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
           </ul>
         </details>
       )}
+
+      <ProductCatalogModal
+        open={catalogModalOpen}
+        onClose={() => setCatalogModalOpen(false)}
+        onListCatalog={effectiveListCatalog}
+        onUploadCatalogPhoto={effectiveUploadCatalogPhoto}
+        onDeleteCatalogEntry={effectiveDeleteCatalogEntry}
+        onAddEntryToInventory={addCatalogEntryToInventory}
+      />
     </div>
   );
 };

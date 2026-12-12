@@ -8,6 +8,21 @@ from config import INVENTORY_CATEGORIES
 from schemas import UserPreferences
 
 
+def build_scan_classify_prompt() -> str:
+    return (
+        "Du klassifizierst ein Handyfoto für eine deutsche Küchen-App in genau einen von drei Typen:\n"
+        "- 'receipt': Kassenbon, Kassenzettel, Rechnung oder digitaler Einkaufsbeleg mit Zeilenartikeln und Preisen.\n"
+        "- 'flyer': Werbeprospekt, Angebotsblatt, Handzettel, Rabattplakat oder Sale-Screenshot mit Aktionspreisen/Rabatten.\n"
+        "- 'product': Kühlschrank, Vorratsschrank, Einkaufstüte, einzelne oder mehrere Lebensmittel/Packungen, "
+        "Obst/Gemüse, angebrochene Reste, Gewürze, Haushaltsartikel oder jedes andere Foto aus dem Haushalt.\n"
+        "Wenn ein Supermarkt-, Discounter-, Drogerie- oder Asiamarkt-Name erkennbar ist "
+        "(z. B. Go Asia, Rewe, Aldi Süd, Aldi Nord, Lidl, Penny, Edeka, Kaufland, Netto, dm, Rossmann, Norma), "
+        "trage ihn kurz in 'detected_store' ein, sonst leerer String.\n"
+        "Antworte ausschließlich als JSON mit Feldern: scan_type ('receipt'|'product'|'flyer'), "
+        "detected_store (string), confidence (Zahl 0.0 bis 1.0), reason (max. 10 Wörter auf Deutsch)."
+    )
+
+
 def build_receipt_prompt() -> str:
     cats = ", ".join(INVENTORY_CATEGORIES)
     return (
@@ -114,3 +129,26 @@ def build_meal_plan_prompt(
         "Wochenangebote:\n" + ("\n".join(offer_lines) or "- keine Angebote geladen") + "\n"
         "Antworte als JSON nach StructuredMealPlan (week_summary, detour_recommendation, estimated_total_eur, days, shopping_items)."
     )
+
+
+def build_appliance_identify_prompt(equipment_keys: list[str] | None = None) -> str:
+    known = ", ".join(k for k in (equipment_keys or []) if k)[:600]
+    known_line = f"Bekannte Ausstattungs-Schlüssel (nutze exakt einen passenden oder leer): {known}\n" if known else ""
+    return (
+        "Du bist SparKüche Geräte-Scanner. Erkenne das Küchengerät oder Kochgeschirr auf dem Foto.\n"
+        f"{known_line}"
+        "Regeln:\n"
+        "- Wenn das Gerät eindeutig ist und keine genauen Maßangaben für das Kochen nötig sind "
+        "(z. B. Toaster, Wasserkocher, Schneidebrett, Pürierstab, Knoblauchpresse), "
+        "setze needs_followup=false, questions=[] und gib eine kurze Zusammenfassung zur 1-Klick-Bestätigung.\n"
+        "- Wenn Kapazität, Größe oder Betriebsart beim Kochen/Batch-Cooking relevant sind "
+        "(z. B. Kochtopf, Pfanne, Heißluftfritteuse, Reiskocher, Mikrowelle, Backofen, Slow Cooker, Mixer, Auflaufform), "
+        "setze needs_followup=true und formuliere 2 bis 4 kurze, praktische Rückfragen auf Deutsch "
+        "(z. B. Fassungsvermögen in Liter, Durchmesser in cm, ofenfest, Induktion, Anzahl Körbe/Zonen).\n"
+        "- Liefere zu JEDER Rückfrage in 'estimated_value' eine realistische visuelle Schätzung anhand des Fotos "
+        "sowie 2 bis 4 kurze Auswahl-Optionen in 'options'.\n"
+        "- Antworte strikt als JSON mit den Feldern: name, category, equipment_key, confidence (0.0-1.0), "
+        "needs_followup (bool), summary, specs ([{key, label, value, unit, estimated}]), "
+        "questions ([{key, label, unit, options, estimated_value, help_text}])."
+    )
+

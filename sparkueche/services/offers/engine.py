@@ -1,10 +1,12 @@
-"""Orchestriert den wöchentlichen Angebots-Abruf über alle konfigurierten Quellen inkl. lokalem Bild-Cache."""
+"""Orchestriert den vollständigen Angebots-Abruf über alle Standard- & eigenen Märkte inkl. Bericht."""
 
 from __future__ import annotations
 
 import json
 import logging
+import os
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 from config import DEFAULT_POSTAL_CODE, DEFAULT_REWE_MARKET_ID
@@ -12,85 +14,196 @@ from db.offers_repo import current_week_key, save_offers
 from services.llm_queue import emit_progress
 from services.offers.refiner import refine_offers
 from services.offers.registry import get_store_priority
-from services.offers.sources import marktguru, penny, rewe_prospekt, searxng_llm
+from services.offers.sources import custom_web, marktguru, penny, rewe_prospekt, searxng_llm
 from services.product_images import cache_offer_image
 
 logger = logging.getLogger(__name__)
 
 
+def _default_image_cache_cap() -> int:
+    try:
+        raw = int(os.getenv("SPARKUECHE_MAX_CACHED_IMAGES") or "250")
+    except ValueError:
+        raw = 250
+    return max(0, min(1000, raw))
+
+
 def fetch_weekly_offers(
     stores: list[str] | None = None,
     *,
-    include_snacks: bool = False,
+    include_snacks: bool = True,
     include_non_food: bool = True,
+    store_all_categories: bool = True,
     location_hint: str = "",
     postal_code: str = DEFAULT_POSTAL_CODE,
     city: str = "",
     rewe_market_id: str = DEFAULT_REWE_MARKET_ID,
+    custom_store_configs: dict[str, dict[str, str]] | None = None,
     use_llm_refiner: bool = True,
     cache_images: bool = True,
-    max_cached_images: int = 40,
+    max_cached_images: int | None = None,
     progress_cb: Callable[..., Any] | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     target_stores = [s.strip() for s in (stores or []) if str(s).strip()] or list(get_store_priority())
-    wk = current_week_key()
-    summary: dict[str, Any] = {"week_key": wk, "counts": {}, "total": 0, "cached_images": 0, "errors": []}
-    cached_count = 0
+    # Case-insensitive dedup while preserving order
+    dedup_stores: list[str] = []
+    seen_stores: set[str] = set()
+    for name in target_stores:
+        key = name.casefold()
+        if key not in seen_stores:
+            seen_stores.add(key)
+            dedup_stores.append(name)
 
-    for store in target_stores:
-        emit_progress(progress_cb, f"Lade Angebote für {store} …", phase="offers")
+    image_cap = (
+        _default_image_cache_cap()
+        if max_cached_images is None
+        else max(0, min(1000, int(max_cached_images)))
+    )
+    custom_map = custom_store_configs or {}
+    wk = current_week_key()
+    summary: dict[str, Any] = {
+        "week_key": wk,
+        "fetchedAt": datetime.now(UTC).isoformat(timespec="seconds"),
+        "counts": {},
+        "total": 0,
+        "cached_images": 0,
+        "errors": [],
+        "storeReports": [],
+    }
+    cached_total = 0
+
+    for store in dedup_stores:
+        if cancel_check and cancel_check():
+            break
+        emit_progress(progress_cb, f"Lade alle Angebote für {store} …", phase="offers")
+        cfg = custom_map.get(store.casefold()) or {}
+        flyer_url = str(cfg.get("flyer_url") or "").strip()
+        search_query = str(cfg.get("search_query") or "").strip()
         collected: list[dict[str, Any]] = []
+        sources_used: list[str] = []
+        pages_fetched = 0
+        truncated = False
+        notes: list[str] = []
+        store_images = 0
+
         try:
-            collected.extend(marktguru.fetch(store, zip_code=postal_code))
+            if flyer_url:
+                web_items, web_note = custom_web.fetch_custom_url(
+                    store,
+                    flyer_url,
+                    use_llm_fallback=use_llm_refiner,
+                    progress_cb=progress_cb,
+                    cancel_check=cancel_check,
+                )
+                if web_items:
+                    collected.extend(web_items)
+                    sources_used.append("Eigene URL")
+                elif web_note:
+                    notes.append(web_note)
+
+            mg_items, mg_meta = marktguru.fetch_with_meta(
+                store,
+                zip_code=postal_code,
+                search_query=search_query,
+            )
+            pages_fetched += int(mg_meta.get("pages_fetched") or 0)
+            truncated = bool(mg_meta.get("truncated"))
+            if mg_items:
+                collected.extend(mg_items)
+                sources_used.append("Marktguru")
+
             low_store = store.lower()
             if low_store == "penny":
-                collected.extend(penny.fetch())
+                penny_items = penny.fetch()
+                if penny_items:
+                    collected.extend(penny_items)
+                    sources_used.append("Penny direkt")
             elif low_store == "rewe":
-                collected.extend(rewe_prospekt.fetch(market_id=rewe_market_id))
-            if not collected:
-                collected.extend(
-                    searxng_llm.fetch(
-                        store,
-                        location_hint=location_hint,
-                        postal_code=postal_code,
-                        city=city,
-                        progress_cb=progress_cb,
-                        cancel_check=cancel_check,
-                    )
+                rewe_items = rewe_prospekt.fetch(market_id=rewe_market_id)
+                if rewe_items:
+                    collected.extend(rewe_items)
+                    sources_used.append("REWE direkt")
+
+            if not collected or (search_query and len(collected) < 3):
+                sx_items = searxng_llm.fetch(
+                    store,
+                    location_hint=location_hint,
+                    postal_code=postal_code,
+                    city=city,
+                    search_query=search_query,
+                    progress_cb=progress_cb,
+                    cancel_check=cancel_check,
                 )
+                if sx_items:
+                    collected.extend(sx_items)
+                    sources_used.append("Lokale Suche")
+
+            raw_count = len(collected)
             refined = refine_offers(
                 collected,
-                include_snacks=include_snacks,
-                include_non_food=include_non_food,
+                include_snacks=True if store_all_categories else include_snacks,
+                include_non_food=True if store_all_categories else include_non_food,
                 use_llm=use_llm_refiner,
                 progress_cb=progress_cb,
                 cancel_check=cancel_check,
             )
             if cache_images:
                 for entry in refined:
-                    if cached_count >= max_cached_images:
+                    if cached_total >= image_cap:
                         break
                     raw_url = str(entry.get("image_url") or "").strip()
                     if raw_url.startswith(("http://", "https://")):
                         local_path = cache_offer_image(f"{store} {entry['product']}", raw_url)
                         if local_path:
                             entry["image_url"] = local_path
-                            cached_count += 1
+                            cached_total += 1
+                            store_images += 1
             saved = save_offers(refined, week_key=wk, replace_store=store)
             summary["counts"][store] = saved
             summary["total"] += saved
+            if saved == 0 and not notes:
+                notes.append("Keine aktuellen Treffer — ggf. Prospekt-URL hinterlegen.")
+            if truncated:
+                notes.append("Tageslimit erreicht (SPARKUECHE_MAX_OFFERS_PER_STORE erhöhbar).")
+            summary["storeReports"].append(
+                {
+                    "store": store,
+                    "rawCount": raw_count,
+                    "savedCount": saved,
+                    "sourcesUsed": sources_used,
+                    "pagesFetched": pages_fetched,
+                    "imagesCached": store_images,
+                    "truncated": truncated,
+                    "error": "",
+                    "note": " ".join(notes).strip(),
+                }
+            )
         except Exception as exc:
             logger.warning("Angebotsabruf für %s fehlgeschlagen: %s", store, exc)
-            summary["errors"].append(f"{store}: {exc}")
+            summary["errors"].append(f"{store}: Abruf fehlgeschlagen")
             summary["counts"][store] = 0
-    summary["cached_images"] = cached_count
+            summary["storeReports"].append(
+                {
+                    "store": store,
+                    "rawCount": 0,
+                    "savedCount": 0,
+                    "sourcesUsed": sources_used,
+                    "pagesFetched": pages_fetched,
+                    "imagesCached": 0,
+                    "truncated": False,
+                    "error": "Abruf fehlgeschlagen (vorherige Angebote bleiben erhalten).",
+                    "note": "",
+                }
+            )
+    summary["cached_images"] = cached_total
     return summary
 
 
 if __name__ == "__main__":
     from db.connection import init_db
     from db.preferences_repo import get_pref, load_user_preferences
+    from db.stores_repo import get_custom_store_config_map, save_last_offer_fetch_report
 
     init_db()
     prefs = load_user_preferences(user_id=1)
@@ -105,13 +218,14 @@ if __name__ == "__main__":
             saved_stores = None
     result = fetch_weekly_offers(
         stores=saved_stores,
-        include_snacks=prefs.include_snacks_in_offers,
-        include_non_food=get_pref("include_non_food_in_offers", "1", user_id=1) != "0",
+        store_all_categories=True,
         location_hint=prefs.location_hint,
         postal_code=get_pref("postal_code", DEFAULT_POSTAL_CODE, user_id=1),
         city=get_pref("city", "", user_id=1),
         rewe_market_id=get_pref("rewe_market_id", DEFAULT_REWE_MARKET_ID, user_id=1),
+        custom_store_configs=get_custom_store_config_map(),
     )
+    save_last_offer_fetch_report(result, user_id=1)
     print(
         f"Wochenangebote {result['week_key']}: {result['total']} gespeichert, "
         f"{result['cached_images']} Bilder zwischengespeichert ({result['counts']})"

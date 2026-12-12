@@ -1,9 +1,15 @@
 .env
+.env.*
 .venv/
 __pycache__/
 *.py[cod]
+*$py.class
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
+*.egg-info/
+*.tsbuildinfo
+frontend_dist/
 *.db
 *.db-wal
 *.db-shm
@@ -16,6 +22,7 @@ __pycache__/
 *.gguf
 *.bin
 data/product_images/
+data/offer_images/
 data/user_*/
 data/receipts/
 data/custom_stores.json
@@ -26,3 +33,4 @@ data/ingredient_icons/photo_meta.json
 *_diagnostics.txt
 *_dump.txt
 *.tar.gz
+.DS_Store

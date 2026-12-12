@@ -1,13 +1,26 @@
 import type {
+  ApplianceIdentifyResult,
+  ApplianceProfile,
   AppState,
+  BarcodeLookupResult,
   BudgetCategory,
+  CalendarDayEntry,
+  CatalogEntry,
+  CookedComponent,
+  CustomStoreSource,
   ExcludedRule,
   ExpenseEntry,
   InventoryItem,
+  OfferFetchReport,
+  PhotoCandidateSource,
+  PreferenceSuggestion,
+  QuarterTurn,
   QueueJobNotice,
   RecipeCard,
+  RecipeVerifyHit,
   ShoppingAction,
   StagedScanEntry,
+  TasteSignalType,
   UserPreferences,
   WeeklyOffer,
 } from './types';
@@ -171,14 +184,47 @@ export const api = {
   getSystemStatus: () => requestJson<SystemStatusResponse>('/api/system/status'),
 
   // Inventory
-  createInventoryItem: (item: Pick<InventoryItem, 'name' | 'quantity' | 'amount' | 'category' | 'status' | 'shelfLifeDays' | 'expiresAt'>) =>
+  createInventoryItem: (
+    item: Pick<
+      InventoryItem,
+      | 'name'
+      | 'quantity'
+      | 'amount'
+      | 'category'
+      | 'status'
+      | 'shelfLifeDays'
+      | 'expiresAt'
+      | 'stock'
+      | 'storageLocation'
+      | 'store'
+      | 'priceEur'
+      | 'tags'
+      | 'notes'
+      | 'barcode'
+    >
+  ) =>
     requestJson<{ id: string }>('/api/inventory', {
       method: 'POST',
       body: JSON.stringify(item),
     }),
   patchInventoryItem: (
     id: string,
-    patch: Partial<Pick<InventoryItem, 'name' | 'quantity' | 'amount' | 'category' | 'status' | 'shelfLifeDays' | 'expiresAt'>>
+    patch: Partial<{
+      name: InventoryItem['name'];
+      quantity: InventoryItem['quantity'];
+      amount: InventoryItem['amount'];
+      category: InventoryItem['category'];
+      status: InventoryItem['status'];
+      shelfLifeDays: InventoryItem['shelfLifeDays'];
+      expiresAt: InventoryItem['expiresAt'];
+      stock: InventoryItem['stock'] | null;
+      storageLocation: InventoryItem['storageLocation'] | '';
+      store: string;
+      priceEur: number | null;
+      tags: string[];
+      notes: string;
+      barcode: string;
+    }>
   ) =>
     requestJson<{ ok: boolean }>(`/api/inventory/${encodeURIComponent(id)}`, {
       method: 'PATCH',
@@ -188,10 +234,13 @@ export const api = {
     requestJson<{ ok: boolean }>(`/api/inventory/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   verifyInventoryPhoto: (id: string) =>
     requestJson<{ ok: boolean }>(`/api/inventory/${encodeURIComponent(id)}/verify-photo`, { method: 'POST' }),
-  getInventoryPhotoCandidates: (id: string, query = '', packaging = '') => {
+  clearInventoryPhoto: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/inventory/${encodeURIComponent(id)}/photo-clear`, { method: 'POST' }),
+  getInventoryPhotoCandidates: (id: string, query = '', packaging = '', ean = '') => {
     const params = new URLSearchParams();
     if (query.trim()) params.set('q', query.trim());
     if (packaging.trim() && packaging !== 'auto') params.set('packaging', packaging.trim());
+    if (ean.trim()) params.set('ean', ean.trim());
     const qs = params.toString();
     return requestJson<{
       candidates: Array<{
@@ -202,7 +251,8 @@ export const api = {
         packaging_label?: string;
         actual_container?: string;
         image_url?: string;
-        source?: 'offer_db' | 'openfoodfacts' | 'searxng';
+        source?: PhotoCandidateSource;
+        ean?: string;
         score?: number;
         brand_conflict?: boolean;
         container_conflict?: boolean;
@@ -226,14 +276,64 @@ export const api = {
     });
   },
 
+  // Shared Product Catalog & Barcode Lookup
+  listCatalog: (q = '', limit = 120) => {
+    const params = new URLSearchParams();
+    if (q.trim()) params.set('q', q.trim());
+    params.set('limit', String(limit));
+    return requestJson<{ entries: CatalogEntry[] }>(`/api/catalog?${params.toString()}`);
+  },
+  lookupBarcode: (ean: string) =>
+    requestJson<BarcodeLookupResult>(`/api/catalog/barcode/${encodeURIComponent(ean.trim())}`),
+  upsertCatalogEntry: (payload: {
+    ean?: string;
+    name: string;
+    brand?: string;
+    quantityLabel?: string;
+    category?: string;
+    packaging?: string;
+    store?: string;
+    defaultShelfLifeDays?: number;
+    imageUrl?: string;
+    imageSource?: string;
+    verified?: boolean;
+  }) =>
+    requestJson<{ entry: CatalogEntry }>('/api/catalog', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  uploadCatalogPhoto: (entryId: string, file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return requestJson<{ entry: CatalogEntry }>(`/api/catalog/${encodeURIComponent(entryId)}/photo-upload`, {
+      method: 'POST',
+      headers: CSRF_HEADER,
+      body: form,
+    });
+  },
+  deleteCatalogEntry: (entryId: string) =>
+    requestJson<{ ok: boolean }>(`/api/catalog/${encodeURIComponent(entryId)}`, { method: 'DELETE' }),
+
   // Scans & Inbox
-  uploadScan: (scanType: 'receipt' | 'product' | 'flyer', files: File[], store = 'Penny') => {
+  uploadScan: (
+    scanType: 'auto' | 'receipt' | 'product' | 'flyer',
+    files: File[],
+    store = '',
+    rotation: 0 | 90 | 180 | 270 = 0
+  ) => {
     const form = new FormData();
     for (const file of files) {
       form.append('files', file);
     }
     form.append('store', store);
-    return requestJson<{ id: string }>(`/api/scans/${scanType}`, {
+    form.append('rotation', String(rotation));
+    return requestJson<{
+      id: string;
+      detectedType: 'receipt' | 'product' | 'flyer';
+      detectedStore?: string;
+      label?: string;
+      autoDetected?: boolean;
+    }>(`/api/scans/${scanType}`, {
       method: 'POST',
       headers: CSRF_HEADER,
       body: form,
@@ -266,6 +366,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ recipeContext, question }),
     }),
+  verifyRecipe: (query: string) =>
+    requestJson<{ results: RecipeVerifyHit[] }>(`/api/recipes/verify?q=${encodeURIComponent(query.trim())}`),
   planRecipe: (recipe: RecipeCard, cookDate: string) =>
     requestJson<{ id: string }>('/api/planned-recipes', {
       method: 'POST',
@@ -287,15 +389,38 @@ export const api = {
       body: JSON.stringify({ scope, limit }),
     }),
 
-  // Offers
-  fetchWeeklyOffers: (stores?: string[], options?: { includeSnacks?: boolean; includeNonFood?: boolean }) =>
-    requestJson<{ week_key: string; total: number; cached_images?: number; errors: string[] }>('/api/offers/fetch', {
+  // Offers & Custom Store Sources
+  fetchWeeklyOffers: (
+    stores?: string[],
+    options?: { includeSnacks?: boolean; includeNonFood?: boolean; fetchAllCatalog?: boolean }
+  ) =>
+    requestJson<OfferFetchReport>('/api/offers/fetch', {
       method: 'POST',
       body: JSON.stringify({
         stores: stores && stores.length > 0 ? stores : null,
         includeSnacks: options?.includeSnacks ?? null,
         includeNonFood: options?.includeNonFood ?? null,
+        fetchAllCatalog: Boolean(options?.fetchAllCatalog),
       }),
+    }),
+  listCustomStores: () => requestJson<{ stores: CustomStoreSource[] }>('/api/stores/custom'),
+  createCustomStore: (payload: { name: string; flyerUrl?: string; searchQuery?: string; enabled?: boolean }) =>
+    requestJson<{ store: CustomStoreSource }>('/api/stores/custom', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: payload.name,
+        flyerUrl: payload.flyerUrl || '',
+        searchQuery: payload.searchQuery || '',
+        enabled: payload.enabled ?? true,
+      }),
+    }),
+  deleteCustomStore: (storeId: number) =>
+    requestJson<{ ok: boolean }>(`/api/stores/custom/${encodeURIComponent(String(storeId))}`, {
+      method: 'DELETE',
+    }),
+  clearOfferPhoto: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/offers/${encodeURIComponent(id)}/photo-clear`, {
+      method: 'POST',
     }),
   createOffer: (offer: Omit<WeeklyOffer, 'id'>) =>
     requestJson<{ saved: number }>('/api/offers', {
@@ -308,10 +433,10 @@ export const api = {
     requestJson<{ ok: boolean }>(`/api/offers?store=${encodeURIComponent(store)}`, { method: 'DELETE' }),
 
   // Meal Plan & Shopping
-  generateMealPlan: (dayToReplace = '') =>
+  generateMealPlan: (dayToReplace = '', avoidTitles: string[] = []) =>
     requestJson<{ ok: boolean }>('/api/meal-plan/generate', {
       method: 'POST',
-      body: JSON.stringify({ dayToReplace }),
+      body: JSON.stringify({ dayToReplace, avoidTitles }),
     }),
   createShoppingItem: (payload: {
     item: string;
@@ -319,6 +444,8 @@ export const api = {
     category?: string;
     offerStore?: string;
     offerPrice?: number;
+    priority?: 'hoch' | 'normal' | 'niedrig';
+    note?: string;
   }) =>
     requestJson<{ id: string | null }>('/api/shopping', {
       method: 'POST',
@@ -381,4 +508,76 @@ export const api = {
     }),
   deleteExclusion: (id: string) =>
     requestJson<{ ok: boolean }>(`/api/exclusions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  recordTasteSignal: (payload: {
+    signalType: TasteSignalType;
+    targetLabel: string;
+    numericValue?: number;
+    cuisine?: string;
+    prepMinutes?: number;
+  }) =>
+    requestJson<{ suggestions: PreferenceSuggestion[] }>('/api/preferences/signals', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  respondPreferenceSuggestion: (id: string, action: 'accept' | 'snooze' | 'dismiss') =>
+    requestJson<{ ok: boolean; message: string; suggestions: PreferenceSuggestion[] }>(
+      `/api/preferences/suggestions/${encodeURIComponent(id)}/respond`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      }
+    ),
+  resetTasteMemory: () =>
+    requestJson<{ ok: boolean }>('/api/preferences/signals/reset', { method: 'POST' }),
+
+  // Kitchen Calendar, Cooked Batch Components & iCalendar Sync
+  upsertCalendarDay: (dateIso: string, entry: CalendarDayEntry) =>
+    requestJson<CalendarDayEntry>(`/api/calendar/days/${encodeURIComponent(dateIso)}`, {
+      method: 'PUT',
+      body: JSON.stringify(entry),
+    }),
+  deleteCalendarDay: (dateIso: string) =>
+    requestJson<{ ok: boolean }>(`/api/calendar/days/${encodeURIComponent(dateIso)}`, {
+      method: 'DELETE',
+    }),
+  createCookedComponent: (payload: Omit<CookedComponent, 'id'>) =>
+    requestJson<CookedComponent>('/api/components', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  patchCookedComponent: (
+    id: string,
+    patch: Partial<Pick<CookedComponent, 'portionsRemaining' | 'containerCount' | 'storage' | 'expiresAt' | 'notes'>>
+  ) =>
+    requestJson<{ ok: boolean; component: CookedComponent | null }>(
+      `/api/components/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      }
+    ),
+  deleteCookedComponent: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/components/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getCalendarToken: () => requestJson<{ token: string; path: string }>('/api/calendar/token'),
+  rotateCalendarToken: () =>
+    requestJson<{ token: string; path: string }>('/api/calendar/token/rotate', { method: 'POST' }),
+
+  // Appliances (Photo Recognition + Specs)
+  identifyAppliance: (file: File, rotateDeg: QuarterTurn = 0) => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('rotateDeg', String(rotateDeg));
+    return requestJson<ApplianceIdentifyResult>('/api/appliances/identify', {
+      method: 'POST',
+      headers: CSRF_HEADER,
+      body: form,
+    });
+  },
+  createAppliance: (payload: Omit<ApplianceProfile, 'id' | 'addedAt'>) =>
+    requestJson<ApplianceProfile>('/api/appliances', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteAppliance: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/appliances/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 };

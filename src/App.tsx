@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LogOut, Monitor, RefreshCw, Smartphone, X } from 'lucide-react';
 import { ApiError, api, getLocalTodayIso, isServerMode, type AuthUser } from './lib/api';
+import { mergeDisplayPreferences } from './lib/catalogs';
 import {
+  DEFAULT_EQUIPMENT,
+  STORE_CATALOG,
   calculateBudgetPacing,
   computeExpiresAt,
   detectKnownBrands,
@@ -19,23 +22,64 @@ import {
   REFERENCE_TODAY_ISO,
   createInitialState,
 } from './lib/seedData';
+import {
+  consumeOneUnit,
+  deductFromStock,
+  parsePackSpec,
+  suggestShelfLifeAfterOpen,
+  syncItemWithStock,
+} from './lib/stock';
+import { readFileAsDataUrl, upsertLocalCatalogEntry } from './lib/localCatalog';
+import {
+  DEFAULT_CONTAINERS,
+  DEFAULT_LLM_POWER_PROFILE,
+  DEFAULT_STOCK_UP_STRATEGY,
+  DEFAULT_STORAGE_PROFILE,
+  previewIdentifyAppliance,
+} from './lib/plannerLogic';
+import { PhotoModeContext } from './lib/photoModeContext';
+import {
+  EMPTY_TASTE_MEMORY,
+  addDaysIso,
+  findMatchingExclusions,
+  parsePrepMinutesClient,
+  recordLocalTasteSignal,
+  respondLocalPreferenceSuggestion,
+} from './lib/tasteLearning';
+import type { BarcodeConfirmPayload } from './components/BarcodeScannerModal';
 import type {
+  ApplianceIdentifyResult,
+  ApplianceProfile,
   AppState,
+  BarcodeLookupResult,
+  CalendarDayEntry,
+  CatalogEntry,
+  CookedComponent,
+  DisplayPreferences,
+  ExcludedRule,
   InventoryItem,
+  MealPlanDay,
   PackagingKind,
   PhotoCandidate,
+  PhotoMode,
   PlannedRecipe,
+  QuarterTurn,
   QueueJobNotice,
   RecipeCard,
+  ScanUploadResult,
+  ScanUploadType,
   ShoppingAction,
   StagedScanEntry,
   TabKey,
+  TasteSignalType,
   ViewMode,
   WeeklyOffer,
 } from './lib/types';
 import { AuthScreen } from './views/AuthScreen';
 import { BudgetTab } from './views/BudgetTab';
+import { CalendarTab } from './views/CalendarTab';
 import { CookingTab } from './views/CookingTab';
+import { HomeTab } from './views/HomeTab';
 import { InboxTab } from './views/InboxTab';
 import { InventoryTab } from './views/InventoryTab';
 import { MobileView } from './views/MobileView';
@@ -46,21 +90,141 @@ import { SettingsTab } from './views/SettingsTab';
 const STORAGE_KEY = 'sparkueche_state_v1';
 
 const TABS: Array<{ key: TabKey; label: string }> = [
-  { key: 'vorrat', label: '1. Vorrat' },
-  { key: 'inbox', label: '2. Inbox & Scan' },
-  { key: 'kochen', label: '3. Kochen & Historie' },
-  { key: 'angebote', label: '4. Angebote' },
-  { key: 'wochenplan', label: '5. Wochenplan' },
-  { key: 'budget', label: '6. Budget & Bons' },
-  { key: 'einstellungen', label: '7. Einstellungen' },
+  { key: 'home', label: 'Übersicht' },
+  { key: 'vorrat', label: 'Vorrat' },
+  { key: 'inbox', label: 'Inbox' },
+  { key: 'kochen', label: 'Kochen' },
+  { key: 'angebote', label: 'Angebote' },
+  { key: 'wochenplan', label: 'Wochenplan' },
+  { key: 'kalender', label: 'Kalender' },
+  { key: 'budget', label: 'Budget' },
+  { key: 'einstellungen', label: 'Einstellungen' },
 ];
 
 function readInitialQuery(): { tab: TabKey; view: ViewMode } {
   const params = new URLSearchParams(window.location.search);
-  const rawTab = (params.get('tab') || 'vorrat').toLowerCase() as TabKey;
-  const tab = TABS.some((t) => t.key === rawTab) ? rawTab : 'vorrat';
-  const view: ViewMode = params.get('view') === 'mobile' ? 'mobile' : 'desktop';
+  const rawTab = (params.get('tab') || 'home').toLowerCase() as TabKey;
+  const tab = TABS.some((t) => t.key === rawTab) ? rawTab : 'home';
+  const rawView = params.get('view');
+  let view: ViewMode = 'desktop';
+  if (rawView === 'mobile') {
+    view = 'mobile';
+  } else if (rawView === 'desktop') {
+    view = 'desktop';
+  } else if (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(max-width: 767px) and (pointer: coarse)').matches
+  ) {
+    view = 'mobile';
+  }
   return { tab, view };
+}
+
+function validatePreviewStoreUrl(raw: string): string {
+  const cleaned = raw.trim();
+  if (!cleaned) return '';
+  let parsed: URL;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    throw new Error('Bitte eine gültige http(s)-Prospekt-URL eingeben.');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Es sind nur öffentliche http- oder https-Adressen erlaubt.');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('URLs dürfen keine Zugangsdaten enthalten.');
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const isPrivateHost =
+    host === 'localhost' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host.startsWith('127.') ||
+    host.startsWith('10.') ||
+    host.startsWith('169.254.') ||
+    host.startsWith('192.168.') ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+    host.startsWith('fc') ||
+    host.startsWith('fd') ||
+    host.startsWith('fe80:');
+  if (!host || isPrivateHost) {
+    throw new Error('Lokale oder private Netzwerkadressen sind nicht erlaubt.');
+  }
+  return parsed.toString();
+}
+
+function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
+  const mergedStores =
+    Array.isArray(incoming.preferences?.selectedStores) && incoming.preferences.selectedStores.length > 0
+      ? incoming.preferences.selectedStores
+      : base.preferences.selectedStores;
+  const rawPhotoMode = incoming.preferences?.photoMode;
+  const photoMode: PhotoMode =
+    rawPhotoMode === 'all' || rawPhotoMode === 'icons_only' || rawPhotoMode === 'real_only'
+      ? rawPhotoMode
+      : 'real_only';
+  return {
+    ...base,
+    ...incoming,
+    calendarDays: Array.isArray(incoming.calendarDays) ? incoming.calendarDays : base.calendarDays,
+    cookedComponents: Array.isArray(incoming.cookedComponents) ? incoming.cookedComponents : base.cookedComponents,
+    appliances: Array.isArray(incoming.appliances) ? incoming.appliances : base.appliances,
+    customStores: Array.isArray(incoming.customStores) ? incoming.customStores : base.customStores ?? [],
+    lastOfferFetchReport:
+      incoming.lastOfferFetchReport !== undefined
+        ? incoming.lastOfferFetchReport
+        : base.lastOfferFetchReport ?? null,
+    preferenceSuggestions: Array.isArray(incoming.preferenceSuggestions)
+      ? incoming.preferenceSuggestions
+      : base.preferenceSuggestions ?? [],
+    tasteMemory: {
+      counts: { ...(incoming.tasteMemory?.counts ?? EMPTY_TASTE_MEMORY.counts) },
+      recentPrepMinutes: Array.isArray(incoming.tasteMemory?.recentPrepMinutes)
+        ? incoming.tasteMemory.recentPrepMinutes
+        : [],
+      snoozedUntil: { ...(incoming.tasteMemory?.snoozedUntil ?? EMPTY_TASTE_MEMORY.snoozedUntil) },
+      dismissedKeys: Array.isArray(incoming.tasteMemory?.dismissedKeys)
+        ? incoming.tasteMemory.dismissedKeys
+        : [],
+    },
+    equipment: {
+      ...DEFAULT_EQUIPMENT,
+      ...(incoming.equipment ?? {}),
+    },
+    preferences: {
+      ...base.preferences,
+      ...(incoming.preferences ?? {}),
+      selectedStores: mergedStores,
+      photoMode,
+      adaptivePromptsEnabled: incoming.preferences?.adaptivePromptsEnabled ?? true,
+      cookingRhythm: incoming.preferences?.cookingRhythm ?? base.preferences.cookingRhythm ?? 'batch',
+      containers:
+        Array.isArray(incoming.preferences?.containers) && incoming.preferences.containers.length > 0
+          ? incoming.preferences.containers
+          : DEFAULT_CONTAINERS.map((c) => ({ ...c })),
+      storageProfile: {
+        ...DEFAULT_STORAGE_PROFILE,
+        ...(incoming.preferences?.storageProfile ?? {}),
+      },
+      stockUpStrategy: {
+        ...DEFAULT_STOCK_UP_STRATEGY,
+        ...(incoming.preferences?.stockUpStrategy ?? {}),
+      },
+      llmPowerProfile: {
+        ...DEFAULT_LLM_POWER_PROFILE,
+        ...(incoming.preferences?.llmPowerProfile ?? {}),
+      },
+      display: mergeDisplayPreferences(incoming.preferences?.display),
+    },
+    budgetLimits: {
+      ...base.budgetLimits,
+      ...(incoming.budgetLimits ?? {}),
+    },
+  };
 }
 
 function loadState(): AppState {
@@ -70,23 +234,7 @@ function loadState(): AppState {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<AppState>;
       if (Array.isArray(parsed.inventory) && parsed.preferences && parsed.budgetLimits) {
-        const mergedStores =
-          Array.isArray(parsed.preferences.selectedStores) && parsed.preferences.selectedStores.length > 0
-            ? parsed.preferences.selectedStores
-            : base.preferences.selectedStores;
-        return {
-          ...base,
-          ...parsed,
-          preferences: {
-            ...base.preferences,
-            ...parsed.preferences,
-            selectedStores: mergedStores,
-          },
-          budgetLimits: {
-            ...base.budgetLimits,
-            ...parsed.budgetLimits,
-          },
-        };
+        return hydrateState(parsed, base);
       }
     }
   } catch {
@@ -134,7 +282,7 @@ export default function App() {
     try {
       const remote = await api.getState();
       setState((prev) => ({
-        ...remote,
+        ...hydrateState(remote, createInitialState()),
         checkedCookSteps: prev.checkedCookSteps,
         replanNotice: prev.replanNotice,
       }));
@@ -230,7 +378,7 @@ export default function App() {
     if (viewMode === 'mobile') {
       params.set('view', 'mobile');
     } else {
-      params.delete('view');
+      params.set('view', 'desktop');
     }
     const nextUrl = `${window.location.pathname}?${params.toString()}`;
     window.history.replaceState(null, '', nextUrl);
@@ -274,11 +422,18 @@ export default function App() {
             status: nextItem.status,
             shelfLifeDays: nextItem.shelfLifeDays,
             expiresAt: nextItem.expiresAt,
+            stock: nextItem.stock,
+            storageLocation: nextItem.storageLocation,
+            store: nextItem.store,
+            priceEur: nextItem.priceEur,
+            tags: nextItem.tags,
+            notes: nextItem.notes,
+            barcode: nextItem.barcode,
           });
           continue;
         }
         if (!/^\d+$/.test(nextItem.id)) continue;
-        const patch: Partial<Pick<InventoryItem, 'name' | 'quantity' | 'amount' | 'category' | 'status' | 'shelfLifeDays' | 'expiresAt'>> = {};
+        const patch: Parameters<typeof api.patchInventoryItem>[1] = {};
         if (prevItem.name !== nextItem.name) patch.name = nextItem.name;
         if (prevItem.quantity !== nextItem.quantity) patch.quantity = nextItem.quantity;
         if (prevItem.amount !== nextItem.amount) patch.amount = nextItem.amount;
@@ -286,6 +441,27 @@ export default function App() {
         if (prevItem.status !== nextItem.status) patch.status = nextItem.status;
         if (prevItem.shelfLifeDays !== nextItem.shelfLifeDays) patch.shelfLifeDays = nextItem.shelfLifeDays;
         if (prevItem.expiresAt !== nextItem.expiresAt) patch.expiresAt = nextItem.expiresAt;
+        if (JSON.stringify(prevItem.stock ?? null) !== JSON.stringify(nextItem.stock ?? null)) {
+          patch.stock = nextItem.stock ?? null;
+        }
+        if ((prevItem.storageLocation ?? '') !== (nextItem.storageLocation ?? '')) {
+          patch.storageLocation = nextItem.storageLocation ?? '';
+        }
+        if ((prevItem.store ?? '') !== (nextItem.store ?? '')) {
+          patch.store = nextItem.store ?? '';
+        }
+        if ((prevItem.priceEur ?? null) !== (nextItem.priceEur ?? null)) {
+          patch.priceEur = nextItem.priceEur ?? null;
+        }
+        if (JSON.stringify(prevItem.tags ?? []) !== JSON.stringify(nextItem.tags ?? [])) {
+          patch.tags = nextItem.tags ?? [];
+        }
+        if ((prevItem.notes ?? '') !== (nextItem.notes ?? '')) {
+          patch.notes = nextItem.notes ?? '';
+        }
+        if ((prevItem.barcode ?? '') !== (nextItem.barcode ?? '')) {
+          patch.barcode = nextItem.barcode ?? '';
+        }
         if (Object.keys(patch).length > 0) {
           await api.patchInventoryItem(nextItem.id, patch);
         }
@@ -376,8 +552,20 @@ export default function App() {
     setState((prev) => ({ ...prev, inbox: [entry, ...prev.inbox] }));
   }
 
-  async function handleUploadScanFiles(scanType: 'receipt' | 'product' | 'flyer', files: File[], store = 'Penny') {
-    await runServerMutation(() => api.uploadScan(scanType, files, store), { trackBusy: true });
+  async function handleUploadScanFiles(
+    scanType: ScanUploadType,
+    files: File[],
+    store = '',
+    rotation: QuarterTurn = 0
+  ): Promise<ScanUploadResult> {
+    let result: ScanUploadResult = { id: '', detectedType: 'product' };
+    await runServerMutation(
+      async () => {
+        result = await api.uploadScan(scanType, files, store, rotation);
+      },
+      { trackBusy: true }
+    );
+    return result;
   }
 
   function handleCommitScan(entry: StagedScanEntry) {
@@ -397,21 +585,60 @@ export default function App() {
         return { ...prev, inbox: nextInbox, offers: [...addedOffers, ...prev.offers] };
       }
 
+      const knownStores = Array.from(new Set([...prev.preferences.selectedStores, ...STORE_CATALOG]));
+      const detectedStore = knownStores.find((s) =>
+        entry.sourceLabel.toLowerCase().includes(s.toLowerCase()) || storeMatches(entry.sourceLabel, s)
+      );
+
       const addedInv: InventoryItem[] = entry.items.map((it, idx) => {
-        const exp = computeExpiresAt(it.shelfLifeDays || 14, new Date(`${todayIso}T12:00:00Z`));
-        return {
+        const qty = Math.max(1, it.quantity || 1);
+        const shelfDays = it.shelfLifeDays || 14;
+        const exp = computeExpiresAt(shelfDays, new Date(`${todayIso}T12:00:00Z`));
+        const parsed = parsePackSpec(it.amount || '');
+        const baseItem: InventoryItem = {
           id: `inv-${Date.now()}-${idx}`,
           name: it.name,
-          quantity: it.quantity || 1,
+          quantity: qty,
           amount: normalizeAmountWithFillTag(it.amount || '', it.isOpened ? '¾ voll' : undefined),
           category: it.category,
           status: statusFromExpiry(exp, todayIso),
-          shelfLifeDays: it.shelfLifeDays || 14,
+          shelfLifeDays: shelfDays,
           expiresAt: exp,
+          store: detectedStore,
+          priceEur: it.priceEur > 0 ? it.priceEur : undefined,
           iconKey: resolveIngredientIconKey(it.name),
           photoVerified: detectKnownBrands(it.name).length === 0,
           addedAt: todayIso,
         };
+        if (it.isOpened) {
+          const afterOpenDays =
+            prev.preferences.defaultOpenShelfLifeDays ?? suggestShelfLifeAfterOpen(it.name, it.category);
+          const openExpCandidate = computeExpiresAt(afterOpenDays, new Date(`${todayIso}T12:00:00Z`));
+          const openExp = openExpCandidate < exp ? openExpCandidate : exp;
+          const sealedCount = Math.max(0, Math.floor(qty) - 1);
+          return syncItemWithStock(
+            baseItem,
+            {
+              packSize: parsed.packSize,
+              packUnit: parsed.packUnit,
+              sealedCount,
+              openUnits: [
+                {
+                  id: `open-${Date.now()}-${idx}`,
+                  fillPercent: 75,
+                  remainingAmount:
+                    parsed.packSize !== undefined ? Math.round(parsed.packSize * 0.75 * 100) / 100 : undefined,
+                  unit: parsed.packUnit,
+                  openedAt: todayIso,
+                  expiresAt: openExp,
+                },
+              ],
+              shelfLifeAfterOpenDays: afterOpenDays,
+            },
+            todayIso
+          );
+        }
+        return baseItem;
       });
 
       const nextExpenses = [...prev.expenses];
@@ -485,11 +712,23 @@ export default function App() {
       priority: 'normal',
       recipe,
     };
-    setState((prev) => ({
-      ...prev,
-      plannedRecipes: [entry, ...prev.plannedRecipes],
-      activeCookRecipeId: entry.id,
-    }));
+    setState((prev) => {
+      const nextBase: AppState = {
+        ...prev,
+        plannedRecipes: [entry, ...prev.plannedRecipes],
+        activeCookRecipeId: entry.id,
+      };
+      const learned = recordLocalTasteSignal(
+        nextBase,
+        {
+          signalType: 'dish_planned',
+          targetLabel: recipe.title,
+          cuisine: recipe.cuisine,
+        },
+        todayIso
+      );
+      return { ...nextBase, ...learned };
+    });
   }
 
   function handleMarkCooked(planned: PlannedRecipe) {
@@ -506,13 +745,25 @@ export default function App() {
           return iLow.includes(uLow) || uLow.includes(iLow);
         });
         if (!usedMatch) return [it];
+        const ingMatch = planned.recipe.ingredients.find((ing) => {
+          const ingLow = ing.name.toLowerCase();
+          return iLow.includes(ingLow) || ingLow.includes(iLow);
+        });
+        const parsed = ingMatch ? parsePackSpec(ingMatch.amount) : null;
+        if (parsed?.packSize && parsed.packUnit) {
+          const res = deductFromStock(it, parsed.packSize, parsed.packUnit, todayIso);
+          if (res.applied) {
+            deducted.push(`${it.name} (${ingMatch?.amount ?? ''})`.trim());
+            return res.item ? [res.item] : [];
+          }
+        }
         deducted.push(it.name);
-        const nextQty = Math.round((it.quantity - 1) * 100) / 100;
-        return nextQty <= 0 ? [] : [{ ...it, quantity: nextQty }];
+        const updated = consumeOneUnit(it, todayIso);
+        return updated ? [updated] : [];
       });
 
       const remainingPlanned = prev.plannedRecipes.filter((p) => p.id !== planned.id);
-      return {
+      const nextBase: AppState = {
         ...prev,
         inventory: nextInventory,
         plannedRecipes: remainingPlanned,
@@ -527,6 +778,17 @@ export default function App() {
           ...prev.cookedRecipes,
         ],
       };
+      const learned = recordLocalTasteSignal(
+        nextBase,
+        {
+          signalType: 'dish_cooked',
+          targetLabel: planned.recipe.title,
+          cuisine: planned.recipe.cuisine,
+          prepMinutes: planned.recipe.prepMinutes || parsePrepMinutesClient(planned.recipe.prepTime),
+        },
+        todayIso
+      );
+      return { ...nextBase, ...learned };
     });
   }
 
@@ -576,17 +838,18 @@ export default function App() {
     await refreshServerState();
     const totalUpdated = (res.offersUpdated || 0) + (res.inventoryUpdated || 0);
     if (totalUpdated === 0) {
-      return `Geprüft (${res.attempted}) — keine weiteren passenden Produktbilder gefunden.`;
+      return `Geprüft (${res.attempted}) — keine weiteren eindeutig passenden Produktfotos gefunden (Studio-Fotos bleiben aktiv).`;
     }
-    return `${totalUpdated} Produktbild(er) geladen (${res.offersUpdated} Angebote, ${res.inventoryUpdated} Vorrat).`;
+    return `${totalUpdated} eindeutige(s) Produktfoto(s) geladen (${res.offersUpdated} Angebote, ${res.inventoryUpdated} Vorrat).`;
   }
 
   async function handleFetchPhotoCandidates(
     itemId: string,
     query: string,
-    packaging: PackagingKind
+    packaging: PackagingKind,
+    ean = ''
   ): Promise<PhotoCandidate[]> {
-    const res = await api.getInventoryPhotoCandidates(itemId, query, packaging);
+    const res = await api.getInventoryPhotoCandidates(itemId, query, packaging, ean);
     return (res.candidates || []).map((c, idx) => {
       const title = c.title || query;
       const pkgKind = c.packaging_kind || c.actual_container || '';
@@ -601,6 +864,7 @@ export default function App() {
         iconKey: resolveIngredientIconKey(title),
         imageUrl: c.image_url || undefined,
         source: c.source || 'openfoodfacts',
+        ean: c.ean || undefined,
         score: typeof c.score === 'number' ? c.score : 0,
         brandConflict: Boolean(c.brand_conflict),
         containerConflict: Boolean(c.container_conflict),
@@ -621,6 +885,222 @@ export default function App() {
     await refreshServerState();
     return res.customImageDataUrl;
   }
+
+  async function handleClearInventoryPhoto(itemId: string): Promise<void> {
+    await api.clearInventoryPhoto(itemId);
+    await refreshServerState();
+  }
+
+  const handleLookupBarcodeServer = useCallback(async (ean: string): Promise<BarcodeLookupResult> => {
+    return api.lookupBarcode(ean);
+  }, []);
+
+  const handleListCatalogServer = useCallback(async (query: string): Promise<CatalogEntry[]> => {
+    const res = await api.listCatalog(query, 150);
+    return res.entries || [];
+  }, []);
+
+  const handleUploadCatalogPhotoServer = useCallback(async (entryId: string, file: File): Promise<CatalogEntry> => {
+    const res = await api.uploadCatalogPhoto(entryId, file);
+    return res.entry;
+  }, []);
+
+  const handleDeleteCatalogEntryServer = useCallback(async (entryId: string): Promise<void> => {
+    await api.deleteCatalogEntry(entryId);
+  }, []);
+
+  async function handleAddFromBarcodeServer(payload: BarcodeConfirmPayload): Promise<void> {
+    const saved = await api.upsertCatalogEntry({
+      ean: payload.ean,
+      name: payload.name,
+      brand: payload.brand,
+      quantityLabel: payload.quantityLabel,
+      category: payload.category,
+      store: payload.store,
+      defaultShelfLifeDays: payload.shelfLifeDays,
+      imageUrl: payload.uploadedFile ? '' : payload.imageUrl,
+      imageSource: payload.imageSource || 'barcode',
+      verified: true,
+    });
+    if (payload.uploadedFile) {
+      await api.uploadCatalogPhoto(saved.entry.id, payload.uploadedFile);
+    }
+    const expiresAt = computeExpiresAt(payload.shelfLifeDays, new Date(`${todayIso}T12:00:00Z`));
+    await api.createInventoryItem({
+      name: payload.name,
+      quantity: 1,
+      amount: normalizeAmountWithFillTag(payload.quantityLabel || ''),
+      category: payload.category,
+      status: statusFromExpiry(expiresAt, todayIso),
+      shelfLifeDays: payload.shelfLifeDays,
+      expiresAt,
+      storageLocation: payload.storageLocation || undefined,
+      store: payload.store || undefined,
+      barcode: payload.ean,
+    });
+    await refreshServerState();
+  }
+
+  async function handleAddFromBarcodeLocal(payload: BarcodeConfirmPayload): Promise<void> {
+    const savedImg = payload.uploadedFile ? await readFileAsDataUrl(payload.uploadedFile) : payload.imageUrl;
+    const entry = upsertLocalCatalogEntry({
+      ean: payload.ean,
+      name: payload.name,
+      brand: payload.brand,
+      quantityLabel: payload.quantityLabel,
+      category: payload.category,
+      store: payload.store,
+      defaultShelfLifeDays: payload.shelfLifeDays,
+      imageUrl: savedImg || undefined,
+      imageSource: payload.imageSource || 'barcode',
+      verified: true,
+    });
+    const days = Math.max(1, payload.shelfLifeDays || 14);
+    const expiresAt = computeExpiresAt(days, new Date(`${todayIso}T12:00:00Z`));
+    const created: InventoryItem = {
+      id: `inv-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      name: entry.name,
+      quantity: 1,
+      amount: normalizeAmountWithFillTag(entry.quantityLabel || ''),
+      category: entry.category,
+      status: statusFromExpiry(expiresAt, todayIso),
+      shelfLifeDays: days,
+      expiresAt,
+      iconKey: entry.iconKey,
+      customImageDataUrl: entry.imageUrl || undefined,
+      photoVerified: true,
+      addedAt: todayIso,
+      store: entry.store || undefined,
+      storageLocation: payload.storageLocation || undefined,
+      barcode: entry.ean || undefined,
+    };
+    handleUpdateInventoryItems((prev) => [created, ...prev]);
+  }
+
+  function handleConsumeOneFromHome(item: InventoryItem) {
+    handleUpdateInventoryItems((prev) =>
+      prev.flatMap((it) => {
+        if (it.id !== item.id) return [it];
+        const next = consumeOneUnit(it, todayIso);
+        return next ? [next] : [];
+      })
+    );
+  }
+
+  function handleChangeDisplay(display: DisplayPreferences) {
+    setState((prev) => ({
+      ...prev,
+      preferences: { ...prev.preferences, display },
+    }));
+    if (serverMode) {
+      void runServerMutation(() => api.patchPreferences({ display }), { refresh: false }).catch(() => {});
+    }
+  }
+
+  async function handleSaveCalendarDay(entry: CalendarDayEntry) {
+    setState((prev) => ({
+      ...prev,
+      calendarDays: [...prev.calendarDays.filter((d) => d.dateIso !== entry.dateIso), entry].sort((a, b) =>
+        a.dateIso.localeCompare(b.dateIso)
+      ),
+    }));
+    if (serverMode) {
+      await runServerMutation(() => api.upsertCalendarDay(entry.dateIso, entry));
+    }
+  }
+
+  async function handleDeleteCalendarDay(dateIso: string) {
+    setState((prev) => ({
+      ...prev,
+      calendarDays: prev.calendarDays.filter((d) => d.dateIso !== dateIso),
+    }));
+    if (serverMode) {
+      await runServerMutation(() => api.deleteCalendarDay(dateIso));
+    }
+  }
+
+  async function handleCreateCookedComponent(payload: Omit<CookedComponent, 'id'>) {
+    if (serverMode) {
+      await runServerMutation(() => api.createCookedComponent(payload));
+      return;
+    }
+    const created: CookedComponent = { ...payload, id: `comp-${Date.now()}` };
+    setState((prev) => ({
+      ...prev,
+      cookedComponents: [created, ...prev.cookedComponents],
+    }));
+  }
+
+  async function handleUpdateCookedComponent(
+    id: string,
+    patch: Partial<Pick<CookedComponent, 'portionsRemaining' | 'containerCount' | 'storage' | 'expiresAt' | 'notes'>>
+  ) {
+    setState((prev) => ({
+      ...prev,
+      cookedComponents: prev.cookedComponents.flatMap((c) => {
+        if (c.id !== id) return [c];
+        const next = { ...c, ...patch };
+        return next.portionsRemaining <= 0 ? [] : [next];
+      }),
+    }));
+    if (serverMode) {
+      await runServerMutation(() => api.patchCookedComponent(id, patch));
+    }
+  }
+
+  async function handleDeleteCookedComponent(id: string) {
+    setState((prev) => ({
+      ...prev,
+      cookedComponents: prev.cookedComponents.filter((c) => c.id !== id),
+    }));
+    if (serverMode) {
+      await runServerMutation(() => api.deleteCookedComponent(id));
+    }
+  }
+
+  const handleIdentifyAppliance = useCallback(
+    async (file: File, rotateDeg: QuarterTurn): Promise<ApplianceIdentifyResult> => {
+      if (serverMode) {
+        return api.identifyAppliance(file, rotateDeg);
+      }
+      return previewIdentifyAppliance(file.name);
+    },
+    [serverMode]
+  );
+
+  async function handleSaveAppliance(payload: Omit<ApplianceProfile, 'id' | 'addedAt'>) {
+    if (serverMode) {
+      await runServerMutation(() => api.createAppliance(payload));
+      return;
+    }
+    const created: ApplianceProfile = {
+      ...payload,
+      id: `app-${Date.now()}`,
+      addedAt: todayIso,
+    };
+    setState((prev) => ({
+      ...prev,
+      appliances: [created, ...prev.appliances],
+      equipment: payload.equipmentKey
+        ? { ...prev.equipment, [payload.equipmentKey]: true }
+        : prev.equipment,
+    }));
+  }
+
+  function handleDeleteAppliance(id: string) {
+    setState((prev) => ({
+      ...prev,
+      appliances: prev.appliances.filter((a) => a.id !== id),
+    }));
+    if (serverMode) {
+      void runServerMutation(() => api.deleteAppliance(id)).catch(() => {});
+    }
+  }
+
+  const effectiveDisplay = useMemo(
+    () => mergeDisplayPreferences(state.preferences.display),
+    [state.preferences.display]
+  );
 
   async function handleLogout() {
     try {
@@ -682,76 +1162,378 @@ export default function App() {
     );
   }
 
+  function emitTasteSignal(payload: {
+    signalType: TasteSignalType;
+    targetLabel: string;
+    cuisine?: string;
+    prepMinutes?: number | null;
+  }) {
+    const label = payload.targetLabel.trim();
+    if (label.length < 2) return;
+    if (serverMode) {
+      void api
+        .recordTasteSignal({
+          signalType: payload.signalType,
+          targetLabel: label,
+          cuisine: payload.cuisine,
+          prepMinutes: payload.prepMinutes ?? undefined,
+        })
+        .then((res) => {
+          setState((prev) => ({
+            ...prev,
+            preferenceSuggestions: Array.isArray(res.suggestions) ? res.suggestions : prev.preferenceSuggestions,
+          }));
+        })
+        .catch(() => {});
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      ...recordLocalTasteSignal(prev, { ...payload, targetLabel: label }, todayIso),
+    }));
+  }
+
+  function handleRespondSuggestion(id: string, action: 'accept' | 'snooze' | 'dismiss') {
+    if (serverMode) {
+      setState((prev) => ({
+        ...prev,
+        preferenceSuggestions: (prev.preferenceSuggestions ?? []).filter((s) => s.id !== id),
+      }));
+      void api
+        .respondPreferenceSuggestion(id, action)
+        .then(async (res) => {
+          await refreshServerState();
+          if (res.message) {
+            setState((prev) => ({ ...prev, replanNotice: res.message }));
+          }
+        })
+        .catch(() => {
+          void refreshServerState();
+        });
+      return;
+    }
+    setState((prev) => {
+      const { nextState, message } = respondLocalPreferenceSuggestion(
+        prev,
+        id,
+        action,
+        new Date(`${todayIso}T12:00:00Z`)
+      );
+      return message ? { ...nextState, replanNotice: message } : nextState;
+    });
+  }
+
+  function handleResetTasteMemory() {
+    setState((prev) => ({
+      ...prev,
+      tasteMemory: {
+        counts: {},
+        recentPrepMinutes: [],
+        snoozedUntil: {},
+        dismissedKeys: [],
+      },
+      preferenceSuggestions: [],
+      replanNotice: 'Lernverlauf wurde zurückgesetzt.',
+    }));
+    if (serverMode) {
+      void runServerMutation(() => api.resetTasteMemory(), { refresh: false }).catch(() => {});
+    }
+  }
+
+  function handleAddExclusion(rule: Omit<ExcludedRule, 'id'>) {
+    const cleanedName = rule.itemName.trim();
+    if (!cleanedName) return;
+    const normalizedRule: Omit<ExcludedRule, 'id'> = {
+      ...rule,
+      itemName: cleanedName,
+    };
+    if (serverMode) {
+      void runServerMutation(() => api.createExclusion(normalizedRule)).catch(() => {});
+      return;
+    }
+    setState((prev) => {
+      const low = cleanedName.toLowerCase();
+      const withoutDup = prev.excludedRules.filter((r) => r.itemName.trim().toLowerCase() !== low);
+      const nextBase: AppState = {
+        ...prev,
+        excludedRules: [{ ...normalizedRule, id: `excl-${Date.now()}` }, ...withoutDup],
+      };
+      if (normalizedRule.mode === 'snooze') {
+        const learned = recordLocalTasteSignal(
+          nextBase,
+          { signalType: 'ingredient_snoozed', targetLabel: cleanedName },
+          todayIso
+        );
+        return { ...nextBase, ...learned };
+      }
+      return nextBase;
+    });
+  }
+
+  function handleDeleteExclusion(id: string) {
+    setState((prev) => ({
+      ...prev,
+      excludedRules: prev.excludedRules.filter((r) => r.id !== id),
+    }));
+    if (serverMode) {
+      void runServerMutation(() => api.deleteExclusion(id)).catch(() => {});
+    }
+  }
+
+  function pickFilteredPreviewDay(
+    dayIdx: number,
+    currentDay: MealPlanDay,
+    rules: ExcludedRule[],
+    extraAvoidTitle?: string
+  ): MealPlanDay | null {
+    const avoid = new Set(
+      [currentDay.mealTitle, extraAvoidTitle || '']
+        .map((t) => t.trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const eligible = RECIPE_CATALOG.filter((recipe) => {
+      const texts = [
+        recipe.title,
+        recipe.summary,
+        ...recipe.usedIngredients,
+        ...recipe.missingIngredients,
+        ...recipe.ingredients.map((i) => i.name),
+      ];
+      return findMatchingExclusions(texts, rules, todayIso).length === 0;
+    });
+    if (eligible.length === 0) return null;
+    const distinct = eligible.filter((r) => !avoid.has(r.title.trim().toLowerCase()));
+    const pool = distinct.length > 0 ? distinct : eligible;
+    const alt = pool[(dayIdx + Math.floor(Date.now() / 1000)) % pool.length];
+    return {
+      ...currentDay,
+      mealTitle: alt.title,
+      prepTime: alt.prepTime,
+      estimatedCostEur: alt.estimatedExtraCostEur,
+      storeHint: alt.missingIngredients.length === 0 ? 'Vorrat' : 'Penny',
+      usedFromPantry: alt.usedIngredients.slice(0, 3),
+      buyItems: alt.missingIngredients,
+    };
+  }
+
+  function handleExcludeAndReplanDay(itemName: string, mode: 'snooze' | 'never', dayIndex: number) {
+    const cleaned = itemName.trim();
+    if (!cleaned) return;
+    const targetDayObj = stateRef.current.mealPlan.days[dayIndex];
+    const targetDay = targetDayObj?.day || '';
+    const avoidTitles = targetDayObj?.mealTitle ? [targetDayObj.mealTitle] : [];
+    const newRule: Omit<ExcludedRule, 'id'> =
+      mode === 'snooze'
+        ? { itemName: cleaned, mode: 'snooze', snoozeUntil: addDaysIso(7, new Date(`${todayIso}T12:00:00Z`)) }
+        : { itemName: cleaned, mode: 'never' };
+
+    if (serverMode) {
+      void runServerMutation(
+        async () => {
+          await api.createExclusion(newRule);
+          if (targetDay) {
+            await api.generateMealPlan(targetDay, avoidTitles);
+          }
+        },
+        { trackBusy: true }
+      ).catch(() => {});
+      return;
+    }
+
+    pushQueueNotice('Tag neu planen', state.preferences.recipeModel, 700);
+    setState((prev) => {
+      const low = cleaned.toLowerCase();
+      const nextRules: ExcludedRule[] = [
+        { ...newRule, id: `excl-${Date.now()}` },
+        ...prev.excludedRules.filter((r) => r.itemName.trim().toLowerCase() !== low),
+      ];
+      const days = [...prev.mealPlan.days];
+      let replanNotice: string | null =
+        mode === 'snooze'
+          ? `„${cleaned}“ für 7 Tage pausiert.`
+          : `„${cleaned}“ dauerhaft ausgeschlossen.`;
+      if (days[dayIndex]) {
+        const replacement = pickFilteredPreviewDay(dayIndex, days[dayIndex], nextRules);
+        if (replacement) {
+          days[dayIndex] = replacement;
+          replanNotice = `${replanNotice} ${days[dayIndex].day} wurde auf „${replacement.mealTitle}“ umgeplant.`;
+        } else {
+          replanNotice = `${replanNotice} Im Demo-Katalog passt kein alternatives Rezept ohne ausgeschlossene Zutaten.`;
+        }
+      }
+      const nextBase: AppState = {
+        ...prev,
+        excludedRules: nextRules,
+        mealPlan: { ...prev.mealPlan, days },
+        replanNotice,
+      };
+      if (mode === 'snooze') {
+        const learned = recordLocalTasteSignal(
+          nextBase,
+          { signalType: 'ingredient_snoozed', targetLabel: cleaned },
+          todayIso
+        );
+        return { ...nextBase, ...learned };
+      }
+      return nextBase;
+    });
+  }
+
+  async function handleAddCustomStore(payload: {
+    name: string;
+    flyerUrl: string;
+    searchQuery: string;
+  }): Promise<void> {
+    const cleanName = payload.name.trim().slice(0, 60);
+    if (cleanName.length < 2) {
+      throw new Error('Bitte einen Marktnamen mit mindestens 2 Zeichen angeben.');
+    }
+    const cleanSearch = payload.searchQuery.trim().slice(0, 120);
+    if (serverMode) {
+      await runServerMutation(async () => {
+        await api.createCustomStore({
+          name: cleanName,
+          flyerUrl: payload.flyerUrl.trim(),
+          searchQuery: cleanSearch,
+          enabled: true,
+        });
+        const existingStores = stateRef.current.preferences.selectedStores;
+        if (!existingStores.some((s) => storeMatches(s, cleanName))) {
+          await api.patchPreferences({ selectedStores: [...existingStores, cleanName] });
+        }
+      });
+      return;
+    }
+    const safeUrl = validatePreviewStoreUrl(payload.flyerUrl);
+    setState((prev) => {
+      const existingCustom = prev.customStores ?? [];
+      const matchIdx = existingCustom.findIndex((c) => c.name.trim().toLowerCase() === cleanName.toLowerCase());
+      const entry = {
+        id: matchIdx >= 0 ? existingCustom[matchIdx].id : Date.now(),
+        name: cleanName,
+        flyerUrl: safeUrl,
+        searchQuery: cleanSearch,
+        enabled: true,
+        createdAt: todayIso,
+      };
+      const nextCustom =
+        matchIdx >= 0
+          ? existingCustom.map((c, idx) => (idx === matchIdx ? entry : c))
+          : [entry, ...existingCustom];
+      const hasSelected = prev.preferences.selectedStores.some((s) => storeMatches(s, cleanName));
+      return {
+        ...prev,
+        customStores: nextCustom,
+        preferences: hasSelected
+          ? prev.preferences
+          : { ...prev.preferences, selectedStores: [...prev.preferences.selectedStores, cleanName] },
+      };
+    });
+  }
+
+  async function handleDeleteCustomStore(storeId: number, _name: string): Promise<void> {
+    if (serverMode) {
+      await runServerMutation(() => api.deleteCustomStore(storeId));
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      customStores: (prev.customStores ?? []).filter((c) => c.id !== storeId),
+    }));
+  }
+
+  function handleClearOfferPhoto(offerId: string) {
+    setState((prev) => ({
+      ...prev,
+      offers: prev.offers.map((o) => (o.id === offerId ? { ...o, imageUrl: undefined } : o)),
+    }));
+    if (serverMode) {
+      void runServerMutation(() => api.clearOfferPhoto(offerId), { refresh: false }).catch(() => {
+        void refreshServerState();
+      });
+    }
+  }
+
+  function handleChangePhotoMode(photoMode: PhotoMode) {
+    setState((prev) => ({
+      ...prev,
+      preferences: { ...prev.preferences, photoMode },
+    }));
+    if (serverMode) {
+      void runServerMutation(() => api.patchPreferences({ photoMode }), { refresh: false }).catch(() => {});
+    }
+  }
+
+  const visibleSuggestions =
+    state.preferences.adaptivePromptsEnabled === false ? [] : (state.preferenceSuggestions ?? []);
+
   return (
+    <PhotoModeContext.Provider value={state.preferences.photoMode ?? 'real_only'}>
     <div className="min-h-screen bg-[#120F14] text-[#F5EFF3]">
-      <header className="border-b border-[#F5EFF3]/10 bg-[#161119]">
-        <div className="max-w-[1320px] mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-baseline gap-3">
-            <span className="font-serif text-xl sm:text-2xl font-semibold tracking-tight text-[#F5EFF3]">
-              SparKüche
-            </span>
-            <span className="hidden md:inline text-xs text-[#A896A3]">
-              {state.preferences.city || state.preferences.locationHint}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <div
-              className="inline-flex items-center rounded-lg bg-[#120F14] p-1 border border-[#F5EFF3]/10"
-              role="group"
-              aria-label="Darstellungsmodus"
-            >
+      {viewMode === 'desktop' && (
+        <header className="border-b border-[#F5EFF3]/10 bg-[#161119]">
+          <div className="max-w-[1320px] mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-baseline gap-3">
               <button
                 type="button"
-                onClick={() => setViewMode('desktop')}
-                aria-pressed={viewMode === 'desktop'}
-                className={`h-8 px-2.5 sm:px-3 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
-                  viewMode === 'desktop'
-                    ? 'bg-[#6D214F] text-[#F5EFF3]'
-                    : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
-                }`}
+                onClick={() => handleSelectTab('home')}
+                className="font-serif text-xl sm:text-2xl font-semibold tracking-tight text-[#F5EFF3] hover:text-[#DE6B9C] transition-colors"
               >
-                <Monitor className="w-3.5 h-3.5" />
-                <span>PC-Ansicht</span>
+                SparKüche
               </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('mobile')}
-                aria-pressed={viewMode === 'mobile'}
-                className={`h-8 px-2.5 sm:px-3 rounded-md text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
-                  viewMode === 'mobile'
-                    ? 'bg-[#6D214F] text-[#F5EFF3]'
-                    : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
-                }`}
-              >
-                <Smartphone className="w-3.5 h-3.5" />
-                <span>Handy-Modus</span>
-              </button>
+              <span className="hidden md:inline text-xs text-[#A896A3]">
+                {state.preferences.city || state.preferences.locationHint}
+              </span>
             </div>
-            <button
-              type="button"
-              onClick={() => (serverMode ? void refreshServerState() : setState(loadState()))}
-              aria-label="Ansicht synchronisieren"
-              className="h-10 px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-              <span className="hidden sm:inline">Sync</span>
-            </button>
-            {serverMode && currentUser && (
+
+            <div className="flex items-center gap-2">
+              <div
+                className="inline-flex items-center rounded-lg bg-[#120F14] p-1 border border-[#F5EFF3]/10"
+                role="group"
+                aria-label="Darstellungsmodus"
+              >
+                <button
+                  type="button"
+                  onClick={() => setViewMode('desktop')}
+                  aria-pressed={true}
+                  className="h-8 px-2.5 sm:px-3 rounded-md text-xs font-medium inline-flex items-center gap-1.5 bg-[#6D214F] text-[#F5EFF3] whitespace-nowrap shrink-0"
+                >
+                  <Monitor className="w-3.5 h-3.5" />
+                  <span>PC-Ansicht</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('mobile')}
+                  aria-pressed={false}
+                  className="h-8 px-2.5 sm:px-3 rounded-md text-xs font-medium inline-flex items-center gap-1.5 text-[#CFC1CB] hover:text-[#F5EFF3] transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Smartphone className="w-3.5 h-3.5" />
+                  <span>Handy-Modus</span>
+                </button>
+              </div>
               <button
                 type="button"
-                onClick={() => void handleLogout()}
-                aria-label={`Abmelden (${currentUser.username})`}
-                className="h-10 px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#E66A6A]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5"
+                onClick={() => (serverMode ? void refreshServerState() : setState(loadState()))}
+                aria-label="Ansicht synchronisieren"
+                className="h-10 px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
-                <LogOut className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Abmelden</span>
+                <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">Sync</span>
               </button>
-            )}
+              {serverMode && currentUser && (
+                <button
+                  type="button"
+                  onClick={() => void handleLogout()}
+                  aria-label={`Abmelden (${currentUser.username})`}
+                  className="h-10 px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#E66A6A]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Abmelden</span>
+                </button>
+              )}
+            </div>
           </div>
-        </div>
 
-        {viewMode === 'desktop' && (
           <div className="max-w-[1320px] mx-auto px-4 sm:px-6 overflow-x-auto">
             <nav
               role="tablist"
@@ -768,7 +1550,7 @@ export default function App() {
                     role="tab"
                     aria-selected={selected}
                     onClick={() => handleSelectTab(tab.key)}
-                    className={`h-9 px-3 rounded-md text-xs sm:text-sm font-medium whitespace-nowrap transition-colors ${
+                    className={`h-9 px-3 rounded-md text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 transition-colors tabular-nums ${
                       selected
                         ? 'bg-[#6D214F] text-[#F5EFF3]'
                         : 'text-[#CFC1CB] hover:text-[#F5EFF3] hover:bg-[#1D1620]'
@@ -781,8 +1563,8 @@ export default function App() {
               })}
             </nav>
           </div>
-        )}
-      </header>
+        </header>
+      )}
 
       {apiError && (
         <div className="max-w-[1320px] mx-auto px-4 sm:px-6 pt-3">
@@ -816,7 +1598,7 @@ export default function App() {
         </div>
       )}
 
-      <main className="max-w-[1320px] mx-auto px-4 sm:px-6 py-6 sm:py-8">
+      <main className={viewMode === 'mobile' ? '' : 'max-w-[1320px] mx-auto px-4 sm:px-6 py-6 sm:py-8'}>
         {viewMode === 'mobile' ? (
           <MobileView
             inboxCount={state.inbox.length}
@@ -835,16 +1617,58 @@ export default function App() {
               }))
             }
             onMarkCooked={handleMarkCooked}
+            onSwitchToDesktop={() => setViewMode('desktop')}
+            onLookupBarcode={serverMode ? handleLookupBarcodeServer : undefined}
+            onAddFromBarcode={serverMode ? handleAddFromBarcodeServer : handleAddFromBarcodeLocal}
+            equipmentKeys={Object.keys(state.equipment)}
+            onIdentifyAppliance={handleIdentifyAppliance}
+            onSaveAppliance={handleSaveAppliance}
+          />
+        ) : activeTab === 'home' ? (
+          <HomeTab
+            inventory={state.inventory}
+            inbox={state.inbox}
+            shoppingList={state.shoppingList}
+            offers={state.offers}
+            mealPlan={state.mealPlan}
+            plannedRecipes={state.plannedRecipes}
+            activePlanned={activePlanned}
+            calendarDays={state.calendarDays}
+            cookedComponents={state.cookedComponents}
+            recipeCatalog={RECIPE_CATALOG}
+            excludedRules={state.excludedRules}
+            preferences={state.preferences}
+            cookingBudgetLimit={state.budgetLimits['Kochen & Grundnahrungsmittel']}
+            cookingSpent={cookingSpentCurrent}
+            cookingPacing={cookingPacing}
+            todayIso={todayIso}
+            onNavigate={handleSelectTab}
+            onSwitchToMobile={() => setViewMode('mobile')}
+            onConsumeOne={handleConsumeOneFromHome}
+            onPlanRecipe={handlePlanRecipe}
+            preferenceSuggestions={visibleSuggestions}
+            onRespondSuggestion={handleRespondSuggestion}
           />
         ) : activeTab === 'vorrat' ? (
           <InventoryTab
             items={state.inventory}
             viewStyle={state.inventoryView}
             receipts={state.receipts}
+            todayIso={todayIso}
+            selectedStores={state.preferences.selectedStores}
+            defaultOpenShelfLifeDays={state.preferences.defaultOpenShelfLifeDays}
+            customTags={state.preferences.customTags}
+            display={effectiveDisplay}
+            onChangeDisplay={handleChangeDisplay}
+            serverMode={serverMode}
             onEnrichImages={serverMode ? () => handleEnrichImages('inventory') : undefined}
             onFetchPhotoCandidates={serverMode ? handleFetchPhotoCandidates : undefined}
             onPickPhotoCandidate={serverMode ? handlePickPhotoCandidate : undefined}
             onUploadPhoto={serverMode ? handleUploadInventoryPhoto : undefined}
+            onClearPhoto={serverMode ? handleClearInventoryPhoto : undefined}
+            onListCatalog={serverMode ? handleListCatalogServer : undefined}
+            onUploadCatalogPhoto={serverMode ? handleUploadCatalogPhotoServer : undefined}
+            onDeleteCatalogEntry={serverMode ? handleDeleteCatalogEntryServer : undefined}
             onChangeView={(inventoryView) => {
               setState((prev) => ({ ...prev, inventoryView }));
               if (serverMode) {
@@ -857,10 +1681,9 @@ export default function App() {
           <InboxTab
             entries={state.inbox}
             visionModel={state.preferences.visionModel}
-            selectedStores={state.preferences.selectedStores}
-            serverMode={serverMode}
-            onUploadScanFiles={serverMode ? handleUploadScanFiles : undefined}
-            onStageScan={handleStageScan}
+            display={effectiveDisplay}
+            onChangeDisplay={handleChangeDisplay}
+            onSwitchToMobile={() => setViewMode('mobile')}
             onCommitScan={handleCommitScan}
             onDiscardScan={(id) => {
               setState((prev) => ({ ...prev, inbox: prev.inbox.filter((e) => e.id !== id) }));
@@ -874,6 +1697,14 @@ export default function App() {
             inventory={state.inventory}
             diet={state.preferences.diet}
             hasScale={Boolean(state.equipment['Küchenwaage'])}
+            cuisines={state.preferences.cuisines}
+            cookingStyles={state.preferences.cookingStyles}
+            preferredFoods={state.preferences.preferredFoods}
+            spiceLevel={state.preferences.spiceLevel}
+            equipment={state.equipment}
+            todayIso={todayIso}
+            display={effectiveDisplay}
+            onChangeDisplay={handleChangeDisplay}
             excludedRules={state.excludedRules}
             plannedRecipes={state.plannedRecipes}
             cookedRecipes={state.cookedRecipes}
@@ -928,24 +1759,57 @@ export default function App() {
                   }
                 : undefined
             }
+            onVerifyRecipe={
+              serverMode
+                ? async (title) => {
+                    const res = await api.verifyRecipe(title);
+                    return Array.isArray(res.results) ? res.results : [];
+                  }
+                : undefined
+            }
+            onAddExclusion={handleAddExclusion}
+            onRemoveExclusion={handleDeleteExclusion}
+            onLikeDish={(title, cuisine) =>
+              emitTasteSignal({ signalType: 'dish_liked', targetLabel: title, cuisine })
+            }
+            preferenceSuggestions={visibleSuggestions}
+            onRespondSuggestion={handleRespondSuggestion}
           />
         ) : activeTab === 'angebote' ? (
           <OffersTab
             offers={state.offers}
+            customStores={state.customStores ?? []}
+            lastFetchReport={state.lastOfferFetchReport ?? null}
+            photoMode={state.preferences.photoMode ?? 'real_only'}
+            onChangePhotoMode={handleChangePhotoMode}
             locationHint={state.preferences.locationHint}
             selectedStores={state.preferences.selectedStores}
             includeSnacks={state.preferences.includeSnacksInOffers}
             includeNonFood={state.preferences.includeNonFoodInOffers}
+            todayIso={todayIso}
+            display={effectiveDisplay}
+            onChangeDisplay={handleChangeDisplay}
+            onClearOfferPhoto={handleClearOfferPhoto}
+            onAddCustomStore={handleAddCustomStore}
+            onDeleteCustomStore={handleDeleteCustomStore}
             onEnrichImages={serverMode ? () => handleEnrichImages('offers') : undefined}
             onFetchWeeklyOffers={
               serverMode
-                ? async (storeFilter) => {
+                ? async (storeFilter, opts) => {
+                    const storesArg = opts?.fetchAllCatalog
+                      ? opts.allStoreNames
+                      : storeFilter === 'Alle'
+                        ? undefined
+                        : [storeFilter];
                     await runServerMutation(
-                      () =>
-                        api.fetchWeeklyOffers(storeFilter === 'Alle' ? undefined : [storeFilter], {
+                      async () => {
+                        const report = await api.fetchWeeklyOffers(storesArg, {
                           includeSnacks: stateRef.current.preferences.includeSnacksInOffers,
                           includeNonFood: stateRef.current.preferences.includeNonFoodInOffers,
-                        }),
+                          fetchAllCatalog: Boolean(opts?.fetchAllCatalog),
+                        });
+                        setState((prev) => ({ ...prev, lastOfferFetchReport: report }));
+                      },
                       { trackBusy: true }
                     );
                   }
@@ -986,6 +1850,9 @@ export default function App() {
                   []
                 ),
               }));
+              if (!stateRef.current.preferences.selectedStores.some((s) => storeMatches(s, offer.store))) {
+                emitTasteSignal({ signalType: 'store_shopped', targetLabel: offer.store });
+              }
               if (serverMode) {
                 void runServerMutation(() =>
                   api.createShoppingItem({
@@ -1030,6 +1897,10 @@ export default function App() {
             shoppingList={state.shoppingList}
             offers={state.offers}
             selectedStores={state.preferences.selectedStores}
+            calendarDays={state.calendarDays}
+            onOpenCalendar={() => handleSelectTab('kalender')}
+            display={effectiveDisplay}
+            onChangeDisplay={handleChangeDisplay}
             pendingActions={pendingShopping}
             replanNotice={state.replanNotice}
             onSwapShoppingOffer={handleSwapShoppingOffer}
@@ -1047,35 +1918,74 @@ export default function App() {
                 return { ...prev, mealPlan: { ...prev.mealPlan, days: rotated } };
               });
             }}
-            onReplanDay={(dayIdx) => {
-              const targetDay = state.mealPlan.days[dayIdx]?.day || '';
+            excludedRules={state.excludedRules}
+            onAddExclusion={handleAddExclusion}
+            onRemoveExclusion={handleDeleteExclusion}
+            onExcludeAndReplanDay={handleExcludeAndReplanDay}
+            preferenceSuggestions={visibleSuggestions}
+            onRespondSuggestion={handleRespondSuggestion}
+            onReplanDay={(dayIdx, extraAvoidTitle) => {
+              const targetDayObj = stateRef.current.mealPlan.days[dayIdx];
+              const targetDay = targetDayObj?.day || '';
+              const swappedTitle = extraAvoidTitle || targetDayObj?.mealTitle || '';
+              const avoidTitles = Array.from(
+                new Set([targetDayObj?.mealTitle || '', extraAvoidTitle || ''].filter(Boolean))
+              );
+              if (swappedTitle) {
+                emitTasteSignal({ signalType: 'dish_swapped', targetLabel: swappedTitle });
+              }
               if (serverMode) {
-                void runServerMutation(() => api.generateMealPlan(targetDay), { trackBusy: true }).catch(() => {});
+                void runServerMutation(() => api.generateMealPlan(targetDay, avoidTitles), {
+                  trackBusy: true,
+                }).catch(() => {});
                 return;
               }
               pushQueueNotice('Tag neu planen', state.preferences.recipeModel, 800);
               setState((prev) => {
                 const days = [...prev.mealPlan.days];
-                const alt = RECIPE_CATALOG[(dayIdx + Math.floor(Date.now() / 1000)) % RECIPE_CATALOG.length];
-                days[dayIdx] = {
-                  ...days[dayIdx],
-                  mealTitle: alt.title,
-                  prepTime: alt.prepTime,
-                  estimatedCostEur: alt.estimatedExtraCostEur,
-                  storeHint: alt.missingIngredients.length === 0 ? 'Vorrat' : 'Penny',
-                  usedFromPantry: alt.usedIngredients.slice(0, 3),
-                  buyItems: alt.missingIngredients,
-                };
+                const cur = days[dayIdx];
+                if (!cur) return prev;
+                const replacement = pickFilteredPreviewDay(dayIdx, cur, prev.excludedRules, extraAvoidTitle);
+                if (!replacement) {
+                  return {
+                    ...prev,
+                    replanNotice:
+                      'Im Demo-Katalog gibt es derzeit kein weiteres Rezept ohne deine ausgeschlossenen Zutaten.',
+                  };
+                }
+                days[dayIdx] = replacement;
                 return { ...prev, mealPlan: { ...prev.mealPlan, days } };
               });
             }}
-            onAddShoppingItem={(item, store) => {
+            onAddShoppingItem={(item, store, extra) => {
               setState((prev) => ({
                 ...prev,
-                shoppingList: mergeShoppingItems(prev.shoppingList, [{ item, store }], []),
+                shoppingList: mergeShoppingItems(
+                  prev.shoppingList,
+                  [
+                    {
+                      item,
+                      store,
+                      category: extra?.category,
+                      priority: extra?.priority,
+                      note: extra?.note,
+                      offerPrice: extra?.offerPrice,
+                    },
+                  ],
+                  []
+                ),
               }));
               if (serverMode) {
-                void runServerMutation(() => api.createShoppingItem({ item, store })).catch(() => {});
+                void runServerMutation(() =>
+                  api.createShoppingItem({
+                    item,
+                    store,
+                    category: extra?.category,
+                    offerPrice: extra?.offerPrice,
+                    priority: extra?.priority,
+                    note: extra?.note,
+                  })
+                ).catch(() => {});
               }
             }}
             onToggleChecked={handleToggleShopping}
@@ -1093,11 +2003,63 @@ export default function App() {
               }
             }}
           />
+        ) : activeTab === 'kalender' ? (
+          <CalendarTab
+            todayIso={todayIso}
+            serverMode={serverMode}
+            calendarDays={state.calendarDays}
+            cookedComponents={state.cookedComponents}
+            mealPlan={state.mealPlan}
+            offers={state.offers}
+            preferences={state.preferences}
+            monthlyCookingRemaining={cookingPacing.monthRemaining}
+            onSaveDay={handleSaveCalendarDay}
+            onDeleteDay={handleDeleteCalendarDay}
+            onCreateComponent={handleCreateCookedComponent}
+            onUpdateComponent={handleUpdateCookedComponent}
+            onDeleteComponent={handleDeleteCookedComponent}
+            onAddOfferToShopping={(offer, note) => {
+              const label = offer.unit ? `${offer.product} (${offer.unit})` : offer.product;
+              setState((prev) => ({
+                ...prev,
+                shoppingList: mergeShoppingItems(
+                  prev.shoppingList,
+                  [
+                    {
+                      item: label,
+                      store: offer.store,
+                      category: 'Trocken & Konserven',
+                      offerPrice: offer.price,
+                      note,
+                    },
+                  ],
+                  []
+                ),
+              }));
+              if (serverMode) {
+                void runServerMutation(() =>
+                  api.createShoppingItem({
+                    item: label,
+                    store: offer.store,
+                    offerStore: offer.store,
+                    offerPrice: offer.price,
+                    note,
+                  })
+                ).catch(() => {});
+              }
+            }}
+            onLoadFeedToken={serverMode ? () => api.getCalendarToken() : undefined}
+            onRotateFeedToken={serverMode ? () => api.rotateCalendarToken() : undefined}
+          />
         ) : activeTab === 'budget' ? (
           <BudgetTab
             limits={state.budgetLimits}
             expenses={state.expenses}
             receipts={state.receipts}
+            todayIso={todayIso}
+            selectedStores={state.preferences.selectedStores}
+            display={effectiveDisplay}
+            onChangeDisplay={handleChangeDisplay}
             defaultMonth={activeMonth}
             onUpdateLimit={(cat, val) => {
               setState((prev) => ({
@@ -1132,7 +2094,10 @@ export default function App() {
           <SettingsTab
             preferences={state.preferences}
             equipment={state.equipment}
+            appliances={state.appliances}
             excludedRules={state.excludedRules}
+            onDeleteAppliance={handleDeleteAppliance}
+            onSwitchToMobile={() => setViewMode('mobile')}
             serverMode={serverMode}
             currentUser={currentUser}
             onUpdatePreferences={(patch) => {
@@ -1173,25 +2138,9 @@ export default function App() {
                 void runServerMutation(() => api.setEquipment(name, nextVal), { refresh: false }).catch(() => {});
               }
             }}
-            onAddExcluded={(rule) => {
-              if (serverMode) {
-                void runServerMutation(() => api.createExclusion(rule)).catch(() => {});
-                return;
-              }
-              setState((prev) => ({
-                ...prev,
-                excludedRules: [...prev.excludedRules, { ...rule, id: `excl-${Date.now()}` }],
-              }));
-            }}
-            onDeleteExcluded={(id) => {
-              setState((prev) => ({
-                ...prev,
-                excludedRules: prev.excludedRules.filter((r) => r.id !== id),
-              }));
-              if (serverMode) {
-                void runServerMutation(() => api.deleteExclusion(id)).catch(() => {});
-              }
-            }}
+            onAddExcluded={handleAddExclusion}
+            onDeleteExcluded={handleDeleteExclusion}
+            onResetTasteMemory={handleResetTasteMemory}
             onResetDemoData={() => {
               window.localStorage.removeItem(STORAGE_KEY);
               setState(createInitialState());
@@ -1201,5 +2150,6 @@ export default function App() {
         )}
       </main>
     </div>
+    </PhotoModeContext.Provider>
   );
 }

@@ -8,6 +8,7 @@ import {
   buildPhotoCandidatesForQuery,
   calculateBudgetPacing,
   calculateShoppingCostSummary,
+  computeDiscountPercent,
   computeNormalizedUnitPrice,
   deductNumericAmount,
   deriveOfferCategory,
@@ -25,6 +26,14 @@ import {
   storeMatches,
 } from './domain';
 import { createInitialState, RECIPE_CATALOG, REFERENCE_TODAY_ISO } from './seedData';
+import {
+  addSealedPacks,
+  computeStockMetrics,
+  consumeOpenUnit,
+  deductFromStock,
+  openSealedPack,
+} from './stock';
+import type { InventoryItem } from './types';
 
 test('parseGermanFloat parses Euro amounts with commas and thousand separators', () => {
   assert.equal(parseGermanFloat('1,99 €'), 1.99);
@@ -221,6 +230,38 @@ test('resolveProductPhotoUrl distinguishes tubes, cans, jars, bottles, cartons, 
   const cands = buildPhotoCandidatesForQuery('San Fabio Tomatenmark');
   assert.equal(cands[0].imageUrl, '/product-photos/tomato_paste_tube.jpg');
   assert.ok(cands.some((c) => c.imageUrl === '/product-photos/tomato_paste_can.jpg' && c.containerConflict));
+
+  const expandedCases: Array<[string, string]> = [
+    ['Nongshim Shin Ramyun', '/product-photos/ramen_pack.jpg'],
+    ['Reisnudeln Pad Thai', '/product-photos/rice_noodles_bag.jpg'],
+    ['Udon Nudeln frisch', '/product-photos/udon_noodles_pack.jpg'],
+    ['Bibigo Gyoza Gemüse', '/product-photos/gyoza_bag.jpg'],
+    ['Flying Goose Sriracha', '/product-photos/sriracha_bottle.jpg'],
+    ['Geröstetes Sesamöl', '/product-photos/sesame_oil_bottle.jpg'],
+    ['Squid Fischsauce', '/product-photos/fish_sauce_bottle.jpg'],
+    ['Mizkan Reisessig', '/product-photos/rice_vinegar_bottle.jpg'],
+    ['Sempio Gochujang', '/product-photos/gochujang_tub.jpg'],
+    ['Hikari Miso Paste', '/product-photos/miso_paste_tub.jpg'],
+    ['Mae Ploy Rote Currypaste', '/product-photos/curry_paste_jar.jpg'],
+    ['Jongga Mat Kimchi', '/product-photos/kimchi_jar.jpg'],
+    ['Frischer Pak Choi', '/product-photos/bok_choy_fresh.jpg'],
+    ['Bio Ingwer', '/product-photos/ginger_fresh.jpg'],
+    ['Nori Algenblätter', '/product-photos/nori_sheets_pack.jpg'],
+    ['Panko Paniermehl', '/product-photos/panko_bag.jpg'],
+    ['Pesto alla Genovese', '/product-photos/pesto_jar.jpg'],
+    ['Langnese Blütenhonig', '/product-photos/honey_jar.jpg'],
+    ['Schwartau Erdbeer Marmelade', '/product-photos/jam_jar.jpg'],
+    ['Kölln Haferflocken zart', '/product-photos/oats_bag.jpg'],
+    ['Weihenstephan Vollmilch 3,5%', '/product-photos/milk_carton.jpg'],
+    ['Kewpie Mayonnaise', '/product-photos/mayo_tube.jpg'],
+    ['Weizen Tortilla Wraps', '/product-photos/tortilla_wraps_pack.jpg'],
+    ['Bio Zitronen', '/product-photos/lemon_fresh.jpg'],
+  ];
+  for (const [label, expected] of expandedCases) {
+    assert.equal(resolveProductPhotoUrl(label), expected, `Photo mismatch for ${label}`);
+    const diskPath = join(process.cwd(), 'public', expected.replace(/^\//, ''));
+    assert.ok(existsSync(diskPath), `Missing studio photo file: ${diskPath}`);
+  }
 });
 
 test('every seed inventory item and offer resolves to an existing local studio photo file', () => {
@@ -236,5 +277,85 @@ test('every seed inventory item and offer resolves to an existing local studio p
     assert.ok(existsSync(diskPath), `Missing studio photo for offer "${offer.product}": ${url}`);
   }
 });
+
+test('storeMatches handles Go Asia, organic chains, and distinguishes Netto variants', () => {
+  assert.equal(storeMatches('Go Asia', 'goasia'), true);
+  assert.equal(storeMatches('Go-Asia Supermarkt', 'Go Asia'), true);
+  assert.equal(storeMatches("Denn's", "Denn's Biomarkt"), true);
+  assert.equal(storeMatches('Vinh Loi Asiamarkt', 'Vinh-Loi'), true);
+  assert.equal(storeMatches('Netto', 'Netto Marken-Discount'), true);
+  assert.equal(storeMatches('Netto', 'Netto (Scottie)'), true);
+  assert.equal(storeMatches('Netto (Scottie)', 'Netto Marken-Discount'), false);
+  assert.equal(computeDiscountPercent(1.99, 2.99), 33);
+  assert.equal(computeDiscountPercent(2.99, 2.99), 0);
+  assert.equal(computeDiscountPercent(2.99), 0);
+});
+
+test('multi-pack stock tracks sealed and opened packs independently with FIFO cascading deduction', () => {
+  const base: InventoryItem = {
+    id: 'inv-test-rice',
+    name: 'Jasminreis',
+    quantity: 3,
+    amount: '500 g',
+    category: 'Asia / Spezial',
+    status: 'Vorrat (haltbar)',
+    shelfLifeDays: 180,
+    expiresAt: '2027-06-09',
+    iconKey: 'rice_grain',
+    photoVerified: true,
+    addedAt: REFERENCE_TODAY_ISO,
+  };
+
+  // Opening 1 of 3 sealed 500 g packs leaves 2 sealed + 1 open without losing sealed expiry
+  const opened = openSealedPack(base, REFERENCE_TODAY_ISO, {
+    remainingAmount: 300,
+    shelfLifeAfterOpenDays: 30,
+  });
+  assert.equal(opened.stock?.sealedCount, 2);
+  assert.equal(opened.stock?.openUnits.length, 1);
+  assert.equal(opened.stock?.openUnits[0].remainingAmount, 300);
+  assert.equal(opened.expiresAt, '2027-06-09');
+  assert.equal(opened.stock?.openUnits[0].expiresAt, '2027-01-10');
+
+  const m1 = computeStockMetrics(opened);
+  assert.equal(m1.sealedCount, 2);
+  assert.equal(m1.openCount, 1);
+  assert.equal(m1.totalMassG, 1300);
+  assert.equal(m1.sortableTotalAmount, 1300);
+
+  // Adding a sealed pack leaves the opened pack untouched
+  const restocked = addSealedPacks(opened, 1, REFERENCE_TODAY_ISO);
+  assert.ok(restocked);
+  assert.equal(restocked.stock?.sealedCount, 3);
+  assert.equal(restocked.stock?.openUnits.length, 1);
+
+  // Deducting 450 g drains the 300 g open pack first and cracks open 1 sealed pack to 350 g
+  const cascaded = deductFromStock(opened, 450, 'g', REFERENCE_TODAY_ISO);
+  assert.equal(cascaded.applied, true);
+  assert.equal(cascaded.openedNewPacks, 1);
+  assert.ok(cascaded.item);
+  assert.equal(cascaded.item.stock?.sealedCount, 1);
+  assert.equal(cascaded.item.stock?.openUnits.length, 1);
+  assert.equal(cascaded.item.stock?.openUnits[0].remainingAmount, 350);
+
+  // Finishing just the open pack keeps the remaining 1 sealed pack intact
+  const afterFinish = consumeOpenUnit(
+    cascaded.item,
+    cascaded.item.stock!.openUnits[0].id,
+    REFERENCE_TODAY_ISO
+  );
+  assert.ok(afterFinish);
+  assert.equal(afterFinish.stock?.sealedCount, 1);
+  assert.equal(afterFinish.stock?.openUnits.length, 0);
+});
+
+test('seed data includes active Go Asia sale offers and selects Go Asia by default', () => {
+  const state = createInitialState();
+  assert.ok(state.preferences.selectedStores.includes('Go Asia'));
+  const goAsiaOffers = state.offers.filter((o) => storeMatches(o.store, 'Go Asia'));
+  assert.ok(goAsiaOffers.length >= 6);
+  assert.ok(goAsiaOffers.some((o) => computeDiscountPercent(o.price, o.originalPrice) > 0));
+});
+
 
 

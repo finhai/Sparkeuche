@@ -1,0 +1,689 @@
+import { storeMatches } from './domain';
+import type {
+  ApplianceIdentifyResult,
+  CalendarDayEntry,
+  CalendarDayMode,
+  ComponentKind,
+  ComponentStorage,
+  CookedComponent,
+  CookingRhythm,
+  LlmPowerProfile,
+  MealPlan,
+  StockUpStrategy,
+  StorageContainer,
+  StorageProfile,
+  StorageTier,
+  WeeklyOffer,
+} from './types';
+
+export const DEFAULT_CONTAINERS: StorageContainer[] = [
+  {
+    id: 'tupper-500',
+    label: 'Tupperware 500 ml',
+    volumeMl: 500,
+    count: 8,
+    freezerSafe: true,
+    microwaveSafe: true,
+    leakProof: true,
+    ovenSafe: false,
+  },
+];
+
+export const DEFAULT_STORAGE_PROFILE: StorageProfile = {
+  dry: 'large',
+  fridge: 'medium',
+  freezer: 'tiny',
+  fridgeMaxBoxes: 8,
+  freezerMaxBoxes: 3,
+};
+
+export const DEFAULT_STOCK_UP_STRATEGY: StockUpStrategy = {
+  mode: 'aggressive_dry',
+  monthlyReservePercent: 30,
+  minDryDiscountPercent: 20,
+  minFreshDiscountPercent: 35,
+};
+
+export const DEFAULT_LLM_POWER_PROFILE: LlmPowerProfile = {
+  mode: 'balanced',
+  maxThreads: 4,
+  cooldownSeconds: 2,
+  maxPromptTokens: 2800,
+  batchSameModel: true,
+};
+
+export const CONTAINER_PRESETS: Array<{ label: string; volumeMl: number }> = [
+  { label: 'Kleine Soßenbox (250 ml)', volumeMl: 250 },
+  { label: 'Tupperware Standard (500 ml)', volumeMl: 500 },
+  { label: 'Mittel / Beilage (600 ml)', volumeMl: 600 },
+  { label: 'Einzelportion Mahlzeit (900 ml)', volumeMl: 900 },
+  { label: 'Volle Mahlzeitbox (1.000 ml)', volumeMl: 1000 },
+  { label: 'Große Vorratsbox (1.800 ml)', volumeMl: 1800 },
+];
+
+export const STORAGE_TIER_LABELS: Record<StorageTier, string> = {
+  tiny: 'Sehr klein',
+  small: 'Klein',
+  medium: 'Mittel',
+  large: 'Groß',
+};
+
+export const COOKING_RHYTHM_LABELS: Record<CookingRhythm, { label: string; hint: string }> = {
+  batch: {
+    label: 'Batch-Cooking (Vorkochen)',
+    hint: 'Soßen & Basen in größerer Menge kochen und frisch mit Nudeln/Reis kombinieren.',
+  },
+  mixed: {
+    label: 'Gemischt',
+    hint: '1–2 Vorkoch-Tage plus frische schnelle Gerichte unter der Woche.',
+  },
+  fresh: {
+    label: 'Meist frisch kochen',
+    hint: 'Täglich passende Einzelportionen ohne viele Dosen im Kühlschrank.',
+  },
+  quick: {
+    label: 'Möglichst schnell',
+    hint: 'Kurze Küche unter 20 Minuten und einfache Kombinationen.',
+  },
+};
+
+export const CALENDAR_DAY_MODES: Array<{
+  mode: CalendarDayMode;
+  label: string;
+  shortLabel: string;
+  hint: string;
+  defaultSkipStorage: boolean;
+  toneClass: string;
+}> = [
+  {
+    mode: 'normal',
+    label: 'Normal kochen',
+    shortLabel: 'Kochen',
+    hint: 'Alltagsgerecht frisch kochen.',
+    defaultSkipStorage: false,
+    toneClass: 'text-[#CFC1CB]',
+  },
+  {
+    mode: 'batch',
+    label: 'Batch-Tag (Vorkochen)',
+    shortLabel: 'Batch',
+    hint: 'Größere Menge Soße, Curry oder Eintopf für 500-ml-Dosen vorkochen.',
+    defaultSkipStorage: false,
+    toneClass: 'text-[#DE6B9C]',
+  },
+  {
+    mode: 'quick_reheat',
+    label: 'Schnell / Aufwärmen',
+    shortLabel: 'Schnell',
+    hint: 'Wenig Zeit — vorgekochte Soße erwärmen und Nudeln/Reis frisch kochen.',
+    defaultSkipStorage: false,
+    toneClass: 'text-[#6EC494]',
+  },
+  {
+    mode: 'guests',
+    label: 'Für mehrere Personen',
+    shortLabel: 'Gäste',
+    hint: 'Portionszahl für diesen Tag hochsetzen (frisch oder aus Vorrat).',
+    defaultSkipStorage: false,
+    toneClass: 'text-[#E4B45C]',
+  },
+  {
+    mode: 'shopping',
+    label: 'Einkaufstag',
+    shortLabel: 'Einkauf',
+    hint: 'Gezielter Einkauf nach Wochenangeboten und Liste.',
+    defaultSkipStorage: false,
+    toneClass: 'text-[#90C2F0]',
+  },
+  {
+    mode: 'empty_fridge',
+    label: 'Reste aufbrauchen',
+    shortLabel: 'Reste',
+    hint: 'Kritische und geöffnete Artikel gezielt leeren.',
+    defaultSkipStorage: false,
+    toneClass: 'text-[#E4B45C]',
+  },
+  {
+    mode: 'away',
+    label: 'Kein Kochen / Weg',
+    shortLabel: 'Frei / Weg',
+    hint: 'Nichts aus dem Vorrat einplanen und nicht kochen.',
+    defaultSkipStorage: true,
+    toneClass: 'text-[#A896A3]',
+  },
+  {
+    mode: 'eating_out',
+    label: 'Auswärts / Bestellen',
+    shortLabel: 'Auswärts',
+    hint: 'Kein Verbrauch aus dem Vorrat an diesem Tag.',
+    defaultSkipStorage: true,
+    toneClass: 'text-[#A896A3]',
+  },
+];
+
+export const COMPONENT_KIND_DEFAULTS: Record<
+  ComponentKind,
+  { label: string; volumePerPortionMl: number; fridgeDays: number; freezerDays: number; bases: string[] }
+> = {
+  sauce: {
+    label: 'Soße',
+    volumePerPortionMl: 200,
+    fridgeDays: 4,
+    freezerDays: 90,
+    bases: ['Frische Spaghetti', 'Penne / Fusilli', 'Jasminreis', 'Gnocchi'],
+  },
+  curry: {
+    label: 'Curry / Pfannenbasis',
+    volumePerPortionMl: 240,
+    fridgeDays: 4,
+    freezerDays: 75,
+    bases: ['Jasminreis', 'Udon-Nudeln', 'Fladenbrot / Naan'],
+  },
+  soup: {
+    label: 'Suppe / Eintopf',
+    volumePerPortionMl: 380,
+    fridgeDays: 4,
+    freezerDays: 90,
+    bases: ['Aufbackbrot / Toast', 'Reis als Einlage'],
+  },
+  protein: {
+    label: 'Mariniertes / Protein',
+    volumePerPortionMl: 180,
+    fridgeDays: 3,
+    freezerDays: 60,
+    bases: ['Reis & Gemüse', 'Wrap', 'Ramen-Topping'],
+  },
+  base: {
+    label: 'Beilage (vorgegart)',
+    volumePerPortionMl: 220,
+    fridgeDays: 3,
+    freezerDays: 45,
+    bases: ['Bratreis / Pfanne', 'Soße aus Vorrat'],
+  },
+  meal: {
+    label: 'Fertiges Gericht',
+    volumePerPortionMl: 450,
+    fridgeDays: 3,
+    freezerDays: 60,
+    bases: ['Frischer Salat / Topping'],
+  },
+  other: {
+    label: 'Sonstiges',
+    volumePerPortionMl: 250,
+    fridgeDays: 3,
+    freezerDays: 60,
+    bases: ['Nach Wahl'],
+  },
+};
+
+export function getDayModeMeta(mode: CalendarDayMode) {
+  return CALENDAR_DAY_MODES.find((m) => m.mode === mode) ?? CALENDAR_DAY_MODES[0];
+}
+
+/**
+ * Computes usable fill volume (80% for freezer liquids to leave expansion headroom,
+ * 92% for fridge/pantry storage) and required container count.
+ */
+export function calculateRequiredContainers(
+  portions: number,
+  volumePerPortionMl: number,
+  containerVolumeMl: number,
+  storage: ComponentStorage
+): { totalMl: number; usablePerBoxMl: number; boxesNeeded: number; portionsPerBox: number } {
+  const safePortions = Math.max(0, portions);
+  const safePerPortion = Math.max(50, volumePerPortionMl);
+  const safeBox = Math.max(100, containerVolumeMl);
+  const fillFactor = storage === 'freezer' ? 0.8 : 0.92;
+  const usablePerBoxMl = Math.round(safeBox * fillFactor);
+  const totalMl = Math.round(safePortions * safePerPortion);
+  const boxesNeeded = totalMl === 0 ? 0 : Math.max(1, Math.ceil(totalMl / usablePerBoxMl));
+  const portionsPerBox = Math.max(0.5, Math.round((usablePerBoxMl / safePerPortion) * 2) / 2);
+  return { totalMl, usablePerBoxMl, boxesNeeded, portionsPerBox };
+}
+
+export function summarizeContainerUsage(
+  containers: StorageContainer[],
+  components: CookedComponent[],
+  storageProfile: StorageProfile
+) {
+  const active = components.filter((c) => c.portionsRemaining > 0);
+  const totalOwned = containers.reduce((sum, c) => sum + Math.max(0, c.count), 0);
+  const fridgeUsed = active
+    .filter((c) => c.storage === 'fridge')
+    .reduce((sum, c) => sum + Math.max(0, c.containerCount), 0);
+  const freezerUsed = active
+    .filter((c) => c.storage === 'freezer')
+    .reduce((sum, c) => sum + Math.max(0, c.containerCount), 0);
+  const pantryUsed = active
+    .filter((c) => c.storage === 'pantry')
+    .reduce((sum, c) => sum + Math.max(0, c.containerCount), 0);
+  const totalUsed = fridgeUsed + freezerUsed + pantryUsed;
+  const totalFree = Math.max(0, totalOwned - totalUsed);
+  const primaryVolumeMl = containers[0]?.volumeMl ?? 500;
+  return {
+    totalOwned,
+    totalUsed,
+    totalFree,
+    fridgeUsed,
+    fridgeFree: Math.max(0, storageProfile.fridgeMaxBoxes - fridgeUsed),
+    fridgeMax: storageProfile.fridgeMaxBoxes,
+    freezerUsed,
+    freezerFree: Math.max(0, storageProfile.freezerMaxBoxes - freezerUsed),
+    freezerMax: storageProfile.freezerMaxBoxes,
+    pantryUsed,
+    primaryVolumeMl,
+  };
+}
+
+export function addDaysIso(baseIso: string, deltaDays: number): string {
+  const parsed = new Date(`${baseIso.slice(0, 10)}T12:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) return baseIso;
+  parsed.setUTCDate(parsed.getUTCDate() + deltaDays);
+  return parsed.toISOString().slice(0, 10);
+}
+
+export function startOfWeekIso(refIso: string): string {
+  const parsed = new Date(`${refIso.slice(0, 10)}T12:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) return refIso;
+  const day = parsed.getUTCDay(); // 0=Sun, 1=Mon
+  const diff = day === 0 ? -6 : 1 - day;
+  parsed.setUTCDate(parsed.getUTCDate() + diff);
+  return parsed.toISOString().slice(0, 10);
+}
+
+export interface ThawReminder {
+  thawOnIso: string;
+  eatOnIso: string;
+  component: CookedComponent;
+  dayEntry: CalendarDayEntry;
+}
+
+export function collectThawReminders(
+  calendarDays: CalendarDayEntry[],
+  components: CookedComponent[],
+  todayIso: string,
+  lookaheadDays = 3
+): ThawReminder[] {
+  const compById = new Map(components.map((c) => [c.id, c]));
+  const maxIso = addDaysIso(todayIso, lookaheadDays);
+  const reminders: ThawReminder[] = [];
+  for (const day of calendarDays) {
+    if (!day.componentId || day.skipStorageConsumption) continue;
+    const comp = compById.get(day.componentId);
+    if (!comp || comp.storage !== 'freezer' || comp.portionsRemaining <= 0) continue;
+    const thawOnIso = addDaysIso(day.dateIso, -1);
+    if (day.dateIso >= todayIso && thawOnIso <= maxIso && (day.needsThawReminder ?? true)) {
+      reminders.push({ thawOnIso, eatOnIso: day.dateIso, component: comp, dayEntry: day });
+    }
+  }
+  return reminders.sort((a, b) => a.thawOnIso.localeCompare(b.thawOnIso));
+}
+
+const DRY_STAPLE_RE =
+  /(reis|pasta|spaghetti|nudel|ramen|udon|soba|linse|bohne|kichererbse|dose|passata|tomatenmark|kokosmilch|mehl|haferflocken|öl|olivenöl|sesamöl|chiliöl|sojasauce|sojasoße|sriracha|teriyaki|essig|gewürz|currypaste|miso|gochujang|erdnussbutter|kaffee|tee|brühe|zucker|salz|thunfisch|pesto|glas|konserve|wrap|knäckebrot)/i;
+
+const FROZEN_OFFER_RE = /(tiefkühl|\btk\b|gyoza|dumpling|edamame|pizza|spinat.*tk|tk.*|beeren.*tk|gefroren)/i;
+
+export interface TriagedStockOffer {
+  offer: WeeklyOffer;
+  bucket: 'dry_stockup' | 'fresh_steal';
+  discountPct: number;
+  reason: string;
+}
+
+export function triageStockUpOffers(
+  offers: WeeklyOffer[],
+  selectedStores: string[],
+  storage: StorageProfile,
+  strategy: StockUpStrategy
+): { dryDeals: TriagedStockOffer[]; freshSteals: TriagedStockOffer[] } {
+  if (strategy.mode === 'off') return { dryDeals: [], freshSteals: [] };
+  const dryCap = storage.dry === 'large' ? 6 : storage.dry === 'medium' ? 4 : 2;
+  const freshCap = storage.fridge === 'small' && storage.freezer === 'tiny' ? 2 : 4;
+  const minDry =
+    strategy.mode === 'aggressive_dry'
+      ? Math.max(10, strategy.minDryDiscountPercent - 5)
+      : strategy.minDryDiscountPercent;
+  const minFresh = strategy.minFreshDiscountPercent;
+
+  const dryDeals: TriagedStockOffer[] = [];
+  const freshSteals: TriagedStockOffer[] = [];
+
+  for (const offer of offers) {
+    if (offer.offerCategory !== 'Kochen') continue;
+    if (selectedStores.length > 0 && !selectedStores.some((s) => storeMatches(offer.store, s))) continue;
+    const discountPct =
+      offer.originalPrice && offer.originalPrice > offer.price
+        ? Math.round(((offer.originalPrice - offer.price) / offer.originalPrice) * 100)
+        : 0;
+    const text = `${offer.product} ${offer.unit} ${offer.note ?? ''} ${(offer.tags ?? []).join(' ')}`;
+    const isFrozen = FROZEN_OFFER_RE.test(text);
+    const isDry = !isFrozen && DRY_STAPLE_RE.test(text);
+
+    if (isDry && (discountPct >= minDry || (strategy.mode === 'aggressive_dry' && offer.price <= 1.79 && /sale|aktion|knüller/i.test(offer.saleLabel ?? '')))) {
+      dryDeals.push({
+        offer,
+        bucket: 'dry_stockup',
+        discountPct,
+        reason: discountPct > 0 ? `−${discountPct}% · lange haltbar im Trockenvorrat` : 'Günstiger Grundvorrat',
+      });
+    } else if (!isDry) {
+      if (isFrozen && storage.freezer === 'tiny' && discountPct < minFresh + 10) continue;
+      if (discountPct >= minFresh) {
+        freshSteals.push({
+          offer,
+          bucket: 'fresh_steal',
+          discountPct,
+          reason: isFrozen
+            ? `−${discountPct}% · nur falls Platz im kleinen Gefrierfach`
+            : `−${discountPct}% · starker Frische-Deal (zeitnah kochen)`,
+        });
+      }
+    }
+  }
+
+  dryDeals.sort((a, b) => b.discountPct - a.discountPct || a.offer.price - b.offer.price);
+  freshSteals.sort((a, b) => b.discountPct - a.discountPct || a.offer.price - b.offer.price);
+  return {
+    dryDeals: dryDeals.slice(0, dryCap),
+    freshSteals: freshSteals.slice(0, freshCap),
+  };
+}
+
+/**
+ * Scales a German ingredient amount string (e.g. "220 g", "1,5 EL", "2 Stk.")
+ * linearly from recipe base servings to the requested target servings.
+ */
+export function scaleAmountText(amountText: string, baseServings: number, targetServings: number): string {
+  const from = Math.max(1, baseServings || 1);
+  const to = Math.max(1, targetServings || 1);
+  if (from === to) return amountText;
+  const ratio = to / from;
+  return amountText.replace(/(\d+(?:[.,]\d+)?)/g, (raw) => {
+    const val = Number.parseFloat(raw.replace(',', '.'));
+    if (!Number.isFinite(val)) return raw;
+    const scaled = val * ratio;
+    const rounded = scaled >= 20 ? Math.round(scaled / 5) * 5 : Math.round(scaled * 2) / 2;
+    const finalNum = rounded <= 0 ? Math.round(scaled * 10) / 10 : rounded;
+    return Number.isInteger(finalNum) ? String(finalNum) : String(finalNum).replace('.', ',');
+  });
+}
+
+function escapeIcsText(value: string): string {
+  const cleaned = (value || '').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ' ');
+  return cleaned
+    .replace(/\\/g, '\\\\')
+    .replace(/\r\n|\r|\n/g, '\\n')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,');
+}
+
+function formatIcsDateCompact(iso: string): string {
+  return iso.slice(0, 10).replace(/-/g, '');
+}
+
+function parseClockTime(hhmm: string | undefined, fallbackHour: number): [number, number] {
+  const match = (hhmm || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return [fallbackHour, 0];
+  const h = Math.max(0, Math.min(23, Number.parseInt(match[1], 10)));
+  const m = Math.max(0, Math.min(59, Number.parseInt(match[2], 10)));
+  return [h, m];
+}
+
+function formatLocalDateTime(iso: string, hour: number, minute: number, addMinutes = 0): string {
+  const totalMin = Math.min(23 * 60 + 55, hour * 60 + minute + addMinutes);
+  const hh = String(Math.floor(totalMin / 60)).padStart(2, '0');
+  const mm = String(totalMin % 60).padStart(2, '0');
+  return `${formatIcsDateCompact(iso)}T${hh}${mm}00`;
+}
+
+function foldIcsLine(line: string): string {
+  if (line.length <= 72) return line;
+  const parts: string[] = [];
+  let cursor = line;
+  while (cursor.length > 72) {
+    parts.push(cursor.slice(0, 72));
+    cursor = ` ${cursor.slice(72)}`;
+  }
+  parts.push(cursor);
+  return parts.join('\r\n');
+}
+
+/**
+ * Generates an RFC 5545 iCalendar (.ics) file covering shopping trips, planned cooking /
+ * batch-prep / reheat events, no-cook days, and previous-evening freezer thaw reminders.
+ */
+export function buildIcsCalendar(
+  calendarDays: CalendarDayEntry[],
+  components: CookedComponent[],
+  mealPlan: MealPlan | null
+): string {
+  const compById = new Map(components.map((c) => [c.id, c]));
+  const planByDate = new Map((mealPlan?.days ?? []).map((d) => [d.dateIso, d]));
+  const allDates = new Set<string>([
+    ...calendarDays.map((d) => d.dateIso),
+    ...(mealPlan?.days ?? []).map((d) => d.dateIso),
+  ]);
+  const dayByDate = new Map(calendarDays.map((d) => [d.dateIso, d]));
+  const dtStamp = `${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}Z`;
+
+  const lines: string[] = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//SparKueche//Kuechenkalender 2.6//DE',
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
+    'X-WR-CALNAME:SparKüche',
+  ];
+
+  for (const dateIso of Array.from(allDates).sort()) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) continue;
+    const entry = dayByDate.get(dateIso);
+    const planDay = planByDate.get(dateIso);
+    const compact = formatIcsDateCompact(dateIso);
+
+    if (entry?.hasShopping || entry?.dayMode === 'shopping') {
+      const store = entry.shoppingStore || planDay?.storeHint || 'Supermarkt';
+      const [h, m] = parseClockTime(entry.shoppingTime, 17);
+      lines.push(
+        'BEGIN:VEVENT',
+        `UID:sparkueche-shop-${compact}@local`,
+        `DTSTAMP:${dtStamp}`,
+        `DTSTART:${formatLocalDateTime(dateIso, h, m)}`,
+        `DTEND:${formatLocalDateTime(dateIso, h, m, 45)}`,
+        foldIcsLine(`SUMMARY:${escapeIcsText(`Einkaufen: ${store}`)}`),
+        foldIcsLine(`DESCRIPTION:${escapeIcsText(entry.note || 'Einkaufsliste in SparKüche öffnen.')}`),
+        'END:VEVENT'
+      );
+    }
+
+    if (entry?.skipStorageConsumption || entry?.dayMode === 'away' || entry?.dayMode === 'eating_out') {
+      const label = entry.dayMode === 'eating_out' ? 'Auswärts essen (kein Kochen)' : 'Kein Kochen / Vorrat frei';
+      lines.push(
+        'BEGIN:VEVENT',
+        `UID:sparkueche-off-${compact}@local`,
+        `DTSTAMP:${dtStamp}`,
+        `DTSTART;VALUE=DATE:${compact}`,
+        `DTEND;VALUE=DATE:${formatIcsDateCompact(addDaysIso(dateIso, 1))}`,
+        foldIcsLine(`SUMMARY:${escapeIcsText(label)}`),
+        foldIcsLine(`DESCRIPTION:${escapeIcsText(entry.note || 'Kein Verbrauch aus dem Vorrat eingeplant.')}`),
+        'END:VEVENT'
+      );
+      continue;
+    }
+
+    const comp = entry?.componentId ? compById.get(entry.componentId) : undefined;
+    const title =
+      entry?.plannedTitle ||
+      (comp ? `${comp.name}${entry?.freshBase ? ` + ${entry.freshBase}` : ''}` : planDay?.mealTitle || '');
+    if (title) {
+      const mode = entry?.dayMode ?? 'normal';
+      const prefix =
+        mode === 'batch'
+          ? 'Batch kochen: '
+          : mode === 'quick_reheat'
+            ? 'Aufwärmen: '
+            : mode === 'guests'
+              ? `Kochen (${entry?.servings ?? 2} P.): `
+              : 'Kochen: ';
+      const duration = mode === 'batch' ? 60 : mode === 'quick_reheat' ? 15 : 30;
+      const [h, m] = parseClockTime(entry?.cookTime, 18);
+      const descParts: string[] = [];
+      if (entry) descParts.push(`${entry.servings} ${entry.servings === 1 ? 'Person' : 'Personen'}`);
+      if (comp) {
+        descParts.push(
+          `Aus ${comp.storage === 'freezer' ? 'Gefrierfach' : 'Kühlschrank'} (${comp.containerVolumeMl} ml Dose)`
+        );
+      }
+      if (entry?.freshBase) descParts.push(`Frisch dazu: ${entry.freshBase}`);
+      if (entry?.note) descParts.push(entry.note);
+      lines.push(
+        'BEGIN:VEVENT',
+        `UID:sparkueche-meal-${compact}@local`,
+        `DTSTAMP:${dtStamp}`,
+        `DTSTART:${formatLocalDateTime(dateIso, h, m)}`,
+        `DTEND:${formatLocalDateTime(dateIso, h, m, duration)}`,
+        foldIcsLine(`SUMMARY:${escapeIcsText(`${prefix}${title}`)}`),
+        foldIcsLine(`DESCRIPTION:${escapeIcsText(descParts.join(' · '))}`),
+        'END:VEVENT'
+      );
+    }
+
+    if (comp && comp.storage === 'freezer' && (entry?.needsThawReminder ?? true)) {
+      const thawIso = addDaysIso(dateIso, -1);
+      lines.push(
+        'BEGIN:VEVENT',
+        `UID:sparkueche-thaw-${compact}@local`,
+        `DTSTAMP:${dtStamp}`,
+        `DTSTART:${formatLocalDateTime(thawIso, 19, 0)}`,
+        `DTEND:${formatLocalDateTime(thawIso, 19, 15)}`,
+        foldIcsLine(`SUMMARY:${escapeIcsText(`Auftauen für morgen: ${comp.name}`)}`),
+        foldIcsLine(
+          `DESCRIPTION:${escapeIcsText(`${entry?.servings ?? 1} Portion(en) (${comp.containerVolumeMl} ml Dose) über Nacht in den Kühlschrank stellen.`)}`
+        ),
+        'END:VEVENT'
+      );
+    }
+  }
+
+  lines.push('END:VCALENDAR', '');
+  return lines.join('\r\n');
+}
+
+export function previewIdentifyAppliance(hint: string): ApplianceIdentifyResult {
+  const low = hint.toLowerCase();
+  if (low.includes('toast')) {
+    return {
+      name: 'Toaster',
+      category: 'Kleingerät',
+      brand: '',
+      equipmentKey: 'Toaster',
+      confidence: 0.96,
+      needsFollowup: false,
+      summary: 'Klar als 2-Scheiben-Toaster erkannt — direkt bereit zur Bestätigung.',
+      specs: [{ key: 'slots', label: 'Schlitze', value: '2 Scheiben', estimated: true }],
+      questions: [],
+    };
+  }
+  if (low.includes('wasser') || low.includes('kettle')) {
+    return {
+      name: 'Wasserkocher',
+      category: 'Kleingerät',
+      brand: '',
+      equipmentKey: 'Wasserkocher',
+      confidence: 0.95,
+      needsFollowup: false,
+      summary: 'Eindeutig als Wasserkocher erkannt.',
+      specs: [{ key: 'capacity_l', label: 'Fassungsvermögen', value: '1,7 L', estimated: true }],
+      questions: [],
+    };
+  }
+  if (low.includes('air') || low.includes('frit') || low.includes('heißluft')) {
+    return {
+      name: 'Heißluftfritteuse',
+      category: 'Gargerät',
+      brand: '',
+      equipmentKey: 'Heißluftfritteuse (Airfryer)',
+      confidence: 0.89,
+      needsFollowup: true,
+      summary: 'Als Heißluftfritteuse erkannt — 2 kurze Angaben helfen beim Batch-Kochen.',
+      specs: [],
+      questions: [
+        {
+          key: 'capacity_l',
+          label: 'Wie groß ist der Korb ungefähr?',
+          unit: 'L',
+          options: ['3,5 L (kompakt)', '4,5 L', '5,5 L (Standard)', '8 L+ (Dual-Zone)'],
+          estimatedValue: '5,5 L (Standard)',
+          helpText: 'Bestimmt, wie viele Portionen gleichzeitig knusprig werden.',
+        },
+        {
+          key: 'drawers',
+          label: 'Eine Kammer oder zwei getrennte Zonen?',
+          options: ['1 Korb', '2 Zonen'],
+          estimatedValue: '1 Korb',
+        },
+      ],
+    };
+  }
+  if (low.includes('reis') || low.includes('rice')) {
+    return {
+      name: 'Reiskocher',
+      category: 'Gargerät',
+      brand: '',
+      equipmentKey: 'Reiskocher',
+      confidence: 0.9,
+      needsFollowup: true,
+      summary: 'Als Reiskocher erkannt — Größe und Warmhaltefunktion sind hilfreich für frische Beilagen.',
+      specs: [],
+      questions: [
+        {
+          key: 'capacity_l',
+          label: 'Fassungsvermögen (ungefähr)?',
+          unit: 'L',
+          options: ['0,6 L (1–2 P.)', '1,0 L (2–4 P.)', '1,5 L+'],
+          estimatedValue: '0,6 L (1–2 P.)',
+        },
+        {
+          key: 'steamer',
+          label: 'Ist ein Dampfgar-Einsatz dabei?',
+          options: ['Ja', 'Nein'],
+          estimatedValue: 'Ja',
+        },
+      ],
+    };
+  }
+  return {
+    name: 'Großer Kochtopf',
+    category: 'Kochgeschirr',
+    brand: '',
+    equipmentKey: 'Großer Kochtopf',
+    confidence: 0.86,
+    needsFollowup: true,
+    summary: 'Als Kochtopf erkannt — Volumen hilft, Batch-Soßen genau in deine 500-ml-Dosen zu planen.',
+    specs: [],
+    questions: [
+      {
+        key: 'capacity_l',
+        label: 'Wie viel Liter passen ungefähr in den Topf?',
+        unit: 'L',
+        options: ['1,5 L (klein)', '2,5–3 L (mittel)', '4–5 L (Batch-geeignet)', '6 L+ (groß)'],
+        estimatedValue: '4–5 L (Batch-geeignet)',
+        helpText: '4–5 L reichen bequem für 4–6 Portionen Pasta-Soße oder Eintopf.',
+      },
+      {
+        key: 'diameter_cm',
+        label: 'Ungefährer Durchmesser?',
+        unit: 'cm',
+        options: ['16 cm', '20 cm', '24 cm', '28 cm'],
+        estimatedValue: '24 cm',
+      },
+      {
+        key: 'oven_safe',
+        label: 'Ist der Topf inkl. Griffe ofenfest?',
+        options: ['Ja', 'Nein'],
+        estimatedValue: 'Nein',
+      },
+    ],
+  };
+}

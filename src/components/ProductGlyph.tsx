@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X } from 'lucide-react';
+import { Trash2, X } from 'lucide-react';
 import { detectContainerKind, getPackagingLabel, resolveProductPhotoUrl } from '../lib/domain';
-import type { PackagingKind } from '../lib/types';
+import { usePhotoMode } from '../lib/photoModeContext';
+import type { PackagingKind, PhotoMode } from '../lib/types';
 
 interface ProductGlyphProps {
   iconKey: string;
@@ -12,12 +13,15 @@ interface ProductGlyphProps {
   amount?: string;
   packaging?: PackagingKind;
   zoomable?: boolean;
+  photoMode?: PhotoMode;
+  onClearPhoto?: () => void;
 }
 
 /**
- * Zeigt standardmäßig echte, verpackungsgetreue Studio-Produktfotos (320×320 unter /product-photos/)
- * oder hochgeladene/gecachte HD-Fotos mit Fallback-Kette (benutzerdefiniert → Studiofoto → SVG).
- * Optional per Klick in einer Lightbox vergrößerbar.
+ * Zeigt je nach globalem photoMode:
+ * - 'real_only' (Standard): nur echte hochgeladene/Barcode-/Prospektfotos, sonst klares Verpackungs-Symbol.
+ * - 'all': echte Fotos → allgemeine Studio-Symbolfotos (/product-photos/) → Verpackungs-Symbol.
+ * - 'icons_only': ausschließlich ruhige Verpackungs-Symbole.
  */
 export const ProductGlyph: React.FC<ProductGlyphProps> = ({
   iconKey,
@@ -27,8 +31,12 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
   amount = '',
   packaging,
   zoomable = false,
+  photoMode: photoModeOverride,
+  onClearPhoto,
 }) => {
-  const studioUrl = resolveProductPhotoUrl(label, iconKey, amount, packaging);
+  const contextMode = usePhotoMode();
+  const mode: PhotoMode = photoModeOverride ?? contextMode;
+  const studioUrl = mode === 'all' ? resolveProductPhotoUrl(label, iconKey, amount, packaging) : null;
   const [customFailed, setCustomFailed] = useState(false);
   const [studioFailed, setStudioFailed] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
@@ -50,9 +58,14 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [lightboxOpen]);
 
-  const useCustom = Boolean(customImageDataUrl && !customFailed);
-  const activeSrc = useCustom ? customImageDataUrl : !studioFailed ? studioUrl : null;
+  const trimmedCustom = (customImageDataUrl || '').trim();
+  const customIsBundled = trimmedCustom.startsWith('/product-photos/');
+  const allowCustom =
+    mode !== 'icons_only' && Boolean(trimmedCustom) && !customFailed && (mode === 'all' || !customIsBundled);
+  const allowStudio = mode === 'all' && Boolean(studioUrl) && !studioFailed;
+  const activeSrc = allowCustom ? trimmedCustom : allowStudio ? studioUrl : null;
   const isBundledStudio = Boolean(activeSrc && activeSrc.startsWith('/product-photos/'));
+  const isRealPhoto = Boolean(allowCustom && !isBundledStudio);
 
   const pkgKind =
     packaging && packaging !== 'auto'
@@ -69,11 +82,13 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
 
   if (activeSrc) {
     const frameClass = `${dim} shrink-0 bg-[#1F1823] ${
-      useCustom && !isBundledStudio
+      isRealPhoto
         ? 'border border-[#C94B82]/35 p-0.5'
         : 'border border-[#F5EFF3]/12'
     } flex items-center justify-center overflow-hidden ${
-      zoomable ? 'cursor-zoom-in transition-colors hover:border-[#DE6B9C]/65 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#DE6B9C]' : ''
+      zoomable
+        ? 'cursor-zoom-in transition-colors hover:border-[#DE6B9C]/65 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#DE6B9C]'
+        : ''
     }`;
 
     const imgEl = (
@@ -83,15 +98,16 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
         loading="lazy"
         referrerPolicy="no-referrer"
         onError={() => {
-          if (useCustom) setCustomFailed(true);
+          if (allowCustom) setCustomFailed(true);
           else setStudioFailed(true);
         }}
         className={isBundledStudio ? 'w-full h-full object-cover' : 'w-full h-full object-contain'}
       />
     );
 
+    const sourceCaption = isRealPhoto ? 'Echtes Produktfoto' : 'Symbolfoto (allgemein)';
     const tooltip = zoomable
-      ? `${label}${pkgLabel ? ` · ${pkgLabel}` : ''} — Klicken zum Vergrößern`
+      ? `${label}${pkgLabel ? ` · ${pkgLabel}` : ''} · ${sourceCaption} — Klicken zum Vergrößern`
       : pkgLabel
         ? `${label} · ${pkgLabel}`
         : label;
@@ -154,7 +170,25 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
                     <span className="shrink-0 text-xs font-medium text-[#DE6B9C]">{pkgLabel}</span>
                   )}
                 </div>
-                {amount && <p className="text-xs text-[#A896A3] -mt-1.5">{amount}</p>}
+                <div className="flex items-center justify-between gap-2 -mt-1">
+                  <p className="text-xs text-[#A896A3]">
+                    {amount ? `${amount} · ` : ''}
+                    {sourceCaption}
+                  </p>
+                  {isRealPhoto && onClearPhoto && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLightboxOpen(false);
+                        onClearPhoto();
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-400/30 bg-rose-500/10 px-2.5 py-1 text-xs font-medium text-rose-200 hover:bg-rose-500/20 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      Falsches Bild entfernen
+                    </button>
+                  )}
+                </div>
               </div>
             </div>,
             document.body

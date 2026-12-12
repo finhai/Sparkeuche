@@ -22,12 +22,25 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 import config
-from db import auth_repo, budget_repo, inbox_repo, inventory_repo, offers_repo, preferences_repo
+from db import (
+    auth_repo,
+    budget_repo,
+    calendar_repo,
+    catalog_repo,
+    inbox_repo,
+    inventory_repo,
+    offers_repo,
+    preferences_repo,
+    stores_repo,
+    taste_repo,
+)
 from db.connection import init_db
 from schemas import UserPreferences
 from server_helpers import (
     MAX_UPLOAD_BYTES,
     MAX_UPLOAD_FILES,
+    SKILL_LEVELS,
+    SPICE_LEVELS,
     SlidingWindowRateLimiter,
     budget_category_to_db,
     budget_category_to_ui,
@@ -38,7 +51,12 @@ from server_helpers import (
     is_allowed_image_bytes,
     parse_positive_int_id,
     resolve_client_ip,
+    sanitize_display_preferences,
+    sanitize_item_stock,
     sanitize_queue_status,
+    sanitize_storage_location,
+    sanitize_string_list,
+    serialize_catalog_row,
     serialize_cooked_recipe_row,
     serialize_excluded_row,
     serialize_expense_row,
@@ -53,14 +71,21 @@ from server_helpers import (
     urgency_to_db,
     verify_csrf_headers,
 )
+from services.ical_export import render_ics_feed
 from services.ingredient_icons import (
+    detect_container_kind,
     detect_known_brands,
     load_photo_meta,
     resolve_ingredient_icon_key,
     save_photo_meta,
 )
 from services.llm_queue import get_available_ram_mb, get_llm_queue_status
-from services.local_llm import LocalKitchenClient, fetch_ollama_health
+from services.local_llm import (
+    LocalKitchenClient,
+    fetch_ollama_health,
+    normalize_quarter_turn,
+    rotate_image_bytes,
+)
 from services.location import (
     detect_aldi_region,
     format_location_hint,
@@ -70,15 +95,28 @@ from services.location import (
 )
 from services.net_safety import is_confined_data_image_path
 from services.offers.engine import fetch_weekly_offers
+from services.planner_engine import (
+    VALID_COOKING_RHYTHMS,
+    build_compact_rolling_meal_prompt,
+    load_planning_profiles,
+    sanitize_containers,
+    sanitize_llm_power_profile,
+    sanitize_stock_up_strategy,
+    sanitize_storage_profile,
+)
 from services.product_images import (
+    download_and_cache_catalog_image,
     download_and_cache_product_image,
     enrich_missing_images,
+    lookup_product_by_barcode,
+    promote_user_image_to_catalog,
+    save_catalog_image,
     save_uploaded_product_icon,
     search_product_photo_candidates,
     user_image_dir,
 )
-from services.prompts import build_meal_plan_prompt, build_rescue_prompt
-from services.recipe_verifier import search_grounded_recipes
+from services.prompts import build_rescue_prompt
+from services.recipe_verifier import find_direct_recipe_match, search_grounded_recipes
 from services.shopping_replan import apply_queued_shopping_actions
 
 logger = logging.getLogger("sparkueche.server")
@@ -87,6 +125,7 @@ SESSION_COOKIE_NAME = "sk_session"
 FRONTEND_DIST = (config.BASE_DIR / "frontend_dist").resolve()
 PWA_FALLBACK_DIR = (config.BASE_DIR / "deploy_configs" / "pwa").resolve()
 _AUTH_LIMITER = SlidingWindowRateLimiter(max_requests=20, window_seconds=300.0)
+_ICAL_LIMITER = SlidingWindowRateLimiter(max_requests=60, window_seconds=300.0)
 
 
 @asynccontextmanager
@@ -231,10 +270,15 @@ def _make_llm_client(user: dict[str, Any]) -> LocalKitchenClient:
     uid = int(user["id"])
     recipe_model = preferences_repo.get_pref("recipe_model", config.get_default_recipe_model(), user_id=uid)
     vision_model = preferences_repo.get_pref("vision_model", config.get_default_vision_model(), user_id=uid)
+    profiles = load_planning_profiles(uid)
+    power = profiles["llmPowerProfile"]
     return LocalKitchenClient(
         recipe_model=recipe_model,
         vision_model=vision_model,
         user_label=str(user["username"]),
+        num_thread=int(power.get("maxThreads") or 0),
+        cooldown_s=float(power.get("cooldownSeconds") if power.get("cooldownSeconds") is not None else 2.0),
+        batch_same_model=bool(power.get("batchSameModel", True)),
     )
 
 
@@ -341,41 +385,104 @@ def _build_app_state(uid: int) -> dict[str, Any]:
     planned = [serialize_planned_recipe_row(r) for r in budget_repo.list_planned_recipes(user_id=uid)]
     cooked = [serialize_cooked_recipe_row(r) for r in budget_repo.list_cooked_recipes(user_id=uid)]
 
+    preferences_payload: dict[str, Any] = {
+        "diet": prefs.diet,
+        "cuisines": list(prefs.cuisines),
+        "dislikes": prefs.dislikes,
+        "servings": prefs.servings,
+        "maxPrepMinutes": prefs.max_prep_minutes,
+        "locationHint": prefs.location_hint or format_location_hint(postal_code, city, nearby_areas, aldi_region),
+        "postalCode": postal_code,
+        "city": city,
+        "nearbyAreas": nearby_areas,
+        "radiusKm": radius_km,
+        "aldiRegion": aldi_region,
+        "reweMarketId": rewe_market_id,
+        "selectedStores": selected_stores,
+        "includeSnacksInOffers": prefs.include_snacks_in_offers,
+        "includeNonFoodInOffers": include_non_food,
+        "recipeModel": config.ensure_ollama_prefix(recipe_model),
+        "visionModel": config.ensure_ollama_prefix(vision_model),
+    }
+    for pref_key, ui_key, limit in (
+        ("cooking_styles", "cookingStyles", 40),
+        ("dietary_tags", "dietaryTags", 40),
+        ("preferred_foods", "preferredFoods", 60),
+        ("custom_tags", "customTags", 40),
+    ):
+        raw_val = preferences_repo.get_pref(pref_key, "", user_id=uid)
+        if raw_val:
+            try:
+                preferences_payload[ui_key] = sanitize_string_list(json.loads(raw_val), max_items=limit, max_len=48)
+            except ValueError:
+                pass
+    spice_val = preferences_repo.get_pref("spice_level", "", user_id=uid).strip()
+    if spice_val in SPICE_LEVELS:
+        preferences_payload["spiceLevel"] = spice_val
+    skill_val = preferences_repo.get_pref("skill_level", "", user_id=uid).strip()
+    if skill_val in SKILL_LEVELS:
+        preferences_payload["skillLevel"] = skill_val
+    for pref_key, ui_key, lo, hi in (
+        ("weekend_max_prep_minutes", "weekendMaxPrepMinutes", 10, 360),
+        ("default_open_shelf_life_days", "defaultOpenShelfLifeDays", 1, 365),
+        ("expiry_warning_days", "expiryWarningDays", 1, 60),
+    ):
+        raw_int = preferences_repo.get_pref(pref_key, "", user_id=uid).strip()
+        if raw_int:
+            try:
+                preferences_payload[ui_key] = max(lo, min(hi, int(raw_int)))
+            except ValueError:
+                pass
+    for pref_key, ui_key in (
+        ("plan_leftovers", "planLeftovers"),
+        ("assume_basic_pantry", "assumeBasicPantry"),
+    ):
+        raw_bool = preferences_repo.get_pref(pref_key, "", user_id=uid).strip()
+        if raw_bool in ("0", "1"):
+            preferences_payload[ui_key] = raw_bool == "1"
+    raw_display = preferences_repo.get_pref("display_preferences", "", user_id=uid)
+    if raw_display:
+        try:
+            clean_display = sanitize_display_preferences(json.loads(raw_display))
+            if clean_display:
+                preferences_payload["display"] = clean_display
+        except ValueError:
+            pass
+
+    photo_mode = preferences_repo.get_pref("photo_mode", "real_only", user_id=uid).strip()
+    if photo_mode not in ("real_only", "all", "icons_only"):
+        photo_mode = "real_only"
+    preferences_payload["photoMode"] = photo_mode
+    preferences_payload["adaptivePromptsEnabled"] = (
+        preferences_repo.get_pref("adaptive_prompts_enabled", "1", user_id=uid).strip() != "0"
+    )
+
+    planning_profiles = load_planning_profiles(uid)
+    preferences_payload.update(planning_profiles)
+
     return {
         "inventory": inventory,
         "inventoryView": inv_view,
         "inbox": [serialize_inbox_row(r) for r in inbox_repo.list_inbox(user_id=uid)],
         "offers": offers,
+        "customStores": stores_repo.list_custom_stores(),
+        "lastOfferFetchReport": stores_repo.load_last_offer_fetch_report(user_id=uid),
         "plannedRecipes": planned,
         "cookedRecipes": cooked,
         "activeCookRecipeId": planned[0]["id"] if planned else None,
         "checkedCookSteps": {},
         "mealPlan": serialize_meal_plan_row(offers_repo.get_latest_meal_plan(user_id=uid), week_key=wk),
         "shoppingList": shopping_list,
+        "calendarDays": calendar_repo.list_calendar_days(user_id=uid),
+        "cookedComponents": calendar_repo.list_cooked_components(user_id=uid),
+        "appliances": calendar_repo.list_appliances(user_id=uid),
         "budgetLimits": budget_limits,
         "expenses": _list_recent_expenses(uid),
         "receipts": [serialize_receipt_row(r) for r in budget_repo.list_receipts_for_month(None, user_id=uid, limit=60)],
         "excludedRules": [serialize_excluded_row(r) for r in budget_repo.list_excluded_items(user_id=uid)],
+        "preferenceSuggestions": taste_repo.list_pending_suggestions(user_id=uid),
         "equipment": preferences_repo.get_equipment_map(user_id=uid),
-        "preferences": {
-            "diet": prefs.diet,
-            "cuisines": list(prefs.cuisines),
-            "dislikes": prefs.dislikes,
-            "servings": prefs.servings,
-            "maxPrepMinutes": prefs.max_prep_minutes,
-            "locationHint": prefs.location_hint or format_location_hint(postal_code, city, nearby_areas, aldi_region),
-            "postalCode": postal_code,
-            "city": city,
-            "nearbyAreas": nearby_areas,
-            "radiusKm": radius_km,
-            "aldiRegion": aldi_region,
-            "reweMarketId": rewe_market_id,
-            "selectedStores": selected_stores,
-            "includeSnacksInOffers": prefs.include_snacks_in_offers,
-            "includeNonFoodInOffers": include_non_food,
-            "recipeModel": config.ensure_ollama_prefix(recipe_model),
-            "visionModel": config.ensure_ollama_prefix(vision_model),
-        },
+        "preferences": preferences_payload,
         "replanNotice": None,
     }
 
@@ -424,6 +531,13 @@ class InventoryCreateBody(BaseModel):
     status: str | None = None
     shelfLifeDays: int = 14
     expiresAt: str = ""
+    stock: dict[str, Any] | None = None
+    storageLocation: str = ""
+    store: str = ""
+    priceEur: float | None = None
+    tags: list[str] | None = None
+    notes: str = ""
+    barcode: str = ""
 
 
 class InventoryPatchBody(BaseModel):
@@ -434,10 +548,31 @@ class InventoryPatchBody(BaseModel):
     status: str | None = None
     shelfLifeDays: int | None = None
     expiresAt: str | None = None
+    stock: dict[str, Any] | None = None
+    storageLocation: str | None = None
+    store: str | None = None
+    priceEur: float | None = None
+    tags: list[str] | None = None
+    notes: str | None = None
+    barcode: str | None = None
 
 
 class PhotoPickBody(BaseModel):
     imageUrl: str
+
+
+class CatalogUpsertBody(BaseModel):
+    ean: str = ""
+    name: str
+    brand: str = ""
+    quantityLabel: str = ""
+    category: str = "Trocken & Konserven"
+    packaging: str = ""
+    store: str = ""
+    defaultShelfLifeDays: int = 14
+    imageUrl: str = ""
+    imageSource: str = "manual"
+    verified: bool = True
 
 
 class InboxCommitBody(BaseModel):
@@ -469,6 +604,26 @@ class OfferFetchBody(BaseModel):
     stores: list[str] | None = None
     includeSnacks: bool | None = None
     includeNonFood: bool | None = None
+    fetchAllCatalog: bool = False
+
+
+class CustomStoreCreateBody(BaseModel):
+    name: str
+    flyerUrl: str = ""
+    searchQuery: str = ""
+    enabled: bool = True
+
+
+class TasteSignalBody(BaseModel):
+    signalType: str
+    targetLabel: str
+    numericValue: float | None = None
+    cuisine: str = ""
+    prepMinutes: int | None = None
+
+
+class SuggestionRespondBody(BaseModel):
+    action: str
 
 
 class ImageEnrichBody(BaseModel):
@@ -480,15 +635,21 @@ class OfferCreateBody(BaseModel):
     store: str
     product: str
     price: float
+    originalPrice: float | None = None
     unit: str = ""
     basePrice: str = ""
+    validFrom: str = ""
     validUntil: str = ""
+    saleLabel: str = ""
+    note: str = ""
+    tags: list[str] | None = None
     offerCategory: str = "Kochen"
     weekKey: str = ""
 
 
 class MealPlanGenerateBody(BaseModel):
     dayToReplace: str = ""
+    avoidTitles: list[str] = Field(default_factory=list)
 
 
 class ShoppingCreateBody(BaseModel):
@@ -498,6 +659,8 @@ class ShoppingCreateBody(BaseModel):
     offerStore: str = ""
     offerProduct: str = ""
     offerPrice: float = 0.0
+    priority: str = ""
+    note: str = ""
 
 
 class ShoppingPatchBody(BaseModel):
@@ -528,9 +691,20 @@ class ExpenseCreateBody(BaseModel):
 class PreferencesPatchBody(BaseModel):
     diet: str | None = None
     cuisines: list[str] | None = None
+    cookingStyles: list[str] | None = None
+    dietaryTags: list[str] | None = None
+    preferredFoods: list[str] | None = None
+    spiceLevel: str | None = None
+    skillLevel: str | None = None
     dislikes: str | None = None
     servings: int | None = None
     maxPrepMinutes: int | None = None
+    weekendMaxPrepMinutes: int | None = None
+    planLeftovers: bool | None = None
+    defaultOpenShelfLifeDays: int | None = None
+    expiryWarningDays: int | None = None
+    assumeBasicPantry: bool | None = None
+    customTags: list[str] | None = None
     locationHint: str | None = None
     postalCode: str | None = None
     city: str | None = None
@@ -543,7 +717,66 @@ class PreferencesPatchBody(BaseModel):
     includeNonFoodInOffers: bool | None = None
     recipeModel: str | None = None
     visionModel: str | None = None
+    cookingRhythm: str | None = None
+    containers: list[dict[str, Any]] | None = None
+    storageProfile: dict[str, Any] | None = None
+    stockUpStrategy: dict[str, Any] | None = None
+    llmPowerProfile: dict[str, Any] | None = None
+    photoMode: str | None = None
+    adaptivePromptsEnabled: bool | None = None
     inventoryView: str | None = None
+    display: dict[str, Any] | None = None
+
+
+class CalendarDayPutBody(BaseModel):
+    dayMode: str = "normal"
+    servings: int = 1
+    servingsMode: str = "cook_fresh_for_n"
+    skipStorageConsumption: bool = False
+    plannedTitle: str = ""
+    componentId: str | None = None
+    freshBase: str = ""
+    cookTime: str = ""
+    hasShopping: bool = False
+    shoppingStore: str = ""
+    shoppingTime: str = ""
+    needsThawReminder: bool = True
+    note: str = ""
+
+
+class CookedComponentCreateBody(BaseModel):
+    name: str
+    kind: str = "sauce"
+    portionsTotal: int = 4
+    portionsRemaining: int | None = None
+    volumePerPortionMl: int = 200
+    containerId: str | None = None
+    containerVolumeMl: int = 500
+    containerCount: int = 2
+    storage: str = "fridge"
+    cookedAt: str = ""
+    expiresAt: str = ""
+    suggestedBases: list[str] = Field(default_factory=list)
+    notes: str = ""
+
+
+class CookedComponentPatchBody(BaseModel):
+    portionsRemaining: int | None = None
+    containerCount: int | None = None
+    storage: str | None = None
+    expiresAt: str | None = None
+    notes: str | None = None
+
+
+class ApplianceCreateBody(BaseModel):
+    name: str
+    category: str = "Küchengerät"
+    brand: str = ""
+    equipmentKey: str = ""
+    confirmed: bool = True
+    confidence: float = 1.0
+    specs: list[dict[str, Any]] = Field(default_factory=list)
+    notes: str = ""
 
 
 class EquipmentPutBody(BaseModel):
@@ -742,9 +975,78 @@ async def api_system_status(user: dict[str, Any] = Depends(require_user)) -> dic
 # ---------------------------------------------------------------------------
 
 
+def _resolve_catalog_image_for_item(name: str, *, ean: str = "", user_id: int) -> tuple[str, bool]:
+    """Sucht im dauerhaften Produktkatalog nach einem sicheren, bereits gespeicherten Produktfoto."""
+    try:
+        pkg = detect_container_kind(name, apply_defaults=False)
+        match = catalog_repo.find_best_match(name, ean=ean, packaging=pkg)
+    except Exception:
+        return "", False
+    if not match:
+        return "", False
+    raw_img = str(match.get("image_url") or "").strip()
+    if raw_img and is_confined_data_image_path(raw_img, user_id=user_id):
+        return raw_img, bool(match.get("verified", 1))
+    return "", False
+
+
+def _extract_local_media_path(raw: str, *, user_id: int) -> str:
+    chosen = (raw or "").strip()
+    if chosen.startswith("/api/media?"):
+        qs = parse_qs(urlparse(chosen).query)
+        local_candidate = (qs.get("path") or [""])[0].strip()
+        if local_candidate and is_confined_data_image_path(local_candidate, user_id=user_id):
+            return local_candidate
+        return ""
+    if chosen.startswith("data/") and is_confined_data_image_path(chosen, user_id=user_id):
+        return chosen
+    return ""
+
+
+def _remember_inventory_photo_in_catalog(
+    target: dict[str, Any],
+    rel_path: str,
+    *,
+    user_id: int,
+    image_source: str = "manual",
+) -> None:
+    if not rel_path or not is_confined_data_image_path(rel_path, user_id=user_id):
+        return
+    name = str(target.get("name") or "").strip()
+    if not name:
+        return
+    try:
+        ean = catalog_repo.normalize_ean(str(target.get("barcode") or ""))
+        cat_rel = promote_user_image_to_catalog(rel_path, key_label=ean or name, user_id=user_id)
+        if not cat_rel:
+            return
+        brands = sorted(detect_known_brands(name))
+        brand = brands[0].title() if len(brands) == 1 else ""
+        catalog_repo.upsert_catalog_entry(
+            ean=ean,
+            name=name,
+            brand=brand,
+            quantity_label=str(target.get("amount") or ""),
+            category=inventory_category_safe(str(target.get("category") or "")),
+            packaging=detect_container_kind(f"{name} {target.get('amount') or ''}", apply_defaults=False),
+            store=str(target.get("store") or ""),
+            default_shelf_life_days=int(target.get("shelf_life_days") or 14),
+            image_url=cat_rel,
+            image_source=image_source,
+            verified=True,
+        )
+    except Exception as exc:
+        logger.warning("Produktfoto konnte nicht in Katalog übernommen werden: %s", exc)
+
+
 @app.post("/api/inventory")
 def api_inventory_create(body: InventoryCreateBody, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
     uid = int(user["id"])
+    clean_stock = sanitize_item_stock(body.stock) if body.stock is not None else None
+    clean_tags = sanitize_string_list(body.tags, max_items=30, max_len=40) if body.tags is not None else []
+    clean_price = round(max(0.0, min(99999.99, float(body.priceEur))), 2) if body.priceEur is not None else None
+    clean_barcode = catalog_repo.normalize_ean(body.barcode)
+    matched_img, matched_verified = _resolve_catalog_image_for_item(body.name, ean=clean_barcode, user_id=uid)
     try:
         new_id = inventory_repo.add_inventory_item(
             body.name,
@@ -755,9 +1057,22 @@ def api_inventory_create(body: InventoryCreateBody, user: dict[str, Any] = Depen
             status=urgency_to_db(body.status) if body.status else None,
             shelf_life_days=body.shelfLifeDays,
             expires_at=body.expiresAt,
+            image_url=matched_img,
+            stock_json=json.dumps(clean_stock, ensure_ascii=False) if clean_stock is not None else "",
+            storage_location=sanitize_storage_location(body.storageLocation),
+            store=body.store.strip()[:60],
+            price_eur=clean_price,
+            tags_json=json.dumps(clean_tags, ensure_ascii=False),
+            notes=body.notes.strip()[:500],
+            barcode=clean_barcode,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    if matched_img and matched_verified:
+        img_dir = user_image_dir(uid)
+        meta = load_photo_meta(icon_dir=img_dir)
+        meta[body.name.strip().lower()] = {"path": Path(matched_img).name, "verified": True}
+        save_photo_meta(meta, icon_dir=img_dir)
     return {"id": str(new_id)}
 
 
@@ -779,6 +1094,23 @@ def api_inventory_patch(item_id: str, body: InventoryPatchBody, user: dict[str, 
         fields["shelf_life_days"] = int(body.shelfLifeDays)
     if body.expiresAt is not None:
         fields["expires_at"] = body.expiresAt.strip()[:10]
+    if "stock" in body.model_fields_set:
+        clean_stock = sanitize_item_stock(body.stock) if body.stock is not None else None
+        fields["stock_json"] = json.dumps(clean_stock, ensure_ascii=False) if clean_stock is not None else ""
+    if body.storageLocation is not None:
+        fields["storage_location"] = sanitize_storage_location(body.storageLocation)
+    if body.store is not None:
+        fields["store"] = body.store.strip()[:60]
+    if "priceEur" in body.model_fields_set:
+        fields["price_eur"] = (
+            round(max(0.0, min(99999.99, float(body.priceEur))), 2) if body.priceEur is not None else None
+        )
+    if body.tags is not None:
+        fields["tags_json"] = json.dumps(sanitize_string_list(body.tags, max_items=30, max_len=40), ensure_ascii=False)
+    if body.notes is not None:
+        fields["notes"] = body.notes.strip()[:500]
+    if body.barcode is not None:
+        fields["barcode"] = catalog_repo.normalize_ean(body.barcode)
     inventory_repo.update_inventory_item(iid, fields, user_id=int(user["id"]))
     return {"ok": True}
 
@@ -822,6 +1154,25 @@ def api_inventory_verify_photo(item_id: str, user: dict[str, Any] = Depends(requ
         entry["path"] = Path(str(target["image_url"])).name
     meta[key] = entry
     save_photo_meta(meta, icon_dir=img_dir)
+    if target.get("image_url"):
+        _remember_inventory_photo_in_catalog(target, str(target["image_url"]), user_id=uid, image_source="manual")
+    return {"ok": True}
+
+
+@app.post("/api/inventory/{item_id}/photo-clear")
+def api_inventory_photo_clear(item_id: str, user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
+    iid = _parse_id_or_400(item_id)
+    uid = int(user["id"])
+    target = next((it for it in inventory_repo.list_inventory(user_id=uid) if int(it["id"]) == iid), None)
+    if not target:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Artikel nicht gefunden.")
+    inventory_repo.update_inventory_item(iid, {"image_url": ""}, user_id=uid)
+    img_dir = user_image_dir(uid)
+    meta = load_photo_meta(icon_dir=img_dir)
+    key = str(target["name"]).strip().lower()
+    if key in meta:
+        meta.pop(key, None)
+        save_photo_meta(meta, icon_dir=img_dir)
     return {"ok": True}
 
 
@@ -830,6 +1181,7 @@ async def api_inventory_photo_candidates(
     item_id: str,
     q: str = Query("", max_length=160),
     packaging: str = Query("", max_length=32),
+    ean: str = Query("", max_length=24),
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
     iid = _parse_id_or_400(item_id)
@@ -838,7 +1190,16 @@ async def api_inventory_photo_candidates(
     if not target:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Artikel nicht gefunden.")
     query = q.strip() or str(target["name"])
-    candidates = await run_in_threadpool(lambda: search_product_photo_candidates(query, packaging=packaging))
+    effective_ean = catalog_repo.normalize_ean(ean or str(target.get("barcode") or ""))
+    item_category = str(target.get("category") or "")
+    candidates = await run_in_threadpool(
+        lambda: search_product_photo_candidates(
+            query,
+            packaging=packaging,
+            ean=effective_ean,
+            category=item_category,
+        )
+    )
     return {"candidates": candidates}
 
 
@@ -861,6 +1222,7 @@ async def api_inventory_photo_upload(
     meta = load_photo_meta(icon_dir=img_dir)
     meta[str(target["name"]).strip().lower()] = {"path": Path(rel_path).name, "verified": True}
     save_photo_meta(meta, icon_dir=img_dir)
+    await run_in_threadpool(_remember_inventory_photo_in_catalog, target, rel_path, user_id=uid, image_source="manual")
     return {"customImageDataUrl": f"/api/media?path={quote(rel_path, safe='/')}"}
 
 
@@ -876,14 +1238,9 @@ async def api_inventory_photo_pick(
     if not target:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Artikel nicht gefunden.")
     chosen = body.imageUrl.strip()
-    rel_path: str | None = None
-    if chosen.startswith("/api/media?"):
-        qs = parse_qs(urlparse(chosen).query)
-        local_candidate = (qs.get("path") or [""])[0].strip()
-        if local_candidate and is_confined_data_image_path(local_candidate, user_id=uid):
-            rel_path = local_candidate
-    elif chosen.startswith("data/") and is_confined_data_image_path(chosen, user_id=uid):
-        rel_path = chosen
+    local_rel = _extract_local_media_path(chosen, user_id=uid)
+    if local_rel:
+        rel_path: str | None = local_rel
     else:
         rel_path = await run_in_threadpool(download_and_cache_product_image, str(target["name"]), chosen, user_id=uid)
     if not rel_path:
@@ -893,7 +1250,124 @@ async def api_inventory_photo_pick(
     meta = load_photo_meta(icon_dir=img_dir)
     meta[str(target["name"]).strip().lower()] = {"path": Path(rel_path).name, "verified": True}
     save_photo_meta(meta, icon_dir=img_dir)
+    await run_in_threadpool(_remember_inventory_photo_in_catalog, target, rel_path, user_id=uid, image_source="catalog")
     return {"customImageDataUrl": f"/api/media?path={quote(rel_path, safe='/')}"}
+
+
+# ---------------------------------------------------------------------------
+# Shared Local Product Catalog & Barcode Routes
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/catalog")
+def api_catalog_list(
+    q: str = Query("", max_length=120),
+    limit: int = Query(100, ge=1, le=300),
+    _user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    rows = catalog_repo.search_catalog(q, limit=limit)
+    return {"entries": [serialize_catalog_row(row) for row in rows]}
+
+
+@app.get("/api/catalog/barcode/{ean}")
+async def api_catalog_barcode_lookup(
+    ean: str,
+    _user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    try:
+        return await run_in_threadpool(lambda: lookup_product_by_barcode(ean, cache_image=False))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@app.post("/api/catalog")
+async def api_catalog_upsert(
+    body: CatalogUpsertBody,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    uid = int(user["id"])
+    clean_name = body.name.strip()
+    if not clean_name:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Produktname darf nicht leer sein.")
+    clean_ean = catalog_repo.normalize_ean(body.ean)
+    if body.ean.strip() and not clean_ean:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Bitte einen gültigen Barcode mit 8 bis 14 Ziffern angeben.",
+        )
+    cat_image_rel = ""
+    raw_img = body.imageUrl.strip()
+    if raw_img:
+        local_rel = _extract_local_media_path(raw_img, user_id=uid)
+        if local_rel:
+            cat_image_rel = await run_in_threadpool(
+                promote_user_image_to_catalog,
+                local_rel,
+                key_label=clean_ean or clean_name,
+                user_id=uid,
+            )
+        elif raw_img.startswith(("http://", "https://")):
+            cat_image_rel = (
+                await run_in_threadpool(download_and_cache_catalog_image, clean_ean or clean_name, raw_img)
+            ) or ""
+    try:
+        row = catalog_repo.upsert_catalog_entry(
+            ean=clean_ean,
+            name=clean_name,
+            brand=body.brand,
+            quantity_label=body.quantityLabel,
+            category=inventory_category_safe(body.category),
+            packaging=body.packaging or detect_container_kind(f"{clean_name} {body.quantityLabel}", apply_defaults=False),
+            store=body.store,
+            default_shelf_life_days=body.defaultShelfLifeDays,
+            image_url=cat_image_rel,
+            image_source=body.imageSource,
+            verified=body.verified,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return {"entry": serialize_catalog_row(row)}
+
+
+@app.post("/api/catalog/{entry_id}/photo-upload")
+async def api_catalog_photo_upload(
+    entry_id: str,
+    file: UploadFile = File(...),
+    _user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    cid = _parse_id_or_400(entry_id)
+    existing = catalog_repo.get_by_id(cid)
+    if not existing:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Katalogeintrag nicht gefunden.")
+    loaded = await _read_validated_images([file])
+    _, raw_bytes = loaded[0]
+    key_label = str(existing.get("ean") or existing.get("name") or f"entry_{cid}")
+    cat_rel = await run_in_threadpool(save_catalog_image, key_label, raw_bytes)
+    updated = catalog_repo.upsert_catalog_entry(
+        ean=str(existing.get("ean") or ""),
+        name=str(existing.get("name") or ""),
+        brand=str(existing.get("brand") or ""),
+        quantity_label=str(existing.get("quantity_label") or ""),
+        category=str(existing.get("category") or "Trocken & Konserven"),
+        packaging=str(existing.get("packaging") or ""),
+        store=str(existing.get("store") or ""),
+        default_shelf_life_days=int(existing.get("default_shelf_life_days") or 14),
+        image_url=cat_rel,
+        image_source="manual",
+        verified=True,
+    )
+    return {"entry": serialize_catalog_row(updated)}
+
+
+@app.delete("/api/catalog/{entry_id}")
+def api_catalog_delete(
+    entry_id: str,
+    _user: dict[str, Any] = Depends(require_user),
+) -> dict[str, bool]:
+    deleted = catalog_repo.delete_catalog_entry(_parse_id_or_400(entry_id))
+    if not deleted:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Katalogeintrag nicht gefunden.")
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------------------
@@ -905,22 +1379,64 @@ async def api_inventory_photo_pick(
 async def api_run_scan(
     scan_type: str,
     files: list[UploadFile] = File(...),
-    store: str = Form("Penny"),
+    store: str = Form(""),
+    rotation: int = Form(0),
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
-    if scan_type not in ("receipt", "product", "flyer"):
+    if scan_type not in ("auto", "receipt", "product", "flyer"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Ungültiger Scan-Typ.")
+    if rotation < -360 or rotation > 360:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Ungültiger Drehwinkel.")
+    rotate_deg = normalize_quarter_turn(rotation)
     loaded = await _read_validated_images(files)
     raw_images = [blob for _, blob in loaded]
+    if rotate_deg:
+        try:
+            raw_images = await run_in_threadpool(lambda: [rotate_image_bytes(blob, rotate_deg) for blob in raw_images])
+        except Exception as exc:
+            logger.warning("Bilddrehung (%s°) fehlgeschlagen: %s", rotate_deg, exc)
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Hochgeladenes Bild konnte nicht gedreht oder gelesen werden.",
+            ) from exc
     first_name = loaded[0][0]
     suffix = f" (+{len(loaded) - 1} weitere)" if len(loaded) > 1 else ""
+    hint_store = (store or "").strip()[:40]
     uid = int(user["id"])
     client = _make_llm_client(user)
 
+    auto_detected = scan_type == "auto"
+    resolved_type = scan_type
+    resolved_store = hint_store
+    auto_note = ""
+
     try:
-        if scan_type == "receipt":
+        if scan_type == "auto":
+            resolved_type, result, classification, detected_store = await run_in_threadpool(
+                lambda: client.scan_auto(raw_images, hint_store=hint_store)
+            )
+            resolved_store = detected_store or hint_store
+            if classification.reason:
+                auto_note = f"Auto-Erkennung: {classification.reason}"
+        elif scan_type == "receipt":
             result = await run_in_threadpool(client.scan_receipt, raw_images)
-            label = (getattr(result, "source_label", "") or getattr(result, "store", "") or f"{first_name}{suffix}").strip()
+            resolved_store = str(getattr(result, "store", "") or hint_store or "").strip()[:40]
+        elif scan_type == "product":
+            result = await run_in_threadpool(client.scan_products, raw_images)
+        else:
+            flyer_store = hint_store or "Unbekannt"
+            resolved_store = flyer_store
+            result = await run_in_threadpool(client.scan_flyer, raw_images, flyer_store)
+
+        if resolved_type == "receipt":
+            label = (
+                getattr(result, "source_label", "")
+                or resolved_store
+                or getattr(result, "store", "")
+                or f"{first_name}{suffix}"
+            ).strip()
+            base_note = str(getattr(result, "excluded_note", "") or "").strip()
+            combined_note = " · ".join(part for part in (base_note, auto_note) if part)
             entry_id = inbox_repo.enqueue_scan(
                 "receipt",
                 label,
@@ -929,30 +1445,42 @@ async def api_run_scan(
                 cooking_total_eur=float(getattr(result, "cooking_total_eur", 0.0) or 0.0),
                 snacks_total_eur=float(getattr(result, "snacks_total_eur", 0.0) or 0.0),
                 other_food_total_eur=float(getattr(result, "other_food_total_eur", 0.0) or 0.0),
-                excluded_note=str(getattr(result, "excluded_note", "") or ""),
+                excluded_note=combined_note,
             )
-        elif scan_type == "product":
-            result = await run_in_threadpool(client.scan_products, raw_images)
+        elif resolved_type == "product":
+            label = f"Vorrat · {first_name}{suffix}"
+            base_note = str(getattr(result, "notes", "") or "").strip()
+            combined_note = " · ".join(part for part in (base_note, auto_note) if part)
             entry_id = inbox_repo.enqueue_scan(
                 "product",
-                f"Produktfoto · {first_name}{suffix}",
+                label,
                 result.model_dump(),
                 user_id=uid,
-                excluded_note=str(getattr(result, "notes", "") or ""),
+                excluded_note=combined_note,
             )
         else:
-            clean_store = (store or "Penny").strip()[:40] or "Penny"
-            result = await run_in_threadpool(client.scan_flyer, raw_images, clean_store)
+            flyer_store = resolved_store or "Unbekannt"
+            label = f"Prospekt {flyer_store} · {first_name}{suffix}"
             entry_id = inbox_repo.enqueue_scan(
                 "flyer",
-                f"Prospekt {clean_store} · {first_name}{suffix}",
+                label,
                 result.model_dump(),
                 user_id=uid,
+                excluded_note=auto_note,
             )
     except Exception as exc:
         logger.warning("Scan %s fehlgeschlagen: %s", scan_type, exc)
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
-    return {"id": str(entry_id)}
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Scan konnte vom lokalen Vision-Modell nicht ausgewertet werden.",
+        ) from exc
+    return {
+        "id": str(entry_id),
+        "detectedType": resolved_type,
+        "detectedStore": resolved_store,
+        "label": label,
+        "autoDetected": auto_detected,
+    }
 
 
 @app.post("/api/inbox/{entry_id}/commit")
@@ -996,13 +1524,18 @@ def api_inbox_commit(
             if it.get("isOpened") or it.get("is_opened"):
                 amt = inventory_repo.normalize_amount_with_fill_tag(amt, "¾ voll")
             days = int(it.get("shelfLifeDays") if "shelfLifeDays" in it else it.get("shelf_life_days") or 14)
+            item_name = str(it["name"])
+            item_ean = catalog_repo.normalize_ean(str(it.get("barcode") or it.get("ean") or ""))
+            matched_img, _ = _resolve_catalog_image_for_item(item_name, ean=item_ean, user_id=uid)
             inventory_repo.add_inventory_item(
-                str(it["name"]),
+                item_name,
                 user_id=uid,
                 quantity=float(it.get("quantity") or 1.0),
                 amount=amt,
                 category=inventory_category_safe(str(it.get("category") or "")),
                 shelf_life_days=days,
+                image_url=matched_img,
+                barcode=item_ean,
             )
             archived_items.append(
                 {
@@ -1070,6 +1603,21 @@ async def api_recipes_rescue(body: RescueBody, user: dict[str, Any] = Depends(re
         serialize_recipe_card(r, fallback_id=f"llm-{idx}")
         for idx, r in enumerate(dumped.get("recipes") or [])
     ]
+    # Best-effort direct single-recipe match via local SearXNG (never assigns search-result pages)
+    for card in recipes[:3]:
+        title_txt = str(card.get("title") or "").strip()
+        if not title_txt:
+            continue
+        try:
+            direct_hit = await run_in_threadpool(find_direct_recipe_match, title_txt, probe_schema=False)
+        except Exception:
+            direct_hit = None
+        if direct_hit is not None:
+            card["sourceUrl"] = direct_hit.url
+            card["sourceTitle"] = direct_hit.title[:100]
+            card["isDirectSource"] = True
+        else:
+            card["isDirectSource"] = False
     return {
         "recipes": recipes,
         "twoMealCombo": list(dumped.get("two_meal_combo") or []),
@@ -1091,10 +1639,18 @@ async def api_recipes_followup(body: FollowupBody, user: dict[str, Any] = Depend
 
 @app.get("/api/recipes/verify")
 async def api_recipes_verify(q: str = Query(..., min_length=2, max_length=160), _user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
-    hits = await run_in_threadpool(search_grounded_recipes, q)
+    hits = await run_in_threadpool(search_grounded_recipes, q, limit=4, probe_schema=True)
     return {
         "results": [
-            {"title": h.title, "url": h.url, "snippet": h.snippet, "engine": h.engine}
+            {
+                "title": h.title,
+                "url": h.url,
+                "snippet": h.snippet,
+                "engine": h.engine,
+                "isDirect": h.is_direct,
+                "domain": h.domain,
+                "verifiedSchema": h.verified_schema,
+            }
             for h in hits
         ]
     }
@@ -1120,11 +1676,19 @@ def api_planned_create(body: PlanRecipeBody, user: dict[str, Any] = Depends(requ
         "required_equipment": r.get("requiredEquipment") or [],
         "estimated_extra_cost_eur": r.get("estimatedExtraCostEur") or 0.0,
     }
+    uid = int(user["id"])
     new_id = budget_repo.save_planned_recipe(
         db_recipe,
-        user_id=int(user["id"]),
+        user_id=uid,
         cook_date=body.cookDate[:10] if body.cookDate else date.today().isoformat(),
         priority="hoch" if body.priority == "hoch" else "normal",
+    )
+    taste_repo.record_signal(
+        "dish_planned",
+        str(db_recipe["title"]),
+        user_id=uid,
+        cuisine=str(db_recipe.get("cuisine") or ""),
+        prep_minutes=taste_repo.parse_prep_minutes(db_recipe.get("prep_time")),
     )
     return {"id": str(new_id)}
 
@@ -1159,6 +1723,13 @@ def api_planned_cooked(recipe_id: str, user: dict[str, Any] = Depends(require_us
         user_id=uid,
     )
     budget_repo.delete_planned_recipe(rid, user_id=uid)
+    taste_repo.record_signal(
+        "dish_cooked",
+        str(serialized["title"]),
+        user_id=uid,
+        cuisine=str(serialized.get("cuisine") or ""),
+        prep_minutes=taste_repo.parse_prep_minutes(serialized.get("prepTime")),
+    )
     return {"ok": True, "deducted": deducted}
 
 
@@ -1203,46 +1774,103 @@ async def api_offers_fetch(body: OfferFetchBody, user: dict[str, Any] = Depends(
     postal_code = preferences_repo.get_pref("postal_code", config.DEFAULT_POSTAL_CODE, user_id=uid)
     city = preferences_repo.get_pref("city", config.DEFAULT_CITY, user_id=uid)
     rewe_market_id = sanitize_rewe_market_id(preferences_repo.get_pref("rewe_market_id", config.DEFAULT_REWE_MARKET_ID, user_id=uid))
-    target_stores = body.stores
-    if not target_stores:
+    custom_map = stores_repo.get_custom_store_config_map()
+    target_stores: list[str] = []
+    if body.stores:
+        target_stores.extend(str(s).strip()[:60] for s in body.stores[:50] if str(s).strip())
+    if body.fetchAllCatalog:
+        target_stores.extend(config.get_configured_stores())
+        for cfg in custom_map.values():
+            target_stores.append(cfg["name"])
+    elif not target_stores:
         raw_stores = preferences_repo.get_pref("selected_stores", "", user_id=uid)
         if raw_stores:
             try:
                 parsed = json.loads(raw_stores)
                 if isinstance(parsed, list):
-                    target_stores = [str(s).strip()[:48] for s in parsed if str(s).strip()]
+                    target_stores = [str(s).strip()[:60] for s in parsed[:50] if str(s).strip()]
             except ValueError:
-                target_stores = None
+                target_stores = []
     summary = await run_in_threadpool(
         fetch_weekly_offers,
-        target_stores,
+        target_stores or None,
         include_snacks=include_snacks,
         include_non_food=include_non_food,
+        store_all_categories=True,
         location_hint=prefs.location_hint,
         postal_code=postal_code,
         city=city,
         rewe_market_id=rewe_market_id or config.DEFAULT_REWE_MARKET_ID,
+        custom_store_configs=custom_map,
     )
+    stores_repo.save_last_offer_fetch_report(summary, user_id=uid)
     return summary
+
+
+@app.get("/api/stores/custom")
+def api_custom_stores_list(_user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    return {"stores": stores_repo.list_custom_stores()}
+
+
+@app.post("/api/stores/custom")
+async def api_custom_stores_create(
+    body: CustomStoreCreateBody,
+    _user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    try:
+        created = await run_in_threadpool(
+            stores_repo.upsert_custom_store,
+            body.name,
+            flyer_url=body.flyerUrl,
+            search_query=body.searchQuery,
+            enabled=body.enabled,
+            resolve_dns=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return {"store": created}
+
+
+@app.delete("/api/stores/custom/{store_id}")
+def api_custom_stores_delete(store_id: str, _user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
+    removed = stores_repo.delete_custom_store(_parse_id_or_400(store_id))
+    if removed is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Markt nicht gefunden.")
+    return {"ok": True}
 
 
 @app.post("/api/offers")
 def api_offers_create(body: OfferCreateBody, _user: dict[str, Any] = Depends(require_user)) -> dict[str, int]:
+    clean_orig = (
+        round(max(0.0, min(99999.99, float(body.originalPrice))), 2) if body.originalPrice is not None else None
+    )
+    clean_tags = sanitize_string_list(body.tags, max_items=20, max_len=40) if body.tags is not None else []
     saved = offers_repo.save_offers(
         [
             {
                 "store": body.store,
                 "product": body.product,
                 "price": body.price,
+                "original_price": clean_orig,
                 "unit": body.unit,
                 "base_price": body.basePrice,
+                "valid_from": body.validFrom,
                 "valid_until": body.validUntil,
+                "sale_label": body.saleLabel,
+                "note": body.note,
+                "tags": clean_tags,
                 "offer_category": body.offerCategory,
             }
         ],
         week_key=body.weekKey or None,
     )
     return {"saved": saved}
+
+
+@app.post("/api/offers/{offer_id}/photo-clear")
+def api_offers_photo_clear(offer_id: str, _user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
+    offers_repo.update_offer_image(_parse_id_or_400(offer_id), "")
+    return {"ok": True}
 
 
 @app.delete("/api/offers/{offer_id}")
@@ -1272,14 +1900,21 @@ async def api_meal_plan_generate(body: MealPlanGenerateBody, user: dict[str, Any
     spent = sum(float(e["amount_eur"]) for e in budget_repo.list_expenses_for_month(ym, user_id=uid) if e["budget_category"] == cooking_cat)
     pacing = budget_repo.calculate_budget_pacing(limits.get(cooking_cat, 220.0), spent, today=today, year_month=ym)
     prefs = preferences_repo.load_user_preferences(user_id=uid)
-    prompt = build_meal_plan_prompt(
-        inventory_repo.list_inventory(user_id=uid),
-        offers_repo.list_offers(),
-        pacing,
-        prefs,
-        preferences_repo.get_equipment_map(user_id=uid),
-        budget_repo.list_excluded_items(user_id=uid),
+    profiles = load_planning_profiles(uid)
+    prompt = build_compact_rolling_meal_prompt(
+        inventory=inventory_repo.list_inventory(user_id=uid),
+        offers=offers_repo.list_offers(),
+        pacing=pacing,
+        prefs=prefs,
+        equipment=preferences_repo.get_equipment_map(user_id=uid),
+        excluded_rules=budget_repo.list_excluded_items(user_id=uid),
+        calendar_days=calendar_repo.list_calendar_days(user_id=uid),
+        components=calendar_repo.list_cooked_components(user_id=uid),
+        appliances=calendar_repo.list_appliances(user_id=uid),
+        profiles=profiles,
+        today=today,
         day_to_replace=body.dayToReplace.strip()[:30],
+        avoid_titles=sanitize_string_list(body.avoidTitles, max_items=8, max_len=80),
     )
     client = _make_llm_client(user)
     try:
@@ -1329,6 +1964,8 @@ def api_shopping_create(body: ShoppingCreateBody, user: dict[str, Any] = Depends
         offer_store=body.offerStore,
         offer_product=body.offerProduct,
         offer_price=body.offerPrice,
+        priority=body.priority.strip()[:16],
+        note=body.note.strip()[:240],
     )
     return {"id": str(new_id) if new_id is not None else None}
 
@@ -1441,17 +2078,56 @@ def api_preferences_patch(body: PreferencesPatchBody, user: dict[str, Any] = Dep
             )
         preferences_repo.set_pref("rewe_market_id", sanitize_rewe_market_id(raw_mid), user_id=uid)
     if body.selectedStores is not None:
-        cleaned_stores: list[str] = []
-        seen_low: set[str] = set()
-        for entry in body.selectedStores[:24]:
-            label = str(entry).strip()[:48]
-            if label and label.lower() not in seen_low:
-                seen_low.add(label.lower())
-                cleaned_stores.append(label)
+        cleaned_stores = sanitize_string_list(body.selectedStores, max_items=60, max_len=48)
         if cleaned_stores:
             preferences_repo.set_pref("selected_stores", json.dumps(cleaned_stores, ensure_ascii=False), user_id=uid)
+    for raw_list, pref_key, limit in (
+        (body.cookingStyles, "cooking_styles", 40),
+        (body.dietaryTags, "dietary_tags", 40),
+        (body.preferredFoods, "preferred_foods", 60),
+        (body.customTags, "custom_tags", 40),
+    ):
+        if raw_list is not None:
+            cleaned = sanitize_string_list(raw_list, max_items=limit, max_len=48)
+            preferences_repo.set_pref(pref_key, json.dumps(cleaned, ensure_ascii=False), user_id=uid)
+    if body.spiceLevel is not None and body.spiceLevel.strip() in SPICE_LEVELS:
+        preferences_repo.set_pref("spice_level", body.spiceLevel.strip(), user_id=uid)
+    if body.skillLevel is not None and body.skillLevel.strip() in SKILL_LEVELS:
+        preferences_repo.set_pref("skill_level", body.skillLevel.strip(), user_id=uid)
+    if body.weekendMaxPrepMinutes is not None:
+        preferences_repo.set_pref(
+            "weekend_max_prep_minutes",
+            str(max(10, min(360, int(body.weekendMaxPrepMinutes)))),
+            user_id=uid,
+        )
+    if body.planLeftovers is not None:
+        preferences_repo.set_pref("plan_leftovers", "1" if body.planLeftovers else "0", user_id=uid)
+    if body.defaultOpenShelfLifeDays is not None:
+        preferences_repo.set_pref(
+            "default_open_shelf_life_days",
+            str(max(1, min(365, int(body.defaultOpenShelfLifeDays)))),
+            user_id=uid,
+        )
+    if body.expiryWarningDays is not None:
+        preferences_repo.set_pref(
+            "expiry_warning_days",
+            str(max(1, min(60, int(body.expiryWarningDays)))),
+            user_id=uid,
+        )
+    if body.assumeBasicPantry is not None:
+        preferences_repo.set_pref("assume_basic_pantry", "1" if body.assumeBasicPantry else "0", user_id=uid)
+    if body.display is not None:
+        clean_display = sanitize_display_preferences(body.display)
+        if clean_display:
+            encoded_display = json.dumps(clean_display, ensure_ascii=False)
+            if len(encoded_display.encode("utf-8")) <= 8192:
+                preferences_repo.set_pref("display_preferences", encoded_display, user_id=uid)
     if body.includeNonFoodInOffers is not None:
         preferences_repo.set_pref("include_non_food_in_offers", "1" if body.includeNonFoodInOffers else "0", user_id=uid)
+    if body.photoMode is not None and body.photoMode.strip() in ("real_only", "all", "icons_only"):
+        preferences_repo.set_pref("photo_mode", body.photoMode.strip(), user_id=uid)
+    if body.adaptivePromptsEnabled is not None:
+        preferences_repo.set_pref("adaptive_prompts_enabled", "1" if body.adaptivePromptsEnabled else "0", user_id=uid)
     if any(x is not None for x in (body.postalCode, body.city, body.nearbyAreas, body.aldiRegion)) and body.locationHint is None:
         plz_now = preferences_repo.get_pref("postal_code", config.DEFAULT_POSTAL_CODE, user_id=uid)
         city_now = preferences_repo.get_pref("city", config.DEFAULT_CITY, user_id=uid)
@@ -1462,8 +2138,193 @@ def api_preferences_patch(body: PreferencesPatchBody, user: dict[str, Any] = Dep
         preferences_repo.set_pref("recipe_model", config.ensure_ollama_prefix(body.recipeModel), user_id=uid)
     if body.visionModel is not None:
         preferences_repo.set_pref("vision_model", config.ensure_ollama_prefix(body.visionModel), user_id=uid)
+    if body.cookingRhythm is not None and body.cookingRhythm.strip() in VALID_COOKING_RHYTHMS:
+        preferences_repo.set_pref("cooking_rhythm", body.cookingRhythm.strip(), user_id=uid)
+    if body.containers is not None:
+        clean_boxes = sanitize_containers(body.containers)
+        encoded_boxes = json.dumps(clean_boxes, ensure_ascii=False)
+        if len(encoded_boxes.encode("utf-8")) <= 8192:
+            preferences_repo.set_pref("containers_json", encoded_boxes, user_id=uid)
+    if body.storageProfile is not None:
+        clean_storage = sanitize_storage_profile(body.storageProfile)
+        preferences_repo.set_pref("storage_profile_json", json.dumps(clean_storage, ensure_ascii=False), user_id=uid)
+    if body.stockUpStrategy is not None:
+        clean_stock = sanitize_stock_up_strategy(body.stockUpStrategy)
+        preferences_repo.set_pref("stock_up_strategy_json", json.dumps(clean_stock, ensure_ascii=False), user_id=uid)
+    if body.llmPowerProfile is not None:
+        clean_power = sanitize_llm_power_profile(body.llmPowerProfile)
+        preferences_repo.set_pref("llm_power_profile_json", json.dumps(clean_power, ensure_ascii=False), user_id=uid)
     if body.inventoryView is not None:
         preferences_repo.set_pref("inventory_view", inventory_view_to_db(body.inventoryView), user_id=uid)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Kitchen Calendar, Batch Components, iCal Feed & Appliance Profiles
+# ---------------------------------------------------------------------------
+
+
+@app.put("/api/calendar/days/{date_iso}")
+def api_calendar_day_put(
+    date_iso: str,
+    body: CalendarDayPutBody,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    try:
+        saved = calendar_repo.upsert_calendar_day(date_iso, body.model_dump(), user_id=int(user["id"]))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return saved
+
+
+@app.delete("/api/calendar/days/{date_iso}")
+def api_calendar_day_delete(date_iso: str, user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
+    calendar_repo.delete_calendar_day(date_iso, user_id=int(user["id"]))
+    return {"ok": True}
+
+
+@app.post("/api/components")
+def api_component_create(
+    body: CookedComponentCreateBody,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    payload = body.model_dump(exclude_none=True)
+    try:
+        return calendar_repo.create_cooked_component(payload, user_id=int(user["id"]))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@app.patch("/api/components/{component_id}")
+def api_component_patch(
+    component_id: str,
+    body: CookedComponentPatchBody,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    updated = calendar_repo.update_cooked_component(
+        _parse_id_or_400(component_id),
+        body.model_dump(exclude_unset=True),
+        user_id=int(user["id"]),
+    )
+    return {"ok": True, "component": updated}
+
+
+@app.delete("/api/components/{component_id}")
+def api_component_delete(component_id: str, user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
+    calendar_repo.delete_cooked_component(_parse_id_or_400(component_id), user_id=int(user["id"]))
+    return {"ok": True}
+
+
+@app.get("/api/calendar/token")
+def api_calendar_token_get(user: dict[str, Any] = Depends(require_user)) -> dict[str, str]:
+    token = calendar_repo.get_or_create_feed_token(user_id=int(user["id"]))
+    return {"token": token, "path": f"/api/calendar/feed/{token}.ics"}
+
+
+@app.post("/api/calendar/token/rotate")
+def api_calendar_token_rotate(user: dict[str, Any] = Depends(require_user)) -> dict[str, str]:
+    token = calendar_repo.rotate_feed_token(user_id=int(user["id"]))
+    return {"token": token, "path": f"/api/calendar/feed/{token}.ics"}
+
+
+@app.get("/api/calendar/feed/{token}.ics")
+def api_calendar_feed_ics(token: str, request: Request) -> Response:
+    client_ip = resolve_client_ip(request)
+    if not _ICAL_LIMITER.allow(client_ip):
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Zu viele Kalender-Abrufe.")
+    uid = calendar_repo.resolve_user_id_by_feed_token(token)
+    if uid is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Kalender-Link ungültig.")
+    wk = offers_repo.current_week_key(date.today())
+    plan_row = serialize_meal_plan_row(offers_repo.get_latest_meal_plan(user_id=uid), week_key=wk)
+    ics_body = render_ics_feed(
+        calendar_days=calendar_repo.list_calendar_days(user_id=uid),
+        components=calendar_repo.list_cooked_components(user_id=uid),
+        meal_plan_days=plan_row.get("days") if isinstance(plan_row, dict) else [],
+    )
+    return Response(
+        content=ics_body,
+        media_type="text/calendar; charset=utf-8",
+        headers={
+            "Cache-Control": "private, no-store",
+            "Content-Disposition": 'inline; filename="sparkueche-kalender.ics"',
+        },
+    )
+
+
+@app.post("/api/appliances/identify")
+async def api_appliance_identify(
+    file: UploadFile = File(...),
+    rotateDeg: int = Form(0),
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    loaded = await _read_validated_images([file])
+    raw_bytes = loaded[0][1]
+    deg = normalize_quarter_turn(rotateDeg)
+    if deg:
+        try:
+            raw_bytes = await run_in_threadpool(rotate_image_bytes, raw_bytes, deg)
+        except Exception:
+            pass
+    uid = int(user["id"])
+    eq_keys = list(preferences_repo.get_equipment_map(user_id=uid).keys())
+    client = _make_llm_client(user)
+    try:
+        identified = await run_in_threadpool(client.identify_appliance, [raw_bytes], equipment_keys=eq_keys)
+    except Exception:
+        logger.warning("Geräteerkennung lokal fehlgeschlagen für Benutzer %s", uid)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Gerät konnte lokal nicht erkannt werden. Bitte Ollama prüfen oder kurz erneut versuchen.",
+        ) from None
+    return {
+        "name": identified.name or "Küchengerät",
+        "category": identified.category or "Küchengerät",
+        "brand": "",
+        "equipmentKey": identified.equipment_key or "",
+        "confidence": identified.confidence,
+        "needsFollowup": identified.needs_followup,
+        "summary": identified.summary or "",
+        "specs": [
+            {
+                "key": s.key or f"spec_{idx}",
+                "label": s.label,
+                "value": f"{s.value} {s.unit}".strip() if s.unit and s.unit not in s.value else s.value,
+                "estimated": s.estimated,
+            }
+            for idx, s in enumerate(identified.specs)
+            if s.label and s.value
+        ],
+        "questions": [
+            {
+                "key": q.key or f"q_{idx}",
+                "label": q.label,
+                "unit": q.unit or "",
+                "options": q.options,
+                "estimatedValue": q.estimated_value,
+                "helpText": q.help_text,
+            }
+            for idx, q in enumerate(identified.questions)
+            if q.label
+        ],
+    }
+
+
+@app.post("/api/appliances")
+def api_appliance_create(body: ApplianceCreateBody, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    uid = int(user["id"])
+    try:
+        saved = calendar_repo.create_appliance(body.model_dump(), user_id=uid)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    if saved.get("equipmentKey"):
+        preferences_repo.set_equipment_item(str(saved["equipmentKey"])[:80], True, user_id=uid)
+    return saved
+
+
+@app.delete("/api/appliances/{appliance_id}")
+def api_appliance_delete(appliance_id: str, user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
+    calendar_repo.delete_appliance(_parse_id_or_400(appliance_id), user_id=int(user["id"]))
     return {"ok": True}
 
 
@@ -1476,17 +2337,62 @@ def api_equipment_put(body: EquipmentPutBody, user: dict[str, Any] = Depends(req
 @app.post("/api/exclusions")
 def api_exclusion_create(body: ExclusionCreateBody, user: dict[str, Any] = Depends(require_user)) -> dict[str, str]:
     mode = body.mode if body.mode in ("never", "snooze", "max_per_week") else "never"
+    uid = int(user["id"])
     try:
         new_id = budget_repo.add_excluded_item(
             body.itemName,
-            user_id=int(user["id"]),
+            user_id=uid,
             mode=mode,
             snooze_until=body.snoozeUntil,
             max_per_week=body.maxPerWeek,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    if mode == "snooze":
+        taste_repo.record_signal("ingredient_snoozed", body.itemName, user_id=uid)
     return {"id": str(new_id)}
+
+
+@app.post("/api/preferences/signals")
+def api_preference_signal_create(
+    body: TasteSignalBody,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    uid = int(user["id"])
+    try:
+        suggestions = taste_repo.record_signal(
+            body.signalType,
+            body.targetLabel,
+            user_id=uid,
+            numeric_value=body.numericValue,
+            cuisine=body.cuisine,
+            prep_minutes=body.prepMinutes,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return {"suggestions": suggestions}
+
+
+@app.post("/api/preferences/suggestions/{suggestion_id}/respond")
+def api_preference_suggestion_respond(
+    suggestion_id: str,
+    body: SuggestionRespondBody,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    uid = int(user["id"])
+    sid = _parse_id_or_400(suggestion_id)
+    try:
+        return taste_repo.respond_to_suggestion(sid, body.action, user_id=uid)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@app.post("/api/preferences/signals/reset")
+def api_preference_signals_reset(user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
+    taste_repo.reset_taste_memory(user_id=int(user["id"]))
+    return {"ok": True}
 
 
 @app.delete("/api/exclusions/{rule_id}")

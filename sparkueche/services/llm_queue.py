@@ -206,19 +206,34 @@ def acquire_llm_slot(
     user_label: str = "Lokal",
     min_ram_mb: float | None = None,
     max_wait_s: float | None = None,
+    cooldown_s: float | None = None,
+    batch_same_model: bool = True,
     progress_cb: Callable[..., Any] | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> Iterator[LLMSlot]:
-    """Serialisiert alle lokalen Ollama-Aufrufe strikt per FIFO-Warteschlange."""
+    """Serialisiert lokale Ollama-Aufrufe mit optionaler Netzteil-Pause und Modell-Affinität."""
     global _ACTIVE, _LAST_FINISHED_AT, _NEXT_ID, _PREVIOUS_MODEL
 
     max_queue = int(os.getenv("SPARKUECHE_MAX_LLM_QUEUE") or "8")
     max_per_user = max(1, int(os.getenv("SPARKUECHE_MAX_LLM_PER_USER") or "3"))
     wait_limit = float(max_wait_s if max_wait_s is not None else (os.getenv("SPARKUECHE_LLM_QUEUE_WAIT_S") or "240"))
-    cooldown_s = float(os.getenv("SPARKUECHE_LLM_COOLDOWN_S") or "0.5")
+    raw_cooldown = cooldown_s if cooldown_s is not None else float(os.getenv("SPARKUECHE_LLM_COOLDOWN_S") or "2.0")
+    effective_cooldown = max(0.0, min(30.0, float(raw_cooldown)))
     ram_floor = float(min_ram_mb if min_ram_mb is not None else (os.getenv("SPARKUECHE_MIN_LLM_RAM_MB") or "900"))
     kind = classify_task_kind(task_label)
     norm_user = (user_label or "Lokal").strip() or "Lokal"
+    starvation_cap_s = 90.0
+
+    def _pick_next_ticket_unlocked(now_ts: float) -> _QueueTicket | None:
+        if not _QUEUE:
+            return None
+        head = _QUEUE[0]
+        if batch_same_model and _PREVIOUS_MODEL and head.model_name != _PREVIOUS_MODEL:
+            if (now_ts - head.enqueued_at) < starvation_cap_s:
+                for candidate in _QUEUE:
+                    if candidate.model_name == _PREVIOUS_MODEL:
+                        return candidate
+        return head
 
     with _CONDITION:
         if cancel_check and cancel_check():
@@ -261,10 +276,11 @@ def acquire_llm_slot(
                         f"Zeitüberschreitung in der KI-Warteschlange nach {wait_limit:.0f} s für '{task_label}'."
                     )
 
-                is_head = bool(_QUEUE and _QUEUE[0].ticket_id == ticket.ticket_id)
-                cooldown_rem = max(0.0, cooldown_s - (now - _LAST_FINISHED_AT)) if _LAST_FINISHED_AT > 0 else 0.0
-                if _ACTIVE is None and is_head and cooldown_rem <= 0.0:
-                    _QUEUE.popleft()
+                next_ticket = _pick_next_ticket_unlocked(now)
+                is_next = bool(next_ticket is not None and next_ticket.ticket_id == ticket.ticket_id)
+                cooldown_rem = max(0.0, effective_cooldown - (now - _LAST_FINISHED_AT)) if _LAST_FINISHED_AT > 0 else 0.0
+                if _ACTIVE is None and is_next and cooldown_rem <= 0.0:
+                    _QUEUE.remove(ticket)
                     ticket.started_at = now
                     _ACTIVE = ticket
                     previous_model = _PREVIOUS_MODEL
@@ -283,7 +299,7 @@ def acquire_llm_slot(
                     )
                     last_emit = now
 
-                step = min(0.4, max(0.05, cooldown_rem)) if (_ACTIVE is None and is_head and cooldown_rem > 0) else 0.4
+                step = min(0.4, max(0.05, cooldown_rem)) if (_ACTIVE is None and is_next and cooldown_rem > 0) else 0.4
                 _CONDITION.wait(timeout=step)
         except BaseException:
             if ticket in _QUEUE:

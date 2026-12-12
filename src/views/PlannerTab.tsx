@@ -1,15 +1,105 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowRightLeft, Plus, RefreshCw, Tag } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowRightLeft,
+  Ban,
+  CalendarDays,
+  ChevronDown,
+  Plus,
+  RefreshCw,
+  Tag,
+  X,
+} from 'lucide-react';
+import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
+import { PreferenceSuggestionCard } from '../components/PreferenceSuggestionCard';
 import { ProductGlyph } from '../components/ProductGlyph';
+import { SortControl, type SortOption } from '../components/SortControl';
+import { DEFAULT_DISPLAY_PREFERENCES } from '../lib/catalogs';
 import {
   DEFAULT_STORES,
+  INVENTORY_CATEGORIES,
   calculateShoppingCostSummary,
   formatEur,
   isNonBuyable,
+  parseGermanFloat,
   resolveIngredientIconKey,
   storeMatches,
 } from '../lib/domain';
-import type { MealPlan, ShoppingAction, ShoppingItem, WeeklyOffer } from '../lib/types';
+import { getDayModeMeta } from '../lib/plannerLogic';
+import {
+  addDaysIso,
+  isExclusionActiveOn,
+  mealMatchesExclusion,
+  stripQuantityPrefix,
+} from '../lib/tasteLearning';
+import type {
+  CalendarDayEntry,
+  DisplayPreferences,
+  ExcludedRule,
+  InventoryCategory,
+  MealPlan,
+  PreferenceSuggestion,
+  ShoppingAction,
+  ShoppingItem,
+  ShoppingPriority,
+  SortDirection,
+  WeeklyOffer,
+} from '../lib/types';
+
+type BasketSortKey = 'subtotal' | 'store' | 'count';
+type MatchSortKey = 'savings' | 'price' | 'store' | 'item';
+type DaySortKey = 'date' | 'prep_time' | 'cost' | 'title' | 'store' | 'buy_count';
+type ShoppingSortKey = 'status' | 'item' | 'store' | 'category' | 'price' | 'priority';
+type ShoppingGroupMode = 'store' | 'category' | 'flat';
+
+const PRIORITY_RANK: Record<ShoppingPriority, number> = {
+  hoch: 0,
+  normal: 1,
+  niedrig: 2,
+};
+
+const BASKET_SORT_OPTIONS: Array<SortOption<BasketSortKey>> = [
+  { value: 'subtotal', label: 'Summe' },
+  { value: 'store', label: 'Markt' },
+  { value: 'count', label: 'Artikelzahl' },
+];
+
+const MATCH_SORT_OPTIONS: Array<SortOption<MatchSortKey>> = [
+  { value: 'savings', label: 'Ersparnis' },
+  { value: 'price', label: 'Angebotspreis' },
+  { value: 'store', label: 'Markt' },
+  { value: 'item', label: 'Artikel' },
+];
+
+const DAY_SORT_OPTIONS: Array<SortOption<DaySortKey>> = [
+  { value: 'date', label: 'Datum' },
+  { value: 'prep_time', label: 'Kochzeit' },
+  { value: 'cost', label: 'Kosten' },
+  { value: 'title', label: 'Gericht' },
+  { value: 'store', label: 'Markt' },
+  { value: 'buy_count', label: 'Einkaufs-Zutaten' },
+];
+
+const SHOP_SORT_OPTIONS: Array<SortOption<ShoppingSortKey>> = [
+  { value: 'status', label: 'Offen zuerst' },
+  { value: 'priority', label: 'Priorität' },
+  { value: 'item', label: 'Artikel' },
+  { value: 'store', label: 'Markt' },
+  { value: 'category', label: 'Kategorie' },
+  { value: 'price', label: 'Preis' },
+];
+
+function parsePrepMinutes(text: string): number {
+  const match = text.match(/(\d+)/);
+  return match ? Number.parseInt(match[1], 10) : 999;
+}
+
+export interface AddShoppingExtras {
+  category?: InventoryCategory;
+  priority?: ShoppingPriority;
+  note?: string;
+  offerPrice?: number;
+}
 
 interface PlannerTabProps {
   mealPlan: MealPlan;
@@ -17,12 +107,22 @@ interface PlannerTabProps {
   shoppingList: ShoppingItem[];
   offers: WeeklyOffer[];
   selectedStores: string[];
+  calendarDays?: CalendarDayEntry[];
+  onOpenCalendar?: () => void;
+  display?: DisplayPreferences;
+  onChangeDisplay?: (next: DisplayPreferences) => void;
   pendingActions: Record<string, ShoppingAction>;
   replanNotice: string | null;
   onDismissReplanNotice: () => void;
   onReplanWeek: () => void;
-  onReplanDay: (dayIndex: number) => void;
-  onAddShoppingItem: (item: string, store: string) => void;
+  onReplanDay: (dayIndex: number, extraAvoidTitle?: string) => void;
+  excludedRules?: ExcludedRule[];
+  onAddExclusion?: (rule: Omit<ExcludedRule, 'id'>) => void;
+  onRemoveExclusion?: (id: string) => void;
+  onExcludeAndReplanDay?: (itemName: string, mode: 'snooze' | 'never', dayIndex: number) => void;
+  preferenceSuggestions?: PreferenceSuggestion[];
+  onRespondSuggestion?: (id: string, action: 'accept' | 'snooze' | 'dismiss') => void;
+  onAddShoppingItem: (item: string, store: string, extra?: AddShoppingExtras) => void;
   onSwapShoppingOffer: (itemId: string, offer: WeeklyOffer) => void;
   onToggleChecked: (id: string) => void;
   onQueueAction: (id: string, action: ShoppingAction) => void;
@@ -43,11 +143,21 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
   shoppingList,
   offers,
   selectedStores,
+  calendarDays = [],
+  onOpenCalendar,
+  display = DEFAULT_DISPLAY_PREFERENCES,
+  onChangeDisplay,
   pendingActions,
   replanNotice,
   onDismissReplanNotice,
   onReplanWeek,
   onReplanDay,
+  excludedRules = [],
+  onAddExclusion,
+  onRemoveExclusion,
+  onExcludeAndReplanDay,
+  preferenceSuggestions = [],
+  onRespondSuggestion,
   onAddShoppingItem,
   onSwapShoppingOffer,
   onToggleChecked,
@@ -55,6 +165,12 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
   onApplyPending,
   onClearChecked,
 }) => {
+  const vis = display.planner;
+  const calendarByDate = useMemo(
+    () => new Map(calendarDays.map((d) => [d.dateIso, d])),
+    [calendarDays]
+  );
+
   const storeOptions = useMemo(
     () => (selectedStores.length > 0 ? selectedStores : DEFAULT_STORES),
     [selectedStores]
@@ -62,30 +178,189 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
 
   const [newItem, setNewItem] = useState('');
   const [newStore, setNewStore] = useState<string>(storeOptions[0] ?? 'Penny');
+  const [showAddOptions, setShowAddOptions] = useState(false);
+  const [newCategory, setNewCategory] = useState<InventoryCategory>('Trocken & Konserven');
+  const [newPriority, setNewPriority] = useState<ShoppingPriority>('normal');
+  const [newPrice, setNewPrice] = useState('');
+  const [newNote, setNewNote] = useState('');
   const [inputHint, setInputHint] = useState('');
+  const [showAddExclusion, setShowAddExclusion] = useState(false);
+  const [exclInput, setExclInput] = useState('');
+  const [exclMode, setExclMode] = useState<'snooze' | 'never'>('snooze');
+  const [openTokenMenu, setOpenTokenMenu] = useState<{ dayIdx: number; label: string } | null>(null);
+
+  const activeExclusions = useMemo(
+    () => excludedRules.filter((r) => isExclusionActiveOn(r)),
+    [excludedRules]
+  );
+
+  function submitQuickExclusion(e: React.FormEvent) {
+    e.preventDefault();
+    if (!onAddExclusion) return;
+    const clean = stripQuantityPrefix(exclInput) || exclInput.trim();
+    if (!clean) return;
+    onAddExclusion(
+      exclMode === 'snooze'
+        ? { itemName: clean, mode: 'snooze', snoozeUntil: addDaysIso(7) }
+        : { itemName: clean, mode: 'never' }
+    );
+    setExclInput('');
+    setShowAddExclusion(false);
+  }
+
+  function applyTokenExclusion(rawLabel: string, mode: 'snooze' | 'never', dayIdx: number, replan: boolean) {
+    const clean = stripQuantityPrefix(rawLabel) || rawLabel.trim();
+    setOpenTokenMenu(null);
+    if (!clean) return;
+    if (replan && onExcludeAndReplanDay) {
+      onExcludeAndReplanDay(clean, mode, dayIdx);
+      return;
+    }
+    if (onAddExclusion) {
+      onAddExclusion(
+        mode === 'snooze'
+          ? { itemName: clean, mode: 'snooze', snoozeUntil: addDaysIso(7) }
+          : { itemName: clean, mode: 'never' }
+      );
+    }
+    if (replan) {
+      onReplanDay(dayIdx);
+    }
+  }
+
+  const [basketSort, setBasketSort] = useState<BasketSortKey>('subtotal');
+  const [basketSortDir, setBasketSortDir] = useState<SortDirection>('desc');
+  const [matchSort, setMatchSort] = useState<MatchSortKey>('savings');
+  const [matchSortDir, setMatchSortDir] = useState<SortDirection>('desc');
+  const [daySort, setDaySort] = useState<DaySortKey>('date');
+  const [daySortDir, setDaySortDir] = useState<SortDirection>('asc');
+  const [shopGroup, setShopGroup] = useState<ShoppingGroupMode>('store');
+  const [shopSort, setShopSort] = useState<ShoppingSortKey>('status');
+  const [shopSortDir, setShopSortDir] = useState<SortDirection>('asc');
 
   const effectiveNewStore =
     newStore === 'Beliebig' || storeOptions.includes(newStore) ? newStore : (storeOptions[0] ?? 'Beliebig');
 
+  const sortedShopping = useMemo(() => {
+    const factor = shopSortDir === 'asc' ? 1 : -1;
+    return [...shoppingList].sort((a, b) => {
+      let cmp = 0;
+      switch (shopSort) {
+        case 'item':
+          cmp = a.item.localeCompare(b.item, 'de');
+          break;
+        case 'store':
+          cmp = (a.store || 'Beliebig').localeCompare(b.store || 'Beliebig', 'de');
+          break;
+        case 'category':
+          cmp = INVENTORY_CATEGORIES.indexOf(a.category) - INVENTORY_CATEGORIES.indexOf(b.category);
+          break;
+        case 'price': {
+          const pa = a.offerPrice;
+          const pb = b.offerPrice;
+          if (pa === undefined && pb === undefined) cmp = 0;
+          else if (pa === undefined) return 1;
+          else if (pb === undefined) return -1;
+          else cmp = pa - pb;
+          break;
+        }
+        case 'priority':
+          cmp = PRIORITY_RANK[a.priority ?? 'normal'] - PRIORITY_RANK[b.priority ?? 'normal'];
+          break;
+        case 'status':
+        default:
+          cmp = Number(a.checked) - Number(b.checked);
+          if (cmp === 0) {
+            cmp = PRIORITY_RANK[a.priority ?? 'normal'] - PRIORITY_RANK[b.priority ?? 'normal'];
+          }
+          break;
+      }
+      return cmp * factor || a.item.localeCompare(b.item, 'de');
+    });
+  }, [shoppingList, shopSort, shopSortDir]);
+
   const grouped = useMemo(() => {
+    if (shopGroup === 'flat') {
+      return sortedShopping.length > 0 ? ([['Alle Artikel', sortedShopping]] as Array<[string, ShoppingItem[]]>) : [];
+    }
     const map = new Map<string, ShoppingItem[]>();
-    for (const item of shoppingList) {
-      const key = item.store || 'Beliebig';
+    for (const item of sortedShopping) {
+      const key = shopGroup === 'category' ? item.category : item.store || 'Beliebig';
       const arr = map.get(key) ?? [];
       arr.push(item);
       map.set(key, arr);
     }
     return Array.from(map.entries()).sort((a, b) => {
+      if (shopGroup === 'category') {
+        return (
+          INVENTORY_CATEGORIES.indexOf(a[0] as InventoryCategory) -
+          INVENTORY_CATEGORIES.indexOf(b[0] as InventoryCategory)
+        );
+      }
       const ia = storeOptions.findIndex((s) => storeMatches(a[0], s));
       const ib = storeOptions.findIndex((s) => storeMatches(b[0], s));
       return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || a[0].localeCompare(b[0], 'de');
     });
-  }, [shoppingList, storeOptions]);
+  }, [sortedShopping, shopGroup, storeOptions]);
 
   const costSummary = useMemo(
     () => calculateShoppingCostSummary(shoppingList, offers, storeOptions),
     [shoppingList, offers, storeOptions]
   );
+
+  const sortedBaskets = useMemo(() => {
+    const factor = basketSortDir === 'asc' ? 1 : -1;
+    return [...costSummary.byStore].sort((a, b) => {
+      let cmp = 0;
+      if (basketSort === 'store') cmp = a.store.localeCompare(b.store, 'de');
+      else if (basketSort === 'count') cmp = a.totalItems - b.totalItems;
+      else cmp = a.subtotalEur - b.subtotalEur;
+      return cmp * factor || a.store.localeCompare(b.store, 'de');
+    });
+  }, [costSummary.byStore, basketSort, basketSortDir]);
+
+  const sortedMatches = useMemo(() => {
+    const factor = matchSortDir === 'asc' ? 1 : -1;
+    return [...costSummary.cheaperMatches].sort((a, b) => {
+      let cmp = 0;
+      if (matchSort === 'price') cmp = a.offer.price - b.offer.price;
+      else if (matchSort === 'store') cmp = a.offer.store.localeCompare(b.offer.store, 'de');
+      else if (matchSort === 'item') cmp = a.itemName.localeCompare(b.itemName, 'de');
+      else cmp = a.savingsEur - b.savingsEur;
+      return cmp * factor || a.itemName.localeCompare(b.itemName, 'de');
+    });
+  }, [costSummary.cheaperMatches, matchSort, matchSortDir]);
+
+  const sortedDays = useMemo(() => {
+    const factor = daySortDir === 'asc' ? 1 : -1;
+    return mealPlan.days
+      .map((day, origIdx) => ({ day, origIdx }))
+      .sort((a, b) => {
+        let cmp = 0;
+        switch (daySort) {
+          case 'prep_time':
+            cmp = parsePrepMinutes(a.day.prepTime) - parsePrepMinutes(b.day.prepTime);
+            break;
+          case 'cost':
+            cmp = a.day.estimatedCostEur - b.day.estimatedCostEur;
+            break;
+          case 'title':
+            cmp = a.day.mealTitle.localeCompare(b.day.mealTitle, 'de');
+            break;
+          case 'store':
+            cmp = a.day.storeHint.localeCompare(b.day.storeHint, 'de');
+            break;
+          case 'buy_count':
+            cmp = a.day.buyItems.length - b.day.buyItems.length;
+            break;
+          case 'date':
+          default:
+            cmp = a.day.dateIso.localeCompare(b.day.dateIso);
+            break;
+        }
+        return cmp * factor || a.origIdx - b.origIdx;
+      });
+  }, [mealPlan.days, daySort, daySortDir]);
 
   const pendingCount = Object.values(pendingActions).filter((a) => a !== 'keep').length;
   const checkedCount = shoppingList.filter((i) => i.checked).length;
@@ -98,14 +373,23 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
       setInputHint('Leitungswasser wird nicht auf die Einkaufsliste gesetzt.');
       return;
     }
-    onAddShoppingItem(clean, effectiveNewStore);
+    const parsedPrice = parseGermanFloat(newPrice, 0);
+    onAddShoppingItem(clean, effectiveNewStore, {
+      category: showAddOptions ? newCategory : undefined,
+      priority: newPriority !== 'normal' ? newPriority : undefined,
+      note: newNote.trim() || undefined,
+      offerPrice: parsedPrice > 0 ? Math.round(parsedPrice * 100) / 100 : undefined,
+    });
     setNewItem('');
+    setNewPrice('');
+    setNewNote('');
+    setNewPriority('normal');
     setInputHint('');
   }
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-baseline justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-serif text-2xl sm:text-3xl font-medium tracking-tight text-[#F5EFF3]">
             Wochenplan · {mealPlan.weekKey}
@@ -115,14 +399,29 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
             <span className="text-[#F5EFF3] font-medium">{formatEur(weeklyTargetEur)}</span>
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onReplanWeek}
-          className="h-10 px-4 inline-flex items-center gap-2 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-sm font-semibold text-[#F5EFF3]"
-        >
-          <RefreshCw className="w-4 h-4" />
-          Woche neu rotieren
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenCalendar && (
+            <button
+              type="button"
+              onClick={onOpenCalendar}
+              className="h-9 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3]"
+            >
+              <CalendarDays className="w-3.5 h-3.5 text-[#DE6B9C]" />
+              Kalender &amp; Sync
+            </button>
+          )}
+          {onChangeDisplay && (
+            <DisplayOptionsMenu section="planner" display={display} onChangeDisplay={onChangeDisplay} />
+          )}
+          <button
+            type="button"
+            onClick={onReplanWeek}
+            className="h-9 px-3.5 inline-flex items-center gap-2 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs sm:text-sm font-semibold text-[#F5EFF3]"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Woche rotieren
+          </button>
+        </div>
       </div>
 
       {replanNotice && (
@@ -141,9 +440,17 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
         </div>
       )}
 
-      {/* Pure Product-Price Basket Comparison (no distance or fuel costs) */}
+      {onRespondSuggestion && preferenceSuggestions.length > 0 && (
+        <div className="space-y-2">
+          {preferenceSuggestions.slice(0, 2).map((sug) => (
+            <PreferenceSuggestionCard key={sug.id} suggestion={sug} onRespond={onRespondSuggestion} compact />
+          ))}
+        </div>
+      )}
+
+      {/* Pure Product-Price Basket Comparison */}
       <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Tag className="w-4 h-4 text-[#DE6B9C] shrink-0" />
             <h2 className="text-sm font-semibold text-[#F5EFF3]">
@@ -163,12 +470,26 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                 Sparpotenzial: −{formatEur(costSummary.potentialSavingsEur)}
               </span>
             )}
+            {sortedBaskets.length > 1 && (
+              <SortControl
+                id="basket-sort"
+                label="Marktkörbe sortieren"
+                options={BASKET_SORT_OPTIONS}
+                value={basketSort}
+                direction={basketSortDir}
+                onChangeValue={(next) => {
+                  setBasketSort(next);
+                  setBasketSortDir(next === 'store' ? 'asc' : 'desc');
+                }}
+                onToggleDirection={() => setBasketSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+              />
+            )}
           </div>
         </div>
 
-        {costSummary.byStore.length > 0 && (
+        {sortedBaskets.length > 0 && (
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2">
-            {costSummary.byStore.map((bucket) => (
+            {sortedBaskets.map((bucket) => (
               <div
                 key={bucket.store}
                 className="rounded-lg bg-[#241B28] border border-[#F5EFF3]/[0.08] px-3 py-2 tabular-nums"
@@ -178,7 +499,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                   {bucket.pricedItems > 0 ? formatEur(bucket.subtotalEur) : '—'}
                 </p>
                 <p className="text-[11px] text-[#A896A3]">
-                  {bucket.totalItems} {bucket.totalItems === 1 ? 'Artikel' : 'Artikel'}
+                  {bucket.totalItems} Artikel
                   {bucket.unpricedItems > 0 ? ` · ${bucket.unpricedItems} ohne Preis` : ''}
                 </p>
               </div>
@@ -186,42 +507,63 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
           </div>
         )}
 
-        {costSummary.cheaperMatches.length > 0 && (
-          <ul className="divide-y divide-[#F5EFF3]/[0.07] border-t border-[#F5EFF3]/[0.08] pt-2">
-            {costSummary.cheaperMatches.map((match) => (
-              <li
-                key={match.shoppingItemId}
-                className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
-              >
-                <div className="min-w-0">
-                  <span className="text-[#F5EFF3] font-medium">{match.itemName}</span>
-                  <span className="text-[#A896A3] tabular-nums">
-                    {' · '}
-                    {match.currentPrice !== null
-                      ? `aktuell ${match.currentStore} ${formatEur(match.currentPrice)} → `
-                      : 'Treffer: '}
-                    <span className="text-[#CFC1CB]">
-                      {match.offer.store} {formatEur(match.offer.price)}
-                    </span>
-                    {match.offer.unit ? ` (${match.offer.unit})` : ''}
-                  </span>
-                  {match.savingsEur > 0 && (
-                    <span className="ml-2 font-semibold text-[#6EC494] tabular-nums">
-                      −{formatEur(match.savingsEur)}
-                    </span>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onSwapShoppingOffer(match.shoppingItemId, match.offer)}
-                  className="h-7 px-2.5 inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#C94B82]/45 hover:bg-[#6D214F] text-[#F5EFF3] font-medium shrink-0"
+        {sortedMatches.length > 0 && (
+          <div className="border-t border-[#F5EFF3]/[0.08] pt-2.5 space-y-1.5">
+            {sortedMatches.length > 1 && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-[#A896A3]">
+                  Günstigere Treffer ({sortedMatches.length})
+                </span>
+                <SortControl
+                  id="match-sort"
+                  label="Angebotstreffer sortieren"
+                  options={MATCH_SORT_OPTIONS}
+                  value={matchSort}
+                  direction={matchSortDir}
+                  onChangeValue={(next) => {
+                    setMatchSort(next);
+                    setMatchSortDir(next === 'savings' ? 'desc' : 'asc');
+                  }}
+                  onToggleDirection={() => setMatchSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+                />
+              </div>
+            )}
+            <ul className="divide-y divide-[#F5EFF3]/[0.07]">
+              {sortedMatches.map((match) => (
+                <li
+                  key={match.shoppingItemId}
+                  className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
                 >
-                  <ArrowRightLeft className="w-3 h-3" />
-                  Übernehmen
-                </button>
-              </li>
-            ))}
-          </ul>
+                  <div className="min-w-0">
+                    <span className="text-[#F5EFF3] font-medium">{match.itemName}</span>
+                    <span className="text-[#A896A3] tabular-nums">
+                      {' · '}
+                      {match.currentPrice !== null
+                        ? `aktuell ${match.currentStore} ${formatEur(match.currentPrice)} → `
+                        : 'Treffer: '}
+                      <span className="text-[#CFC1CB]">
+                        {match.offer.store} {formatEur(match.offer.price)}
+                      </span>
+                      {match.offer.unit ? ` (${match.offer.unit})` : ''}
+                    </span>
+                    {match.savingsEur > 0 && (
+                      <span className="ml-2 font-semibold text-[#6EC494] tabular-nums">
+                        −{formatEur(match.savingsEur)}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onSwapShoppingOffer(match.shoppingItemId, match.offer)}
+                    className="h-7 px-2.5 inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#C94B82]/45 hover:bg-[#6D214F] text-[#F5EFF3] font-medium shrink-0"
+                  >
+                    <ArrowRightLeft className="w-3 h-3" />
+                    Übernehmen
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
 
         {mealPlan.detourRecommendation && (
@@ -231,40 +573,220 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* 7-Day Schedule */}
-        <section className="lg:col-span-7 rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07]">
-          {mealPlan.days.map((day, idx) => (
-            <div key={day.day} className="px-4 py-3.5 flex flex-wrap sm:flex-nowrap items-start justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-xs text-[#A896A3] tabular-nums">
-                  {day.day} · {day.dateIso} · {day.prepTime} · {day.storeHint} ·{' '}
-                  {formatEur(day.estimatedCostEur)}
-                </p>
-                <h2 className="text-sm font-semibold text-[#F5EFF3] mt-0.5">{day.mealTitle}</h2>
-                {day.usedFromPantry.length > 0 && (
-                  <p className="text-xs text-[#6EC494] mt-0.5">
-                    Vorrat: {day.usedFromPantry.join(', ')}
-                  </p>
-                )}
-                {day.buyItems.length > 0 && (
-                  <p className="text-xs text-[#CFC1CB] mt-0.5">
-                    Einkauf: {day.buyItems.join(', ')}
-                  </p>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => onReplanDay(idx)}
-                className="h-8 px-2.5 shrink-0 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs text-[#CFC1CB] hover:text-[#F5EFF3]"
-              >
-                Neu planen
-              </button>
+        <section className="lg:col-span-7 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-[#F5EFF3]">7-Tage-Plan</h2>
+            <div className="flex flex-wrap items-center gap-2">
+              {onAddExclusion && (
+                <button
+                  type="button"
+                  onClick={() => setShowAddExclusion((v) => !v)}
+                  className="h-8 px-2.5 inline-flex items-center gap-1 rounded-md bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-xs text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                >
+                  <Ban className="w-3 h-3 text-[#DE6B9C]" />
+                  Zutat ausschließen
+                </button>
+              )}
+              <SortControl
+                id="day-sort"
+                label="Tage sortieren"
+                options={DAY_SORT_OPTIONS}
+                value={daySort}
+                direction={daySortDir}
+                onChangeValue={setDaySort}
+                onToggleDirection={() => setDaySortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+              />
             </div>
-          ))}
+          </div>
+
+          {(activeExclusions.length > 0 || showAddExclusion) && (
+            <div className="rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 px-3.5 py-2.5 space-y-2 text-xs">
+              {activeExclusions.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-[#A896A3] mr-1">Im Plan gemieden:</span>
+                  {activeExclusions.map((rule) => (
+                    <span
+                      key={rule.id}
+                      className="inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#F5EFF3]/10 px-2 py-0.5 text-[11px] text-[#F5EFF3]"
+                    >
+                      {rule.itemName}
+                      <span className="text-[#A896A3]">
+                        {rule.mode === 'snooze' ? '(Plan)' : rule.mode === 'max_per_week' ? `(max. ${rule.maxPerWeek ?? 1}×)` : '(dauerhaft)'}
+                      </span>
+                      {onRemoveExclusion && (
+                        <button
+                          type="button"
+                          onClick={() => onRemoveExclusion(rule.id)}
+                          aria-label={`${rule.itemName} wieder zulassen`}
+                          className="text-[#A896A3] hover:text-[#F5EFF3] cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {showAddExclusion && onAddExclusion && (
+                <form onSubmit={submitQuickExclusion} className="flex flex-wrap items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={exclInput}
+                    onChange={(e) => setExclInput(e.target.value)}
+                    placeholder="Zutat, z. B. Brokkoli, Pilze, Tofu …"
+                    className="flex-1 min-w-[160px] h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
+                  />
+                  <select
+                    aria-label="Dauer des Ausschlusses"
+                    value={exclMode}
+                    onChange={(e) => setExclMode(e.target.value as 'snooze' | 'never')}
+                    className="h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+                  >
+                    <option value="snooze">Nur diesen Plan (7 Tage)</option>
+                    <option value="never">Dauerhaft</option>
+                  </select>
+                  <button
+                    type="submit"
+                    className="h-8 px-3 rounded-md bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] cursor-pointer"
+                  >
+                    Merken
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
+
+          <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07]">
+            {sortedDays.map(({ day, origIdx }) => {
+              const cal = calendarByDate.get(day.dateIso);
+              const calMeta = cal ? getDayModeMeta(cal.dayMode) : null;
+              const conflicts = mealMatchesExclusion(day, activeExclusions);
+              const activeMenuForDay = openTokenMenu?.dayIdx === origIdx ? openTokenMenu.label : null;
+              const renderIngredientTokens = (items: string[], tone: string, prefix: string) => (
+                <p className={`text-xs ${tone} mt-0.5 leading-relaxed`}>
+                  <span>{prefix}: </span>
+                  {items.map((ing, idx) => (
+                    <React.Fragment key={`${prefix}-${ing}-${idx}`}>
+                      {idx > 0 && <span className="opacity-60">, </span>}
+                      {onAddExclusion ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOpenTokenMenu(
+                              activeMenuForDay === ing ? null : { dayIdx: origIdx, label: ing }
+                            )
+                          }
+                          title={`„${ing}“ aus dem Plan nehmen`}
+                          className="inline hover:underline decoration-dotted underline-offset-2 cursor-pointer"
+                        >
+                          {ing}
+                        </button>
+                      ) : (
+                        <span>{ing}</span>
+                      )}
+                    </React.Fragment>
+                  ))}
+                </p>
+              );
+              return (
+                <div
+                  key={day.day}
+                  className={`px-4 py-3.5 space-y-2 ${conflicts.length > 0 ? 'bg-amber-500/[0.06]' : ''}`}
+                >
+                  <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-xs text-[#A896A3] tabular-nums">
+                        {day.day} · {day.dateIso}
+                        {cal?.skipStorageConsumption ? (
+                          <span className="text-[#A896A3] font-medium"> · Kein Kochen ({calMeta?.shortLabel})</span>
+                        ) : (
+                          <>
+                            {cal && cal.dayMode !== 'normal' && calMeta ? (
+                              <span className={`font-medium ${calMeta.toneClass}`}> · {calMeta.shortLabel}</span>
+                            ) : null}
+                            {cal ? ` · ${cal.servings} P.` : ''}
+                          </>
+                        )}
+                        {vis.showPrepTime ? ` · ${day.prepTime}` : ''}
+                        {vis.showStoreHint ? ` · ${day.storeHint}` : ''}
+                        {vis.showCost ? ` · ${formatEur(day.estimatedCostEur)}` : ''}
+                      </p>
+                      <h3 className="text-sm font-semibold text-[#F5EFF3] mt-0.5">{day.mealTitle}</h3>
+                      {conflicts.length > 0 && (
+                        <p className="mt-1 inline-flex items-center gap-1.5 text-xs text-[#E4B45C]">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                          Enthält ausgeschlossene Zutat: {conflicts.map((c) => c.itemName).join(', ')}
+                        </p>
+                      )}
+                      {vis.showPantryItems &&
+                        day.usedFromPantry.length > 0 &&
+                        renderIngredientTokens(day.usedFromPantry, 'text-[#6EC494]', 'Vorrat')}
+                      {vis.showBuyItems &&
+                        day.buyItems.length > 0 &&
+                        renderIngredientTokens(day.buyItems, 'text-[#CFC1CB]', 'Einkauf')}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onReplanDay(origIdx, day.mealTitle)}
+                      className={`h-8 px-2.5 shrink-0 rounded-md border text-xs cursor-pointer ${
+                        conflicts.length > 0
+                          ? 'bg-[#C94B82] border-[#C94B82] text-[#F5EFF3] font-semibold hover:bg-[#d65a90]'
+                          : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                      }`}
+                    >
+                      {conflicts.length > 0 ? 'Ersetzen' : 'Tauschen'}
+                    </button>
+                  </div>
+                  {activeMenuForDay && (
+                    <div className="rounded-lg bg-[#151018] border border-[#F5EFF3]/12 px-3 py-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="text-[#CFC1CB] font-medium mr-1">
+                        „{stripQuantityPrefix(activeMenuForDay) || activeMenuForDay}“:
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => applyTokenExclusion(activeMenuForDay, 'snooze', origIdx, true)}
+                        className="rounded-md bg-[#6D214F] hover:bg-[#82285f] px-2 py-1 text-[#F5EFF3] font-medium cursor-pointer"
+                      >
+                        Für diesen Plan meiden &amp; Tag tauschen
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyTokenExclusion(activeMenuForDay, 'never', origIdx, true)}
+                        className="rounded-md border border-rose-400/35 bg-rose-500/10 hover:bg-rose-500/20 px-2 py-1 text-rose-200 cursor-pointer"
+                      >
+                        Dauerhaft &amp; tauschen
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyTokenExclusion(activeMenuForDay, 'snooze', origIdx, false)}
+                        className="rounded-md border border-[#F5EFF3]/15 bg-[#241B28] hover:border-[#DE6B9C]/50 px-2 py-1 text-[#CFC1CB] cursor-pointer"
+                      >
+                        Nur pausieren
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setOpenTokenMenu(null)}
+                        aria-label="Auswahl schließen"
+                        className="ml-auto text-[#A896A3] hover:text-[#F5EFF3] p-0.5 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          {onAddExclusion && (
+            <p className="text-[11px] text-[#A896A3]">
+              Tipp: Tippe auf eine beliebige Zutat im Wochenplan, um sie für diese Woche oder dauerhaft auszuschließen.
+            </p>
+          )}
         </section>
 
-        {/* Store-Grouped Shopping List */}
-        <section className="lg:col-span-5 rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-4">
-          <div className="flex items-center justify-between gap-2">
+        {/* Shopping List */}
+        <section className="lg:col-span-5 rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-[#F5EFF3]">
               Einkaufsliste ({shoppingList.filter((i) => !i.checked).length} offen)
             </h2>
@@ -279,43 +801,133 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
             )}
           </div>
 
-          <form onSubmit={handleAdd} className="flex gap-2">
-            <label htmlFor="shop-add-input" className="sr-only">
-              Artikel zur Einkaufsliste hinzufügen
-            </label>
-            <input
-              id="shop-add-input"
-              type="text"
-              value={newItem}
-              onChange={(e) => {
-                setNewItem(e.target.value);
-                if (inputHint) setInputHint('');
-              }}
-              placeholder="z. B. Hafermilch 1 l oder Spülmittel"
-              className="flex-1 min-w-0 h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
-            />
-            <label htmlFor="shop-add-store" className="sr-only">
-              Markt wählen
-            </label>
-            <select
-              id="shop-add-store"
-              value={effectiveNewStore}
-              onChange={(e) => setNewStore(e.target.value)}
-              className="h-9 max-w-[130px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
-            >
-              {[...storeOptions, 'Beliebig'].map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-lg bg-[#140F17] p-0.5 border border-[#F5EFF3]/10 text-[11px]">
+              {(
+                [
+                  ['store', 'Markt'],
+                  ['category', 'Kategorie'],
+                  ['flat', 'Liste'],
+                ] as const
+              ).map(([key, lbl]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setShopGroup(key)}
+                  aria-pressed={shopGroup === key}
+                  className={`h-7 px-2 rounded-md font-medium transition-colors ${
+                    shopGroup === key ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
+                  }`}
+                >
+                  {lbl}
+                </button>
               ))}
-            </select>
-            <button
-              type="submit"
-              aria-label="Zur Einkaufsliste hinzufügen"
-              className="w-9 h-9 shrink-0 rounded-lg bg-[#6D214F] hover:bg-[#82285f] inline-flex items-center justify-center text-[#F5EFF3]"
-            >
-              <Plus className="w-4 h-4" />
-            </button>
+            </div>
+            <SortControl
+              id="shop-sort"
+              label="Einkaufsliste sortieren"
+              options={SHOP_SORT_OPTIONS}
+              value={shopSort}
+              direction={shopSortDir}
+              onChangeValue={setShopSort}
+              onToggleDirection={() => setShopSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+            />
+          </div>
+
+          <form onSubmit={handleAdd} className="space-y-2">
+            <div className="flex gap-1.5">
+              <label htmlFor="shop-add-input" className="sr-only">
+                Artikel zur Einkaufsliste hinzufügen
+              </label>
+              <input
+                id="shop-add-input"
+                type="text"
+                value={newItem}
+                onChange={(e) => {
+                  setNewItem(e.target.value);
+                  if (inputHint) setInputHint('');
+                }}
+                placeholder="z. B. Jasminreis 5 kg oder Hafermilch"
+                className="flex-1 min-w-0 h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+              />
+              <label htmlFor="shop-add-store" className="sr-only">
+                Markt wählen
+              </label>
+              <select
+                id="shop-add-store"
+                value={effectiveNewStore}
+                onChange={(e) => setNewStore(e.target.value)}
+                className="h-9 max-w-[122px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+              >
+                {[...storeOptions, 'Beliebig'].map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => setShowAddOptions((v) => !v)}
+                aria-expanded={showAddOptions}
+                title="Weitere Optionen (Kategorie, Priorität, Preis, Notiz)"
+                className={`w-9 h-9 shrink-0 rounded-lg border inline-flex items-center justify-center ${
+                  showAddOptions
+                    ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
+                    : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                }`}
+              >
+                <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showAddOptions ? 'rotate-180' : ''}`} />
+              </button>
+              <button
+                type="submit"
+                aria-label="Zur Einkaufsliste hinzufügen"
+                className="w-9 h-9 shrink-0 rounded-lg bg-[#6D214F] hover:bg-[#82285f] inline-flex items-center justify-center text-[#F5EFF3]"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+            </div>
+            {showAddOptions && (
+              <div className="grid grid-cols-2 gap-2 rounded-lg bg-[#18121B] border border-[#F5EFF3]/[0.08] p-2.5 text-xs">
+                <select
+                  aria-label="Kategorie"
+                  value={newCategory}
+                  onChange={(e) => setNewCategory(e.target.value as InventoryCategory)}
+                  className="h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+                >
+                  {INVENTORY_CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Priorität"
+                  value={newPriority}
+                  onChange={(e) => setNewPriority(e.target.value as ShoppingPriority)}
+                  className="h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+                >
+                  <option value="hoch">Priorität: hoch</option>
+                  <option value="normal">Priorität: normal</option>
+                  <option value="niedrig">Priorität: niedrig</option>
+                </select>
+                <input
+                  type="text"
+                  aria-label="Preis in Euro"
+                  value={newPrice}
+                  onChange={(e) => setNewPrice(e.target.value)}
+                  placeholder="Preis (€), optional"
+                  className="h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3] tabular-nums"
+                />
+                <input
+                  type="text"
+                  aria-label="Notiz"
+                  value={newNote}
+                  onChange={(e) => setNewNote(e.target.value)}
+                  placeholder="Notiz, optional"
+                  className="h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+                />
+              </div>
+            )}
           </form>
           {inputHint && <p className="text-xs text-[#E4B45C]">{inputHint}</p>}
 
@@ -323,9 +935,11 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
             <p className="text-sm text-[#CFC1CB] py-4 text-center">Keine Artikel auf der Liste.</p>
           ) : (
             <div className="space-y-4">
-              {grouped.map(([storeName, rows]) => (
-                <div key={storeName} className="space-y-1.5">
-                  <h3 className="text-xs font-semibold text-[#DE6B9C]">{storeName}</h3>
+              {grouped.map(([groupTitle, rows]) => (
+                <div key={groupTitle} className="space-y-1.5">
+                  {shopGroup !== 'flat' && (
+                    <h3 className="text-xs font-semibold text-[#DE6B9C]">{groupTitle}</h3>
+                  )}
                   <ul className="divide-y divide-[#F5EFF3]/[0.06]">
                     {rows.map((row) => {
                       const queued = pendingActions[row.id] ?? 'keep';
@@ -338,19 +952,38 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                               onChange={() => onToggleChecked(row.id)}
                               className="accent-[#C94B82] shrink-0"
                             />
-                            <ProductGlyph
-                              iconKey={row.iconKey || resolveIngredientIconKey(row.item)}
-                              customImageDataUrl={row.imageUrl}
-                              label={row.item}
-                              size="sm"
-                              zoomable
-                            />
-                            <span className={`truncate ${row.checked ? 'line-through text-[#A896A3]' : 'text-[#F5EFF3]'}`}>
-                              {row.item}
-                              {row.offerPrice !== undefined && row.offerPrice > 0 && (
-                                <span className="text-xs text-[#A896A3] tabular-nums">
-                                  {' · '}
-                                  {formatEur(row.offerPrice)}
+                            {vis.showShoppingPhotos && (
+                              <ProductGlyph
+                                iconKey={row.iconKey || resolveIngredientIconKey(row.item)}
+                                customImageDataUrl={row.imageUrl}
+                                label={row.item}
+                                size="sm"
+                                zoomable
+                              />
+                            )}
+                            <span className="min-w-0 flex-1">
+                              <span className={`block truncate ${row.checked ? 'line-through text-[#A896A3]' : 'text-[#F5EFF3]'}`}>
+                                {row.priority === 'hoch' && !row.checked && (
+                                  <span className="text-[#E66A6A] mr-1 font-semibold">!</span>
+                                )}
+                                {row.item}
+                                {vis.showShoppingPrice && row.offerPrice !== undefined && row.offerPrice > 0 && (
+                                  <span className="text-xs text-[#A896A3] tabular-nums">
+                                    {' · '}
+                                    {formatEur(row.offerPrice)}
+                                  </span>
+                                )}
+                              </span>
+                              {(shopGroup === 'flat' || vis.showShoppingCategory || (vis.showShoppingNote && row.note)) && (
+                                <span className="block text-[11px] text-[#A896A3] truncate">
+                                  {[
+                                    shopGroup !== 'store' ? row.store : undefined,
+                                    vis.showShoppingCategory && shopGroup !== 'category' ? row.category : undefined,
+                                    row.priority === 'niedrig' ? 'niedrig' : undefined,
+                                    vis.showShoppingNote ? row.note : undefined,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
                                 </span>
                               )}
                             </span>

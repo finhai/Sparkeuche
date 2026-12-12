@@ -401,6 +401,125 @@ class StructuredMealPlan(BaseModel):
         return value if isinstance(value, list) else []
 
 
+_RECEIPT_TOKENS = ("receipt", "kassenbon", "kassenzettel", "bon", "quittung", "rechnung", "beleg")
+_FLYER_TOKENS = ("flyer", "prospekt", "werbung", "angebot", "handzettel", "katalog", "sale", "rabatt", "plakat")
+
+
+def normalize_scan_type(value: Any) -> Literal["receipt", "product", "flyer"]:
+    """Normalisiert deutsch- oder englischsprachige Scan-Typen auf receipt, flyer oder product."""
+    raw = coerce_str(value).lower()
+    if raw in ("receipt", "product", "flyer"):
+        return raw  # type: ignore[return-value]
+    if any(tok in raw for tok in _RECEIPT_TOKENS):
+        return "receipt"
+    if any(tok in raw for tok in _FLYER_TOKENS):
+        return "flyer"
+    return "product"
+
+
+class ScanClassification(BaseModel):
+    scan_type: Literal["receipt", "product", "flyer"] = "product"
+    detected_store: str = ""
+    confidence: float = 0.0
+    reason: str = ""
+
+    @field_validator("scan_type", mode="before")
+    @classmethod
+    def _clean_scan_type(cls, value: Any) -> str:
+        return normalize_scan_type(value)
+
+    @field_validator("detected_store", "reason", mode="before")
+    @classmethod
+    def _clean_text(cls, value: Any) -> str:
+        return coerce_str(value)[:80]
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def _clean_confidence(cls, value: Any) -> float:
+        val = parse_german_float(value, default=0.0)
+        return round(min(1.0, max(0.0, val)), 2)
+
+
+class ApplianceSpecModel(BaseModel):
+    key: str = ""
+    label: str = ""
+    value: str = ""
+    unit: str = ""
+    estimated: bool = False
+
+    @field_validator("key", "label", "value", "unit", mode="before")
+    @classmethod
+    def _clean_text(cls, value: Any) -> str:
+        return coerce_str(value)[:80]
+
+    @field_validator("estimated", mode="before")
+    @classmethod
+    def _clean_estimated(cls, value: Any) -> bool:
+        if isinstance(value, bool):
+            return value
+        return coerce_str(value).lower() in ("true", "1", "ja", "yes", "estimated", "geschätzt")
+
+
+class ApplianceQuestionModel(BaseModel):
+    key: str = ""
+    label: str = ""
+    unit: str = ""
+    options: list[str] = Field(default_factory=list)
+    estimated_value: str = ""
+    help_text: str = ""
+
+    @field_validator("key", "label", "unit", "estimated_value", "help_text", mode="before")
+    @classmethod
+    def _clean_text(cls, value: Any) -> str:
+        return coerce_str(value)[:120]
+
+    @field_validator("options", mode="before")
+    @classmethod
+    def _clean_options(cls, value: Any) -> list[str]:
+        if not isinstance(value, list):
+            return []
+        return [coerce_str(v)[:60] for v in value if coerce_str(v)][:8]
+
+
+class ApplianceIdentification(BaseModel):
+    name: str = ""
+    category: str = "Gerät"
+    equipment_key: str = ""
+    confidence: float = 0.0
+    needs_followup: bool = False
+    summary: str = ""
+    specs: list[ApplianceSpecModel] = Field(default_factory=list)
+    questions: list[ApplianceQuestionModel] = Field(default_factory=list)
+
+    @field_validator("name", "category", "equipment_key", mode="before")
+    @classmethod
+    def _clean_short(cls, value: Any) -> str:
+        return coerce_str(value)[:80]
+
+    @field_validator("summary", mode="before")
+    @classmethod
+    def _clean_summary(cls, value: Any) -> str:
+        return coerce_str(value)[:220]
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def _clean_conf(cls, value: Any) -> float:
+        val = parse_german_float(value, default=0.0)
+        return round(min(1.0, max(0.0, val)), 2)
+
+    @field_validator("needs_followup", mode="before")
+    @classmethod
+    def _clean_followup(cls, value: Any) -> bool:
+        if isinstance(value, bool):
+            return value
+        return coerce_str(value).lower() in ("true", "1", "ja", "yes")
+
+    @field_validator("specs", "questions", mode="before")
+    @classmethod
+    def _clean_lists(cls, value: Any) -> list[Any]:
+        return value if isinstance(value, list) else []
+
+
 @dataclass(frozen=True)
 class AppSettings:
     """Ausschließlich lokale Verbindungs- und Modelleinstellungen (ohne externe API-Schlüssel)."""
@@ -437,3 +556,6 @@ class GroundedRecipeResult:
     snippet: str = ""
     engine: str = ""
     matched_terms: tuple[str, ...] = field(default_factory=tuple)
+    is_direct: bool = False
+    domain: str = ""
+    verified_schema: bool = False

@@ -1,9 +1,25 @@
 import React, { useMemo, useState } from 'react';
-import { ImageDown, Plus, Search, ShoppingBasket, Trash2 } from 'lucide-react';
+import {
+  ChevronDown,
+  ClipboardList,
+  Filter,
+  Globe,
+  ImageDown,
+  Plus,
+  Search,
+  ShoppingBasket,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
 import { ProductGlyph } from '../components/ProductGlyph';
+import { SortControl, type SortOption } from '../components/SortControl';
+import { DEFAULT_DISPLAY_PREFERENCES, EXPANDED_STORE_CATALOG } from '../lib/catalogs';
 import {
   DEFAULT_STORES,
   OFFER_CATEGORIES,
+  computeDiscountPercent,
   computeNormalizedUnitPrice,
   deriveOfferCategory,
   detectContainerKind,
@@ -14,75 +30,177 @@ import {
   resolveIngredientIconKey,
   storeMatches,
 } from '../lib/domain';
-import { REFERENCE_WEEK_KEY } from '../lib/seedData';
-import type { OfferCategory, WeeklyOffer } from '../lib/types';
+import { REFERENCE_TODAY_ISO, REFERENCE_WEEK_KEY } from '../lib/seedData';
+import { parseUnitComparableSize } from '../lib/stock';
+import type {
+  CustomStoreSource,
+  DisplayPreferences,
+  OfferCategory,
+  OfferFetchReport,
+  PhotoMode,
+  SortDirection,
+  WeeklyOffer,
+} from '../lib/types';
 
-type OfferSortKey = 'price_asc' | 'unit_price' | 'category' | 'store' | 'name';
+type OfferSortKey = 'price' | 'unit_price' | 'discount' | 'store' | 'name' | 'category' | 'size' | 'valid_until';
 
 interface OffersTabProps {
   offers: WeeklyOffer[];
+  customStores?: CustomStoreSource[];
+  lastFetchReport?: OfferFetchReport | null;
+  photoMode?: PhotoMode;
+  onChangePhotoMode?: (mode: PhotoMode) => void;
   locationHint: string;
   selectedStores: string[];
   includeSnacks: boolean;
   includeNonFood: boolean;
+  todayIso?: string;
+  display?: DisplayPreferences;
+  onChangeDisplay?: (next: DisplayPreferences) => void;
   onToggleIncludeSnacks: (val: boolean) => void;
   onToggleIncludeNonFood: (val: boolean) => void;
   onAddToShopping: (offer: WeeklyOffer) => void;
   onAddManualOffer: (offer: Omit<WeeklyOffer, 'id'>) => void;
   onDeleteOffer: (id: string) => void;
+  onClearOfferPhoto?: (id: string) => void;
   onClearOffers: (store: string) => void;
-  onFetchWeeklyOffers?: (store: string) => Promise<void>;
+  onAddCustomStore?: (payload: { name: string; flyerUrl: string; searchQuery: string }) => Promise<void>;
+  onDeleteCustomStore?: (storeId: number, name: string) => Promise<void>;
+  onFetchWeeklyOffers?: (store: string, options?: { fetchAllCatalog?: boolean; allStoreNames?: string[] }) => Promise<void>;
   onEnrichImages?: () => Promise<string>;
 }
 
-const SORT_OPTIONS: Array<{ value: OfferSortKey; label: string }> = [
-  { value: 'price_asc', label: 'Preis aufsteigend' },
-  { value: 'unit_price', label: 'Grundpreis (€/kg, €/l …)' },
-  { value: 'category', label: 'Kategorie' },
+const SORT_OPTIONS: Array<SortOption<OfferSortKey>> = [
+  { value: 'price', label: 'Preis' },
+  { value: 'unit_price', label: 'Grundpreis (€/kg, €/l)' },
+  { value: 'discount', label: 'Rabatt (%)' },
   { value: 'store', label: 'Markt' },
-  { value: 'name', label: 'Name A → Z' },
+  { value: 'name', label: 'Name' },
+  { value: 'category', label: 'Kategorie' },
+  { value: 'size', label: 'Packungsgröße' },
+  { value: 'valid_until', label: 'Gültig bis' },
 ];
+
+const DEFAULT_SORT_DIR: Record<OfferSortKey, SortDirection> = {
+  price: 'asc',
+  unit_price: 'asc',
+  discount: 'desc',
+  store: 'asc',
+  name: 'asc',
+  category: 'asc',
+  size: 'desc',
+  valid_until: 'asc',
+};
 
 export const OffersTab: React.FC<OffersTabProps> = ({
   offers,
+  customStores = [],
+  lastFetchReport = null,
+  photoMode = 'real_only',
+  onChangePhotoMode,
   locationHint,
   selectedStores,
   includeSnacks,
   includeNonFood,
+  todayIso = REFERENCE_TODAY_ISO,
+  display = DEFAULT_DISPLAY_PREFERENCES,
+  onChangeDisplay,
   onToggleIncludeSnacks,
   onToggleIncludeNonFood,
   onAddToShopping,
   onAddManualOffer,
   onDeleteOffer,
+  onClearOfferPhoto,
   onClearOffers,
+  onAddCustomStore,
+  onDeleteCustomStore,
   onFetchWeeklyOffers,
   onEnrichImages,
 }) => {
+  const vis = display.offers;
+
   const storeOptions = useMemo(() => {
     const base = selectedStores.length > 0 ? [...selectedStores] : [...DEFAULT_STORES];
+    for (const cs of customStores) {
+      if (cs.name && !base.some((s) => storeMatches(cs.name, s))) {
+        base.push(cs.name);
+      }
+    }
     for (const offer of offers) {
       if (offer.store && !base.some((s) => storeMatches(offer.store, s))) {
         base.push(offer.store);
       }
     }
     return base;
-  }, [selectedStores, offers]);
+  }, [selectedStores, customStores, offers]);
+
+  const extraCatalogStores = useMemo(
+    () => EXPANDED_STORE_CATALOG.filter((s) => !storeOptions.some((a) => storeMatches(a, s))),
+    [storeOptions]
+  );
 
   const [storeFilter, setStoreFilter] = useState<string>('Alle');
+  const [showAllStores, setShowAllStores] = useState(false);
+  const [showCustomStoreForm, setShowCustomStoreForm] = useState(false);
+  const [showFetchReport, setShowFetchReport] = useState(false);
+  const [customName, setCustomName] = useState('');
+  const [customUrl, setCustomUrl] = useState('');
+  const [customQuery, setCustomQuery] = useState('');
+  const [savingCustomStore, setSavingCustomStore] = useState(false);
+  const [customStoreError, setCustomStoreError] = useState('');
   const [catFilter, setCatFilter] = useState<'Alle' | OfferCategory>('Alle');
   const [search, setSearch] = useState('');
-  const [sortBy, setSortBy] = useState<OfferSortKey>('price_asc');
+  const [showFilters, setShowFilters] = useState(false);
+  const [onlyDiscount, setOnlyDiscount] = useState(false);
+  const [onlyWithBasePrice, setOnlyWithBasePrice] = useState(false);
+  const [onlyActive, setOnlyActive] = useState(false);
+  const [sortBy, setSortBy] = useState<OfferSortKey>('price');
+  const [sortDir, setSortDir] = useState<SortDirection>('asc');
 
   const [product, setProduct] = useState('');
   const [store, setStore] = useState<string>(storeOptions[0] ?? DEFAULT_STORES[0]);
   const [manualCategory, setManualCategory] = useState<'auto' | OfferCategory>('auto');
   const [price, setPrice] = useState('');
   const [unit, setUnit] = useState('');
+  const [showAddOptions, setShowAddOptions] = useState(false);
+  const [originalPrice, setOriginalPrice] = useState('');
+  const [validUntil, setValidUntil] = useState('');
+  const [saleLabel, setSaleLabel] = useState('');
+  const [note, setNote] = useState('');
+
   const [addedHint, setAddedHint] = useState('');
   const [fetching, setFetching] = useState(false);
   const [enriching, setEnriching] = useState(false);
 
-  const effectiveManualStore = storeOptions.includes(store) ? store : (storeOptions[0] ?? DEFAULT_STORES[0]);
+  const allSelectableStores = useMemo(
+    () => [...storeOptions, ...extraCatalogStores],
+    [storeOptions, extraCatalogStores]
+  );
+  const effectiveManualStore = allSelectableStores.includes(store)
+    ? store
+    : (storeOptions[0] ?? DEFAULT_STORES[0]);
+
+  const goAsiaSaleCount = useMemo(
+    () => offers.filter((o) => storeMatches(o.store, 'Go Asia') && (!o.validUntil || o.validUntil >= todayIso)).length,
+    [offers, todayIso]
+  );
+
+  const visibleStoreCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const o of offers) {
+      if (!includeSnacks && o.offerCategory === 'Snacks & Getränke' && catFilter !== 'Snacks & Getränke') continue;
+      if (!includeNonFood && isNonFoodOfferCategory(o.offerCategory) && catFilter !== o.offerCategory) continue;
+      for (const s of allSelectableStores) {
+        if (storeMatches(o.store, s)) {
+          map.set(s, (map.get(s) ?? 0) + 1);
+        }
+      }
+    }
+    return map;
+  }, [offers, allSelectableStores, includeSnacks, includeNonFood, catFilter]);
+
+  const activeExtraFilterCount =
+    Number(includeSnacks) + Number(includeNonFood) + Number(onlyDiscount) + Number(onlyWithBasePrice) + Number(onlyActive);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -95,39 +213,86 @@ export const OffersTab: React.FC<OffersTabProps> = ({
       }
       if (storeFilter !== 'Alle' && !storeMatches(o.store, storeFilter)) return false;
       if (catFilter !== 'Alle' && o.offerCategory !== catFilter) return false;
+      if (onlyDiscount && computeDiscountPercent(o.price, o.originalPrice) <= 0) return false;
+      if (onlyWithBasePrice && !o.basePrice && !computeNormalizedUnitPrice(o.price, o.unit, o.product)) return false;
+      if (onlyActive && o.validUntil && o.validUntil < todayIso) return false;
       if (
         q &&
         !o.product.toLowerCase().includes(q) &&
         !o.store.toLowerCase().includes(q) &&
-        !o.offerCategory.toLowerCase().includes(q)
+        !o.offerCategory.toLowerCase().includes(q) &&
+        !(o.saleLabel || '').toLowerCase().includes(q) &&
+        !(o.note || '').toLowerCase().includes(q)
       ) {
         return false;
       }
       return true;
     });
 
+    const factor = sortDir === 'asc' ? 1 : -1;
     return [...list].sort((a, b) => {
+      let cmp = 0;
       switch (sortBy) {
         case 'unit_price': {
-          const ua = computeNormalizedUnitPrice(a.price, a.unit, a.product)?.value ?? Number.POSITIVE_INFINITY;
-          const ub = computeNormalizedUnitPrice(b.price, b.unit, b.product)?.value ?? Number.POSITIVE_INFINITY;
-          return ua - ub || a.price - b.price || a.product.localeCompare(b.product, 'de');
+          const ua = computeNormalizedUnitPrice(a.price, a.unit, a.product)?.value;
+          const ub = computeNormalizedUnitPrice(b.price, b.unit, b.product)?.value;
+          if (ua === undefined && ub === undefined) cmp = 0;
+          else if (ua === undefined) return 1;
+          else if (ub === undefined) return -1;
+          else cmp = ua - ub;
+          break;
+        }
+        case 'discount': {
+          const da = computeDiscountPercent(a.price, a.originalPrice);
+          const db = computeDiscountPercent(b.price, b.originalPrice);
+          cmp = da - db;
+          break;
         }
         case 'category':
-          return (
-            OFFER_CATEGORIES.indexOf(a.offerCategory) - OFFER_CATEGORIES.indexOf(b.offerCategory) ||
-            a.price - b.price
-          );
+          cmp = OFFER_CATEGORIES.indexOf(a.offerCategory) - OFFER_CATEGORIES.indexOf(b.offerCategory);
+          break;
         case 'store':
-          return a.store.localeCompare(b.store, 'de') || a.price - b.price;
+          cmp = a.store.localeCompare(b.store, 'de');
+          break;
         case 'name':
-          return a.product.localeCompare(b.product, 'de');
-        case 'price_asc':
+          cmp = a.product.localeCompare(b.product, 'de');
+          break;
+        case 'size': {
+          const sa = parseUnitComparableSize(a.unit, a.product);
+          const sb = parseUnitComparableSize(b.unit, b.product);
+          if (sa <= 0 && sb <= 0) cmp = 0;
+          else if (sa <= 0) return 1;
+          else if (sb <= 0) return -1;
+          else cmp = sa - sb;
+          break;
+        }
+        case 'valid_until': {
+          const va = a.validUntil || '9999-12-31';
+          const vb = b.validUntil || '9999-12-31';
+          cmp = va.localeCompare(vb);
+          break;
+        }
+        case 'price':
         default:
-          return a.price - b.price || a.product.localeCompare(b.product, 'de');
+          cmp = a.price - b.price;
+          break;
       }
+      return cmp * factor || a.price - b.price || a.product.localeCompare(b.product, 'de');
     });
-  }, [offers, storeFilter, catFilter, includeSnacks, includeNonFood, search, sortBy]);
+  }, [
+    offers,
+    storeFilter,
+    catFilter,
+    includeSnacks,
+    includeNonFood,
+    onlyDiscount,
+    onlyWithBasePrice,
+    onlyActive,
+    todayIso,
+    search,
+    sortBy,
+    sortDir,
+  ]);
 
   function handleAdd(e: React.FormEvent) {
     e.preventDefault();
@@ -135,55 +300,95 @@ export const OffersTab: React.FC<OffersTabProps> = ({
     const parsedPrice = parseGermanFloat(price, 0);
     if (!clean || parsedPrice <= 0) return;
     const rounded = Math.round(parsedPrice * 100) / 100;
+    const parsedOrig = parseGermanFloat(originalPrice, 0);
+    const cleanOrig = parsedOrig > rounded ? Math.round(parsedOrig * 100) / 100 : undefined;
     const cleanUnit = unit.trim();
     const computedBase = computeNormalizedUnitPrice(rounded, cleanUnit, clean)?.label ?? '';
     onAddManualOffer({
       store: effectiveManualStore,
       product: clean,
       price: rounded,
+      originalPrice: cleanOrig,
       unit: cleanUnit,
       basePrice: computedBase,
-      validUntil: '2026-12-19',
+      validUntil: validUntil.trim() || todayIso,
+      saleLabel: saleLabel.trim() || undefined,
+      note: note.trim() || undefined,
       offerCategory: manualCategory === 'auto' ? deriveOfferCategory(clean, '', cleanUnit) : manualCategory,
-      weekKey: REFERENCE_WEEK_KEY,
+      weekKey: offers[0]?.weekKey || REFERENCE_WEEK_KEY,
       iconKey: resolveIngredientIconKey(clean),
     });
     setProduct('');
     setPrice('');
     setUnit('');
+    setOriginalPrice('');
+    setSaleLabel('');
+    setNote('');
     setManualCategory('auto');
+    setAddedHint(`Angebot „${clean}“ (${effectiveManualStore}) gemerkt.`);
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-baseline justify-between gap-3">
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-serif text-2xl sm:text-3xl font-medium tracking-tight text-[#F5EFF3]">
             Angebote · {offers[0]?.weekKey || REFERENCE_WEEK_KEY}
           </h1>
-          <p className="mt-1 text-sm text-[#CFC1CB]">
+          <p className="mt-1 text-sm text-[#CFC1CB] tabular-nums">
             {locationHint} · {filtered.length} von {offers.length} Angeboten
+            {filtered.length < offers.length && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStoreFilter('Alle');
+                  setCatFilter('Alle');
+                  setSearch('');
+                  setOnlyDiscount(false);
+                  setOnlyWithBasePrice(false);
+                  setOnlyActive(false);
+                  if (!includeSnacks) onToggleIncludeSnacks(true);
+                  if (!includeNonFood) onToggleIncludeNonFood(true);
+                }}
+                className="ml-2 text-xs text-[#DE6B9C] hover:underline cursor-pointer"
+              >
+                Alle {offers.length} anzeigen
+              </button>
+            )}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <label className="inline-flex items-center gap-2 text-xs text-[#CFC1CB] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={includeSnacks}
-              onChange={(e) => onToggleIncludeSnacks(e.target.checked)}
-              className="accent-[#C94B82]"
-            />
-            Snacks &amp; Getränke anzeigen
-          </label>
-          <label className="inline-flex items-center gap-2 text-xs text-[#CFC1CB] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={includeNonFood}
-              onChange={(e) => onToggleIncludeNonFood(e.target.checked)}
-              className="accent-[#C94B82]"
-            />
-            Non-Food &amp; Haushalt anzeigen
-          </label>
+        <div className="flex flex-wrap items-center gap-2">
+          {goAsiaSaleCount > 0 && !storeMatches(storeFilter, 'Go Asia') && (
+            <button
+              type="button"
+              onClick={() => {
+                setStoreFilter('Go Asia');
+                setStore('Go Asia');
+                setSortBy('discount');
+                setSortDir('desc');
+              }}
+              className="h-9 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#6D214F]/35 border border-[#C94B82]/55 hover:bg-[#6D214F]/55 text-xs font-medium text-[#F5EFF3] tabular-nums"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#DE6B9C]" />
+              Go Asia Sale ({goAsiaSaleCount})
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowFilters((v) => !v)}
+            aria-expanded={showFilters}
+            className={`h-9 px-3 inline-flex items-center gap-1.5 rounded-lg border text-xs font-medium transition-colors ${
+              showFilters || activeExtraFilterCount > 0
+                ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
+                : 'bg-[#1D1620] border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3]'
+            }`}
+          >
+            <Filter className="w-3.5 h-3.5 text-[#DE6B9C]" />
+            Filter{activeExtraFilterCount > 0 ? ` (${activeExtraFilterCount})` : ''}
+          </button>
+          {onChangeDisplay && (
+            <DisplayOptionsMenu section="offers" display={display} onChangeDisplay={onChangeDisplay} />
+          )}
           {onEnrichImages && (
             <button
               type="button"
@@ -203,7 +408,7 @@ export const OffersTab: React.FC<OffersTabProps> = ({
               className="h-9 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#C94B82]/50 disabled:opacity-60 text-xs font-medium text-[#F5EFF3]"
             >
               <ImageDown className="w-3.5 h-3.5 text-[#DE6B9C]" />
-              {enriching ? 'Lade Bilder …' : 'Fehlende Bilder laden'}
+              {enriching ? 'Lade Bilder …' : 'Bilder laden'}
             </button>
           )}
           {onFetchWeeklyOffers && (
@@ -224,32 +429,348 @@ export const OffersTab: React.FC<OffersTabProps> = ({
               }}
               className="h-9 px-3.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-60 text-xs font-semibold text-[#F5EFF3]"
             >
-              {fetching ? 'Lade Angebote …' : storeFilter === 'Alle' ? 'Alle Angebote abrufen' : `${storeFilter} abrufen`}
+              {fetching ? 'Lade Angebote …' : storeFilter === 'Alle' ? 'Alle abrufen' : `${storeFilter} abrufen`}
             </button>
           )}
         </div>
       </div>
 
+      {/* Collapsible Filter Panel */}
+      {showFilters && (
+        <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 px-4 py-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[#CFC1CB]">
+          <label className="inline-flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={includeSnacks}
+              onChange={(e) => onToggleIncludeSnacks(e.target.checked)}
+              className="accent-[#C94B82]"
+            />
+            Snacks &amp; Getränke
+          </label>
+          <label className="inline-flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={includeNonFood}
+              onChange={(e) => onToggleIncludeNonFood(e.target.checked)}
+              className="accent-[#C94B82]"
+            />
+            Non-Food &amp; Haushalt
+          </label>
+          <label className="inline-flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={onlyDiscount}
+              onChange={(e) => setOnlyDiscount(e.target.checked)}
+              className="accent-[#C94B82]"
+            />
+            Nur mit Rabatt
+          </label>
+          <label className="inline-flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={onlyWithBasePrice}
+              onChange={(e) => setOnlyWithBasePrice(e.target.checked)}
+              className="accent-[#C94B82]"
+            />
+            Nur mit Grundpreis
+          </label>
+          <label className="inline-flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={onlyActive}
+              onChange={(e) => setOnlyActive(e.target.checked)}
+              className="accent-[#C94B82]"
+            />
+            Nur noch aktiv (ab {todayIso})
+          </label>
+          {onChangePhotoMode && (
+            <div className="flex items-center gap-1.5 ml-auto">
+              <span className="text-[11px] text-[#A896A3]">Bilder:</span>
+              <select
+                aria-label="Produktbilder-Modus"
+                value={photoMode}
+                onChange={(e) => onChangePhotoMode(e.target.value as PhotoMode)}
+                className="h-7 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+              >
+                <option value="real_only">Nur echte Fotos &amp; Symbole</option>
+                <option value="all">Inkl. Studio-Symbole</option>
+                <option value="icons_only">Nur Symbole</option>
+              </select>
+            </div>
+          )}
+        </div>
+      )}
+
+      {lastFetchReport?.storeReports && lastFetchReport.storeReports.length > 0 && (
+        <div className="rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 px-3.5 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[#CFC1CB] tabular-nums">
+              <ClipboardList className="w-3.5 h-3.5 text-[#DE6B9C]" />
+              Letzter Abruf ({lastFetchReport.week_key}):{' '}
+              <strong className="text-[#F5EFF3]">{lastFetchReport.total}</strong> Angebote über{' '}
+              {lastFetchReport.storeReports.length} Märkte
+              {typeof lastFetchReport.cached_images === 'number'
+                ? ` · ${lastFetchReport.cached_images} echte Bilder geladen`
+                : ''}
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowFetchReport((v) => !v)}
+              className="text-[#DE6B9C] hover:underline cursor-pointer"
+            >
+              {showFetchReport ? 'Details ausblenden' : 'Pro-Markt-Bericht'}
+            </button>
+          </div>
+          {showFetchReport && (
+            <div className="mt-2.5 overflow-x-auto">
+              <table className="w-full text-left border-collapse tabular-nums">
+                <thead>
+                  <tr className="border-b border-[#F5EFF3]/10 text-[11px] text-[#A896A3]">
+                    <th className="py-1 pr-3 font-medium">Markt</th>
+                    <th className="py-1 pr-3 font-medium">Gespeichert</th>
+                    <th className="py-1 pr-3 font-medium">Quellen</th>
+                    <th className="py-1 pr-3 font-medium">Seiten</th>
+                    <th className="py-1 pr-3 font-medium">Bilder</th>
+                    <th className="py-1 font-medium">Hinweis</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F5EFF3]/[0.06] text-[11px]">
+                  {lastFetchReport.storeReports.map((rep) => (
+                    <tr key={rep.store}>
+                      <td className="py-1.5 pr-3 font-medium text-[#F5EFF3]">{rep.store}</td>
+                      <td className="py-1.5 pr-3 text-[#CFC1CB]">
+                        {rep.savedCount}
+                        {rep.rawCount > rep.savedCount ? ` / ${rep.rawCount}` : ''}
+                      </td>
+                      <td className="py-1.5 pr-3 text-[#A896A3]">
+                        {rep.sourcesUsed.length > 0 ? rep.sourcesUsed.join(', ') : '—'}
+                      </td>
+                      <td className="py-1.5 pr-3 text-[#A896A3]">{rep.pagesFetched || '—'}</td>
+                      <td className="py-1.5 pr-3 text-[#A896A3]">{rep.imagesCached}</td>
+                      <td className="py-1.5 text-[#E4B45C]">{rep.error || rep.note || 'Vollständig'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Store Filter Bar */}
-      <div className="inline-flex flex-wrap items-center gap-0.5 rounded-lg bg-[#1D1620] p-1 border border-[#F5EFF3]/10">
-        {['Alle', ...storeOptions].map((s) => (
-          <button
-            key={s}
-            type="button"
-            onClick={() => setStoreFilter(s)}
-            aria-pressed={storeFilter === s}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
-              storeFilter === s ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
-            }`}
-          >
-            {s}
-          </button>
-        ))}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex flex-wrap items-center gap-0.5 rounded-lg bg-[#1D1620] p-1 border border-[#F5EFF3]/10">
+            <button
+              type="button"
+              onClick={() => setStoreFilter('Alle')}
+              aria-pressed={storeFilter === 'Alle'}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                storeFilter === 'Alle' ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
+              }`}
+            >
+              Alle
+            </button>
+            {storeOptions.map((s) => {
+              const count = visibleStoreCounts.get(s) ?? 0;
+              return (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => setStoreFilter(s)}
+                  aria-pressed={storeFilter === s}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors tabular-nums ${
+                    storeFilter === s ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
+                  }`}
+                >
+                  {s}
+                  {count > 0 && <span className="ml-1 text-[10px] opacity-75">({count})</span>}
+                </button>
+              );
+            })}
+          </div>
+          {extraCatalogStores.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowAllStores((v) => !v)}
+              aria-expanded={showAllStores}
+              className="h-8 px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-xs text-[#A896A3] hover:text-[#F5EFF3] cursor-pointer"
+            >
+              {showAllStores ? 'Weniger Märkte' : `+ Alle Märkte (${extraCatalogStores.length})`}
+            </button>
+          )}
+          {onAddCustomStore && (
+            <button
+              type="button"
+              onClick={() => setShowCustomStoreForm((v) => !v)}
+              aria-expanded={showCustomStoreForm}
+              className="h-8 px-2.5 inline-flex items-center gap-1 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-xs text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+            >
+              <Globe className="w-3.5 h-3.5 text-[#DE6B9C]" />
+              Markt / URL anlegen
+            </button>
+          )}
+        </div>
+        {showCustomStoreForm && onAddCustomStore && (
+          <div className="rounded-xl bg-[#18121B] border border-[#C94B82]/30 p-3.5 space-y-3 text-xs">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="font-semibold text-[#F5EFF3]">Eigenen oder zukünftigen Markt hinzufügen</p>
+                <p className="text-[11px] text-[#A896A3] mt-0.5">
+                  Optional eine öffentliche Angebots-/Prospekt-URL (https://…) oder einen Suchbegriff hinterlegen — so werden auch regionale und künftige Märkte vollständig abgerufen.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCustomStoreForm(false)}
+                aria-label="Formular schließen"
+                className="text-[#A896A3] hover:text-[#F5EFF3] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const name = customName.trim();
+                if (name.length < 2) {
+                  setCustomStoreError('Bitte einen Marktnamen (mind. 2 Zeichen) eingeben.');
+                  return;
+                }
+                setSavingCustomStore(true);
+                setCustomStoreError('');
+                try {
+                  await onAddCustomStore({
+                    name,
+                    flyerUrl: customUrl.trim(),
+                    searchQuery: customQuery.trim(),
+                  });
+                  setStoreFilter(name);
+                  setStore(name);
+                  setCustomName('');
+                  setCustomUrl('');
+                  setCustomQuery('');
+                  setAddedHint(`Markt „${name}“ gespeichert und aktiviert.`);
+                } catch (err) {
+                  setCustomStoreError(err instanceof Error ? err.message : 'Markt konnte nicht gespeichert werden.');
+                } finally {
+                  setSavingCustomStore(false);
+                }
+              }}
+              className="grid grid-cols-1 sm:grid-cols-12 gap-2"
+            >
+              <input
+                type="text"
+                value={customName}
+                onChange={(e) => setCustomName(e.target.value)}
+                placeholder="Name, z. B. Go Asia"
+                className="sm:col-span-3 h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+              />
+              <input
+                type="url"
+                value={customUrl}
+                onChange={(e) => setCustomUrl(e.target.value)}
+                placeholder="Optionale Angebots-URL (https://…)"
+                className="sm:col-span-5 h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+              />
+              <input
+                type="text"
+                value={customQuery}
+                onChange={(e) => setCustomQuery(e.target.value)}
+                placeholder="Suchbegriff (optional)"
+                className="sm:col-span-2 h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+              />
+              <button
+                type="submit"
+                disabled={savingCustomStore}
+                className="sm:col-span-2 h-8 px-3 rounded-md bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-60 text-xs font-semibold text-[#F5EFF3] cursor-pointer"
+              >
+                {savingCustomStore ? 'Speichere …' : 'Speichern'}
+              </button>
+            </form>
+            {customStoreError && <p className="text-[11px] text-[#E66A6A]">{customStoreError}</p>}
+            {customStores.length > 0 && (
+              <ul className="divide-y divide-[#F5EFF3]/[0.07] border-t border-[#F5EFF3]/10 pt-2">
+                {customStores.map((cs) => (
+                  <li key={cs.id} className="py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                    <div className="min-w-0 truncate">
+                      <span className="font-medium text-[#F5EFF3]">{cs.name}</span>
+                      {cs.flyerUrl && <span className="ml-2 text-[#A896A3]">{cs.flyerUrl}</span>}
+                      {cs.searchQuery && <span className="ml-2 text-[#CFC1CB]">· Suche: {cs.searchQuery}</span>}
+                    </div>
+                    {onDeleteCustomStore && (
+                      <button
+                        type="button"
+                        onClick={() => void onDeleteCustomStore(cs.id, cs.name)}
+                        aria-label={`${cs.name} entfernen`}
+                        className="text-[#A896A3] hover:text-[#E66A6A] p-1 cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+        {showAllStores && extraCatalogStores.length > 0 && (
+          <div className="space-y-2 rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 p-2.5">
+            <div className="flex flex-wrap gap-1.5">
+              {extraCatalogStores.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => {
+                    setStoreFilter(s);
+                    setStore(s);
+                  }}
+                  aria-pressed={storeFilter === s}
+                  className={`px-2.5 py-1 text-xs rounded-md border transition-colors cursor-pointer ${
+                    storeFilter === s
+                      ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                      : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                  }`}
+                >
+                  {s}
+                </button>
+              ))}
+            </div>
+            {onFetchWeeklyOffers && (
+              <div className="flex items-center justify-between gap-2 border-t border-[#F5EFF3]/[0.07] pt-2 text-[11px] text-[#A896A3]">
+                <span>Alle {allSelectableStores.length} Katalog- &amp; eigenen Märkte komplett aktualisieren (kann einige Minuten dauern).</span>
+                <button
+                  type="button"
+                  disabled={fetching}
+                  onClick={async () => {
+                    setFetching(true);
+                    setAddedHint(`Lade Angebote für alle ${allSelectableStores.length} Märkte …`);
+                    try {
+                      await onFetchWeeklyOffers('Alle', {
+                        fetchAllCatalog: true,
+                        allStoreNames: allSelectableStores,
+                      });
+                      setShowFetchReport(true);
+                      setAddedHint('Komplett-Abruf abgeschlossen.');
+                    } catch (err) {
+                      setAddedHint(err instanceof Error ? err.message : 'Komplett-Abruf fehlgeschlagen.');
+                    } finally {
+                      setFetching(false);
+                    }
+                  }}
+                  className="h-7 px-2.5 shrink-0 rounded-md bg-[#241B28] border border-[#C94B82]/45 hover:bg-[#6D214F] text-[#F5EFF3] font-medium disabled:opacity-60 cursor-pointer"
+                >
+                  Alle Katalog-Märkte abrufen
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Search, Category & Sort */}
       <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
-        <div className="sm:col-span-5 relative">
+        <div className="sm:col-span-4 relative">
           <Search className="w-4 h-4 text-[#A896A3] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <label htmlFor="offer-search" className="sr-only">
             Angebote durchsuchen
@@ -259,7 +780,7 @@ export const OffersTab: React.FC<OffersTabProps> = ({
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Nach Produkt, Markt oder Kategorie suchen …"
+            placeholder="Produkt, Markt oder Aktion suchen …"
             className="w-full h-9 pl-9 pr-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
           />
         </div>
@@ -273,7 +794,7 @@ export const OffersTab: React.FC<OffersTabProps> = ({
             onChange={(e) => setCatFilter(e.target.value as 'Alle' | OfferCategory)}
             className="w-full h-9 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 px-2.5 text-xs text-[#F5EFF3]"
           >
-            <option value="Alle">Alle Kategorien (Food &amp; Non-Food)</option>
+            <option value="Alle">Alle Kategorien</option>
             {OFFER_CATEGORIES.map((c) => (
               <option key={c} value={c}>
                 {c}
@@ -281,22 +802,20 @@ export const OffersTab: React.FC<OffersTabProps> = ({
             ))}
           </select>
         </div>
-        <div className="sm:col-span-2">
-          <label htmlFor="offer-sort" className="sr-only">
-            Angebote sortieren
-          </label>
-          <select
+        <div className="sm:col-span-3">
+          <SortControl
             id="offer-sort"
+            label="Angebote sortieren"
+            options={SORT_OPTIONS}
             value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as OfferSortKey)}
-            className="w-full h-9 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 px-2.5 text-xs text-[#F5EFF3]"
-          >
-            {SORT_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+            direction={sortDir}
+            onChangeValue={(next) => {
+              setSortBy(next);
+              setSortDir(DEFAULT_SORT_DIR[next]);
+            }}
+            onToggleDirection={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+            className="w-full"
+          />
         </div>
         <div className="sm:col-span-2 flex justify-end">
           {filtered.length > 0 && (
@@ -314,91 +833,173 @@ export const OffersTab: React.FC<OffersTabProps> = ({
       {/* Manual Offer Quick Add */}
       <form
         onSubmit={handleAdd}
-        className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3.5 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end"
+        className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3.5 space-y-3"
       >
-        <div className="sm:col-span-3">
-          <label htmlFor="off-prod" className="block text-[11px] text-[#A896A3] mb-1">
-            Eigenes Angebot ergänzen
-          </label>
-          <input
-            id="off-prod"
-            type="text"
-            value={product}
-            onChange={(e) => setProduct(e.target.value)}
-            placeholder="z. B. Bratpfanne oder Reis"
-            className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-3 text-sm text-[#F5EFF3]"
-          />
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+          <div className="sm:col-span-3">
+            <label htmlFor="off-prod" className="block text-[11px] text-[#A896A3] mb-1">
+              Eigenes Angebot ergänzen
+            </label>
+            <input
+              id="off-prod"
+              type="text"
+              value={product}
+              onChange={(e) => setProduct(e.target.value)}
+              placeholder="z. B. Jasminreis oder Pak Choi"
+              className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-3 text-sm text-[#F5EFF3]"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label htmlFor="off-store" className="block text-[11px] text-[#A896A3] mb-1">
+              Markt
+            </label>
+            <select
+              id="off-store"
+              value={effectiveManualStore}
+              onChange={(e) => setStore(e.target.value)}
+              className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-sm text-[#F5EFF3]"
+            >
+              <optgroup label="Aktive Märkte">
+                {storeOptions.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </optgroup>
+              {extraCatalogStores.length > 0 && (
+                <optgroup label="Weitere Märkte">
+                  {extraCatalogStores.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+          </div>
+          <div className="sm:col-span-2">
+            <label htmlFor="off-manual-cat" className="block text-[11px] text-[#A896A3] mb-1">
+              Kategorie
+            </label>
+            <select
+              id="off-manual-cat"
+              value={manualCategory}
+              onChange={(e) => setManualCategory(e.target.value as 'auto' | OfferCategory)}
+              className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+            >
+              <option value="auto">Automatisch</option>
+              {OFFER_CATEGORIES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="sm:col-span-1">
+            <label htmlFor="off-price" className="block text-[11px] text-[#A896A3] mb-1">
+              Preis (€)
+            </label>
+            <input
+              id="off-price"
+              type="text"
+              value={price}
+              onChange={(e) => setPrice(e.target.value)}
+              placeholder="1,99"
+              className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-sm text-[#F5EFF3] tabular-nums"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label htmlFor="off-unit" className="block text-[11px] text-[#A896A3] mb-1">
+              Einheit
+            </label>
+            <input
+              id="off-unit"
+              type="text"
+              value={unit}
+              onChange={(e) => setUnit(e.target.value)}
+              placeholder="500 g / 1 l"
+              className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-sm text-[#F5EFF3]"
+            />
+          </div>
+          <div className="sm:col-span-2 flex gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowAddOptions((v) => !v)}
+              aria-expanded={showAddOptions}
+              title="Weitere Angebots-Optionen (Streichpreis, Gültigkeit, Hinweis)"
+              className={`h-9 px-2.5 inline-flex items-center justify-center rounded-lg border text-xs transition-colors ${
+                showAddOptions
+                  ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
+                  : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB] hover:text-[#F5EFF3]'
+              }`}
+            >
+              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showAddOptions ? 'rotate-180' : ''}`} />
+            </button>
+            <button
+              type="submit"
+              className="flex-1 h-9 inline-flex items-center justify-center gap-1 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3]"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Merken
+            </button>
+          </div>
         </div>
-        <div className="sm:col-span-2">
-          <label htmlFor="off-store" className="block text-[11px] text-[#A896A3] mb-1">
-            Markt
-          </label>
-          <select
-            id="off-store"
-            value={effectiveManualStore}
-            onChange={(e) => setStore(e.target.value)}
-            className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-sm text-[#F5EFF3]"
-          >
-            {storeOptions.map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="sm:col-span-2">
-          <label htmlFor="off-manual-cat" className="block text-[11px] text-[#A896A3] mb-1">
-            Kategorie
-          </label>
-          <select
-            id="off-manual-cat"
-            value={manualCategory}
-            onChange={(e) => setManualCategory(e.target.value as 'auto' | OfferCategory)}
-            className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
-          >
-            <option value="auto">Automatisch</option>
-            {OFFER_CATEGORIES.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="sm:col-span-2">
-          <label htmlFor="off-price" className="block text-[11px] text-[#A896A3] mb-1">
-            Preis (€)
-          </label>
-          <input
-            id="off-price"
-            type="text"
-            value={price}
-            onChange={(e) => setPrice(e.target.value)}
-            placeholder="0,89"
-            className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-sm text-[#F5EFF3] tabular-nums"
-          />
-        </div>
-        <div className="sm:col-span-1">
-          <label htmlFor="off-unit" className="block text-[11px] text-[#A896A3] mb-1">
-            Einheit
-          </label>
-          <input
-            id="off-unit"
-            type="text"
-            value={unit}
-            onChange={(e) => setUnit(e.target.value)}
-            placeholder="400 g"
-            className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-sm text-[#F5EFF3]"
-          />
-        </div>
-        <div className="sm:col-span-2">
-          <button
-            type="submit"
-            className="w-full h-9 inline-flex items-center justify-center gap-1 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3]"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Merken
-          </button>
-        </div>
+
+        {showAddOptions && (
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 pt-2.5 border-t border-[#F5EFF3]/[0.08]">
+            <div className="sm:col-span-2">
+              <label htmlFor="off-orig-price" className="block text-[11px] text-[#A896A3] mb-1">
+                Streichpreis (€)
+              </label>
+              <input
+                id="off-orig-price"
+                type="text"
+                value={originalPrice}
+                onChange={(e) => setOriginalPrice(e.target.value)}
+                placeholder="z. B. 2,99"
+                className="w-full h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] tabular-nums"
+              />
+            </div>
+            <div className="sm:col-span-3">
+              <label htmlFor="off-valid" className="block text-[11px] text-[#A896A3] mb-1">
+                Gültig bis
+              </label>
+              <input
+                id="off-valid"
+                type="date"
+                value={validUntil}
+                onChange={(e) => setValidUntil(e.target.value)}
+                className="w-full h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] tabular-nums"
+              />
+            </div>
+            <div className="sm:col-span-3">
+              <label htmlFor="off-sale-label" className="block text-[11px] text-[#A896A3] mb-1">
+                Aktions-Hinweis
+              </label>
+              <input
+                id="off-sale-label"
+                type="text"
+                value={saleLabel}
+                onChange={(e) => setSaleLabel(e.target.value)}
+                placeholder="z. B. Go Asia Sale heute"
+                className="w-full h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+              />
+            </div>
+            <div className="sm:col-span-4">
+              <label htmlFor="off-note" className="block text-[11px] text-[#A896A3] mb-1">
+                Notiz
+              </label>
+              <input
+                id="off-note"
+                type="text"
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="z. B. nur solange Vorrat reicht"
+                className="w-full h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+              />
+            </div>
+          </div>
+        )}
       </form>
 
       {addedHint && (
@@ -416,38 +1017,71 @@ export const OffersTab: React.FC<OffersTabProps> = ({
           {filtered.map((offer) => {
             const unitPriceLabel =
               offer.basePrice || computeNormalizedUnitPrice(offer.price, offer.unit, offer.product)?.label || '';
+            const discountPct = computeDiscountPercent(offer.price, offer.originalPrice);
             const iconKey = offer.iconKey || resolveIngredientIconKey(offer.product);
             const nonFood = isNonFoodOfferCategory(offer.offerCategory);
-            const pkgLabel = getPackagingLabel(detectContainerKind(`${offer.product} ${offer.unit}`, true));
+            const pkgLabel = vis.showPackaging
+              ? getPackagingLabel(detectContainerKind(`${offer.product} ${offer.unit}`, true))
+              : '';
             return (
               <li key={offer.id} className="px-4 py-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <ProductGlyph
-                    iconKey={iconKey}
-                    customImageDataUrl={offer.imageUrl}
-                    label={offer.product}
-                    amount={offer.unit}
-                    size="sm"
-                    zoomable
-                  />
+                  {vis.showPhoto && (
+                    <ProductGlyph
+                      iconKey={iconKey}
+                      customImageDataUrl={offer.imageUrl}
+                      label={offer.product}
+                      amount={offer.unit}
+                      size="sm"
+                      zoomable
+                      onClearPhoto={
+                        onClearOfferPhoto && offer.imageUrl
+                          ? () => {
+                              onClearOfferPhoto(offer.id);
+                              setAddedHint(`Foto von „${offer.product}“ entfernt.`);
+                            }
+                          : undefined
+                      }
+                    />
+                  )}
                   <div className="min-w-0">
-                    <p className="text-sm font-medium text-[#F5EFF3] truncate">{offer.product}</p>
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <p className="text-sm font-medium text-[#F5EFF3] truncate">{offer.product}</p>
+                      {vis.showSaleLabel && offer.saleLabel && (
+                        <span className="text-[11px] font-medium text-[#DE6B9C] bg-[#6D214F]/30 border border-[#C94B82]/35 rounded px-1.5 py-0.5 shrink-0">
+                          {offer.saleLabel}
+                        </span>
+                      )}
+                    </div>
                     <p className="text-xs text-[#A896A3] mt-0.5 tabular-nums truncate">
                       <span className="text-[#CFC1CB]">{offer.store}</span>
                       {offer.unit ? ` · ${offer.unit}` : ''}
                       {pkgLabel ? ` · ${pkgLabel}` : ''}
-                      {' · '}
-                      <span className={nonFood ? 'text-[#DE6B9C]' : undefined}>{offer.offerCategory}</span>
-                      {offer.validUntil ? ` · bis ${offer.validUntil}` : ''}
+                      {vis.showCategory && (
+                        <>
+                          {' · '}
+                          <span className={nonFood ? 'text-[#DE6B9C]' : undefined}>{offer.offerCategory}</span>
+                        </>
+                      )}
+                      {vis.showValidity && offer.validUntil ? ` · bis ${offer.validUntil}` : ''}
+                      {offer.note ? ` · ${offer.note}` : ''}
                     </p>
                   </div>
                 </div>
                 <div className="flex items-center gap-3 shrink-0">
                   <div className="text-right tabular-nums">
-                    <span className="block text-sm font-semibold text-[#F5EFF3]">
-                      {formatEur(offer.price)}
-                    </span>
-                    {unitPriceLabel && (
+                    <div className="flex items-baseline justify-end gap-1.5">
+                      {vis.showDiscount && discountPct > 0 && (
+                        <span className="text-[11px] font-semibold text-[#6EC494]">−{discountPct} %</span>
+                      )}
+                      {vis.showDiscount && offer.originalPrice !== undefined && offer.originalPrice > offer.price && (
+                        <span className="text-[11px] text-[#A896A3] line-through">
+                          {formatEur(offer.originalPrice)}
+                        </span>
+                      )}
+                      <span className="text-sm font-semibold text-[#F5EFF3]">{formatEur(offer.price)}</span>
+                    </div>
+                    {vis.showUnitPrice && unitPriceLabel && (
                       <span className="block text-[11px] text-[#A896A3]">{unitPriceLabel}</span>
                     )}
                   </div>

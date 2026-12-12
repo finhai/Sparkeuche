@@ -63,6 +63,13 @@ CREATE TABLE IF NOT EXISTS inventory (
     shelf_life_days INTEGER NOT NULL DEFAULT 14,
     expires_at TEXT NOT NULL DEFAULT '',
     image_url TEXT NOT NULL DEFAULT '',
+    stock_json TEXT NOT NULL DEFAULT '',
+    storage_location TEXT NOT NULL DEFAULT '',
+    store TEXT NOT NULL DEFAULT '',
+    price_eur REAL,
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    notes TEXT NOT NULL DEFAULT '',
+    barcode TEXT NOT NULL DEFAULT '',
     added_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
 
@@ -71,9 +78,14 @@ CREATE TABLE IF NOT EXISTS offers (
     store TEXT NOT NULL,
     product TEXT NOT NULL,
     price REAL NOT NULL DEFAULT 0.0,
+    original_price REAL,
     unit TEXT NOT NULL DEFAULT '',
     base_price TEXT NOT NULL DEFAULT '',
+    valid_from TEXT NOT NULL DEFAULT '',
     valid_until TEXT NOT NULL DEFAULT '',
+    sale_label TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    tags_json TEXT NOT NULL DEFAULT '[]',
     offer_category TEXT NOT NULL DEFAULT 'Kochen',
     image_url TEXT NOT NULL DEFAULT '',
     week_key TEXT NOT NULL DEFAULT '',
@@ -190,6 +202,8 @@ CREATE TABLE IF NOT EXISTS shopping_list (
     offer_product TEXT NOT NULL DEFAULT '',
     offer_price REAL NOT NULL DEFAULT 0.0,
     image_url TEXT NOT NULL DEFAULT '',
+    priority TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
     checked INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
@@ -203,17 +217,145 @@ CREATE TABLE IF NOT EXISTS excluded_items (
     max_per_week INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
+
+CREATE TABLE IF NOT EXISTS product_catalog (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ean TEXT NOT NULL DEFAULT '',
+    match_key TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    brand TEXT NOT NULL DEFAULT '',
+    quantity_label TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'Trocken & Konserven',
+    packaging TEXT NOT NULL DEFAULT '',
+    store TEXT NOT NULL DEFAULT '',
+    default_shelf_life_days INTEGER NOT NULL DEFAULT 14,
+    image_url TEXT NOT NULL DEFAULT '',
+    image_source TEXT NOT NULL DEFAULT 'manual',
+    verified INTEGER NOT NULL DEFAULT 1,
+    use_count INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS calendar_days (
+    user_id INTEGER NOT NULL DEFAULT 1,
+    date_iso TEXT NOT NULL,
+    day_mode TEXT NOT NULL DEFAULT 'normal',
+    servings INTEGER NOT NULL DEFAULT 1,
+    servings_mode TEXT NOT NULL DEFAULT 'cook_fresh_for_n',
+    skip_storage_consumption INTEGER NOT NULL DEFAULT 0,
+    planned_title TEXT NOT NULL DEFAULT '',
+    component_id TEXT NOT NULL DEFAULT '',
+    fresh_base TEXT NOT NULL DEFAULT '',
+    cook_time TEXT NOT NULL DEFAULT '',
+    has_shopping INTEGER NOT NULL DEFAULT 0,
+    shopping_store TEXT NOT NULL DEFAULT '',
+    shopping_time TEXT NOT NULL DEFAULT '',
+    needs_thaw_reminder INTEGER NOT NULL DEFAULT 1,
+    note TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    PRIMARY KEY (user_id, date_iso),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS cooked_components (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL DEFAULT 1,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'sauce',
+    portions_total INTEGER NOT NULL DEFAULT 1,
+    portions_remaining INTEGER NOT NULL DEFAULT 1,
+    volume_per_portion_ml INTEGER NOT NULL DEFAULT 200,
+    container_id TEXT NOT NULL DEFAULT '',
+    container_volume_ml INTEGER NOT NULL DEFAULT 500,
+    container_count INTEGER NOT NULL DEFAULT 1,
+    storage TEXT NOT NULL DEFAULT 'fridge',
+    cooked_at TEXT NOT NULL DEFAULT '',
+    expires_at TEXT NOT NULL DEFAULT '',
+    suggested_bases_json TEXT NOT NULL DEFAULT '[]',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS appliances (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL DEFAULT 1,
+    name TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'Küchengerät',
+    brand TEXT NOT NULL DEFAULT '',
+    equipment_key TEXT NOT NULL DEFAULT '',
+    confirmed INTEGER NOT NULL DEFAULT 1,
+    confidence REAL NOT NULL DEFAULT 1.0,
+    specs_json TEXT NOT NULL DEFAULT '[]',
+    notes TEXT NOT NULL DEFAULT '',
+    added_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS calendar_feed_tokens (
+    user_id INTEGER PRIMARY KEY,
+    token_hash TEXT NOT NULL UNIQUE,
+    feed_token TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'utc')),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS custom_stores (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    flyer_url TEXT NOT NULL DEFAULT '',
+    search_query TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS preference_signals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL DEFAULT 1,
+    signal_type TEXT NOT NULL,
+    target_key TEXT NOT NULL,
+    target_label TEXT NOT NULL,
+    numeric_value REAL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'utc')),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS preference_suggestions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL DEFAULT 1,
+    suggestion_key TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    target_value TEXT NOT NULL,
+    title TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    snooze_until TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'utc')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'utc')),
+    UNIQUE (user_id, suggestion_key),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
 """
 
 _INDEX_SQL = """
 CREATE INDEX IF NOT EXISTS idx_sessions_user_expires ON sessions(user_id, expires_at);
 CREATE INDEX IF NOT EXISTS idx_inventory_user_status_expires ON inventory(user_id, status, expires_at);
+CREATE INDEX IF NOT EXISTS idx_inventory_user_barcode ON inventory(user_id, barcode);
 CREATE INDEX IF NOT EXISTS idx_expenses_user_spent_at ON expenses(user_id, spent_at);
 CREATE INDEX IF NOT EXISTS idx_offers_store_week ON offers(store, week_key);
 CREATE INDEX IF NOT EXISTS idx_planned_recipes_user_cook_date ON planned_recipes(user_id, cook_date);
 CREATE INDEX IF NOT EXISTS idx_shopping_list_user_checked ON shopping_list(user_id, checked);
 CREATE INDEX IF NOT EXISTS idx_scan_inbox_user_created ON scan_inbox(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_receipts_user_scanned ON receipts(user_id, scanned_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_product_catalog_ean ON product_catalog(ean) WHERE ean != '';
+CREATE INDEX IF NOT EXISTS idx_product_catalog_name ON product_catalog(name);
+CREATE INDEX IF NOT EXISTS idx_calendar_days_user_date ON calendar_days(user_id, date_iso);
+CREATE INDEX IF NOT EXISTS idx_cooked_components_user_expires ON cooked_components(user_id, expires_at);
+CREATE INDEX IF NOT EXISTS idx_appliances_user ON appliances(user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_calendar_feed_tokens_hash ON calendar_feed_tokens(token_hash);
+CREATE INDEX IF NOT EXISTS idx_pref_signals_user_type_key ON preference_signals(user_id, signal_type, target_key);
+CREATE INDEX IF NOT EXISTS idx_pref_suggestions_user_status ON preference_suggestions(user_id, status);
 """
 
 
@@ -279,6 +421,29 @@ def _migrate_legacy_tables(conn: sqlite3.Connection) -> None:
             ALTER TABLE user_preferences_v2 RENAME TO user_preferences;
             """
         )
+
+    v23_columns: tuple[tuple[str, str, str], ...] = (
+        ("inventory", "stock_json", "TEXT NOT NULL DEFAULT ''"),
+        ("inventory", "storage_location", "TEXT NOT NULL DEFAULT ''"),
+        ("inventory", "store", "TEXT NOT NULL DEFAULT ''"),
+        ("inventory", "price_eur", "REAL"),
+        ("inventory", "tags_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("inventory", "notes", "TEXT NOT NULL DEFAULT ''"),
+        ("offers", "original_price", "REAL"),
+        ("offers", "valid_from", "TEXT NOT NULL DEFAULT ''"),
+        ("offers", "sale_label", "TEXT NOT NULL DEFAULT ''"),
+        ("offers", "note", "TEXT NOT NULL DEFAULT ''"),
+        ("offers", "tags_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("shopping_list", "priority", "TEXT NOT NULL DEFAULT ''"),
+        ("shopping_list", "note", "TEXT NOT NULL DEFAULT ''"),
+        ("inventory", "barcode", "TEXT NOT NULL DEFAULT ''"),
+    )
+    cached_cols: dict[str, set[str]] = {}
+    for table, col_name, col_def in v23_columns:
+        cols = cached_cols.setdefault(table, _table_columns(conn, table))
+        if cols and col_name not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")
+            cols.add(col_name)
 
 
 def seed_user_defaults(user_id: int, conn: sqlite3.Connection) -> None:
@@ -358,6 +523,7 @@ def init_db(db_path: str | Path | None = None, *, force: bool = False) -> Path:
             config.DATA_DIR.mkdir(parents=True, exist_ok=True)
             config.ICON_DIR.mkdir(parents=True, exist_ok=True)
             config.PRODUCT_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+            config.CATALOG_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
             _best_effort_chmod(config.DATA_DIR, 0o700)
             with get_connection(path) as conn:
                 conn.executescript(_SCHEMA_SQL)

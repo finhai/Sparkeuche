@@ -1,23 +1,43 @@
 export type TabKey =
+  | 'home'
   | 'vorrat'
   | 'inbox'
+  | 'kalender'
   | 'kochen'
   | 'angebote'
   | 'wochenplan'
   | 'budget'
   | 'einstellungen';
 
+export type ScanUploadType = 'auto' | 'receipt' | 'product' | 'flyer';
+export type DetectedScanType = 'receipt' | 'product' | 'flyer';
+export type QuarterTurn = 0 | 90 | 180 | 270;
+
+export interface ScanUploadResult {
+  id: string;
+  detectedType: DetectedScanType;
+  detectedStore?: string;
+  label?: string;
+  autoDetected?: boolean;
+}
+
 export type ViewMode = 'desktop' | 'mobile';
+export type SortDirection = 'asc' | 'desc';
 export type InventoryViewStyle = 'photos' | 'compact' | 'table';
+
 export type InventorySortKey =
   | 'urgency'
-  | 'expiry_asc'
-  | 'expiry_desc'
-  | 'name_asc'
-  | 'name_desc'
+  | 'expiry'
+  | 'name'
+  | 'quantity'
+  | 'total_amount'
+  | 'open_count'
   | 'category'
-  | 'newest'
-  | 'quantity';
+  | 'location'
+  | 'store'
+  | 'price'
+  | 'shelf_life'
+  | 'added_at';
 
 export type UrgencyStatus =
   | 'Kritisch (1-2 Tage)'
@@ -36,6 +56,16 @@ export type InventoryCategory =
   | 'Haushalt & Drogerie'
   | 'Küche & Non-Food';
 
+export type StorageLocation =
+  | 'Kühlschrank'
+  | 'Gefrierfach'
+  | 'Vorratsschrank'
+  | 'Obst & Gemüse'
+  | 'Gewürzregal'
+  | 'Keller / Abstellraum'
+  | 'Haushalt / Bad'
+  | 'Sonstiges';
+
 export type BudgetCategory =
   | 'Kochen & Grundnahrungsmittel'
   | 'Snacks, Süßes & Getränke'
@@ -51,8 +81,64 @@ export type OfferCategory =
   | 'Technik, Freizeit & Sonstiges';
 
 export type AldiRegion = 'Aldi Süd' | 'Aldi Nord';
+export type SpiceLevel = 'mild' | 'mittel' | 'scharf' | 'sehr scharf';
+export type SkillLevel = 'einsteiger' | 'alltag' | 'fortgeschritten' | 'experimentell';
+export type DisplayDensity = 'minimal' | 'standard' | 'detailed';
 
 export type FillLevelTag = 'voll' | '¾ voll' | '½ voll' | '¼ voll' | 'kleiner Rest';
+
+export type StockUnit =
+  | 'g'
+  | 'kg'
+  | 'ml'
+  | 'l'
+  | 'stk'
+  | 'pack'
+  | 'dose'
+  | 'glas'
+  | 'flasche'
+  | 'tube'
+  | 'becher'
+  | 'bund'
+  | 'portion'
+  | 'scheibe'
+  | 'el'
+  | 'tl'
+  | 'wl'
+  | 'tab'
+  | 'rolle';
+
+export interface OpenUnit {
+  id: string;
+  /** Exakte geschätzte/abgewogene Restmenge in `unit`, falls bekannt. */
+  remainingAmount?: number;
+  unit?: StockUnit;
+  /** Verbleibender Füllstand in Prozent (1–100). */
+  fillPercent: number;
+  openedAt?: string;
+  /** Eigenes Haltbarkeitsdatum nur für diese geöffnete Packung. */
+  expiresAt?: string;
+  note?: string;
+}
+
+export interface ItemStock {
+  /** Größe einer einzelnen Standardpackung (z. B. 500 für 500 g). */
+  packSize?: number;
+  packUnit?: StockUnit;
+  /** Anzahl komplett ungeöffneter Packungen (Ganzzahl >= 0). */
+  sealedCount: number;
+  /** Einzeln verfolgte geöffnete Packungen/Anbrüche. */
+  openUnits: OpenUnit[];
+  /** Zusätzliche lose Restmenge ohne feste Packungsgröße. */
+  looseAmount?: number;
+  looseUnit?: StockUnit;
+  /** Kennzeichnet gekochte Reste / Meal-Prep-Reste. */
+  isLeftover?: boolean;
+  /** Optionale Portionsanzahl für Reste. */
+  portions?: number;
+  /** Übliche Haltbarkeit in Tagen nach dem Öffnen einer Packung. */
+  shelfLifeAfterOpenDays?: number;
+}
 
 export type PackagingKind =
   | 'auto'
@@ -80,7 +166,22 @@ export interface InventoryItem {
   customImageDataUrl?: string;
   photoVerified: boolean;
   addedAt: string;
+  stock?: ItemStock;
+  storageLocation?: StorageLocation;
+  store?: string;
+  priceEur?: number;
+  tags?: string[];
+  notes?: string;
+  barcode?: string;
 }
+
+export type PhotoCandidateSource =
+  | 'catalog'
+  | 'offer_db'
+  | 'openfoodfacts'
+  | 'openbeautyfacts'
+  | 'openproductsfacts'
+  | 'searxng';
 
 export interface PhotoCandidate {
   id: string;
@@ -91,12 +192,52 @@ export interface PhotoCandidate {
   iconKey: string;
   imageUrl?: string;
   packagingLabel?: string;
-  source: 'offer_db' | 'openfoodfacts' | 'searxng';
+  source: PhotoCandidateSource;
+  ean?: string;
   score: number;
   brandConflict: boolean;
   containerConflict: boolean;
   autoVerify: boolean;
   reasons: string[];
+}
+
+export interface CatalogEntry {
+  id: string;
+  ean: string;
+  name: string;
+  brand: string;
+  quantityLabel: string;
+  category: InventoryCategory;
+  packaging: string;
+  store: string;
+  defaultShelfLifeDays: number;
+  imageUrl?: string;
+  rawImagePath?: string;
+  imageSource: string;
+  verified: boolean;
+  useCount: number;
+  iconKey: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface BarcodeLookupResult {
+  found: boolean;
+  ean: string;
+  source: 'catalog' | 'openfoodfacts' | 'openbeautyfacts' | 'openproductsfacts' | 'none';
+  catalogId: string | null;
+  name: string;
+  brand: string;
+  quantity: string;
+  category: InventoryCategory;
+  packaging: string;
+  store: string;
+  shelfLifeDays: number;
+  imageUrl: string;
+  externalImageUrl?: string;
+  rawImagePath?: string;
+  verified: boolean;
+  iconKey: string;
 }
 
 export interface StagedScanItem {
@@ -129,9 +270,14 @@ export interface WeeklyOffer {
   store: string;
   product: string;
   price: number;
+  originalPrice?: number;
   unit: string;
   basePrice: string;
+  validFrom?: string;
   validUntil: string;
+  saleLabel?: string;
+  note?: string;
+  tags?: string[];
   offerCategory: OfferCategory;
   weekKey: string;
   iconKey?: string;
@@ -153,6 +299,10 @@ export interface RecipeCard {
   servings: number;
   dietTags: string[];
   cuisine: string;
+  cookingStyles?: string[];
+  spiceLevel?: SpiceLevel;
+  difficulty?: 'einfach' | 'mittel' | 'anspruchsvoll';
+  tags?: string[];
   requiredEquipment: string[];
   estimatedExtraCostEur: number;
   summary: string;
@@ -163,6 +313,17 @@ export interface RecipeCard {
   equipmentNotes: string;
   sourceTitle: string;
   sourceUrl: string;
+  isDirectSource?: boolean;
+}
+
+export interface RecipeVerifyHit {
+  title: string;
+  url: string;
+  snippet: string;
+  engine: string;
+  isDirect: boolean;
+  domain: string;
+  verifiedSchema: boolean;
 }
 
 export interface PlannedRecipe {
@@ -189,6 +350,7 @@ export interface MealPlanDay {
   storeHint: string;
   usedFromPantry: string[];
   buyItems: string[];
+  note?: string;
 }
 
 export interface MealPlan {
@@ -200,6 +362,7 @@ export interface MealPlan {
 }
 
 export type ShoppingAction = 'keep' | 'have' | 'remove' | 'exclude';
+export type ShoppingPriority = 'hoch' | 'normal' | 'niedrig';
 
 export interface ShoppingItem {
   id: string;
@@ -209,6 +372,8 @@ export interface ShoppingItem {
   category: InventoryCategory;
   offerStore?: string;
   offerPrice?: number;
+  priority?: ShoppingPriority;
+  note?: string;
   checked: boolean;
   iconKey?: string;
   imageUrl?: string;
@@ -242,12 +407,285 @@ export interface ExcludedRule {
   maxPerWeek?: number;
 }
 
+export interface DisplayPreferences {
+  density: DisplayDensity;
+  inventory: {
+    showCategory: boolean;
+    showPackaging: boolean;
+    showExpiry: boolean;
+    showStockBreakdown: boolean;
+    showTotalWeight: boolean;
+    showLocation: boolean;
+    showStore: boolean;
+    showPrice: boolean;
+    showTags: boolean;
+    showNotes: boolean;
+    showAddedAt: boolean;
+  };
+  offers: {
+    showPhoto: boolean;
+    showUnitPrice: boolean;
+    showPackaging: boolean;
+    showCategory: boolean;
+    showDiscount: boolean;
+    showValidity: boolean;
+    showSaleLabel: boolean;
+  };
+  cooking: {
+    showSummary: boolean;
+    showIngredients: boolean;
+    showEquipmentNote: boolean;
+    showTags: boolean;
+    showCost: boolean;
+    showSource: boolean;
+  };
+  planner: {
+    showPantryItems: boolean;
+    showBuyItems: boolean;
+    showCost: boolean;
+    showPrepTime: boolean;
+    showStoreHint: boolean;
+    showShoppingPhotos: boolean;
+    showShoppingCategory: boolean;
+    showShoppingPrice: boolean;
+    showShoppingNote: boolean;
+  };
+  budget: {
+    showWeeklyPace: boolean;
+    showDailyPace: boolean;
+    showCategory: boolean;
+    showNote: boolean;
+    showProgressBar: boolean;
+  };
+  inbox: {
+    showCategory: boolean;
+    showPackaging: boolean;
+    showPrice: boolean;
+    showOpenedFlag: boolean;
+  };
+}
+
+export type StorageTier = 'tiny' | 'small' | 'medium' | 'large';
+export type CookingRhythm = 'batch' | 'fresh' | 'mixed' | 'quick';
+export type StockUpMode = 'aggressive_dry' | 'balanced' | 'minimal' | 'off';
+export type LlmPowerMode = 'eco' | 'balanced' | 'full';
+
+export interface StorageContainer {
+  id: string;
+  label: string;
+  volumeMl: number;
+  count: number;
+  freezerSafe: boolean;
+  microwaveSafe: boolean;
+  leakProof: boolean;
+  ovenSafe: boolean;
+}
+
+export interface StorageProfile {
+  dry: 'small' | 'medium' | 'large';
+  fridge: 'small' | 'medium' | 'large';
+  freezer: StorageTier;
+  fridgeMaxBoxes: number;
+  freezerMaxBoxes: number;
+}
+
+export interface StockUpStrategy {
+  mode: StockUpMode;
+  monthlyReservePercent: number;
+  minDryDiscountPercent: number;
+  minFreshDiscountPercent: number;
+}
+
+export interface LlmPowerProfile {
+  mode: LlmPowerMode;
+  /** 0 = Ollama decides automatically; > 0 caps CPU thread count to limit PSU load. */
+  maxThreads: number;
+  cooldownSeconds: number;
+  maxPromptTokens: number;
+  batchSameModel: boolean;
+}
+
+export type CalendarDayMode =
+  | 'normal'
+  | 'batch'
+  | 'quick_reheat'
+  | 'guests'
+  | 'shopping'
+  | 'away'
+  | 'eating_out'
+  | 'empty_fridge';
+
+export type ServingsMode = 'cook_fresh_for_n' | 'use_prepped_for_n';
+
+export interface CalendarDayEntry {
+  dateIso: string;
+  dayMode: CalendarDayMode;
+  servings: number;
+  servingsMode: ServingsMode;
+  /** True when the user does not want stored food consumed or cooked on this date. */
+  skipStorageConsumption: boolean;
+  plannedTitle?: string;
+  componentId?: string;
+  freshBase?: string;
+  cookTime?: string;
+  hasShopping?: boolean;
+  shoppingStore?: string;
+  shoppingTime?: string;
+  needsThawReminder?: boolean;
+  note?: string;
+}
+
+export type ComponentKind = 'sauce' | 'soup' | 'curry' | 'protein' | 'base' | 'meal' | 'other';
+export type ComponentStorage = 'fridge' | 'freezer' | 'pantry';
+
+export interface CookedComponent {
+  id: string;
+  name: string;
+  kind: ComponentKind;
+  portionsTotal: number;
+  portionsRemaining: number;
+  volumePerPortionMl: number;
+  containerId?: string;
+  containerVolumeMl: number;
+  containerCount: number;
+  storage: ComponentStorage;
+  cookedAt: string;
+  expiresAt: string;
+  suggestedBases: string[];
+  notes?: string;
+}
+
+export interface ApplianceSpecEntry {
+  key: string;
+  label: string;
+  value: string;
+  estimated?: boolean;
+}
+
+export interface ApplianceProfile {
+  id: string;
+  name: string;
+  category: string;
+  brand?: string;
+  equipmentKey?: string;
+  confirmed: boolean;
+  confidence?: number;
+  specs: ApplianceSpecEntry[];
+  notes?: string;
+  addedAt: string;
+}
+
+export interface ApplianceQuestion {
+  key: string;
+  label: string;
+  unit?: string;
+  options: string[];
+  estimatedValue: string;
+  helpText?: string;
+}
+
+export interface ApplianceIdentifyResult {
+  name: string;
+  category: string;
+  brand: string;
+  equipmentKey: string;
+  confidence: number;
+  needsFollowup: boolean;
+  summary: string;
+  specs: ApplianceSpecEntry[];
+  questions: ApplianceQuestion[];
+}
+
+export type PhotoMode = 'real_only' | 'all' | 'icons_only';
+
+export interface CustomStoreSource {
+  id: number;
+  name: string;
+  flyerUrl: string;
+  searchQuery: string;
+  enabled: boolean;
+  createdAt?: string;
+}
+
+export interface OfferStoreReport {
+  store: string;
+  rawCount: number;
+  savedCount: number;
+  sourcesUsed: string[];
+  pagesFetched: number;
+  imagesCached: number;
+  truncated: boolean;
+  error: string;
+  note: string;
+}
+
+export interface OfferFetchReport {
+  week_key: string;
+  fetchedAt?: string;
+  total: number;
+  cached_images?: number;
+  errors: string[];
+  storeReports?: OfferStoreReport[];
+}
+
+export type TasteSignalType =
+  | 'dish_cooked'
+  | 'dish_planned'
+  | 'dish_liked'
+  | 'dish_swapped'
+  | 'cuisine_used'
+  | 'ingredient_snoozed'
+  | 'store_shopped';
+
+export type PreferenceSuggestionKind =
+  | 'add_preferred_food'
+  | 'add_cuisine'
+  | 'promote_exclusion'
+  | 'add_dislike'
+  | 'add_store'
+  | 'adjust_prep_time';
+
+export interface PreferenceSuggestion {
+  id: string;
+  key: string;
+  kind: PreferenceSuggestionKind;
+  targetValue: string;
+  title: string;
+  reason: string;
+  createdAt: string;
+}
+
+export interface TasteMemoryState {
+  counts: Record<string, number>;
+  recentPrepMinutes: number[];
+  snoozedUntil: Record<string, string>;
+  dismissedKeys: string[];
+}
+
 export interface UserPreferences {
   diet: string;
   cuisines: string[];
+  cookingStyles?: string[];
+  dietaryTags?: string[];
+  preferredFoods?: string[];
+  spiceLevel?: SpiceLevel;
+  skillLevel?: SkillLevel;
   dislikes: string;
   servings: number;
   maxPrepMinutes: number;
+  weekendMaxPrepMinutes?: number;
+  planLeftovers?: boolean;
+  cookingRhythm?: CookingRhythm;
+  containers?: StorageContainer[];
+  storageProfile?: StorageProfile;
+  stockUpStrategy?: StockUpStrategy;
+  llmPowerProfile?: LlmPowerProfile;
+  photoMode?: PhotoMode;
+  adaptivePromptsEnabled?: boolean;
+  defaultOpenShelfLifeDays?: number;
+  expiryWarningDays?: number;
+  assumeBasicPantry?: boolean;
+  customTags?: string[];
   locationHint: string;
   postalCode: string;
   city: string;
@@ -260,6 +698,7 @@ export interface UserPreferences {
   includeNonFoodInOffers: boolean;
   recipeModel: string;
   visionModel: string;
+  display?: DisplayPreferences;
 }
 
 export interface QueueJobNotice {
@@ -275,16 +714,23 @@ export interface AppState {
   inventoryView: InventoryViewStyle;
   inbox: StagedScanEntry[];
   offers: WeeklyOffer[];
+  customStores?: CustomStoreSource[];
+  lastOfferFetchReport?: OfferFetchReport | null;
   plannedRecipes: PlannedRecipe[];
   cookedRecipes: CookedRecipeLog[];
   activeCookRecipeId: string | null;
   checkedCookSteps: Record<string, boolean>;
   mealPlan: MealPlan;
   shoppingList: ShoppingItem[];
+  calendarDays: CalendarDayEntry[];
+  cookedComponents: CookedComponent[];
+  appliances: ApplianceProfile[];
   budgetLimits: Record<BudgetCategory, number>;
   expenses: ExpenseEntry[];
   receipts: ArchivedReceipt[];
   excludedRules: ExcludedRule[];
+  preferenceSuggestions?: PreferenceSuggestion[];
+  tasteMemory?: TasteMemoryState;
   equipment: Record<string, boolean>;
   preferences: UserPreferences;
   replanNotice: string | null;

@@ -36,6 +36,8 @@ def validate_public_http_url(url: str, *, allow_private: bool = False) -> str:
         raise ValueError("URL enthält keinen Hostnamen.")
 
     if not allow_private:
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError("URLs mit eingebetteten Zugangsdaten sind nicht erlaubt.")
         if hostname == "localhost" or hostname.endswith(".local") or hostname.endswith(".localhost"):
             raise ValueError(f"Lokaler Hostname nicht erlaubt: {hostname}")
         try:
@@ -173,7 +175,7 @@ def is_confined_data_image_path(
         return True
     uid = int(user_id)
     top = rel.parts[0] if rel.parts else ""
-    if top == f"user_{uid}" or top in ("ingredient_icons", "offer_images"):
+    if top == f"user_{uid}" or top in ("ingredient_icons", "offer_images", "catalog_images"):
         return True
     if uid == 1 and top == "product_images":
         return True

@@ -271,6 +271,171 @@ def _safe_http_url(raw: str) -> str:
     return ""
 
 
+STORAGE_LOCATIONS: frozenset[str] = frozenset(
+    {
+        "Kühlschrank",
+        "Gefrierfach",
+        "Vorratsschrank",
+        "Obst & Gemüse",
+        "Gewürzregal",
+        "Keller / Abstellraum",
+        "Haushalt / Bad",
+        "Sonstiges",
+    }
+)
+STOCK_UNITS: frozenset[str] = frozenset(
+    {
+        "g",
+        "kg",
+        "ml",
+        "l",
+        "stk",
+        "pack",
+        "dose",
+        "glas",
+        "flasche",
+        "tube",
+        "becher",
+        "bund",
+        "portion",
+        "scheibe",
+        "el",
+        "tl",
+        "wl",
+        "tab",
+        "rolle",
+    }
+)
+SPICE_LEVELS: frozenset[str] = frozenset({"mild", "mittel", "scharf", "sehr scharf"})
+SKILL_LEVELS: frozenset[str] = frozenset({"einsteiger", "alltag", "fortgeschritten", "experimentell"})
+DISPLAY_DENSITIES: frozenset[str] = frozenset({"minimal", "standard", "detailed"})
+DISPLAY_SECTIONS: frozenset[str] = frozenset({"inventory", "offers", "cooking", "planner", "budget", "inbox"})
+
+
+def sanitize_storage_location(raw: str | None) -> str:
+    cleaned = str(raw or "").strip()
+    return cleaned if cleaned in STORAGE_LOCATIONS else ""
+
+
+def sanitize_string_list(raw: Any, *, max_items: int = 40, max_len: int = 48) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for entry in raw[:max_items]:
+        label = str(entry or "").strip()[:max_len]
+        if label and label.lower() not in seen:
+            seen.add(label.lower())
+            out.append(label)
+    return out
+
+
+def sanitize_item_stock(raw: Any) -> dict[str, Any] | None:
+    """Validiert und begrenzt das strukturierte Mehrfachpackungs-/Anbruch-Objekt."""
+    if not isinstance(raw, dict):
+        return None
+    out: dict[str, Any] = {}
+    if raw.get("packSize") is not None:
+        try:
+            ps = round(float(raw["packSize"]), 2)
+            if 0 < ps <= 100000:
+                out["packSize"] = ps
+        except (TypeError, ValueError):
+            pass
+    pack_unit = str(raw.get("packUnit") or "").strip().lower()
+    if pack_unit in STOCK_UNITS:
+        out["packUnit"] = pack_unit
+    try:
+        sealed = int(raw.get("sealedCount") or 0)
+    except (TypeError, ValueError):
+        sealed = 0
+    out["sealedCount"] = max(0, min(999, sealed))
+
+    open_units: list[dict[str, Any]] = []
+    raw_open = raw.get("openUnits")
+    if isinstance(raw_open, list):
+        for idx, unit_entry in enumerate(raw_open[:64]):
+            if not isinstance(unit_entry, dict):
+                continue
+            uid = str(unit_entry.get("id") or f"open-{idx + 1}").strip()[:48] or f"open-{idx + 1}"
+            try:
+                fill = int(round(float(unit_entry.get("fillPercent") or 50)))
+            except (TypeError, ValueError):
+                fill = 50
+            cleaned_unit: dict[str, Any] = {"id": uid, "fillPercent": max(1, min(100, fill))}
+            if unit_entry.get("remainingAmount") is not None:
+                try:
+                    rem = round(float(unit_entry["remainingAmount"]), 2)
+                    if 0 <= rem <= 100000:
+                        cleaned_unit["remainingAmount"] = rem
+                except (TypeError, ValueError):
+                    pass
+            u_code = str(unit_entry.get("unit") or "").strip().lower()
+            if u_code in STOCK_UNITS:
+                cleaned_unit["unit"] = u_code
+            opened_at = str(unit_entry.get("openedAt") or "").strip()[:10]
+            if opened_at:
+                cleaned_unit["openedAt"] = opened_at
+            exp_at = str(unit_entry.get("expiresAt") or "").strip()[:10]
+            if exp_at:
+                cleaned_unit["expiresAt"] = exp_at
+            note = str(unit_entry.get("note") or "").strip()[:120]
+            if note:
+                cleaned_unit["note"] = note
+            open_units.append(cleaned_unit)
+    out["openUnits"] = open_units
+
+    if raw.get("looseAmount") is not None:
+        try:
+            loose = round(float(raw["looseAmount"]), 2)
+            if 0 < loose <= 100000:
+                out["looseAmount"] = loose
+        except (TypeError, ValueError):
+            pass
+    loose_unit = str(raw.get("looseUnit") or "").strip().lower()
+    if loose_unit in STOCK_UNITS:
+        out["looseUnit"] = loose_unit
+    if raw.get("isLeftover"):
+        out["isLeftover"] = True
+    if raw.get("portions") is not None:
+        try:
+            portions = round(float(raw["portions"]), 1)
+            if 0 < portions <= 99:
+                out["portions"] = portions
+        except (TypeError, ValueError):
+            pass
+    if raw.get("shelfLifeAfterOpenDays") is not None:
+        try:
+            days = int(raw["shelfLifeAfterOpenDays"])
+            if 1 <= days <= 365:
+                out["shelfLifeAfterOpenDays"] = days
+        except (TypeError, ValueError):
+            pass
+    encoded = json.dumps(out, ensure_ascii=False)
+    return out if len(encoded.encode("utf-8")) <= 16384 else None
+
+
+def sanitize_display_preferences(raw: Any) -> dict[str, Any] | None:
+    """Validiert per-Bereich-Anzeigeeinstellungen (Preset + boolesche Feld-Toggles)."""
+    if not isinstance(raw, dict):
+        return None
+    out: dict[str, Any] = {}
+    density = str(raw.get("density") or "").strip()
+    if density in DISPLAY_DENSITIES:
+        out["density"] = density
+    for section in DISPLAY_SECTIONS:
+        sec_val = raw.get(section)
+        if isinstance(sec_val, dict):
+            cleaned_sec: dict[str, bool] = {}
+            for k, v in list(sec_val.items())[:24]:
+                key = str(k or "").strip()[:40]
+                if key.isalnum():
+                    cleaned_sec[key] = bool(v)
+            if cleaned_sec:
+                out[section] = cleaned_sec
+    return out or None
+
+
 def serialize_inventory_row(
     row: dict[str, Any],
     *,
@@ -294,6 +459,52 @@ def serialize_inventory_row(
     }
     if confined_image and raw_img:
         payload["customImageDataUrl"] = f"/api/media?path={quote(raw_img, safe='/')}"
+    stock = sanitize_item_stock(_safe_json_loads(row.get("stock_json"), {})) if row.get("stock_json") else None
+    if stock is not None:
+        payload["stock"] = stock
+    location = sanitize_storage_location(row.get("storage_location"))
+    if location:
+        payload["storageLocation"] = location
+    store = str(row.get("store") or "").strip()
+    if store:
+        payload["store"] = store
+    if row.get("price_eur") is not None:
+        try:
+            payload["priceEur"] = round(max(0.0, float(row["price_eur"])), 2)
+        except (TypeError, ValueError):
+            pass
+    tags = sanitize_string_list(_safe_json_loads(row.get("tags_json"), []), max_items=30, max_len=40)
+    if tags:
+        payload["tags"] = tags
+    notes = str(row.get("notes") or "").strip()
+    if notes:
+        payload["notes"] = notes
+    barcode = str(row.get("barcode") or "").strip()
+    if barcode:
+        payload["barcode"] = barcode
+    return payload
+
+
+def serialize_catalog_row(row: dict[str, Any], *, icon_key: str = "pantry_generic", confined_image: bool = False) -> dict[str, Any]:
+    raw_img = str(row.get("image_url") or "").strip()
+    payload: dict[str, Any] = {
+        "id": str(row["id"]),
+        "ean": str(row.get("ean") or ""),
+        "name": str(row.get("name") or ""),
+        "brand": str(row.get("brand") or ""),
+        "quantityLabel": str(row.get("quantity_label") or ""),
+        "category": inventory_category_safe(str(row.get("category") or "")),
+        "packaging": str(row.get("packaging") or ""),
+        "store": str(row.get("store") or ""),
+        "defaultShelfLifeDays": int(row.get("default_shelf_life_days") or 14),
+        "imageSource": str(row.get("image_source") or "manual"),
+        "verified": bool(row.get("verified", 1)),
+        "useCount": int(row.get("use_count") or 1),
+        "iconKey": icon_key or "pantry_generic",
+        "updatedAt": str(row.get("updated_at") or "")[:19],
+    }
+    if confined_image and raw_img:
+        payload["imageUrl"] = f"/api/media?path={quote(raw_img, safe='/')}"
     return payload
 
 
@@ -381,6 +592,25 @@ def serialize_offer_row(
     }
     if confined_image and raw_img:
         payload["imageUrl"] = f"/api/media?path={quote(raw_img, safe='/')}"
+    if row.get("original_price") is not None:
+        try:
+            orig = round(float(row["original_price"]), 2)
+            if orig > 0:
+                payload["originalPrice"] = orig
+        except (TypeError, ValueError):
+            pass
+    valid_from = str(row.get("valid_from") or "").strip()
+    if valid_from:
+        payload["validFrom"] = valid_from
+    sale_label = str(row.get("sale_label") or "").strip()
+    if sale_label:
+        payload["saleLabel"] = sale_label
+    note = str(row.get("note") or "").strip()
+    if note:
+        payload["note"] = note
+    tags = sanitize_string_list(_safe_json_loads(row.get("tags_json"), []), max_items=20, max_len=40)
+    if tags:
+        payload["tags"] = tags
     return payload
 
 
@@ -408,6 +638,12 @@ def serialize_shopping_row(
     offer_price = float(row.get("offer_price") or 0.0)
     if offer_price > 0:
         item["offerPrice"] = round(offer_price, 2)
+    priority = str(row.get("priority") or "").strip()
+    if priority in ("hoch", "normal", "niedrig"):
+        item["priority"] = priority
+    note = str(row.get("note") or "").strip()
+    if note:
+        item["note"] = note
     return item
 
 

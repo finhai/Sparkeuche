@@ -67,7 +67,7 @@ def load_user_preferences(*, user_id: int = 1, db_path: str | Path | None = None
         diet=get_pref("diet", DIET_OPTIONS[0], user_id=user_id, db_path=db_path),
         cuisines=parsed_cuisines,
         dislikes=get_pref("dislikes", "", user_id=user_id, db_path=db_path),
-        servings=max(1, int(get_pref("servings", "2", user_id=user_id, db_path=db_path) or "2")),
+        servings=max(1, int(get_pref("servings", "1", user_id=user_id, db_path=db_path) or "1")),
         location_hint=get_pref("location_hint", DEFAULT_LOCATION_HINT, user_id=user_id, db_path=db_path),
         include_snacks_in_offers=get_pref("include_snacks_in_offers", "0", user_id=user_id, db_path=db_path) == "1",
         max_prep_minutes=max(10, int(get_pref("max_prep_minutes", "35", user_id=user_id, db_path=db_path) or "35")),

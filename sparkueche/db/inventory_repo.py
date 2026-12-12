@@ -165,30 +165,51 @@ def add_inventory_item(
     shelf_life_days: int = 14,
     expires_at: str = "",
     image_url: str = "",
+    stock_json: str = "",
+    storage_location: str = "",
+    store: str = "",
+    price_eur: float | None = None,
+    tags_json: str = "[]",
+    notes: str = "",
+    barcode: str = "",
     db_path: str | Path | None = None,
 ) -> int:
     clean_name = _WHITESPACE_RE.sub(" ", name.strip())
     if not clean_name:
         raise ValueError("Produktname darf nicht leer sein.")
-    clean_amount = normalize_amount_with_fill_tag(amount)
+    clean_stock = (stock_json or "").strip()
+    clean_amount = (amount or "").strip()[:160] if clean_stock else normalize_amount_with_fill_tag(amount)
     exp = expires_at.strip() or compute_expires_at(shelf_life_days)
     derived_status = status or status_from_expiry(exp) or URGENCY_STATUSES[2]
+    clean_price = round(max(0.0, float(price_eur)), 2) if price_eur is not None else None
+    raw_digits = re.sub(r"[^0-9]", "", str(barcode or "").strip())
+    clean_barcode = raw_digits if 8 <= len(raw_digits) <= 14 else ""
     with get_connection(db_path) as conn:
         cur = conn.execute(
             """
-            INSERT INTO inventory (user_id, name, quantity, amount, category, status, shelf_life_days, expires_at, image_url)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO inventory (
+                user_id, name, quantity, amount, category, status, shelf_life_days, expires_at,
+                image_url, stock_json, storage_location, store, price_eur, tags_json, notes, barcode
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 int(user_id),
                 clean_name,
-                round(max(0.1, float(quantity)), 2),
+                round(max(0.01, float(quantity)), 2),
                 clean_amount,
                 category,
                 derived_status,
                 int(shelf_life_days),
                 exp,
                 image_url.strip(),
+                clean_stock,
+                (storage_location or "").strip()[:48],
+                (store or "").strip()[:60],
+                clean_price,
+                (tags_json or "[]").strip() or "[]",
+                (notes or "").strip()[:500],
+                clean_barcode,
             ),
         )
         return int(cur.lastrowid)
@@ -201,17 +222,49 @@ def update_inventory_item(
     user_id: int = 1,
     db_path: str | Path | None = None,
 ) -> None:
-    allowed = {"name", "quantity", "amount", "category", "status", "shelf_life_days", "expires_at", "image_url"}
+    allowed = {
+        "name",
+        "quantity",
+        "amount",
+        "category",
+        "status",
+        "shelf_life_days",
+        "expires_at",
+        "image_url",
+        "stock_json",
+        "storage_location",
+        "store",
+        "price_eur",
+        "tags_json",
+        "notes",
+        "barcode",
+    }
+    has_structured_stock = bool(str(fields.get("stock_json") or "").strip())
     updates: dict[str, Any] = {}
     for key, val in fields.items():
         if key not in allowed:
             continue
         if key == "amount":
-            updates[key] = normalize_amount_with_fill_tag(str(val or ""))
+            updates[key] = str(val or "").strip()[:160] if has_structured_stock else normalize_amount_with_fill_tag(str(val or ""))
         elif key == "name":
             updates[key] = _WHITESPACE_RE.sub(" ", str(val or "").strip())
         elif key == "quantity":
-            updates[key] = round(max(0.1, float(val)), 2)
+            updates[key] = round(max(0.01, float(val)), 2)
+        elif key == "price_eur":
+            updates[key] = round(max(0.0, float(val)), 2) if val is not None else None
+        elif key == "storage_location":
+            updates[key] = str(val or "").strip()[:48]
+        elif key == "store":
+            updates[key] = str(val or "").strip()[:60]
+        elif key == "notes":
+            updates[key] = str(val or "").strip()[:500]
+        elif key == "stock_json":
+            updates[key] = str(val or "").strip()
+        elif key == "tags_json":
+            updates[key] = str(val or "[]").strip() or "[]"
+        elif key == "barcode":
+            raw_digits = re.sub(r"[^0-9]", "", str(val or "").strip())
+            updates[key] = raw_digits if 8 <= len(raw_digits) <= 14 else ""
         else:
             updates[key] = val
     if not updates:

@@ -10,9 +10,18 @@ import type {
   PhotoCandidate,
   RecipeCard,
   ShoppingItem,
+  ShoppingPriority,
+  SpiceLevel,
   UrgencyStatus,
   WeeklyOffer,
 } from './types';
+import {
+  COOKING_STYLE_OPTIONS,
+  EQUIPMENT_GROUPS,
+  EXPANDED_STORE_CATALOG,
+  REGIONAL_CUISINE_OPTIONS,
+} from './catalogs';
+import { mergeItemStocks } from './stock';
 
 export const DEFAULT_POSTAL_CODE = '85635';
 export const DEFAULT_CITY = 'Höhenkirchen-Siegertsbrunn';
@@ -22,22 +31,7 @@ export const DEFAULT_REWE_MARKET_ID = '840153';
 export const DEFAULT_LOCATION_HINT =
   '85635 Höhenkirchen-Siegertsbrunn / Brunnthal, Ottobrunn (Aldi Süd)';
 
-export const STORE_CATALOG = [
-  'Penny',
-  'Aldi Süd',
-  'Aldi Nord',
-  'Rewe',
-  'Edeka',
-  'Lidl',
-  'Kaufland',
-  'Netto Marken-Discount',
-  'Norma',
-  'Hit',
-  'Alnatura',
-  'dm',
-  'Rossmann',
-  'Müller',
-] as const;
+export const STORE_CATALOG = EXPANDED_STORE_CATALOG;
 
 export const DEFAULT_STORES: string[] = [
   'Penny',
@@ -47,6 +41,7 @@ export const DEFAULT_STORES: string[] = [
   'Lidl',
   'Kaufland',
   'dm',
+  'Go Asia',
 ];
 
 export const OFFER_CATEGORIES: OfferCategory[] = [
@@ -99,40 +94,29 @@ export const DEFAULT_BUDGET_LIMITS: Record<BudgetCategory, number> = {
   'Haushalt, Drogerie & Non-Food': 50,
 };
 
-export const DEFAULT_EQUIPMENT: Record<string, boolean> = {
-  'Herd/Kochplatten': true,
-  'Großer Kochtopf': true,
-  Bratpfanne: true,
-  'Scharfes Messer & Schneidebrett': true,
-  Wasserkocher: true,
-  'Sieb/Nudelsieb': true,
-  Backofen: false,
-  Mikrowelle: false,
-  Küchenwaage: false,
-  Messbecher: false,
-  'Sparschäler/Reibe': false,
-  'Pürierstab/Standmixer': false,
-  Wok: false,
-  Reiskocher: false,
-  'Heißluftfritteuse (Airfryer)': false,
-  Auflaufform: false,
-};
+const BASIC_EQUIPMENT_SET = new Set(EQUIPMENT_GROUPS[0].items);
+
+export const DEFAULT_EQUIPMENT: Record<string, boolean> = Object.fromEntries(
+  EQUIPMENT_GROUPS.flatMap((group) =>
+    group.items.map((name) => [name, BASIC_EQUIPMENT_SET.has(name)])
+  )
+);
 
 export const DIET_OPTIONS = [
   'Alles (ausgewogen & günstig)',
+  'Flexitarisch',
   'Vegetarisch',
   'Vegan',
+  'Pescatarisch',
   'High-Protein / Sport',
+  'Low-Carb',
+  'Mediterran',
+  'Vollwert / Clean Eating',
 ] as const;
 
-export const CUISINE_OPTIONS = [
-  'Deutsch / Hausmannskost',
-  'Asiatisch',
-  'Mediterran / Italienisch',
-  'Schnelle Feierabendküche (< 25 Min)',
-  'One-Pot / Pfannengerichte',
-  'Meal-Prep geeignet',
-] as const;
+export const CUISINE_OPTIONS = Array.from(
+  new Set([...REGIONAL_CUISINE_OPTIONS, ...COOKING_STYLE_OPTIONS])
+);
 
 export const FILL_LEVEL_TAGS: FillLevelTag[] = [
   'voll',
@@ -170,6 +154,104 @@ const KNOWN_BRANDS = [
   'kerrygold',
   'milsani',
   'ja!',
+  'lao gan ma',
+  'aroy-d',
+  'golden phoenix',
+  'nongshim',
+  'samyang',
+  'buldak',
+  'yum yum',
+  'kewpie',
+  'taifun',
+  'mae ploy',
+  'cock brand',
+  'bibigo',
+  'sempio',
+  'dennree',
+  'otafuku',
+  'ajinomoto',
+  'yamasa',
+  'marukome',
+  'hikari miso',
+  'cj bibigo',
+  'ottogi',
+  'paldo',
+  'indomie',
+  'mama',
+  'nissin',
+  'koka',
+  'de cecco',
+  'rummo',
+  'buitoni',
+  'berio',
+  'bertolli',
+  'laoganma',
+  'healthy boy',
+  'megachef',
+  'squid brand',
+  'tiparos',
+  'pearl river bridge',
+  'haday',
+  'lkk',
+  'choya',
+  'mizkan',
+  'shirakiku',
+  'hakubaku',
+  'jongga',
+  'k-classic',
+  'k-bio',
+  'k-take it veggie',
+  'freshona',
+  'combino',
+  'milbona',
+  'vemondo',
+  'cucina',
+  'gourmet',
+  'king\'s crown',
+  'dmbio',
+  'balea',
+  'denkmit',
+  'isana',
+  'domol',
+  'enerbio',
+  'rewe bio',
+  'edeka bio',
+  'naturgut',
+  'food for future',
+  'penny',
+  'andechser',
+  'berchtesgadener',
+  'bärenmarke',
+  'landliebe',
+  'müller',
+  'ehrmann',
+  'danone',
+  'zött',
+  'zotti',
+  'president',
+  'galbani',
+  'kölln',
+  'seitenbacher',
+  'schwartau',
+  'langnese',
+  'darbo',
+  'zentis',
+  'hela',
+  'bautz\'ner',
+  'kühne',
+  'hengstenberg',
+  'bonduelle',
+  'iglo',
+  'frosta',
+  'persil',
+  'ariel',
+  'somat',
+  'finish',
+  'pril',
+  'frosch',
+  'zewa',
+  'tempo',
+  'nivea',
 ];
 
 export type KnownPackagingKind = Exclude<PackagingKind, 'auto'>;
@@ -536,7 +618,7 @@ function photoPath(stem: string): string {
 
 /**
  * Ordnet Produktnamen inkl. erkannter oder explizit gewählter Verpackungsart
- * einem der 54 lokalen Studio-Produktfotos unter /product-photos/ zu.
+ * einem der 78 lokalen Studio-Produktfotos unter /product-photos/ zu.
  */
 export function resolveProductPhotoUrl(
   name: string,
@@ -587,7 +669,86 @@ export function resolveProductPhotoUrl(
     return photoPath('tomato_fresh');
   }
 
-  // 2. Hülsenfrüchte, Milchalternativen, Pasta, Fisch & Milchprodukte mit Verpackungsvariante
+  // 2. Asiatische Spezialitäten & Nudeln (spezifische Packshots vor generischen Gruppen)
+  if (
+    combined.includes('gyoza') ||
+    combined.includes('dumpling') ||
+    combined.includes('teigtasche') ||
+    combined.includes('mandu') ||
+    combined.includes('dim sum') ||
+    combined.includes('wonton') ||
+    combined.includes('wantan') ||
+    combined.includes('baozi') ||
+    combined.includes('frühlingsrolle')
+  ) {
+    return photoPath('gyoza_bag');
+  }
+  if (combined.includes('udon')) {
+    return photoPath('udon_noodles_pack');
+  }
+  if (
+    combined.includes('reisnudel') ||
+    combined.includes('rice noodle') ||
+    combined.includes('glasnudel') ||
+    combined.includes('pad thai') ||
+    combined.includes('pho nudel') ||
+    combined.includes('pho-nudel') ||
+    combined.includes('vermicelli') ||
+    combined.includes('mie-nudel') ||
+    combined.includes('mienudel') ||
+    combined.includes('soba')
+  ) {
+    return photoPath('rice_noodles_bag');
+  }
+  if (
+    combined.includes('ramen') ||
+    combined.includes('ramyun') ||
+    combined.includes('buldak') ||
+    combined.includes('instantnudel') ||
+    combined.includes('instant nudel') ||
+    combined.includes('yum yum') ||
+    combined.includes('indomie') ||
+    combined.includes('shin ')
+  ) {
+    return photoPath('ramen_pack');
+  }
+  if (combined.includes('kimchi')) {
+    return photoPath('kimchi_jar');
+  }
+  if (combined.includes('gochujang') || combined.includes('ssamjang') || combined.includes('doenjang')) {
+    return photoPath('gochujang_tub');
+  }
+  if (combined.includes('miso') || combined.includes('misopaste')) {
+    return photoPath('miso_paste_tub');
+  }
+  if (
+    combined.includes('currypaste') ||
+    combined.includes('curry paste') ||
+    combined.includes('curry-paste') ||
+    combined.includes('massaman') ||
+    combined.includes('panang') ||
+    combined.includes('sambal') ||
+    combined.includes('harissa') ||
+    combined.includes('laksa') ||
+    combined.includes('tom yum paste') ||
+    combined.includes('doubanjiang')
+  ) {
+    return photoPath(pkg === 'tube' ? 'mustard_tube' : 'curry_paste_jar');
+  }
+  if (combined.includes('nori') || combined.includes('seetang') || combined.includes('algenblatt') || combined.includes('sushi-alge')) {
+    return photoPath('nori_sheets_pack');
+  }
+  if (combined.includes('panko') || combined.includes('paniermehl') || combined.includes('semmelbrösel')) {
+    return photoPath('panko_bag');
+  }
+  if (combined.includes('pak choi') || combined.includes('pakchoi') || combined.includes('bok choy') || combined.includes('bokchoy') || combined.includes('chinakohl') || combined.includes('choi sum') || combined.includes('gai lan')) {
+    return photoPath('bok_choy_fresh');
+  }
+  if (combined.includes('ingwer') || combined.includes('ginger') || combined.includes('galgant') || combined.includes('kurkumawurzel')) {
+    return photoPath('ginger_fresh');
+  }
+
+  // 3. Hülsenfrüchte, Milch & Alternativen, Pasta, Fisch & Milchprodukte mit Verpackungsvariante
   if (
     combined.includes('linse') ||
     combined.includes('kichererbse') ||
@@ -595,6 +756,7 @@ export function resolveProductPhotoUrl(
     combined.includes('kidney') ||
     combined.includes('mais') ||
     combined.includes('erbse') ||
+    combined.includes('edamame') ||
     key === 'legumes'
   ) {
     return photoPath(pkg === 'can' ? 'legumes_can' : 'lentils_bag');
@@ -606,30 +768,54 @@ export function resolveProductPhotoUrl(
     combined.includes('hafermilch') ||
     combined.includes('haferdrink') ||
     combined.includes('sojamilch') ||
+    combined.includes('sojadrink') ||
     combined.includes('mandelmilch') ||
+    combined.includes('mandeldrink') ||
+    combined.includes('reisdrink') ||
+    combined.includes('erbsendrink') ||
+    combined.includes('barista')
+  ) {
+    return photoPath('oat_milk_carton');
+  }
+  if (
+    combined.includes('vollmilch') ||
+    combined.includes('frischmilch') ||
+    combined.includes('h-milch') ||
+    combined.includes('weidemilch') ||
+    combined.includes('alpenmilch') ||
+    combined.includes('buttermilch') ||
+    combined.includes('kefir') ||
     combined.includes('milch') ||
     key === 'milk'
   ) {
-    return photoPath(pkg === 'can' ? 'coconut_milk_can' : 'oat_milk_carton');
+    return photoPath(pkg === 'can' ? 'coconut_milk_can' : 'milk_carton');
   }
   if (
     combined.includes('penne') ||
     combined.includes('fusilli') ||
     combined.includes('rigatoni') ||
+    combined.includes('farfalle') ||
+    combined.includes('makkaroni') ||
+    combined.includes('tortellini') ||
     (key === 'pasta' && pkg === 'bag')
   ) {
     return photoPath('pasta_bag');
   }
-  if (combined.includes('spaghetti') || combined.includes('pasta') || combined.includes('nudeln') || key === 'pasta') {
+  if (combined.includes('spaghetti') || combined.includes('tagliatelle') || combined.includes('linguine') || combined.includes('pasta') || combined.includes('nudeln') || key === 'pasta') {
     return photoPath('spaghetti_carton');
   }
-  if (combined.includes('thunfisch') || (key === 'fish' && pkg === 'can')) {
+  if (combined.includes('thunfisch') || combined.includes('sardine') || combined.includes('makrele') || (key === 'fish' && pkg === 'can')) {
     return photoPath('tuna_can');
   }
-  if (combined.includes('lachs') || combined.includes('fisch') || combined.includes('garnele') || key === 'fish') {
+  if (
+    !combined.includes('fischsauce') &&
+    !combined.includes('fischsoße') &&
+    !combined.includes('fish sauce') &&
+    (combined.includes('lachs') || combined.includes('fisch') || combined.includes('garnele') || combined.includes('shrimp') || key === 'fish')
+  ) {
     return photoPath('fish_fresh');
   }
-  if (combined.includes('frischkäse') || combined.includes('frischkaese') || combined.includes('philadelphia') || combined.includes('exquisa')) {
+  if (combined.includes('frischkäse') || combined.includes('frischkaese') || combined.includes('philadelphia') || combined.includes('exquisa') || combined.includes('mascarpone') || combined.includes('ricotta')) {
     return photoPath('cream_cheese_cup');
   }
   if (
@@ -639,71 +825,102 @@ export function resolveProductPhotoUrl(
     combined.includes('schmand') ||
     combined.includes('sahne') ||
     combined.includes('crème fraîche') ||
+    combined.includes('creme fraiche') ||
     key === 'cream_dairy'
   ) {
     return photoPath('yogurt_cup');
   }
 
-  // 3. Saucen, Öle, Pasten, Gewürze & Aufstriche
-  if (combined.includes('chiliöl') || combined.includes('chilioel')) {
+  // 4. Saucen, Öle, Pasten, Gewürze & Aufstriche
+  if (combined.includes('sriracha') || combined.includes('sweet chili') || combined.includes('chilisauce') || combined.includes('chilisoße') || combined.includes('tabasco') || combined.includes('hot sauce')) {
+    return photoPath('sriracha_bottle');
+  }
+  if (combined.includes('chiliöl') || combined.includes('chilioel') || combined.includes('lao gan ma') || combined.includes('laoganma') || combined.includes('crispy chili')) {
     return photoPath('chili_oil_bottle');
   }
-  if (key === 'oil' || combined.includes('olivenöl') || combined.includes('rapsöl') || combined.includes('sesamöl')) {
+  if (combined.includes('sesamöl') || combined.includes('sesamoel') || combined.includes('sesame oil')) {
+    return photoPath('sesame_oil_bottle');
+  }
+  if (combined.includes('fischsauce') || combined.includes('fischsoße') || combined.includes('fish sauce') || combined.includes('nam pla') || combined.includes('nuoc mam')) {
+    return photoPath('fish_sauce_bottle');
+  }
+  if (combined.includes('reisessig') || combined.includes('rice vinegar') || combined.includes('mirin') || combined.includes('shaoxing') || combined.includes('kochwein') || combined.includes('apfelessig')) {
+    return photoPath('rice_vinegar_bottle');
+  }
+  if (key === 'oil' || combined.includes('olivenöl') || combined.includes('rapsöl') || combined.includes('sonnenblumenöl') || combined.includes('bratöl') || combined.includes('leinöl')) {
     return photoPath('olive_oil_bottle');
   }
-  if (key === 'sauce_bottle' || combined.includes('sojasauce') || combined.includes('sojasoße') || combined.includes('teriyaki') || combined.includes('balsamico') || combined.includes('essig')) {
+  if (key === 'sauce_bottle' || combined.includes('sojasauce') || combined.includes('sojasoße') || combined.includes('tamari') || combined.includes('teriyaki') || combined.includes('hoisin') || combined.includes('austernsauce') || combined.includes('oyster sauce') || combined.includes('ponzu') || combined.includes('worcester') || combined.includes('balsamico') || combined.includes('essig') || combined.includes('maggi')) {
     return photoPath('soy_sauce_bottle');
   }
-  if (combined.includes('ketchup') || combined.includes('bbq') || combined.includes('sriracha') || key === 'bottle') {
+  if (combined.includes('ketchup') || combined.includes('bbq') || key === 'bottle') {
     return photoPath('ketchup_bottle');
   }
-  if (combined.includes('currypaste') || combined.includes('pesto') || combined.includes('honig') || combined.includes('marmelade')) {
-    return photoPath(pkg === 'tube' ? 'mustard_tube' : 'generic_jar');
+  if (combined.includes('pesto')) {
+    return photoPath(pkg === 'tube' ? 'mustard_tube' : 'pesto_jar');
   }
-  if (key === 'tube_condiment' || combined.includes('senf') || combined.includes('wasabi') || combined.includes('mayo') || combined.includes('remoulade')) {
+  if (combined.includes('honig') || combined.includes('ahornsirup') || combined.includes('agavendicksaft')) {
+    return photoPath('honey_jar');
+  }
+  if (combined.includes('marmelade') || combined.includes('konfitüre') || combined.includes('fruchtaufstrich') || combined.includes('gelee') || combined.includes('pflaumenmus')) {
+    return photoPath('jam_jar');
+  }
+  if (combined.includes('mayo') || combined.includes('mayonnaise') || combined.includes('remoulade') || combined.includes('aioli') || combined.includes('kewpie')) {
+    return photoPath('mayo_tube');
+  }
+  if (key === 'tube_condiment' || combined.includes('senf') || combined.includes('wasabi') || combined.includes('meerrettich')) {
     return photoPath('mustard_tube');
   }
-  if (key === 'nuts' || combined.includes('erdnussbutter') || combined.includes('mandelmus') || combined.includes('tahini')) {
+  if (key === 'nuts' || combined.includes('erdnussbutter') || combined.includes('erdnussmus') || combined.includes('mandelmus') || combined.includes('cashewmus') || combined.includes('tahini') || combined.includes('sesampaste')) {
     return photoPath('peanut_butter_jar');
   }
-  if (key === 'salt' || combined.includes('paprikapulver') || combined.includes('gewürz') || combined.includes('salz') || combined.includes('pfeffer')) {
+  if (key === 'salt' || combined.includes('paprikapulver') || combined.includes('gewürz') || combined.includes('salz') || combined.includes('pfeffer') || combined.includes('currypulver') || combined.includes('kreuzkümmel') || combined.includes('kurkuma') || combined.includes('furikake') || combined.includes('sesam') || combined.includes('brühe') || combined.includes('dashi')) {
     return photoPath('spice_jar');
   }
 
-  // 4. Trockenvorrat, Kühlung, Backwaren
-  if (key === 'rice' || combined.includes('reis') || combined.includes('basmati') || combined.includes('jasmin')) {
+  // 5. Trockenvorrat, Kühlung, Backwaren
+  if (combined.includes('tortilla') || combined.includes('wrap') || combined.includes('dürüm') || combined.includes('fladenbrot') || combined.includes('naan') || combined.includes('pita') || combined.includes('reispapier')) {
+    return photoPath('tortilla_wraps_pack');
+  }
+  if (combined.includes('haferflocken') || combined.includes('müsli') || combined.includes('porridge') || combined.includes('granola') || combined.includes('dinkelflocken') || combined.includes('cornflakes')) {
+    return photoPath('oats_bag');
+  }
+  if (key === 'rice' || combined.includes('reis') || combined.includes('basmati') || combined.includes('jasmin') || combined.includes('risotto') || combined.includes('sushi')) {
     return photoPath('rice_bag');
   }
-  if (key === 'flour' || combined.includes('mehl') || combined.includes('haferflocken') || combined.includes('zucker') || combined.includes('müsli')) {
+  if (key === 'flour' || combined.includes('mehl') || combined.includes('zucker') || combined.includes('stärke') || combined.includes('grieß') || combined.includes('couscous') || combined.includes('bulgur') || combined.includes('quinoa')) {
     return photoPath('flour_bag');
   }
-  if (key === 'butter' || combined.includes('butter') || combined.includes('margarine')) {
+  if (key === 'butter' || combined.includes('butter') || combined.includes('margarine') || combined.includes('ghee')) {
     return photoPath('butter_block');
   }
-  if (key === 'cheese' || combined.includes('käse') || combined.includes('gouda') || combined.includes('parmesan') || combined.includes('mozzarella')) {
+  if (key === 'cheese' || combined.includes('käse') || combined.includes('gouda') || combined.includes('parmesan') || combined.includes('mozzarella') || combined.includes('feta') || combined.includes('cheddar') || combined.includes('halloumi')) {
     return photoPath('cheese_wedge');
   }
-  if (key === 'tofu' || combined.includes('tofu') || combined.includes('tempeh')) {
+  if (key === 'tofu' || combined.includes('tofu') || combined.includes('tempeh') || combined.includes('seitan')) {
     return photoPath('tofu_block');
   }
   if (key === 'egg' || combined.includes('eier') || combined.includes('freilandeier')) {
     return photoPath('eggs_carton');
   }
-  if (key === 'bread' || combined.includes('brot') || combined.includes('brötchen') || combined.includes('toast') || combined.includes('baguette')) {
+  if (key === 'bread' || combined.includes('brot') || combined.includes('brötchen') || combined.includes('toast') || combined.includes('baguette') || combined.includes('ciabatta')) {
     return photoPath('bread_loaf');
   }
-  if (key === 'meat' || combined.includes('hähnchen') || combined.includes('pute') || combined.includes('hackfleisch') || combined.includes('fleisch')) {
+  if (key === 'meat' || combined.includes('hähnchen') || combined.includes('pute') || combined.includes('hackfleisch') || combined.includes('fleisch') || combined.includes('wurst') || combined.includes('schinken') || combined.includes('speck')) {
     return photoPath('meat_pack');
   }
   if (key === 'frozen' || pkg === 'frozen') {
     return photoPath('frozen_box');
   }
-  if (key === 'coffee' || combined.includes('kaffee') || combined.includes('espresso') || combined.includes('tee')) {
+  if (key === 'coffee' || combined.includes('kaffee') || combined.includes('espresso') || combined.includes('tee') || combined.includes('matcha') || combined.includes('kakao')) {
     return photoPath('coffee_bag');
   }
 
-  // 5. Frisches Obst & Gemüse
-  if (combined.includes('spinat') || combined.includes('salat') || combined.includes('rucola')) {
+  // 6. Frisches Obst & Gemüse
+  if (combined.includes('zitrone') || combined.includes('limette') || combined.includes('lemon') || combined.includes('lime') || combined.includes('yuzu')) {
+    return photoPath('lemon_fresh');
+  }
+  if (combined.includes('spinat') || combined.includes('salat') || combined.includes('rucola') || combined.includes('koriander') || combined.includes('basilikum') || combined.includes('petersilie')) {
     return photoPath('spinach_fresh');
   }
   if (key === 'greens' || combined.includes('brokkoli') || combined.includes('blumenkohl') || combined.includes('kohl')) {
@@ -718,19 +935,19 @@ export function resolveProductPhotoUrl(
   if (key === 'garlic' || combined.includes('knoblauch')) {
     return photoPath('garlic_fresh');
   }
-  if (combined.includes('frühlingszwiebel') || combined.includes('lauch') || combined.includes('porree')) {
+  if (combined.includes('frühlingszwiebel') || combined.includes('lauch') || combined.includes('porree') || combined.includes('zitronengras') || combined.includes('schnittlauch')) {
     return photoPath('spring_onions_fresh');
   }
   if (key === 'onion' || combined.includes('zwiebel') || combined.includes('schalotte')) {
     return photoPath('onions_bag');
   }
-  if (key === 'potato' || combined.includes('kartoffel') || combined.includes('gnocchi')) {
+  if (key === 'potato' || combined.includes('kartoffel') || combined.includes('gnocchi') || combined.includes('süßkartoffel')) {
     return photoPath('potatoes_bag');
   }
-  if (key === 'cucumber' || combined.includes('gurke') || combined.includes('zucchini')) {
+  if (key === 'cucumber' || combined.includes('gurke') || combined.includes('zucchini') || combined.includes('aubergine')) {
     return photoPath('cucumber_fresh');
   }
-  if (key === 'mushroom' || combined.includes('champignon') || combined.includes('pilz')) {
+  if (key === 'mushroom' || combined.includes('champignon') || combined.includes('shiitake') || combined.includes('enoki') || combined.includes('pilz')) {
     return photoPath('mushrooms_fresh');
   }
   if (key === 'fruit') {
@@ -1092,7 +1309,24 @@ export function applyInventoryCleanup(items: InventoryItem[]): InventoryItem[] {
     const totalQty = Math.round(ordered.reduce((s, r) => s + r.quantity, 0) * 100) / 100;
     const verified = ordered.some((r) => r.photoVerified);
     const customImg = ordered.find((r) => r.customImageDataUrl)?.customImageDataUrl;
-    merged.push({ ...keeper, quantity: totalQty, photoVerified: verified, customImageDataUrl: customImg });
+    const mergedStock = mergeItemStocks(ordered);
+    const mergedTags = Array.from(new Set(ordered.flatMap((r) => r.tags ?? [])));
+    const location = ordered.find((r) => r.storageLocation)?.storageLocation;
+    const store = ordered.find((r) => r.store)?.store;
+    const priceEur = ordered.find((r) => typeof r.priceEur === 'number')?.priceEur;
+    const notes = ordered.map((r) => r.notes?.trim()).filter(Boolean).join(' · ') || undefined;
+    merged.push({
+      ...keeper,
+      quantity: totalQty,
+      photoVerified: verified,
+      customImageDataUrl: customImg,
+      ...(mergedStock ? { stock: mergedStock } : {}),
+      ...(mergedTags.length > 0 ? { tags: mergedTags } : {}),
+      ...(location ? { storageLocation: location } : {}),
+      ...(store ? { store } : {}),
+      ...(priceEur !== undefined ? { priceEur } : {}),
+      ...(notes ? { notes } : {}),
+    });
   }
   return merged;
 }
@@ -1129,19 +1363,53 @@ export function formatLocationHint(
 }
 
 export function storeMatches(offerStore: string, filterStore: string): boolean {
-  const a = (offerStore || '').trim().toLowerCase();
-  const b = (filterStore || '').trim().toLowerCase();
+  const norm = (s: string) =>
+    (s || '')
+      .trim()
+      .toLowerCase()
+      .replace(/ä/g, 'ae')
+      .replace(/ö/g, 'oe')
+      .replace(/ü/g, 'ue')
+      .replace(/ß/g, 'ss');
+  const compact = (s: string) => norm(s).replace(/[\s\-_'’./]+/g, '');
+  const a = norm(offerStore);
+  const b = norm(filterStore);
   if (!b || b === 'alle') return true;
-  if (a === b) return true;
+  if (a === b || compact(offerStore) === compact(filterStore)) return true;
   if (
-    (a === 'aldi' && (b === 'aldi süd' || b === 'aldi sued' || b === 'aldi nord')) ||
-    (b === 'aldi' && (a === 'aldi süd' || a === 'aldi sued' || a === 'aldi nord'))
+    (a === 'aldi' && (b === 'aldi sued' || b === 'aldi nord')) ||
+    (b === 'aldi' && (a === 'aldi sued' || a === 'aldi nord'))
   ) {
     return true;
   }
-  if (a.includes('netto') && b.includes('netto')) return true;
-  if ((a === 'dm' || a.includes('dm-drogerie')) && (b === 'dm' || b.includes('dm-drogerie'))) return true;
-  return a.replace(/ü/g, 'ue') === b.replace(/ü/g, 'ue');
+  const ca = compact(offerStore);
+  const cb = compact(filterStore);
+  if (ca.includes('goasia') && cb.includes('goasia')) return true;
+  if (ca.includes('vinhloi') && cb.includes('vinhloi')) return true;
+  if (ca.includes('henglong') && cb.includes('henglong')) return true;
+  if (ca.includes('mixmarkt') && cb.includes('mixmarkt')) return true;
+  if (ca.includes('denns') && cb.includes('denns')) return true;
+  if (ca.includes('biocompany') && cb.includes('biocompany')) return true;
+  if (ca.includes('vollcorner') && cb.includes('vollcorner')) return true;
+  if (ca.includes('netto') && cb.includes('netto')) {
+    const aScottie = a.includes('scottie') || a.includes('schwarz');
+    const bScottie = b.includes('scottie') || b.includes('schwarz');
+    const aMarken = a.includes('marken');
+    const bMarken = b.includes('marken');
+    if ((aScottie && bMarken) || (bScottie && aMarken)) return false;
+    return true;
+  }
+  if ((a === 'dm' || a.includes('dm-drogerie') || a.includes('dm drogerie')) && (b === 'dm' || b.includes('dm-drogerie') || b.includes('dm drogerie'))) {
+    return true;
+  }
+  return false;
+}
+
+export function computeDiscountPercent(price: number, originalPrice?: number): number {
+  if (!originalPrice || !Number.isFinite(originalPrice) || originalPrice <= price || price <= 0) {
+    return 0;
+  }
+  return Math.round(((originalPrice - price) / originalPrice) * 100);
 }
 
 export function isNonFoodOfferCategory(category: OfferCategory): boolean {
@@ -1374,7 +1642,15 @@ export function isNonBuyable(label: string): boolean {
 
 export function mergeShoppingItems(
   existing: ShoppingItem[],
-  candidates: Array<{ item: string; store: string; category?: InventoryCategory; offerStore?: string; offerPrice?: number }>,
+  candidates: Array<{
+    item: string;
+    store: string;
+    category?: InventoryCategory;
+    offerStore?: string;
+    offerPrice?: number;
+    priority?: ShoppingPriority;
+    note?: string;
+  }>,
   pantryNames: string[]
 ): ShoppingItem[] {
   const pantryNorm = pantryNames.map((n) => n.toLowerCase());
@@ -1396,6 +1672,8 @@ export function mergeShoppingItems(
       category: cand.category ?? 'Trocken & Konserven',
       offerStore: cand.offerStore,
       offerPrice: cand.offerPrice,
+      priority: cand.priority,
+      note: cand.note,
       checked: false,
     });
   }
@@ -1454,22 +1732,41 @@ export function calculateBudgetPacing(
   };
 }
 
+export interface RescueRankOptions {
+  preferredFoods?: string[];
+  cuisines?: string[];
+  cookingStyles?: string[];
+  preferredSpice?: SpiceLevel;
+  prioritizeOpened?: boolean;
+}
+
 export function rankRescueRecipes(
   catalog: RecipeCard[],
   inventory: InventoryItem[],
   diet: string,
   excluded: ExcludedRule[],
   wish: string,
-  refIso: string
-): Array<{ recipe: RecipeCard; urgentHits: string[]; score: number }> {
+  refIso: string,
+  options?: RescueRankOptions
+): Array<{ recipe: RecipeCard; urgentHits: string[]; openHits: string[]; score: number }> {
   const urgentNames = inventory
     .filter((i) => i.status === 'Kritisch (1-2 Tage)')
     .map((i) => i.name.toLowerCase());
   const soonNames = inventory
     .filter((i) => i.status === 'Bald (diese Woche)')
     .map((i) => i.name.toLowerCase());
+  const openedNames = inventory
+    .filter(
+      (i) =>
+        (i.stock && i.stock.openUnits.length > 0) ||
+        /\((?:¾|½|¼)\s*voll|kleiner\s*rest\)/i.test(i.amount)
+    )
+    .map((i) => i.name.toLowerCase());
   const allNames = inventory.map((i) => i.name.toLowerCase());
   const wishTokens = meaningfulTokens(wish);
+  const prefFoods = (options?.preferredFoods ?? []).map((f) => f.toLowerCase());
+  const prefCuisines = (options?.cuisines ?? []).map((c) => c.toLowerCase());
+  const prefStyles = (options?.cookingStyles ?? []).map((s) => s.toLowerCase());
 
   const activeExclusions = excluded
     .filter((r) => r.mode === 'never' || (r.mode === 'snooze' && (r.snoozeUntil ?? '') >= refIso))
@@ -1487,6 +1784,7 @@ export function rankRescueRecipes(
     .map((rec) => {
       let score = 0;
       const urgentHits: string[] = [];
+      const openHits: string[] = [];
       for (const used of rec.usedIngredients) {
         const uLow = used.toLowerCase();
         if (urgentNames.some((n) => n.includes(uLow) || uLow.includes(n))) {
@@ -1497,15 +1795,34 @@ export function rankRescueRecipes(
         } else if (allNames.some((n) => n.includes(uLow) || uLow.includes(n))) {
           score += 1;
         }
+        if (openedNames.some((n) => n.includes(uLow) || uLow.includes(n))) {
+          openHits.push(used);
+          if (options?.prioritizeOpened) score += 2.5;
+        }
       }
-      const text = `${rec.title} ${rec.summary} ${rec.cuisine}`.toLowerCase();
+      const text = `${rec.title} ${rec.summary} ${rec.cuisine} ${(rec.cookingStyles ?? []).join(' ')} ${(rec.tags ?? []).join(' ')}`.toLowerCase();
       for (const tok of wishTokens) {
         if (text.includes(tok)) score += 4;
       }
       if (diet === 'High-Protein / Sport' && rec.dietTags.includes('High-Protein / Sport')) {
         score += 3;
       }
-      return { recipe: rec, urgentHits, score };
+      if (prefCuisines.some((c) => rec.cuisine.toLowerCase().includes(c) || c.includes(rec.cuisine.toLowerCase()))) {
+        score += 1.5;
+      }
+      if (prefStyles.some((s) => (rec.cookingStyles ?? []).some((rs) => rs.toLowerCase() === s))) {
+        score += 1;
+      }
+      const ingText = rec.ingredients.map((i) => i.name.toLowerCase()).join(' ');
+      for (const fav of prefFoods) {
+        if (fav.length >= 3 && (ingText.includes(fav) || text.includes(fav))) {
+          score += 0.75;
+        }
+      }
+      if (options?.preferredSpice && rec.spiceLevel === options.preferredSpice) {
+        score += 0.5;
+      }
+      return { recipe: rec, urgentHits, openHits, score };
     })
     .sort((a, b) => b.score - a.score);
 }

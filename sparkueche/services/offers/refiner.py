@@ -40,7 +40,7 @@ def refine_offers(
 ) -> list[dict[str, Any]]:
     max_refine = int(os.getenv("SPARKUECHE_MAX_REFINE_ITEMS") or "24")
     deduped: list[dict[str, Any]] = []
-    seen: set[tuple[str, str, float]] = set()
+    seen: set[tuple[str, str, float, str]] = set()
 
     for raw in raw_offers:
         product = str(raw.get("product") or "").strip()
@@ -49,23 +49,38 @@ def refine_offers(
             continue
         store = str(raw.get("store") or "Unbekannt").strip()
         price = round(max(0.0, float(raw.get("price") or 0.0)), 2)
-        key = (store.lower(), product.lower(), price)
+        key = (store.lower(), product.lower(), price, unit.lower())
         if key in seen:
             continue
         seen.add(key)
         category = _derive_offer_category(product, str(raw.get("offer_category") or ""), unit)
         if not include_non_food and is_non_food_category(category):
             continue
-        entry = {
+        entry: dict[str, Any] = {
             "store": store,
             "product": product,
             "price": price,
             "unit": unit,
             "base_price": str(raw.get("base_price") or "").strip(),
-            "valid_until": str(raw.get("valid_until") or "").strip(),
+            "valid_from": str(raw.get("valid_from") or "").strip()[:32],
+            "valid_until": str(raw.get("valid_until") or "").strip()[:32],
+            "sale_label": str(raw.get("sale_label") or "").strip()[:60],
+            "note": str(raw.get("note") or "").strip()[:300],
             "offer_category": category,
             "image_url": str(raw.get("image_url") or "").strip(),
         }
+        raw_orig = raw.get("original_price")
+        if raw_orig is not None and raw_orig != "":
+            try:
+                parsed_orig = round(float(raw_orig), 2)
+                if parsed_orig > price:
+                    entry["original_price"] = parsed_orig
+            except (TypeError, ValueError):
+                pass
+        if isinstance(raw.get("tags"), list):
+            entry["tags"] = [str(t).strip()[:40] for t in raw["tags"][:20] if str(t).strip()]
+        elif isinstance(raw.get("tags_json"), str) and raw["tags_json"].strip():
+            entry["tags_json"] = raw["tags_json"].strip()
         deduped.append(entry)
 
     ambiguous_indices = [idx for idx, it in enumerate(deduped) if _is_ambiguous_offer(it)][:max_refine]

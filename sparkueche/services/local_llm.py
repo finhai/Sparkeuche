@@ -70,8 +70,41 @@ def extract_json_payload(raw_text: str) -> Any:
     raise ValueError("Antwort enthielt kein gültiges JSON.")
 
 
-def prepare_image_base64(image_bytes: bytes, *, max_side: int = 1400, quality: int = 86) -> str:
-    """Skaliert und EXIF-dreht PNG/JPG/WEBP/HEIC-Uploads auf max. 1400 px JPEG."""
+_VALID_ROTATIONS = (0, 90, 180, 270)
+
+
+def normalize_quarter_turn(value: Any) -> int:
+    """Normalisiert eine Drehungsangabe strikt auf 0, 90, 180 oder 270 Grad im Uhrzeigersinn."""
+    try:
+        deg = int(round(float(value)))
+    except (TypeError, ValueError):
+        return 0
+    snapped = (round(deg / 90) * 90) % 360
+    return snapped if snapped in _VALID_ROTATIONS else 0
+
+
+def _apply_transpose_clockwise(img: Any, rotate_deg: int, image_mod: Any) -> Any:
+    deg = normalize_quarter_turn(rotate_deg)
+    if deg == 90:
+        return img.transpose(image_mod.Transpose.ROTATE_270)
+    if deg == 180:
+        return img.transpose(image_mod.Transpose.ROTATE_180)
+    if deg == 270:
+        return img.transpose(image_mod.Transpose.ROTATE_90)
+    return img
+
+
+def rotate_image_bytes(
+    image_bytes: bytes,
+    rotate_deg: int = 0,
+    *,
+    max_side: int = 2000,
+    quality: int = 88,
+) -> bytes:
+    """Wendet EXIF-Ausrichtung und eine optionale 90°-Schritte-Drehung sauber als JPEG an."""
+    deg = normalize_quarter_turn(rotate_deg)
+    if deg == 0:
+        return image_bytes
     try:
         import pillow_heif
 
@@ -82,6 +115,34 @@ def prepare_image_base64(image_bytes: bytes, *, max_side: int = 1400, quality: i
 
     with Image.open(io.BytesIO(image_bytes)) as img:
         img = ImageOps.exif_transpose(img)
+        img = _apply_transpose_clockwise(img, deg, Image)
+        if img.mode not in ("RGB",):
+            img = img.convert("RGB")
+        img.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=quality, optimize=True)
+    return buf.getvalue()
+
+
+def prepare_image_base64(
+    image_bytes: bytes,
+    *,
+    max_side: int = 1400,
+    quality: int = 86,
+    rotate_deg: int = 0,
+) -> str:
+    """Skaliert, EXIF-korrigiert und dreht PNG/JPG/WEBP/HEIC-Uploads auf max. 1400 px JPEG."""
+    try:
+        import pillow_heif
+
+        pillow_heif.register_heif_opener()
+    except ImportError:
+        pass
+    from PIL import Image, ImageOps
+
+    with Image.open(io.BytesIO(image_bytes)) as img:
+        img = ImageOps.exif_transpose(img)
+        img = _apply_transpose_clockwise(img, rotate_deg, Image)
         if img.mode not in ("RGB",):
             img = img.convert("RGB")
         img.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
@@ -105,6 +166,20 @@ def _unload_model_best_effort(base_url: str, model_name: str) -> None:
         return
 
 
+def _resolve_num_thread(num_thread: int | None) -> int | None:
+    raw = num_thread
+    if raw is None:
+        env_val = (os.getenv("SPARKUECHE_LLM_NUM_THREAD") or "").strip()
+        if not env_val:
+            return None
+        try:
+            raw = int(env_val)
+        except ValueError:
+            return None
+    clamped = max(0, min(32, int(raw)))
+    return clamped if clamped > 0 else None
+
+
 def ollama_chat_text(
     messages: list[dict[str, Any]],
     *,
@@ -114,10 +189,13 @@ def ollama_chat_text(
     expect_json: bool = False,
     temperature: float = 0.25,
     base_url: str | None = None,
+    num_thread: int | None = None,
+    cooldown_s: float | None = None,
+    batch_same_model: bool = True,
     progress_cb: Callable[..., Any] | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> str:
-    """Streamt /api/chat über die FIFO-Warteschlange und unterstützt Live-Abbruch."""
+    """Streamt /api/chat über die Warteschlange und unterstützt Live-Abbruch sowie PSU-Pacing."""
     import httpx
 
     resolved_url = (base_url or get_ollama_base_url()).rstrip("/")
@@ -125,13 +203,17 @@ def ollama_chat_text(
     ollama_model = strip_ollama_prefix(prefixed_model)
     num_ctx = int(os.getenv("SPARKUECHE_OLLAMA_CTX") or "8192")
     keep_alive = (os.getenv("SPARKUECHE_OLLAMA_KEEP_ALIVE") or "5m").strip()
+    options: dict[str, Any] = {"num_ctx": num_ctx, "temperature": temperature}
+    resolved_threads = _resolve_num_thread(num_thread)
+    if resolved_threads is not None:
+        options["num_thread"] = resolved_threads
 
     payload: dict[str, Any] = {
         "model": ollama_model,
         "messages": messages,
         "stream": True,
         "keep_alive": keep_alive,
-        "options": {"num_ctx": num_ctx, "temperature": temperature},
+        "options": options,
     }
     if expect_json:
         payload["format"] = "json"
@@ -140,6 +222,8 @@ def ollama_chat_text(
         task_label=task_label,
         model_name=prefixed_model,
         user_label=user_label,
+        cooldown_s=cooldown_s,
+        batch_same_model=batch_same_model,
         progress_cb=progress_cb,
         cancel_check=cancel_check,
     ) as slot:
@@ -189,6 +273,9 @@ def ollama_chat_json(
     retries: int = 2,
     temperature: float = 0.15,
     base_url: str | None = None,
+    num_thread: int | None = None,
+    cooldown_s: float | None = None,
+    batch_same_model: bool = True,
     progress_cb: Callable[..., Any] | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> Any:
@@ -204,6 +291,9 @@ def ollama_chat_json(
                 expect_json=True,
                 temperature=temperature,
                 base_url=base_url,
+                num_thread=num_thread,
+                cooldown_s=cooldown_s,
+                batch_same_model=batch_same_model,
                 progress_cb=progress_cb,
                 cancel_check=cancel_check,
             )
@@ -229,11 +319,17 @@ class LocalKitchenClient:
         recipe_model: str | None = None,
         vision_model: str | None = None,
         user_label: str = "Lokal",
+        num_thread: int | None = None,
+        cooldown_s: float | None = None,
+        batch_same_model: bool = True,
     ) -> None:
         self.base_url = (base_url or get_ollama_base_url()).rstrip("/")
         self.recipe_model = ensure_ollama_prefix(recipe_model or get_default_recipe_model())
         self.vision_model = ensure_ollama_prefix(vision_model or get_default_vision_model())
         self.user_label = (user_label or "Lokal").strip() or "Lokal"
+        self.num_thread = num_thread
+        self.cooldown_s = cooldown_s
+        self.batch_same_model = batch_same_model
         self.last_used_model: str = ""
 
     def _run_schema(
@@ -254,6 +350,9 @@ class LocalKitchenClient:
             task_label=task_label,
             user_label=user_label or self.user_label,
             base_url=self.base_url,
+            num_thread=self.num_thread,
+            cooldown_s=self.cooldown_s,
+            batch_same_model=self.batch_same_model,
             progress_cb=progress_cb,
             cancel_check=cancel_check,
         )
@@ -294,6 +393,57 @@ class LocalKitchenClient:
         ]
         return self._run_schema(OfferList, messages, model=self.vision_model, task_label="Prospekt-Scan", **kw)
 
+    def classify_scan(self, images: list[bytes], **kw: Any):
+        from schemas import ScanClassification
+        from services.prompts import build_scan_classify_prompt
+
+        encoded = [prepare_image_base64(images[0], max_side=960, quality=80)]
+        messages = [
+            {"role": "system", "content": build_scan_classify_prompt()},
+            {
+                "role": "user",
+                "content": "Was zeigt dieses Foto? Entscheide zwischen receipt, flyer oder product als JSON.",
+                "images": encoded,
+            },
+        ]
+        try:
+            return self._run_schema(
+                ScanClassification,
+                messages,
+                model=self.vision_model,
+                task_label="Motiv erkennen",
+                **kw,
+            )
+        except JobCancelledError:
+            raise
+        except Exception:
+            return ScanClassification(
+                scan_type="product",
+                detected_store="",
+                confidence=0.0,
+                reason="Standard-Auswertung als Vorratsfoto",
+            )
+
+    def scan_auto(self, images: list[bytes], *, hint_store: str = "", **kw: Any):
+        from services.offer_fetcher import normalize_store_name
+
+        classification = self.classify_scan(images, **kw)
+        detected_type = classification.scan_type
+        raw_store = (classification.detected_store or hint_store or "").strip()[:40]
+        resolved_store = normalize_store_name(raw_store) if raw_store else ""
+
+        if detected_type == "receipt":
+            result = self.scan_receipt(images, **kw)
+            if not resolved_store:
+                resolved_store = str(getattr(result, "store", "") or "").strip()[:40]
+            return "receipt", result, classification, resolved_store
+        if detected_type == "flyer":
+            flyer_store = resolved_store or "Unbekannt"
+            result = self.scan_flyer(images, flyer_store, **kw)
+            return "flyer", result, classification, flyer_store
+        result = self.scan_products(images, **kw)
+        return "product", result, classification, resolved_store
+
     def generate_rescue_recipes(self, prompt_text: str, **kw: Any):
         from schemas import StructuredRecipeList
 
@@ -303,9 +453,33 @@ class LocalKitchenClient:
         ]
         return self._run_schema(StructuredRecipeList, messages, model=self.recipe_model, task_label="Reste-Retter Rezepte", **kw)
 
+    def identify_appliance(self, images: list[bytes], *, equipment_keys: list[str] | None = None, **kw: Any):
+        from schemas import ApplianceIdentification
+        from services.prompts import build_appliance_identify_prompt
+
+        encoded = [prepare_image_base64(images[0], max_side=1200, quality=84)]
+        messages = [
+            {"role": "system", "content": build_appliance_identify_prompt(equipment_keys or [])},
+            {
+                "role": "user",
+                "content": "Erkenne dieses Küchengerät oder Kochgeschirr als JSON mit Schätzwerten und nur wirklich nötigen Rückfragen.",
+                "images": encoded,
+            },
+        ]
+        return self._run_schema(
+            ApplianceIdentification,
+            messages,
+            model=self.vision_model,
+            task_label="Gerätefoto erkennen",
+            **kw,
+        )
+
     def ask_cooking_followup(self, recipe_context: str, question: str, **kw: Any) -> str:
         self.last_used_model = self.recipe_model
         kw.setdefault("user_label", self.user_label)
+        kw.setdefault("num_thread", self.num_thread)
+        kw.setdefault("cooldown_s", self.cooldown_s)
+        kw.setdefault("batch_same_model", self.batch_same_model)
         messages = [
             {"role": "system", "content": "Du bist ein praktischer, sparsamer deutscher Küchenassistent. Antworte kurz und konkret."},
             {"role": "user", "content": f"Rezeptkontext:\n{recipe_context}\n\nFrage: {question}"},
