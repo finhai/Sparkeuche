@@ -23,6 +23,7 @@ import {
   DEFAULT_STORES,
   INVENTORY_CATEGORIES,
   calculateShoppingCostSummary,
+  computeNormalizedUnitPrice,
   formatEur,
   isNonBuyable,
   parseGermanFloat,
@@ -585,39 +586,51 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
               </div>
             </div>
             <ul className="divide-y divide-[#F5EFF3]/[0.07]">
-              {sortedMatches.map((match) => (
-                <li
-                  key={match.shoppingItemId}
-                  className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
-                >
-                  <div className="min-w-0">
-                    <span className="text-[#F5EFF3] font-medium">{match.itemName}</span>
-                    <span className="text-[#A896A3] tabular-nums">
-                      {' · '}
-                      {match.currentPrice !== null
-                        ? `aktuell ${match.currentStore} ${formatEur(match.currentPrice)} → `
-                        : 'Treffer: '}
-                      <span className="text-[#CFC1CB]">
-                        {match.offer.store} {formatEur(match.offer.price)}
-                      </span>
-                      {match.offer.unit ? ` (${match.offer.unit})` : ''}
-                    </span>
-                    {match.savingsEur > 0 && (
-                      <span className="ml-2 font-semibold text-[#6EC494] tabular-nums">
-                        −{formatEur(match.savingsEur)}
-                      </span>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onSwapShoppingOffer(match.shoppingItemId, match.offer)}
-                    className="h-7 px-2.5 inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#C94B82]/45 hover:bg-[#6D214F] text-[#F5EFF3] font-medium shrink-0"
+              {sortedMatches.map((match) => {
+                const unitPriceLabel =
+                  computeNormalizedUnitPrice(
+                    match.offer.price,
+                    match.offer.unit,
+                    match.offer.product,
+                    match.offer.basePrice
+                  )?.label ||
+                  match.offer.basePrice ||
+                  '';
+                return (
+                  <li
+                    key={match.shoppingItemId}
+                    className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
                   >
-                    <ArrowRightLeft className="w-3 h-3" />
-                    Übernehmen
-                  </button>
-                </li>
-              ))}
+                    <div className="min-w-0">
+                      <span className="text-[#F5EFF3] font-medium">{match.itemName}</span>
+                      <span className="text-[#A896A3] tabular-nums">
+                        {' · '}
+                        {match.currentPrice !== null
+                          ? `aktuell ${match.currentStore} ${formatEur(match.currentPrice)} → `
+                          : 'Treffer: '}
+                        <span className="text-[#CFC1CB]">
+                          {match.offer.store} {formatEur(match.offer.price)}
+                        </span>
+                        {match.offer.unit ? ` (${match.offer.unit})` : ''}
+                        {unitPriceLabel ? ` · ${unitPriceLabel}` : ''}
+                      </span>
+                      {match.savingsEur > 0 && (
+                        <span className="ml-2 font-semibold text-[#6EC494] tabular-nums">
+                          −{formatEur(match.savingsEur)}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onSwapShoppingOffer(match.shoppingItemId, match.offer)}
+                      className="h-7 px-2.5 inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#C94B82]/45 hover:bg-[#6D214F] text-[#F5EFF3] font-medium shrink-0"
+                    >
+                      <ArrowRightLeft className="w-3 h-3" />
+                      Übernehmen
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           </div>
         )}

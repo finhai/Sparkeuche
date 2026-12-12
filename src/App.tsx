@@ -11,6 +11,12 @@ import { ArrowRightLeft, Link2, LogOut, Monitor, RefreshCw, Smartphone, X } from
 import { LinkedDevicesModal } from './components/LinkedDevicesModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { ApiError, api, getLocalTodayIso, isServerMode, type AuthUser } from './lib/api';
+import {
+  enqueueOfflineMutation,
+  flushOfflineQueue,
+  getOfflineQueueCount,
+  isNetworkUnavailableError,
+} from './lib/offlineQueue';
 import { DEFAULT_PRIVACY_PREFERENCES } from './lib/analytics';
 import type { CalendarSyncScope } from './lib/calendarSync';
 import { mergeDisplayPreferences } from './lib/catalogs';
@@ -57,8 +63,10 @@ import {
   createInitialState,
 } from './lib/seedData';
 import {
+  computeStockMetrics,
   consumeOneUnit,
   deductFromStock,
+  openSealedPack,
   parsePackSpec,
   suggestShelfLifeAfterOpen,
   syncItemWithStock,
@@ -441,15 +449,35 @@ export default function App() {
   );
 
   const runServerMutation = useCallback(
-    async (task: () => Promise<unknown>, { trackBusy = false, refresh = true } = {}) => {
+    async (
+      task: () => Promise<unknown>,
+      {
+        trackBusy = false,
+        refresh = true,
+        onNetworkUnavailable,
+      }: {
+        trackBusy?: boolean;
+        refresh?: boolean;
+        onNetworkUnavailable?: () => void;
+      } = {}
+    ) => {
       setApiError('');
+      if (onNetworkUnavailable && typeof navigator !== 'undefined' && !navigator.onLine) {
+        onNetworkUnavailable();
+        return;
+      }
       if (trackBusy) setServerBusy((c) => c + 1);
       try {
         await task();
-        if (refresh) await refreshServerState();
+        if (refresh && getOfflineQueueCount() === 0) await refreshServerState();
       } catch (err) {
+        if (onNetworkUnavailable && isNetworkUnavailableError(err)) {
+          onNetworkUnavailable();
+          setApiError('');
+          return;
+        }
         handleApiFailure(err);
-        if (refresh) await refreshServerState();
+        if (refresh && getOfflineQueueCount() === 0) await refreshServerState();
         throw err;
       } finally {
         if (trackBusy) setServerBusy((c) => Math.max(0, c - 1));
@@ -457,6 +485,52 @@ export default function App() {
     },
     [handleApiFailure, refreshServerState]
   );
+
+  const replayOfflineQueue = useCallback(async () => {
+    if (!serverMode || !currentUser) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    if (getOfflineQueueCount() === 0) return;
+    const res = await flushOfflineQueue(async (mutation) => {
+      switch (mutation.kind) {
+        case 'toggle_shopping':
+          if (/^\d+$/.test(mutation.payload.id)) {
+            await api.patchShoppingItem(mutation.payload.id, mutation.payload.checked);
+          }
+          break;
+        case 'create_shopping':
+          await api.createShoppingItem({
+            item: mutation.payload.item,
+            store: mutation.payload.store,
+            category: mutation.payload.category,
+            priority: mutation.payload.priority,
+            note: mutation.payload.note,
+            offerStore: mutation.payload.offerStore,
+            offerPrice: mutation.payload.offerPrice,
+          });
+          break;
+        case 'clear_checked_shopping':
+          await api.clearCheckedShopping();
+          break;
+        case 'patch_inventory':
+          if (/^\d+$/.test(mutation.payload.id)) {
+            await api.patchInventoryItem(
+              mutation.payload.id,
+              mutation.payload.patch as Parameters<typeof api.patchInventoryItem>[1]
+            );
+          }
+          break;
+        case 'delete_inventory':
+          if (/^\d+$/.test(mutation.payload.id)) {
+            await api.deleteInventoryItem(mutation.payload.id);
+          }
+          break;
+      }
+    });
+    if (res.flushed > 0) {
+      setApiError('');
+      await refreshServerState({ silent: true });
+    }
+  }, [serverMode, currentUser, refreshServerState]);
 
   // Initial session check in server mode
   useEffect(() => {
@@ -483,29 +557,62 @@ export default function App() {
     };
   }, [serverMode, refreshServerState, handleApiFailure]);
 
-  // Background cross-device sync polling & focus/visibility refresh in serverMode
+  // Live SSE push + offline queue replay + fallback focus/visibility sync in serverMode
   useEffect(() => {
     if (!serverMode || !currentUser) return;
+    void replayOfflineQueue();
+
+    let sseDebounce: number | null = null;
+    let eventSource: EventSource | null = null;
+    if (typeof EventSource !== 'undefined') {
+      eventSource = new EventSource('/api/events');
+      const onStateChanged = () => {
+        if (sseDebounce !== null) window.clearTimeout(sseDebounce);
+        sseDebounce = window.setTimeout(() => {
+          if (serverBusy === 0 && !syncing && getOfflineQueueCount() === 0) {
+            void refreshServerState({ silent: true });
+          }
+        }, 250);
+      };
+      eventSource.addEventListener('state_changed', onStateChanged);
+    }
+
+    const onOnline = () => {
+      void replayOfflineQueue().then(() => {
+        if (getOfflineQueueCount() === 0 && serverBusy === 0 && !syncing) {
+          void refreshServerState({ silent: true });
+        }
+      });
+    };
     const onFocusOrVisible = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      if (serverBusy === 0 && !syncing) {
+      void replayOfflineQueue();
+      if (serverBusy === 0 && !syncing && getOfflineQueueCount() === 0) {
         void refreshServerState({ silent: true });
       }
     };
     const timer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (getOfflineQueueCount() > 0) {
+        void replayOfflineQueue();
+        return;
+      }
       if (serverBusy === 0 && !syncing) {
         void refreshServerState({ silent: true });
       }
     }, 12000);
+    window.addEventListener('online', onOnline);
     window.addEventListener('focus', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
     return () => {
+      if (sseDebounce !== null) window.clearTimeout(sseDebounce);
+      eventSource?.close();
       window.clearInterval(timer);
+      window.removeEventListener('online', onOnline);
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
-  }, [serverMode, currentUser, serverBusy, syncing, refreshServerState]);
+  }, [serverMode, currentUser, serverBusy, syncing, refreshServerState, replayOfflineQueue]);
 
   // Poll FIFO Ollama queue while active in server mode
   useEffect(() => {
@@ -821,71 +928,103 @@ export default function App() {
     const beforeMap = new Map(before.map((item) => [item.id, item]));
     const afterMap = new Map(after.map((item) => [item.id, item]));
 
-    void runServerMutation(async () => {
-      for (const prevItem of before) {
-        if (!afterMap.has(prevItem.id) && /^\d+$/.test(prevItem.id)) {
-          await api.deleteInventoryItem(prevItem.id);
-        }
+    const pendingDeletes: string[] = [];
+    const pendingPatches: Array<{ id: string; patch: Record<string, unknown> }> = [];
+    for (const prevItem of before) {
+      if (!afterMap.has(prevItem.id) && /^\d+$/.test(prevItem.id)) {
+        pendingDeletes.push(prevItem.id);
       }
-      for (const nextItem of after) {
-        const prevItem = beforeMap.get(nextItem.id);
-        if (!prevItem) {
-          await api.createInventoryItem({
-            name: nextItem.name,
-            quantity: nextItem.quantity,
-            amount: nextItem.amount,
-            category: nextItem.category,
-            status: nextItem.status,
-            shelfLifeDays: nextItem.shelfLifeDays,
-            expiresAt: nextItem.expiresAt,
-            stock: nextItem.stock,
-            storageLocation: nextItem.storageLocation,
-            store: nextItem.store,
-            priceEur: nextItem.priceEur,
-            tags: nextItem.tags,
-            notes: nextItem.notes,
-            barcode: nextItem.barcode,
-          });
-          continue;
-        }
-        if (!/^\d+$/.test(nextItem.id)) continue;
-        const patch: Parameters<typeof api.patchInventoryItem>[1] = {};
-        if (prevItem.name !== nextItem.name) patch.name = nextItem.name;
-        if (prevItem.quantity !== nextItem.quantity) patch.quantity = nextItem.quantity;
-        if (prevItem.amount !== nextItem.amount) patch.amount = nextItem.amount;
-        if (prevItem.category !== nextItem.category) patch.category = nextItem.category;
-        if (prevItem.status !== nextItem.status) patch.status = nextItem.status;
-        if (prevItem.shelfLifeDays !== nextItem.shelfLifeDays) patch.shelfLifeDays = nextItem.shelfLifeDays;
-        if (prevItem.expiresAt !== nextItem.expiresAt) patch.expiresAt = nextItem.expiresAt;
-        if (JSON.stringify(prevItem.stock ?? null) !== JSON.stringify(nextItem.stock ?? null)) {
-          patch.stock = nextItem.stock ?? null;
-        }
-        if ((prevItem.storageLocation ?? '') !== (nextItem.storageLocation ?? '')) {
-          patch.storageLocation = nextItem.storageLocation ?? '';
-        }
-        if ((prevItem.store ?? '') !== (nextItem.store ?? '')) {
-          patch.store = nextItem.store ?? '';
-        }
-        if ((prevItem.priceEur ?? null) !== (nextItem.priceEur ?? null)) {
-          patch.priceEur = nextItem.priceEur ?? null;
-        }
-        if (JSON.stringify(prevItem.tags ?? []) !== JSON.stringify(nextItem.tags ?? [])) {
-          patch.tags = nextItem.tags ?? [];
-        }
-        if ((prevItem.notes ?? '') !== (nextItem.notes ?? '')) {
-          patch.notes = nextItem.notes ?? '';
-        }
-        if ((prevItem.barcode ?? '') !== (nextItem.barcode ?? '')) {
-          patch.barcode = nextItem.barcode ?? '';
-        }
-        if (Object.keys(patch).length > 0) {
-          await api.patchInventoryItem(nextItem.id, patch);
-        }
-        if (!prevItem.photoVerified && nextItem.photoVerified) {
-          await api.verifyInventoryPhoto(nextItem.id);
-        }
+    }
+    for (const nextItem of after) {
+      const prevItem = beforeMap.get(nextItem.id);
+      if (!prevItem || !/^\d+$/.test(nextItem.id)) continue;
+      const patch: Parameters<typeof api.patchInventoryItem>[1] = {};
+      if (prevItem.name !== nextItem.name) patch.name = nextItem.name;
+      if (prevItem.quantity !== nextItem.quantity) patch.quantity = nextItem.quantity;
+      if (prevItem.amount !== nextItem.amount) patch.amount = nextItem.amount;
+      if (prevItem.category !== nextItem.category) patch.category = nextItem.category;
+      if (prevItem.status !== nextItem.status) patch.status = nextItem.status;
+      if (prevItem.shelfLifeDays !== nextItem.shelfLifeDays) patch.shelfLifeDays = nextItem.shelfLifeDays;
+      if (prevItem.expiresAt !== nextItem.expiresAt) patch.expiresAt = nextItem.expiresAt;
+      if (JSON.stringify(prevItem.stock ?? null) !== JSON.stringify(nextItem.stock ?? null)) {
+        patch.stock = nextItem.stock ?? null;
       }
-    }).catch(() => {});
+      if ((prevItem.storageLocation ?? '') !== (nextItem.storageLocation ?? '')) {
+        patch.storageLocation = nextItem.storageLocation ?? '';
+      }
+      if ((prevItem.store ?? '') !== (nextItem.store ?? '')) {
+        patch.store = nextItem.store ?? '';
+      }
+      if ((prevItem.priceEur ?? null) !== (nextItem.priceEur ?? null)) {
+        patch.priceEur = nextItem.priceEur ?? null;
+      }
+      if (JSON.stringify(prevItem.tags ?? []) !== JSON.stringify(nextItem.tags ?? [])) {
+        patch.tags = nextItem.tags ?? [];
+      }
+      if ((prevItem.notes ?? '') !== (nextItem.notes ?? '')) {
+        patch.notes = nextItem.notes ?? '';
+      }
+      if ((prevItem.barcode ?? '') !== (nextItem.barcode ?? '')) {
+        patch.barcode = nextItem.barcode ?? '';
+      }
+      if (Object.keys(patch).length > 0) {
+        pendingPatches.push({ id: nextItem.id, patch: patch as Record<string, unknown> });
+      }
+    }
+
+    const queueInventoryDiffs = () => {
+      for (const delId of pendingDeletes) {
+        enqueueOfflineMutation({ kind: 'delete_inventory', payload: { id: delId } });
+      }
+      for (const entry of pendingPatches) {
+        enqueueOfflineMutation({ kind: 'patch_inventory', payload: entry });
+      }
+    };
+
+    void runServerMutation(
+      async () => {
+        for (const delId of pendingDeletes) {
+          await api.deleteInventoryItem(delId);
+        }
+        for (const nextItem of after) {
+          const prevItem = beforeMap.get(nextItem.id);
+          if (!prevItem) {
+            await api.createInventoryItem({
+              name: nextItem.name,
+              quantity: nextItem.quantity,
+              amount: nextItem.amount,
+              category: nextItem.category,
+              status: nextItem.status,
+              shelfLifeDays: nextItem.shelfLifeDays,
+              expiresAt: nextItem.expiresAt,
+              stock: nextItem.stock,
+              storageLocation: nextItem.storageLocation,
+              store: nextItem.store,
+              priceEur: nextItem.priceEur,
+              tags: nextItem.tags,
+              notes: nextItem.notes,
+              barcode: nextItem.barcode,
+            });
+            continue;
+          }
+          if (!/^\d+$/.test(nextItem.id)) continue;
+          const matchingPatch = pendingPatches.find((p) => p.id === nextItem.id);
+          if (matchingPatch) {
+            await api.patchInventoryItem(
+              nextItem.id,
+              matchingPatch.patch as Parameters<typeof api.patchInventoryItem>[1]
+            );
+          }
+          if (!prevItem.photoVerified && nextItem.photoVerified) {
+            await api.verifyInventoryPhoto(nextItem.id);
+          }
+        }
+      },
+      {
+        onNetworkUnavailable:
+          pendingDeletes.length > 0 || pendingPatches.length > 0 ? queueInventoryDiffs : undefined,
+      }
+    ).catch(() => {});
   }
 
   function applyPendingShoppingActions(fromTabLeave = false) {
@@ -1147,11 +1286,23 @@ export default function App() {
     });
   }
 
-  function handleMarkCooked(planned: PlannedRecipe) {
+  function handleMarkCooked(
+    planned: PlannedRecipe,
+    opts?: {
+      servingsScale?: number;
+      leftoverPortions?: number;
+      leftoverStorage?: 'fridge' | 'freezer';
+    }
+  ) {
     if (serverMode) {
-      void runServerMutation(() => api.markRecipeCooked(planned.id)).catch(() => {});
+      void runServerMutation(() => api.markRecipeCooked(planned.id, opts)).catch(() => {});
       return;
     }
+    const scale = opts?.servingsScale && Number.isFinite(opts.servingsScale) && opts.servingsScale > 0
+      ? opts.servingsScale
+      : 1;
+    const leftoverCount = Math.max(0, Math.min(16, Math.round(opts?.leftoverPortions ?? 0)));
+    const leftoverStorage = opts?.leftoverStorage === 'freezer' ? 'freezer' : 'fridge';
     setState((prev) => {
       const deducted: string[] = [];
       let rescuedEur = 0;
@@ -1172,7 +1323,7 @@ export default function App() {
         });
         const parsed = ingMatch ? parsePackSpec(ingMatch.amount) : null;
         if (parsed?.packSize && parsed.packUnit) {
-          const res = deductFromStock(it, parsed.packSize, parsed.packUnit, todayIso);
+          const res = deductFromStock(it, parsed.packSize * scale, parsed.packUnit, todayIso);
           if (res.applied) {
             deducted.push(`${it.name} (${ingMatch?.amount ?? ''})`.trim());
             return res.item ? [res.item] : [];
@@ -1210,12 +1361,35 @@ export default function App() {
               }
             : null;
 
+      const newComponent: CookedComponent | null =
+        leftoverCount > 0
+          ? {
+              id: `comp-cook-${Date.now()}`,
+              name: `${planned.recipe.title} (Rest)`,
+              kind: 'meal',
+              portionsTotal: leftoverCount,
+              portionsRemaining: leftoverCount,
+              volumePerPortionMl: 350,
+              containerVolumeMl: 700,
+              containerCount: Math.max(1, Math.ceil(leftoverCount / 2)),
+              storage: leftoverStorage,
+              cookedAt: todayIso,
+              expiresAt: computeExpiresAt(
+                leftoverStorage === 'freezer' ? 60 : 3,
+                new Date(`${todayIso}T12:00:00Z`)
+              ),
+              suggestedBases: [],
+              notes: `Batch-Rest aus ${planned.recipe.title}`,
+            }
+          : null;
+
       const remainingPlanned = prev.plannedRecipes.filter((p) => p.id !== planned.id);
       const nextBase: AppState = {
         ...prev,
         inventory: nextInventory,
         plannedRecipes: remainingPlanned,
         activeCookRecipeId: remainingPlanned[0]?.id ?? null,
+        cookedComponents: newComponent ? [newComponent, ...prev.cookedComponents] : prev.cookedComponents,
         savingsLog: autoSavingsEntry ? [autoSavingsEntry, ...(prev.savingsLog ?? [])] : (prev.savingsLog ?? []),
         cookedRecipes: [
           {
@@ -1249,7 +1423,30 @@ export default function App() {
       shoppingList: prev.shoppingList.map((s) => (s.id === id ? { ...s, checked: nextChecked } : s)),
     }));
     if (serverMode) {
-      void runServerMutation(() => api.patchShoppingItem(id, nextChecked), { refresh: false }).catch(() => {});
+      void runServerMutation(() => api.patchShoppingItem(id, nextChecked), {
+        refresh: false,
+        onNetworkUnavailable: () =>
+          enqueueOfflineMutation({
+            kind: 'toggle_shopping',
+            payload: { id, checked: nextChecked },
+          }),
+      }).catch(() => {});
+    }
+  }
+
+  function handleClearCheckedShopping() {
+    setState((prev) => ({
+      ...prev,
+      shoppingList: prev.shoppingList.filter((s) => !s.checked),
+    }));
+    if (serverMode) {
+      void runServerMutation(() => api.clearCheckedShopping(), {
+        onNetworkUnavailable: () =>
+          enqueueOfflineMutation({
+            kind: 'clear_checked_shopping',
+            payload: {},
+          }),
+      }).catch(() => {});
     }
   }
 
@@ -1438,7 +1635,37 @@ export default function App() {
     await api.deleteCatalogEntry(entryId);
   }, []);
 
+  function applyBarcodeQuickInventoryAction(payload: BarcodeConfirmPayload): boolean {
+    if (!payload.existingItemId || (payload.quickAction !== 'consume_one' && payload.quickAction !== 'open_pack')) {
+      return false;
+    }
+    const targetId = payload.existingItemId;
+    if (payload.quickAction === 'consume_one') {
+      handleUpdateInventoryItems((prev) =>
+        prev.flatMap((it) => {
+          if (it.id !== targetId) return [it];
+          const next = consumeOneUnit(it, todayIso);
+          return next ? [next] : [];
+        })
+      );
+      return true;
+    }
+    handleUpdateInventoryItems((prev) =>
+      prev.map((it) => {
+        if (it.id !== targetId) return it;
+        const m = computeStockMetrics(it);
+        return openSealedPack(it, todayIso, {
+          initialFillPercent: m.sealedCount > 0 ? 100 : undefined,
+          shelfLifeAfterOpenDays:
+            m.stock.shelfLifeAfterOpenDays ?? (suggestShelfLifeAfterOpen(it.name, it.category) || 4),
+        });
+      })
+    );
+    return true;
+  }
+
   async function handleAddFromBarcodeServer(payload: BarcodeConfirmPayload): Promise<void> {
+    if (applyBarcodeQuickInventoryAction(payload)) return;
     const saved = await api.upsertCatalogEntry({
       ean: payload.ean,
       name: payload.name,
@@ -1471,6 +1698,7 @@ export default function App() {
   }
 
   async function handleAddFromBarcodeLocal(payload: BarcodeConfirmPayload): Promise<void> {
+    if (applyBarcodeQuickInventoryAction(payload)) return;
     const savedImg = payload.uploadedFile ? await readFileAsDataUrl(payload.uploadedFile) : payload.imageUrl;
     const entry = upsertLocalCatalogEntry({
       ean: payload.ean,
@@ -2047,17 +2275,22 @@ export default function App() {
       ),
     }));
     if (serverMode) {
-      void runServerMutation(() =>
-        api.createShoppingItem({
-          item: clean,
-          store: targetStore,
-          category: payload.category,
-          priority: payload.priority ?? 'normal',
-          note: payload.note,
-          offerStore: payload.offerStore,
-          offerPrice: payload.offerPrice,
-        })
-      ).catch(() => {});
+      const requestPayload = {
+        item: clean,
+        store: targetStore,
+        category: payload.category,
+        priority: payload.priority ?? 'normal',
+        note: payload.note,
+        offerStore: payload.offerStore,
+        offerPrice: payload.offerPrice,
+      };
+      void runServerMutation(() => api.createShoppingItem(requestPayload), {
+        onNetworkUnavailable: () =>
+          enqueueOfflineMutation({
+            kind: 'create_shopping',
+            payload: requestPayload,
+          }),
+      }).catch(() => {});
     }
   }
 
@@ -2268,15 +2501,7 @@ export default function App() {
             onAddShoppingItem={(itemName, store) => {
               handleQuickAddShopping({ item: itemName, store });
             }}
-            onClearCheckedShopping={() => {
-              setState((prev) => ({
-                ...prev,
-                shoppingList: prev.shoppingList.filter((s) => !s.checked),
-              }));
-              if (serverMode) {
-                void runServerMutation(() => api.clearCheckedShopping()).catch(() => {});
-              }
-            }}
+            onClearCheckedShopping={handleClearCheckedShopping}
             onToggleStep={(key) =>
               setState((prev) => ({
                 ...prev,
@@ -2721,15 +2946,7 @@ export default function App() {
               setPendingShopping((prev) => ({ ...prev, [id]: action }))
             }
             onApplyPending={() => applyPendingShoppingActions(false)}
-            onClearChecked={() => {
-              setState((prev) => ({
-                ...prev,
-                shoppingList: prev.shoppingList.filter((s) => !s.checked),
-              }));
-              if (serverMode) {
-                void runServerMutation(() => api.clearCheckedShopping()).catch(() => {});
-              }
-            }}
+            onClearChecked={handleClearCheckedShopping}
           />
         ) : activeTab === 'kalender' ? (
           <CalendarTab

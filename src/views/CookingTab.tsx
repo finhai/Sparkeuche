@@ -8,6 +8,7 @@ import {
   Flame,
   History,
   Loader2,
+  Minus,
   Plus,
   RotateCcw,
   Search,
@@ -23,7 +24,7 @@ import { PreferenceSuggestionCard } from '../components/PreferenceSuggestionCard
 import { SortControl, type SortOption } from '../components/SortControl';
 import { SubTabBar } from '../components/SubTabBar';
 import { DEFAULT_DISPLAY_PREFERENCES, SPICE_LEVEL_OPTIONS } from '../lib/catalogs';
-import { answerCookingQuestion, formatEur, rankRescueRecipes } from '../lib/domain';
+import { answerCookingQuestion, formatEur, rankRescueRecipes, scaleIngredientAmount } from '../lib/domain';
 import { RECIPE_CATALOG, REFERENCE_TODAY_ISO } from '../lib/seedData';
 import {
   addDaysIso,
@@ -116,7 +117,14 @@ interface CookingTabProps {
   onRemovePlanned: (id: string) => void;
   onSelectActiveCook: (id: string | null) => void;
   onToggleStep: (key: string) => void;
-  onMarkCooked: (planned: PlannedRecipe) => void;
+  onMarkCooked: (
+    planned: PlannedRecipe,
+    opts?: {
+      servingsScale?: number;
+      leftoverPortions?: number;
+      leftoverStorage?: 'fridge' | 'freezer';
+    }
+  ) => void;
   onRunRescueNotice: () => void;
   onGenerateRescueLive?: (wish: string) => Promise<{ recipes: RecipeCard[]; twoMealCombo: string[]; comboExplanation: string }>;
   onAskFollowupLive?: (recipe: RecipeCard, question: string) => Promise<string>;
@@ -199,6 +207,9 @@ export const CookingTab: React.FC<CookingTabProps> = ({
   const [liveRecipes, setLiveRecipes] = useState<RecipeCard[] | null>(null);
   const [liveCombo, setLiveCombo] = useState<{ titles: string[]; note: string } | null>(null);
   const [activeSubTab, setActiveSubTab] = useState<CookingSubTab>('rescue');
+  const [servingsByKey, setServingsByKey] = useState<Record<string, number>>({});
+  const [leftoverPortions, setLeftoverPortions] = useState(0);
+  const [leftoverStorage, setLeftoverStorage] = useState<'fridge' | 'freezer'>('fridge');
   const [wakeLockActive, setWakeLockActive] = useState(false);
   const wakeLockRef = React.useRef<{ release: () => Promise<void> } | null>(null);
 
@@ -722,32 +733,72 @@ export const CookingTab: React.FC<CookingTabProps> = ({
           </div>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {ranked.map(({ recipe, urgentHits, openHits }) => (
+            {ranked.map(({ recipe, urgentHits, openHits }) => {
+              const baseServings = Math.max(1, recipe.servings || 2);
+              const targetServings = servingsByKey[recipe.id] ?? baseServings;
+              const scaleRatio = targetServings / baseServings;
+              return (
               <article
                 key={recipe.id}
                 className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 flex flex-col justify-between gap-4"
               >
                 <div className="space-y-2.5">
-                  <div>
-                    <h2 className="font-serif text-xl font-medium text-[#F5EFF3] leading-snug">
-                      {recipe.title}
-                    </h2>
-                    <p className="mt-1 text-xs text-[#A896A3] tabular-nums">
-                      {recipe.prepTime} · {recipe.servings} Portionen · {recipe.cuisine}
-                      {vis.showCost && ` · Zusatzkosten ${formatEur(recipe.estimatedExtraCostEur)}`}
-                    </p>
-                    {vis.showTags && (recipe.spiceLevel || recipe.difficulty || (recipe.cookingStyles && recipe.cookingStyles.length > 0)) && (
-                      <p className="mt-1 text-[11px] text-[#CFC1CB]">
-                        {[
-                          recipe.difficulty,
-                          recipe.spiceLevel ? `Schärfe: ${recipe.spiceLevel}` : undefined,
-                          ...(recipe.cookingStyles ?? []).slice(0, 2),
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <h2 className="font-serif text-xl font-medium text-[#F5EFF3] leading-snug">
+                        {recipe.title}
+                      </h2>
+                      <p className="mt-1 text-xs text-[#A896A3] tabular-nums">
+                        {recipe.prepTime} · {targetServings} Portionen · {recipe.cuisine}
+                        {vis.showCost && ` · Zusatzkosten ${formatEur(recipe.estimatedExtraCostEur)}`}
                       </p>
-                    )}
+                    </div>
+                    <div
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 p-0.5 shrink-0 tabular-nums"
+                      aria-label={`Portionen für ${recipe.title} anpassen`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setServingsByKey((prev) => ({
+                            ...prev,
+                            [recipe.id]: Math.max(1, targetServings - 1),
+                          }))
+                        }
+                        aria-label="Eine Portion weniger"
+                        className="w-7 h-7 rounded-md text-[#CFC1CB] hover:bg-[#1D1620] hover:text-[#F5EFF3] inline-flex items-center justify-center"
+                      >
+                        <Minus className="w-3 h-3" />
+                      </button>
+                      <span className="px-1.5 text-[11px] font-medium text-[#F5EFF3] min-w-[42px] text-center">
+                        {targetServings} Port.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setServingsByKey((prev) => ({
+                            ...prev,
+                            [recipe.id]: Math.min(8, targetServings + 1),
+                          }))
+                        }
+                        aria-label="Eine Portion mehr"
+                        className="w-7 h-7 rounded-md text-[#CFC1CB] hover:bg-[#1D1620] hover:text-[#F5EFF3] inline-flex items-center justify-center"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    </div>
                   </div>
+                  {vis.showTags && (recipe.spiceLevel || recipe.difficulty || (recipe.cookingStyles && recipe.cookingStyles.length > 0)) && (
+                    <p className="mt-1 text-[11px] text-[#CFC1CB]">
+                      {[
+                        recipe.difficulty,
+                        recipe.spiceLevel ? `Schärfe: ${recipe.spiceLevel}` : undefined,
+                        ...(recipe.cookingStyles ?? []).slice(0, 2),
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                  )}
                   {vis.showSummary && <p className="text-sm text-[#CFC1CB]">{recipe.summary}</p>}
                   {vis.showEquipmentNote && recipe.equipmentNotes && (
                     <p className="text-xs text-[#A896A3]">Geräte: {recipe.equipmentNotes}</p>
@@ -767,6 +818,10 @@ export const CookingTab: React.FC<CookingTabProps> = ({
                       {recipe.ingredients.map((ing) => {
                         const rowKey = `${recipe.id}::${ing.name}`;
                         const menuOpen = openOptOutKey === rowKey;
+                        const scaledAmt = scaleIngredientAmount(
+                          hasScale ? ing.amount : ing.amountNoScale,
+                          scaleRatio
+                        );
                         return (
                           <li key={ing.name} className="space-y-1">
                             <div className="flex items-center justify-between gap-2 group">
@@ -786,7 +841,7 @@ export const CookingTab: React.FC<CookingTabProps> = ({
                               </span>
                               <span className="inline-flex items-center gap-1.5 text-[#A896A3] tabular-nums shrink-0">
                                 <span>
-                                  {hasScale ? ing.amount : ing.amountNoScale} ·{' '}
+                                  {scaledAmt} ·{' '}
                                   <span
                                     className={
                                       ing.status === 'vorrat'
@@ -857,8 +912,20 @@ export const CookingTab: React.FC<CookingTabProps> = ({
                             <button
                               type="button"
                               onClick={() => {
-                                onPlanRecipe(recipe);
-                                setStatusMsg(`„${recipe.title}“ eingeplant.`);
+                                const scaledRecipe =
+                                  Math.abs(scaleRatio - 1) < 0.01
+                                    ? recipe
+                                    : {
+                                        ...recipe,
+                                        servings: targetServings,
+                                        ingredients: recipe.ingredients.map((ing) => ({
+                                          ...ing,
+                                          amount: scaleIngredientAmount(ing.amount, scaleRatio),
+                                          amountNoScale: scaleIngredientAmount(ing.amountNoScale, scaleRatio),
+                                        })),
+                                      };
+                                onPlanRecipe(scaledRecipe);
+                                setStatusMsg(`„${recipe.title}“ (${targetServings} Port.) eingeplant.`);
                               }}
                               className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3]"
                             >
@@ -1021,7 +1088,8 @@ export const CookingTab: React.FC<CookingTabProps> = ({
                   )}
                 </div>
               </article>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>
@@ -1081,15 +1149,56 @@ export const CookingTab: React.FC<CookingTabProps> = ({
             <p className="text-sm text-[#CFC1CB]">
               Noch kein Rezept eingeplant. Klicke oben bei einem Reste-Retter auf „Einplanen“.
             </p>
-          ) : (
+          ) : (() => {
+            const baseServings = Math.max(1, activePlanned.recipe.servings || 2);
+            const activeKey = `active:${activePlanned.id}`;
+            const activeServings = servingsByKey[activeKey] ?? baseServings;
+            const activeScale = activeServings / baseServings;
+            return (
             <div className="space-y-4">
-              <div>
-                <h3 className="font-serif text-xl text-[#F5EFF3]">{activePlanned.recipe.title}</h3>
-                <p className="text-xs text-[#A896A3] mt-0.5">
-                  Geplant für {activePlanned.cookDate} · {activePlanned.recipe.prepTime}
-                  {activePlanned.priority === 'hoch' ? ' · Priorität hoch' : ''} ·{' '}
-                  {activePlanned.recipe.equipmentNotes}
-                </p>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h3 className="font-serif text-xl text-[#F5EFF3]">{activePlanned.recipe.title}</h3>
+                  <p className="text-xs text-[#A896A3] mt-0.5 tabular-nums">
+                    Geplant für {activePlanned.cookDate} · {activePlanned.recipe.prepTime} · {activeServings} Portionen
+                    {activePlanned.priority === 'hoch' ? ' · Priorität hoch' : ''} ·{' '}
+                    {activePlanned.recipe.equipmentNotes}
+                  </p>
+                </div>
+                <div
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 p-0.5 shrink-0 tabular-nums"
+                  aria-label="Portionen im Koch-Modus anpassen"
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setServingsByKey((prev) => ({
+                        ...prev,
+                        [activeKey]: Math.max(1, activeServings - 1),
+                      }))
+                    }
+                    aria-label="Eine Portion weniger"
+                    className="w-8 h-8 rounded-md text-[#CFC1CB] hover:bg-[#1D1620] hover:text-[#F5EFF3] inline-flex items-center justify-center"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="px-2 text-xs font-medium text-[#F5EFF3] min-w-[54px] text-center">
+                    {activeServings} Port.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setServingsByKey((prev) => ({
+                        ...prev,
+                        [activeKey]: Math.min(8, activeServings + 1),
+                      }))
+                    }
+                    aria-label="Eine Portion mehr"
+                    className="w-8 h-8 rounded-md text-[#CFC1CB] hover:bg-[#1D1620] hover:text-[#F5EFF3] inline-flex items-center justify-center"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
               {activePlanned.recipe.ingredients.length > 0 && (
                 <details className="rounded-lg bg-[#161119] border border-[#F5EFF3]/10 px-3.5 py-2.5 text-xs">
@@ -1104,25 +1213,29 @@ export const CookingTab: React.FC<CookingTabProps> = ({
                   </summary>
                   <ul className="mt-2.5 space-y-1.5">
                     {activePlanned.recipe.ingredients.map((ing) => {
-                      const activeKey = `active-${activePlanned.id}-${ing.name}`;
+                      const activeShopKey = `active-${activePlanned.id}-${ing.name}`;
+                      const scaledAmt = scaleIngredientAmount(
+                        hasScale ? ing.amount : ing.amountNoScale,
+                        activeScale
+                      );
                       return (
                         <li key={ing.name} className="flex items-center justify-between gap-2">
                           <span className="text-[#F5EFF3] truncate">{ing.name}</span>
                           <span className="inline-flex items-center gap-2 shrink-0 text-[#A896A3] tabular-nums">
-                            <span>{hasScale ? ing.amount : ing.amountNoScale}</span>
+                            <span>{scaledAmt}</span>
                             {onAddToShopping && (
                               <button
                                 type="button"
                                 onClick={() => {
                                   onAddToShopping(ing.name, activePlanned.recipe.title);
-                                  markShopKey(activeKey);
+                                  markShopKey(activeShopKey);
                                   setStatusMsg(`„${ing.name}“ zum Nachkaufen vorgemerkt.`);
                                 }}
                                 title="Auf Einkaufsliste setzen"
                                 className="rounded px-1.5 py-0.5 bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#6EC494]/60 text-[11px] text-[#6EC494] inline-flex items-center gap-1 cursor-pointer"
                               >
                                 <ShoppingCart className="w-3 h-3" />
-                                {addedShopKeys[activeKey] ? 'Liste ✓' : 'Nachkaufen'}
+                                {addedShopKeys[activeShopKey] ? 'Liste ✓' : 'Nachkaufen'}
                               </button>
                             )}
                           </span>
@@ -1153,14 +1266,71 @@ export const CookingTab: React.FC<CookingTabProps> = ({
                   );
                 })}
               </ol>
-              <div className="flex flex-wrap gap-2 pt-2">
+              <div className="rounded-lg bg-[#161119] border border-[#F5EFF3]/10 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="text-[#CFC1CB] font-medium">Übrige Portionen als Batch-Rest speichern:</span>
+                  <div className="inline-flex items-center gap-1 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 p-0.5 tabular-nums">
+                    <button
+                      type="button"
+                      onClick={() => setLeftoverPortions((p) => Math.max(0, p - 1))}
+                      aria-label="Rest-Portionen verringern"
+                      className="w-7 h-7 rounded-md text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center"
+                    >
+                      <Minus className="w-3 h-3" />
+                    </button>
+                    <span className="px-2 font-semibold text-[#F5EFF3] min-w-[28px] text-center">
+                      {leftoverPortions}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setLeftoverPortions((p) => Math.min(6, p + 1))}
+                      aria-label="Rest-Portionen erhöhen"
+                      className="w-7 h-7 rounded-md text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center"
+                    >
+                      <Plus className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+                {leftoverPortions > 0 && (
+                  <div className="inline-flex items-center gap-1 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setLeftoverStorage('fridge')}
+                      aria-pressed={leftoverStorage === 'fridge'}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium ${
+                        leftoverStorage === 'fridge' ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB]'
+                      }`}
+                    >
+                      Kühlschrank (3 T.)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLeftoverStorage('freezer')}
+                      aria-pressed={leftoverStorage === 'freezer'}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium ${
+                        leftoverStorage === 'freezer' ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB]'
+                      }`}
+                    >
+                      Gefrierfach (60 T.)
+                    </button>
+                  </div>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => {
-                    onMarkCooked(activePlanned);
-                    setStatusMsg(
-                      `„${activePlanned.recipe.title}“ als gekocht gespeichert und Zutatenmengen im Vorrat abgezogen.`
-                    );
+                    onMarkCooked(activePlanned, {
+                      servingsScale: activeScale,
+                      leftoverPortions,
+                      leftoverStorage,
+                    });
+                    const restMsg =
+                      leftoverPortions > 0
+                        ? ` und ${leftoverPortions} Rest-Portion(en) in Vorrat/Kalender gesichert.`
+                        : ' und Zutatenmengen im Vorrat abgezogen.';
+                    setLeftoverPortions(0);
+                    setStatusMsg(`„${activePlanned.recipe.title}“ als gekocht gespeichert${restMsg}`);
                   }}
                   className="h-10 px-4 inline-flex items-center gap-1.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-sm font-semibold text-[#F5EFF3]"
                 >
@@ -1176,7 +1346,8 @@ export const CookingTab: React.FC<CookingTabProps> = ({
                 </button>
               </div>
             </div>
-          )}
+            );
+          })()}
         </section>
       )}
 

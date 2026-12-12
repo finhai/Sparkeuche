@@ -24,8 +24,12 @@ echo ""
 
 echo "[1/5] Node-Abhängigkeiten prüfen & Frontend für Server bauen (sparkueche/frontend_dist) …"
 cd "${REPO_ROOT}"
-if [[ ! -d node_modules ]]; then
-  npm ci
+if [[ ! -d node_modules ]] || [[ ! -x node_modules/.bin/vite ]]; then
+  if [[ -f package-lock.json ]]; then
+    npm ci --legacy-peer-deps
+  else
+    npm install --no-package-lock --legacy-peer-deps
+  fi
 fi
 npm run build:server
 if [[ ! -f "${REPO_ROOT}/sparkueche/frontend_dist/index.html" ]]; then
@@ -52,9 +56,8 @@ if [[ -n "${TARGET_HOST}" ]]; then
     --exclude='__pycache__/' \
     --exclude='.pytest_cache/' \
     --exclude='.ruff_cache/' \
-    --exclude='*.db' \
-    --exclude='*.db-wal' \
-    --exclude='*.db-shm' \
+    --exclude='*.db*' \
+    --exclude='*.bak-*' \
     --exclude='*.sqlite*' \
     --exclude='data/' \
     --exclude='*.crt' \
@@ -66,7 +69,8 @@ if [[ -n "${TARGET_HOST}" ]]; then
   ssh -t "${TARGET_HOST}" "bash -lc '
     set -euo pipefail
     cd \"${TARGET_DIR}\"
-    chmod +x scripts/*.sh .githooks/pre-commit
+    chmod +x scripts/*.sh
+    [[ -f .githooks/pre-commit ]] && chmod +x .githooks/pre-commit || true
     [[ -f .env ]] || { cp -n .env.example .env && chmod 600 .env; }
     if [[ ! -d .venv ]]; then
       python3 -m venv .venv
@@ -93,9 +97,8 @@ else
         --exclude='__pycache__/' \
         --exclude='.pytest_cache/' \
         --exclude='.ruff_cache/' \
-        --exclude='*.db' \
-        --exclude='*.db-wal' \
-        --exclude='*.db-shm' \
+        --exclude='*.db*' \
+        --exclude='*.bak-*' \
         --exclude='*.sqlite*' \
         --exclude='data/' \
         --exclude='*.crt' \
@@ -113,7 +116,8 @@ else
 
   echo "[4/5] Python-Umgebung & Konfiguration in ${TARGET_DIR} aktualisieren …"
   cd "${TARGET_DIR}"
-  chmod +x scripts/*.sh .githooks/pre-commit
+  chmod +x scripts/*.sh
+  [[ -f .githooks/pre-commit ]] && chmod +x .githooks/pre-commit || true
   [[ -f .env ]] || { cp -n .env.example .env && chmod 600 .env; }
   if [[ ! -d .venv ]]; then
     python3 -m venv .venv

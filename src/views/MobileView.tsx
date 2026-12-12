@@ -29,7 +29,7 @@ import { ApplianceIdentifyModal } from '../components/ApplianceIdentifyModal';
 import { BarcodeScannerModal, type BarcodeConfirmPayload } from '../components/BarcodeScannerModal';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { ProductGlyph } from '../components/ProductGlyph';
-import { DEFAULT_STORES, formatExpiryLabel } from '../lib/domain';
+import { DEFAULT_STORES, formatExpiryLabel, scaleIngredientAmount } from '../lib/domain';
 import {
   buildPortraitCameraConstraints,
   captureUprightVideoFrame,
@@ -108,7 +108,14 @@ interface MobileViewProps {
   onAddShoppingItem?: (itemName: string, store?: string) => void;
   onClearCheckedShopping?: () => void;
   onToggleStep: (key: string) => void;
-  onMarkCooked: (planned: PlannedRecipe) => void;
+  onMarkCooked: (
+    planned: PlannedRecipe,
+    opts?: {
+      servingsScale?: number;
+      leftoverPortions?: number;
+      leftoverStorage?: 'fridge' | 'freezer';
+    }
+  ) => void;
   onSwitchToDesktop: (targetTab?: TabKey) => void;
   onUpdateExpiryNotifications?: (patch: Partial<ExpiryNotificationPreferences>) => void;
   onLookupBarcode?: (ean: string) => Promise<BarcodeLookupResult>;
@@ -253,6 +260,9 @@ export const MobileView: React.FC<MobileViewProps> = ({
   const [invFilter, setInvFilter] = useState<'all' | 'urgent' | 'open'>('all');
   const [invFeedback, setInvFeedback] = useState('');
   const [cookFeedback, setCookFeedback] = useState('');
+  const [cookServingsById, setCookServingsById] = useState<Record<string, number>>({});
+  const [leftoverPortions, setLeftoverPortions] = useState(0);
+  const [leftoverStorage, setLeftoverStorage] = useState<'fridge' | 'freezer'>('fridge');
   const [quickShopName, setQuickShopName] = useState('');
   const [quickShopStore, setQuickShopStore] = useState(storeOptions[0] ?? 'Beliebig');
   const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>(() =>
@@ -668,9 +678,15 @@ export const MobileView: React.FC<MobileViewProps> = ({
     if (onAddFromBarcode) {
       await onAddFromBarcode(payload);
     }
+    const msg =
+      payload.quickAction === 'consume_one'
+        ? `${payload.name}: 1 Einheit verbraucht.`
+        : payload.quickAction === 'open_pack'
+          ? `${payload.name}: als angebrochen markiert.`
+          : `${payload.name} (EAN ${payload.ean}) im Vorrat & Katalog gespeichert.`;
     setFeedback({
       tone: 'ok',
-      text: `${payload.name} (EAN ${payload.ean}) im Vorrat & Katalog gespeichert.`,
+      text: msg,
     });
   };
 
@@ -1343,7 +1359,11 @@ export const MobileView: React.FC<MobileViewProps> = ({
                   Wähle ein Rezept unter Kochen aus — es erscheint hier sofort Schritt für Schritt.
                 </p>
               </div>
-            ) : (
+            ) : (() => {
+              const baseServings = Math.max(1, activePlanned.recipe.servings || 2);
+              const cookServings = cookServingsById[activePlanned.id] ?? baseServings;
+              const scaleRatio = cookServings / baseServings;
+              return (
               <>
                 <div className="flex items-start justify-between gap-3">
                   <div>
@@ -1351,7 +1371,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
                       {activePlanned.recipe.title}
                     </h1>
                     <p className="mt-1 text-xs text-[#A896A3] tabular-nums">
-                      {activePlanned.recipe.prepTime} · {activePlanned.recipe.servings} Portionen
+                      {activePlanned.recipe.prepTime} · {cookServings} Portionen
                     </p>
                   </div>
                   <button
@@ -1367,6 +1387,41 @@ export const MobileView: React.FC<MobileViewProps> = ({
                     <Sun className={`w-3.5 h-3.5 ${wakeLockActive ? 'text-[#E4B45C]' : 'text-[#A896A3]'}`} />
                     {wakeLockActive ? 'Wach' : 'Display an'}
                   </button>
+                </div>
+
+                <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                  <span className="text-[#CFC1CB] font-medium">Portionen anpassen</span>
+                  <div className="inline-flex items-center gap-1 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 p-0.5 tabular-nums">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCookServingsById((prev) => ({
+                          ...prev,
+                          [activePlanned.id]: Math.max(1, cookServings - 1),
+                        }))
+                      }
+                      aria-label="Eine Portion weniger"
+                      className="min-w-[38px] min-h-[38px] rounded-md text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="px-2 font-semibold text-[#F5EFF3] min-w-[54px] text-center">
+                      {cookServings} Port.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCookServingsById((prev) => ({
+                          ...prev,
+                          [activePlanned.id]: Math.min(8, cookServings + 1),
+                        }))
+                      }
+                      aria-label="Eine Portion mehr"
+                      className="min-w-[38px] min-h-[38px] rounded-md text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
 
                 <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-2.5">
@@ -1414,7 +1469,9 @@ export const MobileView: React.FC<MobileViewProps> = ({
                           <span className="text-[#F5EFF3] truncate">{ing.name}</span>
                         </span>
                         <span className="inline-flex items-center gap-2 shrink-0">
-                          <span className="text-xs text-[#A896A3] tabular-nums">{ing.amount}</span>
+                          <span className="text-xs text-[#A896A3] tabular-nums">
+                            {scaleIngredientAmount(ing.amount, scaleRatio)}
+                          </span>
                           {onAddShoppingItem && ing.status === 'fehlt' && (
                             <button
                               type="button"
@@ -1463,15 +1520,78 @@ export const MobileView: React.FC<MobileViewProps> = ({
                   })}
                 </ol>
 
+                <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3.5 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#CFC1CB] font-medium">Übrige Portionen als Rest</span>
+                    <div className="inline-flex items-center gap-1 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 p-0.5 tabular-nums">
+                      <button
+                        type="button"
+                        onClick={() => setLeftoverPortions((p) => Math.max(0, p - 1))}
+                        aria-label="Rest-Portionen verringern"
+                        className="min-w-[38px] min-h-[38px] rounded-md text-[#CFC1CB] inline-flex items-center justify-center"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="px-2 font-semibold text-[#F5EFF3] min-w-[28px] text-center">
+                        {leftoverPortions}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setLeftoverPortions((p) => Math.min(6, p + 1))}
+                        aria-label="Rest-Portionen erhöhen"
+                        className="min-w-[38px] min-h-[38px] rounded-md text-[#CFC1CB] inline-flex items-center justify-center"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  {leftoverPortions > 0 && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setLeftoverStorage('fridge')}
+                        aria-pressed={leftoverStorage === 'fridge'}
+                        className={`min-h-[38px] rounded-lg border text-xs font-medium ${
+                          leftoverStorage === 'fridge'
+                            ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                            : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                        }`}
+                      >
+                        Kühlschrank (3 T.)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLeftoverStorage('freezer')}
+                        aria-pressed={leftoverStorage === 'freezer'}
+                        className={`min-h-[38px] rounded-lg border text-xs font-medium ${
+                          leftoverStorage === 'freezer'
+                            ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                            : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                        }`}
+                      >
+                        Gefrierfach (60 T.)
+                      </button>
+                    </div>
+                  )}
+                </div>
+
                 <button
                   type="button"
-                  onClick={() => onMarkCooked(activePlanned)}
+                  onClick={() => {
+                    onMarkCooked(activePlanned, {
+                      servingsScale: scaleRatio,
+                      leftoverPortions,
+                      leftoverStorage,
+                    });
+                    setLeftoverPortions(0);
+                  }}
                   className="w-full min-h-[48px] rounded-xl bg-[#C94B82] hover:bg-[#d65a90] text-sm font-semibold text-[#F5EFF3]"
                 >
                   Als gekocht abhaken
                 </button>
               </>
-            )}
+              );
+            })()}
           </section>
         )}
 
@@ -1644,6 +1764,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
         serverMode={serverMode}
         allowCamera={true}
         selectedStores={storeOptions}
+        inventoryItems={inventory}
         onClose={() => setBarcodeOpen(false)}
         onLookupBarcode={effectiveBarcodeLookup}
         onConfirm={handleBarcodeConfirm}

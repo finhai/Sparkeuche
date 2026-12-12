@@ -32,6 +32,7 @@ import {
   formatEur,
   getPackagingLabel,
   isNonFoodOfferCategory,
+  parseComparableOfferKey,
   parseGermanFloat,
   resolveIngredientIconKey,
   storeMatches,
@@ -239,7 +240,13 @@ export const OffersTab: React.FC<OffersTabProps> = ({
       if (storeFilter !== 'Alle' && !storeMatches(o.store, storeFilter)) return false;
       if (catFilter !== 'Alle' && o.offerCategory !== catFilter) return false;
       if (onlyDiscount && computeDiscountPercent(o.price, o.originalPrice) <= 0) return false;
-      if (onlyWithBasePrice && !o.basePrice && !computeNormalizedUnitPrice(o.price, o.unit, o.product)) return false;
+      if (
+        onlyWithBasePrice &&
+        !o.basePrice &&
+        !computeNormalizedUnitPrice(o.price, o.unit, o.product, o.basePrice)
+      ) {
+        return false;
+      }
       if (onlyActive && o.validUntil && o.validUntil < todayIso) return false;
       if (
         q &&
@@ -259,8 +266,8 @@ export const OffersTab: React.FC<OffersTabProps> = ({
       let cmp = 0;
       switch (sortBy) {
         case 'unit_price': {
-          const ua = computeNormalizedUnitPrice(a.price, a.unit, a.product)?.value;
-          const ub = computeNormalizedUnitPrice(b.price, b.unit, b.product)?.value;
+          const ua = computeNormalizedUnitPrice(a.price, a.unit, a.product, a.basePrice)?.value;
+          const ub = computeNormalizedUnitPrice(b.price, b.unit, b.product, b.basePrice)?.value;
           if (ua === undefined && ub === undefined) cmp = 0;
           else if (ua === undefined) return 1;
           else if (ub === undefined) return -1;
@@ -319,6 +326,30 @@ export const OffersTab: React.FC<OffersTabProps> = ({
     sortBy,
     sortDir,
   ]);
+
+  const bestUnitPriceIds = useMemo(() => {
+    const groups = new Map<string, Array<{ id: string; value: number }>>();
+    for (const o of filtered) {
+      const norm = computeNormalizedUnitPrice(o.price, o.unit, o.product, o.basePrice);
+      const baseKey = parseComparableOfferKey(o.product);
+      if (!norm || !baseKey) continue;
+      const key = `${baseKey}::${norm.kind}`;
+      const bucket = groups.get(key) ?? [];
+      bucket.push({ id: o.id, value: norm.value });
+      groups.set(key, bucket);
+    }
+    const winners = new Set<string>();
+    for (const bucket of groups.values()) {
+      if (bucket.length < 2) continue;
+      const minVal = Math.min(...bucket.map((b) => b.value));
+      const maxVal = Math.max(...bucket.map((b) => b.value));
+      if (maxVal - minVal < 0.01) continue;
+      for (const b of bucket) {
+        if (b.value <= minVal + 0.005) winners.add(b.id);
+      }
+    }
+    return winners;
+  }, [filtered]);
 
   function handleAdd(e: React.FormEvent) {
     e.preventDefault();
@@ -1121,8 +1152,14 @@ export const OffersTab: React.FC<OffersTabProps> = ({
       ) : (
         <ul className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07]">
           {filtered.map((offer) => {
-            const unitPriceLabel =
-              offer.basePrice || computeNormalizedUnitPrice(offer.price, offer.unit, offer.product)?.label || '';
+            const normUnit = computeNormalizedUnitPrice(
+              offer.price,
+              offer.unit,
+              offer.product,
+              offer.basePrice
+            );
+            const unitPriceLabel = normUnit?.label || offer.basePrice || '';
+            const isBestUnitDeal = bestUnitPriceIds.has(offer.id);
             const discountPct = computeDiscountPercent(offer.price, offer.originalPrice);
             const iconKey = offer.iconKey || resolveIngredientIconKey(offer.product);
             const nonFood = isNonFoodOfferCategory(offer.offerCategory);
@@ -1188,7 +1225,10 @@ export const OffersTab: React.FC<OffersTabProps> = ({
                       <span className="text-sm font-semibold text-[#F5EFF3]">{formatEur(offer.price)}</span>
                     </div>
                     {vis.showUnitPrice && unitPriceLabel && (
-                      <span className="block text-[11px] text-[#A896A3]">{unitPriceLabel}</span>
+                      <span className={`block text-[11px] ${isBestUnitDeal ? 'text-[#6EC494] font-medium' : 'text-[#A896A3]'}`}>
+                        {unitPriceLabel}
+                        {isBestUnitDeal ? ' · Bester Grundpreis' : ''}
+                      </span>
                     )}
                   </div>
                   <button

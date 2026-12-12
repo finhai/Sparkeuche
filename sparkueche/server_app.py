@@ -6,19 +6,21 @@ Start (zwingend mit --workers 1, damit die In-Process-FIFO-Queue GPU-Aufträge s
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import shutil
+import threading
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, urlparse
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 import config
@@ -125,6 +127,42 @@ FRONTEND_DIST = (config.BASE_DIR / "frontend_dist").resolve()
 PWA_FALLBACK_DIR = (config.BASE_DIR / "deploy_configs" / "pwa").resolve()
 _AUTH_LIMITER = SlidingWindowRateLimiter(max_requests=20, window_seconds=300.0)
 _ICAL_LIMITER = SlidingWindowRateLimiter(max_requests=60, window_seconds=300.0)
+
+_SSE_LOCK = threading.Lock()
+_SSE_SUBSCRIBERS: dict[int, set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[str]]]] = {}
+_MAX_SSE_PER_USER = 16
+
+
+def _notify_user_state_changed(user_id: int, topic: str = "state") -> None:
+    with _SSE_LOCK:
+        subs = list(_SSE_SUBSCRIBERS.get(int(user_id), ()))
+    for loop, queue in subs:
+        try:
+            loop.call_soon_threadsafe(_enqueue_sse_topic, queue, topic)
+        except RuntimeError:
+            pass
+
+
+def _notify_all_offers_changed(topic: str = "offers") -> None:
+    with _SSE_LOCK:
+        all_subs = [sub for bucket in _SSE_SUBSCRIBERS.values() for sub in bucket]
+    for loop, queue in all_subs:
+        try:
+            loop.call_soon_threadsafe(_enqueue_sse_topic, queue, topic)
+        except RuntimeError:
+            pass
+
+
+def _enqueue_sse_topic(queue: asyncio.Queue[str], topic: str) -> None:
+    if queue.full():
+        try:
+            queue.get_nowait()
+        except asyncio.QueueEmpty:
+            pass
+    try:
+        queue.put_nowait(topic)
+    except asyncio.QueueFull:
+        pass
 
 
 @asynccontextmanager
@@ -681,6 +719,12 @@ class PlanRecipeBody(BaseModel):
     recipe: dict[str, Any]
 
 
+class CookedRecipeBody(BaseModel):
+    servingsScale: float = 1.0
+    leftoverPortions: int = 0
+    leftoverStorage: str = "fridge"
+
+
 class OfferFetchBody(BaseModel):
     stores: list[str] | None = None
     includeSnacks: bool | None = None
@@ -1011,6 +1055,48 @@ def api_get_state(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any
     return _build_app_state(int(user["id"]))
 
 
+@app.get("/api/events")
+async def api_events(request: Request, user: dict[str, Any] = Depends(require_user)) -> StreamingResponse:
+    uid = int(user["id"])
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[str] = asyncio.Queue(maxsize=32)
+    entry = (loop, queue)
+    with _SSE_LOCK:
+        bucket = _SSE_SUBSCRIBERS.setdefault(uid, set())
+        if len(bucket) >= _MAX_SSE_PER_USER:
+            bucket.pop()
+        bucket.add(entry)
+
+    async def event_stream():
+        try:
+            yield 'event: ready\ndata: {"ok":true}\n\n'
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    topic = await asyncio.wait_for(queue.get(), timeout=25.0)
+                    yield f"event: state_changed\ndata: {json.dumps({'topic': topic})}\n\n"
+                except TimeoutError:
+                    yield ": keepalive\n\n"
+        finally:
+            with _SSE_LOCK:
+                bucket_now = _SSE_SUBSCRIBERS.get(uid)
+                if bucket_now is not None:
+                    bucket_now.discard(entry)
+                    if not bucket_now:
+                        _SSE_SUBSCRIBERS.pop(uid, None)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @app.get("/api/queue")
 def api_get_queue(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
     return sanitize_queue_status(
@@ -1164,6 +1250,7 @@ def api_inventory_create(body: InventoryCreateBody, user: dict[str, Any] = Depen
         meta = load_photo_meta(icon_dir=img_dir)
         meta[body.name.strip().lower()] = {"path": Path(matched_img).name, "verified": True}
         save_photo_meta(meta, icon_dir=img_dir)
+    _notify_user_state_changed(uid, "inventory")
     return {"id": str(new_id)}
 
 
@@ -1203,30 +1290,41 @@ def api_inventory_patch(item_id: str, body: InventoryPatchBody, user: dict[str, 
     if body.barcode is not None:
         fields["barcode"] = catalog_repo.normalize_ean(body.barcode)
     inventory_repo.update_inventory_item(iid, fields, user_id=int(user["id"]))
+    _notify_user_state_changed(int(user["id"]), "inventory")
     return {"ok": True}
 
 
 @app.delete("/api/inventory/{item_id}")
 def api_inventory_delete(item_id: str, user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
-    inventory_repo.delete_inventory_item(_parse_id_or_400(item_id), user_id=int(user["id"]))
+    uid = int(user["id"])
+    inventory_repo.delete_inventory_item(_parse_id_or_400(item_id), user_id=uid)
+    _notify_user_state_changed(uid, "inventory")
     return {"ok": True}
 
 
 @app.post("/api/inventory/{item_id}/consume")
 def api_inventory_consume(item_id: str, user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
-    changed = inventory_repo.consume_one_unit(_parse_id_or_400(item_id), user_id=int(user["id"]))
+    uid = int(user["id"])
+    changed = inventory_repo.consume_one_unit(_parse_id_or_400(item_id), user_id=uid)
+    if changed:
+        _notify_user_state_changed(uid, "inventory")
     return {"ok": changed}
 
 
 @app.post("/api/inventory/{item_id}/open")
 def api_inventory_open(item_id: str, user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
-    inventory_repo.mark_item_opened(_parse_id_or_400(item_id), user_id=int(user["id"]))
+    uid = int(user["id"])
+    inventory_repo.mark_item_opened(_parse_id_or_400(item_id), user_id=uid)
+    _notify_user_state_changed(uid, "inventory")
     return {"ok": True}
 
 
 @app.post("/api/inventory/cleanup")
 def api_inventory_cleanup(user: dict[str, Any] = Depends(require_user)) -> dict[str, int]:
-    return inventory_repo.apply_inventory_cleanup(user_id=int(user["id"]))
+    uid = int(user["id"])
+    summary = inventory_repo.apply_inventory_cleanup(user_id=uid)
+    _notify_user_state_changed(uid, "inventory")
+    return summary
 
 
 @app.post("/api/inventory/{item_id}/verify-photo")
@@ -1660,12 +1758,18 @@ def api_inbox_commit(
                 budget_repo.add_expense(o_tot, budget_category_to_db("Auswärts / Bäcker / Sonstiges"), user_id=uid, source=source_label, note="Übernommen aus Bon-Scan", spent_at=today_iso)
 
     inbox_repo.delete_inbox_entry(eid, user_id=uid)
+    if scan_type == "flyer":
+        _notify_all_offers_changed("offers")
+    else:
+        _notify_user_state_changed(uid, "inbox")
     return {"ok": True}
 
 
 @app.delete("/api/inbox/{entry_id}")
 def api_inbox_delete(entry_id: str, user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
-    inbox_repo.delete_inbox_entry(_parse_id_or_400(entry_id), user_id=int(user["id"]))
+    uid = int(user["id"])
+    inbox_repo.delete_inbox_entry(_parse_id_or_400(entry_id), user_id=uid)
+    _notify_user_state_changed(uid, "inbox")
     return {"ok": True}
 
 
@@ -1781,17 +1885,24 @@ def api_planned_create(body: PlanRecipeBody, user: dict[str, Any] = Depends(requ
         cuisine=str(db_recipe.get("cuisine") or ""),
         prep_minutes=taste_repo.parse_prep_minutes(db_recipe.get("prep_time")),
     )
+    _notify_user_state_changed(uid, "recipes")
     return {"id": str(new_id)}
 
 
 @app.delete("/api/planned-recipes/{recipe_id}")
 def api_planned_delete(recipe_id: str, user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
-    budget_repo.delete_planned_recipe(_parse_id_or_400(recipe_id), user_id=int(user["id"]))
+    uid = int(user["id"])
+    budget_repo.delete_planned_recipe(_parse_id_or_400(recipe_id), user_id=uid)
+    _notify_user_state_changed(uid, "recipes")
     return {"ok": True}
 
 
 @app.post("/api/planned-recipes/{recipe_id}/cooked")
-def api_planned_cooked(recipe_id: str, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+def api_planned_cooked(
+    recipe_id: str,
+    body: CookedRecipeBody | None = None,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
     rid = _parse_id_or_400(recipe_id)
     uid = int(user["id"])
     row = next((p for p in budget_repo.list_planned_recipes(user_id=uid) if int(p["id"]) == rid), None)
@@ -1813,6 +1924,30 @@ def api_planned_cooked(recipe_id: str, user: dict[str, Any] = Depends(require_us
         },
         user_id=uid,
     )
+    if body and int(body.leftoverPortions or 0) > 0:
+        leftover_count = max(1, min(16, int(body.leftoverPortions)))
+        storage = "freezer" if str(body.leftoverStorage).lower() == "freezer" else "fridge"
+        today_d = date.today()
+        exp_d = today_d + timedelta(days=60 if storage == "freezer" else 3)
+        try:
+            calendar_repo.create_cooked_component(
+                {
+                    "name": f"{serialized['title']} (Rest)",
+                    "kind": "meal",
+                    "portionsTotal": leftover_count,
+                    "portionsRemaining": leftover_count,
+                    "volumePerPortionMl": 350,
+                    "containerVolumeMl": 700,
+                    "containerCount": max(1, (leftover_count + 1) // 2),
+                    "storage": storage,
+                    "cookedAt": today_d.isoformat(),
+                    "expiresAt": exp_d.isoformat(),
+                    "notes": f"Batch-Rest aus {serialized['title']}",
+                },
+                user_id=uid,
+            )
+        except ValueError:
+            pass
     budget_repo.delete_planned_recipe(rid, user_id=uid)
     taste_repo.record_signal(
         "dish_cooked",
@@ -1821,6 +1956,7 @@ def api_planned_cooked(recipe_id: str, user: dict[str, Any] = Depends(require_us
         cuisine=str(serialized.get("cuisine") or ""),
         prep_minutes=taste_repo.parse_prep_minutes(serialized.get("prepTime")),
     )
+    _notify_user_state_changed(uid, "recipes")
     return {"ok": True, "deducted": deducted}
 
 
@@ -1895,6 +2031,7 @@ async def api_offers_fetch(body: OfferFetchBody, user: dict[str, Any] = Depends(
         custom_store_configs=custom_map,
     )
     stores_repo.save_last_offer_fetch_report(summary, user_id=uid)
+    _notify_all_offers_changed("offers")
     return summary
 
 
@@ -1955,24 +2092,28 @@ def api_offers_create(body: OfferCreateBody, _user: dict[str, Any] = Depends(req
         ],
         week_key=body.weekKey or None,
     )
+    _notify_all_offers_changed("offers")
     return {"saved": saved}
 
 
 @app.post("/api/offers/{offer_id}/photo-clear")
 def api_offers_photo_clear(offer_id: str, _user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
     offers_repo.update_offer_image(_parse_id_or_400(offer_id), "")
+    _notify_all_offers_changed("offers")
     return {"ok": True}
 
 
 @app.delete("/api/offers/{offer_id}")
 def api_offers_delete(offer_id: str, _user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
     offers_repo.delete_offer(_parse_id_or_400(offer_id))
+    _notify_all_offers_changed("offers")
     return {"ok": True}
 
 
 @app.delete("/api/offers")
 def api_offers_clear(store: str = Query("Alle"), _user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
     offers_repo.clear_offers(store=None if store == "Alle" else store)
+    _notify_all_offers_changed("offers")
     return {"ok": True}
 
 
@@ -2042,14 +2183,16 @@ async def api_meal_plan_generate(body: MealPlanGenerateBody, user: dict[str, Any
                 category=inventory_category_safe(str(shop_item.get("category") or "")),
                 pantry_names=pantry_names,
             )
+    _notify_user_state_changed(uid, "planner")
     return {"ok": True}
 
 
 @app.post("/api/shopping")
 def api_shopping_create(body: ShoppingCreateBody, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    uid = int(user["id"])
     new_id = offers_repo.add_shopping_item(
         body.item,
-        user_id=int(user["id"]),
+        user_id=uid,
         store=body.store,
         category=inventory_category_safe(body.category),
         offer_store=body.offerStore,
@@ -2058,6 +2201,7 @@ def api_shopping_create(body: ShoppingCreateBody, user: dict[str, Any] = Depends
         priority=body.priority.strip()[:16],
         note=body.note.strip()[:240],
     )
+    _notify_user_state_changed(uid, "shopping")
     return {"id": str(new_id) if new_id is not None else None}
 
 
@@ -2076,21 +2220,27 @@ def api_shopping_patch(item_id: str, body: ShoppingPatchBody, user: dict[str, An
             offer_product=(body.offerProduct or "")[:120],
             offer_price=float(body.offerPrice or 0.0),
         )
+    _notify_user_state_changed(uid, "shopping")
     return {"ok": True}
 
 
 @app.post("/api/shopping/apply-actions")
 def api_shopping_apply_actions(body: ShoppingApplyActionsBody, user: dict[str, Any] = Depends(require_user)) -> dict[str, int]:
+    uid = int(user["id"])
     parsed: dict[int, dict[str, Any]] = {}
     for raw_id, spec in body.actions.items():
         if str(raw_id).isdigit() and isinstance(spec, dict):
             parsed[int(raw_id)] = spec
-    return apply_queued_shopping_actions(parsed, user_id=int(user["id"]))
+    res = apply_queued_shopping_actions(parsed, user_id=uid)
+    _notify_user_state_changed(uid, "shopping")
+    return res
 
 
 @app.delete("/api/shopping")
 def api_shopping_clear(checked_only: int = Query(1), user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
-    offers_repo.clear_shopping_list(user_id=int(user["id"]), checked_only=bool(checked_only))
+    uid = int(user["id"])
+    offers_repo.clear_shopping_list(user_id=uid, checked_only=bool(checked_only))
+    _notify_user_state_changed(uid, "shopping")
     return {"ok": True}
 
 
@@ -2101,26 +2251,32 @@ def api_shopping_clear(checked_only: int = Query(1), user: dict[str, Any] = Depe
 
 @app.put("/api/budget/limits")
 def api_budget_limit_put(body: BudgetLimitBody, user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
-    budget_repo.set_budget_limit(budget_category_to_db(body.category), body.monthlyLimit, user_id=int(user["id"]))
+    uid = int(user["id"])
+    budget_repo.set_budget_limit(budget_category_to_db(body.category), body.monthlyLimit, user_id=uid)
+    _notify_user_state_changed(uid, "budget")
     return {"ok": True}
 
 
 @app.post("/api/expenses")
 def api_expense_create(body: ExpenseCreateBody, user: dict[str, Any] = Depends(require_user)) -> dict[str, str]:
+    uid = int(user["id"])
     new_id = budget_repo.add_expense(
         body.amountEur,
         budget_category_to_db(body.budgetCategory),
-        user_id=int(user["id"]),
+        user_id=uid,
         source=body.source,
         note=body.note,
         spent_at=body.spentAt,
     )
+    _notify_user_state_changed(uid, "budget")
     return {"id": str(new_id)}
 
 
 @app.delete("/api/expenses/{expense_id}")
 def api_expense_delete(expense_id: str, user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
-    budget_repo.delete_expense(_parse_id_or_400(expense_id), user_id=int(user["id"]))
+    uid = int(user["id"])
+    budget_repo.delete_expense(_parse_id_or_400(expense_id), user_id=uid)
+    _notify_user_state_changed(uid, "budget")
     return {"ok": True}
 
 
@@ -2315,6 +2471,7 @@ def api_preferences_patch(body: PreferencesPatchBody, user: dict[str, Any] = Dep
             preferences_repo.set_pref("staple_rules_json", encoded_staples, user_id=uid)
     if body.inventoryView is not None:
         preferences_repo.set_pref("inventory_view", inventory_view_to_db(body.inventoryView), user_id=uid)
+    _notify_user_state_changed(uid, "preferences")
     return {"ok": True}
 
 
@@ -2329,16 +2486,20 @@ def api_calendar_day_put(
     body: CalendarDayPutBody,
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
+    uid = int(user["id"])
     try:
-        saved = calendar_repo.upsert_calendar_day(date_iso, body.model_dump(), user_id=int(user["id"]))
+        saved = calendar_repo.upsert_calendar_day(date_iso, body.model_dump(), user_id=uid)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    _notify_user_state_changed(uid, "calendar")
     return saved
 
 
 @app.delete("/api/calendar/days/{date_iso}")
 def api_calendar_day_delete(date_iso: str, user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
-    calendar_repo.delete_calendar_day(date_iso, user_id=int(user["id"]))
+    uid = int(user["id"])
+    calendar_repo.delete_calendar_day(date_iso, user_id=uid)
+    _notify_user_state_changed(uid, "calendar")
     return {"ok": True}
 
 
@@ -2347,11 +2508,14 @@ def api_component_create(
     body: CookedComponentCreateBody,
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
+    uid = int(user["id"])
     payload = body.model_dump(exclude_none=True)
     try:
-        return calendar_repo.create_cooked_component(payload, user_id=int(user["id"]))
+        created = calendar_repo.create_cooked_component(payload, user_id=uid)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    _notify_user_state_changed(uid, "calendar")
+    return created
 
 
 @app.patch("/api/components/{component_id}")
@@ -2360,17 +2524,21 @@ def api_component_patch(
     body: CookedComponentPatchBody,
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
+    uid = int(user["id"])
     updated = calendar_repo.update_cooked_component(
         _parse_id_or_400(component_id),
         body.model_dump(exclude_unset=True),
-        user_id=int(user["id"]),
+        user_id=uid,
     )
+    _notify_user_state_changed(uid, "calendar")
     return {"ok": True, "component": updated}
 
 
 @app.delete("/api/components/{component_id}")
 def api_component_delete(component_id: str, user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
-    calendar_repo.delete_cooked_component(_parse_id_or_400(component_id), user_id=int(user["id"]))
+    uid = int(user["id"])
+    calendar_repo.delete_cooked_component(_parse_id_or_400(component_id), user_id=uid)
+    _notify_user_state_changed(uid, "calendar")
     return {"ok": True}
 
 
@@ -2478,18 +2646,23 @@ def api_appliance_create(body: ApplianceCreateBody, user: dict[str, Any] = Depen
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     if saved.get("equipmentKey"):
         preferences_repo.set_equipment_item(str(saved["equipmentKey"])[:80], True, user_id=uid)
+    _notify_user_state_changed(uid, "equipment")
     return saved
 
 
 @app.delete("/api/appliances/{appliance_id}")
 def api_appliance_delete(appliance_id: str, user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
-    calendar_repo.delete_appliance(_parse_id_or_400(appliance_id), user_id=int(user["id"]))
+    uid = int(user["id"])
+    calendar_repo.delete_appliance(_parse_id_or_400(appliance_id), user_id=uid)
+    _notify_user_state_changed(uid, "equipment")
     return {"ok": True}
 
 
 @app.put("/api/equipment")
 def api_equipment_put(body: EquipmentPutBody, user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
-    preferences_repo.set_equipment_item(body.name.strip()[:80], body.available, user_id=int(user["id"]))
+    uid = int(user["id"])
+    preferences_repo.set_equipment_item(body.name.strip()[:80], body.available, user_id=uid)
+    _notify_user_state_changed(uid, "equipment")
     return {"ok": True}
 
 
@@ -2509,6 +2682,7 @@ def api_exclusion_create(body: ExclusionCreateBody, user: dict[str, Any] = Depen
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     if mode == "snooze":
         taste_repo.record_signal("ingredient_snoozed", body.itemName, user_id=uid)
+    _notify_user_state_changed(uid, "preferences")
     return {"id": str(new_id)}
 
 
@@ -2541,22 +2715,28 @@ def api_preference_suggestion_respond(
     uid = int(user["id"])
     sid = _parse_id_or_400(suggestion_id)
     try:
-        return taste_repo.respond_to_suggestion(sid, body.action, user_id=uid)
+        res = taste_repo.respond_to_suggestion(sid, body.action, user_id=uid)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    _notify_user_state_changed(uid, "preferences")
+    return res
 
 
 @app.post("/api/preferences/signals/reset")
 def api_preference_signals_reset(user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
-    taste_repo.reset_taste_memory(user_id=int(user["id"]))
+    uid = int(user["id"])
+    taste_repo.reset_taste_memory(user_id=uid)
+    _notify_user_state_changed(uid, "preferences")
     return {"ok": True}
 
 
 @app.delete("/api/exclusions/{rule_id}")
 def api_exclusion_delete(rule_id: str, user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
-    budget_repo.delete_excluded_item(_parse_id_or_400(rule_id), user_id=int(user["id"]))
+    uid = int(user["id"])
+    budget_repo.delete_excluded_item(_parse_id_or_400(rule_id), user_id=uid)
+    _notify_user_state_changed(uid, "preferences")
     return {"ok": True}
 
 

@@ -1,9 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BrowserMultiFormatReader, type IScannerControls } from '@zxing/browser';
 import { BarcodeFormat, DecodeHintType } from '@zxing/library';
-import { Camera, Check, ImagePlus, RotateCw, ScanBarcode, Search, StopCircle, X } from 'lucide-react';
+import { Camera, Check, ImagePlus, Minus, PackageOpen, Plus, RotateCw, ScanBarcode, Search, StopCircle, X } from 'lucide-react';
 import { EXPANDED_STORE_CATALOG, STORAGE_LOCATIONS } from '../lib/catalogs';
-import { DEFAULT_STORES, INVENTORY_CATEGORIES, detectContainerKind, resolveIngredientIconKey } from '../lib/domain';
+import {
+  DEFAULT_STORES,
+  INVENTORY_CATEGORIES,
+  detectContainerKind,
+  formatExpiryLabel,
+  resolveIngredientIconKey,
+} from '../lib/domain';
 import {
   buildPortraitCameraConstraints,
   getRotatedVideoClass,
@@ -12,7 +18,14 @@ import {
   snapshotVideoToCanvas,
 } from '../lib/imageOrientation';
 import { formatPhotoSourceLabel, normalizeEan, readFileAsDataUrl } from '../lib/localCatalog';
-import type { BarcodeLookupResult, InventoryCategory, QuarterTurn, StorageLocation } from '../lib/types';
+import { computeStockMetrics } from '../lib/stock';
+import type {
+  BarcodeLookupResult,
+  InventoryCategory,
+  InventoryItem,
+  QuarterTurn,
+  StorageLocation,
+} from '../lib/types';
 import { ProductGlyph } from './ProductGlyph';
 
 interface BarcodeDetectorLike {
@@ -33,6 +46,8 @@ export interface BarcodeConfirmPayload {
   imageUrl: string;
   imageSource: string;
   uploadedFile: File | null;
+  quickAction?: 'add' | 'consume_one' | 'open_pack';
+  existingItemId?: string;
 }
 
 interface BarcodeScannerModalProps {
@@ -42,6 +57,7 @@ interface BarcodeScannerModalProps {
   /** Live camera & capture buttons are enabled exclusively in phone mode. */
   allowCamera?: boolean;
   selectedStores?: string[];
+  inventoryItems?: InventoryItem[];
   initialEan?: string;
   initialItemName?: string;
   onClose: () => void;
@@ -69,6 +85,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   serverMode,
   allowCamera = true,
   selectedStores = DEFAULT_STORES,
+  inventoryItems = [],
   initialEan = '',
   initialItemName = '',
   onClose,
@@ -109,6 +126,26 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     () => Array.from(new Set([...selectedStores, ...EXPANDED_STORE_CATALOG])),
     [selectedStores]
   );
+
+  const matchedInventoryItem = useMemo(() => {
+    if (mode !== 'add' || inventoryItems.length === 0) return null;
+    const cleanEan = normalizeEan(result?.ean || eanInput);
+    if (cleanEan) {
+      const byBarcode = inventoryItems.find((it) => normalizeEan(it.barcode ?? '') === cleanEan);
+      if (byBarcode) return byBarcode;
+    }
+    const qName = (name || result?.name || '').trim().toLowerCase();
+    if (qName.length >= 3) {
+      return (
+        inventoryItems.find((it) => it.name.trim().toLowerCase() === qName) ??
+        inventoryItems.find(
+          (it) => it.name.trim().toLowerCase().includes(qName) || qName.includes(it.name.trim().toLowerCase())
+        ) ??
+        null
+      );
+    }
+    return null;
+  }, [mode, inventoryItems, result, eanInput, name]);
 
   const isSecure = typeof window === 'undefined' ? true : window.isSecureContext;
 
@@ -382,15 +419,14 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     }
   }
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  async function submitWithAction(quickAction: 'add' | 'consume_one' | 'open_pack' = 'add') {
     const cleanName = name.trim();
     const cleanEan = normalizeEan(eanInput);
-    if (!cleanEan) {
+    if (quickAction === 'add' && !cleanEan) {
       setSaveError('Bitte zuerst einen gültigen EAN-Barcode (8–14 Ziffern) prüfen.');
       return;
     }
-    if (mode === 'add' && !cleanName) {
+    if (quickAction === 'add' && mode === 'add' && !cleanName) {
       setSaveError('Bitte einen Produktnamen eingeben.');
       return;
     }
@@ -399,7 +435,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     try {
       await onConfirm({
         ean: cleanEan,
-        name: cleanName || initialItemName,
+        name: cleanName || matchedInventoryItem?.name || initialItemName,
         brand: brand.trim(),
         quantityLabel: quantityLabel.trim(),
         category,
@@ -409,6 +445,8 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
         imageUrl: result?.rawImagePath || imageUrl,
         imageSource,
         uploadedFile,
+        quickAction,
+        existingItemId: matchedInventoryItem?.id,
       });
       stopCamera();
       onClose();
@@ -417,6 +455,11 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     } finally {
       setSaving(false);
     }
+  }
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    await submitWithAction('add');
   }
 
   if (!open) return null;
@@ -664,6 +707,56 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                   </div>
                 </div>
               </div>
+
+              {mode === 'add' && matchedInventoryItem && (
+                <div className="rounded-xl bg-[#161119] border border-[#C94B82]/35 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-[#F5EFF3] truncate">
+                        Bereits im Vorrat: {matchedInventoryItem.name}
+                      </p>
+                      <p className="text-[11px] text-[#A896A3] tabular-nums">
+                        {(() => {
+                          const m = computeStockMetrics(matchedInventoryItem);
+                          const todayIso = new Date().toISOString().slice(0, 10);
+                          const exp = formatExpiryLabel(m.effectiveExpiry || matchedInventoryItem.expiresAt, todayIso);
+                          const openTxt = m.openCount > 0 ? ` · ${m.openCount} angebrochen` : '';
+                          return `${m.compactLabel}${openTxt} · ${exp.text}`;
+                        })()}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void submitWithAction('consume_one')}
+                      className="min-h-[44px] px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#E66A6A]/60 text-xs font-medium text-[#F5EFF3] inline-flex items-center justify-center gap-1 disabled:opacity-60"
+                    >
+                      <Minus className="w-3.5 h-3.5 text-[#E66A6A]" />
+                      <span>Verbrauchen</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void submitWithAction('open_pack')}
+                      className="min-h-[44px] px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#E4B45C]/60 text-xs font-medium text-[#F5EFF3] inline-flex items-center justify-center gap-1 disabled:opacity-60"
+                    >
+                      <PackageOpen className="w-3.5 h-3.5 text-[#E4B45C]" />
+                      <span>Anbruch</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void submitWithAction('add')}
+                      className="min-h-[44px] px-2.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-1 disabled:opacity-60"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>+1 Einlagern</span>
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="sm:col-span-2">

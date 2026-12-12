@@ -377,9 +377,17 @@ export const api = {
     }),
   deletePlannedRecipe: (id: string) =>
     requestJson<{ ok: boolean }>(`/api/planned-recipes/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  markRecipeCooked: (id: string) =>
+  markRecipeCooked: (
+    id: string,
+    opts?: {
+      servingsScale?: number;
+      leftoverPortions?: number;
+      leftoverStorage?: 'fridge' | 'freezer';
+    }
+  ) =>
     requestJson<{ ok: boolean; deducted: string[] }>(`/api/planned-recipes/${encodeURIComponent(id)}/cooked`, {
       method: 'POST',
+      body: JSON.stringify(opts ?? {}),
     }),
 
   // Location & Image Enrichment

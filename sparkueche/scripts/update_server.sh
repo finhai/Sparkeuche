@@ -25,7 +25,17 @@ fi
 REPO_PARENT="$(cd "${ROOT}/.." && pwd)"
 if [[ -f "${REPO_PARENT}/package.json" ]] && command -v npm >/dev/null 2>&1; then
   echo "[3/4] Frontend aktualisieren (npm run build:server) …"
-  (cd "${REPO_PARENT}" && npm run build:server)
+  (
+    cd "${REPO_PARENT}"
+    if [[ ! -d node_modules ]] || [[ ! -x node_modules/.bin/vite ]]; then
+      if [[ -f package-lock.json ]]; then
+        npm ci --legacy-peer-deps
+      else
+        npm install --no-package-lock --legacy-peer-deps
+      fi
+    fi
+    npm run build:server
+  )
 else
   echo "[3/4] Verwende vorhandenes frontend_dist …"
 fi

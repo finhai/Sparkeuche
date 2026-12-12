@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { Download, Share, Smartphone, WifiOff, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Download, RefreshCw, Share, Smartphone, WifiOff, X } from 'lucide-react';
+import { subscribeOfflineQueue } from '../lib/offlineQueue';
 import { useOnlineStatus, usePWAInstall } from '../lib/pwa';
 
 interface PWAInstallButtonProps {
@@ -135,16 +136,45 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
 
 export const OfflineIndicator: React.FC = () => {
   const isOnline = useOnlineStatus();
+  const [queueSnap, setQueueSnap] = useState<{ count: number; syncing: boolean }>({
+    count: 0,
+    syncing: false,
+  });
 
-  if (isOnline) return null;
+  useEffect(() => subscribeOfflineQueue(setQueueSnap), []);
+
+  if (isOnline && queueSnap.count === 0 && !queueSnap.syncing) {
+    return null;
+  }
 
   return (
     <div
       role="status"
-      className="fixed bottom-16 sm:bottom-4 left-4 z-50 flex items-center gap-2 rounded-xl border border-[#E4B45C]/40 bg-[#1D1620] px-3.5 py-2 text-xs font-medium text-[#F0CE86] shadow-lg"
+      className={`fixed bottom-16 sm:bottom-4 left-4 z-50 flex items-center gap-2 rounded-xl border bg-[#1D1620] px-3.5 py-2 text-xs font-medium shadow-lg tabular-nums ${
+        !isOnline
+          ? 'border-[#E4B45C]/40 text-[#F0CE86]'
+          : 'border-[#6EC494]/40 text-[#6EC494]'
+      }`}
     >
-      <WifiOff className="w-3.5 h-3.5 text-[#E4B45C]" />
-      <span>Offline-Modus — lokale Daten aktiv</span>
+      {!isOnline ? (
+        <>
+          <WifiOff className="w-3.5 h-3.5 text-[#E4B45C]" />
+          <span>
+            {queueSnap.count > 0
+              ? `Offline — ${queueSnap.count} Änderung(en) vorgemerkt`
+              : 'Offline-Modus — lokale Änderungen werden gemerkt'}
+          </span>
+        </>
+      ) : (
+        <>
+          <RefreshCw className={`w-3.5 h-3.5 text-[#6EC494] ${queueSnap.syncing ? 'animate-spin' : ''}`} />
+          <span>
+            {queueSnap.syncing
+              ? `Synchronisiere ${queueSnap.count} Änderung(en) …`
+              : `${queueSnap.count} Änderung(en) werden übertragen`}
+          </span>
+        </>
+      )}
     </div>
   );
 };

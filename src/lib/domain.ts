@@ -1622,53 +1622,185 @@ export interface NormalizedUnitPrice {
 const UNIT_QTY_RE =
   /(?:(\d+)\s*[x×]\s*)?(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l|liter|wl|waschladungen|tabs?|rollen?|stück|stk\.?)\b/i;
 
+const BASE_PRICE_EQ_RE =
+  /(?:(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l|liter|wl|tab|rolle|stück|stk\.?)\s*=\s*)?(\d+(?:[.,]\d+)?)\s*€(?:\s*\/\s*(\d+(?:[.,]\d+)?)?\s*(kg|g|ml|l|liter|wl|tab|rolle|stück|stk\.?))?/i;
+
 export function computeNormalizedUnitPrice(
   price: number,
   unit = '',
-  product = ''
+  product = '',
+  existingBasePrice = ''
 ): NormalizedUnitPrice | null {
-  if (!Number.isFinite(price) || price <= 0) return null;
-  const match = `${unit} ${product}`.match(UNIT_QTY_RE);
-  if (!match) return null;
-  const mult = match[1] ? Math.max(1, Number.parseInt(match[1], 10)) : 1;
-  const qty = Number.parseFloat(match[2].replace(',', '.')) * mult;
-  if (!Number.isFinite(qty) || qty <= 0) return null;
-  const u = match[3].toLowerCase().replace(/\.$/, '');
   const fmt = (val: number, suffix: string) => `${val.toFixed(2).replace('.', ',')} ${suffix}`;
 
-  if (u === 'g') {
-    const v = price / (qty / 1000);
-    return { value: Math.round(v * 100) / 100, label: fmt(v, '€/kg'), kind: 'kg' };
+  if (Number.isFinite(price) && price > 0) {
+    const match = `${unit} ${product}`.match(UNIT_QTY_RE);
+    if (match) {
+      const mult = match[1] ? Math.max(1, Number.parseInt(match[1], 10)) : 1;
+      const qty = Number.parseFloat(match[2].replace(',', '.')) * mult;
+      if (Number.isFinite(qty) && qty > 0) {
+        const u = match[3].toLowerCase().replace(/\.$/, '');
+        if (u === 'g') {
+          const v = price / (qty / 1000);
+          return { value: Math.round(v * 100) / 100, label: fmt(v, '€/kg'), kind: 'kg' };
+        }
+        if (u === 'kg') {
+          const v = price / qty;
+          return { value: Math.round(v * 100) / 100, label: fmt(v, '€/kg'), kind: 'kg' };
+        }
+        if (u === 'ml') {
+          const v = price / (qty / 1000);
+          return { value: Math.round(v * 100) / 100, label: fmt(v, '€/l'), kind: 'l' };
+        }
+        if (u === 'l' || u === 'liter') {
+          const v = price / qty;
+          return { value: Math.round(v * 100) / 100, label: fmt(v, '€/l'), kind: 'l' };
+        }
+        if (u === 'wl' || u === 'waschladungen') {
+          const v = price / qty;
+          return { value: Math.round(v * 100) / 100, label: fmt(v, '€/WL'), kind: 'wl' };
+        }
+        if ((u === 'tab' || u === 'tabs') && qty >= 2) {
+          const v = price / qty;
+          return { value: Math.round(v * 100) / 100, label: fmt(v, '€/Tab'), kind: 'tab' };
+        }
+        if ((u === 'rolle' || u === 'rollen') && qty >= 2) {
+          const v = price / qty;
+          return { value: Math.round(v * 100) / 100, label: fmt(v, '€/Rolle'), kind: 'rolle' };
+        }
+        if ((u === 'stück' || u === 'stk') && qty >= 2) {
+          const v = price / qty;
+          return { value: Math.round(v * 100) / 100, label: fmt(v, '€/Stk.'), kind: 'stk' };
+        }
+      }
+    }
   }
-  if (u === 'kg') {
-    const v = price / qty;
-    return { value: Math.round(v * 100) / 100, label: fmt(v, '€/kg'), kind: 'kg' };
-  }
-  if (u === 'ml') {
-    const v = price / (qty / 1000);
-    return { value: Math.round(v * 100) / 100, label: fmt(v, '€/l'), kind: 'l' };
-  }
-  if (u === 'l' || u === 'liter') {
-    const v = price / qty;
-    return { value: Math.round(v * 100) / 100, label: fmt(v, '€/l'), kind: 'l' };
-  }
-  if (u === 'wl' || u === 'waschladungen') {
-    const v = price / qty;
-    return { value: Math.round(v * 100) / 100, label: fmt(v, '€/WL'), kind: 'wl' };
-  }
-  if ((u === 'tab' || u === 'tabs') && qty >= 2) {
-    const v = price / qty;
-    return { value: Math.round(v * 100) / 100, label: fmt(v, '€/Tab'), kind: 'tab' };
-  }
-  if ((u === 'rolle' || u === 'rollen') && qty >= 2) {
-    const v = price / qty;
-    return { value: Math.round(v * 100) / 100, label: fmt(v, '€/Rolle'), kind: 'rolle' };
-  }
-  if ((u === 'stück' || u === 'stk') && qty >= 2) {
-    const v = price / qty;
-    return { value: Math.round(v * 100) / 100, label: fmt(v, '€/Stk.'), kind: 'stk' };
+
+  const bp = existingBasePrice.trim();
+  if (bp) {
+    const m = bp.match(BASE_PRICE_EQ_RE);
+    if (m) {
+      const eur = Number.parseFloat((m[3] || '').replace(',', '.'));
+      const rawUnit = (m[5] || m[2] || '').toLowerCase().replace(/\.$/, '');
+      const rawRefQty = m[4] || m[1] || '1';
+      const refQty = Number.parseFloat(rawRefQty.replace(',', '.')) || 1;
+      if (Number.isFinite(eur) && eur > 0 && rawUnit && refQty > 0) {
+        if (rawUnit === 'g') {
+          const v = (eur / refQty) * 1000;
+          return { value: Math.round(v * 100) / 100, label: fmt(v, '€/kg'), kind: 'kg' };
+        }
+        if (rawUnit === 'kg') {
+          const v = eur / refQty;
+          return { value: Math.round(v * 100) / 100, label: fmt(v, '€/kg'), kind: 'kg' };
+        }
+        if (rawUnit === 'ml') {
+          const v = (eur / refQty) * 1000;
+          return { value: Math.round(v * 100) / 100, label: fmt(v, '€/l'), kind: 'l' };
+        }
+        if (rawUnit === 'l' || rawUnit === 'liter') {
+          const v = eur / refQty;
+          return { value: Math.round(v * 100) / 100, label: fmt(v, '€/l'), kind: 'l' };
+        }
+        if (rawUnit === 'wl') {
+          const v = eur / refQty;
+          return { value: Math.round(v * 100) / 100, label: fmt(v, '€/WL'), kind: 'wl' };
+        }
+        if (rawUnit === 'tab') {
+          const v = eur / refQty;
+          return { value: Math.round(v * 100) / 100, label: fmt(v, '€/Tab'), kind: 'tab' };
+        }
+        if (rawUnit === 'rolle') {
+          const v = eur / refQty;
+          return { value: Math.round(v * 100) / 100, label: fmt(v, '€/Rolle'), kind: 'rolle' };
+        }
+        if (rawUnit === 'stück' || rawUnit === 'stk') {
+          const v = eur / refQty;
+          return { value: Math.round(v * 100) / 100, label: fmt(v, '€/Stk.'), kind: 'stk' };
+        }
+      }
+    }
   }
   return null;
+}
+
+const OFFER_NOISE_WORDS = new Set([
+  'bio',
+  'xxl',
+  'aktion',
+  'versch',
+  'sorten',
+  'original',
+  'fresh',
+  'frisch',
+  'fein',
+  'extra',
+  'classic',
+  'klassik',
+  'premium',
+  'ja',
+  'rewe',
+  'beste',
+  'wahl',
+  'edeka',
+  'gut',
+  'günstig',
+  'kclassic',
+  'milbona',
+  'milsani',
+  'alnatura',
+  'demeter',
+]);
+
+export function parseComparableOfferKey(product: string): string {
+  const cleaned = product
+    .toLowerCase()
+    .replace(/\b(?:\d+\s*[x×]\s*)?\d+(?:[.,]\d+)?\s*(?:kg|g|ml|l|liter|wl|tabs?|rollen?|stück|stk\.?)\b/gi, ' ')
+    .replace(/[^a-zäöüß0-9\s]/g, ' ');
+  const tokens = cleaned
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 3 && !OFFER_NOISE_WORDS.has(t) && !/^\d+$/.test(t));
+  if (tokens.length === 0) return '';
+  return tokens.slice(-2).sort().join('_');
+}
+
+function formatScaledNumberDe(val: number): string {
+  if (!Number.isFinite(val) || val <= 0) return '0';
+  if (val >= 10) return String(Math.round(val));
+  const rounded = Math.round(val * 4) / 4;
+  if (Math.abs(rounded - Math.round(rounded)) < 0.01) {
+    return String(Math.round(rounded));
+  }
+  const oneDec = Math.round(val * 10) / 10;
+  return oneDec.toFixed(1).replace(/\.0$/, '').replace('.', ',');
+}
+
+export function scaleIngredientAmount(amountStr: string, ratio: number): string {
+  const raw = amountStr.trim();
+  if (!raw || !Number.isFinite(ratio) || Math.abs(ratio - 1) < 0.01) {
+    return raw;
+  }
+  const normalized = raw
+    .replace(/½/g, '0.5')
+    .replace(/¼/g, '0.25')
+    .replace(/¾/g, '0.75')
+    .replace(/⅓/g, '0.33')
+    .replace(/⅔/g, '0.67');
+
+  const fracMatch = normalized.match(/^(\d+)\s*\/\s*(\d+)(.*)$/);
+  if (fracMatch) {
+    const num = Number.parseFloat(fracMatch[1]);
+    const den = Number.parseFloat(fracMatch[2]);
+    if (den > 0) {
+      return `${formatScaledNumberDe((num / den) * ratio)}${fracMatch[3]}`;
+    }
+  }
+
+  return normalized.replace(/\d+(?:[.,]\d+)?/g, (numToken) => {
+    const parsed = Number.parseFloat(numToken.replace(',', '.'));
+    if (!Number.isFinite(parsed) || parsed <= 0) return numToken;
+    return formatScaledNumberDe(parsed * ratio);
+  });
 }
 
 export interface CheaperOfferMatch {

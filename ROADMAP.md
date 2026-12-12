@@ -65,12 +65,13 @@ Fortschritt wird direkt per Checkbox gepflegt und bei jedem Release aktualisiert
 ## Phase 2 — Mobile- & PWA-Ausbau (`v2.3`)
 
 - [x] Feste **untere Navigationsleiste** auf Smartphones (`Kamera`, `Vorrat`, `Einkauf`, `Kochen`, `Mehr` in `MobileView`)
-- [x] **Offline-Modus & PWA-Installation** (Workbox Service Worker + lokaler Speicher + In-App-Installationsdialog + Offline-Banner)
-- [x] **Kamera-Barcode-Scanner** (`BarcodeScannerModal` via `@zxing/browser` direkt im Browser) mit Abgleich gegen OpenFoodFacts DE & automatischer Befüllung von Name, Marke, Menge und Foto
+- [x] **Offline-Modus, Supermarkt-Queue & PWA-Installation** (Workbox Service Worker + persistente Offline-Schreibwarteschlange für Einkaufsliste & Vorrat inkl. automatischem Re-Sync + In-App-Installationsdialog + Offline-Banner)
+- [x] **Kamera-Barcode-Scanner** (`BarcodeScannerModal` via `@zxing/browser` direkt im Browser, manuell per Button statt Auto-Start) mit Abgleich gegen OpenFoodFacts DE & **Vorrats-Schnellaktionen** (`Verbrauchen -1`, `Anbruch`, `+1 Einlagern`) bei bereits bekannten Artikeln
 - [x] **Mehr-Foto-Aufnahme** über die Rückkamera mit clientseitiger Komprimierung (`imageOrientation.ts` + Multi-Shot-Tray in `MobileView`)
 - [x] **Wake Lock** im Koch-Modus (`CookingTab` & `MobileView` via Screen Wake Lock API), damit das Handy-Display beim Kochen nicht ausgeht
 - [x] **PWA-Schnellaktionen (App-Shortcuts)** für „Einkaufsliste“, „Bon scannen“, „Koch-Modus“ und „Kalender“
 - [x] Pull-to-Refresh und feinere Touch-Ziele (`≥ 44 px`) für einhändige Bedienung
+- [x] **Portions-Skalierer & automatische Batch-Reste**: `1–8 Portionen` direkt auf Reste-Retter-Rezeptkarten, im aktiven Koch-Modus und mobil skalieren sowie übrige Portionen beim Abhaken als Vollgericht-Komponente (`Kühlschrank` 3 T. / `Gefrierfach` 60 T.) im Batch-Kalender sichern
 
 ---
 
@@ -100,8 +101,9 @@ Fortschritt wird direkt per Checkbox gepflegt und bei jedem Release aktualisiert
 
 ## Phase 3.6 — Verknüpfte Geräte & einfacher Geräte-Kalender (`v2.5`)
 
-- [x] **Spotify-ähnliche „Verknüpfte Geräte“ & Live-Sync**: Echtzeit-Haushaltssynchronisation über Google-Anmeldung, 6-stelligen Kopplungscode & QR-Code (`?pair=...`), Live-Präsenz aller Geräte, Umbenennen/Trennen sowie 1-Klick **Tab-Handoff** („Einkaufsliste ans Handy senden“ / „Tab auf anderem Gerät öffnen“)
+- [x] **Geräte-übergreifende Echtzeit-Synchronisation (SSE + Tab-Handoff)**: Server-Sent-Events-Stream (`GET /api/events`) auf dem Heimserver sowie optionaler Cloud-/Kopplungs-Abgleich (`6-stelliger Code` & QR-Code `?pair=...`, Live-Präsenz, Umbenennen/Trennen, 1-Klick **Tab-Handoff** ans Handy)
 - [x] **Vereinfachte Kalender-Übernahme auf Geräte**: Zielgeräte-Assistent (`iPhone/iPad`, `Android`, `Google Kalender`, `Mac/Outlook`), Bereichsfilter (`Alle`, `Nur Kochen & Batch`, `Nur Einkauf & Auftauen`), natives Direkt-Teilen (`.ics` via Web Share API), 1-Klick Google-Kalender-Termine und QR-Code-Übergabe aufs Handy
+- [x] **Normalisierter Grundpreis-Vergleich (`€/kg`, `€/l`, `€/WL`, `€/Stk.`)**: Parsing deutscher Grundpreis-Angaben in **Angebote** & **Wochenplan** inkl. Markierung `Bester Grundpreis` bei vergleichbaren Produkten
 
 ---
 
@@ -109,7 +111,7 @@ Fortschritt wird direkt per Checkbox gepflegt und bei jedem Release aktualisiert
 
 - [x] Kurzanleitung & Setup-Vorlage für **WireGuard oder Tailscale** direkt in **7. Einstellungen** (sicherer Zugriff unterwegs im Supermarkt, ohne öffentliche Ports am Router zu öffnen)
 - [x] **Backup-Download & SHA-256-Integritätsprüfung** direkt in **7. Einstellungen** (inkl. Anzeige des letzten Backup-Laufs & Prüfsummen-Verifikation)
-- [x] **Automatisiertes Update- & Migrations-Skript** mit Vorab-WAL-Backup, Frontend-Build (`npm run build:server`), Prüflauf und `deploy_server.sh` (`scripts/migrate_to_local_server.sh` & `sparkueche/scripts/update_server.sh`)
+- [x] **Automatisiertes Update- & Migrations-Skript** mit Vorab-WAL-Backup, automatischer Node-Installation (`--no-package-lock --legacy-peer-deps`), Frontend-Build (`npm run build:server`), Prüflauf (`ruff` + `pytest`), SQLite-Backup-Schutz (`*.db*` / `*.bak-*`) und `deploy_server.sh` (`scripts/migrate_to_local_server.sh`, `sparkueche/scripts/update_server.sh` & `MIGRATION.md`)
 - [x] Konfigurierbare **Ablauf- & Auftau-Benachrichtigungen** (lokale Browser-Push-Benachrichtigungen mit Vorlaufzeit & Test-Versand in **7. Einstellungen** & mobil unter **Mehr**)
 - [x] **Systemgesteuerte FIFO-LLM-Warteschlange & automatische Produktfoto-Zuordnung** (volle lokale LLM-Leistung ohne manuelle Budget-/Thread-Regler sowie automatische Foto-Auswahl über 78 Studio-Fotos, Katalog & OpenFoodFacts DE)
 - [ ] Optionaler **Dual-LLM-RAM/VRAM-Betrieb** (kleines RAM-Modell parallel für schnelle Kategorisierung/JSON-Bereinigung, VRAM für Vision & Rezepte — strikt konfigurierbar nach freiem Arbeitsspeicher)
