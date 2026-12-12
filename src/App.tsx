@@ -1934,6 +1934,29 @@ export default function App() {
     [state.budgetLimits, cookingSpentCurrent, activeMonth, todayIso]
   );
 
+  const weekPlanChatContext = useMemo<WeekPlanChatContextInput>(
+    () => ({
+      todayIso,
+      mealPlan: state.mealPlan,
+      inventory: state.inventory,
+      offers: state.offers,
+      preferences: state.preferences,
+      excludedRules: state.excludedRules,
+      calendarDays: state.calendarDays,
+      cookedComponents: state.cookedComponents,
+    }),
+    [
+      todayIso,
+      state.mealPlan,
+      state.inventory,
+      state.offers,
+      state.preferences,
+      state.excludedRules,
+      state.calendarDays,
+      state.cookedComponents,
+    ]
+  );
+
   const activePlanned =
     state.plannedRecipes.find((p) => p.id === state.activeCookRecipeId) ??
     state.plannedRecipes[0] ??
@@ -2370,29 +2393,6 @@ export default function App() {
   const allowExternalAutoLookup =
     !state.preferences.privacy?.localOnlyStrict &&
     !state.preferences.privacy?.excludeExternalImageEnrichment;
-
-  const weekPlanChatContext = useMemo<WeekPlanChatContextInput>(
-    () => ({
-      todayIso,
-      mealPlan: state.mealPlan,
-      inventory: state.inventory,
-      offers: state.offers,
-      preferences: state.preferences,
-      excludedRules: state.excludedRules,
-      calendarDays: state.calendarDays,
-      cookedComponents: state.cookedComponents,
-    }),
-    [
-      todayIso,
-      state.mealPlan,
-      state.inventory,
-      state.offers,
-      state.preferences,
-      state.excludedRules,
-      state.calendarDays,
-      state.cookedComponents,
-    ]
-  );
 
   function handleAppendWeekPlanChat(nextMsgs: MealPlanChatMessage[]) {
     if (nextMsgs.length === 0) return;
