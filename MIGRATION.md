@@ -1,125 +1,202 @@
-# SparKüche — Git- & Heimserver-Migrationsanleitung (`sparkueche.local`)
+# SparKüche — Migrations- & Update-Anleitung (Server mit direktem Git-Zugriff)
 
-Diese Anleitung beschreibt den sauberen Ablauf, um Änderungen aus deinem lokalen Git-Repository (`finhai/Sparkeuche`) auf deinen Heimserver (`~/Sparkueche`, erreichbar unter `https://sparkueche.local`) zu übertragen — **ohne** Datenbank, `.env`, hochgeladene Bilder oder `.venv` zu überschreiben.
+Diese Anleitung beschreibt den **fehlerfreien Ablauf auf dem Heimserver** (`sparkueche.local` / `192.168.2.38`), wenn der Server **direkten Git-Zugriff** auf `finhai/Sparkeuche` hat.
 
 ---
 
-## 1. Änderungen lokal ins Git-Repository übernehmen & pushen
+## Wichtig vorab: Warum es ZWEI Verzeichnisse gibt
 
-> **Hinweis:** Innerhalb von AI Studio gibt es kein `.git`-Verzeichnis. Exportiere oder übernehme die aktualisierten Projektdateien zuerst in dein lokales Arbeitsverzeichnis (z. B. `~/Sparkueche-src`) und prüfe mit `git status`, dass keine sensiblen Laufzeitdaten verfolgt werden.
+Im Git-Repository `finhai/Sparkeuche` liegt das **React/Vite-Frontend im Stammordner** (`package.json`, `src/`), während der **Python-Server im Unterordner `sparkueche/`** liegt (`sparkueche/server_app.py`, `sparkueche/deploy_configs/...`).
 
+Die Systemdienste (`systemd`, `Caddy`, `Backup-Timer`) erwarten das Laufzeitverzeichnis jedoch direkt unter `/home/faule/Sparkueche` (d. h. `/home/faule/Sparkueche/server_app.py`, **nicht** `/home/faule/Sparkueche/sparkueche/server_app.py`).
+
+| Verzeichnis | Zweck | Darf überschrieben / gepullt werden? |
+| :--- | :--- | :--- |
+| **`~/Sparkueche-src`** | Sauberer Git-Klon von `finhai/Sparkeuche` (Build-Quelle) | **Ja** (`git pull`, `npm run build:server`) |
+| **`~/Sparkueche`** (`/home/faule/Sparkueche`) | Geschütztes Laufzeitverzeichnis für `systemd`, `.venv`, `.env`, `spar_kueche.db`, `data/` | **Nur per Migrations-Skript** (schützt DB, `.env`, `.venv`, `data/`) |
+
+> **Wichtig:** Klon das Git-Repository **niemals direkt nach `~/Sparkueche`**, sondern immer nach `~/Sparkueche-src`. Falls das früher schon passiert ist, findest du weiter unten unter *„Fehlerbehebung → Fall 1“* die sichere Trennung ohne Datenverlust.
+
+---
+
+## 1. Voraussetzungen auf dem Server (einmalig prüfen)
+
+Auf dem Server (`faule@sparkueche.local`) werden benötigt:
+- **Git** mit Zugriff auf `finhai/Sparkeuche` (SSH-Key oder GitHub-Token)
+- **Node.js ≥ 20 & npm** (für den React-PWA-Build)
+- **Python 3.12 & `python3-venv`** (`sudo apt install -y python3-venv rsync`)
+- **`sudo`-Rechte** für `systemd`, `caddy` und `/var/www/sparkueche-pwa`
+
+Kurzprüfung per SSH auf dem Server:
 ```bash
-cd ~/Sparkueche-src
-git status
-
-# Sicherheits-Check: .env, *.db*, data/ und node_modules dürfen NICHT im Commit landen
-git add -A
-git status
-git commit -m "feat: offline supermarket queue, SSE live sync, barcode quick actions, unit-price comparison, portion scaler & migration fix"
-git push origin main
+node -v && npm -v && python3 --version && rsync --version | head -n 1
 ```
 
 ---
 
-## 2. Empfohlenes Update auf dem Heimserver (Sauber-Sync via `~/Sparkueche-src`)
+## 2. Erstmalige Einrichtung des Git-Klons auf dem Server
 
-Auf dem Heimserver bleibt `~/Sparkueche` dein geschütztes Laufzeitverzeichnis, während `~/Sparkueche-src` der saubere Git-Klon ist.
+*(Überspringe diesen Abschnitt, wenn `~/Sparkueche-src` bereits existiert.)*
 
-### Schritt 1 — Neuesten Stand holen
+### Schritt A — GitHub-Zugriff testen & klonen
+Falls du per SSH-Deploy-Key oder eigenem SSH-Key auf ein privates Repo zugreifst:
 ```bash
-cd ~/Sparkueche-src
-git pull --ff-only origin main
+ssh -T git@github.com
+# Erwartet: "Hi <user>! You've successfully authenticated..."
+```
+*(Bei einem neuen Server ohne SSH-Key: `ssh-keygen -t ed25519 -C "sparkueche-server"`, öffentlichen Schlüssel `~/.ssh/id_ed25519.pub` in GitHub unter **Repo → Settings → Deploy keys** eintragen.)*
+
+Danach sauber nach `~/Sparkueche-src` klonen:
+```bash
+git clone git@github.com:finhai/Sparkeuche.git ~/Sparkueche-src
+# Falls HTTPS statt SSH genutzt wird:
+# git clone https://github.com/finhai/Sparkeuche.git ~/Sparkueche-src
 ```
 
-*(Falls `~/Sparkueche-src` noch nicht existiert: `git clone https://github.com/finhai/Sparkeuche.git ~/Sparkueche-src`)*
+### Schritt B — Bestehende Live-Daten prüfen & erste Migration starten
+Falls `/home/faule/Sparkueche` bereits läuft (`spar_kueche.db`, `.env`, `data/`), bleiben diese Dateien beim Sync **vollständig erhalten**, und es wird vorab automatisch ein konsistentes WAL-Backup nach `/home/faule/Sparkueche_backups/` angelegt:
 
-### Schritt 2 — Migration & Deployment starten
 ```bash
 cd ~/Sparkueche-src
-chmod +x ./scripts/migrate_to_local_server.sh
+chmod +x scripts/migrate_to_local_server.sh sparkueche/scripts/*.sh sparkueche/.githooks/pre-commit
 ./scripts/migrate_to_local_server.sh
 ```
 
-**Was das Skript automatisch erledigt:**
-1. **Node-Abhängigkeiten & Frontend-Build:** Installiert fehlende Pakete automatisch mit `npm install --no-package-lock --legacy-peer-deps` (falls `package-lock.json` fehlt) bzw. `npm ci --legacy-peer-deps` und baut das React/PWA-Frontend direkt nach `sparkueche/frontend_dist`.
-2. **Vorab-WAL-Backup:** Erstellt vor jeder Änderung über `scripts/backup_db.py` ein konsistentes SQLite-WAL-Backup deiner bestehenden `spar_kueche.db`.
-3. **Geschützter Dateisync:** Synchronisiert Server-Code & `frontend_dist` nach `~/Sparkueche`. Ausdrücklich geschützt (`--exclude`) bleiben:
-   - `.env`, `.env.*`
-   - `.venv/`
-   - `spar_kueche.db*`, `*.db*`, `*.bak-*`, `*.sqlite*`
-   - `data/` (Bon- & Angebotsbilder)
-   - `*.crt`, `*.key`, `*.pem`
-4. **Python-Pakete & Prüfungen:** Aktualisiert `.venv`, führt `ruff check .` und `pytest -q` aus (`scripts/check.sh`).
-5. **Systemdienste & Caddy:** Installiert PWA-Assets nach `/var/www/sparkueche-pwa`, prüft `/etc/caddy/Caddyfile`, startet `sparkueche.service` neu und prüft `/api/health`.
-
-### Optional: Vom PC/Laptop direkt per SSH migrieren
+Falls `~/Sparkueche/.env` zum ersten Mal angelegt wurde, einmalig Werte prüfen (`chmod 600` ist bereits gesetzt):
 ```bash
-./scripts/migrate_to_local_server.sh faule@sparkueche.local
+nano ~/Sparkueche/.env
 ```
+
+*(Nur bei komplett neuer Server-Hardware ohne bestehende Ollama-Modelle: einmalig `cd ~/Sparkueche && ./deploy_configs/ollama/create_models.sh` und `./scripts/harden_host.sh` ausführen.)*
 
 ---
 
-## 3. Alternative: Direktes In-Place-Update in `~/Sparkueche`
+## 3. Standard-Update direkt auf dem Server (Alltag)
 
-Falls du `update_server.sh` direkt innerhalb einer vollständigen Struktur verwendest (inkl. `package.json` im Elternverzeichnis):
+Sobald neue Commits im Repository (`main`) liegen, reicht auf dem Server **ein einziger Befehl**:
 
 ```bash
-cd ~/Sparkueche
-chmod +x ./scripts/update_server.sh
-./scripts/update_server.sh
+cd ~/Sparkueche-src
+./scripts/migrate_to_local_server.sh --pull
 ```
+
+*(Alternativ explizit in zwei Schritten: `git pull --ff-only origin main && ./scripts/migrate_to_local_server.sh`.)*
+
+### Was `./scripts/migrate_to_local_server.sh --pull` automatisch erledigt:
+1. **`[0/5]` Git-Sync:** Prüft auf sauberes Arbeitsverzeichnis und führt `git pull --ff-only` aus.
+2. **`[1/5]` Frontend-Build:** Prüft einen Hash über `package.json` / `package-lock.json` — installiert neue npm-Pakete automatisch (auch wenn `node_modules` schon existiert!) und baut das React-PWA-Frontend nach `sparkueche/frontend_dist/`.
+3. **`[2/5]` Vorab-WAL-Backup:** Erstellt per `scripts/backup_db.py` ein konsistentes Online-Backup von `~/Sparkueche/spar_kueche.db` nach `/home/faule/Sparkueche_backups/`.
+4. **`[3/5]` Geschützter `rsync`:** Synchronisiert Server-Code & `frontend_dist` nach `/home/faule/Sparkueche/`. Ausdrücklich **ausgeschlossen (`--exclude`)** bleiben:
+   - `.env`, `.env.*`
+   - `.venv/`
+   - `spar_kueche.db*`, `*.db*`, `*.bak-*`, `*.sqlite*`
+   - `data/` (Bon-, Produkt- & Angebotsbilder)
+   - `*.crt`, `*.key`, `*.pem`, `.git/`
+5. **`[4/5]` Python-Umgebung:** Aktualisiert `.venv` inklusive `requirements.txt`, `ruff` und `pytest` und legt bei Bedarf `.env` aus `.env.example` an (`0600`).
+6. **`[5/5]` Tests, PWA & Neustart (`deploy_server.sh`):**
+   - Führt `ruff check .` und `pytest -q` aus.
+   - Synchronisiert `frontend_dist` + PWA-Manifest, Service Worker (`sw.js`, `workbox-*.js`) und Icons nach `/var/www/sparkueche-pwa/`.
+   - Validiert `/etc/caddy/Caddyfile`, lädt Caddy neu, aktualisiert `systemd`-Units/Timer, startet `sparkueche.service` neu und prüft `/api/health`.
 
 ---
 
 ## 4. Verifikation nach der Migration
 
-Prüfe nach dem Durchlauf kurz Dienste, API, Tests und Echtzeit-Stream:
-
 ```bash
 # 1) Dienste & Timer prüfen
-systemctl status sparkueche caddy --no-pager
+systemctl status sparkueche caddy ollama --no-pager
+systemctl list-timers 'sparkueche*' --no-pager
 
 # 2) Lokaler API-Healthcheck
 curl -fsS http://127.0.0.1:8502/api/health && echo ""
 
-# 3) Python-Testsuite manuell prüfen
-cd ~/Sparkueche && .venv/bin/pytest -q
+# 3) HTTPS & PWA über Caddy prüfen
+curl -fkI https://sparkueche.local/manifest.webmanifest | head -n 5
 
-# 4) Logs im Blick behalten (optional)
+# 4) Logs bei Bedarf prüfen
 journalctl -u sparkueche -n 50 --no-pager
 ```
 
 ---
 
-## 5. Rollback im Fehlerfall
+## 5. Bekannte Probleme & Fehlerbehebung
 
-Vor jeder Migration wird ein konsistentes Backup angelegt. Falls du auf den Stand vor dem Update zurückkehren musst:
+### Fall 1: Repo wurde versehentlich direkt nach `/home/faule/Sparkueche` geklont
+**Symptom:** `server_app.py` liegt unter `/home/faule/Sparkueche/sparkueche/server_app.py`, `systemd` findet sie nicht, oder `migrate_to_local_server.sh` meldet `Quell-Repository und Laufzeitverzeichnis sind identisch`.
 
+**Sichere Lösung (ohne Datenbank- oder Bilderverlust):**
 ```bash
-cd ~/Sparkueche
-sudo systemctl stop sparkueche
+sudo systemctl stop sparkueche || true
+mv /home/faule/Sparkueche /home/faule/Sparkueche-src
+mkdir -p /home/faule/Sparkueche
 
-# Aktuelle DB sichern und letztes Backup wiederherstellen
-ls -lh spar_kueche.db* data/backups/ 2>/dev/null || true
-# Beispiel für Wiederherstellung eines konkreten Backups:
-# cp spar_kueche.db spar_kueche.db.pre-rollback
-# rm -f spar_kueche.db-wal spar_kueche.db-shm
-# cp <PFAD_ZUM_BACKUP> spar_kueche.db && chmod 600 spar_kueche.db
+# Falls im alten Verzeichnis bereits DB, .env oder data/ lagen, herüberholen:
+for f in spar_kueche.db spar_kueche.db-wal spar_kueche.db-shm .env; do
+  [[ -e "/home/faule/Sparkueche-src/$f" ]] && mv "/home/faule/Sparkueche-src/$f" /home/faule/Sparkueche/
+  [[ -e "/home/faule/Sparkueche-src/sparkueche/$f" ]] && mv "/home/faule/Sparkueche-src/sparkueche/$f" /home/faule/Sparkueche/
+done
+[[ -d /home/faule/Sparkueche-src/sparkueche/data ]] && mv /home/faule/Sparkueche-src/sparkueche/data /home/faule/Sparkueche/
 
-sudo systemctl start sparkueche
+cd /home/faule/Sparkueche-src
+./scripts/migrate_to_local_server.sh
 ```
+
+### Fall 2: `git pull` bricht ab („local changes would be overwritten“ / `diverged branches`)
+Meist wurden auf dem Server Dateien berührt (z. B. `chmod` auf Skripte oder generierte Dateien):
+```bash
+cd ~/Sparkueche-src
+git status
+# Wenn auf dem Server keine eigenen Commits gewünscht sind:
+git fetch origin
+git reset --hard origin/main
+./scripts/migrate_to_local_server.sh
+```
+*(Laufzeitdaten in `~/Sparkueche/` wie DB, `.env` und `data/` werden von `git reset --hard` in `~/Sparkueche-src` **nicht** berührt.)*
+
+### Fall 3: `cp: cannot stat '.env.example': No such file or directory`
+**Ursache (behoben):** Früher fehlte `sparkueche/.env.example`, sodass `migrate_to_local_server.sh` bei frischen Installationen abbrach. Jetzt ist `sparkueche/.env.example` enthalten und das Skript hat zusätzlich einen Fallback.
+
+### Fall 4: `.venv/bin/ruff: No such file or directory` oder fehlendes `pytest`
+**Ursache (behoben):** `ruff` und `pytest` standen nicht in `requirements.txt`. Die Skripte installieren jetzt automatisch `ruff` und `pytest` mit in `.venv`. Falls du manuell prüfen möchtest:
+```bash
+cd ~/Sparkueche && .venv/bin/pip install ruff pytest && ./scripts/check.sh
+```
+
+### Fall 5: `npm run build:server` fehlt ein Paket nach `git pull`
+**Ursache (behoben):** Früher wurde `npm install` übersprungen, sobald `node_modules/` existierte. Jetzt prüft `migrate_to_local_server.sh` einen SHA-256-Hash auf `package.json` und installiert bei Änderungen automatisch nach. Manuell erzwingen:
+```bash
+cd ~/Sparkueche-src && rm -f node_modules/.sparkueche-deps.sha256 && ./scripts/migrate_to_local_server.sh
+```
+
+### Fall 6: `sudo` bricht beim Update ohne Passwort-Prompt ab
+`deploy_server.sh` ruft `sudo` für `systemd`, `caddy` und `/var/www/sparkueche-pwa` auf. Starte `./scripts/migrate_to_local_server.sh` in einer interaktiven SSH-Sitzung (Terminal) oder führe vorab `sudo -v` aus.
+
+### Fall 7: Alte PWA-Ansicht im Handy-Browser trotz Update
+`deploy_server.sh` kopiert jetzt auch `manifest.webmanifest`, `sw.js` und `workbox-*.js` aus `frontend_dist/` nach `/var/www/sparkueche-pwa/`. Falls ein Gerät noch den alten Service Worker cached: auf dem Smartphone die Seite einmal hart neu laden (oder PWA schließen und neu öffnen).
 
 ---
 
-## 6. Hinweis zu HTTPS, Handy-Zertifikatswarnung & späterem Launch
+## 6. Rollback im Fehlerfall
 
-### Warum zeigt das Handy beim lokalen Zugriff eine Zertifikatswarnung?
-Im Heimnetz läuft `https://sparkueche.local` über Caddy mit `tls internal` (eigene lokale Stammzertifizierungsstelle), weil öffentliche Let's-Encrypt-Zertifikate keine `.local`-Adressen im Heimnetz ausstellen dürfen.
+### A) Auf vorherigen Git-Commit zurückrollen
+```bash
+cd ~/Sparkueche-src
+git log -n 5 --oneline
+git checkout <VORHERIGER_COMMIT_HASH>
+./scripts/migrate_to_local_server.sh
+# Zurück auf main später mit: git checkout main
+```
 
-**Einmalige Lösung für eigene Smartphones im Heimnetz:**
-1. Auf dem Handy **`http://sparkueche.local/caddy-root.crt`** öffnen und herunterladen.
-2. **iOS/iPadOS:** *Einstellungen → Geladenes Profil* installieren, danach *Einstellungen → Allgemein → Info → Zertifikatsvertrauenseinstellungen* für die Caddy Root CA aktivieren.
-3. **Android:** *Einstellungen → Sicherheit → Verschlüsselung & Anmeldedaten → Zertifikat installieren → CA-Zertifikat*.
+### B) SQLite-Datenbank aus dem Vorab-Backup wiederherstellen
+Vor jedem Lauf von `migrate_to_local_server.sh` wird ein Backup unter `/home/faule/Sparkueche_backups/` angelegt:
+```bash
+ls -lht /home/faule/Sparkueche_backups/ | head -n 10
 
-### Ist das beim späteren öffentlichen Launch (Phase 5) noch ein Problem?
-**Nein.** Sobald SparKüche unter einer echten Domain (z. B. `app.deinedomain.de`) öffentlich betrieben wird, ersetzt Caddy `tls internal` automatisch durch reguläres **Let's Encrypt TLS**. Jeder Browser und jede PWA auf iOS/Android vertraut der Seite dann sofort **ohne Zertifikatsinstallation und ohne Warnmeldung** — ebenso entfällt beim Verknüpfen über dieselbe Domain jeder Zertifikats-Dialog.
+sudo systemctl stop sparkueche
+cd ~/Sparkueche
+cp spar_kueche.db spar_kueche.db.pre-rollback
+rm -f spar_kueche.db-wal spar_kueche.db-shm
+gzip -dc /home/faule/Sparkueche_backups/spar_kueche_<ZEITSTEMPEL>.db.gz > spar_kueche.db
+chmod 600 spar_kueche.db
+sudo systemctl start sparkueche
+```

@@ -37,9 +37,16 @@ fi
 echo "[3/7] PWA-Dateien nach /var/www/sparkueche-pwa synchronisieren …"
 sudo install -d -m 0755 /var/www/sparkueche-pwa
 sudo cp -f "${ROOT}/deploy_configs/pwa/"* /var/www/sparkueche-pwa/
-if [[ -f "${ROOT}/frontend_dist/pwa-192x192.png" ]]; then
-  sudo cp -f "${ROOT}/frontend_dist/"{pwa-192x192.png,pwa-512x512.png,pwa-maskable-512x512.png,apple-touch-icon.png,icon.svg} /var/www/sparkueche-pwa/ 2>/dev/null || true
-fi
+for pwa_file in manifest.webmanifest sw.js registerSW.js pwa-192x192.png pwa-512x512.png pwa-maskable-512x512.png apple-touch-icon.png icon.svg; do
+  if [[ -f "${ROOT}/frontend_dist/${pwa_file}" ]]; then
+    sudo cp -f "${ROOT}/frontend_dist/${pwa_file}" /var/www/sparkueche-pwa/
+  fi
+done
+for wb_file in "${ROOT}/frontend_dist/"workbox-*.js; do
+  if [[ -f "${wb_file}" ]]; then
+    sudo cp -f "${wb_file}" /var/www/sparkueche-pwa/
+  fi
+done
 sudo chmod 0644 /var/www/sparkueche-pwa/*
 
 echo "[4/7] systemd-Dienst & Timer installieren …"
