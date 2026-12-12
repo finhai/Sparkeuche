@@ -1,10 +1,12 @@
 import type {
   AldiRegion,
+  AppState,
   BudgetCategory,
   ExcludedRule,
   FillLevelTag,
   InventoryCategory,
   InventoryItem,
+  MealPlan,
   OfferCategory,
   PackagingKind,
   PhotoCandidate,
@@ -284,6 +286,17 @@ const KNOWN_BRANDS = [
   'beck\'s',
   'erdinger',
   'franziskaner',
+  'ruf',
+  'mondamin',
+  'go-tan',
+  'bamboo garden',
+  'edeka',
+  'rewe',
+  'aldi',
+  'lidl',
+  'kaufland',
+  'rossmann',
+  'dm',
 ];
 
 const PRIVATE_LABEL_PREFIXES = [
@@ -367,7 +380,7 @@ const CONTAINER_KEYWORDS: Record<KnownPackagingKind, string[]> = {
   can: ['dose', 'dosen', 'tin', 'can', 'canned', 'konserve', 'konserven', 'blechdose', 'ringpull'],
   jar: ['glas', 'gläser', 'glaeser', 'jar', 'schraubglas', 'einmachglas', 'weithalsglas'],
   bottle: ['flasche', 'flaschen', 'bottle', 'spender', 'pumpflasche', 'kanister'],
-  carton: ['tetrapak', 'tetra pak', 'karton', 'milchkarton', 'getränkekarton', 'getraenkekarton', 'schachtel', 'box'],
+  carton: ['tetrapak', 'tetra pak', 'tetrabrik', 'tetra brik', 'brik', 'combibloc', 'karton', 'milchkarton', 'getränkekarton', 'getraenkekarton', 'schachtel', 'box'],
   cup: ['becher', 'cup', 'tub', 'schale', 'wanne', 'tray'],
   bag: ['packung', 'pack', 'beutel', 'netz', 'tüte', 'tuete', 'bag', 'pouch', 'sack', 'standbeutel', 'nachfüllpack'],
   block: ['block', 'stück', 'stueck', 'tafel', 'laib', 'vakuum', 'riegel'],
@@ -651,14 +664,37 @@ const BRAND_CANONICAL_ALIASES: Record<string, string> = {
   'g&g': 'gut & günstig',
 };
 
-export function detectKnownBrands(text: string): string[] {
-  const low = (text || '')
+const STORE_BRAND_FAMILIES: ReadonlyArray<ReadonlyArray<string>> = [
+  ['gut & günstig', 'edeka', 'edeka bio'],
+  ['rewe beste wahl', 'rewe feine welt', 'rewe bio', 'ja!', 'rewe'],
+  ['best moments', 'san fabio', 'naturgut', 'food for future', 'penny'],
+  ['milbona', 'freshona', 'combino', 'italiamo', 'vitasia', 'chef select', 'lidl'],
+  ['milsani', 'cucina', 'aldi'],
+  ['k-classic', 'k-bio', 'k-take it veggie', 'kaufland'],
+  ['balea', 'dmbio', 'denkmit', 'dm'],
+  ['isana', 'domol', 'enerbio', 'rossmann'],
+];
+
+export function brandsShareFamily(brandA: string, brandB: string): boolean {
+  const a = (BRAND_CANONICAL_ALIASES[brandA.toLowerCase()] ?? brandA).toLowerCase();
+  const b = (BRAND_CANONICAL_ALIASES[brandB.toLowerCase()] ?? brandB).toLowerCase();
+  if (a === b) return true;
+  return STORE_BRAND_FAMILIES.some((fam) => fam.includes(a) && fam.includes(b));
+}
+
+function normalizeBrandSearchText(text: string): string {
+  return (text || '')
     .toLowerCase()
-    .replace(/\bdr\.\s*/g, 'dr ')
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
+    .replace(/\bdr\.?\s*/g, 'dr ')
     .replace(/\s*&\s*/g, ' & ');
+}
+
+export function detectKnownBrands(text: string): string[] {
+  const low = normalizeBrandSearchText(text);
   const found: string[] = [];
   for (const brand of KNOWN_BRANDS) {
-    const brandNorm = brand.replace(/\bdr\.\s*/g, 'dr ').replace(/\s*&\s*/g, ' & ');
+    const brandNorm = normalizeBrandSearchText(brand);
     const escaped = brandNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const re = new RegExp(`(^|[^a-zäöüß0-9])${escaped}($|[^a-zäöüß0-9])`, 'i');
     if (re.test(low)) {
@@ -677,6 +713,7 @@ export function detectKnownBrands(text: string): string[] {
 export function detectContainerKind(text: string, applyDefaults = false): string {
   const low = (text || '')
     .toLowerCase()
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
     .replace(/kokosnuss[-\s]?milch/g, 'kokosmilch');
   for (const [kind, words] of Object.entries(CONTAINER_KEYWORDS)) {
     for (const w of words) {
@@ -1305,6 +1342,7 @@ function parseGrams(text: string): number | null {
 function normalizeFoodTextTokens(text: string): string {
   return (text || '')
     .toLowerCase()
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
     .replace(/kokosnuss[-\s]?milch/g, 'kokosmilch')
     .replace(/\bflüssig(?:e|es|er|en)?\b/g, 'flüssig');
 }
@@ -1318,7 +1356,7 @@ export function scorePhotoCandidate(
   query: string,
   cand: Omit<PhotoCandidate, 'score' | 'brandConflict' | 'containerConflict' | 'autoVerify' | 'reasons'>
 ): PhotoCandidate {
-  const qLow = query.toLowerCase();
+  const qLow = normalizeFoodTextTokens(query);
   const full = `${cand.brand} ${cand.title} ${cand.packaging} ${cand.quantity}`.trim();
   const fullLow = full.toLowerCase();
   const qTok = meaningfulTokens(query);
@@ -1333,7 +1371,7 @@ export function scorePhotoCandidate(
   const qBrands = detectKnownBrands(query);
   const cBrands = detectKnownBrands(`${cand.brand} ${cand.title}`);
   if (qBrands.length > 0) {
-    if (qBrands.some((b) => cBrands.includes(b))) {
+    if (qBrands.some((b) => cBrands.some((cb) => brandsShareFamily(b, cb)))) {
       score += 0.22;
     } else if (cBrands.length > 0) {
       score -= 0.65;
@@ -1353,18 +1391,21 @@ export function scorePhotoCandidate(
     qLow.includes('kokosmilch') || qLow.includes('kokosnuss-milch') || qLow.includes('kokosnussmilch');
   const coconutCanCartonToleration =
     isCoconutMilk &&
-    !explicitExpected &&
     ((expected === 'can' && actual === 'carton') || (expected === 'carton' && actual === 'can'));
 
   if (expected) {
     if (actual === expected) {
       score += 0.16;
-    } else if (actual && actual !== expected && !coconutCanCartonToleration) {
-      score -= 0.55;
-      containerConflict = true;
-      reasons.push(
-        `Verpackung ${getPackagingLabel(actual) || actual} statt ${getPackagingLabel(expected) || expected}`
-      );
+    } else if (actual && actual !== expected) {
+      if (coconutCanCartonToleration) {
+        score -= 0.12;
+      } else {
+        score -= 0.55;
+        containerConflict = true;
+        reasons.push(
+          `Verpackung ${getPackagingLabel(actual) || actual} statt ${getPackagingLabel(expected) || expected}`
+        );
+      }
     }
   }
 
@@ -2314,3 +2355,86 @@ export function answerCookingQuestion(recipe: RecipeCard, question: string, hasS
   }
   return `Tipp zu „${recipe.title}“: Erst am Ende abschmecken — Tomatenmark oder Sojasauce bringen bereits kräftige Würze mit. ${recipe.equipmentNotes}`;
 }
+
+const WEEKDAY_NAMES_DE = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
+
+export function buildBlankWeekMealPlan(
+  todayIso: string,
+  servings = 1,
+  existingPlan?: MealPlan | null
+): MealPlan {
+  const ref = new Date(`${(todayIso || '').slice(0, 10) || '2026-12-11'}T12:00:00Z`);
+  const validRef = Number.isNaN(ref.getTime()) ? new Date('2026-12-11T12:00:00Z') : ref;
+  const isoDay = (validRef.getUTCDay() + 6) % 7;
+  const monday = new Date(validRef);
+  monday.setUTCDate(validRef.getUTCDate() - isoDay);
+
+  const days = WEEKDAY_NAMES_DE.map((dayName, idx) => {
+    const dt = new Date(monday);
+    dt.setUTCDate(monday.getUTCDate() + idx);
+    const dateIso = dt.toISOString().slice(0, 10);
+    const existingDay = existingPlan?.days?.[idx];
+    return {
+      day: existingDay?.day || dayName,
+      dateIso: existingDay?.dateIso || dateIso,
+      mealTitle: '',
+      prepTime: '',
+      servings: Math.max(1, servings || 1),
+      estimatedCostEur: 0,
+      storeHint: '',
+      usedFromPantry: [],
+      buyItems: [],
+      note: '',
+    };
+  });
+
+  // ISO week key
+  const thurs = new Date(monday);
+  thurs.setUTCDate(monday.getUTCDate() + 3);
+  const yearStart = new Date(Date.UTC(thurs.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((thurs.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
+  const weekKey = `${thurs.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+
+  return {
+    weekKey: existingPlan?.weekKey || weekKey,
+    weekSummary: 'Noch kein Wochenplan — starte ein Gespräch im Planer oder plane einzelne Tage.',
+    detourRecommendation: '',
+    estimatedTotalEur: 0,
+    days,
+  };
+}
+
+export function wipeHistoryKeepInventoryState(
+  prev: AppState,
+  opts?: { clearOffers?: boolean; todayIso?: string }
+): AppState {
+  const todayIso = opts?.todayIso || new Date().toISOString().slice(0, 10);
+  return {
+    ...prev,
+    inbox: [],
+    offers: opts?.clearOffers ? [] : prev.offers,
+    lastOfferFetchReport: opts?.clearOffers ? null : prev.lastOfferFetchReport,
+    plannedRecipes: [],
+    cookedRecipes: [],
+    activeCookRecipeId: null,
+    checkedCookSteps: {},
+    mealPlan: buildBlankWeekMealPlan(todayIso, prev.preferences?.servings ?? 1),
+    mealPlanChat: [],
+    shoppingList: [],
+    calendarDays: [],
+    cookedComponents: [],
+    expenses: [],
+    receipts: [],
+    savingsLog: [],
+    preferenceSuggestions: [],
+    tasteMemory: {
+      counts: {},
+      recentPrepMinutes: [],
+      snoozedUntil: {},
+      dismissedKeys: [],
+    },
+    replanNotice: null,
+    historyResetVersion: 1,
+  };
+}
+

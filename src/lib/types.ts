@@ -365,6 +365,18 @@ export interface MealPlan {
   days: MealPlanDay[];
 }
 
+export interface MealPlanChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  createdAt: string;
+  followUpChips?: string[];
+  proposedDays?: MealPlanDay[];
+  proposedSummary?: string;
+  shoppingSuggestions?: Array<{ item: string; store?: string; note?: string }>;
+  appliedAt?: string;
+}
+
 export type ShoppingAction = 'keep' | 'have' | 'remove' | 'exclude';
 export type ShoppingPriority = 'hoch' | 'normal' | 'niedrig';
 
@@ -782,6 +794,7 @@ export interface AppState {
   activeCookRecipeId: string | null;
   checkedCookSteps: Record<string, boolean>;
   mealPlan: MealPlan;
+  mealPlanChat?: MealPlanChatMessage[];
   shoppingList: ShoppingItem[];
   calendarDays: CalendarDayEntry[];
   cookedComponents: CookedComponent[];
@@ -797,4 +810,5 @@ export interface AppState {
   equipment: Record<string, boolean>;
   preferences: UserPreferences;
   replanNotice: string | null;
+  historyResetVersion?: number;
 }

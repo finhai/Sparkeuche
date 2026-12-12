@@ -153,6 +153,7 @@ interface SettingsTabProps {
   onClearCookedHistory?: () => void;
   onClearSavingsLog?: () => void;
   onResetTasteMemory?: () => void;
+  onResetHistoryKeepInventory?: (opts?: { clearOffers?: boolean }) => Promise<void> | void;
   onResetDemoData: () => void;
   serverMode?: boolean;
   currentUser?: AuthUser | null;
@@ -181,6 +182,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   onClearCookedHistory,
   onClearSavingsLog,
   onResetTasteMemory,
+  onResetHistoryKeepInventory,
   onResetDemoData,
   serverMode = false,
   currentUser = null,
@@ -2995,6 +2997,33 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 </button>
               )}
             </div>
+
+            {onResetHistoryKeepInventory && (
+              <div className="pt-3 border-t border-[#F5EFF3]/10 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-semibold text-[#F5EFF3]">
+                    Frischer Start (Vorrat behalten, Rest leeren)
+                  </p>
+                  <p className="text-[11px] text-[#A896A3] mt-0.5">
+                    Löscht Kochhistorie, Wochenplan, Einkaufsliste, Inbox, Bons, Ausgaben, Kalender &amp; Reste — dein
+                    gesamter Vorrat, Geräte &amp; Einstellungen bleiben vollständig erhalten.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await onResetHistoryKeepInventory({ clearOffers: false });
+                    setDataMsg({
+                      ok: true,
+                      text: 'Alle Verläufe, Pläne, Bons & Einkaufsliste geleert — dein Vorrat blieb vollständig erhalten.',
+                    });
+                  }}
+                  className="h-9 px-3.5 rounded-lg border border-[#C94B82]/55 bg-[#6D214F]/50 hover:bg-[#6D214F] text-xs font-semibold text-[#FAF5F8] shrink-0"
+                >
+                  Verläufe &amp; Pläne leeren (Vorrat behalten)
+                </button>
+              </div>
+            )}
           </section>
         </div>
       )}

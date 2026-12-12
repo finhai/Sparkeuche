@@ -18,6 +18,7 @@ import { PreferenceSuggestionCard } from '../components/PreferenceSuggestionCard
 import { ProductGlyph } from '../components/ProductGlyph';
 import { SortControl, type SortOption } from '../components/SortControl';
 import { SubTabBar } from '../components/SubTabBar';
+import { WeekPlanChatPanel } from '../components/WeekPlanChatPanel';
 import { DEFAULT_DISPLAY_PREFERENCES } from '../lib/catalogs';
 import {
   DEFAULT_STORES,
@@ -37,12 +38,15 @@ import {
   mealMatchesExclusion,
   stripQuantityPrefix,
 } from '../lib/tasteLearning';
+import type { WeekPlanChatContextInput } from '../lib/weekPlanChat';
 import type {
   CalendarDayEntry,
   DisplayPreferences,
   ExcludedRule,
   InventoryCategory,
   MealPlan,
+  MealPlanChatMessage,
+  MealPlanDay,
   PreferenceSuggestion,
   ScopeMode,
   ShoppingAction,
@@ -135,6 +139,16 @@ interface PlannerTabProps {
   onQueueAction: (id: string, action: ShoppingAction) => void;
   onApplyPending: () => void;
   onClearChecked: () => void;
+  chatMessages?: MealPlanChatMessage[];
+  chatContext?: WeekPlanChatContextInput;
+  onAppendChatMessages?: (nextMsgs: MealPlanChatMessage[]) => void;
+  onResetChat?: () => void;
+  onApplyProposedDays?: (
+    msgId: string,
+    days: MealPlanDay[],
+    summary?: string,
+    alsoAddShopping?: boolean
+  ) => void;
 }
 
 const ACTION_LABELS: Record<ShoppingAction, string> = {
@@ -171,6 +185,11 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
   onQueueAction,
   onApplyPending,
   onClearChecked,
+  chatMessages = [],
+  chatContext,
+  onAppendChatMessages,
+  onResetChat,
+  onApplyProposedDays,
 }) => {
   const vis = display.planner;
   const calendarByDate = useMemo(
@@ -641,9 +660,19 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
       </section>
       )}
 
-      {/* 7-Day Schedule */}
+      {/* 7-Day Schedule + Conversational Assistant */}
       {activeSubTab === 'week' && (
-        <section className="space-y-2.5">
+        <section className="space-y-4">
+          {chatContext && onAppendChatMessages && onResetChat && onApplyProposedDays && (
+            <WeekPlanChatPanel
+              messages={chatMessages}
+              context={chatContext}
+              onAppendMessages={onAppendChatMessages}
+              onResetChat={onResetChat}
+              onApplyProposedDays={onApplyProposedDays}
+            />
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-[#F5EFF3]">7-Tage-Plan</h2>
             <div className="flex flex-wrap items-center gap-2">
@@ -799,11 +828,15 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                             {cal ? ` · ${cal.servings} P.` : ''}
                           </>
                         )}
-                        {vis.showPrepTime ? ` · ${day.prepTime}` : ''}
-                        {vis.showStoreHint ? ` · ${day.storeHint}` : ''}
-                        {vis.showCost ? ` · ${formatEur(day.estimatedCostEur)}` : ''}
+                        {day.mealTitle && vis.showPrepTime && day.prepTime ? ` · ${day.prepTime}` : ''}
+                        {day.mealTitle && vis.showStoreHint && day.storeHint ? ` · ${day.storeHint}` : ''}
+                        {day.mealTitle && vis.showCost && day.estimatedCostEur > 0
+                          ? ` · ${formatEur(day.estimatedCostEur)}`
+                          : ''}
                       </p>
-                      <h3 className="text-sm font-semibold text-[#F5EFF3] mt-0.5">{day.mealTitle}</h3>
+                      <h3 className={`text-sm font-semibold mt-0.5 ${day.mealTitle ? 'text-[#F5EFF3]' : 'text-[#A896A3] italic font-normal'}`}>
+                        {day.mealTitle || day.note || 'Noch kein Gericht geplant'}
+                      </h3>
                       {conflicts.length > 0 && (
                         <p className="mt-1 inline-flex items-center gap-1.5 text-xs text-[#E4B45C]">
                           <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
@@ -851,7 +884,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                             : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3]'
                         }`}
                       >
-                        {conflicts.length > 0 ? 'Ersetzen' : 'Tauschen'}
+                        {conflicts.length > 0 ? 'Ersetzen' : day.mealTitle ? 'Tauschen' : 'Vorschlag'}
                       </button>
                     </div>
                   </div>

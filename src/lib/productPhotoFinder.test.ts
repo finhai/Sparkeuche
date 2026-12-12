@@ -146,3 +146,78 @@ test('enrichOffersPhotosClient retries without store-line prefix and filters sto
   assert.equal(res.updatedOffers[0].imageUrl, 'https://images.openfoodfacts.org/spargel_real.jpg');
 });
 
+test('autoAssociatePhotoForProduct resolves Dr. Oetker Gelatine fix via generic Gelatine fallback without brand deadlock', async () => {
+  const mockFetch = (async (input: string | URL) => {
+    const url = String(input);
+    if (url.includes('openfoodfacts.org/cgi/search.pl')) {
+      const parsed = new URL(url);
+      const term = parsed.searchParams.get('search_terms') || '';
+      if (term.toLowerCase() === 'gelatine') {
+        return new Response(
+          JSON.stringify({
+            products: [
+              {
+                code: '400000000123',
+                product_name_de: 'Gelatine gemahlen',
+                brands: 'Ruf',
+                packaging: 'Beutel',
+                quantity: '30 g',
+                image_front_small_url: 'https://images.openfoodfacts.org/gelatine_ruf.jpg',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ products: [] }), { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  }) as unknown as typeof fetch;
+
+  const found = await autoAssociatePhotoForProduct('Dr. Oetker Gelatine fix', {
+    localOnlyStrict: false,
+    fetchImpl: mockFetch,
+  });
+
+  assert.equal(found.imageUrl, 'https://images.openfoodfacts.org/gelatine_ruf.jpg');
+  assert.equal(found.photoVerified, true);
+  assert.equal(found.source, 'openfoodfacts');
+});
+
+test('autoAssociatePhotoForProduct resolves Gut & Günstig Kokosnuss-Milch fettreduziert [Karton] with Edeka family and carton/can toleration', async () => {
+  const mockFetch = (async (input: string | URL) => {
+    const url = String(input);
+    if (url.includes('de.openfoodfacts.org/cgi/search.pl')) {
+      const parsed = new URL(url);
+      const term = (parsed.searchParams.get('search_terms') || '').toLowerCase();
+      if (term.includes('kokosmilch')) {
+        return new Response(
+          JSON.stringify({
+            products: [
+              {
+                code: '4311501000001',
+                product_name_de: 'Kokosnuss-Milch fettreduziert',
+                brands: 'EDEKA',
+                packaging: 'Dose',
+                quantity: '400 ml',
+                image_front_small_url: 'https://images.openfoodfacts.org/gg_kokosmilch.jpg',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+    }
+    return new Response(JSON.stringify({ products: [] }), { status: 200 });
+  }) as unknown as typeof fetch;
+
+  const found = await autoAssociatePhotoForProduct('Gut & Günstig Kokosnuss\u2013Milch fettreduziert', {
+    packaging: 'carton',
+    localOnlyStrict: false,
+    fetchImpl: mockFetch,
+  });
+
+  assert.equal(found.imageUrl, 'https://images.openfoodfacts.org/gg_kokosmilch.jpg');
+  assert.equal(found.photoVerified, true);
+});
+

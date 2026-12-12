@@ -26,6 +26,7 @@ import {
   scorePhotoCandidate,
   storeMatches,
   stripStoreLinePrefix,
+  wipeHistoryKeepInventoryState,
 } from './domain';
 import { createInitialState, RECIPE_CATALOG, REFERENCE_TODAY_ISO } from './seedData';
 import {
@@ -370,3 +371,24 @@ test('resolveAccurateProductPhotoUrl blocks generic honey jar catch-all and mism
   assert.equal(stripStoreLinePrefix('Best Moments Spargelspitzen'), 'Spargelspitzen');
   assert.equal(stripStoreLinePrefix('Rewe Beste Wahl Tomatenmark'), 'Tomatenmark');
 });
+
+test('wipeHistoryKeepInventoryState clears all cooking/budget/plan history while preserving inventory and settings', () => {
+  const initial = createInitialState();
+  const invLen = initial.inventory.length;
+  const wiped = wipeHistoryKeepInventoryState(initial, { todayIso: REFERENCE_TODAY_ISO });
+  assert.equal(wiped.inventory.length, invLen);
+  assert.deepEqual(wiped.inventory, initial.inventory);
+  assert.deepEqual(wiped.preferences, initial.preferences);
+  assert.equal(wiped.cookedRecipes.length, 0);
+  assert.equal(wiped.plannedRecipes.length, 0);
+  assert.equal(wiped.shoppingList.length, 0);
+  assert.equal(wiped.inbox.length, 0);
+  assert.equal(wiped.receipts.length, 0);
+  assert.equal(wiped.expenses.length, 0);
+  assert.equal(wiped.calendarDays.length, 0);
+  assert.equal(wiped.cookedComponents.length, 0);
+  assert.equal(wiped.mealPlan.days.length, 7);
+  assert.ok(wiped.mealPlan.days.every((d) => d.mealTitle === ''));
+  assert.equal(wiped.historyResetVersion, 1);
+});
+

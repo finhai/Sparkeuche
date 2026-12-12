@@ -1,35 +1,53 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Bell,
   CalendarDays,
   Camera,
   Check,
   ChefHat,
   ImagePlus,
+  Inbox,
   Link2,
   Loader2,
   Menu,
+  MessageSquare,
   Minus,
   Monitor,
   Package,
   PackageOpen,
+  Pencil,
   Plus,
   RefreshCw,
   RotateCw,
   ScanBarcode,
   Send,
+  Settings,
   ShieldCheck,
   ShoppingCart,
   Sparkles,
   Sun,
+  Wallet,
   Wrench,
   X,
 } from 'lucide-react';
 import { ApplianceIdentifyModal } from '../components/ApplianceIdentifyModal';
 import { BarcodeScannerModal, type BarcodeConfirmPayload } from '../components/BarcodeScannerModal';
+import { InventoryStockEditor } from '../components/InventoryStockEditor';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { ProductGlyph } from '../components/ProductGlyph';
-import { DEFAULT_STORES, formatExpiryLabel, scaleIngredientAmount } from '../lib/domain';
+import {
+  DEFAULT_STORES,
+  INVENTORY_CATEGORIES,
+  computeExpiresAt,
+  detectContainerKind,
+  detectKnownBrands,
+  formatExpiryLabel,
+  normalizeAmountWithFillTag,
+  resolveIngredientIconKey,
+  scaleIngredientAmount,
+  statusFromExpiry,
+} from '../lib/domain';
 import {
   buildPortraitCameraConstraints,
   captureUprightVideoFrame,
@@ -59,7 +77,10 @@ import type {
   CookedComponent,
   DetectedScanType,
   ExpiryNotificationPreferences,
+  InventoryCategory,
   InventoryItem,
+  PackagingKind,
+  PhotoCandidate,
   PlannedRecipe,
   QuarterTurn,
   ScanUploadResult,
@@ -70,6 +91,16 @@ import type {
 } from '../lib/types';
 
 export type MobileTab = 'camera' | 'inventory' | 'shopping' | 'cook' | 'more';
+
+export type MobileParitySection =
+  | 'planner'
+  | 'inbox'
+  | 'offers'
+  | 'calendar'
+  | 'budget'
+  | 'cooking_full'
+  | 'inventory_full'
+  | 'settings';
 
 interface QueuedShot {
   id: string;
@@ -126,6 +157,15 @@ interface MobileViewProps {
   linkedDeviceCount?: number;
   syncConnected?: boolean;
   onOpenLinkedDevices?: () => void;
+  onFetchPhotoCandidates?: (
+    itemId: string,
+    query: string,
+    packaging: PackagingKind,
+    ean?: string
+  ) => Promise<PhotoCandidate[]>;
+  onPickPhotoCandidate?: (itemId: string, imageUrl: string) => Promise<string>;
+  onClearPhoto?: (itemId: string) => Promise<void>;
+  renderParitySection?: (section: MobileParitySection) => React.ReactNode;
 }
 
 const PREVIEW_CYCLE: DetectedScanType[] = ['receipt', 'product', 'flyer'];
@@ -231,9 +271,17 @@ export const MobileView: React.FC<MobileViewProps> = ({
   linkedDeviceCount = 0,
   syncConnected = false,
   onOpenLinkedDevices,
+  onFetchPhotoCandidates,
+  onPickPhotoCandidate,
+  onClearPhoto,
+  renderParitySection,
 }) => {
   const storeOptions = selectedStores && selectedStores.length > 0 ? selectedStores : DEFAULT_STORES;
   const [tab, setTab] = useState<MobileTab>(initialTab ?? 'shopping');
+  const [shoppingSubTab, setShoppingSubTab] = useState<'list' | 'planner'>('list');
+  const [cookSubTab, setCookSubTab] = useState<'guide' | 'recipes'>('guide');
+  const [invViewMode, setInvViewMode] = useState<'quick' | 'full'>('quick');
+  const [activeMoreSection, setActiveMoreSection] = useState<MobileParitySection | null>(null);
   const [storeHint, setStoreHint] = useState('');
   const [rotation, setRotation] = useState<QuarterTurn>(0);
   const [cameraState, setCameraState] = useState<'idle' | 'starting' | 'active' | 'unavailable'>('idle');
@@ -259,6 +307,18 @@ export const MobileView: React.FC<MobileViewProps> = ({
   const [invSearch, setInvSearch] = useState('');
   const [invFilter, setInvFilter] = useState<'all' | 'urgent' | 'open'>('all');
   const [invFeedback, setInvFeedback] = useState('');
+  const [showMobileAddInv, setShowMobileAddInv] = useState(false);
+  const [addInvName, setAddInvName] = useState('');
+  const [addInvQty, setAddInvQty] = useState('1');
+  const [addInvAmount, setAddInvAmount] = useState('');
+  const [addInvCat, setAddInvCat] = useState<InventoryCategory>('Trocken & Konserven');
+  const [addInvDays, setAddInvDays] = useState('14');
+  const [addInvStore, setAddInvStore] = useState(storeOptions[0] ?? 'Rewe');
+  const [editingInvId, setEditingInvId] = useState<string | null>(null);
+  const [photoModalItemId, setPhotoModalItemId] = useState<string | null>(null);
+  const [photoSearchQ, setPhotoSearchQ] = useState('');
+  const [photoCandidates, setPhotoCandidates] = useState<PhotoCandidate[]>([]);
+  const [photoLoading, setPhotoLoading] = useState(false);
   const [cookFeedback, setCookFeedback] = useState('');
   const [cookServingsById, setCookServingsById] = useState<Record<string, number>>({});
   const [leftoverPortions, setLeftoverPortions] = useState(0);
@@ -744,7 +804,16 @@ export const MobileView: React.FC<MobileViewProps> = ({
         </div>
       )}
 
-      <div className="max-w-md mx-auto px-4 pt-3 space-y-3">
+      <div
+        className={`${
+          (tab === 'more' && activeMoreSection) ||
+          (tab === 'shopping' && shoppingSubTab === 'planner') ||
+          (tab === 'cook' && cookSubTab === 'recipes') ||
+          (tab === 'inventory' && invViewMode === 'full')
+            ? 'max-w-2xl'
+            : 'max-w-md'
+        } mx-auto px-4 pt-3 space-y-3`}
+      >
         {/* Compact non-sticky top strip with >= 44px touch targets */}
         <header className="flex items-center justify-between gap-2 min-h-[44px]">
           <div className="flex items-baseline gap-2 min-w-0">
@@ -1073,166 +1142,363 @@ export const MobileView: React.FC<MobileViewProps> = ({
 
         {tab === 'inventory' && (
           <section className="space-y-3" aria-label="Mobiler Vorrat">
-            <div className="flex items-baseline justify-between gap-2">
-              <h1 className="font-serif text-2xl font-medium text-[#F5EFF3]">Vorrat</h1>
-              <span className="text-xs text-[#A896A3] tabular-nums">
-                {inventory.length} Artikel{urgentCount > 0 ? ` · ${urgentCount} kritisch` : ''}
-              </span>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-baseline gap-2 min-w-0">
+                <h1 className="font-serif text-2xl font-medium text-[#F5EFF3]">Vorrat</h1>
+                <span className="text-xs text-[#A896A3] tabular-nums">
+                  {inventory.length} Artikel{urgentCount > 0 ? ` · ${urgentCount} kritisch` : ''}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {renderParitySection && (
+                  <button
+                    type="button"
+                    onClick={() => setInvViewMode((m) => (m === 'quick' ? 'full' : 'quick'))}
+                    className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-medium transition-colors ${
+                      invViewMode === 'full'
+                        ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                        : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                    }`}
+                  >
+                    {invViewMode === 'full' ? 'Kompakt' : 'Vollansicht'}
+                  </button>
+                )}
+                {onUpdateInventoryItems && invViewMode === 'quick' && (
+                  <button
+                    type="button"
+                    onClick={() => setShowMobileAddInv((v) => !v)}
+                    className="min-h-[36px] px-2.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Artikel
+                  </button>
+                )}
+              </div>
             </div>
 
-            <input
-              type="search"
-              value={invSearch}
-              onChange={(e) => setInvSearch(e.target.value)}
-              placeholder="Vorrat durchsuchen …"
-              aria-label="Vorrat durchsuchen"
-              className="w-full min-h-[44px] rounded-xl bg-[#1D1620] border border-[#F5EFF3]/12 px-3.5 text-sm text-[#F5EFF3] placeholder:text-[#A896A3]"
-            />
-
-            <div className="flex items-center gap-1.5">
-              {(
-                [
-                  { id: 'all', label: 'Alle' },
-                  { id: 'urgent', label: 'Bald fällig' },
-                  { id: 'open', label: 'Angebrochen' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setInvFilter(opt.id)}
-                  className={`min-h-[36px] px-3 rounded-lg border text-xs font-medium transition-colors ${
-                    invFilter === opt.id
-                      ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
-                      : 'bg-[#1D1620] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-
-            <p className="text-[11px] text-[#A896A3]">
-              Links wischen = −1 verbraucht · Rechts wischen = Anbruch
-            </p>
-
-            {invFeedback && (
-              <div
-                role="status"
-                className="rounded-lg bg-[#6EC494]/12 border border-[#6EC494]/35 px-3 py-2 text-xs text-[#6EC494] flex items-center justify-between gap-2"
-              >
-                <span>{invFeedback}</span>
-                <button
-                  type="button"
-                  onClick={() => setInvFeedback('')}
-                  aria-label="Hinweis schließen"
-                  className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
-
-            {sortedInventory.length === 0 ? (
-              <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-6 text-center text-sm text-[#CFC1CB]">
-                Keine passenden Artikel gefunden.
-              </div>
+            {invViewMode === 'full' && renderParitySection ? (
+              <div className="pt-1">{renderParitySection('inventory_full')}</div>
             ) : (
-              <ul className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07] overflow-hidden">
-                {sortedInventory.map((item) => {
-                  const expiry = formatExpiryLabel(item.expiresAt, todayIso);
-                  const m = computeStockMetrics(item);
-                  return (
-                    <li key={item.id}>
-                      <SwipeRow
-                        leftHint="−1 Verbraucht"
-                        rightHint="Anbruch"
-                        onSwipeLeft={onUpdateInventoryItems ? () => handleConsumeOneMobile(item) : undefined}
-                        onSwipeRight={onUpdateInventoryItems ? () => handleOpenPackMobile(item) : undefined}
+              <>
+                {showMobileAddInv && onUpdateInventoryItems && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const clean = addInvName.trim();
+                      if (!clean) return;
+                      const qty = Math.max(1, Number.parseInt(addInvQty, 10) || 1);
+                      const days = Math.max(1, Number.parseInt(addInvDays, 10) || 14);
+                      const expiresAt = computeExpiresAt(days, new Date(`${todayIso}T12:00:00Z`));
+                      const created: InventoryItem = {
+                        id: `inv-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                        name: clean,
+                        quantity: qty,
+                        amount: normalizeAmountWithFillTag(addInvAmount.trim()),
+                        category: addInvCat,
+                        status: statusFromExpiry(expiresAt, todayIso),
+                        shelfLifeDays: days,
+                        expiresAt,
+                        store: addInvStore || undefined,
+                        iconKey: resolveIngredientIconKey(clean),
+                        photoVerified: detectKnownBrands(clean).length === 0,
+                        addedAt: todayIso,
+                      };
+                      onUpdateInventoryItems((prev) => [created, ...prev]);
+                      setAddInvName('');
+                      setAddInvAmount('');
+                      setAddInvQty('1');
+                      setShowMobileAddInv(false);
+                      setInvFeedback(`${created.name} zum Vorrat hinzugefügt.`);
+                    }}
+                    className="rounded-xl bg-[#1D1620] border border-[#C94B82]/40 p-3.5 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#F5EFF3]">Artikel schnell erfassen</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowMobileAddInv(false)}
+                        aria-label="Formular schließen"
+                        className="text-[#A896A3] hover:text-[#F5EFF3]"
                       >
-                        <div className="px-3.5 py-2.5 flex items-center gap-2.5 min-h-[60px]">
-                          <ProductGlyph
-                            iconKey={item.iconKey}
-                            customImageDataUrl={item.customImageDataUrl}
-                            size="sm"
-                            label={item.name}
-                            amount={item.amount}
-                            zoomable
-                          />
-                          <div className="flex-1 min-w-0">
-                            <p className="text-sm font-medium text-[#F5EFF3] truncate">{item.name}</p>
-                            <p className="text-xs text-[#A896A3] truncate tabular-nums">
-                              {item.quantity} × {item.amount || 'Stk.'} ·{' '}
-                              <span
-                                className={
-                                  expiry.tone === 'urgent'
-                                    ? 'text-[#E66A6A] font-medium'
-                                    : expiry.tone === 'soon'
-                                      ? 'text-[#E4B45C]'
-                                      : 'text-[#CFC1CB]'
-                                }
-                              >
-                                {expiry.text}
-                              </span>
-                            </p>
-                            {m.hasOpened && (
-                              <p className="text-[11px] text-[#DE6B9C] tabular-nums">
-                                {m.openCount} angebrochen · {m.sealedCount} ungeöffnet
-                              </p>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-1 shrink-0">
-                            {onAddShoppingItem && (
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      required
+                      value={addInvName}
+                      onChange={(e) => setAddInvName(e.target.value)}
+                      placeholder="Produktname (z. B. Hafermilch)"
+                      className="w-full min-h-[42px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-3 text-sm text-[#F5EFF3] placeholder:text-[#A896A3]"
+                    />
+                    <div className="grid grid-cols-3 gap-2">
+                      <input
+                        type="number"
+                        min={1}
+                        value={addInvQty}
+                        onChange={(e) => setAddInvQty(e.target.value)}
+                        placeholder="Anzahl"
+                        aria-label="Anzahl"
+                        className="min-h-[40px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-sm text-[#F5EFF3]"
+                      />
+                      <input
+                        type="text"
+                        value={addInvAmount}
+                        onChange={(e) => setAddInvAmount(e.target.value)}
+                        placeholder="z. B. 500 g"
+                        aria-label="Menge pro Packung"
+                        className="col-span-2 min-h-[40px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-sm text-[#F5EFF3] placeholder:text-[#A896A3]"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <select
+                        value={addInvCat}
+                        onChange={(e) => setAddInvCat(e.target.value as InventoryCategory)}
+                        aria-label="Kategorie"
+                        className="min-h-[40px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+                      >
+                        {INVENTORY_CATEGORIES.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={addInvStore}
+                        onChange={(e) => setAddInvStore(e.target.value)}
+                        aria-label="Markt"
+                        className="min-h-[40px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+                      >
+                        {storeOptions.map((s) => (
+                          <option key={s} value={s}>
+                            {s}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <label className="text-xs text-[#A896A3] shrink-0">Haltbar (Tage):</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={1095}
+                        value={addInvDays}
+                        onChange={(e) => setAddInvDays(e.target.value)}
+                        className="w-20 min-h-[38px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+                      />
+                      <button
+                        type="submit"
+                        className="ml-auto min-h-[40px] px-4 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3]"
+                      >
+                        Speichern
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                <input
+                  type="search"
+                  value={invSearch}
+                  onChange={(e) => setInvSearch(e.target.value)}
+                  placeholder="Vorrat durchsuchen …"
+                  aria-label="Vorrat durchsuchen"
+                  className="w-full min-h-[44px] rounded-xl bg-[#1D1620] border border-[#F5EFF3]/12 px-3.5 text-sm text-[#F5EFF3] placeholder:text-[#A896A3]"
+                />
+
+                <div className="flex items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'all', label: 'Alle' },
+                      { id: 'urgent', label: 'Bald fällig' },
+                      { id: 'open', label: 'Angebrochen' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setInvFilter(opt.id)}
+                      className={`min-h-[36px] px-3 rounded-lg border text-xs font-medium transition-colors ${
+                        invFilter === opt.id
+                          ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                          : 'bg-[#1D1620] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <p className="text-[11px] text-[#A896A3]">
+                  Antippen = bearbeiten · Links = −1 · Rechts = Anbruch
+                </p>
+
+                {invFeedback && (
+                  <div
+                    role="status"
+                    className="rounded-lg bg-[#6EC494]/12 border border-[#6EC494]/35 px-3 py-2 text-xs text-[#6EC494] flex items-center justify-between gap-2"
+                  >
+                    <span>{invFeedback}</span>
+                    <button
+                      type="button"
+                      onClick={() => setInvFeedback('')}
+                      aria-label="Hinweis schließen"
+                      className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {sortedInventory.length === 0 ? (
+                  <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-6 text-center text-sm text-[#CFC1CB]">
+                    Keine passenden Artikel gefunden.
+                  </div>
+                ) : (
+                  <ul className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07] overflow-hidden">
+                    {sortedInventory.map((item) => {
+                      const expiry = formatExpiryLabel(item.expiresAt, todayIso);
+                      const m = computeStockMetrics(item);
+                      return (
+                        <li key={item.id}>
+                          <SwipeRow
+                            leftHint="−1 Verbraucht"
+                            rightHint="Anbruch"
+                            onSwipeLeft={onUpdateInventoryItems ? () => handleConsumeOneMobile(item) : undefined}
+                            onSwipeRight={onUpdateInventoryItems ? () => handleOpenPackMobile(item) : undefined}
+                          >
+                            <div className="px-3.5 py-2.5 flex items-center gap-2.5 min-h-[60px]">
+                              <ProductGlyph
+                                iconKey={item.iconKey}
+                                customImageDataUrl={item.customImageDataUrl}
+                                size="sm"
+                                label={item.name}
+                                amount={item.amount}
+                                zoomable
+                              />
                               <button
                                 type="button"
-                                onClick={() => {
-                                  onAddShoppingItem(item.name, item.store);
-                                  setInvFeedback(`${item.name} auf die Einkaufsliste gesetzt.`);
-                                }}
-                                aria-label={`${item.name} auf Einkaufsliste setzen`}
-                                title="Auf Einkaufsliste"
-                                className="min-w-[44px] min-h-[44px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-[#6EC494] hover:border-[#6EC494]/50 inline-flex items-center justify-center"
+                                onClick={() => setEditingInvId(item.id)}
+                                className="flex-1 min-w-0 text-left"
                               >
-                                <ShoppingCart className="w-4 h-4" />
+                                <p className="text-sm font-medium text-[#F5EFF3] truncate">{item.name}</p>
+                                <p className="text-xs text-[#A896A3] truncate tabular-nums">
+                                  {item.quantity} × {item.amount || 'Stk.'} ·{' '}
+                                  <span
+                                    className={
+                                      expiry.tone === 'urgent'
+                                        ? 'text-[#E66A6A] font-medium'
+                                        : expiry.tone === 'soon'
+                                          ? 'text-[#E4B45C]'
+                                          : 'text-[#CFC1CB]'
+                                    }
+                                  >
+                                    {expiry.text}
+                                  </span>
+                                </p>
+                                {m.hasOpened && (
+                                  <p className="text-[11px] text-[#DE6B9C] tabular-nums">
+                                    {m.openCount} angebrochen · {m.sealedCount} ungeöffnet
+                                  </p>
+                                )}
                               </button>
-                            )}
-                            {onUpdateInventoryItems && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenPackMobile(item)}
-                                  aria-label={`${item.name} als angebrochen markieren`}
-                                  className="min-w-[44px] min-h-[44px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center"
-                                >
-                                  <PackageOpen className="w-4 h-4" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleConsumeOneMobile(item)}
-                                  aria-label={`${item.name} 1 Einheit verbrauchen`}
-                                  className="min-w-[44px] min-h-[44px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-[#DE6B9C] hover:border-[#C94B82]/50 inline-flex items-center justify-center"
-                                >
-                                  <Minus className="w-4 h-4" />
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      </SwipeRow>
-                    </li>
-                  );
-                })}
-              </ul>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {onUpdateInventoryItems && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingInvId(item.id)}
+                                    aria-label={`${item.name} bearbeiten`}
+                                    className="min-w-[40px] min-h-[40px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                {onAddShoppingItem && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onAddShoppingItem(item.name, item.store);
+                                      setInvFeedback(`${item.name} auf die Einkaufsliste gesetzt.`);
+                                    }}
+                                    aria-label={`${item.name} auf Einkaufsliste setzen`}
+                                    title="Auf Einkaufsliste"
+                                    className="min-w-[40px] min-h-[40px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-[#6EC494] hover:border-[#6EC494]/50 inline-flex items-center justify-center"
+                                  >
+                                    <ShoppingCart className="w-4 h-4" />
+                                  </button>
+                                )}
+                                {onUpdateInventoryItems && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenPackMobile(item)}
+                                      aria-label={`${item.name} als angebrochen markieren`}
+                                      className="min-w-[40px] min-h-[40px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center"
+                                    >
+                                      <PackageOpen className="w-4 h-4" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleConsumeOneMobile(item)}
+                                      aria-label={`${item.name} 1 Einheit verbrauchen`}
+                                      className="min-w-[40px] min-h-[40px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-[#DE6B9C] hover:border-[#C94B82]/50 inline-flex items-center justify-center"
+                                    >
+                                      <Minus className="w-4 h-4" />
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          </SwipeRow>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </>
             )}
           </section>
         )}
 
         {tab === 'shopping' && (
-          <section className="space-y-4" aria-label="Einkaufsliste">
-            <div className="flex items-baseline justify-between">
-              <h1 className="font-serif text-2xl font-medium text-[#F5EFF3]">Einkaufsliste</h1>
-              <span className="text-xs text-[#A896A3] tabular-nums">{openShopping.length} offen</span>
+          <section className="space-y-4" aria-label="Einkauf & Wochenplan">
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-1 rounded-xl bg-[#1D1620] p-1 border border-[#F5EFF3]/10">
+                <button
+                  type="button"
+                  onClick={() => setShoppingSubTab('list')}
+                  className={`min-h-[36px] px-3 rounded-lg text-xs font-medium transition-colors ${
+                    shoppingSubTab === 'list'
+                      ? 'bg-[#6D214F] text-[#F5EFF3]'
+                      : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
+                  }`}
+                >
+                  Einkaufsliste ({openShopping.length})
+                </button>
+                {renderParitySection && (
+                  <button
+                    type="button"
+                    onClick={() => setShoppingSubTab('planner')}
+                    className={`min-h-[36px] px-3 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                      shoppingSubTab === 'planner'
+                        ? 'bg-[#6D214F] text-[#F5EFF3]'
+                        : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
+                    }`}
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    Wochenplan &amp; KI
+                  </button>
+                )}
+              </div>
             </div>
+
+            {shoppingSubTab === 'planner' && renderParitySection ? (
+              <div>{renderParitySection('planner')}</div>
+            ) : (
+              <>
+                <div className="flex items-baseline justify-between">
+                  <h1 className="font-serif text-2xl font-medium text-[#F5EFF3]">Einkaufsliste</h1>
+                  <span className="text-xs text-[#A896A3] tabular-nums">{openShopping.length} offen</span>
+                </div>
 
             {onAddShoppingItem && (
               <form
@@ -1347,17 +1613,58 @@ export const MobileView: React.FC<MobileViewProps> = ({
                 </ul>
               </div>
             )}
+              </>
+            )}
           </section>
         )}
 
         {tab === 'cook' && (
           <section className="space-y-4" aria-label="Kochmodus">
-            {!activePlanned ? (
-              <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-6 text-center space-y-2">
+            {renderParitySection && (
+              <div className="inline-flex items-center gap-1 rounded-xl bg-[#1D1620] p-1 border border-[#F5EFF3]/10">
+                <button
+                  type="button"
+                  onClick={() => setCookSubTab('guide')}
+                  className={`min-h-[36px] px-3 rounded-lg text-xs font-medium transition-colors ${
+                    cookSubTab === 'guide'
+                      ? 'bg-[#6D214F] text-[#F5EFF3]'
+                      : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
+                  }`}
+                >
+                  Kochmodus
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCookSubTab('recipes')}
+                  className={`min-h-[36px] px-3 rounded-lg text-xs font-medium transition-colors ${
+                    cookSubTab === 'recipes'
+                      ? 'bg-[#6D214F] text-[#F5EFF3]'
+                      : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
+                  }`}
+                >
+                  Rezepte &amp; Verlauf
+                </button>
+              </div>
+            )}
+
+            {cookSubTab === 'recipes' && renderParitySection ? (
+              <div>{renderParitySection('cooking_full')}</div>
+            ) : !activePlanned ? (
+              <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-6 text-center space-y-3">
                 <p className="font-serif text-lg text-[#F5EFF3]">Kein Gericht geplant</p>
                 <p className="text-xs text-[#A896A3]">
-                  Wähle ein Rezept unter Kochen aus — es erscheint hier sofort Schritt für Schritt.
+                  Wähle ein Rezept unter „Rezepte &amp; Verlauf“ oder plane im Wochenplan — es erscheint hier sofort Schritt für Schritt.
                 </p>
+                {renderParitySection && (
+                  <button
+                    type="button"
+                    onClick={() => setCookSubTab('recipes')}
+                    className="min-h-[42px] px-4 rounded-xl bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5"
+                  >
+                    <ChefHat className="w-4 h-4" />
+                    Rezepte &amp; Reste-Retter öffnen
+                  </button>
+                )}
               </div>
             ) : (() => {
               const baseServings = Math.max(1, activePlanned.recipe.servings || 2);
@@ -1596,127 +1903,212 @@ export const MobileView: React.FC<MobileViewProps> = ({
         )}
 
         {tab === 'more' && (
-          <section className="space-y-4" aria-label="Weitere Funktionen & Geräte">
-            <h1 className="font-serif text-2xl font-medium text-[#F5EFF3]">Mehr &amp; Sync</h1>
-
-            <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <p className="text-sm font-semibold text-[#F5EFF3]">Verknüpfte Geräte &amp; Live-Sync</p>
-                  <p className="text-xs text-[#A896A3] mt-0.5">
-                    {syncConnected
-                      ? `${linkedDeviceCount} Gerät(e) im Haushalt verbunden`
-                      : 'Mit Kopplungscode blitzschnell zwischen Handy und PC synchronisieren'}
-                  </p>
-                </div>
-                <span
-                  className={`h-2.5 w-2.5 rounded-full shrink-0 ${
-                    syncConnected ? 'bg-[#6EC494]' : 'bg-[#7F6E7B]'
-                  }`}
-                />
-              </div>
-              {onOpenLinkedDevices && (
-                <button
-                  type="button"
-                  onClick={onOpenLinkedDevices}
-                  className="w-full min-h-[44px] rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-2"
-                >
-                  <Link2 className="w-4 h-4" />
-                  Geräte &amp; Sync öffnen
-                </button>
-              )}
-            </div>
-
-            <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5">
-                    <Bell className="w-4 h-4 text-[#DE6B9C]" />
-                    Ablauf-Erinnerungen
-                  </p>
-                  <p className="text-xs text-[#A896A3] mt-0.5">
-                    {expiryAlertSummary.count > 0
-                      ? `${expiryAlertSummary.count} aktuelle Hinweise (MHD & Auftauen)`
-                      : 'Aktuell alles frisch — keine dringenden Abläufe'}
-                  </p>
-                </div>
-                {onUpdateExpiryNotifications && (
+          <section className="space-y-4" aria-label="Alle Bereiche & Geräte">
+            {activeMoreSection && renderParitySection ? (
+              <div className="space-y-3">
+                <div className="sticky top-0 z-20 -mx-4 px-4 py-2 bg-[#120F14]/95 backdrop-blur border-b border-[#F5EFF3]/10 flex items-center justify-between gap-2">
                   <button
                     type="button"
-                    aria-pressed={Boolean(expiryNotifications?.enabled)}
-                    onClick={() => void handleToggleExpiryPush(!expiryNotifications?.enabled)}
-                    className={`min-h-[44px] px-3 rounded-lg border text-xs font-semibold shrink-0 ${
-                      expiryNotifications?.enabled
-                        ? 'bg-[#6EC494]/18 border-[#6EC494]/50 text-[#6EC494]'
-                        : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
-                    }`}
+                    onClick={() => setActiveMoreSection(null)}
+                    className="min-h-[40px] px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5"
                   >
-                    {expiryNotifications?.enabled ? 'Aktiv' : 'Aktivieren'}
+                    <ArrowLeft className="w-4 h-4 text-[#DE6B9C]" />
+                    Zurück zu Mehr
                   </button>
-                )}
+                  <span className="text-xs font-medium text-[#A896A3]">
+                    {activeMoreSection === 'planner'
+                      ? 'Wochenplan & KI-Chat'
+                      : activeMoreSection === 'inbox'
+                        ? 'Scan-Inbox'
+                        : activeMoreSection === 'offers'
+                          ? 'Angebote & Prospekte'
+                          : activeMoreSection === 'calendar'
+                            ? 'Kalender & Reste'
+                            : activeMoreSection === 'budget'
+                              ? 'Budget & Bons'
+                              : activeMoreSection === 'cooking_full'
+                                ? 'Rezepte & Verlauf'
+                                : activeMoreSection === 'inventory_full'
+                                  ? 'Vorrat (Vollansicht)'
+                                  : 'Einstellungen'}
+                  </span>
+                </div>
+                {renderParitySection(activeMoreSection)}
               </div>
-              <button
-                type="button"
-                onClick={async () => {
-                  const perm = await requestNotificationPermission();
-                  setNotifPerm(perm);
-                  if (perm === 'granted') {
-                    sendBrowserNotification(
-                      expiryAlertSummary.title,
-                      expiryAlertSummary.body,
-                      `test-${Date.now()}`
-                    );
-                    setFeedback({ tone: 'ok', text: 'Test-Benachrichtigung gesendet.' });
-                  } else {
-                    setFeedback({
-                      tone: 'info',
-                      text: `Mitteilungsstatus: ${perm === 'unsupported' ? 'Nicht unterstützt' : 'Bitte im Browser erlauben'}.`,
-                    });
-                  }
-                }}
-                className="w-full min-h-[44px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3]"
-              >
-                Test-Benachrichtigung senden ({notifPerm === 'granted' ? 'erlaubt' : 'prüfen'})
-              </button>
-            </div>
+            ) : (
+              <>
+                <h1 className="font-serif text-2xl font-medium text-[#F5EFF3]">Alle Bereiche &amp; Sync</h1>
 
-            <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-2">
-              <p className="text-xs font-semibold text-[#CFC1CB]">Direkt zur PC-Ansicht wechseln</p>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => onSwitchToDesktop('kalender')}
-                  className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-2"
-                >
-                  <CalendarDays className="w-4 h-4 text-[#DE6B9C]" />
-                  Kalender-Sync
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSwitchToDesktop('einstellungen')}
-                  className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-2"
-                >
-                  <ShieldCheck className="w-4 h-4 text-[#6EC494]" />
-                  Backups &amp; VPN
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSwitchToDesktop('angebote')}
-                  className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-2"
-                >
-                  <Sparkles className="w-4 h-4 text-[#DE6B9C]" />
-                  Angebote
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSwitchToDesktop('budget')}
-                  className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-2"
-                >
-                  <Monitor className="w-4 h-4 text-[#CFC1CB]" />
-                  Spar-Statistik
-                </button>
-              </div>
-            </div>
+                {renderParitySection && (
+                  <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-2.5">
+                    <p className="text-xs font-semibold text-[#CFC1CB]">
+                      Alle PC-Funktionen direkt hier nutzen
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setActiveMoreSection('planner')}
+                        className="min-h-[46px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-2 text-left"
+                      >
+                        <MessageSquare className="w-4 h-4 text-[#DE6B9C] shrink-0" />
+                        <span>Wochenplan &amp; KI</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveMoreSection('inbox')}
+                        className="min-h-[46px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-2 text-left"
+                      >
+                        <Inbox className="w-4 h-4 text-[#DE6B9C] shrink-0" />
+                        <span>
+                          Scan-Inbox{inboxCount > 0 ? ` (${inboxCount})` : ''}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveMoreSection('offers')}
+                        className="min-h-[46px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-2 text-left"
+                      >
+                        <Sparkles className="w-4 h-4 text-[#DE6B9C] shrink-0" />
+                        <span>Angebote</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveMoreSection('calendar')}
+                        className="min-h-[46px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-2 text-left"
+                      >
+                        <CalendarDays className="w-4 h-4 text-[#DE6B9C] shrink-0" />
+                        <span>Kalender &amp; Reste</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveMoreSection('budget')}
+                        className="min-h-[46px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-2 text-left"
+                      >
+                        <Wallet className="w-4 h-4 text-[#6EC494] shrink-0" />
+                        <span>Budget &amp; Bons</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveMoreSection('inventory_full')}
+                        className="min-h-[46px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-2 text-left"
+                      >
+                        <Package className="w-4 h-4 text-[#6EC494] shrink-0" />
+                        <span>Vorrat komplett</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveMoreSection('cooking_full')}
+                        className="min-h-[46px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-2 text-left"
+                      >
+                        <ChefHat className="w-4 h-4 text-[#DE6B9C] shrink-0" />
+                        <span>Rezepte &amp; Verlauf</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveMoreSection('settings')}
+                        className="min-h-[46px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-2 text-left"
+                      >
+                        <Settings className="w-4 h-4 text-[#CFC1CB] shrink-0" />
+                        <span>Einstellungen</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-semibold text-[#F5EFF3]">Verknüpfte Geräte &amp; Live-Sync</p>
+                      <p className="text-xs text-[#A896A3] mt-0.5">
+                        {syncConnected
+                          ? `${linkedDeviceCount} Gerät(e) im Haushalt verbunden`
+                          : 'Mit Kopplungscode blitzschnell zwischen Handy und PC synchronisieren'}
+                      </p>
+                    </div>
+                    <span
+                      className={`h-2.5 w-2.5 rounded-full shrink-0 ${
+                        syncConnected ? 'bg-[#6EC494]' : 'bg-[#7F6E7B]'
+                      }`}
+                    />
+                  </div>
+                  {onOpenLinkedDevices && (
+                    <button
+                      type="button"
+                      onClick={onOpenLinkedDevices}
+                      className="w-full min-h-[44px] rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-2"
+                    >
+                      <Link2 className="w-4 h-4" />
+                      Geräte &amp; Sync öffnen
+                    </button>
+                  )}
+                </div>
+
+                <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5">
+                        <Bell className="w-4 h-4 text-[#DE6B9C]" />
+                        Ablauf-Erinnerungen
+                      </p>
+                      <p className="text-xs text-[#A896A3] mt-0.5">
+                        {expiryAlertSummary.count > 0
+                          ? `${expiryAlertSummary.count} aktuelle Hinweise (MHD & Auftauen)`
+                          : 'Aktuell alles frisch — keine dringenden Abläufe'}
+                      </p>
+                    </div>
+                    {onUpdateExpiryNotifications && (
+                      <button
+                        type="button"
+                        aria-pressed={Boolean(expiryNotifications?.enabled)}
+                        onClick={() => void handleToggleExpiryPush(!expiryNotifications?.enabled)}
+                        className={`min-h-[44px] px-3 rounded-lg border text-xs font-semibold shrink-0 ${
+                          expiryNotifications?.enabled
+                            ? 'bg-[#6EC494]/18 border-[#6EC494]/50 text-[#6EC494]'
+                            : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                        }`}
+                      >
+                        {expiryNotifications?.enabled ? 'Aktiv' : 'Aktivieren'}
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const perm = await requestNotificationPermission();
+                      setNotifPerm(perm);
+                      if (perm === 'granted') {
+                        sendBrowserNotification(
+                          expiryAlertSummary.title,
+                          expiryAlertSummary.body,
+                          `test-${Date.now()}`
+                        );
+                        setFeedback({ tone: 'ok', text: 'Test-Benachrichtigung gesendet.' });
+                      } else {
+                        setFeedback({
+                          tone: 'info',
+                          text: `Mitteilungsstatus: ${perm === 'unsupported' ? 'Nicht unterstützt' : 'Bitte im Browser erlauben'}.`,
+                        });
+                      }
+                    }}
+                    className="w-full min-h-[44px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3]"
+                  >
+                    Test-Benachrichtigung senden ({notifPerm === 'granted' ? 'erlaubt' : 'prüfen'})
+                  </button>
+                </div>
+
+                <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3 flex items-center justify-between gap-2">
+                  <span className="text-xs text-[#A896A3]">Große Mehrspalten-Ansicht</span>
+                  <button
+                    type="button"
+                    onClick={() => onSwitchToDesktop()}
+                    className="min-h-[40px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5"
+                  >
+                    <Monitor className="w-3.5 h-3.5 text-[#CFC1CB]" />
+                    PC-Layout öffnen
+                  </button>
+                </div>
+              </>
+            )}
           </section>
         )}
       </div>
@@ -1788,6 +2180,169 @@ export const MobileView: React.FC<MobileViewProps> = ({
           });
         }}
       />
+
+      {editingInvId && onUpdateInventoryItems && (() => {
+        const target = inventory.find((it) => it.id === editingInvId);
+        if (!target) return null;
+        return (
+          <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm overflow-y-auto p-3 flex items-start justify-center">
+            <div className="w-full max-w-lg my-4">
+              <InventoryStockEditor
+                item={target}
+                todayIso={todayIso}
+                selectedStores={storeOptions}
+                onReplaceItem={(nextItem) => {
+                  onUpdateInventoryItems((prev) =>
+                    nextItem === null
+                      ? prev.filter((it) => it.id !== target.id)
+                      : prev.map((it) => (it.id === target.id ? nextItem : it))
+                  );
+                  if (nextItem === null) {
+                    setEditingInvId(null);
+                    setInvFeedback(`${target.name} aus Vorrat entfernt.`);
+                  } else {
+                    setInvFeedback(`${nextItem.name} aktualisiert.`);
+                  }
+                }}
+                onOpenPhotoPicker={(itemForPhoto) => {
+                  setPhotoModalItemId(itemForPhoto.id);
+                  setPhotoSearchQ(itemForPhoto.name);
+                  setPhotoCandidates([]);
+                  if (onFetchPhotoCandidates) {
+                    setPhotoLoading(true);
+                    const pkg = (detectContainerKind(itemForPhoto.name, false) as PackagingKind | '') || 'auto';
+                    void onFetchPhotoCandidates(itemForPhoto.id, itemForPhoto.name, pkg, itemForPhoto.barcode)
+                      .then((cands) => setPhotoCandidates(cands))
+                      .finally(() => setPhotoLoading(false));
+                  }
+                }}
+                onClose={() => setEditingInvId(null)}
+              />
+            </div>
+          </div>
+        );
+      })()}
+
+      {photoModalItemId && (() => {
+        const target = inventory.find((it) => it.id === photoModalItemId);
+        if (!target) return null;
+        return (
+          <div className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm overflow-y-auto p-3 flex items-start justify-center">
+            <div className="w-full max-w-md my-6 rounded-2xl bg-[#1D1620] border border-[#F5EFF3]/15 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-serif text-lg text-[#F5EFF3] truncate">Foto für {target.name}</h2>
+                <button
+                  type="button"
+                  onClick={() => setPhotoModalItemId(null)}
+                  aria-label="Fotoauswahl schließen"
+                  className="min-w-[36px] min-h-[36px] rounded-lg bg-[#241B28] inline-flex items-center justify-center text-[#CFC1CB]"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!onFetchPhotoCandidates || !photoSearchQ.trim()) return;
+                  setPhotoLoading(true);
+                  const pkg = (detectContainerKind(photoSearchQ, false) as PackagingKind | '') || 'auto';
+                  void onFetchPhotoCandidates(target.id, photoSearchQ.trim(), pkg, target.barcode)
+                    .then((cands) => setPhotoCandidates(cands))
+                    .finally(() => setPhotoLoading(false));
+                }}
+                className="flex gap-2"
+              >
+                <input
+                  type="text"
+                  value={photoSearchQ}
+                  onChange={(e) => setPhotoSearchQ(e.target.value)}
+                  className="flex-1 min-h-[42px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-3 text-sm text-[#F5EFF3]"
+                  placeholder="Produktname suchen …"
+                />
+                <button
+                  type="submit"
+                  disabled={photoLoading}
+                  className="min-h-[42px] px-3.5 rounded-lg bg-[#6D214F] text-xs font-semibold text-[#F5EFF3]"
+                >
+                  {photoLoading ? 'Suche …' : 'Suchen'}
+                </button>
+              </form>
+              {photoLoading ? (
+                <div className="py-8 text-center text-xs text-[#A896A3] flex items-center justify-center gap-2">
+                  <Loader2 className="w-4 h-4 animate-spin text-[#DE6B9C]" />
+                  Suche Produktfotos …
+                </div>
+              ) : photoCandidates.length === 0 ? (
+                <p className="text-xs text-[#A896A3] py-4 text-center">
+                  Keine passenden Kandidaten gefunden — probiere einen kürzeren Suchbegriff.
+                </p>
+              ) : (
+                <div className="grid grid-cols-2 gap-2 max-h-[55svh] overflow-y-auto">
+                  {photoCandidates.slice(0, 8).map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={async () => {
+                        if (!c.imageUrl) return;
+                        if (onPickPhotoCandidate && serverMode) {
+                          await onPickPhotoCandidate(target.id, c.imageUrl);
+                        } else if (onUpdateInventoryItems) {
+                          onUpdateInventoryItems((prev) =>
+                            prev.map((it) =>
+                              it.id === target.id
+                                ? {
+                                    ...it,
+                                    customImageDataUrl: c.imageUrl,
+                                    photoVerified: true,
+                                    barcode: c.ean || it.barcode,
+                                  }
+                                : it
+                            )
+                          );
+                        }
+                        setPhotoModalItemId(null);
+                        setInvFeedback(`Produktfoto für ${target.name} übernommen.`);
+                      }}
+                      className="rounded-xl bg-[#241B28] border border-[#F5EFF3]/10 hover:border-[#C94B82] p-2 text-left space-y-1.5"
+                    >
+                      {c.imageUrl && (
+                        <img
+                          src={c.imageUrl}
+                          alt={c.title}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-24 object-contain rounded-lg bg-[#161119]"
+                        />
+                      )}
+                      <p className="text-xs font-medium text-[#F5EFF3] line-clamp-2">{c.title}</p>
+                      <p className="text-[10px] text-[#A896A3] truncate">{c.brand || c.source}</p>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {(onClearPhoto || onUpdateInventoryItems) && target.customImageDataUrl && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (onClearPhoto && serverMode) {
+                      await onClearPhoto(target.id);
+                    } else if (onUpdateInventoryItems) {
+                      onUpdateInventoryItems((prev) =>
+                        prev.map((it) =>
+                          it.id === target.id ? { ...it, customImageDataUrl: undefined, photoVerified: false } : it
+                        )
+                      );
+                    }
+                    setPhotoModalItemId(null);
+                  }}
+                  className="w-full min-h-[40px] rounded-lg bg-[#241B28] border border-[#E66A6A]/35 text-xs text-[#F5B5B5]"
+                >
+                  Aktuelles Foto entfernen
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

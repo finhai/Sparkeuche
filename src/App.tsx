@@ -55,6 +55,7 @@ import {
   resolveIngredientIconKey,
   statusFromExpiry,
   storeMatches,
+  wipeHistoryKeepInventoryState,
 } from './lib/domain';
 import {
   RECIPE_CATALOG,
@@ -100,6 +101,7 @@ import {
   recordLocalTasteSignal,
   respondLocalPreferenceSuggestion,
 } from './lib/tasteLearning';
+import { mergeProposedDaysIntoMealPlan, type WeekPlanChatContextInput } from './lib/weekPlanChat';
 import type { BarcodeConfirmPayload } from './components/BarcodeScannerModal';
 import type {
   ApplianceIdentifyResult,
@@ -114,6 +116,7 @@ import type {
   ExpiryNotificationPreferences,
   InventoryCategory,
   InventoryItem,
+  MealPlanChatMessage,
   MealPlanDay,
   MobileStartTab,
   PackagingKind,
@@ -142,7 +145,7 @@ import { CookingTab } from './views/CookingTab';
 import { HomeTab } from './views/HomeTab';
 import { InboxTab } from './views/InboxTab';
 import { InventoryTab } from './views/InventoryTab';
-import { MobileView, type MobileTab } from './views/MobileView';
+import { MobileView, type MobileParitySection, type MobileTab } from './views/MobileView';
 import { OffersTab } from './views/OffersTab';
 import { PlannerTab } from './views/PlannerTab';
 import { SettingsTab } from './views/SettingsTab';
@@ -331,23 +334,35 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
     },
     savingsLog: Array.isArray(incoming.savingsLog) ? incoming.savingsLog : (base.savingsLog ?? []),
     stapleRules: Array.isArray(incoming.stapleRules) ? incoming.stapleRules : (base.stapleRules ?? []),
+    mealPlanChat: Array.isArray(incoming.mealPlanChat)
+      ? incoming.mealPlanChat
+      : (base.mealPlanChat ?? []),
+    historyResetVersion:
+      typeof incoming.historyResetVersion === 'number'
+        ? incoming.historyResetVersion
+        : base.historyResetVersion,
   };
 }
 
 function loadState(): AppState {
   const base = createInitialState();
+  const today = getLocalTodayIso();
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<AppState>;
       if (Array.isArray(parsed.inventory) && parsed.preferences && parsed.budgetLimits) {
-        return hydrateState(parsed, base);
+        const hydrated = hydrateState(parsed, base);
+        if ((hydrated.historyResetVersion ?? 0) < 1) {
+          return wipeHistoryKeepInventoryState(hydrated, { todayIso: today });
+        }
+        return hydrated;
       }
     }
   } catch {
     // Fallback to clean deterministic seed data
   }
-  return base;
+  return wipeHistoryKeepInventoryState(base, { todayIso: today });
 }
 
 export default function App() {
@@ -663,9 +678,15 @@ export default function App() {
         (res.version > 1 || res.updatedByDeviceId !== localDevice.deviceId)
       ) {
         const nextHydrated = hydrateState(res.state, stateRef.current);
+        const needsCleanSlate = (nextHydrated.historyResetVersion ?? 0) < 1;
+        const finalState = needsCleanSlate
+          ? wipeHistoryKeepInventoryState(nextHydrated, { todayIso })
+          : nextHydrated;
+        // If we performed the one-time clean-slate wipe keeping Vorrat, keep lastPushedJsonRef at the pre-wipe
+        // snapshot so the debounced Firebase sync pushes historyResetVersion=1 back to the cloud household.
         lastPushedJsonRef.current = JSON.stringify(sanitizeStateForFirestore(nextHydrated));
         applyingRemoteRef.current = true;
-        setState(nextHydrated);
+        setState(finalState);
         setLastSyncedFrom(res.updatedByName || 'Cloud');
         queueMicrotask(() => {
           applyingRemoteRef.current = false;
@@ -674,7 +695,7 @@ export default function App() {
         lastPushedJsonRef.current = JSON.stringify(sanitizeStateForFirestore(stateRef.current));
       }
     },
-    [localDevice.deviceId]
+    [localDevice.deviceId, todayIso]
   );
 
   // Firebase Auth listener for Linked Devices & Live Cross-Device Sync (disabled in local serverMode)
@@ -739,9 +760,13 @@ export default function App() {
         if (remote.updatedByDeviceId !== localDevice.deviceId && remote.version >= syncVersionRef.current) {
           syncVersionRef.current = remote.version;
           const nextHydrated = hydrateState(remote.state, stateRef.current);
+          const needsCleanSlate = (nextHydrated.historyResetVersion ?? 0) < 1;
+          const finalState = needsCleanSlate
+            ? wipeHistoryKeepInventoryState(nextHydrated, { todayIso })
+            : nextHydrated;
           lastPushedJsonRef.current = JSON.stringify(sanitizeStateForFirestore(nextHydrated));
           applyingRemoteRef.current = true;
-          setState(nextHydrated);
+          setState(finalState);
           setLastSyncedFrom(remote.updatedByName || 'Anderes Gerät');
           queueMicrotask(() => {
             applyingRemoteRef.current = false;
@@ -2346,6 +2371,770 @@ export default function App() {
     !state.preferences.privacy?.localOnlyStrict &&
     !state.preferences.privacy?.excludeExternalImageEnrichment;
 
+  const weekPlanChatContext = useMemo<WeekPlanChatContextInput>(
+    () => ({
+      todayIso,
+      mealPlan: state.mealPlan,
+      inventory: state.inventory,
+      offers: state.offers,
+      preferences: state.preferences,
+      excludedRules: state.excludedRules,
+      calendarDays: state.calendarDays,
+      cookedComponents: state.cookedComponents,
+    }),
+    [
+      todayIso,
+      state.mealPlan,
+      state.inventory,
+      state.offers,
+      state.preferences,
+      state.excludedRules,
+      state.calendarDays,
+      state.cookedComponents,
+    ]
+  );
+
+  function handleAppendWeekPlanChat(nextMsgs: MealPlanChatMessage[]) {
+    if (nextMsgs.length === 0) return;
+    setState((prev) => ({
+      ...prev,
+      mealPlanChat: [...(prev.mealPlanChat ?? []), ...nextMsgs].slice(-40),
+    }));
+  }
+
+  function handleResetWeekPlanChat() {
+    setState((prev) => ({
+      ...prev,
+      mealPlanChat: [],
+    }));
+  }
+
+  function handleApplyProposedWeekPlanDays(
+    msgId: string,
+    days: MealPlanDay[],
+    summary?: string,
+    alsoAddShopping?: boolean
+  ) {
+    const newBuyItems: Array<{ item: string; store: string; note: string }> = [];
+    if (alsoAddShopping) {
+      const existingNames = new Set(stateRef.current.shoppingList.map((s) => s.item.trim().toLowerCase()));
+      for (const d of days) {
+        if (!d.mealTitle || !Array.isArray(d.buyItems)) continue;
+        const targetStore =
+          (d.storeHint && d.storeHint !== 'Vorrat' ? d.storeHint : '') ||
+          stateRef.current.preferences.defaultShoppingStore ||
+          stateRef.current.preferences.selectedStores[0] ||
+          'Rewe';
+        for (const rawIng of d.buyItems) {
+          const clean = rawIng.trim();
+          if (!clean || existingNames.has(clean.toLowerCase())) continue;
+          existingNames.add(clean.toLowerCase());
+          newBuyItems.push({
+            item: clean,
+            store: targetStore,
+            note: `${d.day}: ${d.mealTitle}`,
+          });
+        }
+      }
+    }
+
+    setState((prev) => {
+      const nextMealPlan = mergeProposedDaysIntoMealPlan(prev.mealPlan, days, summary);
+      const nextChat = (prev.mealPlanChat ?? []).map((m) =>
+        m.id === msgId ? { ...m, appliedAt: todayIso } : m
+      );
+      const nextShopping =
+        newBuyItems.length > 0
+          ? mergeShoppingItems(prev.shoppingList, newBuyItems, [])
+          : prev.shoppingList;
+      return {
+        ...prev,
+        mealPlan: nextMealPlan,
+        mealPlanChat: nextChat,
+        shoppingList: nextShopping,
+        replanNotice:
+          newBuyItems.length > 0
+            ? `Wochenplan (${days.length} Tage) & ${newBuyItems.length} fehlende Zutat(en) übernommen.`
+            : `Wochenplan (${days.length} Tage) aus dem Gespräch übernommen.`,
+      };
+    });
+
+    if (serverMode && newBuyItems.length > 0) {
+      void runServerMutation(async () => {
+        for (const buy of newBuyItems) {
+          await api.createShoppingItem(buy);
+        }
+      }).catch(() => {});
+    }
+  }
+
+  async function handleResetHistoryKeepInventory(opts?: { clearOffers?: boolean }) {
+    if (serverMode) {
+      await runServerMutation(() => api.resetKeepInventory({ clearOffers: Boolean(opts?.clearOffers) }));
+      return;
+    }
+    setState((prev) =>
+      wipeHistoryKeepInventoryState(prev, {
+        clearOffers: opts?.clearOffers,
+        todayIso,
+      })
+    );
+    setPendingShopping({});
+  }
+
+  const renderInventoryTab = () => (
+    <InventoryTab
+      items={state.inventory}
+      viewStyle={state.inventoryView}
+      receipts={state.receipts}
+      stapleRules={state.stapleRules ?? []}
+      defaultScope={state.preferences.privacy?.defaultScope ?? 'household'}
+      todayIso={todayIso}
+      selectedStores={state.preferences.selectedStores}
+      defaultOpenShelfLifeDays={state.preferences.defaultOpenShelfLifeDays}
+      customTags={state.preferences.customTags}
+      display={effectiveDisplay}
+      onChangeDisplay={handleChangeDisplay}
+      serverMode={serverMode}
+      onEnrichImages={() => handleEnrichImages('inventory')}
+      onFetchPhotoCandidates={handleFetchPhotoCandidates}
+      onAutoFindItemPhoto={serverMode ? undefined : handleAutoFindItemPhoto}
+      onPickPhotoCandidate={serverMode ? handlePickPhotoCandidate : undefined}
+      onUploadPhoto={serverMode ? handleUploadInventoryPhoto : undefined}
+      onClearPhoto={serverMode ? handleClearInventoryPhoto : undefined}
+      onListCatalog={serverMode ? handleListCatalogServer : undefined}
+      onUploadCatalogPhoto={serverMode ? handleUploadCatalogPhotoServer : undefined}
+      onDeleteCatalogEntry={serverMode ? handleDeleteCatalogEntryServer : undefined}
+      onChangeView={(inventoryView) => {
+        setState((prev) => ({ ...prev, inventoryView }));
+        if (serverMode) {
+          void runServerMutation(() => api.patchPreferences({ inventoryView }), { refresh: false }).catch(() => {});
+        }
+      }}
+      onUpdateItems={handleUpdateInventoryItems}
+      onAddToShopping={(item) => {
+        handleQuickAddShopping({
+          item: item.name,
+          store: item.store,
+          category: item.category,
+          priority: item.status === 'Kritisch (1-2 Tage)' ? 'hoch' : 'normal',
+          note: 'Aus Vorrat nachkaufen',
+        });
+      }}
+      onAddStapleToShopping={(item: string, store: string, category: InventoryCategory) => {
+        handleQuickAddShopping({
+          item,
+          store,
+          category,
+          priority: 'hoch',
+          note: 'Grundvorrat auffüllen',
+        });
+      }}
+    />
+  );
+
+  const renderInboxTab = () => (
+    <InboxTab
+      entries={state.inbox}
+      visionModel={state.preferences.visionModel}
+      display={effectiveDisplay}
+      onChangeDisplay={handleChangeDisplay}
+      onSwitchToMobile={() => setViewMode('mobile')}
+      onCommitScan={handleCommitScan}
+      onDiscardScan={(id) => {
+        setState((prev) => ({ ...prev, inbox: prev.inbox.filter((e) => e.id !== id) }));
+        if (serverMode) {
+          void runServerMutation(() => api.deleteInbox(id)).catch(() => {});
+        }
+      }}
+    />
+  );
+
+  const renderCookingTab = () => (
+    <CookingTab
+      inventory={state.inventory}
+      diet={state.preferences.diet}
+      hasScale={Boolean(state.equipment['Küchenwaage'])}
+      cuisines={state.preferences.cuisines}
+      cookingStyles={state.preferences.cookingStyles}
+      preferredFoods={state.preferences.preferredFoods}
+      spiceLevel={state.preferences.spiceLevel}
+      equipment={state.equipment}
+      todayIso={todayIso}
+      display={effectiveDisplay}
+      onChangeDisplay={handleChangeDisplay}
+      excludedRules={state.excludedRules}
+      plannedRecipes={state.plannedRecipes}
+      cookedRecipes={state.cookedRecipes}
+      activeCookRecipeId={state.activeCookRecipeId}
+      checkedSteps={state.checkedCookSteps}
+      onPlanRecipe={handlePlanRecipe}
+      onAddToShopping={(itemName, note) => {
+        handleQuickAddShopping({
+          item: itemName,
+          note: note || 'Rezept-Zutat',
+        });
+      }}
+      onRemovePlanned={(id) => {
+        setState((prev) => ({
+          ...prev,
+          plannedRecipes: prev.plannedRecipes.filter((p) => p.id !== id),
+        }));
+        if (serverMode) {
+          void runServerMutation(() => api.deletePlannedRecipe(id)).catch(() => {});
+        }
+      }}
+      onSelectActiveCook={(activeCookRecipeId) =>
+        setState((prev) => ({ ...prev, activeCookRecipeId }))
+      }
+      onToggleStep={(key) =>
+        setState((prev) => ({
+          ...prev,
+          checkedCookSteps: { ...prev.checkedCookSteps, [key]: !prev.checkedCookSteps[key] },
+        }))
+      }
+      onMarkCooked={handleMarkCooked}
+      onRunRescueNotice={() =>
+        pushQueueNotice('Reste-Retter Rezepte', state.preferences.recipeModel, 900)
+      }
+      onGenerateRescueLive={
+        serverMode
+          ? async (wish) => {
+              setServerBusy((c) => c + 1);
+              try {
+                return await api.generateRescueRecipes(wish);
+              } finally {
+                setServerBusy((c) => Math.max(0, c - 1));
+              }
+            }
+          : undefined
+      }
+      onAskFollowupLive={
+        serverMode
+          ? async (recipe, question) => {
+              setServerBusy((c) => c + 1);
+              try {
+                const ctx = `${recipe.title}\nZutaten: ${recipe.ingredients.map((i) => `${i.amount} ${i.name}`).join(', ')}\nSchritte: ${recipe.steps.join(' ')}`;
+                const res = await api.askRecipeFollowup(ctx, question);
+                return res.answer;
+              } finally {
+                setServerBusy((c) => Math.max(0, c - 1));
+              }
+            }
+          : undefined
+      }
+      onVerifyRecipe={
+        serverMode
+          ? async (title) => {
+              const res = await api.verifyRecipe(title);
+              return Array.isArray(res.results) ? res.results : [];
+            }
+          : undefined
+      }
+      onAddExclusion={handleAddExclusion}
+      onRemoveExclusion={handleDeleteExclusion}
+      onLikeDish={(title, cuisine) =>
+        emitTasteSignal({ signalType: 'dish_liked', targetLabel: title, cuisine })
+      }
+      preferenceSuggestions={visibleSuggestions}
+      onRespondSuggestion={handleRespondSuggestion}
+    />
+  );
+
+  const renderOffersTab = () => (
+    <OffersTab
+      offers={state.offers}
+      customStores={state.customStores ?? []}
+      lastFetchReport={state.lastOfferFetchReport ?? null}
+      photoMode={state.preferences.photoMode ?? 'real_only'}
+      onChangePhotoMode={handleChangePhotoMode}
+      locationHint={state.preferences.locationHint}
+      selectedStores={state.preferences.selectedStores}
+      includeSnacks={state.preferences.includeSnacksInOffers}
+      includeNonFood={state.preferences.includeNonFoodInOffers}
+      todayIso={todayIso}
+      display={effectiveDisplay}
+      onChangeDisplay={handleChangeDisplay}
+      onClearOfferPhoto={handleClearOfferPhoto}
+      onAddCustomStore={handleAddCustomStore}
+      onDeleteCustomStore={handleDeleteCustomStore}
+      onEnrichImages={() => handleEnrichImages('offers')}
+      onFetchWeeklyOffers={
+        serverMode
+          ? async (storeFilter, opts) => {
+              const storesArg = opts?.fetchAllCatalog
+                ? opts.allStoreNames
+                : storeFilter === 'Alle'
+                  ? undefined
+                  : [storeFilter];
+              await runServerMutation(
+                async () => {
+                  const report = await api.fetchWeeklyOffers(storesArg, {
+                    includeSnacks: stateRef.current.preferences.includeSnacksInOffers,
+                    includeNonFood: stateRef.current.preferences.includeNonFoodInOffers,
+                    fetchAllCatalog: Boolean(opts?.fetchAllCatalog),
+                  });
+                  setState((prev) => ({ ...prev, lastOfferFetchReport: report }));
+                },
+                { trackBusy: true }
+              );
+            }
+          : undefined
+      }
+      onToggleIncludeSnacks={(includeSnacksInOffers) => {
+        setState((prev) => ({
+          ...prev,
+          preferences: { ...prev.preferences, includeSnacksInOffers },
+        }));
+        if (serverMode) {
+          void runServerMutation(() => api.patchPreferences({ includeSnacksInOffers }), { refresh: false }).catch(() => {});
+        }
+      }}
+      onToggleIncludeNonFood={(includeNonFoodInOffers) => {
+        setState((prev) => ({
+          ...prev,
+          preferences: { ...prev.preferences, includeNonFoodInOffers },
+        }));
+        if (serverMode) {
+          void runServerMutation(() => api.patchPreferences({ includeNonFoodInOffers }), { refresh: false }).catch(() => {});
+        }
+      }}
+      onAddToShopping={(offer) => {
+        const label = offer.unit ? `${offer.product} ${offer.unit}` : offer.product;
+        setState((prev) => ({
+          ...prev,
+          shoppingList: mergeShoppingItems(
+            prev.shoppingList,
+            [
+              {
+                item: label,
+                store: offer.store,
+                offerStore: offer.store,
+                offerPrice: offer.price,
+              },
+            ],
+            []
+          ),
+        }));
+        if (!stateRef.current.preferences.selectedStores.some((s) => storeMatches(s, offer.store))) {
+          emitTasteSignal({ signalType: 'store_shopped', targetLabel: offer.store });
+        }
+        if (serverMode) {
+          void runServerMutation(() =>
+            api.createShoppingItem({
+              item: label,
+              store: offer.store,
+              offerStore: offer.store,
+              offerPrice: offer.price,
+            })
+          ).catch(() => {});
+        }
+      }}
+      onAddManualOffer={(offer) => {
+        if (serverMode) {
+          void runServerMutation(() => api.createOffer(offer)).catch(() => {});
+          return;
+        }
+        setState((prev) => ({
+          ...prev,
+          offers: [{ ...offer, id: `off-${Date.now()}` }, ...prev.offers],
+        }));
+      }}
+      onDeleteOffer={(id) => {
+        setState((prev) => ({ ...prev, offers: prev.offers.filter((o) => o.id !== id) }));
+        if (serverMode) {
+          void runServerMutation(() => api.deleteOffer(id)).catch(() => {});
+        }
+      }}
+      onClearOffers={(store) => {
+        setState((prev) => ({
+          ...prev,
+          offers: store === 'Alle' ? [] : prev.offers.filter((o) => !storeMatches(o.store, store)),
+        }));
+        if (serverMode) {
+          void runServerMutation(() => api.clearOffers(store)).catch(() => {});
+        }
+      }}
+    />
+  );
+
+  const renderPlannerTab = () => (
+    <PlannerTab
+      mealPlan={state.mealPlan}
+      weeklyTargetEur={cookingPacing.weeklyTarget}
+      shoppingList={state.shoppingList}
+      offers={state.offers}
+      selectedStores={state.preferences.selectedStores}
+      calendarDays={state.calendarDays}
+      onOpenCalendar={() => handleSelectTab('kalender')}
+      display={effectiveDisplay}
+      onChangeDisplay={handleChangeDisplay}
+      pendingActions={pendingShopping}
+      replanNotice={state.replanNotice}
+      onSwapShoppingOffer={handleSwapShoppingOffer}
+      onDismissReplanNotice={() => setState((prev) => ({ ...prev, replanNotice: null }))}
+      onReplanWeek={() => {
+        if (serverMode) {
+          void runServerMutation(() => api.generateMealPlan(''), { trackBusy: true }).catch(() => {});
+          return;
+        }
+        pushQueueNotice('7-Tage-Wochenplan', state.preferences.recipeModel, 1000);
+        setState((prev) => {
+          const rotated = [...prev.mealPlan.days.slice(1), prev.mealPlan.days[0]].map(
+            (d, idx) => ({ ...d, day: prev.mealPlan.days[idx].day, dateIso: prev.mealPlan.days[idx].dateIso })
+          );
+          return { ...prev, mealPlan: { ...prev.mealPlan, days: rotated } };
+        });
+      }}
+      excludedRules={state.excludedRules}
+      onAddExclusion={handleAddExclusion}
+      onRemoveExclusion={handleDeleteExclusion}
+      onExcludeAndReplanDay={handleExcludeAndReplanDay}
+      preferenceSuggestions={visibleSuggestions}
+      onRespondSuggestion={handleRespondSuggestion}
+      onReplanDay={(dayIdx, extraAvoidTitle) => {
+        const targetDayObj = stateRef.current.mealPlan.days[dayIdx];
+        const targetDay = targetDayObj?.day || '';
+        const swappedTitle = extraAvoidTitle || targetDayObj?.mealTitle || '';
+        const avoidTitles = Array.from(
+          new Set([targetDayObj?.mealTitle || '', extraAvoidTitle || ''].filter(Boolean))
+        );
+        if (swappedTitle) {
+          emitTasteSignal({ signalType: 'dish_swapped', targetLabel: swappedTitle });
+        }
+        if (serverMode) {
+          void runServerMutation(() => api.generateMealPlan(targetDay, avoidTitles), {
+            trackBusy: true,
+          }).catch(() => {});
+          return;
+        }
+        pushQueueNotice('Tag neu planen', state.preferences.recipeModel, 800);
+        setState((prev) => {
+          const days = [...prev.mealPlan.days];
+          const cur = days[dayIdx];
+          if (!cur) return prev;
+          const replacement = pickFilteredPreviewDay(dayIdx, cur, prev.excludedRules, extraAvoidTitle);
+          if (!replacement) {
+            return {
+              ...prev,
+              replanNotice:
+                'Im Demo-Katalog gibt es derzeit kein weiteres Rezept ohne deine ausgeschlossenen Zutaten.',
+            };
+          }
+          days[dayIdx] = replacement;
+          return { ...prev, mealPlan: { ...prev.mealPlan, days } };
+        });
+      }}
+      onAddShoppingItem={(item, store, extra) => {
+        setState((prev) => ({
+          ...prev,
+          shoppingList: mergeShoppingItems(
+            prev.shoppingList,
+            [
+              {
+                item,
+                store,
+                category: extra?.category,
+                priority: extra?.priority,
+                note: extra?.note,
+                offerPrice: extra?.offerPrice,
+              },
+            ],
+            []
+          ),
+        }));
+        if (serverMode) {
+          void runServerMutation(() =>
+            api.createShoppingItem({
+              item,
+              store,
+              category: extra?.category,
+              offerPrice: extra?.offerPrice,
+              priority: extra?.priority,
+              note: extra?.note,
+            })
+          ).catch(() => {});
+        }
+      }}
+      onToggleChecked={handleToggleShopping}
+      onQueueAction={(id, action) =>
+        setPendingShopping((prev) => ({ ...prev, [id]: action }))
+      }
+      onApplyPending={() => applyPendingShoppingActions(false)}
+      onClearChecked={handleClearCheckedShopping}
+      chatMessages={state.mealPlanChat ?? []}
+      chatContext={weekPlanChatContext}
+      onAppendChatMessages={handleAppendWeekPlanChat}
+      onResetChat={handleResetWeekPlanChat}
+      onApplyProposedDays={handleApplyProposedWeekPlanDays}
+    />
+  );
+
+  const renderCalendarTab = () => (
+    <CalendarTab
+      todayIso={todayIso}
+      serverMode={serverMode}
+      calendarDays={state.calendarDays}
+      cookedComponents={state.cookedComponents}
+      mealPlan={state.mealPlan}
+      offers={state.offers}
+      preferences={state.preferences}
+      monthlyCookingRemaining={cookingPacing.monthRemaining}
+      onSaveDay={handleSaveCalendarDay}
+      onDeleteDay={handleDeleteCalendarDay}
+      onCreateComponent={handleCreateCookedComponent}
+      onUpdateComponent={handleUpdateCookedComponent}
+      onDeleteComponent={handleDeleteCookedComponent}
+      onAddOfferToShopping={(offer, note) => {
+        const label = offer.unit ? `${offer.product} (${offer.unit})` : offer.product;
+        setState((prev) => ({
+          ...prev,
+          shoppingList: mergeShoppingItems(
+            prev.shoppingList,
+            [
+              {
+                item: label,
+                store: offer.store,
+                category: 'Trocken & Konserven',
+                offerPrice: offer.price,
+                note,
+              },
+            ],
+            []
+          ),
+        }));
+        if (serverMode) {
+          void runServerMutation(() =>
+            api.createShoppingItem({
+              item: label,
+              store: offer.store,
+              offerStore: offer.store,
+              offerPrice: offer.price,
+              note,
+            })
+          ).catch(() => {});
+        }
+      }}
+      onLoadFeedToken={serverMode ? () => api.getCalendarToken() : undefined}
+      onRotateFeedToken={serverMode ? () => api.rotateCalendarToken() : undefined}
+      initialOpenSync={Boolean(initialQuery.quickCal)}
+      initialSyncScope={initialQuery.quickCal ?? 'all'}
+      onOpenLinkedDevices={() => setDevicesModalOpen(true)}
+    />
+  );
+
+  const renderBudgetTab = () => (
+    <BudgetTab
+      limits={state.budgetLimits}
+      expenses={state.expenses}
+      receipts={state.receipts}
+      savingsLog={state.savingsLog ?? []}
+      inventory={state.inventory}
+      cookedRecipes={state.cookedRecipes}
+      offers={state.offers}
+      preferences={state.preferences}
+      todayIso={todayIso}
+      selectedStores={state.preferences.selectedStores}
+      display={effectiveDisplay}
+      onChangeDisplay={handleChangeDisplay}
+      defaultMonth={activeMonth}
+      onUpdateLimit={(cat, val) => {
+        setState((prev) => ({
+          ...prev,
+          budgetLimits: { ...prev.budgetLimits, [cat]: val },
+        }));
+        if (serverMode) {
+          void runServerMutation(() => api.setBudgetLimit(cat, val), { refresh: false }).catch(() => {});
+        }
+      }}
+      onAddExpense={(entry) => {
+        if (serverMode) {
+          void runServerMutation(() => api.createExpense(entry)).catch(() => {});
+          return;
+        }
+        setState((prev) => ({
+          ...prev,
+          expenses: [{ ...entry, id: `exp-${Date.now()}` }, ...prev.expenses],
+        }));
+      }}
+      onDeleteExpense={(id) => {
+        setState((prev) => ({
+          ...prev,
+          expenses: prev.expenses.filter((e) => e.id !== id),
+        }));
+        if (serverMode) {
+          void runServerMutation(() => api.deleteExpense(id)).catch(() => {});
+        }
+      }}
+      onAddSavings={(entry) => {
+        const nextLog = [{ ...entry, id: `sav-${Date.now()}` }, ...(stateRef.current.savingsLog ?? [])];
+        setState((prev) => ({
+          ...prev,
+          savingsLog: nextLog,
+        }));
+        if (serverMode) {
+          void runServerMutation(() => api.patchPreferences({ savingsLog: nextLog }), {
+            refresh: false,
+          }).catch(() => {});
+        }
+      }}
+      onDeleteSavings={(id) => {
+        const nextLog = (stateRef.current.savingsLog ?? []).filter((s) => s.id !== id);
+        setState((prev) => ({
+          ...prev,
+          savingsLog: nextLog,
+        }));
+        if (serverMode) {
+          void runServerMutation(() => api.patchPreferences({ savingsLog: nextLog }), {
+            refresh: false,
+          }).catch(() => {});
+        }
+      }}
+      onUpdateMonthlySavingsGoal={(monthlySavingsGoalEur) => {
+        setState((prev) => ({
+          ...prev,
+          preferences: { ...prev.preferences, monthlySavingsGoalEur },
+        }));
+        if (serverMode) {
+          void runServerMutation(() => api.patchPreferences({ monthlySavingsGoalEur }), {
+            refresh: false,
+          }).catch(() => {});
+        }
+      }}
+    />
+  );
+
+  const renderSettingsTab = () => (
+    <SettingsTab
+      preferences={state.preferences}
+      equipment={state.equipment}
+      appliances={state.appliances}
+      excludedRules={state.excludedRules}
+      stapleRules={state.stapleRules ?? []}
+      fullState={state}
+      onDeleteAppliance={handleDeleteAppliance}
+      onSwitchToMobile={() => setViewMode('mobile')}
+      serverMode={serverMode}
+      currentUser={currentUser}
+      onUpdatePreferences={(patch) => {
+        const cur = stateRef.current.preferences;
+        const next = { ...cur, ...patch };
+        const locationFieldChanged =
+          patch.postalCode !== undefined ||
+          patch.city !== undefined ||
+          patch.nearbyAreas !== undefined ||
+          patch.aldiRegion !== undefined;
+        const effectivePatch =
+          locationFieldChanged && patch.locationHint === undefined
+            ? {
+                ...patch,
+                locationHint: formatLocationHint(
+                  next.postalCode,
+                  next.city,
+                  next.nearbyAreas,
+                  next.aldiRegion
+                ),
+              }
+            : patch;
+        setState((prev) => ({
+          ...prev,
+          preferences: { ...prev.preferences, ...effectivePatch },
+        }));
+        if (serverMode) {
+          void runServerMutation(() => api.patchPreferences(effectivePatch), { refresh: false }).catch(() => {});
+        }
+      }}
+      onToggleEquipment={(name) => {
+        const nextVal = !stateRef.current.equipment[name];
+        setState((prev) => ({
+          ...prev,
+          equipment: { ...prev.equipment, [name]: nextVal },
+        }));
+        if (serverMode) {
+          void runServerMutation(() => api.setEquipment(name, nextVal), { refresh: false }).catch(() => {});
+        }
+      }}
+      onSetEquipmentItems={(patch) => {
+        const entries = Object.entries(patch);
+        if (entries.length === 0) return;
+        setState((prev) => ({
+          ...prev,
+          equipment: { ...prev.equipment, ...patch },
+        }));
+        if (serverMode) {
+          void runServerMutation(
+            async () => {
+              for (const [k, v] of entries) {
+                await api.setEquipment(k, v);
+              }
+            },
+            { refresh: false }
+          ).catch(() => {});
+        }
+      }}
+      onAddExcluded={handleAddExclusion}
+      onDeleteExcluded={handleDeleteExclusion}
+      onUpdateStapleRules={(stapleRules) => {
+        setState((prev) => ({ ...prev, stapleRules }));
+        if (serverMode) {
+          void runServerMutation(() => api.patchPreferences({ stapleRules }), {
+            refresh: false,
+          }).catch(() => {});
+        }
+      }}
+      onImportStateJson={(incoming) => {
+        setState((prev) => hydrateState(incoming, prev));
+      }}
+      onPurgeOldReceipts={(olderThanDays) => {
+        const cutoff = addDaysIso(-olderThanDays, new Date(`${todayIso}T12:00:00Z`));
+        const before = stateRef.current.receipts.length;
+        const kept = stateRef.current.receipts.filter((r) => r.scannedAt >= cutoff);
+        setState((prev) => ({ ...prev, receipts: kept }));
+        return before - kept.length;
+      }}
+      onClearCookedHistory={() => setState((prev) => ({ ...prev, cookedRecipes: [] }))}
+      onClearSavingsLog={() => {
+        setState((prev) => ({ ...prev, savingsLog: [] }));
+        if (serverMode) {
+          void runServerMutation(() => api.patchPreferences({ savingsLog: [] }), {
+            refresh: false,
+          }).catch(() => {});
+        }
+      }}
+      onResetTasteMemory={handleResetTasteMemory}
+      onResetHistoryKeepInventory={handleResetHistoryKeepInventory}
+      onResetDemoData={() => {
+        window.localStorage.removeItem(STORAGE_KEY);
+        setState(wipeHistoryKeepInventoryState(createInitialState(), { todayIso }));
+        setPendingShopping({});
+      }}
+      syncConnected={Boolean((serverMode && currentUser) || (firebaseUser && syncGroupId))}
+      linkedDeviceCount={linkedDevices.length}
+      onOpenLinkedDevices={() => setDevicesModalOpen(true)}
+    />
+  );
+
+  const renderMobileParitySection = (section: MobileParitySection): React.ReactNode => {
+    switch (section) {
+      case 'planner':
+        return renderPlannerTab();
+      case 'inbox':
+        return renderInboxTab();
+      case 'offers':
+        return renderOffersTab();
+      case 'calendar':
+        return renderCalendarTab();
+      case 'budget':
+        return renderBudgetTab();
+      case 'cooking_full':
+        return renderCookingTab();
+      case 'inventory_full':
+        return renderInventoryTab();
+      case 'settings':
+        return renderSettingsTab();
+    }
+  };
+
   return (
     <PhotoModeContext.Provider value={state.preferences.photoMode ?? 'real_only'}>
     <PhotoEnrichmentContext.Provider value={{ allowExternalAutoLookup }}>
@@ -2543,6 +3332,10 @@ export default function App() {
             linkedDeviceCount={linkedDevices.length}
             syncConnected={Boolean((serverMode && currentUser) || (firebaseUser && syncGroupId))}
             onOpenLinkedDevices={() => setDevicesModalOpen(true)}
+            onFetchPhotoCandidates={handleFetchPhotoCandidates}
+            onPickPhotoCandidate={serverMode ? handlePickPhotoCandidate : undefined}
+            onClearPhoto={serverMode ? handleClearInventoryPhoto : undefined}
+            renderParitySection={renderMobileParitySection}
           />
         ) : activeTab === 'home' ? (
           <HomeTab
@@ -2597,615 +3390,21 @@ export default function App() {
             onRespondSuggestion={handleRespondSuggestion}
           />
         ) : activeTab === 'vorrat' ? (
-          <InventoryTab
-            items={state.inventory}
-            viewStyle={state.inventoryView}
-            receipts={state.receipts}
-            stapleRules={state.stapleRules ?? []}
-            defaultScope={state.preferences.privacy?.defaultScope ?? 'household'}
-            todayIso={todayIso}
-            selectedStores={state.preferences.selectedStores}
-            defaultOpenShelfLifeDays={state.preferences.defaultOpenShelfLifeDays}
-            customTags={state.preferences.customTags}
-            display={effectiveDisplay}
-            onChangeDisplay={handleChangeDisplay}
-            serverMode={serverMode}
-            onEnrichImages={() => handleEnrichImages('inventory')}
-            onFetchPhotoCandidates={handleFetchPhotoCandidates}
-            onAutoFindItemPhoto={serverMode ? undefined : handleAutoFindItemPhoto}
-            onPickPhotoCandidate={serverMode ? handlePickPhotoCandidate : undefined}
-            onUploadPhoto={serverMode ? handleUploadInventoryPhoto : undefined}
-            onClearPhoto={serverMode ? handleClearInventoryPhoto : undefined}
-            onListCatalog={serverMode ? handleListCatalogServer : undefined}
-            onUploadCatalogPhoto={serverMode ? handleUploadCatalogPhotoServer : undefined}
-            onDeleteCatalogEntry={serverMode ? handleDeleteCatalogEntryServer : undefined}
-            onChangeView={(inventoryView) => {
-              setState((prev) => ({ ...prev, inventoryView }));
-              if (serverMode) {
-                void runServerMutation(() => api.patchPreferences({ inventoryView }), { refresh: false }).catch(() => {});
-              }
-            }}
-            onUpdateItems={handleUpdateInventoryItems}
-            onAddToShopping={(item) => {
-              handleQuickAddShopping({
-                item: item.name,
-                store: item.store,
-                category: item.category,
-                priority: item.status === 'Kritisch (1-2 Tage)' ? 'hoch' : 'normal',
-                note: 'Aus Vorrat nachkaufen',
-              });
-            }}
-            onAddStapleToShopping={(item: string, store: string, category: InventoryCategory) => {
-              handleQuickAddShopping({
-                item,
-                store,
-                category,
-                priority: 'hoch',
-                note: 'Grundvorrat auffüllen',
-              });
-            }}
-          />
+          renderInventoryTab()
         ) : activeTab === 'inbox' ? (
-          <InboxTab
-            entries={state.inbox}
-            visionModel={state.preferences.visionModel}
-            display={effectiveDisplay}
-            onChangeDisplay={handleChangeDisplay}
-            onSwitchToMobile={() => setViewMode('mobile')}
-            onCommitScan={handleCommitScan}
-            onDiscardScan={(id) => {
-              setState((prev) => ({ ...prev, inbox: prev.inbox.filter((e) => e.id !== id) }));
-              if (serverMode) {
-                void runServerMutation(() => api.deleteInbox(id)).catch(() => {});
-              }
-            }}
-          />
+          renderInboxTab()
         ) : activeTab === 'kochen' ? (
-          <CookingTab
-            inventory={state.inventory}
-            diet={state.preferences.diet}
-            hasScale={Boolean(state.equipment['Küchenwaage'])}
-            cuisines={state.preferences.cuisines}
-            cookingStyles={state.preferences.cookingStyles}
-            preferredFoods={state.preferences.preferredFoods}
-            spiceLevel={state.preferences.spiceLevel}
-            equipment={state.equipment}
-            todayIso={todayIso}
-            display={effectiveDisplay}
-            onChangeDisplay={handleChangeDisplay}
-            excludedRules={state.excludedRules}
-            plannedRecipes={state.plannedRecipes}
-            cookedRecipes={state.cookedRecipes}
-            activeCookRecipeId={state.activeCookRecipeId}
-            checkedSteps={state.checkedCookSteps}
-            onPlanRecipe={handlePlanRecipe}
-            onAddToShopping={(itemName, note) => {
-              handleQuickAddShopping({
-                item: itemName,
-                note: note || 'Rezept-Zutat',
-              });
-            }}
-            onRemovePlanned={(id) => {
-              setState((prev) => ({
-                ...prev,
-                plannedRecipes: prev.plannedRecipes.filter((p) => p.id !== id),
-              }));
-              if (serverMode) {
-                void runServerMutation(() => api.deletePlannedRecipe(id)).catch(() => {});
-              }
-            }}
-            onSelectActiveCook={(activeCookRecipeId) =>
-              setState((prev) => ({ ...prev, activeCookRecipeId }))
-            }
-            onToggleStep={(key) =>
-              setState((prev) => ({
-                ...prev,
-                checkedCookSteps: { ...prev.checkedCookSteps, [key]: !prev.checkedCookSteps[key] },
-              }))
-            }
-            onMarkCooked={handleMarkCooked}
-            onRunRescueNotice={() =>
-              pushQueueNotice('Reste-Retter Rezepte', state.preferences.recipeModel, 900)
-            }
-            onGenerateRescueLive={
-              serverMode
-                ? async (wish) => {
-                    setServerBusy((c) => c + 1);
-                    try {
-                      return await api.generateRescueRecipes(wish);
-                    } finally {
-                      setServerBusy((c) => Math.max(0, c - 1));
-                    }
-                  }
-                : undefined
-            }
-            onAskFollowupLive={
-              serverMode
-                ? async (recipe, question) => {
-                    setServerBusy((c) => c + 1);
-                    try {
-                      const ctx = `${recipe.title}\nZutaten: ${recipe.ingredients.map((i) => `${i.amount} ${i.name}`).join(', ')}\nSchritte: ${recipe.steps.join(' ')}`;
-                      const res = await api.askRecipeFollowup(ctx, question);
-                      return res.answer;
-                    } finally {
-                      setServerBusy((c) => Math.max(0, c - 1));
-                    }
-                  }
-                : undefined
-            }
-            onVerifyRecipe={
-              serverMode
-                ? async (title) => {
-                    const res = await api.verifyRecipe(title);
-                    return Array.isArray(res.results) ? res.results : [];
-                  }
-                : undefined
-            }
-            onAddExclusion={handleAddExclusion}
-            onRemoveExclusion={handleDeleteExclusion}
-            onLikeDish={(title, cuisine) =>
-              emitTasteSignal({ signalType: 'dish_liked', targetLabel: title, cuisine })
-            }
-            preferenceSuggestions={visibleSuggestions}
-            onRespondSuggestion={handleRespondSuggestion}
-          />
+          renderCookingTab()
         ) : activeTab === 'angebote' ? (
-          <OffersTab
-            offers={state.offers}
-            customStores={state.customStores ?? []}
-            lastFetchReport={state.lastOfferFetchReport ?? null}
-            photoMode={state.preferences.photoMode ?? 'real_only'}
-            onChangePhotoMode={handleChangePhotoMode}
-            locationHint={state.preferences.locationHint}
-            selectedStores={state.preferences.selectedStores}
-            includeSnacks={state.preferences.includeSnacksInOffers}
-            includeNonFood={state.preferences.includeNonFoodInOffers}
-            todayIso={todayIso}
-            display={effectiveDisplay}
-            onChangeDisplay={handleChangeDisplay}
-            onClearOfferPhoto={handleClearOfferPhoto}
-            onAddCustomStore={handleAddCustomStore}
-            onDeleteCustomStore={handleDeleteCustomStore}
-            onEnrichImages={() => handleEnrichImages('offers')}
-            onFetchWeeklyOffers={
-              serverMode
-                ? async (storeFilter, opts) => {
-                    const storesArg = opts?.fetchAllCatalog
-                      ? opts.allStoreNames
-                      : storeFilter === 'Alle'
-                        ? undefined
-                        : [storeFilter];
-                    await runServerMutation(
-                      async () => {
-                        const report = await api.fetchWeeklyOffers(storesArg, {
-                          includeSnacks: stateRef.current.preferences.includeSnacksInOffers,
-                          includeNonFood: stateRef.current.preferences.includeNonFoodInOffers,
-                          fetchAllCatalog: Boolean(opts?.fetchAllCatalog),
-                        });
-                        setState((prev) => ({ ...prev, lastOfferFetchReport: report }));
-                      },
-                      { trackBusy: true }
-                    );
-                  }
-                : undefined
-            }
-            onToggleIncludeSnacks={(includeSnacksInOffers) => {
-              setState((prev) => ({
-                ...prev,
-                preferences: { ...prev.preferences, includeSnacksInOffers },
-              }));
-              if (serverMode) {
-                void runServerMutation(() => api.patchPreferences({ includeSnacksInOffers }), { refresh: false }).catch(() => {});
-              }
-            }}
-            onToggleIncludeNonFood={(includeNonFoodInOffers) => {
-              setState((prev) => ({
-                ...prev,
-                preferences: { ...prev.preferences, includeNonFoodInOffers },
-              }));
-              if (serverMode) {
-                void runServerMutation(() => api.patchPreferences({ includeNonFoodInOffers }), { refresh: false }).catch(() => {});
-              }
-            }}
-            onAddToShopping={(offer) => {
-              const label = offer.unit ? `${offer.product} ${offer.unit}` : offer.product;
-              setState((prev) => ({
-                ...prev,
-                shoppingList: mergeShoppingItems(
-                  prev.shoppingList,
-                  [
-                    {
-                      item: label,
-                      store: offer.store,
-                      offerStore: offer.store,
-                      offerPrice: offer.price,
-                    },
-                  ],
-                  []
-                ),
-              }));
-              if (!stateRef.current.preferences.selectedStores.some((s) => storeMatches(s, offer.store))) {
-                emitTasteSignal({ signalType: 'store_shopped', targetLabel: offer.store });
-              }
-              if (serverMode) {
-                void runServerMutation(() =>
-                  api.createShoppingItem({
-                    item: label,
-                    store: offer.store,
-                    offerStore: offer.store,
-                    offerPrice: offer.price,
-                  })
-                ).catch(() => {});
-              }
-            }}
-            onAddManualOffer={(offer) => {
-              if (serverMode) {
-                void runServerMutation(() => api.createOffer(offer)).catch(() => {});
-                return;
-              }
-              setState((prev) => ({
-                ...prev,
-                offers: [{ ...offer, id: `off-${Date.now()}` }, ...prev.offers],
-              }));
-            }}
-            onDeleteOffer={(id) => {
-              setState((prev) => ({ ...prev, offers: prev.offers.filter((o) => o.id !== id) }));
-              if (serverMode) {
-                void runServerMutation(() => api.deleteOffer(id)).catch(() => {});
-              }
-            }}
-            onClearOffers={(store) => {
-              setState((prev) => ({
-                ...prev,
-                offers: store === 'Alle' ? [] : prev.offers.filter((o) => !storeMatches(o.store, store)),
-              }));
-              if (serverMode) {
-                void runServerMutation(() => api.clearOffers(store)).catch(() => {});
-              }
-            }}
-          />
+          renderOffersTab()
         ) : activeTab === 'wochenplan' ? (
-          <PlannerTab
-            mealPlan={state.mealPlan}
-            weeklyTargetEur={cookingPacing.weeklyTarget}
-            shoppingList={state.shoppingList}
-            offers={state.offers}
-            selectedStores={state.preferences.selectedStores}
-            calendarDays={state.calendarDays}
-            onOpenCalendar={() => handleSelectTab('kalender')}
-            display={effectiveDisplay}
-            onChangeDisplay={handleChangeDisplay}
-            pendingActions={pendingShopping}
-            replanNotice={state.replanNotice}
-            onSwapShoppingOffer={handleSwapShoppingOffer}
-            onDismissReplanNotice={() => setState((prev) => ({ ...prev, replanNotice: null }))}
-            onReplanWeek={() => {
-              if (serverMode) {
-                void runServerMutation(() => api.generateMealPlan(''), { trackBusy: true }).catch(() => {});
-                return;
-              }
-              pushQueueNotice('7-Tage-Wochenplan', state.preferences.recipeModel, 1000);
-              setState((prev) => {
-                const rotated = [...prev.mealPlan.days.slice(1), prev.mealPlan.days[0]].map(
-                  (d, idx) => ({ ...d, day: prev.mealPlan.days[idx].day, dateIso: prev.mealPlan.days[idx].dateIso })
-                );
-                return { ...prev, mealPlan: { ...prev.mealPlan, days: rotated } };
-              });
-            }}
-            excludedRules={state.excludedRules}
-            onAddExclusion={handleAddExclusion}
-            onRemoveExclusion={handleDeleteExclusion}
-            onExcludeAndReplanDay={handleExcludeAndReplanDay}
-            preferenceSuggestions={visibleSuggestions}
-            onRespondSuggestion={handleRespondSuggestion}
-            onReplanDay={(dayIdx, extraAvoidTitle) => {
-              const targetDayObj = stateRef.current.mealPlan.days[dayIdx];
-              const targetDay = targetDayObj?.day || '';
-              const swappedTitle = extraAvoidTitle || targetDayObj?.mealTitle || '';
-              const avoidTitles = Array.from(
-                new Set([targetDayObj?.mealTitle || '', extraAvoidTitle || ''].filter(Boolean))
-              );
-              if (swappedTitle) {
-                emitTasteSignal({ signalType: 'dish_swapped', targetLabel: swappedTitle });
-              }
-              if (serverMode) {
-                void runServerMutation(() => api.generateMealPlan(targetDay, avoidTitles), {
-                  trackBusy: true,
-                }).catch(() => {});
-                return;
-              }
-              pushQueueNotice('Tag neu planen', state.preferences.recipeModel, 800);
-              setState((prev) => {
-                const days = [...prev.mealPlan.days];
-                const cur = days[dayIdx];
-                if (!cur) return prev;
-                const replacement = pickFilteredPreviewDay(dayIdx, cur, prev.excludedRules, extraAvoidTitle);
-                if (!replacement) {
-                  return {
-                    ...prev,
-                    replanNotice:
-                      'Im Demo-Katalog gibt es derzeit kein weiteres Rezept ohne deine ausgeschlossenen Zutaten.',
-                  };
-                }
-                days[dayIdx] = replacement;
-                return { ...prev, mealPlan: { ...prev.mealPlan, days } };
-              });
-            }}
-            onAddShoppingItem={(item, store, extra) => {
-              setState((prev) => ({
-                ...prev,
-                shoppingList: mergeShoppingItems(
-                  prev.shoppingList,
-                  [
-                    {
-                      item,
-                      store,
-                      category: extra?.category,
-                      priority: extra?.priority,
-                      note: extra?.note,
-                      offerPrice: extra?.offerPrice,
-                    },
-                  ],
-                  []
-                ),
-              }));
-              if (serverMode) {
-                void runServerMutation(() =>
-                  api.createShoppingItem({
-                    item,
-                    store,
-                    category: extra?.category,
-                    offerPrice: extra?.offerPrice,
-                    priority: extra?.priority,
-                    note: extra?.note,
-                  })
-                ).catch(() => {});
-              }
-            }}
-            onToggleChecked={handleToggleShopping}
-            onQueueAction={(id, action) =>
-              setPendingShopping((prev) => ({ ...prev, [id]: action }))
-            }
-            onApplyPending={() => applyPendingShoppingActions(false)}
-            onClearChecked={handleClearCheckedShopping}
-          />
+          renderPlannerTab()
         ) : activeTab === 'kalender' ? (
-          <CalendarTab
-            todayIso={todayIso}
-            serverMode={serverMode}
-            calendarDays={state.calendarDays}
-            cookedComponents={state.cookedComponents}
-            mealPlan={state.mealPlan}
-            offers={state.offers}
-            preferences={state.preferences}
-            monthlyCookingRemaining={cookingPacing.monthRemaining}
-            onSaveDay={handleSaveCalendarDay}
-            onDeleteDay={handleDeleteCalendarDay}
-            onCreateComponent={handleCreateCookedComponent}
-            onUpdateComponent={handleUpdateCookedComponent}
-            onDeleteComponent={handleDeleteCookedComponent}
-            onAddOfferToShopping={(offer, note) => {
-              const label = offer.unit ? `${offer.product} (${offer.unit})` : offer.product;
-              setState((prev) => ({
-                ...prev,
-                shoppingList: mergeShoppingItems(
-                  prev.shoppingList,
-                  [
-                    {
-                      item: label,
-                      store: offer.store,
-                      category: 'Trocken & Konserven',
-                      offerPrice: offer.price,
-                      note,
-                    },
-                  ],
-                  []
-                ),
-              }));
-              if (serverMode) {
-                void runServerMutation(() =>
-                  api.createShoppingItem({
-                    item: label,
-                    store: offer.store,
-                    offerStore: offer.store,
-                    offerPrice: offer.price,
-                    note,
-                  })
-                ).catch(() => {});
-              }
-            }}
-            onLoadFeedToken={serverMode ? () => api.getCalendarToken() : undefined}
-            onRotateFeedToken={serverMode ? () => api.rotateCalendarToken() : undefined}
-            initialOpenSync={Boolean(initialQuery.quickCal)}
-            initialSyncScope={initialQuery.quickCal ?? 'all'}
-            onOpenLinkedDevices={() => setDevicesModalOpen(true)}
-          />
+          renderCalendarTab()
         ) : activeTab === 'budget' ? (
-          <BudgetTab
-            limits={state.budgetLimits}
-            expenses={state.expenses}
-            receipts={state.receipts}
-            savingsLog={state.savingsLog ?? []}
-            inventory={state.inventory}
-            cookedRecipes={state.cookedRecipes}
-            offers={state.offers}
-            preferences={state.preferences}
-            todayIso={todayIso}
-            selectedStores={state.preferences.selectedStores}
-            display={effectiveDisplay}
-            onChangeDisplay={handleChangeDisplay}
-            defaultMonth={activeMonth}
-            onUpdateLimit={(cat, val) => {
-              setState((prev) => ({
-                ...prev,
-                budgetLimits: { ...prev.budgetLimits, [cat]: val },
-              }));
-              if (serverMode) {
-                void runServerMutation(() => api.setBudgetLimit(cat, val), { refresh: false }).catch(() => {});
-              }
-            }}
-            onAddExpense={(entry) => {
-              if (serverMode) {
-                void runServerMutation(() => api.createExpense(entry)).catch(() => {});
-                return;
-              }
-              setState((prev) => ({
-                ...prev,
-                expenses: [{ ...entry, id: `exp-${Date.now()}` }, ...prev.expenses],
-              }));
-            }}
-            onDeleteExpense={(id) => {
-              setState((prev) => ({
-                ...prev,
-                expenses: prev.expenses.filter((e) => e.id !== id),
-              }));
-              if (serverMode) {
-                void runServerMutation(() => api.deleteExpense(id)).catch(() => {});
-              }
-            }}
-            onAddSavings={(entry) => {
-              const nextLog = [{ ...entry, id: `sav-${Date.now()}` }, ...(stateRef.current.savingsLog ?? [])];
-              setState((prev) => ({
-                ...prev,
-                savingsLog: nextLog,
-              }));
-              if (serverMode) {
-                void runServerMutation(() => api.patchPreferences({ savingsLog: nextLog }), {
-                  refresh: false,
-                }).catch(() => {});
-              }
-            }}
-            onDeleteSavings={(id) => {
-              const nextLog = (stateRef.current.savingsLog ?? []).filter((s) => s.id !== id);
-              setState((prev) => ({
-                ...prev,
-                savingsLog: nextLog,
-              }));
-              if (serverMode) {
-                void runServerMutation(() => api.patchPreferences({ savingsLog: nextLog }), {
-                  refresh: false,
-                }).catch(() => {});
-              }
-            }}
-            onUpdateMonthlySavingsGoal={(monthlySavingsGoalEur) => {
-              setState((prev) => ({
-                ...prev,
-                preferences: { ...prev.preferences, monthlySavingsGoalEur },
-              }));
-              if (serverMode) {
-                void runServerMutation(() => api.patchPreferences({ monthlySavingsGoalEur }), {
-                  refresh: false,
-                }).catch(() => {});
-              }
-            }}
-          />
+          renderBudgetTab()
         ) : (
-          <SettingsTab
-            preferences={state.preferences}
-            equipment={state.equipment}
-            appliances={state.appliances}
-            excludedRules={state.excludedRules}
-            stapleRules={state.stapleRules ?? []}
-            fullState={state}
-            onDeleteAppliance={handleDeleteAppliance}
-            onSwitchToMobile={() => setViewMode('mobile')}
-            serverMode={serverMode}
-            currentUser={currentUser}
-            onUpdatePreferences={(patch) => {
-              const cur = stateRef.current.preferences;
-              const next = { ...cur, ...patch };
-              const locationFieldChanged =
-                patch.postalCode !== undefined ||
-                patch.city !== undefined ||
-                patch.nearbyAreas !== undefined ||
-                patch.aldiRegion !== undefined;
-              const effectivePatch =
-                locationFieldChanged && patch.locationHint === undefined
-                  ? {
-                      ...patch,
-                      locationHint: formatLocationHint(
-                        next.postalCode,
-                        next.city,
-                        next.nearbyAreas,
-                        next.aldiRegion
-                      ),
-                    }
-                  : patch;
-              setState((prev) => ({
-                ...prev,
-                preferences: { ...prev.preferences, ...effectivePatch },
-              }));
-              if (serverMode) {
-                void runServerMutation(() => api.patchPreferences(effectivePatch), { refresh: false }).catch(() => {});
-              }
-            }}
-            onToggleEquipment={(name) => {
-              const nextVal = !stateRef.current.equipment[name];
-              setState((prev) => ({
-                ...prev,
-                equipment: { ...prev.equipment, [name]: nextVal },
-              }));
-              if (serverMode) {
-                void runServerMutation(() => api.setEquipment(name, nextVal), { refresh: false }).catch(() => {});
-              }
-            }}
-            onSetEquipmentItems={(patch) => {
-              const entries = Object.entries(patch);
-              if (entries.length === 0) return;
-              setState((prev) => ({
-                ...prev,
-                equipment: { ...prev.equipment, ...patch },
-              }));
-              if (serverMode) {
-                void runServerMutation(
-                  async () => {
-                    for (const [k, v] of entries) {
-                      await api.setEquipment(k, v);
-                    }
-                  },
-                  { refresh: false }
-                ).catch(() => {});
-              }
-            }}
-            onAddExcluded={handleAddExclusion}
-            onDeleteExcluded={handleDeleteExclusion}
-            onUpdateStapleRules={(stapleRules) => {
-              setState((prev) => ({ ...prev, stapleRules }));
-              if (serverMode) {
-                void runServerMutation(() => api.patchPreferences({ stapleRules }), {
-                  refresh: false,
-                }).catch(() => {});
-              }
-            }}
-            onImportStateJson={(incoming) => {
-              setState((prev) => hydrateState(incoming, prev));
-            }}
-            onPurgeOldReceipts={(olderThanDays) => {
-              const cutoff = addDaysIso(-olderThanDays, new Date(`${todayIso}T12:00:00Z`));
-              const before = stateRef.current.receipts.length;
-              const kept = stateRef.current.receipts.filter((r) => r.scannedAt >= cutoff);
-              setState((prev) => ({ ...prev, receipts: kept }));
-              return before - kept.length;
-            }}
-            onClearCookedHistory={() => setState((prev) => ({ ...prev, cookedRecipes: [] }))}
-            onClearSavingsLog={() => {
-              setState((prev) => ({ ...prev, savingsLog: [] }));
-              if (serverMode) {
-                void runServerMutation(() => api.patchPreferences({ savingsLog: [] }), {
-                  refresh: false,
-                }).catch(() => {});
-              }
-            }}
-            onResetTasteMemory={handleResetTasteMemory}
-            onResetDemoData={() => {
-              window.localStorage.removeItem(STORAGE_KEY);
-              setState(createInitialState());
-              setPendingShopping({});
-            }}
-            syncConnected={Boolean((serverMode && currentUser) || (firebaseUser && syncGroupId))}
-            linkedDeviceCount={linkedDevices.length}
-            onOpenLinkedDevices={() => setDevicesModalOpen(true)}
-          />
+          renderSettingsTab()
         )}
       </main>
 
