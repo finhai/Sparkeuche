@@ -547,6 +547,7 @@ var COMPOUND_ICON_RULES = [
   [["tomatensauce", "tomatenso\xDFe", "nudelsauce", "bolognese", "sugo", "passata", "passierte tomaten"], "sauce_pot"],
   [["chili\xF6l", "chilioel", "knoblauch\xF6l", "kr\xE4uter\xF6l", "sesam\xF6l", "oliven\xF6l", "raps\xF6l", "sonnenblumen\xF6l"], "oil"],
   [["paprikapulver", "knoblauchpulver", "chilipulver", "chiliflocken", "currypulver", "salz", "pfeffer", "br\xFChe", "gew\xFCrz"], "salt"],
+  [["joghurt eis", "joghurteis", "fruchteis", "milcheis", "speiseeis", "eiscreme"], "frozen"],
   [["frischk\xE4se", "h\xFCttenk\xE4se", "ricotta", "mascarpone", "schmand", "cr\xE8me fra\xEEche", "quark", "sahne", "joghurt", "skyr"], "cream_dairy"],
   [["erdnussbutter", "erdnussmus", "mandelmus", "tahini", "n\xFCsse", "mandeln", "cashews", "waln\xFCsse"], "nuts"],
   [["sojasauce", "sojaso\xDFe", "teriyaki", "essig", "balsamico", "sriracha"], "sauce_bottle"],
@@ -565,29 +566,78 @@ var COMPOUND_ICON_RULES = [
   [["champignon", "shiitake", "pilz"], "mushroom"],
   [["apfel", "birne", "banane", "avocado", "zitrone", "limette", "orange", "beeren", "erdbeer", "traube"], "fruit"],
   [["hafermilch", "haferdrink", "sojamilch", "mandelmilch", "milch", "kokosmilch", "kokosnuss-milch", "kokosnussmilch"], "milk"],
-  [["gouda", "mozzarella", "parmesan", "cheddar", "feta", "emmental", "k\xE4se"], "cheese"],
+  [["gouda", "mozzarella", "m\xF6zzarelli", "mozzarelli", "parmesan", "cheddar", "feta", "emmental", "k\xE4se"], "cheese"],
   [["butter", "margarine"], "butter"],
   [["freilandeier", "bio-eier", "eier", "ei"], "egg"],
   [["tofu", "tempeh", "seitan"], "tofu"],
-  [["h\xE4hnchen", "pute", "hackfleisch", "rind", "schwein", "wurst", "schinken", "speck", "salami"], "meat"],
+  [["h\xE4hnchen", "pute", "hackfleisch", "rind", "schwein", "wurst", "schinken", "speck", "bacon", "salami"], "meat"],
   [["lachs", "thunfisch", "fisch", "garnele", "forelle"], "fish"],
   [["brot", "toast", "br\xF6tchen", "semmel", "baguette", "wrap", "tortilla", "brezel"], "bread"],
   [["linse", "kichererbse", "bohne", "kidney", "mais", "erbse"], "legumes"],
   [["mehl", "haferflocken", "zucker", "m\xFCsli", "backpulver"], "flour"],
   [["kaffee", "espresso", "cappuccino", "kaffeebohnen", "tee", "matcha"], "coffee"],
-  [["tiefk\xFChl", "tk-", "pizza", "fischst\xE4bchen", "speiseeis", "eiscreme"], "frozen"],
+  [["tiefk\xFChl", "tk-", "pizza", "fischst\xE4bchen", "speiseeis", "eiscreme", "joghurt eis", "joghurteis", "fruchteis", "milcheis"], "frozen"],
   [["chips", "flips", "schokolade", "pralinen", "keks", "cookie", "riegel", "gummib\xE4rchen", "haribo", "popcorn"], "snack"],
   [["cola", "fanta", "sprite", "limo", "saft", "schorle", "bier", "radler", "wein", "prosecco", "wasser", "eistee"], "drink"],
   [HOUSEHOLD_KEYWORDS, "household"],
   [DRUGSTORE_KEYWORDS, "drugstore"],
   [["bratpfanne", "pfanne", "kochtopf", "topfset", "auflaufform", "backform", "schneidebrett", "kochmesser", "vorratsdose", "frischhaltedose", "thermoskanne", "trinkflasche", "wasserkocher", "toaster", "mixer", "airfryer", "hei\xDFluftfritteuse", "kaffeemaschine"], "kitchenware"],
-  [["batterien", "batterie", "akku", "powerbank", "ladekabel", "usb-c", "ladeger\xE4t", "steckdosenleiste", "gl\xFChbirne", "led-lampe", "kopfh\xF6rer", "werkzeug", "schrauber", "bohrer"], "electronics"],
+  [["batterien", "batterie", "akku", "powerbank", "ladekabel", "usb-c", "ladeger\xE4t", "steckdosenleiste", "gl\xFChbirne", "leuchtmittel", "led-lampe", "led-birne", "kopfh\xF6rer", "werkzeug", "schrauber", "bohrer"], "electronics"],
   [["katzenfutter", "katzenstreu", "hundefutter", "tiernahrung"], "pet"],
   [["bettw\xE4sche", "handtuch", "duschtuch", "kissen", "decke", "socken", "t-shirt", "jacke", "pullover"], "textile"],
   [["blumenerde", "blumentopf", "pflanze", "d\xFCnger", "gie\xDFkanne", "garten"], "garden"]
 ];
+var UPPERCASE_KEEP_TOKENS = /* @__PURE__ */ new Set([
+  "GUT",
+  "REWE",
+  "EDEKA",
+  "ALDI",
+  "LIDL",
+  "PENNY",
+  "NORMA",
+  "DM",
+  "BIO",
+  "XXL",
+  "UHT",
+  "BBQ",
+  "LED",
+  "USB",
+  "TK",
+  "JA"
+]);
+var PRODUCT_OCR_TYPO_RULES = [
+  [/\bm[öo]zzarell[ie]s?\b/gi, "Mozzarella"],
+  [/\bmozzar\.?\b|\bmozz\.?\b/gi, "Mozzarella"],
+  [/\btom\.?\s*mark\b/gi, "Tomatenmark"],
+  [/\bjogh\.?\b|\bnat\.?\s*jogh\.?\b/gi, "Joghurt"],
+  [/\bschin\.?k\.?\b/gi, "Schinken"],
+  [/\bhaferfl\.?\b/gi, "Haferflocken"],
+  [/\bknobl\.?\b/gi, "Knoblauch"],
+  [/\bzwieb\.?\b/gi, "Zwiebeln"]
+];
+function sanitizeProductName(rawName) {
+  let out = (rawName || "").replace(/\u00a0/g, " ").replace(/[\r\n]+/g, " ").replace(/^[•·\-_*]+\s*/, "").replace(/\s+/g, " ").trim();
+  if (!out) return "";
+  out = out.replace(/\s*=?\s*-?\d{1,4}(?:[.,]\d{2})\s*(?:€|eur|euro)\s*(?:[x×*]\s*\d{0,3})?\s*$/gi, "").replace(/\s+-?\d{1,4}(?:[.,]\d{2})\s*(?:€|eur|euro)\b(?:\s*[x×*]\s*\d{0,3})?/gi, " ").replace(/\s+(?:€|eur|euro)\s*(?:[x×*]\s*\d{0,3})?\s*$/gi, "").replace(/(?<=\d)\s+[x×*]\s*$/gi, "").replace(/\s+[x×*]\s*$/gi, "").replace(/^\s*\d{1,2}\s+[x×*]\s+(?=[A-ZÄÖÜa-zäöüß])/i, "").replace(/\s+/g, " ").trim();
+  for (const [pattern, replacement] of PRODUCT_OCR_TYPO_RULES) {
+    out = out.replace(pattern, replacement);
+  }
+  out = out.replace(/\s+-\s*([A-Za-zÄÖÜäöüß]{3,})/g, ", $1");
+  out = out.replace(/\b(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l)\b/gi, (_, num, unit) => `${num} ${unit.toLowerCase()}`);
+  out = out.replace(/\b([A-Za-zÄÖÜäöüß]{3,})\s+\1\b/gi, (_, w) => {
+    if (w === w.toUpperCase() && w.length >= 4 && !UPPERCASE_KEEP_TOKENS.has(w)) {
+      return `${w[0].toUpperCase()}${w.slice(1).toLowerCase()}`;
+    }
+    return w;
+  });
+  out = out.replace(/\s+([A-ZÄÖÜ]{4,})$/, (_, tail) => {
+    if (UPPERCASE_KEEP_TOKENS.has(tail)) return ` ${tail}`;
+    return ` ${tail[0]}${tail.slice(1).toLowerCase()}`;
+  });
+  return out.replace(/^[\s,·;:-]+|[\s,·;:-]+$/g, "").replace(/\s+/g, " ").trim();
+}
 function resolveIngredientIconKey(name) {
-  const low = name.trim().replace(/\s+/g, " ").toLowerCase();
+  const low = sanitizeProductName(name).toLowerCase();
   if (!low) return "pantry_generic";
   if (low.includes("tomatenmark") && /\b(dose|tin|konserve)\b/.test(low)) {
     return "tomato_can";
@@ -602,6 +652,34 @@ function resolveIngredientIconKey(name) {
     }
   }
   return "pantry_generic";
+}
+var FILL_RE = /(?:\s*[·,|(/\-]\s*|\s+|^)(?:voll|¾\s*voll|3\/4\s*voll|½\s*voll|1\/2\s*voll|¼\s*voll|1\/4\s*voll|kleiner\s*rest|angebrochen|offen)(?:\s*\))?/gi;
+function extractFillTag(amount) {
+  const low = amount.toLowerCase();
+  if (low.includes("kleiner rest")) return "kleiner Rest";
+  if (low.includes("\xBC") || low.includes("1/4")) return "\xBC voll";
+  if (low.includes("\xBD") || low.includes("1/2")) return "\xBD voll";
+  if (low.includes("\xBE") || low.includes("3/4")) return "\xBE voll";
+  if (/\bvoll\b/.test(low)) return "voll";
+  return "";
+}
+var PACK_FROM_NAME_RE = /\b(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l|stk\.?|st\.?|stück|pack|beutel|dose|glas|flasche|tube|becher)\b/i;
+function extractPackAmountFromName(name) {
+  const m = (name || "").match(PACK_FROM_NAME_RE);
+  if (!m) return "";
+  const unitRaw = m[2].toLowerCase().replace(".", "");
+  const unit = unitRaw === "st" || unitRaw === "stk" || unitRaw === "st\xFCck" ? "Stk." : unitRaw === "kg" || unitRaw === "g" || unitRaw === "ml" || unitRaw === "l" ? unitRaw : unitRaw;
+  return `${m[1]} ${unit}`;
+}
+function sanitizeAmountLabel(amount, fallbackName = "") {
+  const existing = extractFillTag(amount || "");
+  let base = (amount || "").replace(FILL_RE, " ").replace(/\(\s*\)/g, "").replace(/(?:€|eur|euro)\s*[x×*]?/gi, " ").replace(/^[·,|/\-\s]+|[·,|/\-\s]+$/g, "").replace(/\s+/g, " ").trim();
+  base = base.replace(/(\d)\s*(G|KG|ML|L)\b/g, (_, d, u) => `${d} ${u.toLowerCase()}`).replace(/(\d)(g|kg|ml|l)\b/g, "$1 $2");
+  if (/^\d{1,4}[.,]\d{1,3}$/.test(base)) {
+    base = extractPackAmountFromName(fallbackName) || (existing ? "" : "1 Stk.");
+  }
+  if (base && existing) return `${base} (${existing})`;
+  return base || existing;
 }
 function storeMatches(offerStore, filterStore) {
   const norm = (s) => (s || "").trim().toLowerCase().replace(/ä/g, "ae").replace(/ö/g, "oe").replace(/ü/g, "ue").replace(/ß/g, "ss");
@@ -3380,7 +3458,7 @@ function expandReceiptAbbreviations(rawName) {
   for (const [pattern, replacement] of ABBREVIATION_RULES) {
     name = name.replace(pattern, replacement);
   }
-  return name.replace(/\s{2,}/g, " ").trim();
+  return sanitizeProductName(name) || name.replace(/\s{2,}/g, " ").trim();
 }
 function extractPackAndAmount(name) {
   const match = name.match(/\b(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l|stk\.?|st\.?|stück|er|pack|beutel|dose|glas)\b/i);
@@ -3395,11 +3473,13 @@ function extractPackAndAmount(name) {
   };
 }
 function classifyReceiptItemCategory(name) {
-  const low = name.toLowerCase();
+  const low = (sanitizeProductName(name) || name).toLowerCase();
   if (NON_FOOD_EXCLUDE_RE.test(low)) {
     return { category: "Haushalt & Drogerie", shelfLifeDays: 365 };
   }
-  if (/\b(?:tiefkühl|\btk\b|pizza|pommes|beeren\s*mix|spinat\s*tk|erbsen\s*tk|fischstäbchen|gyoza)\b/i.test(low)) {
+  if (/\b(?:tiefkühl|\btk\b|pizza|pommes|beeren\s*mix|spinat\s*tk|erbsen\s*tk|fischstäbchen|gyoza|joghurt\s*eis|joghurteis|fruchteis|milcheis|speiseeis|eiscreme)\b/i.test(
+    low
+  )) {
     return { category: "Tiefk\xFChl", shelfLifeDays: 120 };
   }
   if (/\b(?:tomate|gurke|salat|paprika|karotte|möhre|zwiebel|knoblauch|kartoffel|brokkoli|blumenkohl|zucchini|aubergine|pilz|champignon|apfel|äpfel|banane|zitrone|orange|beere|erdbeere|avocado|ingwer|petersilie|basilikum|schnittlauch|rucola|spinat|lauch|porree)\b/i.test(
@@ -3407,7 +3487,7 @@ function classifyReceiptItemCategory(name) {
   )) {
     return { category: "Frisch & Gem\xFCse", shelfLifeDays: 6 };
   }
-  if (/\b(?:milch|h-milch|haferdrink|sojadrink|mandeldrink|joghurt|quark|sahne|schlagsahne|crème|creme\s*fraiche|schmand|butter|margarine|käse|gouda|mozzarella|frischkäse|parmesan|emmentaler|feta|tofu|fleisch|hähnchen|hühnchen|pute|rind|schwein|hack|wurst|schinken|salami|lachs|fisch|ei\b|eier|freiland)\b/i.test(
+  if (/\b(?:milch|h-milch|haferdrink|sojadrink|mandeldrink|joghurt|quark|sahne|schlagsahne|crème|creme\s*fraiche|schmand|butter|margarine|käse|gouda|mozzarella|mözzarelli|mozzarelli|frischkäse|parmesan|emmentaler|feta|tofu|fleisch|hähnchen|hühnchen|pute|rind|schwein|hack|wurst|schinken|speck|bacon|salami|lachs|fisch|ei\b|eier|freiland)\b/i.test(
     low
   )) {
     return { category: "K\xFChlung (Milch/Fleisch/Tofu)", shelfLifeDays: 8 };
@@ -3471,6 +3551,12 @@ function extractTrailingPriceLine(line) {
     inlineQty = Number.parseInt(leadQty[1], 10);
     itemText = leadQty[2].trim();
   }
+  const inlineUnitPriceQty = itemText.match(/^(.+?)\s+\d{1,4}[.,]\d{2}\s*(?:€|eur|euro)?\s*[x×*]\s*(\d{1,2})\s*$/i);
+  if (inlineUnitPriceQty) {
+    itemText = inlineUnitPriceQty[1].trim();
+    inlineQty = inlineQty ?? Number.parseInt(inlineUnitPriceQty[2], 10);
+  }
+  itemText = sanitizeProductName(itemText) || itemText;
   return { itemText, priceEur, inlineQty };
 }
 function parseGermanReceiptText(rawText, opts) {
@@ -3567,7 +3653,7 @@ function parseGermanReceiptText(rawText, opts) {
     const { cleanName, amount } = extractPackAndAmount(expanded);
     const { category, shelfLifeDays } = classifyReceiptItemCategory(cleanName);
     const quantity = trailing.inlineQty ?? pendingQty?.quantity ?? 1;
-    const effectiveAmount = pendingQty?.amountHint || amount;
+    const effectiveAmount = sanitizeAmountLabel(pendingQty?.amountHint || amount, cleanName) || "1 Stk.";
     pendingQty = null;
     items.push({
       name: cleanName,
