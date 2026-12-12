@@ -6,16 +6,17 @@ import argparse
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
 
-from db import budget_repo
-from db.connection import get_connection, init_db, load_dotenv_file
-from scripts.backup_db import run_backup
+def _ensure_root_on_path() -> None:
+    root = Path(__file__).resolve().parent.parent
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
 
 
 def _collect_preview() -> dict[str, int]:
+    _ensure_root_on_path()
+    from db.connection import get_connection
+
     tables = (
         "inventory",
         "product_catalog",
@@ -41,6 +42,11 @@ def _collect_preview() -> dict[str, int]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _ensure_root_on_path()
+    from db import budget_repo
+    from db.connection import init_db, load_dotenv_file
+    from scripts.backup_db import run_backup
+
     parser = argparse.ArgumentParser(
         description="Setzt alle Verläufe/Listen/Pläne zurück, behält aber Vorräte, Produktkatalog & Benutzereinstellungen."
     )
