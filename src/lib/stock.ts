@@ -1,5 +1,13 @@
 import { computeExpiresAt, extractFillTag, normalizeAmountWithFillTag, statusFromExpiry } from './domain';
-import type { FillLevelTag, InventoryCategory, InventoryItem, ItemStock, OpenUnit, StockUnit } from './types';
+import type {
+  FillLevelTag,
+  InventoryCategory,
+  InventoryItem,
+  ItemStock,
+  OpenUnit,
+  StockUnit,
+  StorageLocation,
+} from './types';
 
 const MASS_UNITS = new Set<StockUnit>(['g', 'kg']);
 const VOLUME_UNITS = new Set<StockUnit>(['ml', 'l']);
@@ -180,6 +188,8 @@ export function toBaseUnit(value: number, unit: StockUnit): { value: number; uni
 export interface ParsedPackSpec {
   packSize?: number;
   packUnit?: StockUnit;
+  multiPackCount?: number;
+  subPackSize?: number;
   fillTag: FillLevelTag | '';
   fillPercent: number;
   isExplicitlyOpen: boolean;
@@ -209,7 +219,8 @@ export function parsePackSpec(amount: string): ParsedPackSpec {
     return { fillTag, fillPercent, isExplicitlyOpen };
   }
   const mult = m[1] ? Math.max(1, Number.parseInt(m[1], 10)) : 1;
-  const parsedVal = Number.parseFloat(m[2].replace(',', '.')) * mult;
+  const singleVal = Number.parseFloat(m[2].replace(',', '.'));
+  const parsedVal = singleVal * mult;
   const parsedUnit = normalizeRawUnit(m[3]);
   if (!parsedUnit || !Number.isFinite(parsedVal) || parsedVal <= 0) {
     return { fillTag, fillPercent, isExplicitlyOpen };
@@ -217,10 +228,52 @@ export function parsePackSpec(amount: string): ParsedPackSpec {
   return {
     packSize: Math.round(parsedVal * 1000) / 1000,
     packUnit: parsedUnit,
+    ...(mult > 1 ? { multiPackCount: mult, subPackSize: Math.round(singleVal * 1000) / 1000 } : {}),
     fillTag,
     fillPercent,
     isExplicitlyOpen,
   };
+}
+
+export const DISCRETE_COUNT_UNITS = new Set<StockUnit>([
+  'stk',
+  'scheibe',
+  'tab',
+  'wl',
+  'rolle',
+  'bund',
+  'portion',
+]);
+
+const SMALL_DOSE_CONDIMENT_RE =
+  /\b(?:sojasauce|sojasoße|teriyaki|ketchup|senf|mayo|mayonnaise|remoulade|sriracha|tabasco|worcester(?:shire)?|fischsauce|austernsoße|austernsauce|hoisin|sweet[\s-]*chili|chilisauce|bbq[\s-]*sauce|barbecue[\s-]*sauce|dressing|salatdressing|vinaigrette|balsamico|essig|reisessig|apfelessig|weißweinessig|rotweinessig|maggi|würze|sambal|harissa|gochujang|miso(?:paste)?|currypaste|pesto|wasabi|meerrettich|olivenöl|rapsöl|sonnenblumenöl|sesamöl|chiliöl|kokosöl|erdnussöl|leinöl|trüffelöl|bratöl|speiseöl|honig|ahornsirup|agavendicksaft|marmelade|konfitüre|erdnussbutter|erdnussmus|mandelmus|tahini|tahina|nutella|paprikapulver|kurkuma|zimt|currypulver|kreuzkümmel|cumin|oregano|thymian|rosmarin|chiliflocken|cayenne|muskat|knoblauchpulver|zwiebelpulver|gemüsebrühe|brühwürfel|brühe|backpulver|natron|vanille(?:extrakt|zucker)?|gewürz(?:mischung|salz)?|pfeffer(?:körner)?|meersalz|salz)\b/i;
+
+export function isSmallDoseCondiment(
+  itemOrName:
+    | string
+    | {
+        name?: string;
+        category?: InventoryCategory;
+        storageLocation?: StorageLocation;
+      }
+): boolean {
+  const name = typeof itemOrName === 'string' ? itemOrName : itemOrName.name ?? '';
+  const low = name.toLowerCase();
+  const storageLocation = typeof itemOrName === 'string' ? undefined : itemOrName.storageLocation;
+  if (!low.trim()) return false;
+  // Tomatenmark als Tube (200 g) wird meist teelöffel-/esslöffelweise genutzt; Dose (140 g) oft ganz.
+  if (/\btomatenmark\b/.test(low) && !/\bdose\b/.test(low)) return true;
+  if (SMALL_DOSE_CONDIMENT_RE.test(low)) return true;
+  if (/\böl\b/.test(low) && !/\b(?:fisch|sardinen|thunfisch|oliven)\s+in\s+öl\b/.test(low)) return true;
+  if (storageLocation === 'Gewürzregal') return true;
+  return false;
+}
+
+export function isDiscreteCountPack(
+  input: Pick<ItemStock, 'packSize' | 'packUnit'> | InventoryItem
+): boolean {
+  const st = 'name' in input ? getEffectiveStock(input) : input;
+  return Boolean(st.packUnit && DISCRETE_COUNT_UNITS.has(st.packUnit) && (st.packSize ?? 1) > 1);
 }
 
 export function suggestShelfLifeAfterOpen(name: string, category: InventoryCategory): number {
@@ -260,7 +313,11 @@ function normalizeOpenUnit(ou: OpenUnit, packSize?: number, packUnit?: StockUnit
       const converted = convertUnitAmount(remainingAmount, unit, packUnit);
       if (converted !== null) {
         if (converted <= 0.0001) return null;
-        fillPercent = Math.max(1, Math.min(100, Math.round((converted / packSize) * 100)));
+        const rawPct = Math.round((converted / packSize) * 100);
+        fillPercent =
+          converted < packSize - 0.001
+            ? Math.max(1, Math.min(99, rawPct))
+            : 100;
       }
     } else if (fillPercent > 0) {
       const base = toBaseUnit(packSize, packUnit);
@@ -329,9 +386,11 @@ export function getEffectiveStock(item: InventoryItem): ItemStock {
     return normalizeStock(item.stock);
   }
   const spec = parsePackSpec(item.amount);
+  const isMultiPack = Boolean(spec.multiPackCount && spec.multiPackCount > 1 && spec.subPackSize);
+  const unitPackSize = isMultiPack ? spec.subPackSize : spec.packSize;
   const rawQty = Math.max(0, Number.isFinite(item.quantity) ? item.quantity : 1);
-  const whole = Math.floor(rawQty);
-  const frac = Math.round((rawQty - whole) * 100) / 100;
+  const whole = Math.floor(rawQty) * (isMultiPack ? spec.multiPackCount ?? 1 : 1);
+  const frac = Math.round((rawQty - Math.floor(rawQty)) * 100) / 100;
   const openUnits: OpenUnit[] = [];
   let sealedCount = whole;
 
@@ -354,7 +413,7 @@ export function getEffectiveStock(item: InventoryItem): ItemStock {
   }
 
   return normalizeStock({
-    packSize: spec.packSize,
+    packSize: unitPackSize,
     packUnit: spec.packUnit,
     sealedCount,
     openUnits,
@@ -441,16 +500,18 @@ export function syncItemWithStock(item: InventoryItem, rawStock: ItemStock, refI
   };
 }
 
-export function openSealedPack(
+export function openPackAndDeduct(
   item: InventoryItem,
   refIso: string,
   options?: {
     initialFillPercent?: number;
     remainingAmount?: number;
+    consumeAmount?: number;
+    consumeUnit?: StockUnit | 'percent_of_pack';
     shelfLifeAfterOpenDays?: number;
     note?: string;
   }
-): InventoryItem {
+): InventoryItem | null {
   const st = getEffectiveStock(item);
   const afterOpenDays =
     options?.shelfLifeAfterOpenDays ??
@@ -458,6 +519,25 @@ export function openSealedPack(
     suggestShelfLifeAfterOpen(item.name, item.category);
   const shortExp = computeExpiresAt(afterOpenDays, new Date(`${refIso.slice(0, 10)}T12:00:00Z`));
   const openExp = item.expiresAt && item.expiresAt < shortExp ? item.expiresAt : shortExp;
+
+  if (options?.consumeAmount && options.consumeAmount > 0) {
+    const consumeUnit =
+      options.consumeUnit ??
+      (st.packUnit ? st.packUnit : 'percent_of_pack');
+    const prepped =
+      st.openUnits.length === 0 && st.sealedCount > 0
+        ? openSealedPack(item, refIso, {
+            initialFillPercent: 100,
+            shelfLifeAfterOpenDays: afterOpenDays,
+            note: options.note,
+          })
+        : item;
+    const res = deductFromStock(prepped, options.consumeAmount, consumeUnit, refIso);
+    if (res.applied) {
+      return res.item;
+    }
+    return prepped;
+  }
 
   if (st.sealedCount > 0) {
     const pct = options?.initialFillPercent ?? 100;
@@ -491,13 +571,22 @@ export function openSealedPack(
     );
   }
 
-  // Bereits keine ungeöffnete Packung mehr: bei vorhandener geöffneter Packung Füllstand eine Stufe senken
+  // Bereits keine ungeöffnete Packung mehr: bei vorhandener geöffneter Packung realistisch reduzieren
   if (st.openUnits.length > 0) {
     const sortedIdx = 0;
     const target = st.openUnits[sortedIdx];
-    const nextPct =
-      options?.initialFillPercent ??
-      (target.fillPercent > 75 ? 75 : target.fillPercent > 50 ? 50 : target.fillPercent > 25 ? 25 : 10);
+    if (
+      options?.initialFillPercent === undefined &&
+      options?.remainingAmount === undefined &&
+      isDiscreteCountPack(st) &&
+      st.packUnit
+    ) {
+      const res = deductFromStock(item, 1, st.packUnit, refIso);
+      if (res.applied && res.item) return res.item;
+    }
+    const condiment = isSmallDoseCondiment(item);
+    const defaultStepPct = condiment ? (target.fillPercent > 10 ? Math.max(5, target.fillPercent - 5) : Math.max(1, target.fillPercent - 2)) : target.fillPercent > 75 ? 75 : target.fillPercent > 50 ? 50 : target.fillPercent > 25 ? 25 : 10;
+    const nextPct = options?.initialFillPercent ?? defaultStepPct;
     const updatedOpen: OpenUnit = {
       ...target,
       fillPercent: nextPct,
@@ -509,9 +598,10 @@ export function openSealedPack(
   }
 
   // Lose Ware / ohne Packungsanzahl als geöffnet markieren
+  const condiment = isSmallDoseCondiment(item);
   const fallbackOpen: OpenUnit = {
     id: makeOpenUnitId(),
-    fillPercent: options?.initialFillPercent ?? 75,
+    fillPercent: options?.initialFillPercent ?? (condiment ? 95 : 75),
     remainingAmount: options?.remainingAmount ?? st.looseAmount,
     unit: st.looseUnit ?? st.packUnit,
     openedAt: refIso.slice(0, 10),
@@ -523,6 +613,19 @@ export function openSealedPack(
     { ...st, looseAmount: undefined, looseUnit: undefined, openUnits: [fallbackOpen] },
     refIso
   );
+}
+
+export function openSealedPack(
+  item: InventoryItem,
+  refIso: string,
+  options?: {
+    initialFillPercent?: number;
+    remainingAmount?: number;
+    shelfLifeAfterOpenDays?: number;
+    note?: string;
+  }
+): InventoryItem {
+  return openPackAndDeduct(item, refIso, options) ?? item;
 }
 
 export function addSealedPacks(item: InventoryItem, delta: number, refIso: string): InventoryItem | null {
@@ -878,7 +981,7 @@ export function computeStockMetrics(item: InventoryItem): StockMetrics {
     if (ou.remainingAmount !== undefined && ou.unit) {
       return `${formatUnitValue(ou.remainingAmount, ou.unit)} (${ou.fillPercent} %)`;
     }
-    return percentToFillTag(ou.fillPercent);
+    return ou.fillPercent > 85 && ou.fillPercent < 100 ? `${ou.fillPercent} %` : percentToFillTag(ou.fillPercent);
   });
   const openSummaryLabel = openDetails.join(', ');
 
@@ -897,9 +1000,11 @@ export function computeStockMetrics(item: InventoryItem): StockMetrics {
       ou.remainingAmount !== undefined && ou.unit
         ? formatUnitValue(ou.remainingAmount, ou.unit)
         : packLabel;
+    const fillBadge =
+      ou.fillPercent > 85 && ou.fillPercent < 100 ? `${ou.fillPercent} %` : percentToFillTag(ou.fillPercent);
     compactLabel = amtText
-      ? `Offen · ${amtText}${packLabel ? ` (${percentToFillTag(ou.fillPercent)})` : ''}`
-      : `Offen · ${percentToFillTag(ou.fillPercent)}`;
+      ? `Offen · ${amtText}${packLabel ? ` (${fillBadge})` : ''}`
+      : `Offen · ${fillBadge}`;
   } else if (openCount > 1) {
     compactLabel = `${openCount} offen (${openSummaryLabel})`;
   } else if (sealedCount > 0) {
@@ -942,8 +1047,68 @@ export function computeStockMetrics(item: InventoryItem): StockMetrics {
   };
 }
 
-export function getQuickDeductPresets(unit?: StockUnit): Array<{ amount: number; unit: StockUnit | 'percent_of_pack'; label: string }> {
+export interface QuickDeductContext {
+  unit?: StockUnit;
+  name?: string;
+  category?: InventoryCategory;
+  storageLocation?: StorageLocation;
+  packSize?: number;
+  isLeftover?: boolean;
+}
+
+export function getQuickDeductPresets(
+  input?: StockUnit | QuickDeductContext
+): Array<{ amount: number; unit: StockUnit | 'percent_of_pack'; label: string }> {
+  const ctx: QuickDeductContext =
+    typeof input === 'string' || input === undefined ? { unit: input } : input;
+  const unit = ctx.unit ?? (ctx.isLeftover ? 'portion' : undefined);
+  const condiment = ctx.name
+    ? isSmallDoseCondiment({
+        name: ctx.name,
+        category: ctx.category,
+        storageLocation: ctx.storageLocation,
+      })
+    : false;
+
+  if (condiment) {
+    if (unit === 'ml' || unit === 'l') {
+      return [
+        { amount: 1, unit: 'tl', label: '−1 TL (5 ml)' },
+        { amount: 1, unit: 'el', label: '−1 EL (15 ml)' },
+        { amount: 30, unit: 'ml', label: '−30 ml' },
+      ];
+    }
+    if (unit === 'g' || unit === 'kg') {
+      const baseG = ctx.packSize ? (unit === 'kg' ? ctx.packSize * 1000 : ctx.packSize) : 200;
+      if (baseG <= 100 || ctx.storageLocation === 'Gewürzregal') {
+        return [
+          { amount: 2, unit: 'g', label: '−2 g' },
+          { amount: 5, unit: 'g', label: '−5 g' },
+          { amount: 10, unit: 'g', label: '−10 g' },
+        ];
+      }
+      return [
+        { amount: 1, unit: 'tl', label: '−1 TL (5 g)' },
+        { amount: 1, unit: 'el', label: '−1 EL (15 g)' },
+        { amount: 25, unit: 'g', label: '−25 g' },
+      ];
+    }
+    return [
+      { amount: 5, unit: 'percent_of_pack', label: '−5 %' },
+      { amount: 10, unit: 'percent_of_pack', label: '−10 %' },
+      { amount: 15, unit: 'percent_of_pack', label: '−15 %' },
+    ];
+  }
+
   if (unit === 'g' || unit === 'kg') {
+    const baseG = ctx.packSize ? (unit === 'kg' ? ctx.packSize * 1000 : ctx.packSize) : 500;
+    if (baseG <= 220) {
+      return [
+        { amount: 25, unit: 'g', label: '−25 g' },
+        { amount: 50, unit: 'g', label: '−50 g' },
+        { amount: 100, unit: 'g', label: '−100 g' },
+      ];
+    }
     return [
       { amount: 50, unit: 'g', label: '−50 g' },
       { amount: 100, unit: 'g', label: '−100 g' },
@@ -951,6 +1116,14 @@ export function getQuickDeductPresets(unit?: StockUnit): Array<{ amount: number;
     ];
   }
   if (unit === 'ml' || unit === 'l') {
+    const baseMl = ctx.packSize ? (unit === 'l' ? ctx.packSize * 1000 : ctx.packSize) : 500;
+    if (baseMl <= 250) {
+      return [
+        { amount: 25, unit: 'ml', label: '−25 ml' },
+        { amount: 50, unit: 'ml', label: '−50 ml' },
+        { amount: 100, unit: 'ml', label: '−100 ml' },
+      ];
+    }
     return [
       { amount: 50, unit: 'ml', label: '−50 ml' },
       { amount: 100, unit: 'ml', label: '−100 ml' },
@@ -963,15 +1136,49 @@ export function getQuickDeductPresets(unit?: StockUnit): Array<{ amount: number;
       { amount: 1, unit: 'portion', label: '−1 Port.' },
     ];
   }
-  if (unit && (unit === 'stk' || unit === 'scheibe' || unit === 'tab' || unit === 'wl' || unit === 'rolle')) {
-    return [
+  if (unit && DISCRETE_COUNT_UNITS.has(unit)) {
+    const plural = UNIT_DISPLAY_PLURAL[unit] ?? UNIT_DISPLAY[unit];
+    const presets: Array<{ amount: number; unit: StockUnit | 'percent_of_pack'; label: string }> = [
       { amount: 1, unit, label: `−1 ${UNIT_DISPLAY[unit]}` },
-      { amount: 2, unit, label: `−2 ${UNIT_DISPLAY_PLURAL[unit] ?? UNIT_DISPLAY[unit]}` },
+      { amount: 2, unit, label: `−2 ${plural}` },
     ];
+    if ((ctx.packSize ?? 0) >= 6) {
+      presets.push({ amount: 3, unit, label: `−3 ${plural}` });
+    }
+    return presets;
   }
   return [
     { amount: 25, unit: 'percent_of_pack', label: '−¼ Pack.' },
     { amount: 50, unit: 'percent_of_pack', label: '−½ Pack.' },
+  ];
+}
+
+export function getFillChipsForItem(item: InventoryItem): Array<{ pct: number; label: string }> {
+  const st = getEffectiveStock(item);
+  if (isSmallDoseCondiment(item)) {
+    return [
+      { pct: 100, label: 'voll' },
+      { pct: 90, label: '90 %' },
+      { pct: 75, label: '75 %' },
+      { pct: 50, label: '50 %' },
+      { pct: 25, label: '25 %' },
+      { pct: 10, label: '10 %' },
+      { pct: 5, label: '5 %' },
+    ];
+  }
+  if (isDiscreteCountPack(st)) {
+    return [
+      { pct: 100, label: 'voll' },
+      { pct: 50, label: '½' },
+      { pct: 10, label: 'Rest' },
+    ];
+  }
+  return [
+    { pct: 100, label: 'voll' },
+    { pct: 75, label: '¾' },
+    { pct: 50, label: '½' },
+    { pct: 25, label: '¼' },
+    { pct: 10, label: 'Rest' },
   ];
 }
 

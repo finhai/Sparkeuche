@@ -67,6 +67,7 @@ import { InventoryStockEditor } from '../components/InventoryStockEditor';
 import { ProductCatalogModal } from '../components/ProductCatalogModal';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { ProductGlyph } from '../components/ProductGlyph';
+import { QuickOpenDeductBar } from '../components/QuickOpenDeductBar';
 import { WeekPlanChatPanel } from '../components/WeekPlanChatPanel';
 import { DEFAULT_PRIVACY_PREFERENCES, downloadTextFile } from '../lib/analytics';
 import {
@@ -751,6 +752,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
   const [invBulkLoc, setInvBulkLoc] = useState<StorageLocation>('Vorratsschrank');
   const [catalogModalOpen, setCatalogModalOpen] = useState(false);
   const [editingInvId, setEditingInvId] = useState<string | null>(null);
+  const [quickOpenInvId, setQuickOpenInvId] = useState<string | null>(null);
   const [photoModalItemId, setPhotoModalItemId] = useState<string | null>(null);
   const [photoSearchQ, setPhotoSearchQ] = useState('');
   const [photoCandidates, setPhotoCandidates] = useState<PhotoCandidate[]>([]);
@@ -1655,22 +1657,6 @@ export const MobileView: React.FC<MobileViewProps> = ({
       })
     );
     setInvFeedback(`${item.name}: 1 Einheit verbraucht.`);
-  }
-
-  function handleOpenPackMobile(item: InventoryItem) {
-    if (!onUpdateInventoryItems) return;
-    onUpdateInventoryItems((prev) =>
-      prev.map((it) => {
-        if (it.id !== item.id) return it;
-        const m = computeStockMetrics(it);
-        return openSealedPack(it, todayIso, {
-          initialFillPercent: m.sealedCount > 0 ? 100 : undefined,
-          shelfLifeAfterOpenDays:
-            m.stock.shelfLifeAfterOpenDays ?? (suggestShelfLifeAfterOpen(it.name, it.category) || 4),
-        });
-      })
-    );
-    setInvFeedback(`${item.name}: als angebrochen markiert.`);
   }
 
   const effectiveBarcodeLookup = useCallback(
@@ -2951,9 +2937,13 @@ export const MobileView: React.FC<MobileViewProps> = ({
                         <li key={item.id}>
                           <SwipeRow
                             leftHint="−1 Verbraucht"
-                            rightHint="Anbruch"
+                            rightHint="Öffnen / Abziehen"
                             onSwipeLeft={onUpdateInventoryItems ? () => handleConsumeOneMobile(item) : undefined}
-                            onSwipeRight={onUpdateInventoryItems ? () => handleOpenPackMobile(item) : undefined}
+                            onSwipeRight={
+                              onUpdateInventoryItems
+                                ? () => setQuickOpenInvId((prev) => (prev === item.id ? null : item.id))
+                                : undefined
+                            }
                           >
                             <div className="px-3.5 py-3 space-y-2.5">
                               <div className="flex items-start gap-2.5">
@@ -2994,7 +2984,12 @@ export const MobileView: React.FC<MobileViewProps> = ({
                                     )}
                                   </div>
                                   <p className="text-xs text-[#A896A3] leading-snug tabular-nums">
-                                    {item.quantity} × {item.amount || 'Stk.'} ·{' '}
+                                    <span className={m.hasOpened ? 'text-[#E4B45C]' : undefined}>
+                                      {effectiveDisplay.inventory.showStockBreakdown && m.compactLabel
+                                        ? m.compactLabel
+                                        : `${item.quantity} × ${item.amount || 'Stk.'}`}
+                                    </span>{' '}
+                                    ·{' '}
                                     <span
                                       className={
                                         expiry.tone === 'urgent'
@@ -3074,10 +3069,17 @@ export const MobileView: React.FC<MobileViewProps> = ({
                                   <div className="flex items-center gap-1 shrink-0">
                                     <button
                                       type="button"
-                                      onClick={() => handleOpenPackMobile(item)}
-                                      aria-label={`${item.name} als angebrochen markieren`}
-                                      title="Als angebrochen markieren"
-                                      className="min-w-[38px] min-h-[36px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center"
+                                      onClick={() =>
+                                        setQuickOpenInvId((prev) => (prev === item.id ? null : item.id))
+                                      }
+                                      aria-expanded={quickOpenInvId === item.id}
+                                      aria-label={`${item.name} öffnen oder Menge abziehen`}
+                                      title="Öffnen oder Menge abziehen"
+                                      className={`min-w-[38px] min-h-[36px] rounded-lg border inline-flex items-center justify-center ${
+                                        quickOpenInvId === item.id || m.hasOpened
+                                          ? 'bg-[#241B28] border-[#E4B45C]/45 text-[#E4B45C]'
+                                          : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                                      }`}
                                     >
                                       <PackageOpen className="w-3.5 h-3.5" />
                                     </button>
@@ -3109,6 +3111,22 @@ export const MobileView: React.FC<MobileViewProps> = ({
                                   </div>
                                 )}
                               </div>
+                              {quickOpenInvId === item.id && onUpdateInventoryItems && (
+                                <QuickOpenDeductBar
+                                  item={item}
+                                  todayIso={todayIso}
+                                  onReplaceItem={(next) =>
+                                    onUpdateInventoryItems((prev) =>
+                                      prev.flatMap((it) => {
+                                        if (it.id !== item.id) return [it];
+                                        return next ? [next] : [];
+                                      })
+                                    )
+                                  }
+                                  onClose={() => setQuickOpenInvId(null)}
+                                  onFeedback={(msg) => setInvFeedback(msg)}
+                                />
+                              )}
                             </div>
                           </SwipeRow>
                         </li>

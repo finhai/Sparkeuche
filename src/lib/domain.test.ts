@@ -40,6 +40,12 @@ import {
   computeStockMetrics,
   consumeOpenUnit,
   deductFromStock,
+  getEffectiveStock,
+  getFillChipsForItem,
+  getQuickDeductPresets,
+  isDiscreteCountPack,
+  isSmallDoseCondiment,
+  openPackAndDeduct,
   openSealedPack,
 } from './stock';
 import type { InventoryItem } from './types';
@@ -622,5 +628,141 @@ test('sanitizeProductName, brand masking, scoring and repairInventoryItem preven
   assert.equal(repairedIceCream.category, 'Tiefkühl');
   assert.equal(repairedIceCream.iconKey, 'frozen');
 });
+
+test('multipacks unpack sub-items and countable packages deduct items directly on open', () => {
+  const udonMultipack: InventoryItem = {
+    id: 'inv-udon-multi',
+    name: 'Udon-Nudeln 3er-Pack',
+    quantity: 1,
+    amount: '3×200 g',
+    category: 'Asia / Spezial',
+    status: 'Vorrat (haltbar)',
+    shelfLifeDays: 180,
+    expiresAt: '2027-06-09',
+    iconKey: 'pasta',
+    photoVerified: true,
+    addedAt: REFERENCE_TODAY_ISO,
+  };
+  const udonStock = getEffectiveStock(udonMultipack);
+  assert.equal(udonStock.sealedCount, 3);
+  assert.equal(udonStock.packSize, 200);
+  assert.equal(udonStock.packUnit, 'g');
+
+  // Taking 1 sub-pack (200 g) leaves 2 sealed 200 g packs cleanly
+  const afterOnePack = openPackAndDeduct(udonMultipack, REFERENCE_TODAY_ISO, {
+    consumeAmount: 200,
+    consumeUnit: 'g',
+  });
+  assert.ok(afterOnePack);
+  assert.equal(afterOnePack.stock?.sealedCount, 2);
+  assert.equal(afterOnePack.stock?.openUnits.length, 0);
+
+  const eggs: InventoryItem = {
+    id: 'inv-eggs-10',
+    name: 'Freilandeier (M)',
+    quantity: 1,
+    amount: '10 Stk.',
+    category: 'Kühlung (Milch/Fleisch/Tofu)',
+    status: 'Vorrat (haltbar)',
+    shelfLifeDays: 18,
+    expiresAt: '2026-12-28',
+    iconKey: 'egg',
+    photoVerified: true,
+    addedAt: REFERENCE_TODAY_ISO,
+  };
+  assert.equal(isDiscreteCountPack(eggs), true);
+  const eggPresets = getQuickDeductPresets({
+    unit: 'stk',
+    name: eggs.name,
+    packSize: 10,
+  });
+  assert.deepEqual(
+    eggPresets.map((p) => p.label),
+    ['−1 Stk.', '−2 Stk.', '−3 Stk.']
+  );
+
+  // Opening eggs & immediately using 2 Stk. leaves 8 Stk. open
+  const afterTwoEggs = openPackAndDeduct(eggs, REFERENCE_TODAY_ISO, {
+    consumeAmount: 2,
+    consumeUnit: 'stk',
+  });
+  assert.ok(afterTwoEggs);
+  assert.equal(afterTwoEggs.stock?.sealedCount, 0);
+  assert.equal(afterTwoEggs.stock?.openUnits.length, 1);
+  assert.equal(afterTwoEggs.stock?.openUnits[0].remainingAmount, 8);
+  assert.equal(afterTwoEggs.stock?.openUnits[0].fillPercent, 80);
+
+  // Calling openSealedPack on already-open discrete count pack steps by 1 piece instead of 25%
+  const afterThirdEgg = openSealedPack(afterTwoEggs, REFERENCE_TODAY_ISO);
+  assert.equal(afterThirdEgg.stock?.openUnits[0].remainingAmount, 7);
+});
+
+test('condiments, sauces, oils, and spices use small dosing presets instead of 1/4th jumps', () => {
+  assert.equal(isSmallDoseCondiment('Kikkoman Sojasauce'), true);
+  assert.equal(isSmallDoseCondiment('Chiliöl'), true);
+  assert.equal(isSmallDoseCondiment('Develey Mittelscharfer Senf'), true);
+  assert.equal(isSmallDoseCondiment('San Fabio Tomatenmark'), true);
+  assert.equal(isSmallDoseCondiment('Paprikapulver edelsüß'), true);
+  assert.equal(isSmallDoseCondiment('San Fabio Passierte Tomaten'), false);
+  assert.equal(isSmallDoseCondiment('Aroy-D Kokosmilch Classic'), false);
+
+  const soyPresets = getQuickDeductPresets({
+    unit: 'ml',
+    name: 'Kikkoman Sojasauce',
+    packSize: 250,
+  });
+  assert.deepEqual(
+    soyPresets.map((p) => p.label),
+    ['−1 TL (5 ml)', '−1 EL (15 ml)', '−30 ml']
+  );
+
+  const spicePresets = getQuickDeductPresets({
+    unit: 'g',
+    name: 'Paprikapulver edelsüß',
+    storageLocation: 'Gewürzregal',
+    packSize: 75,
+  });
+  assert.deepEqual(
+    spicePresets.map((p) => p.label),
+    ['−2 g', '−5 g', '−10 g']
+  );
+
+  const genericCondimentPresets = getQuickDeductPresets({
+    name: 'Sriracha Chilisauce',
+  });
+  assert.ok(genericCondimentPresets.every((p) => p.amount < 25));
+
+  const soySauce: InventoryItem = {
+    id: 'inv-soy',
+    name: 'Kikkoman Sojasauce',
+    quantity: 1,
+    amount: '250 ml',
+    category: 'Asia / Spezial',
+    status: 'Vorrat (haltbar)',
+    shelfLifeDays: 240,
+    expiresAt: '2027-06-12',
+    iconKey: 'sauce_bottle',
+    photoVerified: true,
+    addedAt: REFERENCE_TODAY_ISO,
+  };
+  const chips = getFillChipsForItem(soySauce);
+  assert.ok(chips.some((c) => c.pct === 90));
+  assert.ok(chips.some((c) => c.pct === 5));
+
+  // Deducting 1 EL (15 ml) from 250 ml bottle leaves 235 ml (94 %) — visible and not (voll)
+  const afterSoySpoon = openPackAndDeduct(soySauce, REFERENCE_TODAY_ISO, {
+    consumeAmount: 1,
+    consumeUnit: 'el',
+  });
+  assert.ok(afterSoySpoon);
+  assert.equal(afterSoySpoon.stock?.openUnits[0].remainingAmount, 235);
+  assert.equal(afterSoySpoon.stock?.openUnits[0].fillPercent, 94);
+  assert.ok(computeStockMetrics(afterSoySpoon).compactLabel.includes('94 %'));
+
+  // Calling openSealedPack step-down on already-open soy sauce drops by ~5% instead of 25%
+  const steppedSoy = openSealedPack(afterSoySpoon, REFERENCE_TODAY_ISO);
+  assert.equal(steppedSoy.stock?.openUnits[0].fillPercent, 89);
+});
+
 
 

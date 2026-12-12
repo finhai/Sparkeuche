@@ -74,6 +74,7 @@ import {
   computeStockMetrics,
   consumeOneUnit,
   deductFromStock,
+  isSmallDoseCondiment,
   openSealedPack,
   parsePackSpec,
   suggestShelfLifeAfterOpen,
@@ -1642,6 +1643,11 @@ export default function App() {
             deducted.push(`${it.name} (${ingMatch?.amount ?? ''})`.trim());
             return res.item ? [res.item] : [];
           }
+        }
+        if (isSmallDoseCondiment(it)) {
+          const fineRes = deductFromStock(it, 5, 'percent_of_pack', todayIso);
+          deducted.push(`${it.name} (ca. 1 TL)`);
+          return fineRes.item ? [fineRes.item] : [];
         }
         deducted.push(it.name);
         const updated = consumeOneUnit(it, todayIso);

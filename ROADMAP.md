@@ -126,6 +126,16 @@ Fortschritt wird direkt per Checkbox gepflegt und bei jedem Release aktualisiert
 
 ---
 
+## Phase 3.9 — Präzise Verpackungs-, Stück- & Würzmittel-Logik, Doku & Onboarding (`v2.8`)
+
+- [x] **Interaktive 5-Schritte-Ersteinrichtung (`IntroSetupModal`) & Benutzerhandbuch (`guide.md`)**: geführter Start-Assistent für Farbthema, Standort/PLZ (`Aldi Süd/Nord`), Ernährung & Kochrhythmus, Küchengeräte/Lagergrößen und Monatsbudget inkl. vollständig bebildertem Desktop-/Mobile-Guide & `README.md`
+- [x] **Mobile Layout-Härtung & vollständige Bild-/Katalog-Parität**: überlauffreie Toolbars auf `390 px`, Produkt- & Angebotsfotos mobil nachladen/hochladen/wechseln, eigener Produktkatalog, manuelle Angebote & eigene Märkte, Korbvergleich, Koch-Q&A sowie Bildmodus-/Datenschutz-Schalter direkt in `MobileView`
+- [x] **Intelligentes Öffnen von Packungen, Multipacks & Stückzahl-Abzug**: Multipacks (`3×200 g`, `6×1,25 l`) werden in einzelne Untereinheiten aufgelöst; Stückzahl-Packungen (`10 Stk.`, `8 Scheiben`, `65 Tabs`) bieten direkt beim Öffnen einen Stück-Abzug (`QuickOpenDeductBar` & `−1/+1`-Stepper) statt Prozent-Schätzungen
+- [x] **Feindosierung für Würzmittel, Saucen, Öle & Gewürze**: Erkennung von Sojasauce, Senf, Chiliöl, Ketchup, Pasten & Gewürzen mit feinen Schritten (`−1 TL`, `−1 EL`, `−2 g`/`−5 g`, `−5 %`/`−10 %`, `1–100 %`-Raster) statt grober `¼`-Sprünge — inkl. Schutz vor Komplettverbrauch beim automatischen Kochen-Abzug
+- [ ] **Automatische MHD-Vorschläge nach Verpackungsart & Sammel-Verbrauch bei Mehrpersonen-Portionen**
+
+---
+
 ## Phase 4 — Sicherer Fernzugriff & Wartungskomfort (`v2.3`)
 
 - [x] Kurzanleitung & Setup-Vorlage für **WireGuard oder Tailscale** direkt in **7. Einstellungen** (sicherer Zugriff unterwegs im Supermarkt, ohne öffentliche Ports am Router zu öffnen)

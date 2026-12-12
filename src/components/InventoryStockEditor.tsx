@@ -20,7 +20,10 @@ import {
   consumeOpenUnit,
   deductFromStock,
   formatUnitValue,
+  getFillChipsForItem,
   getQuickDeductPresets,
+  isDiscreteCountPack,
+  isSmallDoseCondiment,
   openSealedPack,
   syncItemWithStock,
   updateOpenUnit,
@@ -43,14 +46,6 @@ interface InventoryStockEditorProps {
   onClose: () => void;
 }
 
-const FILL_CHIPS = [
-  { pct: 100, label: 'voll' },
-  { pct: 75, label: '¾' },
-  { pct: 50, label: '½' },
-  { pct: 25, label: '¼' },
-  { pct: 10, label: 'Rest' },
-];
-
 export const InventoryStockEditor: React.FC<InventoryStockEditorProps> = ({
   item,
   todayIso,
@@ -63,6 +58,10 @@ export const InventoryStockEditor: React.FC<InventoryStockEditorProps> = ({
   const metrics = useMemo(() => computeStockMetrics(item), [item]);
   const { stock } = metrics;
 
+  const condiment = useMemo(() => isSmallDoseCondiment(item), [item]);
+  const discrete = useMemo(() => isDiscreteCountPack(stock), [stock]);
+  const fillChips = useMemo(() => getFillChipsForItem(item), [item]);
+
   const [packSizeDraft, setPackSizeDraft] = useState(
     stock.packSize !== undefined ? String(stock.packSize).replace('.', ',') : ''
   );
@@ -74,7 +73,7 @@ export const InventoryStockEditor: React.FC<InventoryStockEditorProps> = ({
       ? 'g'
       : stock.packUnit === 'l'
         ? 'ml'
-        : stock.packUnit ?? (stock.isLeftover ? 'portion' : 'g')
+        : stock.packUnit ?? (stock.isLeftover ? 'portion' : condiment ? 'percent_of_pack' : 'g')
   );
   const [actionHint, setActionHint] = useState('');
 
@@ -117,8 +116,16 @@ export const InventoryStockEditor: React.FC<InventoryStockEditorProps> = ({
   );
 
   const quickPresets = useMemo(
-    () => getQuickDeductPresets(stock.packUnit ?? (stock.isLeftover ? 'portion' : stock.looseUnit)),
-    [stock.packUnit, stock.isLeftover, stock.looseUnit]
+    () =>
+      getQuickDeductPresets({
+        unit: stock.packUnit ?? (stock.isLeftover ? 'portion' : stock.looseUnit),
+        name: item.name,
+        category: item.category,
+        storageLocation: item.storageLocation,
+        packSize: stock.packSize,
+        isLeftover: stock.isLeftover,
+      }),
+    [stock.packUnit, stock.isLeftover, stock.looseUnit, stock.packSize, item.name, item.category, item.storageLocation]
   );
 
   function applyPackSpec(nextSizeStr: string, nextUnit: StockUnit) {
@@ -364,7 +371,59 @@ export const InventoryStockEditor: React.FC<InventoryStockEditorProps> = ({
                       )}
                     </span>
                     <div className="flex flex-wrap items-center gap-1">
-                      {FILL_CHIPS.map((chip) => (
+                      {discrete && ou.remainingAmount !== undefined && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextAmt = Math.max(0, Math.round((ou.remainingAmount ?? 1) - 1));
+                              const next = updateOpenUnit(
+                                item,
+                                ou.id,
+                                { remainingAmount: nextAmt, unit: displayUnit },
+                                todayIso
+                              );
+                              onReplaceItem(next);
+                              if (!next) onClose();
+                            }}
+                            className="h-6 px-2 rounded text-[11px] bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#C94B82]/60 text-[#F5EFF3] tabular-nums"
+                          >
+                            −1
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextAmt = Math.round((ou.remainingAmount ?? 0) + 1);
+                              onReplaceItem(
+                                updateOpenUnit(
+                                  item,
+                                  ou.id,
+                                  { remainingAmount: nextAmt, unit: displayUnit },
+                                  todayIso
+                                )
+                              );
+                            }}
+                            className="h-6 px-2 rounded text-[11px] bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#6EC494]/60 text-[#F5EFF3] tabular-nums"
+                          >
+                            +1
+                          </button>
+                        </>
+                      )}
+                      {condiment && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            runDeduction(
+                              stock.packUnit ? 1 : 5,
+                              stock.packUnit ? 'tl' : 'percent_of_pack'
+                            )
+                          }
+                          className="h-6 px-2 rounded text-[11px] bg-[#241B28] border border-[#6EC494]/35 hover:border-[#6EC494] text-[#6EC494] tabular-nums"
+                        >
+                          {stock.packUnit ? '−1 TL' : '−5 %'}
+                        </button>
+                      )}
+                      {fillChips.map((chip) => (
                         <button
                           key={chip.pct}
                           type="button"
@@ -372,7 +431,7 @@ export const InventoryStockEditor: React.FC<InventoryStockEditorProps> = ({
                             onReplaceItem(updateOpenUnit(item, ou.id, { fillPercent: chip.pct }, todayIso))
                           }
                           className={`h-6 px-2 rounded text-[11px] border transition-colors ${
-                            Math.abs(ou.fillPercent - chip.pct) <= 8
+                            Math.abs(ou.fillPercent - chip.pct) <= (condiment ? 4 : 8)
                               ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
                               : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
                           }`}
@@ -399,9 +458,9 @@ export const InventoryStockEditor: React.FC<InventoryStockEditorProps> = ({
                     <div className="sm:col-span-4 flex items-center gap-2">
                       <input
                         type="range"
-                        min={5}
+                        min={condiment ? 1 : 5}
                         max={100}
-                        step={5}
+                        step={condiment ? 1 : 5}
                         aria-label={`Füllstand Anbruch ${idx + 1} in Prozent`}
                         value={ou.fillPercent}
                         onChange={(e) =>
@@ -416,7 +475,7 @@ export const InventoryStockEditor: React.FC<InventoryStockEditorProps> = ({
                       <input
                         type="number"
                         min={0}
-                        step={displayUnit === 'g' || displayUnit === 'ml' ? 10 : 0.5}
+                        step={discrete ? 1 : condiment ? (displayUnit === 'g' || displayUnit === 'ml' ? 5 : 0.5) : displayUnit === 'g' || displayUnit === 'ml' ? 10 : 0.5}
                         aria-label={`Exakter Rest Anbruch ${idx + 1} in ${displayUnit}`}
                         value={ou.remainingAmount ?? ''}
                         placeholder="Rest"

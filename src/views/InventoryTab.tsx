@@ -22,6 +22,7 @@ import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
 import { InventoryStockEditor } from '../components/InventoryStockEditor';
 import { ProductCatalogModal } from '../components/ProductCatalogModal';
 import { ProductGlyph } from '../components/ProductGlyph';
+import { QuickOpenDeductBar } from '../components/QuickOpenDeductBar';
 import { SortControl, type SortOption } from '../components/SortControl';
 import { SubTabBar, type SubTabItem } from '../components/SubTabBar';
 import { evaluateStapleRules } from '../lib/analytics';
@@ -58,7 +59,6 @@ import {
   addSealedPacks,
   computeStockMetrics,
   consumeOneUnit,
-  openSealedPack,
   parsePackSpec,
   suggestShelfLifeAfterOpen,
   syncItemWithStock,
@@ -244,6 +244,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
   const [sortDir, setSortDir] = useState<SortDirection>('asc');
 
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [quickOpenId, setQuickOpenId] = useState<string | null>(null);
   const [tableDraft, setTableDraft] = useState<Record<string, Partial<InventoryItem>>>({});
   const [cleanupFeedback, setCleanupFeedback] = useState('');
   const [enriching, setEnriching] = useState(false);
@@ -643,22 +644,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
   }
 
   function handleQuickOpen(item: InventoryItem) {
-    const m = computeStockMetrics(item);
-    const updated = openSealedPack(item, todayIso, {
-      initialFillPercent: m.sealedCount > 0 ? 100 : undefined,
-      shelfLifeAfterOpenDays:
-        m.stock.shelfLifeAfterOpenDays ??
-        (suggestShelfLifeAfterOpen(item.name, item.category) || defaultOpenShelfLifeDays),
-    });
-    replaceItem(item.id, updated);
-    if (m.sealedCount > 1) {
-      setQuickFeedback(
-        `1 × ${item.name} geöffnet (${m.sealedCount - 1} bleiben ungeöffnet).`
-      );
-      setEditingId(item.id);
-    } else if (m.sealedCount === 1) {
-      setQuickFeedback(`${item.name} als geöffnet markiert.`);
-    }
+    setQuickOpenId((prev) => (prev === item.id ? null : item.id));
   }
 
   function openPhotoPickerForItem(item: InventoryItem) {
@@ -2410,17 +2396,12 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                     <button
                       type="button"
                       onClick={() => handleQuickOpen(item)}
-                      aria-label={`Eine Packung ${item.name} öffnen`}
-                      title={
-                        m.sealedCount > 1
-                          ? `1 von ${m.sealedCount} Packungen öffnen`
-                          : m.sealedCount === 1
-                            ? 'Packung öffnen'
-                            : 'Füllstand eine Stufe senken'
-                      }
+                      aria-expanded={quickOpenId === item.id}
+                      aria-label={`Packung ${item.name} öffnen oder Menge abziehen`}
+                      title="Packung öffnen oder Menge abziehen"
                       className={`w-8 h-8 rounded-lg border bg-[#241B28] inline-flex items-center justify-center ${
-                        m.hasOpened
-                          ? 'border-[#E4B45C]/35 text-[#E4B45C] hover:border-[#E4B45C]'
+                        quickOpenId === item.id || m.hasOpened
+                          ? 'border-[#E4B45C]/45 text-[#E4B45C] hover:border-[#E4B45C]'
                           : 'border-[#F5EFF3]/10 text-[#CFC1CB] hover:border-[#E4B45C]/50 hover:text-[#E4B45C]'
                       }`}
                     >
@@ -2451,6 +2432,16 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {quickOpenId === item.id && (
+                  <QuickOpenDeductBar
+                    item={item}
+                    todayIso={todayIso}
+                    onReplaceItem={(next) => replaceItem(item.id, next)}
+                    onClose={() => setQuickOpenId(null)}
+                    onFeedback={(msg) => setQuickFeedback(msg)}
+                  />
+                )}
 
                 {isEditing && (
                   <InventoryStockEditor
