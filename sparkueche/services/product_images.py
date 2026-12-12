@@ -34,7 +34,6 @@ from services.net_safety import (
     safe_http_get_json,
 )
 
-
 _MALLOC_TRIM_INITIALIZED = False
 _MALLOC_TRIM_FN: Any = None
 
