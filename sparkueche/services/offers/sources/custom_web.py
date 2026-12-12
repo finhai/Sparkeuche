@@ -9,7 +9,7 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import urljoin
 
-from services.net_safety import safe_get
+from services.net_safety import BROWSER_USER_AGENT, safe_get
 
 _JSONLD_RE = re.compile(
     r"""<script[^>]+type=["']application/ld\+json["'][^>]*>(.*?)</script>""",
@@ -230,6 +230,11 @@ def fetch_custom_url(
     try:
         status, _, body, final_url = safe_get(
             url,
+            headers={
+                "User-Agent": BROWSER_USER_AGENT,
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": "de-DE,de;q=0.9",
+            },
             timeout=10.0,
             allow_private=False,
             max_bytes=4 * 1024 * 1024,

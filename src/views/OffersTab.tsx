@@ -82,7 +82,7 @@ interface OffersTabProps {
       onProgress?: (message: string) => void;
       signal?: AbortSignal;
     }
-  ) => Promise<void>;
+  ) => Promise<OfferFetchReport | void>;
   onEnrichImages?: () => Promise<string>;
 }
 
@@ -188,6 +188,7 @@ export const OffersTab: React.FC<OffersTabProps> = ({
   const [note, setNote] = useState('');
 
   const [addedHint, setAddedHint] = useState('');
+  const [addedHintTone, setAddedHintTone] = useState<'ok' | 'warn'>('ok');
   const [fetching, setFetching] = useState(false);
   const [enriching, setEnriching] = useState(false);
   const [visibleLimit, setVisibleLimit] = useState(OFFERS_PAGE_SIZE);
@@ -504,14 +505,36 @@ export const OffersTab: React.FC<OffersTabProps> = ({
                 const ctrl = new AbortController();
                 fetchAbortRef.current = ctrl;
                 setFetching(true);
+                setAddedHintTone('ok');
                 setAddedHint('Lade aktuelle Wochenangebote …');
                 try {
-                  await onFetchWeeklyOffers(storeFilter, {
+                  const report = await onFetchWeeklyOffers(storeFilter, {
                     onProgress: (msg) => setAddedHint(msg),
                     signal: ctrl.signal,
                   });
-                  setAddedHint('Wochenangebote wurden aktualisiert.');
+                  if (report) {
+                    const errCount = report.errors?.length ?? 0;
+                    if (report.total > 0 && errCount === 0) {
+                      setAddedHintTone('ok');
+                      setAddedHint(`Wochenangebote aktualisiert: ${report.total} Angebote für ${report.week_key} geladen.`);
+                    } else if (report.total > 0) {
+                      setAddedHintTone('warn');
+                      setAddedHint(
+                        `Wochenangebote aktualisiert: ${report.total} Angebote geladen (${errCount} Hinweise im Abrufbericht).`
+                      );
+                      setShowFetchReport(true);
+                    } else {
+                      setAddedHintTone('warn');
+                      const firstErr = report.errors?.[0] ? ` (${report.errors[0]})` : '';
+                      setAddedHint(`Abruf abgeschlossen, aber 0 Angebote gefunden${firstErr}.`);
+                      setShowFetchReport(true);
+                    }
+                  } else {
+                    setAddedHintTone('ok');
+                    setAddedHint('Wochenangebote wurden aktualisiert.');
+                  }
                 } catch (err) {
+                  setAddedHintTone('warn');
                   setAddedHint(err instanceof Error ? err.message : 'Abruf fehlgeschlagen.');
                 } finally {
                   if (fetchAbortRef.current === ctrl) {
@@ -537,12 +560,29 @@ export const OffersTab: React.FC<OffersTabProps> = ({
         </div>
       </div>
 
-      {fetching && addedHint && (
+      {(fetching || addedHintTone === 'warn') && addedHint && (
         <div
           role="status"
-          className="rounded-lg bg-[#1D1620] border border-[#C94B82]/35 px-3 py-2 flex items-center justify-between gap-2 text-xs text-[#F5EFF3]"
+          className={`rounded-lg bg-[#1D1620] px-3 py-2 flex items-center justify-between gap-2 text-xs ${
+            addedHintTone === 'warn' && !fetching
+              ? 'border border-[#E4B45C]/45 text-[#E4B45C]'
+              : 'border border-[#C94B82]/35 text-[#F5EFF3]'
+          }`}
         >
           <span className="truncate">{addedHint}</span>
+          {!fetching && (
+            <button
+              type="button"
+              onClick={() => {
+                setAddedHint('');
+                setAddedHintTone('ok');
+              }}
+              aria-label="Hinweis schließen"
+              className="text-[#A896A3] hover:text-[#F5EFF3] cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       )}
 
@@ -653,63 +693,66 @@ export const OffersTab: React.FC<OffersTabProps> = ({
         </div>
       )}
 
+      {(activeSubTab === 'sources' || showFetchReport) &&
+        lastFetchReport?.storeReports &&
+        lastFetchReport.storeReports.length > 0 && (
+          <div className="rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 px-3.5 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[#CFC1CB] tabular-nums">
+                <ClipboardList className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                Letzter Abruf ({lastFetchReport.week_key}):{' '}
+                <strong className="text-[#F5EFF3]">{lastFetchReport.total}</strong> Angebote über{' '}
+                {lastFetchReport.storeReports.length} Märkte
+                {typeof lastFetchReport.cached_images === 'number'
+                  ? ` · ${lastFetchReport.cached_images} echte Bilder geladen`
+                  : ''}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowFetchReport((v) => !v)}
+                className="text-[#DE6B9C] hover:underline cursor-pointer"
+              >
+                {showFetchReport ? 'Details ausblenden' : 'Pro-Markt-Bericht'}
+              </button>
+            </div>
+            {showFetchReport && (
+              <div className="mt-2.5 overflow-x-auto">
+                <table className="w-full text-left border-collapse tabular-nums">
+                  <thead>
+                    <tr className="border-b border-[#F5EFF3]/10 text-[11px] text-[#A896A3]">
+                      <th className="py-1 pr-3 font-medium">Markt</th>
+                      <th className="py-1 pr-3 font-medium">Gespeichert</th>
+                      <th className="py-1 pr-3 font-medium">Quellen</th>
+                      <th className="py-1 pr-3 font-medium">Seiten</th>
+                      <th className="py-1 pr-3 font-medium">Bilder</th>
+                      <th className="py-1 font-medium">Hinweis</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F5EFF3]/[0.06] text-[11px]">
+                    {lastFetchReport.storeReports.map((rep) => (
+                      <tr key={rep.store}>
+                        <td className="py-1.5 pr-3 font-medium text-[#F5EFF3]">{rep.store}</td>
+                        <td className="py-1.5 pr-3 text-[#CFC1CB]">
+                          {rep.savedCount}
+                          {rep.rawCount > rep.savedCount ? ` / ${rep.rawCount}` : ''}
+                        </td>
+                        <td className="py-1.5 pr-3 text-[#A896A3]">
+                          {rep.sourcesUsed.length > 0 ? rep.sourcesUsed.join(', ') : '—'}
+                        </td>
+                        <td className="py-1.5 pr-3 text-[#A896A3]">{rep.pagesFetched || '—'}</td>
+                        <td className="py-1.5 pr-3 text-[#A896A3]">{rep.imagesCached}</td>
+                        <td className="py-1.5 text-[#E4B45C]">{rep.error || rep.note || 'Vollständig'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
       {activeSubTab === 'sources' && (
       <div className="space-y-4">
-      {lastFetchReport?.storeReports && lastFetchReport.storeReports.length > 0 && (
-        <div className="rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 px-3.5 py-2.5 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-[#CFC1CB] tabular-nums">
-              <ClipboardList className="w-3.5 h-3.5 text-[#DE6B9C]" />
-              Letzter Abruf ({lastFetchReport.week_key}):{' '}
-              <strong className="text-[#F5EFF3]">{lastFetchReport.total}</strong> Angebote über{' '}
-              {lastFetchReport.storeReports.length} Märkte
-              {typeof lastFetchReport.cached_images === 'number'
-                ? ` · ${lastFetchReport.cached_images} echte Bilder geladen`
-                : ''}
-            </span>
-            <button
-              type="button"
-              onClick={() => setShowFetchReport((v) => !v)}
-              className="text-[#DE6B9C] hover:underline cursor-pointer"
-            >
-              {showFetchReport ? 'Details ausblenden' : 'Pro-Markt-Bericht'}
-            </button>
-          </div>
-          {showFetchReport && (
-            <div className="mt-2.5 overflow-x-auto">
-              <table className="w-full text-left border-collapse tabular-nums">
-                <thead>
-                  <tr className="border-b border-[#F5EFF3]/10 text-[11px] text-[#A896A3]">
-                    <th className="py-1 pr-3 font-medium">Markt</th>
-                    <th className="py-1 pr-3 font-medium">Gespeichert</th>
-                    <th className="py-1 pr-3 font-medium">Quellen</th>
-                    <th className="py-1 pr-3 font-medium">Seiten</th>
-                    <th className="py-1 pr-3 font-medium">Bilder</th>
-                    <th className="py-1 font-medium">Hinweis</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#F5EFF3]/[0.06] text-[11px]">
-                  {lastFetchReport.storeReports.map((rep) => (
-                    <tr key={rep.store}>
-                      <td className="py-1.5 pr-3 font-medium text-[#F5EFF3]">{rep.store}</td>
-                      <td className="py-1.5 pr-3 text-[#CFC1CB]">
-                        {rep.savedCount}
-                        {rep.rawCount > rep.savedCount ? ` / ${rep.rawCount}` : ''}
-                      </td>
-                      <td className="py-1.5 pr-3 text-[#A896A3]">
-                        {rep.sourcesUsed.length > 0 ? rep.sourcesUsed.join(', ') : '—'}
-                      </td>
-                      <td className="py-1.5 pr-3 text-[#A896A3]">{rep.pagesFetched || '—'}</td>
-                      <td className="py-1.5 pr-3 text-[#A896A3]">{rep.imagesCached}</td>
-                      <td className="py-1.5 text-[#E4B45C]">{rep.error || rep.note || 'Vollständig'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      )}
 
       {/* Store Filter Bar */}
       <div className="space-y-2">
@@ -900,17 +943,30 @@ export const OffersTab: React.FC<OffersTabProps> = ({
                     const ctrl = new AbortController();
                     fetchAbortRef.current = ctrl;
                     setFetching(true);
+                    setAddedHintTone('ok');
                     setAddedHint(`Lade Angebote für alle ${allSelectableStores.length} Märkte in Paketen …`);
                     try {
-                      await onFetchWeeklyOffers('Alle', {
+                      const report = await onFetchWeeklyOffers('Alle', {
                         fetchAllCatalog: true,
                         allStoreNames: allSelectableStores,
                         onProgress: (msg) => setAddedHint(msg),
                         signal: ctrl.signal,
                       });
                       setShowFetchReport(true);
-                      setAddedHint('Komplett-Abruf abgeschlossen.');
+                      if (report) {
+                        const errCount = report.errors?.length ?? 0;
+                        setAddedHintTone(report.total > 0 && errCount === 0 ? 'ok' : 'warn');
+                        setAddedHint(
+                          `Komplett-Abruf abgeschlossen: ${report.total} Angebote geladen${
+                            errCount > 0 ? ` (${errCount} Hinweise im Abrufbericht)` : ''
+                          }.`
+                        );
+                      } else {
+                        setAddedHintTone('ok');
+                        setAddedHint('Komplett-Abruf abgeschlossen.');
+                      }
                     } catch (err) {
+                      setAddedHintTone('warn');
                       setAddedHint(err instanceof Error ? err.message : 'Komplett-Abruf fehlgeschlagen.');
                     } finally {
                       if (fetchAbortRef.current === ctrl) {
@@ -1200,7 +1256,7 @@ export const OffersTab: React.FC<OffersTabProps> = ({
         )}
       </form>
 
-      {addedHint && (
+      {addedHint && !fetching && addedHintTone === 'ok' && (
         <p role="status" className="text-xs text-[#6EC494]">
           {addedHint}
         </p>

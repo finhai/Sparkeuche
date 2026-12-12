@@ -1,16 +1,46 @@
-"""Öffentlicher Marktguru-Angebotsabruf mit Paginierung, erweiterten Markt-Aliasen & Streichpreisen."""
+"""Öffentlicher Marktguru-Angebotsabruf mit Web-Keys, automatischer Key-Erneuerung, Paginierung & Streichpreisen."""
 
 from __future__ import annotations
 
+import logging
 import os
 import re
+import threading
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urljoin
 
-from services.net_safety import safe_http_get_json
+from services.net_safety import BROWSER_USER_AGENT, safe_get, safe_http_get_json_status
+
+logger = logging.getLogger(__name__)
 
 _PLZ_RE = re.compile(r"^\d{5}$")
 _PAGE_SIZE = 60
+
+# Öffentliche Marktguru-Web-Client-Schlüssel (über MARKTGURU_CLIENT_KEY / MARKTGURU_API_KEY überschreibbar).
+_DEFAULT_CLIENT_KEY = "WU/RH+PMGDi+gkZer3WbMelt6zcYHSTytNB7VpTia90="
+_DEFAULT_API_KEY = "8Kk+pmbf7TgJ9nVj2cXeA7P5zBGv8iuutVVMRfOfvNE="
+_KEY_LOCK = threading.Lock()
+_CACHED_WEB_KEYS: tuple[str, str] | None = None
+
+_CLIENT_KEY_RE = re.compile(
+    r"""["']?(?:clientKey|x-clientkey)["']?\s*[:=]\s*["']([A-Za-z0-9+/=_-]{16,96})["']""",
+    re.IGNORECASE,
+)
+_API_KEY_RE = re.compile(
+    r"""["']?(?:apiKey|x-apikey)["']?\s*[:=]\s*["']([A-Za-z0-9+/=_-]{16,96})["']""",
+    re.IGNORECASE,
+)
+_SCRIPT_SRC_RE = re.compile(r"""<script[^>]+src=["']([^"']+\.js(?:\?[^"']*)?)["']""", re.IGNORECASE)
+
+_SEARCH_QUERY_FALLBACKS: dict[str, str] = {
+    "aldi süd": "Aldi",
+    "aldi nord": "Aldi",
+    "netto marken-discount": "Netto",
+    "netto (scottie)": "Netto",
+    "denn's biomarkt": "Denns",
+    "dm": "dm drogerie",
+    "hit": "Hit Markt",
+}
 
 _STORE_ALIASES: dict[str, tuple[str, ...]] = {
     "aldi süd": ("aldi süd", "aldi sued"),
@@ -57,6 +87,99 @@ _STORE_ALIASES: dict[str, tuple[str, ...]] = {
     "picnic": ("picnic",),
     "knuspr": ("knuspr",),
 }
+
+
+def _extract_keys_from_text(text: str) -> tuple[str, str] | None:
+    if not text:
+        return None
+    ck = _CLIENT_KEY_RE.search(text)
+    ak = _API_KEY_RE.search(text)
+    if ck and ak:
+        return ck.group(1).strip(), ak.group(1).strip()
+    return None
+
+
+def _get_marktguru_keys() -> tuple[str, str]:
+    env_client = (os.getenv("MARKTGURU_CLIENT_KEY") or "").strip()
+    env_api = (os.getenv("MARKTGURU_API_KEY") or "").strip()
+    if env_client and env_api:
+        return env_client, env_api
+    with _KEY_LOCK:
+        if _CACHED_WEB_KEYS is not None:
+            return _CACHED_WEB_KEYS
+    return _DEFAULT_CLIENT_KEY, _DEFAULT_API_KEY
+
+
+def _refresh_marktguru_web_keys() -> tuple[str, str] | None:
+    """Liest aktuelle clientKey/apiKey-Werte dynamisch von www.marktguru.de falls nötig."""
+    global _CACHED_WEB_KEYS
+
+    headers = {
+        "User-Agent": BROWSER_USER_AGENT,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "de-DE,de;q=0.9",
+    }
+    try:
+        status, _, body, final_url = safe_get(
+            "https://www.marktguru.de/",
+            headers=headers,
+            timeout=8.0,
+            allow_private=False,
+            max_bytes=2 * 1024 * 1024,
+        )
+    except Exception:
+        return None
+    if status != 200 or not body:
+        return None
+    html_text = body.decode("utf-8", errors="replace")
+    found = _extract_keys_from_text(html_text)
+    if found:
+        with _KEY_LOCK:
+            _CACHED_WEB_KEYS = found
+        return found
+
+    script_urls: list[str] = []
+    for match in _SCRIPT_SRC_RE.finditer(html_text):
+        src = match.group(1).strip()
+        if not src:
+            continue
+        resolved = urljoin(final_url or "https://www.marktguru.de/", src)
+        if resolved.startswith("https://") and resolved not in script_urls:
+            script_urls.append(resolved)
+    script_urls.sort(
+        key=lambda u: 0 if any(tok in u.lower() for tok in ("main", "app", "index", "config", "bundle")) else 1
+    )
+    for script_url in script_urls[:4]:
+        try:
+            s_status, _, s_body, _ = safe_get(
+                script_url,
+                headers={"User-Agent": BROWSER_USER_AGENT, "Accept": "*/*"},
+                timeout=8.0,
+                allow_private=False,
+                max_bytes=4 * 1024 * 1024,
+            )
+        except Exception:
+            continue
+        if s_status != 200 or not s_body:
+            continue
+        found = _extract_keys_from_text(s_body.decode("utf-8", errors="replace"))
+        if found:
+            with _KEY_LOCK:
+                _CACHED_WEB_KEYS = found
+            return found
+    return None
+
+
+def _build_api_headers(client_key: str, api_key: str) -> dict[str, str]:
+    return {
+        "User-Agent": BROWSER_USER_AGENT,
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "de-DE,de;q=0.9,en;q=0.8",
+        "Origin": "https://www.marktguru.de",
+        "Referer": "https://www.marktguru.de/",
+        "x-clientkey": client_key,
+        "x-apikey": api_key,
+    }
 
 
 def _advertiser_matches(store: str, advertiser_name: str) -> bool:
@@ -130,26 +253,16 @@ def _extract_sale_label(raw: dict[str, Any]) -> str:
     return label[:60]
 
 
-def fetch_with_meta(
+def _query_marktguru_pages(
     store: str,
     *,
-    zip_code: str = "85635",
-    search_query: str = "",
-    max_offers: int | None = None,
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    plz = (zip_code or "").strip()
-    if not _PLZ_RE.fullmatch(plz):
-        plz = "85635"
-    env_cap = int(os.getenv("SPARKUECHE_MAX_OFFERS_PER_STORE") or "600")
-    cap = max(_PAGE_SIZE, min(1500, int(max_offers) if max_offers is not None else env_cap))
-    query = (search_query or store).strip()
-
-    extra_headers: dict[str, str] = {}
-    client_key = (os.getenv("MARKTGURU_CLIENT_KEY") or "").strip()
-    api_key = (os.getenv("MARKTGURU_API_KEY") or "").strip()
-    if client_key and api_key:
-        extra_headers["x-clientkey"] = client_key
-        extra_headers["x-apikey"] = api_key
+    query: str,
+    plz: str,
+    cap: int,
+    allow_key_refresh: bool,
+) -> tuple[list[dict[str, Any]], int, bool, str]:
+    client_key, api_key = _get_marktguru_keys()
+    req_headers = _build_api_headers(client_key, api_key)
 
     out: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -157,6 +270,8 @@ def fetch_with_meta(
     truncated = False
     offset = 0
     max_pages = max(1, (cap + _PAGE_SIZE - 1) // _PAGE_SIZE)
+    last_error = ""
+    tried_refresh = False
 
     while pages_fetched < max_pages and len(out) < cap:
         params = urlencode(
@@ -168,13 +283,32 @@ def fetch_with_meta(
                 "zipCode": plz,
             }
         )
-        data = safe_http_get_json(
-            f"https://api.marktguru.de/api/v1/offers/search?{params}",
-            headers=extra_headers or None,
+        url = f"https://api.marktguru.de/api/v1/offers/search?{params}"
+        data, http_status, err_msg = safe_http_get_json_status(
+            url,
+            headers=req_headers,
             timeout=9.0,
             allow_private=False,
         )
+        if http_status in (401, 403) and allow_key_refresh and not tried_refresh:
+            tried_refresh = True
+            logger.warning(
+                "[marktguru] HTTP %d für %s — versuche Key-Aktualisierung über www.marktguru.de …",
+                http_status,
+                store,
+            )
+            refreshed = _refresh_marktguru_web_keys()
+            if refreshed:
+                req_headers = _build_api_headers(refreshed[0], refreshed[1])
+                data, http_status, err_msg = safe_http_get_json_status(
+                    url,
+                    headers=req_headers,
+                    timeout=9.0,
+                    allow_private=False,
+                )
         if not isinstance(data, dict):
+            if err_msg:
+                last_error = f"Marktguru: {err_msg}"
             break
         raw_results = data.get("results") or []
         if not isinstance(raw_results, list) or not raw_results:
@@ -267,8 +401,53 @@ def fetch_with_meta(
 
     if pages_fetched >= max_pages and len(out) >= cap:
         truncated = True
+    return out, pages_fetched, truncated, last_error
 
-    return out, {"pages_fetched": pages_fetched, "truncated": truncated}
+
+def fetch_with_meta(
+    store: str,
+    *,
+    zip_code: str = "85635",
+    search_query: str = "",
+    max_offers: int | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    plz = (zip_code or "").strip()
+    if not _PLZ_RE.fullmatch(plz):
+        plz = "85635"
+    env_cap = int(os.getenv("SPARKUECHE_MAX_OFFERS_PER_STORE") or "600")
+    cap = max(_PAGE_SIZE, min(1500, int(max_offers) if max_offers is not None else env_cap))
+    query = (search_query or store).strip()
+
+    out, pages_fetched, truncated, last_error = _query_marktguru_pages(
+        store,
+        query=query,
+        plz=plz,
+        cap=cap,
+        allow_key_refresh=True,
+    )
+
+    if not out and not last_error and not search_query:
+        fallback_q = _SEARCH_QUERY_FALLBACKS.get(store.strip().lower(), "")
+        if fallback_q and fallback_q.lower() != query.lower():
+            fb_out, fb_pages, fb_trunc, fb_err = _query_marktguru_pages(
+                store,
+                query=fallback_q,
+                plz=plz,
+                cap=cap,
+                allow_key_refresh=False,
+            )
+            pages_fetched += fb_pages
+            truncated = truncated or fb_trunc
+            if fb_out:
+                out = fb_out
+            if fb_err:
+                last_error = fb_err
+
+    return out, {
+        "pages_fetched": pages_fetched,
+        "truncated": truncated,
+        "error": last_error if not out else "",
+    }
 
 
 def fetch(store: str, *, zip_code: str = "85635", limit: int | None = None) -> list[dict[str, Any]]:

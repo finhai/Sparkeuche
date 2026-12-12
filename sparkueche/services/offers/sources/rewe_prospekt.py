@@ -1,22 +1,21 @@
-"""REWE-Prospekt-Angebotsquelle — standardmäßig alle Kategorien ohne stilles Abschneiden."""
+"""REWE-Prospekt-Angebotsquelle — App-API + Web-Fallback + Fehlerstatus."""
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any
 
 from config import DEFAULT_REWE_MARKET_ID
 from services.location import sanitize_rewe_market_id
-from services.net_safety import safe_http_get_json
+from services.net_safety import BROWSER_USER_AGENT, safe_get, safe_http_get_json_status
+from services.offers.sources.custom_web import extract_jsonld_offers
+from services.offers.sources.penny import extract_embedded_json_offers
+
+logger = logging.getLogger(__name__)
 
 
-def fetch(*, market_id: str = DEFAULT_REWE_MARKET_ID) -> list[dict[str, Any]]:
-    safe_market_id = sanitize_rewe_market_id(market_id) or DEFAULT_REWE_MARKET_ID
-    raw_cap = int(os.getenv("SPARKUECHE_MAX_FLYER_PAGES") or "0")
-    url = f"https://mobile-clients-api.rewe.de/api/stationary-offers/{safe_market_id}"
-    data = safe_http_get_json(url, timeout=10.0, allow_private=False, max_bytes=8 * 1024 * 1024)
-    if not isinstance(data, dict):
-        return []
+def _parse_stationary_api_payload(data: dict[str, Any], *, raw_cap: int) -> list[dict[str, Any]]:
     valid_until = str(data.get("untilDate") or "")[:10]
     valid_from = str(data.get("fromDate") or "")[:10]
     categories = data.get("categories") or []
@@ -66,3 +65,60 @@ def fetch(*, market_id: str = DEFAULT_REWE_MARKET_ID) -> list[dict[str, Any]]:
                 entry["original_price"] = orig_price
             results.append(entry)
     return results
+
+
+def fetch_with_meta(*, market_id: str = DEFAULT_REWE_MARKET_ID) -> tuple[list[dict[str, Any]], str]:
+    safe_market_id = sanitize_rewe_market_id(market_id) or DEFAULT_REWE_MARKET_ID
+    raw_cap = int(os.getenv("SPARKUECHE_MAX_FLYER_PAGES") or "0")
+
+    api_headers = {
+        "User-Agent": BROWSER_USER_AGENT,
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "de-DE,de;q=0.9",
+    }
+    api_url = f"https://mobile-clients-api.rewe.de/api/stationary-offers/{safe_market_id}"
+    data, api_status, api_err = safe_http_get_json_status(
+        api_url,
+        headers=api_headers,
+        timeout=8.0,
+        allow_private=False,
+        max_bytes=8 * 1024 * 1024,
+    )
+    if isinstance(data, dict):
+        parsed = _parse_stationary_api_payload(data, raw_cap=raw_cap)
+        if parsed:
+            return parsed, ""
+
+    web_headers = {
+        "User-Agent": BROWSER_USER_AGENT,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "de-DE,de;q=0.9",
+        "Referer": "https://www.rewe.de/",
+    }
+    try:
+        web_status, _, web_body, final_url = safe_get(
+            "https://www.rewe.de/angebote/",
+            headers=web_headers,
+            timeout=9.0,
+            allow_private=False,
+            max_bytes=4 * 1024 * 1024,
+        )
+        if web_status == 200 and web_body:
+            html_text = web_body.decode("utf-8", errors="replace")
+            web_offers = extract_jsonld_offers(html_text, "Rewe", base_url=final_url)
+            if not web_offers:
+                web_offers = extract_embedded_json_offers(html_text, "Rewe", base_url=final_url)
+            if web_offers:
+                return web_offers, ""
+        elif web_status != 200 and api_err:
+            logger.warning("[rewe] App-API (%s) & Web (%d) nicht nutzbar.", api_err, web_status)
+    except Exception as exc:
+        logger.debug("[rewe] Web-Fallback fehlgeschlagen: %s", exc)
+
+    reason = f"REWE direkt: {api_err}" if api_err else (f"REWE direkt: HTTP {api_status}" if api_status else "")
+    return [], reason
+
+
+def fetch(*, market_id: str = DEFAULT_REWE_MARKET_ID) -> list[dict[str, Any]]:
+    items, _ = fetch_with_meta(market_id=market_id)
+    return items

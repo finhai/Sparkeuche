@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from config import DEFAULT_POSTAL_CODE, DEFAULT_REWE_MARKET_ID
-from db.offers_repo import current_week_key, save_offers
+from db.offers_repo import current_week_key, prune_old_offer_weeks, save_offers
 from services.llm_queue import emit_progress
 from services.net_safety import http_client_session
 from services.offers.refiner import refine_offers
@@ -110,6 +110,7 @@ def fetch_weekly_offers(
             collected: list[dict[str, Any]] = []
             refined: list[dict[str, Any]] = []
             sources_used: list[str] = []
+            source_errors: list[str] = []
             pages_fetched = 0
             truncated = False
             notes: list[str] = []
@@ -128,7 +129,10 @@ def fetch_weekly_offers(
                         collected.extend(web_items)
                         sources_used.append("Eigene URL")
                     elif web_note:
-                        notes.append(web_note)
+                        if any(tok in web_note for tok in ("HTTP", "erreichbar", "geprüft")):
+                            source_errors.append(web_note)
+                        else:
+                            notes.append(web_note)
 
                 mg_items, mg_meta = marktguru.fetch_with_meta(
                     store,
@@ -141,18 +145,24 @@ def fetch_weekly_offers(
                 if mg_items:
                     collected.extend(mg_items)
                     sources_used.append("Marktguru")
+                elif mg_meta.get("error"):
+                    source_errors.append(str(mg_meta["error"]))
 
                 low_store = store.lower()
                 if low_store == "penny":
-                    penny_items = penny.fetch()
+                    penny_items, penny_err = penny.fetch_with_meta()
                     if penny_items:
                         collected.extend(penny_items)
                         sources_used.append("Penny direkt")
+                    elif penny_err:
+                        source_errors.append(penny_err)
                 elif low_store == "rewe":
-                    rewe_items = rewe_prospekt.fetch(market_id=rewe_market_id)
+                    rewe_items, rewe_err = rewe_prospekt.fetch_with_meta(market_id=rewe_market_id)
                     if rewe_items:
                         collected.extend(rewe_items)
                         sources_used.append("REWE direkt")
+                    elif rewe_err:
+                        source_errors.append(rewe_err)
 
                 # Im Katalog-/Massenabruf strikt ohne Ollama/SearXNG-LLM laufen (GPU/RAM/PSU-Schutz)
                 allow_searxng_llm = (not effective_bulk) and bool(use_llm_refiner)
@@ -180,6 +190,36 @@ def fetch_weekly_offers(
                     cancel_check=cancel_check,
                 )
                 collected.clear()
+
+                dedup_errors = list(dict.fromkeys(e for e in source_errors if e))
+                if not refined and dedup_errors:
+                    if idx == total_stores:
+                        prune_old_offer_weeks(keep_weeks=2)
+                    err_summary = "; ".join(dedup_errors)[:200]
+                    logger.warning(
+                        "[offers] (%d/%d) %s: Abruf-Fehler (%s) — vorherige Angebote bleiben erhalten.",
+                        idx,
+                        total_stores,
+                        store,
+                        err_summary,
+                    )
+                    summary["counts"][store] = 0
+                    summary["errors"].append(f"{store}: {err_summary}")
+                    summary["storeReports"].append(
+                        {
+                            "store": store,
+                            "rawCount": raw_count,
+                            "savedCount": 0,
+                            "sourcesUsed": sources_used,
+                            "pagesFetched": pages_fetched,
+                            "imagesCached": 0,
+                            "truncated": truncated,
+                            "error": f"{err_summary} (vorherige Angebote bleiben erhalten).",
+                            "note": " ".join(notes).strip(),
+                        }
+                    )
+                    continue
+
                 if should_cache_images:
                     missing_live_lookups = 0
                     for entry in refined:
@@ -222,6 +262,8 @@ def fetch_weekly_offers(
                     raw_count,
                     ",".join(sources_used) or "-",
                 )
+                if saved > 0 and dedup_errors:
+                    notes.append("; ".join(dedup_errors)[:160])
                 if saved == 0 and not notes:
                     notes.append("Keine aktuellen Treffer — ggf. Prospekt-URL hinterlegen.")
                 if truncated:

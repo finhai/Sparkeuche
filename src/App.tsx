@@ -119,6 +119,7 @@ import type {
   MealPlanChatMessage,
   MealPlanDay,
   MobileStartTab,
+  OfferFetchReport,
   PackagingKind,
   PhotoCandidate,
   PhotoMode,
@@ -2667,6 +2668,7 @@ export default function App() {
                 : storeFilter === 'Alle'
                   ? undefined
                   : [storeFilter];
+              let latestReport: OfferFetchReport | undefined;
               await runServerMutation(
                 async () => {
                   const report = await api.fetchWeeklyOffers(storesArg, {
@@ -2676,10 +2678,12 @@ export default function App() {
                     onProgress: opts?.onProgress,
                     signal: opts?.signal,
                   });
+                  latestReport = report;
                   setState((prev) => ({ ...prev, lastOfferFetchReport: report }));
                 },
                 { trackBusy: true }
               );
+              return latestReport;
             }
           : undefined
       }

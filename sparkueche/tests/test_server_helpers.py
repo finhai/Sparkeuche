@@ -245,3 +245,144 @@ def test_v22_packaging_detection_and_hints() -> None:
     assert conflict["container_conflict"] is True
     assert conflict["brand_conflict"] is True
     assert conflict["auto_verify"] is False
+
+
+def test_offer_sources_keys_fallbacks_and_error_preservation(monkeypatch, tmp_path) -> None:
+    import json
+
+    from db.connection import init_db
+    from db.offers_repo import current_week_key, list_offers, save_offers
+    from services.offers import engine
+    from services.offers.sources import marktguru, penny, rewe_prospekt
+
+    # 1. Marktguru sends default web keys and refreshes on 401
+    seen_calls: list[tuple[str, dict[str, str]]] = []
+    marktguru._CACHED_WEB_KEYS = None
+    monkeypatch.delenv("MARKTGURU_CLIENT_KEY", raising=False)
+    monkeypatch.delenv("MARKTGURU_API_KEY", raising=False)
+
+    def fake_mg_status(url: str, *, headers=None, **_kw):
+        hdrs = dict(headers or {})
+        seen_calls.append((url, hdrs))
+        if hdrs.get("x-clientkey") == marktguru._DEFAULT_CLIENT_KEY:
+            return None, 401, "HTTP 401"
+        return {
+            "results": [
+                {
+                    "id": 9001,
+                    "product": {"name": "Bio Hafermilch"},
+                    "price": 1.19,
+                    "unit": "1 l",
+                    "advertisers": [{"name": "Penny"}],
+                }
+            ],
+            "totalResults": 1,
+        }, 200, ""
+
+    def fake_mg_get(url: str, **_kw):
+        if "marktguru.de" in url:
+            html = '<script>window.__CFG={clientKey:"FRESH_CLIENT_KEY_123456",apiKey:"FRESH_API_KEY_123456"};</script>'
+            return 200, {}, html.encode("utf-8"), url
+        return 404, {}, b"", url
+
+    monkeypatch.setattr(marktguru, "safe_http_get_json_status", fake_mg_status)
+    monkeypatch.setattr(marktguru, "safe_get", fake_mg_get)
+
+    mg_items, mg_meta = marktguru.fetch_with_meta("Penny", zip_code="85635")
+    assert len(seen_calls) >= 2
+    assert seen_calls[0][1]["x-clientkey"] == marktguru._DEFAULT_CLIENT_KEY
+    assert seen_calls[1][1]["x-clientkey"] == "FRESH_CLIENT_KEY_123456"
+    assert len(mg_items) == 1
+    assert mg_items[0]["product"] == "Bio Hafermilch"
+    assert mg_meta["error"] == ""
+
+    # 2. Penny embedded __NEXT_DATA__ JSON extraction fallback
+    next_html = (
+        '<html><script id="__NEXT_DATA__" type="application/json">'
+        + json.dumps(
+            {
+                "props": {
+                    "pageProps": {
+                        "offers": [
+                            {
+                                "title": "San Fabio Olivenöl",
+                                "subtitle": "500 ml",
+                                "priceData": {"price": 499, "regularPriceCents": 699},
+                            }
+                        ]
+                    }
+                }
+            },
+            ensure_ascii=False,
+        )
+        + "</script></html>"
+    )
+    penny_parsed = penny.extract_embedded_json_offers(next_html, "Penny", base_url="https://www.penny.de/angebote")
+    assert len(penny_parsed) == 1
+    assert penny_parsed[0]["product"] == "San Fabio Olivenöl"
+    assert penny_parsed[0]["price"] == 4.99
+    assert penny_parsed[0]["original_price"] == 6.99
+    assert penny_parsed[0]["image_url"] == ""
+
+    # 3. REWE web fallback when mobile API returns 403
+    monkeypatch.setattr(rewe_prospekt, "safe_http_get_json_status", lambda *_a, **_kw: (None, 403, "HTTP 403"))
+    monkeypatch.setattr(
+        rewe_prospekt,
+        "safe_get",
+        lambda url, **_kw: (
+            200,
+            {},
+            next_html.replace("San Fabio Olivenöl", "Ja! Basmati Reis").encode("utf-8"),
+            url,
+        ),
+    )
+    rewe_items, rewe_err = rewe_prospekt.fetch_with_meta(market_id="840153")
+    assert len(rewe_items) == 1
+    assert rewe_items[0]["product"] == "Ja! Basmati Reis"
+    assert rewe_items[0]["image_url"] == ""
+    assert rewe_err == ""
+
+    # 4. Engine preserves existing offers if all sources return errors
+    db_file = tmp_path / "offers_preserve.db"
+    init_db(db_file)
+    wk = current_week_key()
+    save_offers(
+        [{"store": "Penny", "product": "Bestands-Nudeln", "price": 0.99, "unit": "500 g"}],
+        week_key=wk,
+        replace_store="Penny",
+        db_path=db_file,
+    )
+
+    monkeypatch.setattr(
+        engine,
+        "save_offers",
+        lambda offers, **kw: save_offers(offers, db_path=db_file, **kw),
+    )
+    monkeypatch.setattr(engine, "prune_old_offer_weeks", lambda **_kw: 0)
+    monkeypatch.setattr(engine, "http_client_session", lambda **_kw: _noop_cm())
+    monkeypatch.setattr(
+        engine.marktguru,
+        "fetch_with_meta",
+        lambda *_a, **_kw: ([], {"pages_fetched": 0, "truncated": False, "error": "Marktguru: HTTP 401"}),
+    )
+    monkeypatch.setattr(engine.penny, "fetch_with_meta", lambda: ([], "Penny direkt: HTTP 403"))
+
+    report = engine.fetch_weekly_offers(
+        stores=["Penny"],
+        use_llm_refiner=False,
+        cache_images=False,
+    )
+    assert report["total"] == 0
+    assert report["errors"]
+    assert "vorherige Angebote bleiben erhalten" in report["storeReports"][0]["error"]
+    remaining = list_offers(store="Penny", week_key=wk, db_path=db_file)
+    assert len(remaining) == 1
+    assert remaining[0]["product"] == "Bestands-Nudeln"
+
+
+class _noop_cm:
+    def __enter__(self):
+        return None
+
+    def __exit__(self, *_args):
+        return False

@@ -17,6 +17,10 @@ from config import DATA_DIR
 
 ALLOWED_IMAGE_EXTENSIONS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
 DEFAULT_USER_AGENT = "SparKuecheLocal/1.0 (+http://sparkueche.local)"
+BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
 _SSL_LOCK = threading.Lock()
 _CACHED_SSL_CONTEXT: ssl.SSLContext | None = None
 _SCOPED_HTTP_CLIENT: contextvars.ContextVar[Any] = contextvars.ContextVar(
@@ -222,14 +226,15 @@ def safe_http_get_bytes(
     return None
 
 
-def safe_http_get_json(
+def safe_http_get_json_status(
     url: str,
     *,
     headers: dict[str, str] | None = None,
     timeout: float = 10.0,
     allow_private: bool = False,
     max_bytes: int = 4 * 1024 * 1024,
-) -> Any | None:
+) -> tuple[Any | None, int, str]:
+    """Lädt JSON sicher und liefert (daten, http_status, fehlertext) zurück."""
     import json
 
     try:
@@ -240,11 +245,35 @@ def safe_http_get_json(
             allow_private=allow_private,
             max_bytes=max_bytes,
         )
-        if 200 <= status < 300 and body:
-            return json.loads(body.decode("utf-8", errors="replace"))
-    except Exception:
-        return None
-    return None
+        if 200 <= status < 300:
+            if not body:
+                return None, status, "Leere Antwort"
+            try:
+                return json.loads(body.decode("utf-8", errors="replace")), status, ""
+            except ValueError:
+                return None, status, "Ungültiges JSON"
+        return None, status, f"HTTP {status}"
+    except Exception as exc:
+        msg = f"{type(exc).__name__}: {exc}".strip()
+        return None, 0, msg[:160]
+
+
+def safe_http_get_json(
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: float = 10.0,
+    allow_private: bool = False,
+    max_bytes: int = 4 * 1024 * 1024,
+) -> Any | None:
+    data, _, _ = safe_http_get_json_status(
+        url,
+        headers=headers,
+        timeout=timeout,
+        allow_private=allow_private,
+        max_bytes=max_bytes,
+    )
+    return data
 
 
 def _default_data_root() -> Path:
