@@ -79,7 +79,12 @@ import {
   suggestShelfLifeAfterOpen,
   syncItemWithStock,
 } from './lib/stock';
-import { readFileAsDataUrl, upsertLocalCatalogEntry } from './lib/localCatalog';
+import {
+  deleteLocalCatalogEntry,
+  readFileAsDataUrl,
+  searchLocalCatalog,
+  upsertLocalCatalogEntry,
+} from './lib/localCatalog';
 import {
   DEFAULT_CONTAINERS,
   DEFAULT_LLM_POWER_PROFILE,
@@ -98,6 +103,7 @@ import {
   autoAssociatePhotoForProduct,
   enrichInventoryPhotosClient,
   enrichOffersPhotosClient,
+  reloadSingleOfferPhotoClient,
   searchClientPhotoCandidates,
 } from './lib/productPhotoFinder';
 import {
@@ -531,6 +537,7 @@ export default function App() {
 
   const [previewTheme, setPreviewTheme] = useState<ThemeId | null>(null);
   const [setupModalNonce, setSetupModalNonce] = useState(0);
+  const [photoReloadNonce, setPhotoReloadNonce] = useState(0);
   const [setupModalOpen, setSetupModalOpen] = useState<boolean>(() => {
     if (initialQuery.setup === '1') return true;
     if (initialQuery.setup === '0') return false;
@@ -1842,13 +1849,22 @@ export default function App() {
     });
   }
 
-  async function handleEnrichImages(scope: 'offers' | 'inventory' | 'all'): Promise<string> {
+  async function handleEnrichImages(
+    scope: 'offers' | 'inventory' | 'all',
+    opts?: { forceRefresh?: boolean; allowExternalOverride?: boolean }
+  ): Promise<string> {
+    if (opts?.forceRefresh) {
+      setPhotoReloadNonce((n) => n + 1);
+    }
     if (!serverMode) {
       const privacy = stateRef.current.preferences.privacy;
       const clientOpts = {
-        localOnlyStrict: Boolean(privacy?.localOnlyStrict),
-        excludeExternalImageEnrichment: Boolean(privacy?.excludeExternalImageEnrichment),
+        localOnlyStrict: opts?.allowExternalOverride ? false : Boolean(privacy?.localOnlyStrict),
+        excludeExternalImageEnrichment: opts?.allowExternalOverride
+          ? false
+          : Boolean(privacy?.excludeExternalImageEnrichment),
         existingOffers: stateRef.current.offers,
+        forceRefresh: Boolean(opts?.forceRefresh),
       };
       const msgs: string[] = [];
       if (scope === 'offers' || scope === 'all') {
@@ -1868,15 +1884,60 @@ export default function App() {
         }
         msgs.push(invRes.message);
       }
+      setPhotoReloadNonce((n) => n + 1);
       return msgs.join(' ');
     }
     const res = await api.enrichImages(scope, 160);
     await refreshServerState();
+    setPhotoReloadNonce((n) => n + 1);
     const totalUpdated = (res.offersUpdated || 0) + (res.inventoryUpdated || 0);
     if (totalUpdated === 0) {
       return `Geprüft (${res.attempted}) — keine weiteren eindeutigen Produktfotos gefunden.`;
     }
     return `${totalUpdated} eindeutige(s) Produktfoto(s) geladen (${res.offersUpdated} Angebote, ${res.inventoryUpdated} Vorrat).`;
+  }
+
+  async function handleEnableExternalPhotosAndEnrich(
+    scope: 'offers' | 'inventory' | 'all'
+  ): Promise<string> {
+    const curPrivacy = stateRef.current.preferences.privacy ?? DEFAULT_PRIVACY_PREFERENCES;
+    const nextPrivacy = {
+      ...curPrivacy,
+      localOnlyStrict: false,
+      excludeExternalImageEnrichment: false,
+    };
+    const nextPhotoMode: PhotoMode =
+      stateRef.current.preferences.photoMode === 'icons_only'
+        ? 'real_only'
+        : stateRef.current.preferences.photoMode ?? 'real_only';
+    handleUpdatePreferences({ privacy: nextPrivacy, photoMode: nextPhotoMode });
+    return handleEnrichImages(scope, { forceRefresh: true, allowExternalOverride: true });
+  }
+
+  async function handleReloadSingleOfferPhoto(offerId: string): Promise<string> {
+    const target = stateRef.current.offers.find((o) => o.id === offerId);
+    if (!target) return 'Angebot nicht gefunden.';
+    if (serverMode) {
+      setPhotoReloadNonce((n) => n + 1);
+      await api.enrichImages('offers', 40);
+      await refreshServerState();
+      return `Bild für „${target.product}“ neu geprüft.`;
+    }
+    const privacy = stateRef.current.preferences.privacy;
+    const res = await reloadSingleOfferPhotoClient(target, {
+      localOnlyStrict: Boolean(privacy?.localOnlyStrict),
+      excludeExternalImageEnrichment: Boolean(privacy?.excludeExternalImageEnrichment),
+      existingOffers: stateRef.current.offers,
+      forceRefresh: true,
+    });
+    setState((prev) => ({
+      ...prev,
+      offers: prev.offers.map((o) => (o.id === offerId ? res.offer : o)),
+    }));
+    setPhotoReloadNonce((n) => n + 1);
+    return res.foundReal
+      ? `Echtes Produktfoto für „${target.product}“ geladen.`
+      : `Kein eindeutiges Echtfoto für „${target.product}“ gefunden.`;
   }
 
   async function handleFetchPhotoCandidates(
@@ -1923,20 +1984,82 @@ export default function App() {
   }
 
   async function handlePickPhotoCandidate(itemId: string, imageUrl: string): Promise<string> {
-    const res = await api.pickInventoryPhoto(itemId, imageUrl);
-    await refreshServerState();
-    return res.customImageDataUrl;
+    if (serverMode) {
+      const res = await api.pickInventoryPhoto(itemId, imageUrl);
+      await refreshServerState();
+      setPhotoReloadNonce((n) => n + 1);
+      return res.customImageDataUrl;
+    }
+    const item = stateRef.current.inventory.find((i) => i.id === itemId);
+    if (item) {
+      upsertLocalCatalogEntry({
+        ean: item.barcode,
+        name: item.name,
+        quantityLabel: item.amount,
+        category: item.category,
+        store: item.store,
+        defaultShelfLifeDays: item.shelfLifeDays,
+        imageUrl,
+        imageSource: 'manual',
+        verified: true,
+      });
+    }
+    setState((prev) => ({
+      ...prev,
+      inventory: prev.inventory.map((it) =>
+        it.id === itemId ? { ...it, customImageDataUrl: imageUrl, photoVerified: true } : it
+      ),
+    }));
+    setPhotoReloadNonce((n) => n + 1);
+    return imageUrl;
   }
 
   async function handleUploadInventoryPhoto(itemId: string, file: File): Promise<string> {
-    const res = await api.uploadInventoryPhoto(itemId, file);
-    await refreshServerState();
-    return res.customImageDataUrl;
+    if (serverMode) {
+      const res = await api.uploadInventoryPhoto(itemId, file);
+      await refreshServerState();
+      setPhotoReloadNonce((n) => n + 1);
+      return res.customImageDataUrl;
+    }
+    const dataUrl = await readFileAsDataUrl(file);
+    const item = stateRef.current.inventory.find((i) => i.id === itemId);
+    if (item) {
+      upsertLocalCatalogEntry({
+        ean: item.barcode,
+        name: item.name,
+        quantityLabel: item.amount,
+        category: item.category,
+        store: item.store,
+        defaultShelfLifeDays: item.shelfLifeDays,
+        imageUrl: dataUrl,
+        imageSource: 'manual',
+        verified: true,
+      });
+    }
+    setState((prev) => ({
+      ...prev,
+      inventory: prev.inventory.map((it) =>
+        it.id === itemId ? { ...it, customImageDataUrl: dataUrl, photoVerified: true } : it
+      ),
+    }));
+    setPhotoReloadNonce((n) => n + 1);
+    return dataUrl;
   }
 
   async function handleClearInventoryPhoto(itemId: string): Promise<void> {
-    await api.clearInventoryPhoto(itemId);
-    await refreshServerState();
+    if (serverMode) {
+      await api.clearInventoryPhoto(itemId);
+      await refreshServerState();
+      setPhotoReloadNonce((n) => n + 1);
+      return;
+    }
+    setState((prev) => ({
+      ...prev,
+      inventory: prev.inventory.map((it) =>
+        it.id === itemId ? { ...it, customImageDataUrl: undefined, photoVerified: false } : it
+      ),
+    }));
+    setPhotoReloadNonce((n) => n + 1);
   }
 
   const handleLookupBarcodeServer = useCallback(async (ean: string): Promise<BarcodeLookupResult> => {
@@ -1944,18 +2067,41 @@ export default function App() {
   }, []);
 
   const handleListCatalogServer = useCallback(async (query: string): Promise<CatalogEntry[]> => {
+    if (!serverMode) return searchLocalCatalog(query);
     const res = await api.listCatalog(query, 150);
     return res.entries || [];
-  }, []);
+  }, [serverMode]);
 
   const handleUploadCatalogPhotoServer = useCallback(async (entryId: string, file: File): Promise<CatalogEntry> => {
-    const res = await api.uploadCatalogPhoto(entryId, file);
-    return res.entry;
-  }, []);
+    if (serverMode) {
+      const res = await api.uploadCatalogPhoto(entryId, file);
+      return res.entry;
+    }
+    const dataUrl = await readFileAsDataUrl(file);
+    const existing = searchLocalCatalog('').find((e) => e.id === entryId);
+    if (!existing) throw new Error('Katalogeintrag nicht gefunden.');
+    return upsertLocalCatalogEntry({
+      ean: existing.ean,
+      name: existing.name,
+      brand: existing.brand,
+      quantityLabel: existing.quantityLabel,
+      category: existing.category,
+      packaging: existing.packaging,
+      store: existing.store,
+      defaultShelfLifeDays: existing.defaultShelfLifeDays,
+      imageUrl: dataUrl,
+      imageSource: 'manual',
+      verified: true,
+    });
+  }, [serverMode]);
 
   const handleDeleteCatalogEntryServer = useCallback(async (entryId: string): Promise<void> => {
-    await api.deleteCatalogEntry(entryId);
-  }, []);
+    if (serverMode) {
+      await api.deleteCatalogEntry(entryId);
+      return;
+    }
+    deleteLocalCatalogEntry(entryId);
+  }, [serverMode]);
 
   function applyBarcodeQuickInventoryAction(payload: BarcodeConfirmPayload): boolean {
     if (!payload.existingItemId || (payload.quickAction !== 'consume_one' && payload.quickAction !== 'open_pack')) {
@@ -2826,12 +2972,12 @@ export default function App() {
       onEnrichImages={() => handleEnrichImages('inventory')}
       onFetchPhotoCandidates={handleFetchPhotoCandidates}
       onAutoFindItemPhoto={serverMode ? undefined : handleAutoFindItemPhoto}
-      onPickPhotoCandidate={serverMode ? handlePickPhotoCandidate : undefined}
-      onUploadPhoto={serverMode ? handleUploadInventoryPhoto : undefined}
-      onClearPhoto={serverMode ? handleClearInventoryPhoto : undefined}
-      onListCatalog={serverMode ? handleListCatalogServer : undefined}
-      onUploadCatalogPhoto={serverMode ? handleUploadCatalogPhotoServer : undefined}
-      onDeleteCatalogEntry={serverMode ? handleDeleteCatalogEntryServer : undefined}
+      onPickPhotoCandidate={handlePickPhotoCandidate}
+      onUploadPhoto={handleUploadInventoryPhoto}
+      onClearPhoto={handleClearInventoryPhoto}
+      onListCatalog={handleListCatalogServer}
+      onUploadCatalogPhoto={handleUploadCatalogPhotoServer}
+      onDeleteCatalogEntry={handleDeleteCatalogEntryServer}
       onChangeView={(inventoryView) => {
         setState((prev) => ({ ...prev, inventoryView }));
         if (serverMode) {
@@ -3707,7 +3853,7 @@ export default function App() {
 
   return (
     <PhotoModeContext.Provider value={state.preferences.photoMode ?? 'real_only'}>
-    <PhotoEnrichmentContext.Provider value={{ allowExternalAutoLookup }}>
+    <PhotoEnrichmentContext.Provider value={{ allowExternalAutoLookup, reloadNonce: photoReloadNonce }}>
     <div className="min-h-screen bg-[#120F14] text-[#F5EFF3]">
       {viewMode === 'desktop' && (
         <header className="border-b border-[#F5EFF3]/10 bg-[#161119]">
@@ -3928,7 +4074,7 @@ export default function App() {
             lastSnapshotAt={lastSnapshotAt}
             onReconnectServer={serverMode ? handleReconnectServer : undefined}
             onRefresh={handleRefreshSync}
-            onFetchWeeklyOffers={(store) => handleFetchWeeklyOffers(store)}
+            onFetchWeeklyOffers={(store, opts) => handleFetchWeeklyOffers(store, opts)}
             onUploadScanFiles={serverMode ? handleUploadScanFiles : undefined}
             onStageScan={handleStageScan}
             onUpdateInventoryItems={handleUpdateInventoryItems}
@@ -3941,7 +4087,58 @@ export default function App() {
                 scope: extra?.scope,
               });
             }}
+            onRemoveShoppingItem={(id) => {
+              const target = stateRef.current.shoppingList.find((s) => s.id === id);
+              setState((prev) => ({
+                ...prev,
+                shoppingList: prev.shoppingList.filter((s) => s.id !== id),
+              }));
+              if (serverMode) {
+                void runServerMutation(
+                  () =>
+                    api.applyShoppingActions({
+                      [id]: {
+                        action: 'remove',
+                        item: target?.item || 'Artikel',
+                        category: target?.category || 'Kochen & Grundnahrungsmittel',
+                      },
+                    }),
+                  { refresh: false }
+                ).catch(() => {});
+              }
+            }}
+            onSwapShoppingOffer={handleSwapShoppingOffer}
             onAddOfferToShopping={handleAddOfferToShopping}
+            onAddManualOffer={(offer) => {
+              if (serverMode) {
+                void runServerMutation(() => api.createOffer(offer)).catch(() => {});
+                return;
+              }
+              setState((prev) => ({
+                ...prev,
+                offers: [{ ...offer, id: `off-${Date.now()}` }, ...prev.offers],
+              }));
+            }}
+            onDeleteOffer={(id) => {
+              setState((prev) => ({ ...prev, offers: prev.offers.filter((o) => o.id !== id) }));
+              if (serverMode) {
+                void runServerMutation(() => api.deleteOffer(id)).catch(() => {});
+              }
+            }}
+            onClearOffers={(store) => {
+              setState((prev) => ({
+                ...prev,
+                offers: store === 'Alle' ? [] : prev.offers.filter((o) => !storeMatches(o.store, store)),
+              }));
+              if (serverMode) {
+                void runServerMutation(() => api.clearOffers(store)).catch(() => {});
+              }
+            }}
+            onAddCustomStore={handleAddCustomStore}
+            onProbeCustomStore={!serverMode ? handleProbeCustomStore : undefined}
+            onDeleteCustomStore={handleDeleteCustomStore}
+            onClearOfferPhoto={handleClearOfferPhoto}
+            onReloadSingleOfferPhoto={handleReloadSingleOfferPhoto}
             onClearCheckedShopping={handleClearCheckedShopping}
             onToggleStep={(key) =>
               setState((prev) => ({
@@ -3975,10 +4172,19 @@ export default function App() {
             syncConnected={Boolean((serverMode && currentUser) || (firebaseUser && syncGroupId))}
             onOpenLinkedDevices={() => setDevicesModalOpen(true)}
             onFetchPhotoCandidates={handleFetchPhotoCandidates}
-            onPickPhotoCandidate={serverMode ? handlePickPhotoCandidate : undefined}
-            onClearPhoto={serverMode ? handleClearInventoryPhoto : undefined}
-            onEnrichInventoryImages={() => handleEnrichImages('inventory')}
-            onEnrichOfferImages={() => handleEnrichImages('offers')}
+            onPickPhotoCandidate={handlePickPhotoCandidate}
+            onUploadInventoryPhoto={handleUploadInventoryPhoto}
+            onClearPhoto={handleClearInventoryPhoto}
+            onListCatalog={handleListCatalogServer}
+            onUploadCatalogPhoto={handleUploadCatalogPhotoServer}
+            onDeleteCatalogEntry={handleDeleteCatalogEntryServer}
+            onEnrichInventoryImages={(opts) => handleEnrichImages('inventory', opts)}
+            onEnrichOfferImages={(opts) => handleEnrichImages('offers', opts)}
+            onEnrichAllImages={(opts) => handleEnrichImages('all', opts)}
+            onEnableExternalPhotosAndEnrich={handleEnableExternalPhotosAndEnrich}
+            onChangePhotoMode={handleChangePhotoMode}
+            display={effectiveDisplay}
+            onChangeDisplay={handleChangeDisplay}
             inboxEntries={state.inbox}
             onCommitScan={handleCommitScan}
             onUpdateInboxEntry={handleUpdateInboxEntry}
@@ -3993,6 +4199,43 @@ export default function App() {
             onReplanWeek={handleReplanWeek}
             onReplanDay={handleReplanDay}
             onPlanRecipe={handlePlanRecipe}
+            onAddExclusion={handleAddExclusion}
+            onDeleteExclusion={handleDeleteExclusion}
+            onGenerateRescueLive={
+              serverMode
+                ? async (wish) => {
+                    setServerBusy((c) => c + 1);
+                    try {
+                      const res = await api.generateRescueRecipes(wish);
+                      return Array.isArray(res.recipes) ? res.recipes : [];
+                    } finally {
+                      setServerBusy((c) => Math.max(0, c - 1));
+                    }
+                  }
+                : undefined
+            }
+            onAskFollowupLive={
+              serverMode
+                ? async (recipe, question) => {
+                    setServerBusy((c) => c + 1);
+                    try {
+                      const ctx = `${recipe.title}\nZutaten: ${recipe.ingredients.map((i) => `${i.amount} ${i.name}`).join(', ')}\nSchritte: ${recipe.steps.join(' ')}`;
+                      const res = await api.askRecipeFollowup(ctx, question);
+                      return res.answer;
+                    } finally {
+                      setServerBusy((c) => Math.max(0, c - 1));
+                    }
+                  }
+                : undefined
+            }
+            onVerifyRecipe={
+              serverMode
+                ? async (title) => {
+                    const res = await api.verifyRecipe(title);
+                    return Array.isArray(res.results) ? res.results : [];
+                  }
+                : undefined
+            }
             expenses={state.expenses}
             receipts={state.receipts}
             budgetLimits={state.budgetLimits}

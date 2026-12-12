@@ -99,7 +99,7 @@ You can switch between **4 themes** at any time in **Einstellungen → Oberfläc
 
 After finishing the **Ersteinrichtung** wizard, do these two quick checks for the smoothest experience:
 
-1. **Fetch Regional Offers (`Angebote → Alle abrufen`)**: Click **Alle abrufen** in **Angebote** (or **Einkauf → Angebote → Aktualisieren** on mobile) so SparKüche pulls the latest discounts for your PLZ and selected supermarkets.
+1. **Fetch Regional Offers (`Angebote → Alle abrufen`)**: Click **Alle abrufen** in **Angebote** (or **Einkauf → Angebote → Abrufen** on mobile) so SparKüche pulls the latest discounts for your PLZ and selected supermarkets.
 2. **Link Your Phone & PC (`Geräte` button in the top bar)**:
    - Sign in with Google to initialize cloud household sync (`syncGroups`), or generate a temporary **Kopplungscode / QR-Code** to link your phone to your desktop session.
    - Use **Tab übergeben (Handoff)** inside **Verknüpfte Geräte & Live-Sync** to beam any open Desktop recipe or shopping list straight to your smartphone (and vice versa).
@@ -206,29 +206,31 @@ Built for supermarket aisles, pantry shelves, and paper receipts:
 
 ![Mobile — Kamera Tab](docs/screenshots/mobile-camera.png)
 
-### 5.2 Vorrat (`Quick Expiry & Full Parity`)
-Fast on-the-go fridge & pantry check:
-- **Urgency-First Cards**: Filter urgent/opened items, tap **−** to deduct 1 unit, **Öffnen** to mark a sealed pack opened, or **Nachkaufen** to push directly to your shopping list.
-- **Vollansicht Toggle**: Switch in-place to the full Desktop inventory table & catalog tools without leaving Mobile mode.
+### 5.2 Vorrat (`Full Pantry, Photos & Catalog Parity`)
+Fast on-the-go fridge & pantry check with complete photo and catalog controls:
+- **Urgency-First Cards & Bulk Mode**: Filter by status (`Alle`, `Bald fällig`, `Angebrochen`), scope, category, or storage location; tap **−** / **+** to adjust quantity, **Öffnen** to mark a sealed pack opened, **Nachkaufen** to add to your shopping list, or **Auswahl** for multi-select move/delete.
+- **Photo Reload, Picker & Catalog**: Tap **Bilder neu laden** in the toolbar to re-fetch missing photos, open **Foto** on any item to search candidates or upload/capture your own photo, or tap **Katalog** to manage saved product entries and barcodes directly on mobile.
+- **Privacy & Display Controls**: Toggle **Anzeige** (`Minimal`, `Standard`, `Alle Details`), switch photo modes (`Echte Fotos`, `Fotos + Studio`, `Nur Symbole`), or tap **Externe Fotos aktivieren & laden** / **Vollansicht** anytime.
 
 ![Mobile — Vorrat Tab](docs/screenshots/mobile-inventory.png)
 
 ### 5.3 Einkauf (`Swipe Shopping, Angebote & Planer`)
-Designed for fast, one-handed grocery runs:
+Designed for fast, one-handed grocery runs with full offer & basket tools:
 - **3 In-Tab Sub-Views**: **Liste**, **Angebote**, and **Planer**.
-- **Swipe Gestures**: Tap or **swipe right (`rechts wischen`)** on any row to check it off in the store; group by store (**Nach Markt**) and filter **Haushalt / Privat**.
+- **Swipe Gestures & Smart Swaps**: Tap or **swipe right (`rechts wischen`)** on any row to check it off in the store; group by store (**Nach Markt**), filter **Haushalt / Privat**, delete single items, or tap inline cheaper-offer swap badges and **Korb & Planer**.
 - **Inline Barcode Quick-Add**: Tap the barcode icon left of **Schnell ergänzen …** to scan an item directly onto the list.
+- **Full Mobile Offers & Stores (`Angebote`)**: Tap **Abrufen** or **Alle Katalog-Märkte** to update flyers, **Bilder neu laden** / per-item **Foto** to refresh deal photos, **+ Angebot** for manual deals with automatic €/kg unit pricing, **+ Markt** for custom stores, plus **Filter** and **Bericht** logs.
 
 ![Mobile — Einkauf Liste Tab](docs/screenshots/mobile-shopping.png)
 
-*Switching to **Angebote** inside the mobile **Einkauf** tab lets you browse deals and add discounted items to your list with one tap (`+ Liste`):*
+*Switching to **Angebote** inside the mobile **Einkauf** tab lets you browse deals, reload deal photos, add custom offers/stores, and push items to your list with one tap (**Auf Liste**):*
 
 ![Mobile — Einkauf Angebote Sub-Tab](docs/screenshots/mobile-shopping-offers.png)
 
-### 5.4 Kochen (`Step-by-Step Cook Mode, Timer & Wake-Lock`)
+### 5.4 Kochen (`Step-by-Step Cook Mode, Reste-Retter & Q&A`)
 Countertop companion while standing at the stove:
-- **Kochmodus**: Large tappable steps, built-in **countdown timer**, **screen Wake-Lock (`Bildschirm wach`)** toggle so your phone never dims mid-stir, and live serving scaling.
-- **Reste-Retter & Rezepte**: Browse pantry-matched recipes directly or tap **Vollansicht** for full desktop cooking filters.
+- **Kochmodus**: Large tappable steps, built-in **countdown timer**, **screen Wake-Lock (`Bildschirm wach`)** toggle so your phone never dims mid-stir, **Frag den Koch** Q&A, **Nie wieder** recipe exclusion, and live serving scaling.
+- **Reste-Retter & Rezepte**: Generate fresh rescue ideas (**Ideen generieren**), check ingredient pricing (**Prüfen**), scale portions, ask recipe follow-up questions, or tap **Vollansicht** for full desktop cooking filters.
 
 ![Mobile — Kochen Tab](docs/screenshots/mobile-cook.png)
 
@@ -236,11 +238,11 @@ Countertop companion while standing at the stove:
 The **Mehr** tab ensures you never have to switch to a PC to access any feature:
 - **Schnelle Mobil-Werkzeuge**: Instant jumps to **Scan-Inbox**, **Budget & Bons**, **Kalender & Reste**, and **Einstellungen**.
 - **Alle App-Bereiche (Vollfunktion)**: Opens any of the 9 Desktop modules cleanly inside Mobile with a back header.
-- **Mobile Settings (`Einstellungen`)**: Quick-edit servings, **PLZ & Aldi Süd/Nord** detection, max prep time, dislikes, **Farbthema** selector, **Einrichtung** wizard launcher, discreet mode, store chips, and appliance toggles.
+- **Mobile Settings (`Einstellungen`)**: Quick-edit servings, **PLZ & Aldi Süd/Nord** detection, **Bilder, Katalog & Datenschutz** (`Bilder in Listen`, **Externe Produktfotos erlauben**, **Alle Fotos neu laden**, **Produktkatalog**), **Informationsdichte**, **Farbthema** selector, **Einrichtung** wizard launcher, discreet mode, store chips, and appliance toggles.
 
 ![Mobile — Mehr Full-Parity Hub](docs/screenshots/mobile-more.png)
 
-*Tapping **Einstellungen** inside **Mehr** opens thumb-friendly mobile settings including the 4-theme picker and Intro Setup launcher:*
+*Tapping **Einstellungen** inside **Mehr** opens thumb-friendly mobile settings including image/catalog privacy controls, the 4-theme picker, and the Intro Setup launcher:*
 
 ![Mobile — Quick Settings](docs/screenshots/mobile-settings.png)
 
@@ -255,8 +257,8 @@ You can toggle seamlessly between **PC-Ansicht** and **Handy-Modus** in the top 
 | **Navigation Architecture** | Top horizontal bar with **9 tabs** (`Übersicht`, `Vorrat`, `Inbox`, `Kochen`, `Angebote`, `Wochenplan`, `Kalender`, `Budget`, `Einstellungen`) | Fixed bottom thumb bar with **5 tabs** (`Kamera`, `Vorrat`, `Einkauf`, `Kochen`, `Mehr`) + **Mehr** Full-Parity Hub for all 9 sections |
 | **Dashboard & Analytics** | **Übersicht** & **Budget** open as dedicated multi-column dashboards with full pacing bars & quarterly tables | Accessed via **Mehr → Übersicht & Status** / **Budget & Bons** (`Vollfunktion` view) |
 | **Camera, Receipt & Barcode Capture** | File upload, drag-and-drop & digital **eBon** text paste inside **Inbox** | Dedicated **Kamera** tab with tap-to-start live viewfinder, **Kontrast-Bon (Blau)** receipt mode, live **EAN Barcode** scanner, and **Gerät** appliance photo recognition |
-| **Shopping List Workflow** | Multi-column **Wochenplan → Einkaufsliste** paired with **Korb- & Sparvergleich** basket analysis | Streamlined **Einkauf → Liste** with **swipe-right to check off**, **Nach Markt** store grouping, and **Angebote** / **Planer** sub-tabs |
-| **Pantry (`Vorrat`) Interaction** | Full table, **Mini-Fotos**, inline **Stock Editor**, catalog photo verification & bulk multi-select | Urgency-first quick action cards (`−`, `Öffnen`, `Nachkaufen`) with one-tap **Vollansicht** switch |
-| **Cooking Experience** | Side-by-side recipe browsing, **2-Gerichte-Kombi**, follow-up Q&A, and active step guide | Hands-free **Kochmodus** with **screen Wake-Lock (`Bildschirm wach`)**, countdown timer, and tappable ingredient/step checklists |
-| **Customization & Themes** | Full **Einstellungen** across 8 sub-tabs + **5-step Ersteinrichtung** wizard | Thumb-friendly **Mehr → Einstellungen** (Theme picker, PLZ, start tab, discreet mode, stores) + **Einrichtung** wizard launcher & **Vollansicht** |
+| **Shopping List & Offers Workflow** | Multi-column **Wochenplan → Einkaufsliste** paired with **Angebote** & **Korb- & Sparvergleich** | Streamlined **Einkauf → Liste** with **swipe-right to check off**, inline swap pills, **Angebote** (reload photos, **+ Angebot**, **+ Markt**, **Filter**), and **Planer** (**Warenkorb-Vergleich**) |
+| **Pantry (`Vorrat`) & Product Photos** | Full table, **Mini-Fotos**, inline **Stock Editor**, catalog photo verification & bulk multi-select | Urgency-first cards, **Bilder neu laden**, per-item **Foto** picker/upload, **Katalog** modal, **Auswahl** bulk actions & **Vollansicht** |
+| **Cooking Experience** | Side-by-side recipe browsing, **2-Gerichte-Kombi**, follow-up Q&A, and active step guide | Hands-free **Kochmodus** with **screen Wake-Lock (`Bildschirm wach`)**, countdown timer, **Frag den Koch** Q&A, **Reste-Retter** generator & **Nie wieder** exclusions |
+| **Customization & Themes** | Full **Einstellungen** across 8 sub-tabs + **5-step Ersteinrichtung** wizard | Thumb-friendly **Mehr → Einstellungen** (Theme picker, PLZ, **Bilder, Katalog & Datenschutz**, **Alle Fotos neu laden**, stores) + **Einrichtung** wizard & **Vollansicht** |
 | **Cross-Device Handoff** | Click **Geräte** in top header to pair phone via QR/code or push current tab to phone | Header link button (`Geräte`) + **Mehr → Verknüpfte Geräte & Live-Sync** to receive or pull desktop tabs |

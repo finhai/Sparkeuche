@@ -9,10 +9,12 @@ export function usePhotoMode(): PhotoMode {
 
 export interface PhotoEnrichmentConfig {
   allowExternalAutoLookup: boolean;
+  reloadNonce?: number;
 }
 
 export const PhotoEnrichmentContext = createContext<PhotoEnrichmentConfig>({
   allowExternalAutoLookup: true,
+  reloadNonce: 0,
 });
 
 export function usePhotoEnrichmentConfig(): PhotoEnrichmentConfig {

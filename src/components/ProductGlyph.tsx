@@ -52,7 +52,7 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
   onClearPhoto,
 }) => {
   const contextMode = usePhotoMode();
-  const { allowExternalAutoLookup } = usePhotoEnrichmentConfig();
+  const { allowExternalAutoLookup, reloadNonce = 0 } = usePhotoEnrichmentConfig();
   const mode: PhotoMode = photoModeOverride ?? contextMode;
   const cleanLabel = sanitizeProductName(label) || (label || '').trim();
   const studioUrl =
@@ -68,16 +68,16 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
   useEffect(() => {
     setCustomFailed(false);
     setUserCleared(false);
-  }, [customImageDataUrl]);
+  }, [customImageDataUrl, reloadNonce]);
 
   useEffect(() => {
     setStudioFailed(false);
-  }, [studioUrl]);
+  }, [studioUrl, reloadNonce]);
 
   useEffect(() => {
     setLazyRealUrl(null);
     setLazyFailed(false);
-  }, [label, amount, packaging]);
+  }, [label, amount, packaging, reloadNonce]);
 
   useEffect(() => {
     if (!lightboxOpen) return;
@@ -169,7 +169,7 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
       cancelled = true;
       observer.disconnect();
     };
-  }, [mode, hasRealCustom, userCleared, cleanLabel, label, amount, packaging, allowExternalAutoLookup]);
+  }, [mode, hasRealCustom, userCleared, cleanLabel, label, amount, packaging, allowExternalAutoLookup, reloadNonce]);
 
   const pkgKind =
     packaging && packaging !== 'auto'

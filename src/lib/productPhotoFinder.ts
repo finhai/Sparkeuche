@@ -35,6 +35,7 @@ export interface SearchPhotoOptions {
   excludeExternalImageEnrichment?: boolean;
   existingOffers?: WeeklyOffer[];
   fetchImpl?: typeof fetch;
+  forceRefresh?: boolean;
 }
 
 export interface AutoPhotoResult {
@@ -49,7 +50,7 @@ interface OffProductRaw {
   code?: string;
   product_name?: string;
   product_name_de?: string;
-  brands?: string;
+  brands?: string | string[];
   packaging?: string;
   quantity?: string;
   image_front_small_url?: string;
@@ -269,9 +270,14 @@ async function fetchOpenFactsCandidates(
   ): PhotoCandidate | null => {
     const imgUrl = raw.image_front_small_url || raw.image_front_url || raw.image_url;
     if (!isSafeHttpImageUrl(imgUrl) || seenUrls.has(imgUrl)) return null;
-    const title = (raw.product_name_de || raw.product_name || '').trim();
+    const title = String(raw.product_name_de || raw.product_name || '').trim();
     if (!title) return null;
-    const brandStr = (raw.brands || '').split(',')[0]?.trim() || '';
+    const rawBrandsValue = Array.isArray(raw.brands)
+      ? raw.brands.join(',')
+      : typeof raw.brands === 'string'
+        ? raw.brands
+        : '';
+    const brandStr = rawBrandsValue.split(',')[0]?.trim() || '';
     const qIsHardware = isNonFoodLightingOrHardwareText(scoringTarget);
     const qIsDrugstore = isNonFoodDrugstoreOrPetText(scoringTarget);
     if (!qIsHardware && isNonFoodLightingOrHardwareText(`${brandStr} ${title} ${imgUrl}`)) {
@@ -778,6 +784,9 @@ export async function enrichInventoryPhotosClient(
   studioAssignedCount: number;
   message: string;
 }> {
+  if (opts.forceRefresh) {
+    clearLazyPhotoCache(true);
+  }
   let realUpdatedCount = 0;
   let studioAssignedCount = 0;
 
@@ -786,6 +795,7 @@ export async function enrichInventoryPhotosClient(
       const cleanName = sanitizeProductName(item.name) || item.name.trim();
       const cleanAmount = sanitizeAmountLabel(item.amount || '', cleanName);
       const curUrl = (item.customImageDataUrl || '').trim();
+      const isUserUpload = curUrl.startsWith('data:image/');
       const isDmForFood =
         (curUrl.toLowerCase().includes('dm-static.com') || curUrl.toLowerCase().includes('dmtech')) &&
         !isNonFoodDrugstoreOrPetText(cleanName) &&
@@ -796,8 +806,8 @@ export async function enrichInventoryPhotosClient(
         Boolean(curUrl && !curUrl.startsWith('/product-photos/')) &&
         !isDmForFood &&
         !isBadLightingUrl &&
-        !(cleanName !== item.name && !curUrl.startsWith('data:image/'));
-      if (hasRealPhoto && item.photoVerified) {
+        !(cleanName !== item.name && !isUserUpload);
+      if ((hasRealPhoto && item.photoVerified && !opts.forceRefresh) || isUserUpload) {
         return cleanName !== item.name || cleanAmount !== item.amount
           ? { ...item, name: cleanName, amount: cleanAmount, iconKey: resolveIngredientIconKey(cleanName) }
           : item;
@@ -823,7 +833,7 @@ export async function enrichInventoryPhotosClient(
         };
       }
 
-      if ((!curUrl || isDmForFood || isBadLightingUrl) && found.imageUrl) {
+      if ((!curUrl || isDmForFood || isBadLightingUrl || opts.forceRefresh) && found.imageUrl) {
         studioAssignedCount += 1;
         return {
           ...item,
@@ -859,6 +869,9 @@ export async function enrichOffersPhotosClient(
   realUpdatedCount: number;
   message: string;
 }> {
+  if (opts.forceRefresh) {
+    clearLazyPhotoCache(true);
+  }
   const maxItems = Math.max(1, Math.min(80, opts.limit ?? 36));
   let realUpdatedCount = 0;
   let attempted = 0;
@@ -866,8 +879,9 @@ export async function enrichOffersPhotosClient(
 
   for (const offer of offers) {
     const curUrl = (offer.imageUrl || '').trim();
+    const isUserUpload = curUrl.startsWith('data:image/');
     const hasRealPhoto = Boolean(curUrl && !curUrl.startsWith('/product-photos/'));
-    if (hasRealPhoto || attempted >= maxItems) {
+    if (((hasRealPhoto && !opts.forceRefresh) || isUserUpload) || attempted >= maxItems) {
       updatedOffers.push(offer);
       continue;
     }
@@ -895,6 +909,36 @@ export async function enrichOffersPhotosClient(
       ? `${realUpdatedCount} echte(s) Angebotsfoto(s) automatisch geladen.`
       : 'Keine weiteren eindeutigen Angebotsfotos gefunden.';
   return { updatedOffers, realUpdatedCount, message };
+}
+
+export async function reloadSingleOfferPhotoClient(
+  offer: WeeklyOffer,
+  opts: SearchPhotoOptions = {}
+): Promise<{ offer: WeeklyOffer; foundReal: boolean }> {
+  clearLazyPhotoCache(true);
+  const found = await autoAssociatePhotoForProduct(offer.product, {
+    ...opts,
+    amount: offer.unit,
+    category: offer.offerCategory,
+  });
+  if (found.source !== 'studio' && found.imageUrl) {
+    return {
+      offer: {
+        ...offer,
+        imageUrl: found.imageUrl,
+        iconKey: found.iconKey || offer.iconKey,
+      },
+      foundReal: true,
+    };
+  }
+  return {
+    offer: {
+      ...offer,
+      imageUrl: found.imageUrl || offer.imageUrl,
+      iconKey: found.iconKey || offer.iconKey,
+    },
+    foundReal: false,
+  };
 }
 
 interface LazyCacheEntry {
@@ -948,9 +992,16 @@ function writePersistedLazyHit(key: string, url: string): void {
   }
 }
 
-export function clearLazyPhotoCache(): void {
+export function clearLazyPhotoCache(clearPersisted = false): void {
   _lazyPhotoCache.clear();
   _lazyPhotoInflight.clear();
+  if (clearPersisted && typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.removeItem(_LAZY_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
 }
 
 async function withLazySlot<T>(fn: () => Promise<T>): Promise<T> {
