@@ -1,5 +1,5 @@
 import { addDaysIso, buildIcsCalendar } from './plannerLogic';
-import type { CalendarDayEntry, CookedComponent, MealPlan } from './types';
+import type { CalendarDayEntry, CookedComponent, MealPlan, MealSlotIconKey } from './types';
 
 export type CalendarSyncScope = 'all' | 'shopping_thaw' | 'cooking_only';
 export type CalendarDeviceTarget = 'ios' | 'android' | 'google' | 'desktop';
@@ -13,6 +13,8 @@ export interface UpcomingCalendarEvent {
   allDay?: boolean;
   title: string;
   description: string;
+  slotIconKey?: MealSlotIconKey;
+  slotLabel?: string;
 }
 
 export function filterCalendarPayloadByScope(
@@ -114,36 +116,64 @@ export function buildUpcomingCalendarEvents(
       }
 
       const comp = entry?.componentId ? compById.get(entry.componentId) : undefined;
-      const title =
-        entry?.plannedTitle ||
-        (comp ? `${comp.name}${entry?.freshBase ? ` + ${entry.freshBase}` : ''}` : planDay?.mealTitle || '');
-      if (title) {
-        const mode = entry?.dayMode ?? 'normal';
-        const prefix =
-          mode === 'batch'
-            ? 'Batch kochen: '
-            : mode === 'quick_reheat'
-              ? 'Aufwärmen: '
-              : mode === 'guests'
-                ? `Kochen (${entry?.servings ?? 2} P.): `
-                : 'Kochen: ';
-        const duration = mode === 'batch' ? 60 : mode === 'quick_reheat' ? 15 : 30;
-        const parts: string[] = [];
-        if (entry) parts.push(`${entry.servings} ${entry.servings === 1 ? 'Person' : 'Personen'}`);
-        if (comp) {
-          parts.push(`Aus ${comp.storage === 'freezer' ? 'Gefrierfach' : 'Kühlschrank'} (${comp.containerVolumeMl} ml)`);
+      const daySlots = entry?.mealSlots?.length ? entry.mealSlots : (planDay?.slots ?? []);
+      const hasEntrySlots = Boolean(entry?.mealSlots && entry.mealSlots.length > 0);
+      if (daySlots.length > 0 && !comp && (hasEntrySlots || !entry?.plannedTitle)) {
+        for (const slot of daySlots) {
+          const fallbackTime = slot.slotId === 'morning' ? '07:30' : slot.slotId === 'midday' ? '12:30' : '18:30';
+          const parts: string[] = [];
+          if (slot.whyGoodForSlot) parts.push(slot.whyGoodForSlot);
+          const subs = (slot.ingredientDetails ?? [])
+            .filter((d) => d.status === 'ersetzt' && d.substituteWith)
+            .map((d) => `${d.substituteWith} statt ${d.name}`);
+          if (subs.length > 0) parts.push(`Ersatz: ${subs.join('; ')}`);
+          if (slot.buyItems?.length) parts.push(`Einkauf: ${slot.buyItems.join(', ')}`);
+          if (slot.sourceUrl) parts.push(`Rezept: ${slot.sourceUrl}`);
+          if (entry?.note) parts.push(entry.note);
+          events.push({
+            id: `cook-${dateIso}-${slot.slotId || slot.id}`,
+            kind: 'cook',
+            dateIso,
+            startTime: normalizeTime(slot.time, fallbackTime),
+            durationMinutes: Math.max(10, slot.prepMinutes || 20),
+            title: `${slot.label}: ${slot.title}`,
+            description: parts.join(' · ') || 'Geplant mit SparKüche.',
+            slotIconKey: slot.iconKey,
+            slotLabel: slot.label,
+          });
         }
-        if (entry?.freshBase) parts.push(`Frisch dazu: ${entry.freshBase}`);
-        if (entry?.note) parts.push(entry.note);
-        events.push({
-          id: `cook-${dateIso}`,
-          kind: 'cook',
-          dateIso,
-          startTime: normalizeTime(entry?.cookTime, '18:00'),
-          durationMinutes: duration,
-          title: `${prefix}${title}`,
-          description: parts.join(' · ') || 'Geplant mit SparKüche.',
-        });
+      } else {
+        const title =
+          entry?.plannedTitle ||
+          (comp ? `${comp.name}${entry?.freshBase ? ` + ${entry.freshBase}` : ''}` : planDay?.mealTitle || '');
+        if (title) {
+          const mode = entry?.dayMode ?? 'normal';
+          const prefix =
+            mode === 'batch'
+              ? 'Batch kochen: '
+              : mode === 'quick_reheat'
+                ? 'Aufwärmen: '
+                : mode === 'guests'
+                  ? `Kochen (${entry?.servings ?? 2} P.): `
+                  : 'Kochen: ';
+          const duration = mode === 'batch' ? 60 : mode === 'quick_reheat' ? 15 : 30;
+          const parts: string[] = [];
+          if (entry) parts.push(`${entry.servings} ${entry.servings === 1 ? 'Person' : 'Personen'}`);
+          if (comp) {
+            parts.push(`Aus ${comp.storage === 'freezer' ? 'Gefrierfach' : 'Kühlschrank'} (${comp.containerVolumeMl} ml)`);
+          }
+          if (entry?.freshBase) parts.push(`Frisch dazu: ${entry.freshBase}`);
+          if (entry?.note) parts.push(entry.note);
+          events.push({
+            id: `cook-${dateIso}`,
+            kind: 'cook',
+            dateIso,
+            startTime: normalizeTime(entry?.cookTime, '18:00'),
+            durationMinutes: duration,
+            title: `${prefix}${title}`,
+            description: parts.join(' · ') || 'Geplant mit SparKüche.',
+          });
+        }
       }
     }
 

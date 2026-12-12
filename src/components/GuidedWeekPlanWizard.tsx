@@ -1,0 +1,711 @@
+import React, { useState } from 'react';
+import {
+  CalendarCheck2,
+  Check,
+  ChevronRight,
+  Clock,
+  Compass,
+  MapPin,
+  Plus,
+  Sparkles,
+  Star,
+  Trash2,
+  Wand2,
+} from 'lucide-react';
+import { MealSlotIconBadge } from './MealSlotIcon';
+import { formatEur } from '../lib/domain';
+import {
+  buildWorkScheduleForPreset,
+  DAY_SCHEDULE_LABELS,
+  DEFAULT_MEAL_SLOTS,
+  DEFAULT_WORK_SCHEDULE,
+  isOfferStale,
+  MEAL_SLOT_ICON_OPTIONS,
+  SHIFT_PRESET_META,
+} from '../lib/plannerLogic';
+import { generateGuidedMealPlan, getStorePlaceMeta, type GuidedPlanGoals } from '../lib/smartPlanner';
+import type {
+  CalendarDayEntry,
+  CookedComponent,
+  DayScheduleType,
+  ExcludedRule,
+  InventoryItem,
+  MealPlan,
+  MealSlotConfig,
+  MealSlotIconKey,
+  MealSlotType,
+  ShiftPreset,
+  StorePlaceMeta,
+  UserPreferences,
+  WeeklyOffer,
+  WorkScheduleConfig,
+} from '../lib/types';
+
+interface GuidedWeekPlanWizardProps {
+  todayIso: string;
+  currentPlan: MealPlan;
+  weeklyTargetEur: number;
+  inventory: InventoryItem[];
+  offers: WeeklyOffer[];
+  preferences: UserPreferences;
+  excludedRules: ExcludedRule[];
+  calendarDays: CalendarDayEntry[];
+  cookedComponents: CookedComponent[];
+  onGenerateAndApply: (
+    nextPlan: MealPlan,
+    options: {
+      syncToCalendar: boolean;
+      mealSlots: MealSlotConfig[];
+      workSchedule: WorkScheduleConfig;
+      defaultPlanDays: number;
+      storePlaces: Record<string, StorePlaceMeta>;
+    }
+  ) => void;
+  onUpdateStorePlace?: (store: string, patch: Partial<StorePlaceMeta>) => void;
+}
+
+const WEEKDAY_BUTTONS: Array<{ key: string; label: string }> = [
+  { key: '1', label: 'Mo' },
+  { key: '2', label: 'Di' },
+  { key: '3', label: 'Mi' },
+  { key: '4', label: 'Do' },
+  { key: '5', label: 'Fr' },
+  { key: '6', label: 'Sa' },
+  { key: '7', label: 'So' },
+];
+
+const SCHEDULE_CYCLE: DayScheduleType[] = ['workday', 'homeoffice', 'shift_busy', 'free'];
+
+export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
+  todayIso,
+  currentPlan,
+  weeklyTargetEur,
+  inventory,
+  offers,
+  preferences,
+  excludedRules,
+  calendarDays,
+  cookedComponents,
+  onGenerateAndApply,
+  onUpdateStorePlace,
+}) => {
+  const [expanded, setExpanded] = useState(false);
+  const [step, setStep] = useState<1 | 2 | 3>(1);
+
+  const [startDateIso, setStartDateIso] = useState<string>(
+    currentPlan.days[0]?.dateIso || todayIso
+  );
+  const [planDaysCount, setPlanDaysCount] = useState<number>(
+    currentPlan.planDaysCount ?? preferences.defaultPlanDays ?? 7
+  );
+  const [planBudgetEur, setPlanBudgetEur] = useState<number>(
+    currentPlan.planBudgetEur ?? Math.max(25, Math.round(weeklyTargetEur || 45))
+  );
+  const [goals, setGoals] = useState<GuidedPlanGoals>({
+    prioritizePantry: true,
+    prioritizeOffersAndFavorites: true,
+    balanceDailyNutrients: true,
+    includeBatchLeftovers: Boolean(preferences.planLeftovers ?? true),
+  });
+
+  const [mealSlots, setMealSlots] = useState<MealSlotConfig[]>(() =>
+    (preferences.mealSlots && preferences.mealSlots.length > 0
+      ? preferences.mealSlots
+      : DEFAULT_MEAL_SLOTS
+    ).map((s) => ({ ...s }))
+  );
+
+  const [workSchedule, setWorkSchedule] = useState<WorkScheduleConfig>(() => ({
+    preset: preferences.workSchedule?.preset ?? DEFAULT_WORK_SCHEDULE.preset,
+    weekdayTypes: {
+      ...DEFAULT_WORK_SCHEDULE.weekdayTypes,
+      ...(preferences.workSchedule?.weekdayTypes ?? {}),
+    },
+  }));
+
+  const [localStorePlaces, setLocalStorePlaces] = useState<Record<string, StorePlaceMeta>>(() => {
+    const out: Record<string, StorePlaceMeta> = {};
+    for (const s of preferences.selectedStores) {
+      out[s] = { ...getStorePlaceMeta(s, preferences.storePlaces) };
+    }
+    return out;
+  });
+
+  const [syncToCalendar, setSyncToCalendar] = useState(true);
+
+  const activeFoodOffers = offers.filter(
+    (o) =>
+      (o.offerCategory === 'Kochen' || o.offerCategory === 'Snacks & Getränke') &&
+      !isOfferStale(o, todayIso, preferences.offersStaleAfterDays ?? 7)
+  );
+  const staleOffersCount = offers.filter(
+    (o) =>
+      (o.offerCategory === 'Kochen' || o.offerCategory === 'Snacks & Getränke') &&
+      isOfferStale(o, todayIso, preferences.offersStaleAfterDays ?? 7)
+  ).length;
+
+  function updateSlot(id: string, patch: Partial<MealSlotConfig>) {
+    setMealSlots((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
+  }
+
+  function addCustomSlot() {
+    const id = `slot-${Date.now().toString(36)}`;
+    const next: MealSlotConfig = {
+      id,
+      slotType: 'snack' as MealSlotType,
+      label: 'Nachmittags-Snack',
+      time: '15:30',
+      iconKey: 'apple',
+      enabled: true,
+      workdayRule: 'simple',
+      freeDayRule: 'quick',
+      maxWorkdayMinutes: 8,
+      maxFreeDayMinutes: 15,
+    };
+    setMealSlots((prev) => [...prev, next]);
+  }
+
+  function handlePresetChange(preset: ShiftPreset) {
+    setWorkSchedule(buildWorkScheduleForPreset(preset));
+  }
+
+  function cycleWeekdayType(dayKey: string) {
+    const cur = workSchedule.weekdayTypes[dayKey] ?? 'workday';
+    const next = SCHEDULE_CYCLE[(SCHEDULE_CYCLE.indexOf(cur) + 1) % SCHEDULE_CYCLE.length];
+    setWorkSchedule((prev) => ({
+      preset: 'custom',
+      weekdayTypes: { ...prev.weekdayTypes, [dayKey]: next },
+    }));
+  }
+
+  function toggleFavoritePlace(store: string) {
+    const cur = localStorePlaces[store] ?? getStorePlaceMeta(store, preferences.storePlaces);
+    const next = { ...cur, isFavorite: !cur.isFavorite };
+    setLocalStorePlaces((prev) => ({ ...prev, [store]: next }));
+    onUpdateStorePlace?.(store, { isFavorite: next.isFavorite });
+  }
+
+  function confirmPlaceDistance(store: string, distanceKm: number) {
+    const cur = localStorePlaces[store] ?? getStorePlaceMeta(store, preferences.storePlaces);
+    const next: StorePlaceMeta = {
+      ...cur,
+      distanceKm: Math.max(0.1, Math.round(distanceKm * 10) / 10),
+      distanceIsStale: false,
+      distanceUpdatedAt: todayIso,
+    };
+    setLocalStorePlaces((prev) => ({ ...prev, [store]: next }));
+    onUpdateStorePlace?.(store, next);
+  }
+
+  function runGuidedGeneration() {
+    const mergedPrefs: UserPreferences = {
+      ...preferences,
+      mealSlots,
+      workSchedule,
+      storePlaces: {
+        ...(preferences.storePlaces ?? {}),
+        ...localStorePlaces,
+      },
+      defaultPlanDays: planDaysCount,
+    };
+    const generated = generateGuidedMealPlan({
+      startDateIso,
+      planDaysCount,
+      planBudgetEur,
+      slotConfigs: mealSlots,
+      workSchedule,
+      calendarDays,
+      inventory,
+      offers,
+      preferences: mergedPrefs,
+      excludedRules,
+      cookedComponents,
+      todayIso,
+      goals,
+    });
+    onGenerateAndApply(generated, {
+      syncToCalendar,
+      mealSlots,
+      workSchedule,
+      defaultPlanDays: planDaysCount,
+      storePlaces: mergedPrefs.storePlaces ?? {},
+    });
+    setExpanded(false);
+  }
+
+  const enabledSlotCount = mealSlots.filter((s) => s.enabled).length;
+  const favCount = Object.values(localStorePlaces).filter((p) => p.isFavorite).length;
+  const staleDistanceCount = Object.values(localStorePlaces).filter((p) => p.distanceIsStale).length;
+
+  return (
+    <section className="rounded-xl bg-[#1D1620] border border-[#C94B82]/35 overflow-hidden">
+      <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-[#241B28] to-[#1D1620]">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="h-9 w-9 rounded-xl bg-[#6D214F]/60 border border-[#C94B82]/40 flex items-center justify-center shrink-0">
+            <Wand2 className="w-4 h-4 text-[#F092BA]" />
+          </span>
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold text-[#F5EFF3]">
+              Geführter Plan-Assistent (ohne langes Tippen)
+            </h2>
+            <p className="text-xs text-[#CFC1CB] truncate">
+              {planDaysCount} Tage · {formatEur(planBudgetEur)} Budget · {enabledSlotCount} Essenszeiten ·{' '}
+              {SHIFT_PRESET_META.find((p) => p.preset === workSchedule.preset)?.label ?? 'Individuell'}
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            className="h-8 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#C94B82]/55 text-xs font-medium text-[#F5EFF3] cursor-pointer"
+          >
+            {expanded ? 'Assistent zuklappen' : 'Anpassen (3 Schritte)'}
+          </button>
+          <button
+            type="button"
+            onClick={runGuidedGeneration}
+            className="h-8 px-3.5 inline-flex items-center gap-1.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            Smart-Plan erzeugen
+          </button>
+        </div>
+      </div>
+
+      {expanded && (
+        <div className="p-4 border-t border-[#F5EFF3]/10 space-y-4">
+          {/* Step switcher */}
+          <div className="grid grid-cols-3 gap-2">
+            {(
+              [
+                [1, '1. Zeitraum & Budget'],
+                [2, '2. Essenszeiten & Schicht'],
+                [3, '3. Märkte & Kalender'],
+              ] as const
+            ).map(([idx, label]) => (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => setStep(idx)}
+                className={`h-9 px-2.5 rounded-lg border text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                  step === idx
+                    ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                    : 'bg-[#18121B] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {step === 1 && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 p-3 space-y-2">
+                  <label className="text-xs font-medium text-[#CFC1CB] block">
+                    Planungs-Länge ({planDaysCount} Tage)
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[3, 5, 7, 10, 14].map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => setPlanDaysCount(d)}
+                        className={`h-7 px-2.5 rounded-md text-xs font-medium cursor-pointer border ${
+                          planDaysCount === d
+                            ? 'bg-[#C94B82] border-[#C94B82] text-[#F5EFF3]'
+                            : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB]'
+                        }`}
+                      >
+                        {d} T.
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="range"
+                    min={1}
+                    max={14}
+                    value={planDaysCount}
+                    onChange={(e) => setPlanDaysCount(Number(e.target.value))}
+                    aria-label="Planungstage"
+                    className="w-full accent-[#C94B82]"
+                  />
+                </div>
+
+                <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 p-3 space-y-2">
+                  <label className="text-xs font-medium text-[#CFC1CB] block">
+                    Budget für diesen Plan ({formatEur(planBudgetEur)})
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[25, 40, 60, 85, 110].map((b) => (
+                      <button
+                        key={b}
+                        type="button"
+                        onClick={() => setPlanBudgetEur(b)}
+                        className={`h-7 px-2.5 rounded-md text-xs font-medium cursor-pointer border ${
+                          Math.round(planBudgetEur) === b
+                            ? 'bg-[#C94B82] border-[#C94B82] text-[#F5EFF3]'
+                            : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB]'
+                        }`}
+                      >
+                        {b} €
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="range"
+                    min={10}
+                    max={180}
+                    step={5}
+                    value={planBudgetEur}
+                    onChange={(e) => setPlanBudgetEur(Number(e.target.value))}
+                    aria-label="Plan-Budget"
+                    className="w-full accent-[#C94B82]"
+                  />
+                </div>
+
+                <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 p-3 space-y-2">
+                  <label htmlFor="wizard-start-date" className="text-xs font-medium text-[#CFC1CB] block">
+                    Startdatum
+                  </label>
+                  <input
+                    id="wizard-start-date"
+                    type="date"
+                    value={startDateIso}
+                    onChange={(e) => setStartDateIso(e.target.value)}
+                    className="w-full h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/15 px-2.5 text-xs text-[#F5EFF3]"
+                  />
+                  <p className="text-[11px] text-[#A896A3]">
+                    Abwesende / Auswärts-Tage aus dem Kalender bleiben automatisch frei.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                {(
+                  [
+                    ['prioritizePantry', 'Vorräte & Rettung zuerst', 'Dringendes & Angebrochenes verbrauchen'],
+                    ['prioritizeOffersAndFavorites', 'Angebote & Lieblingsmärkte', `${activeFoodOffers.length} frische Deals einbeziehen`],
+                    ['balanceDailyNutrients', 'Abendessen-Ausgleich', 'Fehlendes Eiweiß & Gemüse abends auffüllen'],
+                    ['includeBatchLeftovers', 'Vorgekochtes / Reste', 'Tupperware-Komponenten am Arbeitstag nutzen'],
+                  ] as const
+                ).map(([key, title, desc]) => {
+                  const active = goals[key];
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setGoals((prev) => ({ ...prev, [key]: !prev[key] }))}
+                      className={`text-left rounded-lg border p-2.5 cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-[#241B28] border-[#6EC494]/50'
+                          : 'bg-[#18121B] border-[#F5EFF3]/10 opacity-75'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#F5EFF3]">{title}</span>
+                        <span
+                          className={`h-4 w-4 rounded flex items-center justify-center ${
+                            active ? 'bg-[#6EC494] text-[#120F14]' : 'bg-[#241B28] border border-[#F5EFF3]/20'
+                          }`}
+                        >
+                          {active && <Check className="w-3 h-3" />}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[11px] text-[#A896A3]">{desc}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {step === 2 && (
+            <div className="space-y-4">
+              {/* Work / Shift schedule */}
+              <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#F5EFF3] flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                    Arbeits- &amp; Schichtrhythmus (steuert Mittags- &amp; Kochzeit)
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {SHIFT_PRESET_META.map((p) => (
+                      <button
+                        key={p.preset}
+                        type="button"
+                        onClick={() => handlePresetChange(p.preset)}
+                        className={`h-7 px-2.5 rounded-md text-[11px] font-medium border cursor-pointer ${
+                          workSchedule.preset === p.preset
+                            ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                            : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB]'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="grid grid-cols-7 gap-1.5">
+                  {WEEKDAY_BUTTONS.map((wb) => {
+                    const dtype = workSchedule.weekdayTypes[wb.key] ?? 'workday';
+                    const isFree = dtype === 'free' || dtype === 'homeoffice';
+                    return (
+                      <button
+                        key={wb.key}
+                        type="button"
+                        onClick={() => cycleWeekdayType(wb.key)}
+                        title="Antippen zum Wechseln: Arbeitstag → Homeoffice → Schicht → Frei"
+                        className={`rounded-lg border py-1.5 px-1 text-center cursor-pointer transition-colors ${
+                          isFree
+                            ? 'bg-[#6EC494]/15 border-[#6EC494]/40 text-[#6EC494]'
+                            : dtype === 'shift_busy'
+                              ? 'bg-[#818CF8]/15 border-[#818CF8]/40 text-[#A5B4FC]'
+                              : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#F5EFF3]'
+                        }`}
+                      >
+                        <span className="block text-[11px] font-semibold">{wb.label}</span>
+                        <span className="block text-[10px] opacity-85 truncate">
+                          {DAY_SCHEDULE_LABELS[dtype]?.short}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Meal slots with distinct icons */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#F5EFF3]">
+                    Essenszeiten &amp; individuelle Icons
+                  </span>
+                  <button
+                    type="button"
+                    onClick={addCustomSlot}
+                    className="h-7 px-2.5 inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#C94B82]/50 text-xs text-[#F5EFF3] cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                    Essenszeit hinzufügen
+                  </button>
+                </div>
+
+                <div className="space-y-2">
+                  {mealSlots.map((slot) => (
+                    <div
+                      key={slot.id}
+                      className={`rounded-lg border p-2.5 flex flex-wrap items-center gap-2.5 ${
+                        slot.enabled
+                          ? 'bg-[#18121B] border-[#F5EFF3]/12'
+                          : 'bg-[#140F17] border-[#F5EFF3]/[0.06] opacity-60'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => updateSlot(slot.id, { enabled: !slot.enabled })}
+                        aria-label={`${slot.label} aktivieren`}
+                        className={`h-5 w-5 rounded flex items-center justify-center border cursor-pointer ${
+                          slot.enabled
+                            ? 'bg-[#6EC494] border-[#6EC494] text-[#120F14]'
+                            : 'bg-[#241B28] border-[#F5EFF3]/20'
+                        }`}
+                      >
+                        {slot.enabled && <Check className="w-3.5 h-3.5" />}
+                      </button>
+
+                      <MealSlotIconBadge iconKey={slot.iconKey} size="md" title={slot.label} />
+
+                      <input
+                        type="text"
+                        value={slot.label}
+                        onChange={(e) => updateSlot(slot.id, { label: e.target.value })}
+                        aria-label="Name der Essenszeit"
+                        className="h-8 w-32 sm:w-40 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+                      />
+
+                      <input
+                        type="time"
+                        value={slot.time}
+                        onChange={(e) => updateSlot(slot.id, { time: e.target.value })}
+                        aria-label="Uhrzeit"
+                        className="h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+                      />
+
+                      <select
+                        aria-label="Icon wählen"
+                        value={slot.iconKey}
+                        onChange={(e) => updateSlot(slot.id, { iconKey: e.target.value as MealSlotIconKey })}
+                        className="h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+                      >
+                        {MEAL_SLOT_ICON_OPTIONS.map((opt) => (
+                          <option key={opt.key} value={opt.key}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+
+                      <div className="flex items-center gap-1.5 text-[11px] text-[#CFC1CB]">
+                        <span>Arbeit max.</span>
+                        <input
+                          type="number"
+                          min={2}
+                          max={90}
+                          value={slot.maxWorkdayMinutes}
+                          onChange={(e) =>
+                            updateSlot(slot.id, { maxWorkdayMinutes: Math.max(2, Number(e.target.value) || 10) })
+                          }
+                          className="h-7 w-12 rounded bg-[#241B28] border border-[#F5EFF3]/12 px-1.5 text-center text-xs text-[#F5EFF3]"
+                        />
+                        <span>Min. · Frei</span>
+                        <input
+                          type="number"
+                          min={2}
+                          max={120}
+                          value={slot.maxFreeDayMinutes}
+                          onChange={(e) =>
+                            updateSlot(slot.id, { maxFreeDayMinutes: Math.max(2, Number(e.target.value) || 25) })
+                          }
+                          className="h-7 w-12 rounded bg-[#241B28] border border-[#F5EFF3]/12 px-1.5 text-center text-xs text-[#F5EFF3]"
+                        />
+                        <span>Min.</span>
+                      </div>
+
+                      {mealSlots.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setMealSlots((prev) => prev.filter((s) => s.id !== slot.id))}
+                          title="Essenszeit entfernen"
+                          className="ml-auto p-1 text-[#A896A3] hover:text-rose-300 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {step === 3 && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-[#F5EFF3] flex items-center gap-1.5">
+                  <Compass className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                  Lieblingsmärkte, Distanz &amp; Stale-Status ({favCount} ★ Favoriten)
+                </span>
+                <span className="text-[#A896A3]">
+                  {activeFoodOffers.length} aktuelle Angebote · {staleOffersCount} ältere/abgelaufene
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                {preferences.selectedStores.map((store) => {
+                  const meta = localStorePlaces[store] ?? getStorePlaceMeta(store, preferences.storePlaces);
+                  return (
+                    <div
+                      key={store}
+                      className={`rounded-lg border p-2.5 space-y-2 ${
+                        meta.isFavorite
+                          ? 'bg-[#241B28] border-[#E4B45C]/45'
+                          : 'bg-[#18121B] border-[#F5EFF3]/10'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-xs font-semibold text-[#F5EFF3] truncate">{store}</span>
+                        <button
+                          type="button"
+                          onClick={() => toggleFavoritePlace(store)}
+                          title={meta.isFavorite ? 'Aus Lieblingsmärkten entfernen' : 'Als Lieblingsmarkt markieren'}
+                          className={`p-1 rounded cursor-pointer ${
+                            meta.isFavorite ? 'text-[#E4B45C]' : 'text-[#A896A3] hover:text-[#F5EFF3]'
+                          }`}
+                        >
+                          <Star className={`w-3.5 h-3.5 ${meta.isFavorite ? 'fill-current' : ''}`} />
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-1.5 text-[11px]">
+                        <MapPin className="w-3 h-3 text-[#A896A3] shrink-0" />
+                        <input
+                          type="number"
+                          step={0.1}
+                          min={0.1}
+                          max={50}
+                          value={meta.distanceKm ?? 2.5}
+                          onChange={(e) => confirmPlaceDistance(store, Number(e.target.value) || 1)}
+                          aria-label={`Entfernung zu ${store} in km`}
+                          className="h-6 w-14 rounded bg-[#140F17] border border-[#F5EFF3]/15 px-1.5 text-[#F5EFF3] tabular-nums"
+                        />
+                        <span className="text-[#CFC1CB]">km</span>
+                        <span
+                          className={`ml-auto text-[10px] px-1.5 py-0.5 rounded ${
+                            meta.distanceIsStale
+                              ? 'bg-amber-500/15 text-[#E4B45C]'
+                              : 'bg-[#6EC494]/15 text-[#6EC494]'
+                          }`}
+                        >
+                          {meta.distanceIsStale ? 'Schätzung' : 'Bestätigt'}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {staleDistanceCount > 0 && (
+                <p className="text-[11px] text-[#A896A3]">
+                  Hinweis: „Schätzung“ markiert vorläufige Entfernungsdaten (bereit für spätere GPS-/Routen-Aktualisierung). Sobald du einen km-Wert anpasst, gilt er als bestätigt.
+                </p>
+              )}
+
+              <label className="flex items-center gap-2 rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 px-3 py-2 text-xs text-[#F5EFF3] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={syncToCalendar}
+                  onChange={(e) => setSyncToCalendar(e.target.checked)}
+                  className="accent-[#C94B82]"
+                />
+                <CalendarCheck2 className="w-4 h-4 text-[#6EC494] shrink-0" />
+                <span>Generierte Essenszeiten &amp; Icons direkt in den Kalender übernehmen</span>
+              </label>
+            </div>
+          )}
+
+          {/* Wizard footer */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F5EFF3]/10">
+            <div className="flex items-center gap-2">
+              {step > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setStep((s) => (s === 3 ? 2 : 1))}
+                  className="h-8 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                >
+                  Zurück
+                </button>
+              )}
+              {step < 3 && (
+                <button
+                  type="button"
+                  onClick={() => setStep((s) => (s === 1 ? 2 : 3))}
+                  className="h-8 px-3 inline-flex items-center gap-1 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] cursor-pointer"
+                >
+                  Weiter
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={runGuidedGeneration}
+              className="h-9 px-4 inline-flex items-center gap-2 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              {planDaysCount}-Tage-Plan jetzt generieren
+            </button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+};

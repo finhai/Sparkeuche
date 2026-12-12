@@ -4,6 +4,8 @@ import {
   isNonFoodOfferCategory,
   rankRescueRecipes,
 } from './domain';
+import { DEFAULT_MEAL_SLOTS, isOfferStale } from './plannerLogic';
+import { getStorePlaceMeta } from './smartPlanner';
 import { RECIPE_CATALOG } from './seedData';
 import { findMatchingExclusions, isExclusionActiveOn } from './tasteLearning';
 import type {
@@ -34,6 +36,10 @@ export interface CompactOfferHint {
   price: number;
   unit: string;
   unitPriceLabel?: string;
+  isFavoriteStore?: boolean;
+  distanceKm?: number;
+  distanceIsStale?: boolean;
+  isStaleOffer?: boolean;
 }
 
 export interface CompactRecipeIdeaHint {
@@ -50,6 +56,8 @@ export interface OptimizedPlanContext {
   activeExclusions: string[];
   relevantOffers: CompactOfferHint[];
   preScoredIdeas: CompactRecipeIdeaHint[];
+  enabledSlots: Array<{ label: string; time: string; slotType: string }>;
+  favoritePlaces: Array<{ store: string; distanceKm?: number; distanceIsStale: boolean }>;
   availableComponents: Array<{
     name: string;
     portionsRemaining: number;
@@ -139,6 +147,7 @@ export function prepareOptimizedPlanContext(ctx: OptimizePlanInput): OptimizedPl
 
   const pantryNamesLow = ctx.inventory.map((i) => i.name.toLowerCase());
   const selectedStoresLow = ctx.preferences.selectedStores.map((s) => s.toLowerCase());
+  const staleDays = ctx.preferences.offersStaleAfterDays ?? 7;
 
   const relevantOffers = ctx.offers
     .filter((o) => !isNonFoodOfferCategory(o.offerCategory))
@@ -148,11 +157,16 @@ export function prepareOptimizedPlanContext(ctx: OptimizePlanInput): OptimizedPl
       const storePreferred = selectedStoresLow.some((s) => o.store.toLowerCase().includes(s));
       const alreadyStocked = pantryNamesLow.some((n) => pLow.includes(n) || n.includes(pLow));
       const unitInfo = computeNormalizedUnitPrice(o.price, o.unit, o.product, o.basePrice);
+      const place = getStorePlaceMeta(o.store, ctx.preferences.storePlaces);
+      const staleOffer = isOfferStale(o, ctx.todayIso, staleDays);
       let rank = 0;
       if (o.offerCategory === 'Kochen') rank += 20;
       if (storePreferred) rank += 12;
+      if (place.isFavorite) rank += 14;
+      if (typeof place.distanceKm === 'number') rank -= place.distanceKm;
       if (!alreadyStocked) rank += 8;
       if (o.originalPrice && o.originalPrice > o.price) rank += 5;
+      if (staleOffer) rank -= 25;
       return {
         rank,
         hint: {
@@ -161,11 +175,15 @@ export function prepareOptimizedPlanContext(ctx: OptimizePlanInput): OptimizedPl
           price: o.price,
           unit: o.unit,
           unitPriceLabel: unitInfo?.label,
+          isFavoriteStore: place.isFavorite,
+          distanceKm: place.distanceKm,
+          distanceIsStale: place.distanceIsStale,
+          isStaleOffer: staleOffer,
         } satisfies CompactOfferHint,
       };
     })
     .sort((a, b) => b.rank - a.rank || a.hint.price - b.hint.price)
-    .slice(0, 14)
+    .slice(0, 12)
     .map((entry) => entry.hint);
 
   const urgentNames = scoredInventory
@@ -201,7 +219,7 @@ export function prepareOptimizedPlanContext(ctx: OptimizePlanInput): OptimizedPl
 
   const availableComponents = ctx.cookedComponents
     .filter((c) => c.portionsRemaining > 0)
-    .slice(0, 10)
+    .slice(0, 8)
     .map((c) => ({
       name: c.name,
       portionsRemaining: c.portionsRemaining,
@@ -209,12 +227,30 @@ export function prepareOptimizedPlanContext(ctx: OptimizePlanInput): OptimizedPl
       expiresAt: c.expiresAt,
     }));
 
+  const enabledSlots = (
+    ctx.preferences.mealSlots && ctx.preferences.mealSlots.length > 0
+      ? ctx.preferences.mealSlots
+      : DEFAULT_MEAL_SLOTS
+  )
+    .filter((s) => s.enabled)
+    .map((s) => ({ label: s.label, time: s.time, slotType: s.slotType }));
+
+  const favoritePlaces = Object.values(ctx.preferences.storePlaces ?? {})
+    .filter((p) => p.isFavorite)
+    .map((p) => ({
+      store: p.store,
+      distanceKm: p.distanceKm,
+      distanceIsStale: p.distanceIsStale,
+    }));
+
   return {
-    urgentInventory: scoredInventory,
+    urgentInventory: scoredInventory.slice(0, 22),
     lockedCalendarDays,
     activeExclusions,
     relevantOffers,
     preScoredIdeas,
+    enabledSlots,
+    favoritePlaces,
     availableComponents,
   };
 }

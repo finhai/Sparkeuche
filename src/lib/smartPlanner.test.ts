@@ -1,0 +1,304 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  analyzeRecipeIngredients,
+  applyMealPlanToCalendarDays,
+  computeDailyNutrientSummary,
+  createQuickMealSlot,
+  generateGuidedMealPlan,
+  rankOfferCandidatesForIngredient,
+  recomputeDayFromSlots,
+} from './smartPlanner';
+import { buildWorkScheduleForPreset, DEFAULT_MEAL_SLOTS } from './plannerLogic';
+import { buildScopedIcsContent, buildUpcomingCalendarEvents } from './calendarSync';
+import {
+  createInitialState,
+  QUICK_SNACK_PRESETS,
+  RECIPE_CATALOG,
+  REFERENCE_TODAY_ISO,
+} from './seedData';
+import type { CalendarDayEntry, StorePlaceMeta, WeeklyOffer } from './types';
+
+const TODAY_ISO = REFERENCE_TODAY_ISO;
+
+test('generateGuidedMealPlan creates custom-length plans, respects away locks, and tracks budget', () => {
+  const initial = createInitialState();
+  const calendarDays: CalendarDayEntry[] = [
+    {
+      dateIso: '2026-12-12',
+      dayMode: 'away',
+      servings: 1,
+      servingsMode: 'cook_fresh_for_n',
+      skipStorageConsumption: true,
+      note: 'Bei Freunden eingeladen',
+    },
+  ];
+
+  const plan = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 5,
+    planBudgetEur: 35,
+    calendarDays,
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+
+  assert.equal(plan.days.length, 5);
+  assert.equal(plan.planDaysCount, 5);
+  assert.equal(plan.planBudgetEur, 35);
+
+  const lockedDay = plan.days.find((d) => d.dateIso === '2026-12-12');
+  assert.ok(lockedDay);
+  assert.equal(lockedDay.slots?.length ?? 0, 0);
+  assert.equal(lockedDay.estimatedCostEur, 0);
+
+  const activeDay = plan.days.find((d) => d.dateIso === TODAY_ISO);
+  assert.ok(activeDay);
+  assert.equal(activeDay.slots?.length, 3);
+  for (const slot of activeDay.slots ?? []) {
+    assert.ok(slot.sourceUrl && slot.sourceUrl.startsWith('https://'));
+    assert.ok(slot.whyGoodForSlot.length > 10);
+    assert.ok((slot.steps?.length ?? 0) > 0);
+  }
+});
+
+test('schedule-aware planning keeps workday midday quick and adapts to shift presets', () => {
+  const initial = createInitialState();
+  const earlyShift = buildWorkScheduleForPreset('early_shift');
+  assert.equal(earlyShift.weekdayTypes['1'], 'shift_busy');
+  assert.equal(earlyShift.weekdayTypes['6'], 'free');
+
+  const plan = generateGuidedMealPlan({
+    startDateIso: '2026-12-14', // Monday
+    planDaysCount: 6,
+    planBudgetEur: 45,
+    workSchedule: earlyShift,
+    calendarDays: [],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: '2026-12-14',
+  });
+
+  const monday = plan.days[0];
+  const saturday = plan.days[5];
+  assert.equal(monday.scheduleType, 'shift_busy');
+  assert.equal(saturday.scheduleType, 'free');
+
+  const mondayLunch = monday.slots?.find((s) => s.slotType === 'lunch');
+  assert.ok(mondayLunch);
+  assert.ok(mondayLunch.prepMinutes <= 20, `Expected quick shift lunch, got ${mondayLunch.prepMinutes} min`);
+});
+
+test('quick-add snacks and whole-day nutrient compensation adjust dinner coverage', () => {
+  const initial = createInitialState();
+  const nutellaPreset = QUICK_SNACK_PRESETS.find((p) => p.id === 'quick-toast-nutella');
+  const baconPreset = QUICK_SNACK_PRESETS.find((p) => p.id === 'quick-bacon-toast');
+  assert.ok(nutellaPreset);
+  assert.ok(baconPreset);
+
+  const morningConfig = DEFAULT_MEAL_SLOTS.find((s) => s.slotType === 'breakfast')!;
+  const lunchConfig = DEFAULT_MEAL_SLOTS.find((s) => s.slotType === 'lunch')!;
+
+  const nutellaSlot = createQuickMealSlot({
+    preset: nutellaPreset,
+    slotConfig: morningConfig,
+    scheduleType: 'workday',
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    todayIso: TODAY_ISO,
+  });
+  assert.equal(nutellaSlot.isQuickAdd, true);
+  assert.equal(nutellaSlot.nutrients?.protein, 'low');
+
+  const baconSlot = createQuickMealSlot({
+    preset: baconPreset,
+    slotConfig: lunchConfig,
+    scheduleType: 'workday',
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    todayIso: TODAY_ISO,
+  });
+  assert.equal(baconSlot.nutrients?.protein, 'high');
+  assert.equal(baconSlot.nutrients?.fiberVeggies, 'low');
+
+  // Dinner that supplies high veggies + protein covers the low-veggie morning/lunch
+  const lentilDinner = RECIPE_CATALOG.find((r) => r.id === 'rec-linsen-tomaten-eintopf')!;
+  const dinnerSlot = {
+    id: 'test-dinner',
+    slotId: 'dinner',
+    slotType: 'dinner' as const,
+    label: 'Abendessen',
+    time: '18:30',
+    iconKey: 'utensils' as const,
+    title: lentilDinner.title,
+    prepTime: lentilDinner.prepTime,
+    prepMinutes: lentilDinner.prepMinutes,
+    servings: 1,
+    estimatedCostEur: 0,
+    storeHint: 'Vorrat',
+    whyGoodForSlot: lentilDinner.whyGoodHint || 'Ausgewogen',
+    usedFromPantry: [],
+    buyItems: [],
+    steps: lentilDinner.steps,
+    sourceTitle: lentilDinner.sourceTitle,
+    sourceUrl: lentilDinner.sourceUrl,
+    nutrients: lentilDinner.nutrients,
+  };
+
+  const summary = computeDailyNutrientSummary([nutellaSlot, dinnerSlot]);
+  assert.ok(summary.missingCoveredByDinner.includes('Eiweiß-Ausgleich'));
+  assert.ok(summary.missingCoveredByDinner.includes('Gemüse & Ballaststoffe'));
+
+  const recomputed = recomputeDayFromSlots({
+    day: 'Freitag',
+    dateIso: TODAY_ISO,
+    mealTitle: '',
+    prepTime: '',
+    servings: 1,
+    estimatedCostEur: 0,
+    storeHint: 'Vorrat',
+    usedFromPantry: [],
+    buyItems: [],
+    slots: [dinnerSlot, baconSlot],
+  });
+  assert.equal(recomputed.slots?.[0].slotId, 'lunch');
+  assert.ok(recomputed.dailyNutrientSummary?.missingCoveredByDinner.includes('Gemüse & Ballaststoffe'));
+});
+
+test('analyzeRecipeIngredients detects sensible pantry substitutions and optional items', () => {
+  const initial = createInitialState();
+  const tofuRecipe = RECIPE_CATALOG.find((r) => r.id === 'rec-tofu-pakchoi-pfanne')!;
+  // initial.inventory has Zwiebeln (substitutes Frühlingszwiebeln), plus Räuchertofu, Jasminreis, Sojasauce
+  const analysis = analyzeRecipeIngredients(
+    tofuRecipe,
+    initial.inventory,
+    initial.offers,
+    initial.preferences,
+    TODAY_ISO
+  );
+
+  const subs = analysis.details.filter((d) => d.status === 'ersetzt');
+  assert.ok(subs.length >= 1, 'Expected sensible pantry substitutions');
+  const riceSub = subs.find((d) => /reis/i.test(d.name));
+  assert.ok(riceSub, 'Expected Jasminreis to be substituted with Pasta/Spaghetti from pantry');
+  assert.match(riceSub.substituteWith || '', /Spaghetti/i);
+  const onionSub = subs.find((d) => /frühlingszwiebel/i.test(d.name));
+  assert.ok(onionSub, 'Expected Frühlingszwiebeln to be substituted with Zwiebel/Knoblauch from pantry');
+  assert.match(onionSub.substituteWith || '', /Zwiebel|Knoblauch/i);
+
+  const pastaRecipe = RECIPE_CATALOG.find((r) => r.id === 'rec-tomaten-frischkaese-pasta')!;
+  const noCheeseInventory = initial.inventory.filter(
+    (item) => !/käse|gouda|erdnuss/i.test(item.name)
+  );
+  const pastaAnalysis = analyzeRecipeIngredients(
+    pastaRecipe,
+    noCheeseInventory,
+    initial.offers,
+    initial.preferences,
+    TODAY_ISO
+  );
+  const optionalItem = pastaAnalysis.details.find((d) => d.status === 'optional');
+  assert.ok(optionalItem);
+  assert.equal(optionalItem.necessary, false);
+});
+
+test('rankOfferCandidatesForIngredient favors favorite places, verified distances, and fresh offers over stale ones', () => {
+  const offers: WeeklyOffer[] = [
+    {
+      id: 'off-stale',
+      store: 'Aldi',
+      product: 'Räuchertofu Bio',
+      price: 1.49,
+      originalPrice: 2.29,
+      unit: '200 g',
+      basePrice: '7,45 €/kg',
+      validUntil: '2026-11-07',
+      offerCategory: 'Kochen',
+      weekKey: '2026-W45',
+    },
+    {
+      id: 'off-far-stale-dist',
+      store: 'Lidl',
+      product: 'Räuchertofu Classic',
+      price: 1.69,
+      originalPrice: 1.99,
+      unit: '200 g',
+      basePrice: '8,45 €/kg',
+      validUntil: '2026-12-13',
+      offerCategory: 'Kochen',
+      weekKey: '2026-W50',
+    },
+    {
+      id: 'off-fav-fresh',
+      store: 'Rewe',
+      product: 'Räuchertofu Natur',
+      price: 1.79,
+      originalPrice: 2.19,
+      unit: '200 g',
+      basePrice: '8,95 €/kg',
+      validUntil: '2026-12-13',
+      offerCategory: 'Kochen',
+      weekKey: '2026-W50',
+    },
+  ];
+
+  const storePlaces: Record<string, StorePlaceMeta> = {
+    Rewe: { store: 'Rewe', isFavorite: true, distanceKm: 0.6, distanceIsStale: false },
+    Lidl: { store: 'Lidl', isFavorite: false, distanceKm: 1.8, distanceIsStale: true },
+    Aldi: { store: 'Aldi', isFavorite: true, distanceKm: 0.5, distanceIsStale: false },
+  };
+
+  const best = rankOfferCandidatesForIngredient(
+    'Räuchertofu',
+    offers,
+    storePlaces,
+    ['Rewe', 'Lidl', 'Aldi'],
+    TODAY_ISO,
+    7
+  );
+  assert.ok(best);
+  assert.equal(best.offer.id, 'off-fav-fresh');
+  assert.equal(best.isFavoriteStore, true);
+  assert.equal(best.distanceIsStale, false);
+  assert.equal(best.isStaleOffer, false);
+});
+
+test('multi-slot plan syncs to calendar and exports per-slot events with icon metadata and recipe links', () => {
+  const initial = createInitialState();
+  const plan = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 2,
+    planBudgetEur: 25,
+    calendarDays: [],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+
+  const syncedCalendar = applyMealPlanToCalendarDays(plan, []);
+  assert.equal(syncedCalendar.length, 2);
+  assert.equal(syncedCalendar[0].mealSlots?.length, 3);
+
+  const upcoming = buildUpcomingCalendarEvents(syncedCalendar, [], plan, TODAY_ISO, 'all', 20);
+  const firstDayCooks = upcoming.filter((e) => e.dateIso === TODAY_ISO && e.kind === 'cook');
+  assert.equal(firstDayCooks.length, 3);
+  assert.ok(firstDayCooks.every((e) => Boolean(e.slotIconKey) && Boolean(e.slotLabel)));
+  assert.ok(firstDayCooks.some((e) => e.description.includes('https://')));
+
+  const ics = buildScopedIcsContent(syncedCalendar, [], plan, 'cooking_only');
+  assert.match(ics, /Frühstück:/);
+  assert.match(ics, /Mittagessen:/);
+  assert.match(ics, /Abendessen:/);
+});

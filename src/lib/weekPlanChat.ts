@@ -1,6 +1,8 @@
 import { rankRescueRecipes } from './domain';
 import { prepareOptimizedPlanContext, validateProposedPlanDays } from './plannerContext';
+import { DEFAULT_MEAL_SLOTS, DEFAULT_WORK_SCHEDULE } from './plannerLogic';
 import { RECIPE_CATALOG } from './seedData';
+import { generateGuidedMealPlan } from './smartPlanner';
 import type {
   CalendarDayEntry,
   CookedComponent,
@@ -109,6 +111,36 @@ function buildSmartLocalPlanFallback(
         ? mentionedIndices
         : ctx.mealPlan.days.map((_, idx) => idx);
 
+  if (targetIndices.length === ctx.mealPlan.days.length && ctx.mealPlan.days.length >= 3) {
+    const startIso = ctx.mealPlan.days[0]?.dateIso || ctx.todayIso;
+    const generated = generateGuidedMealPlan({
+      startDateIso: startIso,
+      planDaysCount: ctx.mealPlan.days.length,
+      planBudgetEur: ctx.mealPlan.planBudgetEur ?? 45,
+      slotConfigs: ctx.preferences.mealSlots ?? DEFAULT_MEAL_SLOTS,
+      workSchedule: ctx.preferences.workSchedule ?? DEFAULT_WORK_SCHEDULE,
+      calendarDays: ctx.calendarDays,
+      inventory: ctx.inventory,
+      offers: ctx.offers,
+      preferences: ctx.preferences,
+      excludedRules: ctx.excludedRules,
+      cookedComponents: ctx.cookedComponents,
+      todayIso: ctx.todayIso,
+    });
+    return {
+      reply: `Ich habe einen kompletten ${generated.days.length}-Tage-Plan mit Frühstück, Mittag & Abendessen auf Basis deiner Vorräte, Angebote und Lieblingsmärkte erstellt (${generated.estimatedTotalEur.toFixed(2).replace('.', ',')} €).`,
+      followUpChips: [
+        'Entwurf so übernehmen',
+        'Montag & Dienstag noch schneller (< 15 Min)',
+        'Budget enger halten',
+        'Mehr asiatische Gerichte einplanen',
+      ],
+      weekSummary: generated.weekSummary,
+      proposedDays: generated.days,
+      usedLocalFallback: true,
+    };
+  }
+
   const proposedDays: MealPlanDay[] = [];
   let pickCursor = 0;
   for (const idx of targetIndices) {
@@ -124,6 +156,7 @@ function buildSmartLocalPlanFallback(
         storeHint: '',
         usedFromPantry: [],
         buyItems: [],
+        slots: [],
         note: cal.note || 'Auswärts / kein Kochen geplant',
       });
       continue;
@@ -138,6 +171,7 @@ function buildSmartLocalPlanFallback(
     proposedDays.push({
       day: baseDay.day,
       dateIso: baseDay.dateIso,
+      scheduleType: baseDay.scheduleType,
       mealTitle: candidate.title,
       prepTime: candidate.prepTime,
       servings: cal?.servings || ctx.preferences.servings || 1,
@@ -149,6 +183,8 @@ function buildSmartLocalPlanFallback(
       usedFromPantry: candidate.usedIngredients.slice(0, 5),
       buyItems: candidate.missingIngredients.slice(0, 4),
       note: candidate.prepMinutes <= 20 ? 'Schnelle Feierabendküche' : undefined,
+      slots: baseDay.slots,
+      dailyNutrientSummary: baseDay.dailyNutrientSummary,
     });
   }
 
@@ -212,10 +248,22 @@ export async function sendWeekPlanChatMessage(
         history: history.slice(-10).map((m) => ({ role: m.role, text: m.text })),
         context: {
           todayIso: ctx.todayIso,
-          mealPlan: ctx.mealPlan,
+          mealPlan: {
+            weekKey: ctx.mealPlan.weekKey,
+            estimatedTotalEur: ctx.mealPlan.estimatedTotalEur,
+            days: ctx.mealPlan.days.map((d) => ({
+              day: d.day,
+              dateIso: d.dateIso,
+              scheduleType: d.scheduleType,
+              mealTitle: d.mealTitle,
+              slotsSummary: (d.slots ?? []).map((s) => `${s.label}:${s.title}`).join(' | '),
+            })),
+          },
           inventory: optimized.urgentInventory,
           offers: optimized.relevantOffers,
           preScoredIdeas: optimized.preScoredIdeas,
+          enabledSlots: optimized.enabledSlots,
+          favoritePlaces: optimized.favoritePlaces,
           lockedCalendarDays: optimized.lockedCalendarDays,
           preferences: {
             diet: ctx.preferences.diet,
@@ -234,6 +282,7 @@ export async function sendWeekPlanChatMessage(
           calendarDays: ctx.calendarDays.map((c) => ({
             dateIso: c.dateIso,
             dayMode: c.dayMode,
+            dayScheduleType: c.dayScheduleType,
             servings: c.servings,
             skipStorageConsumption: c.skipStorageConsumption,
             plannedTitle: c.plannedTitle,
@@ -284,6 +333,7 @@ export function mergeProposedDaysIntoMealPlan(
       nextDays[targetIdx] = {
         day: existing.day || prop.day,
         dateIso: existing.dateIso || prop.dateIso,
+        scheduleType: prop.scheduleType ?? existing.scheduleType,
         mealTitle: prop.mealTitle ?? '',
         prepTime: prop.prepTime ?? '',
         servings: Math.max(1, Number(prop.servings) || existing.servings || 1),
@@ -292,6 +342,8 @@ export function mergeProposedDaysIntoMealPlan(
         usedFromPantry: Array.isArray(prop.usedFromPantry) ? prop.usedFromPantry : [],
         buyItems: Array.isArray(prop.buyItems) ? prop.buyItems : [],
         note: prop.note,
+        slots: Array.isArray(prop.slots) ? prop.slots : existing.slots,
+        dailyNutrientSummary: prop.dailyNutrientSummary ?? existing.dailyNutrientSummary,
       };
     } else {
       nextDays.push(prop);

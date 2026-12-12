@@ -296,6 +296,99 @@ export interface RecipeIngredient {
   status: 'vorrat' | 'ersetzt' | 'fehlt' | 'optional_weggelassen';
 }
 
+export type MealSlotType = 'breakfast' | 'lunch' | 'dinner' | 'snack' | 'custom';
+export type MealSlotIconKey =
+  | 'sunrise'
+  | 'coffee'
+  | 'sun'
+  | 'utensils'
+  | 'moon'
+  | 'apple'
+  | 'flame'
+  | 'clock';
+export type DayScheduleType = 'workday' | 'free' | 'homeoffice' | 'shift_busy';
+export type ShiftPreset = 'standard' | 'early_shift' | 'late_shift' | 'night_shift' | 'custom';
+
+export interface NutrientProfile {
+  protein: 'low' | 'medium' | 'high';
+  fiberVeggies: 'low' | 'medium' | 'high';
+  carbsEnergy: 'low' | 'medium' | 'high';
+  healthyFats?: boolean;
+  micronutrients: string[];
+  approxKcal?: number;
+}
+
+export interface MealIngredientDetail {
+  name: string;
+  amount: string;
+  status: 'vorrat' | 'ersetzt' | 'fehlt' | 'optional';
+  necessary: boolean;
+  substituteWith?: string;
+  substituteNote?: string;
+  offerMatch?: {
+    store: string;
+    product: string;
+    price: number;
+    isFavoriteStore?: boolean;
+    distanceKm?: number;
+    distanceIsStale?: boolean;
+    isStaleOffer?: boolean;
+  };
+}
+
+export interface MealSlotConfig {
+  id: string;
+  slotType: MealSlotType;
+  label: string;
+  time: string;
+  iconKey: MealSlotIconKey;
+  enabled: boolean;
+  workdayRule: 'simple' | 'quick' | 'normal' | 'batch_reheat';
+  freeDayRule: 'simple' | 'quick' | 'normal' | 'elaborate';
+  maxWorkdayMinutes: number;
+  maxFreeDayMinutes: number;
+}
+
+export interface WorkScheduleConfig {
+  preset: ShiftPreset;
+  /** Keys '1' (Montag) bis '7' (Sonntag). */
+  weekdayTypes: Record<string, DayScheduleType>;
+}
+
+export interface StorePlaceMeta {
+  store: string;
+  isFavorite: boolean;
+  distanceKm?: number;
+  /** True when distance is a placeholder/estimate or older than the freshness threshold. */
+  distanceIsStale: boolean;
+  distanceUpdatedAt?: string;
+  travelNote?: string;
+}
+
+export interface PlannedMealSlot {
+  id: string;
+  slotId: string;
+  slotType: MealSlotType;
+  label: string;
+  time: string;
+  iconKey: MealSlotIconKey;
+  title: string;
+  prepTime: string;
+  prepMinutes: number;
+  servings: number;
+  estimatedCostEur: number;
+  storeHint: string;
+  whyGoodForSlot: string;
+  usedFromPantry: string[];
+  buyItems: string[];
+  ingredientDetails?: MealIngredientDetail[];
+  steps?: string[];
+  sourceTitle?: string;
+  sourceUrl?: string;
+  nutrients?: NutrientProfile;
+  isQuickAdd?: boolean;
+}
+
 export interface RecipeCard {
   id: string;
   title: string;
@@ -308,6 +401,10 @@ export interface RecipeCard {
   spiceLevel?: SpiceLevel;
   difficulty?: 'einfach' | 'mittel' | 'anspruchsvoll';
   tags?: string[];
+  mealTypes?: MealSlotType[];
+  isQuickSnack?: boolean;
+  nutrients?: NutrientProfile;
+  whyGoodHint?: string;
   requiredEquipment: string[];
   estimatedExtraCostEur: number;
   summary: string;
@@ -345,6 +442,14 @@ export interface CookedRecipeLog {
   deductedItems: string[];
 }
 
+export interface DailyNutrientSummary {
+  proteinScore: number;
+  veggieScore: number;
+  energyScore: number;
+  missingCoveredByDinner: string[];
+  summaryText: string;
+}
+
 export interface MealPlanDay {
   day: string;
   dateIso: string;
@@ -356,6 +461,9 @@ export interface MealPlanDay {
   usedFromPantry: string[];
   buyItems: string[];
   note?: string;
+  scheduleType?: DayScheduleType;
+  slots?: PlannedMealSlot[];
+  dailyNutrientSummary?: DailyNutrientSummary;
 }
 
 export interface MealPlan {
@@ -364,6 +472,11 @@ export interface MealPlan {
   detourRecommendation: string;
   estimatedTotalEur: number;
   days: MealPlanDay[];
+  planDaysCount?: number;
+  planBudgetEur?: number;
+  slotConfigs?: MealSlotConfig[];
+  generatedAt?: string;
+  usedOfferCount?: number;
 }
 
 export interface MealPlanChatMessage {
@@ -539,6 +652,7 @@ export type ServingsMode = 'cook_fresh_for_n' | 'use_prepped_for_n';
 export interface CalendarDayEntry {
   dateIso: string;
   dayMode: CalendarDayMode;
+  dayScheduleType?: DayScheduleType;
   servings: number;
   servingsMode: ServingsMode;
   /** True when the user does not want stored food consumed or cooked on this date. */
@@ -547,6 +661,7 @@ export interface CalendarDayEntry {
   componentId?: string;
   freshBase?: string;
   cookTime?: string;
+  mealSlots?: PlannedMealSlot[];
   hasShopping?: boolean;
   shoppingStore?: string;
   shoppingTime?: string;
@@ -816,6 +931,11 @@ export interface UserPreferences {
   recipeModel: string;
   visionModel: string;
   display?: DisplayPreferences;
+  mealSlots?: MealSlotConfig[];
+  workSchedule?: WorkScheduleConfig;
+  storePlaces?: Record<string, StorePlaceMeta>;
+  offersStaleAfterDays?: number;
+  defaultPlanDays?: number;
 }
 
 export interface QueueJobNotice {

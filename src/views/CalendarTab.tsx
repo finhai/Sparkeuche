@@ -23,6 +23,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { MealSlotIconBadge } from '../components/MealSlotIcon';
 import { QrCodeBox } from '../components/QrCodeBox';
 import { SubTabBar } from '../components/SubTabBar';
 import {
@@ -41,10 +42,13 @@ import {
   calculateRequiredContainers,
   collectThawReminders,
   COMPONENT_KIND_DEFAULTS,
+  DAY_SCHEDULE_LABELS,
   DEFAULT_CONTAINERS,
   DEFAULT_STOCK_UP_STRATEGY,
   DEFAULT_STORAGE_PROFILE,
+  DEFAULT_WORK_SCHEDULE,
   getDayModeMeta,
+  resolveDayScheduleType,
   startOfWeekIso,
   STORAGE_TIER_LABELS,
   summarizeContainerUsage,
@@ -56,7 +60,9 @@ import type {
   ComponentKind,
   ComponentStorage,
   CookedComponent,
+  DayScheduleType,
   MealPlan,
+  PlannedMealSlot,
   ServingsMode,
   UserPreferences,
   WeeklyOffer,
@@ -577,10 +583,21 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   const isOff = Boolean(entry?.skipStorageConsumption);
                   const hasShop = Boolean(entry?.hasShopping || entry?.dayMode === 'shopping');
                   const hasThaw = thawDates.has(iso);
+                  const daySlots: PlannedMealSlot[] = !isOff
+                    ? (entry?.mealSlots?.length ? entry.mealSlots : (plan?.slots ?? []))
+                    : [];
+                  const mainSlot =
+                    daySlots.find((s) => s.slotId === 'dinner') ?? daySlots[daySlots.length - 1];
+                  const scheduleType =
+                    entry?.dayScheduleType ??
+                    plan?.scheduleType ??
+                    resolveDayScheduleType(iso, preferences.workSchedule ?? DEFAULT_WORK_SCHEDULE);
                   const headline = isOff
                     ? meta?.shortLabel ?? 'Kein Kochen'
                     : entry?.plannedTitle ||
-                      (comp ? `${comp.name}${entry?.freshBase ? ` + ${entry.freshBase}` : ''}` : plan?.mealTitle || '');
+                      (comp
+                        ? `${comp.name}${entry?.freshBase ? ` + ${entry.freshBase}` : ''}`
+                        : mainSlot?.title || plan?.mealTitle || '');
                   const showServings = Boolean(!isOff && entry && entry.servings !== defaultServings);
 
                   return (
@@ -588,7 +605,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       key={iso}
                       type="button"
                       onClick={() => setSelectedDate(iso)}
-                      className={`flex min-h-[88px] flex-col justify-between rounded-lg border p-2 text-left transition-colors ${
+                      className={`flex min-h-[94px] flex-col justify-between rounded-lg border p-2 text-left transition-colors ${
                         isSelected
                           ? 'border-[#C94B82] bg-[#6D214F]/30'
                           : isToday
@@ -602,8 +619,21 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                         <span className={isToday ? 'font-semibold text-[#DE6B9C]' : 'text-[#CFC1CB]'}>
                           {iso.slice(8, 10)}.{iso.slice(5, 7)}.
                         </span>
-                        {showServings && (
-                          <span className="font-medium text-[#E4B45C]">{entry?.servings} P.</span>
+                        {daySlots.length > 0 ? (
+                          <span className="inline-flex items-center gap-0.5">
+                            {daySlots.slice(0, 4).map((slot) => (
+                              <MealSlotIconBadge
+                                key={slot.id}
+                                iconKey={slot.iconKey}
+                                size="xs"
+                                title={`${slot.label} (${slot.time}): ${slot.title}`}
+                              />
+                            ))}
+                          </span>
+                        ) : (
+                          showServings && (
+                            <span className="font-medium text-[#E4B45C]">{entry?.servings} P.</span>
+                          )
                         )}
                       </div>
 
@@ -612,6 +642,9 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px]">
+                        {scheduleType !== 'workday' && !isOff && (
+                          <span className="text-[#6EC494]">{DAY_SCHEDULE_LABELS[scheduleType].short}</span>
+                        )}
                         {meta && entry && entry.dayMode !== 'normal' && (
                           <span className={`font-medium ${meta.toneClass}`}>{meta.shortLabel}</span>
                         )}
@@ -672,6 +705,95 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
               </div>
               <p className="text-[11px] text-[#A896A3]">{getDayModeMeta(draft.dayMode).hint}</p>
             </div>
+
+            {!draft.skipStorageConsumption && (
+              <div className="space-y-1.5">
+                <span className="text-xs font-medium text-[#CFC1CB]">Arbeits-/Zeit-Rhythmus</span>
+                <div className="grid grid-cols-4 gap-1">
+                  {(['workday', 'homeoffice', 'free', 'shift_busy'] as DayScheduleType[]).map((st) => {
+                    const effectiveSt =
+                      draft.dayScheduleType ??
+                      selectedPlanDay?.scheduleType ??
+                      resolveDayScheduleType(selectedDate, preferences.workSchedule ?? DEFAULT_WORK_SCHEDULE);
+                    const active = effectiveSt === st;
+                    return (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => setDraft((p) => ({ ...p, dayScheduleType: st }))}
+                        className={`rounded-md border px-2 py-1.5 text-[11px] font-medium transition-colors ${
+                          active
+                            ? 'border-[#6EC494]/60 bg-[#6EC494]/15 text-[#6EC494]'
+                            : 'border-[#F5EFF3]/10 bg-[#161119] text-[#A896A3] hover:text-[#F5EFF3]'
+                        }`}
+                      >
+                        {DAY_SCHEDULE_LABELS[st].short}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {!draft.skipStorageConsumption &&
+              ((draft.mealSlots && draft.mealSlots.length > 0) || (selectedPlanDay?.slots && selectedPlanDay.slots.length > 0)) && (
+                <div className="space-y-1.5 rounded-lg border border-[#F5EFF3]/10 bg-[#161119] p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-[#F5EFF3]">
+                      Essenszeiten für diesen Tag
+                    </span>
+                    <span className="text-[10px] text-[#A896A3]">
+                      {(draft.mealSlots?.length ? draft.mealSlots : selectedPlanDay?.slots ?? []).length} Slots
+                    </span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {(draft.mealSlots?.length ? draft.mealSlots : selectedPlanDay?.slots ?? []).map((slot) => (
+                      <div
+                        key={slot.id}
+                        className="flex items-start justify-between gap-2 rounded-md border border-[#F5EFF3]/8 bg-[#120F14] px-2.5 py-2"
+                      >
+                        <div className="flex items-start gap-2 min-w-0">
+                          <MealSlotIconBadge iconKey={slot.iconKey} size="sm" />
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-medium text-[#F5EFF3] truncate">
+                              {slot.label} · {slot.time} — {slot.title}
+                            </p>
+                            {slot.whyGoodForSlot && (
+                              <p className="text-[10px] text-[#A896A3] line-clamp-2">{slot.whyGoodForSlot}</p>
+                            )}
+                            {slot.sourceUrl && (
+                              <a
+                                href={slot.sourceUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-[10px] text-[#DE6B9C] hover:underline mt-0.5"
+                              >
+                                <ExternalLink className="h-2.5 w-2.5" />
+                                {slot.sourceTitle || 'Originalrezept'}
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                        {draft.mealSlots?.length ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraft((p) => ({
+                                ...p,
+                                mealSlots: (p.mealSlots ?? []).filter((s) => s.id !== slot.id),
+                              }))
+                            }
+                            aria-label={`${slot.title} entfernen`}
+                            className="p-1 text-[#A896A3] hover:text-[#E66A6A] shrink-0"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
             <label className="flex cursor-pointer items-center gap-2.5 text-xs text-[#F5EFF3]">
               <input
@@ -1417,12 +1539,17 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                 <div className="max-h-44 overflow-y-auto divide-y divide-[#F5EFF3]/8 pr-1">
                   {upcomingEvents.map((ev) => (
                     <div key={ev.id} className="py-2 flex items-center justify-between gap-3">
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs font-medium text-[#F5EFF3] truncate">{ev.title}</p>
-                        <p className="text-[11px] text-[#A896A3] tabular-nums">
-                          {formatShortGermanDate(ev.dateIso)}
-                          {ev.allDay ? ' · Ganztägig' : ` · ${ev.startTime} Uhr`}
-                        </p>
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        {ev.slotIconKey && (
+                          <MealSlotIconBadge iconKey={ev.slotIconKey} size="xs" title={ev.slotLabel} />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-medium text-[#F5EFF3] truncate">{ev.title}</p>
+                          <p className="text-[11px] text-[#A896A3] tabular-nums">
+                            {formatShortGermanDate(ev.dateIso)}
+                            {ev.allDay ? ' · Ganztägig' : ` · ${ev.startTime} Uhr`}
+                          </p>
+                        </div>
                       </div>
                       <a
                         href={buildGoogleCalendarEventUrl(ev)}

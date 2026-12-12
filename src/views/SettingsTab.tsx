@@ -19,6 +19,7 @@ import {
   ShieldCheck,
   Smartphone,
   Sparkles,
+  Star,
   Store,
   Trash2,
   Upload,
@@ -81,6 +82,7 @@ import {
   DEFAULT_STORAGE_PROFILE,
   STORAGE_TIER_LABELS,
 } from '../lib/plannerLogic';
+import { getStorePlaceMeta } from '../lib/smartPlanner';
 import type {
   AldiRegion,
   ApplianceProfile,
@@ -1530,6 +1532,136 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               Markt hinzufügen
             </button>
           </form>
+
+          {/* Favorite places, distance & staleness tracker settings */}
+          <div className="space-y-3 pt-3 border-t border-[#F5EFF3]/[0.08]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5">
+                  <Star className="w-3.5 h-3.5 text-[#E4B45C]" />
+                  Lieblingsorte, Entfernung &amp; Distanz-Aktualität
+                </p>
+                <p className="text-[11px] text-[#A896A3]">
+                  Favoriten werden im Wochenplan bevorzugt. Veraltete Distanzen (Schätzung) können später automatisch per GPS/Tracking aktualisiert werden.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <label className="inline-flex items-center gap-1.5 text-[#CFC1CB]">
+                  <span>Angebote veraltet ab:</span>
+                  <select
+                    value={preferences.offersStaleAfterDays ?? 7}
+                    onChange={(e) => onUpdatePreferences({ offersStaleAfterDays: Number(e.target.value) })}
+                    className="h-7 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+                  >
+                    <option value={5}>5 Tage</option>
+                    <option value={7}>7 Tage</option>
+                    <option value={10}>10 Tage</option>
+                    <option value={14}>14 Tage</option>
+                  </select>
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-[#CFC1CB]">
+                  <span>Plan-Horizont:</span>
+                  <select
+                    value={preferences.defaultPlanDays ?? 7}
+                    onChange={(e) => onUpdatePreferences({ defaultPlanDays: Number(e.target.value) })}
+                    className="h-7 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+                  >
+                    <option value={3}>3 Tage</option>
+                    <option value={5}>5 Tage</option>
+                    <option value={7}>7 Tage</option>
+                    <option value={10}>10 Tage</option>
+                    <option value={14}>14 Tage</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              {preferences.selectedStores.map((storeName) => {
+                const place = getStorePlaceMeta(storeName, preferences.storePlaces);
+                const updatePlace = (patch: Partial<typeof place>) => {
+                  const currentPlaces = preferences.storePlaces ?? {};
+                  onUpdatePreferences({
+                    storePlaces: {
+                      ...currentPlaces,
+                      [storeName]: {
+                        ...place,
+                        ...patch,
+                        store: storeName,
+                      },
+                    },
+                  });
+                };
+                return (
+                  <div
+                    key={storeName}
+                    className={`rounded-lg border p-2.5 space-y-2 text-xs ${
+                      place.isFavorite
+                        ? 'border-[#E4B45C]/45 bg-[#241B28]'
+                        : 'border-[#F5EFF3]/10 bg-[#18121B]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-[#F5EFF3] truncate">{storeName}</span>
+                      <button
+                        type="button"
+                        onClick={() => updatePlace({ isFavorite: !place.isFavorite })}
+                        aria-pressed={place.isFavorite}
+                        className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium cursor-pointer ${
+                          place.isFavorite
+                            ? 'bg-[#E4B45C]/15 text-[#E4B45C]'
+                            : 'bg-[#120F14] text-[#A896A3] hover:text-[#F5EFF3]'
+                        }`}
+                      >
+                        <Star className={`w-3 h-3 ${place.isFavorite ? 'fill-[#E4B45C]' : ''}`} />
+                        {place.isFavorite ? 'Favorit' : 'Normal'}
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-1.5 text-[11px] text-[#CFC1CB]">
+                        <span>Distanz:</span>
+                        <input
+                          type="number"
+                          min={0.1}
+                          max={50}
+                          step={0.1}
+                          value={place.distanceKm ?? ''}
+                          placeholder="km"
+                          onChange={(e) => {
+                            const val = e.target.value ? Number(e.target.value) : undefined;
+                            updatePlace({
+                              distanceKm: val,
+                              distanceIsStale: false,
+                              distanceUpdatedAt: new Date().toISOString().slice(0, 10),
+                            });
+                          }}
+                          className="w-16 h-7 rounded bg-[#120F14] border border-[#F5EFF3]/12 px-1.5 text-xs text-[#F5EFF3] tabular-nums"
+                        />
+                        <span>km</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updatePlace({
+                            distanceIsStale: !place.distanceIsStale,
+                            distanceUpdatedAt: new Date().toISOString().slice(0, 10),
+                          })
+                        }
+                        title={place.distanceUpdatedAt ? `Stand: ${place.distanceUpdatedAt}` : 'Distanzstatus umschalten'}
+                        className={`rounded px-2 py-0.5 text-[10px] font-medium border cursor-pointer ${
+                          place.distanceIsStale
+                            ? 'border-[#E4B45C]/40 bg-[#E4B45C]/10 text-[#E4B45C]'
+                            : 'border-[#6EC494]/40 bg-[#6EC494]/10 text-[#6EC494]'
+                        }`}
+                      >
+                        {place.distanceIsStale ? 'Schätzung / alt' : 'Bestätigt'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </div>
         </section>
       )}

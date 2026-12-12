@@ -98,6 +98,8 @@ interface PlanChatRequestBody {
       dayMode?: string;
       reason?: string;
     }>;
+    enabledSlots?: Array<{ label?: string; time?: string; slotType?: string }>;
+    favoritePlaces?: Array<{ store?: string; distanceKm?: number; distanceIsStale?: boolean }>;
   };
 }
 
@@ -386,7 +388,7 @@ async function createServer() {
       '- Wenn du konkrete Gerichte oder Tagesänderungen vorschlägst, liefere sie sauber strukturiert in `proposedDays` (mit exakt denselben `day`- und `dateIso`-Werten aus dem Kontext). Du kannst nur 1–3 geänderte Tage ODER alle 7 Tage liefern.',
       '- Priorisiere zuerst bald ablaufende (`Kritisch (1-2 Tage)`, `Bald (diese Woche)`) und bereits angebrochene Vorräte, sowie vorhandene `cookedComponents` (Vorgekochtes).',
       '- Beachte streng: Ernährungsform, Abneigungen (`dislikes`), ausgeschlossene Zutaten (`excludedItems`), gesperrte Kalendertage (`gesperrteKalendertage` -> immer `mealTitle: ""`, `note: "Auswärts / Abwesend"`) und verfügbare Zeit (`maxPrepMinutes`).',
-      '- Nutze bevorzugt die bereits vorgefilterten `relevanteAngebote` und `vorgescorerRezepte` als kompakte Ideen-Anker, damit dein Vorschlag exakt zu Vorräten und Angeboten passt.',
+      'Nutze bevorzugt die bereits vorgefilterten `relevanteAngebote` (inkl. ★ Favoriten & Entfernung) und `vorgescorerRezepte` als kompakte Ideen-Anker. Beachte `essenszeiten` für kurze Arbeitstags-Mittagessen & nahrhaftes Abendessen.',
       '- Halte `reply` angenehm lesbar (2–5 Sätze oder kurze Aufzählung) und gib 2–4 passende `followUpChips` als schnelle Antworten.',
       '- Antworte ausschließlich als gültiges JSON-Objekt mit den Feldern: reply (string), followUpChips (string[]), optional weekSummary (string), optional proposedDays (Array), optional shoppingSuggestions (Array).',
     ].join('\n');
@@ -394,10 +396,12 @@ async function createServer() {
     const contextPayload = {
       heute: ctx.todayIso || new Date().toISOString().slice(0, 10),
       aktuelleWoche: ctx.mealPlan || {},
-      vorratPriorisiert: (ctx.inventory || []).slice(0, 28),
-      vorgekochteKomponenten: (ctx.cookedComponents || []).slice(0, 10),
-      relevanteAngebote: (ctx.offers || []).slice(0, 14),
+      vorratPriorisiert: (ctx.inventory || []).slice(0, 22),
+      vorgekochteKomponenten: (ctx.cookedComponents || []).slice(0, 8),
+      relevanteAngebote: (ctx.offers || []).slice(0, 12),
       vorgescorerRezepte: (ctx.preScoredIdeas || []).slice(0, 5),
+      essenszeiten: ctx.enabledSlots || [],
+      lieblingsmaerkte: ctx.favoritePlaces || [],
       gesperrteKalendertage: ctx.lockedCalendarDays || [],
       einstellungen: ctx.preferences || {},
       ausgeschlosseneZutaten: ctx.excludedItems || [],

@@ -69,7 +69,15 @@ import {
   REFERENCE_MONTH,
   REFERENCE_TODAY_ISO,
   createInitialState,
+  type QuickSnackPreset,
 } from './lib/seedData';
+import {
+  applyMealPlanToCalendarDays,
+  createQuickMealSlot,
+  generateGuidedMealPlan,
+  getStorePlaceMeta,
+  recomputeDayFromSlots,
+} from './lib/smartPlanner';
 import {
   computeStockMetrics,
   consumeOneUnit,
@@ -87,11 +95,15 @@ import {
   upsertLocalCatalogEntry,
 } from './lib/localCatalog';
 import {
+  buildDefaultStorePlaces,
   DEFAULT_CONTAINERS,
   DEFAULT_LLM_POWER_PROFILE,
+  DEFAULT_MEAL_SLOTS,
   DEFAULT_STOCK_UP_STRATEGY,
   DEFAULT_STORAGE_PROFILE,
+  DEFAULT_WORK_SCHEDULE,
   previewIdentifyAppliance,
+  resolveDayScheduleType,
 } from './lib/plannerLogic';
 import { PhotoEnrichmentContext, PhotoModeContext } from './lib/photoModeContext';
 import {
@@ -132,8 +144,10 @@ import type {
   ExpiryNotificationPreferences,
   InventoryCategory,
   InventoryItem,
+  MealPlan,
   MealPlanChatMessage,
   MealPlanDay,
+  MealSlotConfig,
   MobileStartTab,
   OfferExclusionPreferences,
   OfferFetchReport,
@@ -155,12 +169,14 @@ import type {
   ShoppingPriority,
   StagedScanEntry,
   StapleRule,
+  StorePlaceMeta,
   TabKey,
   TasteSignalType,
   ThemeId,
   UserPreferences,
   ViewMode,
   WeeklyOffer,
+  WorkScheduleConfig,
 } from './lib/types';
 import { AuthScreen } from './views/AuthScreen';
 import { BudgetTab } from './views/BudgetTab';
@@ -457,6 +473,31 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
           ? incoming.preferences.offerExclusions.excludedKeywords
           : (base.preferences.offerExclusions?.excludedKeywords ?? DEFAULT_OFFER_EXCLUSIONS.excludedKeywords),
       },
+      mealSlots:
+        Array.isArray(incoming.preferences?.mealSlots) && incoming.preferences.mealSlots.length > 0
+          ? incoming.preferences.mealSlots
+          : (base.preferences.mealSlots ?? DEFAULT_MEAL_SLOTS.map((s) => ({ ...s }))),
+      workSchedule: {
+        preset: incoming.preferences?.workSchedule?.preset ?? base.preferences.workSchedule?.preset ?? DEFAULT_WORK_SCHEDULE.preset,
+        weekdayTypes: {
+          ...DEFAULT_WORK_SCHEDULE.weekdayTypes,
+          ...(base.preferences.workSchedule?.weekdayTypes ?? {}),
+          ...(incoming.preferences?.workSchedule?.weekdayTypes ?? {}),
+        },
+      },
+      storePlaces: {
+        ...buildDefaultStorePlaces(mergedStores),
+        ...(base.preferences.storePlaces ?? {}),
+        ...(incoming.preferences?.storePlaces ?? {}),
+      },
+      offersStaleAfterDays:
+        typeof incoming.preferences?.offersStaleAfterDays === 'number' && incoming.preferences.offersStaleAfterDays >= 1
+          ? incoming.preferences.offersStaleAfterDays
+          : (base.preferences.offersStaleAfterDays ?? 7),
+      defaultPlanDays:
+        typeof incoming.preferences?.defaultPlanDays === 'number' && incoming.preferences.defaultPlanDays >= 1
+          ? incoming.preferences.defaultPlanDays
+          : (base.preferences.defaultPlanDays ?? 7),
     },
     budgetLimits: {
       ...base.budgetLimits,
@@ -3024,17 +3065,185 @@ export default function App() {
     await runServerMutation(() => api.uploadReceiptText(text, store), { trackBusy: true });
   }
 
+  function handleUpdateStorePlace(store: string, patch: Partial<StorePlaceMeta>) {
+    const curPlaces = stateRef.current.preferences.storePlaces ?? {};
+    const existing = getStorePlaceMeta(store, curPlaces);
+    const nextMeta: StorePlaceMeta = {
+      ...existing,
+      ...patch,
+      store,
+      distanceUpdatedAt:
+        patch.distanceKm !== undefined || patch.distanceIsStale !== undefined
+          ? patch.distanceUpdatedAt ?? todayIso
+          : existing.distanceUpdatedAt,
+    };
+    handleUpdatePreferences({
+      storePlaces: {
+        ...curPlaces,
+        [store]: nextMeta,
+      },
+    });
+  }
+
+  function handleApplyGuidedPlan(
+    nextPlan: MealPlan,
+    options: {
+      syncToCalendar: boolean;
+      mealSlots: MealSlotConfig[];
+      workSchedule: WorkScheduleConfig;
+      defaultPlanDays: number;
+      storePlaces: Record<string, StorePlaceMeta>;
+    }
+  ) {
+    const syncedCalendar = options.syncToCalendar
+      ? applyMealPlanToCalendarDays(nextPlan, stateRef.current.calendarDays)
+      : stateRef.current.calendarDays;
+    setState((prev) => ({
+      ...prev,
+      mealPlan: nextPlan,
+      calendarDays: syncedCalendar,
+      preferences: {
+        ...prev.preferences,
+        mealSlots: options.mealSlots,
+        workSchedule: options.workSchedule,
+        defaultPlanDays: options.defaultPlanDays,
+        storePlaces: options.storePlaces,
+      },
+      replanNotice: `${nextPlan.days.length}-Tage-Plan (${nextPlan.estimatedTotalEur.toFixed(2).replace('.', ',')} €)${options.syncToCalendar ? ' erstellt & in Kalender eingetragen.' : ' erstellt.'}`,
+    }));
+    if (serverMode) {
+      void runServerMutation(async () => {
+        await api.patchPreferences({
+          mealSlots: options.mealSlots,
+          workSchedule: options.workSchedule,
+          defaultPlanDays: options.defaultPlanDays,
+          storePlaces: options.storePlaces,
+        });
+        if (options.syncToCalendar) {
+          const planDates = new Set(nextPlan.days.map((d) => d.dateIso));
+          for (const calDay of syncedCalendar) {
+            if (planDates.has(calDay.dateIso)) {
+              await api.upsertCalendarDay(calDay.dateIso, calDay);
+            }
+          }
+        }
+      }).catch(() => {});
+    }
+  }
+
+  function handleSyncPlanToCalendar() {
+    const synced = applyMealPlanToCalendarDays(stateRef.current.mealPlan, stateRef.current.calendarDays);
+    setState((prev) => ({
+      ...prev,
+      calendarDays: synced,
+      replanNotice: `Alle ${stateRef.current.mealPlan.days.length} Tage mit Icons in den Kalender eingetragen.`,
+    }));
+    if (serverMode) {
+      const planDates = new Set(stateRef.current.mealPlan.days.map((d) => d.dateIso));
+      void runServerMutation(async () => {
+        for (const calDay of synced) {
+          if (planDates.has(calDay.dateIso)) {
+            await api.upsertCalendarDay(calDay.dateIso, calDay);
+          }
+        }
+      }).catch(() => {});
+    }
+  }
+
+  function handleAddQuickMealToDay(
+    dayIndex: number,
+    payload: { preset?: QuickSnackPreset; customTitle?: string; slotId: string }
+  ) {
+    setState((prev) => {
+      const targetDay = prev.mealPlan.days[dayIndex];
+      if (!targetDay) return prev;
+      const configuredSlots =
+        prev.preferences.mealSlots?.length ? prev.preferences.mealSlots : DEFAULT_MEAL_SLOTS;
+      const slotCfg =
+        configuredSlots.find((s) => s.id === payload.slotId) ?? configuredSlots[0] ?? DEFAULT_MEAL_SLOTS[0];
+      const dayScheduleType =
+        targetDay.scheduleType ??
+        resolveDayScheduleType(targetDay.dateIso, prev.preferences.workSchedule ?? DEFAULT_WORK_SCHEDULE);
+      const newSlot = createQuickMealSlot({
+        slotConfig: slotCfg,
+        scheduleType: dayScheduleType,
+        preset: payload.preset,
+        customTitle: payload.customTitle,
+        inventory: prev.inventory,
+        offers: prev.offers,
+        preferences: prev.preferences,
+        todayIso,
+      });
+      const existingSlots = targetDay.slots ?? [];
+      const sameSlotIdx = existingSlots.findIndex((s) => s.slotId === slotCfg.id && s.isQuickAdd);
+      const nextSlots =
+        sameSlotIdx >= 0
+          ? [...existingSlots, { ...newSlot, id: `${newSlot.id}-${existingSlots.length}` }]
+          : [
+              ...existingSlots.filter((s) => s.slotId !== slotCfg.id || slotCfg.id !== 'morning'),
+              newSlot,
+            ];
+      nextSlots.sort((a, b) => a.time.localeCompare(b.time));
+      const updatedDay = recomputeDayFromSlots({ ...targetDay, slots: nextSlots });
+      const nextDays = prev.mealPlan.days.map((d, idx) => (idx === dayIndex ? updatedDay : d));
+      const nextTotal = Math.round(nextDays.reduce((s, d) => s + d.estimatedCostEur, 0) * 100) / 100;
+      const nextPlan: MealPlan = {
+        ...prev.mealPlan,
+        days: nextDays,
+        estimatedTotalEur: nextTotal,
+      };
+      const hasCalEntry = prev.calendarDays.some((c) => c.dateIso === updatedDay.dateIso);
+      const nextCalendarDays = hasCalEntry
+        ? applyMealPlanToCalendarDays(
+            { ...nextPlan, days: [updatedDay] },
+            prev.calendarDays
+          )
+        : prev.calendarDays;
+      return {
+        ...prev,
+        mealPlan: nextPlan,
+        calendarDays: nextCalendarDays,
+        replanNotice: `„${newSlot.title}“ zu ${updatedDay.day} (${slotCfg.label}) hinzugefügt.`,
+      };
+    });
+  }
+
+  function handleRemoveSlotFromDay(dayIndex: number, slotEntryId: string) {
+    setState((prev) => {
+      const targetDay = prev.mealPlan.days[dayIndex];
+      if (!targetDay || !targetDay.slots) return prev;
+      const nextSlots = targetDay.slots.filter((s) => s.id !== slotEntryId);
+      const updatedDay = recomputeDayFromSlots({ ...targetDay, slots: nextSlots });
+      const nextDays = prev.mealPlan.days.map((d, idx) => (idx === dayIndex ? updatedDay : d));
+      const nextTotal = Math.round(nextDays.reduce((s, d) => s + d.estimatedCostEur, 0) * 100) / 100;
+      return {
+        ...prev,
+        mealPlan: { ...prev.mealPlan, days: nextDays, estimatedTotalEur: nextTotal },
+      };
+    });
+  }
+
   function handleReplanWeek() {
     if (serverMode) {
       void runServerMutation(() => api.generateMealPlan(''), { trackBusy: true }).catch(() => {});
       return;
     }
-    pushQueueNotice('7-Tage-Wochenplan', state.preferences.recipeModel, 1000);
+    pushQueueNotice('Smart-Wochenplan', state.preferences.recipeModel, 800);
     setState((prev) => {
-      const rotated = [...prev.mealPlan.days.slice(1), prev.mealPlan.days[0]].map(
-        (d, idx) => ({ ...d, day: prev.mealPlan.days[idx].day, dateIso: prev.mealPlan.days[idx].dateIso })
-      );
-      return { ...prev, mealPlan: { ...prev.mealPlan, days: rotated } };
+      const nextPlan = generateGuidedMealPlan({
+        todayIso,
+        startDateIso: prev.mealPlan.days[0]?.dateIso ?? todayIso,
+        planDaysCount: prev.mealPlan.days.length || prev.preferences.defaultPlanDays || 7,
+        planBudgetEur: prev.mealPlan.planBudgetEur ?? cookingPacing.weeklyTarget,
+        inventory: prev.inventory,
+        offers: prev.offers,
+        preferences: prev.preferences,
+        excludedRules: prev.excludedRules,
+        calendarDays: prev.calendarDays,
+        cookedComponents: prev.cookedComponents,
+        avoidTitles: prev.mealPlan.days.map((d) => d.mealTitle),
+      });
+      return { ...prev, mealPlan: nextPlan };
     });
   }
 
@@ -3406,6 +3615,9 @@ export default function App() {
       onChangePhotoMode={handleChangePhotoMode}
       locationHint={state.preferences.locationHint}
       selectedStores={state.preferences.selectedStores}
+      storePlaces={state.preferences.storePlaces}
+      offersStaleAfterDays={state.preferences.offersStaleAfterDays ?? 7}
+      onUpdateStorePlace={handleUpdateStorePlace}
       includeSnacks={state.preferences.includeSnacksInOffers}
       includeNonFood={state.preferences.includeNonFoodInOffers}
       offerExclusions={state.preferences.offerExclusions}
@@ -3476,6 +3688,10 @@ export default function App() {
       shoppingList={state.shoppingList}
       offers={state.offers}
       selectedStores={state.preferences.selectedStores}
+      todayIso={todayIso}
+      inventory={state.inventory}
+      cookedComponents={state.cookedComponents}
+      preferences={state.preferences}
       calendarDays={state.calendarDays}
       onOpenCalendar={() => handleSelectTab('kalender')}
       display={effectiveDisplay}
@@ -3485,6 +3701,11 @@ export default function App() {
       onSwapShoppingOffer={handleSwapShoppingOffer}
       onDismissReplanNotice={() => setState((prev) => ({ ...prev, replanNotice: null }))}
       onReplanWeek={handleReplanWeek}
+      onApplyGuidedPlan={handleApplyGuidedPlan}
+      onSyncPlanToCalendar={handleSyncPlanToCalendar}
+      onAddQuickMealToDay={handleAddQuickMealToDay}
+      onRemoveSlotFromDay={handleRemoveSlotFromDay}
+      onUpdateStorePlace={handleUpdateStorePlace}
       excludedRules={state.excludedRules}
       onAddExclusion={handleAddExclusion}
       onRemoveExclusion={handleDeleteExclusion}
@@ -4204,6 +4425,11 @@ export default function App() {
             onApplyProposedDays={handleApplyProposedWeekPlanDays}
             onReplanWeek={handleReplanWeek}
             onReplanDay={handleReplanDay}
+            onApplyGuidedPlan={handleApplyGuidedPlan}
+            onSyncPlanToCalendar={handleSyncPlanToCalendar}
+            onAddQuickMealToDay={handleAddQuickMealToDay}
+            onRemoveSlotFromDay={handleRemoveSlotFromDay}
+            onUpdateStorePlace={handleUpdateStorePlace}
             onPlanRecipe={handlePlanRecipe}
             onAddExclusion={handleAddExclusion}
             onDeleteExclusion={handleDeleteExclusion}

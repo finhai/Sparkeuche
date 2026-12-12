@@ -14,6 +14,7 @@ import {
   Search,
   ShoppingBasket,
   Sparkles,
+  Star,
   Store,
   Tag,
   Trash2,
@@ -44,7 +45,9 @@ import {
   resolveIngredientIconKey,
   storeMatches,
 } from '../lib/domain';
+import { isOfferStale } from '../lib/plannerLogic';
 import { REFERENCE_TODAY_ISO, REFERENCE_WEEK_KEY } from '../lib/seedData';
+import { getStorePlaceMeta } from '../lib/smartPlanner';
 import { parseUnitComparableSize } from '../lib/stock';
 import type {
   CustomStoreSource,
@@ -59,6 +62,7 @@ import type {
   PhotoMode,
   ShoppingItem,
   SortDirection,
+  StorePlaceMeta,
   WeeklyOffer,
 } from '../lib/types';
 
@@ -116,6 +120,9 @@ interface OffersTabProps {
   onChangePhotoMode?: (mode: PhotoMode) => void;
   locationHint: string;
   selectedStores: string[];
+  storePlaces?: Record<string, StorePlaceMeta>;
+  offersStaleAfterDays?: number;
+  onUpdateStorePlace?: (store: string, patch: Partial<StorePlaceMeta>) => void;
   includeSnacks: boolean;
   includeNonFood: boolean;
   offerExclusions?: OfferExclusionPreferences;
@@ -190,6 +197,9 @@ export const OffersTab: React.FC<OffersTabProps> = ({
   onChangePhotoMode,
   locationHint,
   selectedStores,
+  storePlaces = {},
+  offersStaleAfterDays = 7,
+  onUpdateStorePlace,
   includeSnacks,
   includeNonFood,
   offerExclusions,
@@ -1479,6 +1489,7 @@ export const OffersTab: React.FC<OffersTabProps> = ({
             const count = visibleStoreCounts.get(s) ?? 0;
             const totalCount = totalStoreCounts.get(s) ?? 0;
             const customCfg = customStores.find((cs) => storeMatches(cs.name, s));
+            const place = getStorePlaceMeta(s, storePlaces);
             const emptyMeta = getStoreEmptyBadgeMeta(s, totalCount, count, lastFetchReport, customCfg);
             const tagClass =
               emptyMeta?.tone === 'error'
@@ -1492,12 +1503,21 @@ export const OffersTab: React.FC<OffersTabProps> = ({
                 type="button"
                 onClick={() => setStoreFilter(s)}
                 aria-pressed={storeFilter === s}
-                title={emptyMeta?.explanation}
+                title={
+                  emptyMeta?.explanation ??
+                  `${s}: ${place.distanceKm !== undefined ? `${place.distanceIsStale ? '~' : ''}${place.distanceKm} km` : 'Distanz offen'}`
+                }
                 className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors tabular-nums inline-flex items-center gap-1.5 ${
                   storeFilter === s ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
                 }`}
               >
+                {place.isFavorite && <Star className="w-3 h-3 text-[#E4B45C] fill-[#E4B45C]" />}
                 <span>{s}</span>
+                {place.distanceKm !== undefined && (
+                  <span className={`text-[10px] ${place.distanceIsStale ? 'text-[#E4B45C]' : 'opacity-75'}`}>
+                    {place.distanceIsStale ? `~${place.distanceKm}km` : `${place.distanceKm}km`}
+                  </span>
+                )}
                 {count > 0 ? (
                   <span className="text-[10px] opacity-75">({count})</span>
                 ) : (
@@ -1511,6 +1531,25 @@ export const OffersTab: React.FC<OffersTabProps> = ({
             );
           })}
         </div>
+        {storeFilter !== 'Alle' && onUpdateStorePlace && (
+          (() => {
+            const activePlace = getStorePlaceMeta(storeFilter, storePlaces);
+            return (
+              <button
+                type="button"
+                onClick={() => onUpdateStorePlace(storeFilter, { isFavorite: !activePlace.isFavorite })}
+                className={`h-7 px-2.5 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                  activePlace.isFavorite
+                    ? 'bg-[#E4B45C]/15 border-[#E4B45C]/45 text-[#E4B45C]'
+                    : 'bg-[#1D1620] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                }`}
+              >
+                <Star className={`w-3 h-3 ${activePlace.isFavorite ? 'fill-[#E4B45C]' : ''}`} />
+                {activePlace.isFavorite ? 'Lieblingsmarkt' : 'Als Favorit markieren'}
+              </button>
+            );
+          })()
+        )}
       </div>
 
       {/* Search, Category & Sort */}
@@ -1862,6 +1901,8 @@ export const OffersTab: React.FC<OffersTabProps> = ({
             const discountPct = computeDiscountPercent(offer.price, offer.originalPrice);
             const iconKey = offer.iconKey || resolveIngredientIconKey(offer.product);
             const nonFood = isNonFoodOfferCategory(offer.offerCategory);
+            const offerStale = isOfferStale(offer, todayIso, offersStaleAfterDays);
+            const offerPlace = getStorePlaceMeta(offer.store, storePlaces);
             const pkgLabel = vis.showPackaging
               ? getPackagingLabel(detectContainerKind(`${offer.product} ${offer.unit}`, true))
               : '';
@@ -1894,9 +1935,20 @@ export const OffersTab: React.FC<OffersTabProps> = ({
                           {offer.saleLabel}
                         </span>
                       )}
+                      {offerStale && (
+                        <span className="text-[10px] font-medium text-[#E4B45C] bg-[#E4B45C]/12 border border-[#E4B45C]/30 rounded px-1.5 py-0.5 shrink-0">
+                          Älteres Angebot
+                        </span>
+                      )}
                     </div>
                     <p className="text-xs text-[#A896A3] mt-0.5 tabular-nums truncate">
-                      <span className="text-[#CFC1CB]">{offer.store}</span>
+                      <span className="text-[#CFC1CB]">
+                        {offerPlace.isFavorite ? '★ ' : ''}
+                        {offer.store}
+                        {offerPlace.distanceKm !== undefined
+                          ? ` (${offerPlace.distanceIsStale ? '~' : ''}${offerPlace.distanceKm} km)`
+                          : ''}
+                      </span>
                       {offer.unit ? ` · ${offer.unit}` : ''}
                       {pkgLabel ? ` · ${pkgLabel}` : ''}
                       {vis.showCategory && (

@@ -7,13 +7,19 @@ import type {
   ComponentStorage,
   CookedComponent,
   CookingRhythm,
+  DayScheduleType,
   LlmPowerProfile,
   MealPlan,
+  MealSlotConfig,
+  MealSlotIconKey,
+  ShiftPreset,
   StockUpStrategy,
   StorageContainer,
   StorageProfile,
   StorageTier,
+  StorePlaceMeta,
   WeeklyOffer,
+  WorkScheduleConfig,
 } from './types';
 
 export const DEFAULT_CONTAINERS: StorageContainer[] = [
@@ -51,6 +57,213 @@ export const DEFAULT_LLM_POWER_PROFILE: LlmPowerProfile = {
   maxPromptTokens: 4800,
   batchSameModel: true,
 };
+
+
+export const MEAL_SLOT_ICON_OPTIONS: Array<{ key: MealSlotIconKey; label: string }> = [
+  { key: 'sunrise', label: 'Morgen / Aufstehen' },
+  { key: 'coffee', label: 'Kaffee / Frühstück' },
+  { key: 'sun', label: 'Mittag / Sonne' },
+  { key: 'utensils', label: 'Abendessen / Besteck' },
+  { key: 'moon', label: 'Spät / Nachtschicht' },
+  { key: 'apple', label: 'Snack / Obst' },
+  { key: 'flame', label: 'Warm / Schnell' },
+  { key: 'clock', label: 'Feste Essenszeit' },
+];
+
+export const DEFAULT_MEAL_SLOTS: MealSlotConfig[] = [
+  {
+    id: 'breakfast',
+    slotType: 'breakfast',
+    label: 'Frühstück',
+    time: '07:30',
+    iconKey: 'coffee',
+    enabled: true,
+    workdayRule: 'simple',
+    freeDayRule: 'normal',
+    maxWorkdayMinutes: 8,
+    maxFreeDayMinutes: 20,
+  },
+  {
+    id: 'lunch',
+    slotType: 'lunch',
+    label: 'Mittagessen',
+    time: '12:30',
+    iconKey: 'sun',
+    enabled: true,
+    workdayRule: 'quick',
+    freeDayRule: 'elaborate',
+    maxWorkdayMinutes: 15,
+    maxFreeDayMinutes: 40,
+  },
+  {
+    id: 'dinner',
+    slotType: 'dinner',
+    label: 'Abendessen',
+    time: '18:30',
+    iconKey: 'utensils',
+    enabled: true,
+    workdayRule: 'normal',
+    freeDayRule: 'elaborate',
+    maxWorkdayMinutes: 35,
+    maxFreeDayMinutes: 55,
+  },
+];
+
+export const SHIFT_PRESET_META: Array<{
+  preset: ShiftPreset;
+  label: string;
+  hint: string;
+}> = [
+  {
+    preset: 'standard',
+    label: 'Standard (Mo–Fr Arbeit)',
+    hint: 'Mo–Fr Arbeitstag (mittags schnell), Sa–So frei (mehr Zeit zum Kochen).',
+  },
+  {
+    preset: 'early_shift',
+    label: 'Frühschicht',
+    hint: 'Frühstück sehr kurz (≤ 5 Min.), Nachmittag/Abend normal kochen.',
+  },
+  {
+    preset: 'late_shift',
+    label: 'Spätschicht',
+    hint: 'Entspannter Vormittag/Mittag, abends schnell oder Meal-Prep aufwärmen.',
+  },
+  {
+    preset: 'night_shift',
+    label: 'Nachtschicht',
+    hint: 'Kompakte warme Mahlzeiten zu verschobenen Zeiten.',
+  },
+  {
+    preset: 'custom',
+    label: 'Individuell',
+    hint: 'Wochentage einzeln zwischen Arbeit, Homeoffice, Schicht & Frei festlegen.',
+  },
+];
+
+export function buildWorkScheduleForPreset(preset: ShiftPreset): WorkScheduleConfig {
+  switch (preset) {
+    case 'early_shift':
+      return {
+        preset,
+        weekdayTypes: {
+          '1': 'shift_busy',
+          '2': 'shift_busy',
+          '3': 'shift_busy',
+          '4': 'shift_busy',
+          '5': 'shift_busy',
+          '6': 'free',
+          '7': 'free',
+        },
+      };
+    case 'late_shift':
+      return {
+        preset,
+        weekdayTypes: {
+          '1': 'shift_busy',
+          '2': 'shift_busy',
+          '3': 'shift_busy',
+          '4': 'shift_busy',
+          '5': 'workday',
+          '6': 'free',
+          '7': 'free',
+        },
+      };
+    case 'night_shift':
+      return {
+        preset,
+        weekdayTypes: {
+          '1': 'shift_busy',
+          '2': 'shift_busy',
+          '3': 'shift_busy',
+          '4': 'shift_busy',
+          '5': 'free',
+          '6': 'free',
+          '7': 'shift_busy',
+        },
+      };
+    case 'custom':
+    case 'standard':
+    default:
+      return {
+        preset,
+        weekdayTypes: {
+          '1': 'workday',
+          '2': 'workday',
+          '3': 'workday',
+          '4': 'workday',
+          '5': 'workday',
+          '6': 'free',
+          '7': 'free',
+        },
+      };
+  }
+}
+
+export const DEFAULT_WORK_SCHEDULE: WorkScheduleConfig = buildWorkScheduleForPreset('standard');
+
+export const DAY_SCHEDULE_LABELS: Record<DayScheduleType, { label: string; short: string }> = {
+  workday: { label: 'Arbeitstag', short: 'Arbeit' },
+  free: { label: 'Frei / Wochenende', short: 'Frei' },
+  homeoffice: { label: 'Homeoffice', short: 'Homeoffice' },
+  shift_busy: { label: 'Schicht / Wenig Zeit', short: 'Schicht' },
+};
+
+export function getIsoWeekdayKey(dateIso: string): string {
+  const dt = new Date(`${dateIso.slice(0, 10)}T12:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return '1';
+  const jsDay = dt.getUTCDay(); // 0=Sun..6=Sat
+  return String(jsDay === 0 ? 7 : jsDay);
+}
+
+export function resolveDayScheduleType(
+  dateIso: string,
+  schedule?: WorkScheduleConfig,
+  calendarOverride?: DayScheduleType
+): DayScheduleType {
+  if (calendarOverride) return calendarOverride;
+  const key = getIsoWeekdayKey(dateIso);
+  const fromSchedule = schedule?.weekdayTypes?.[key];
+  if (fromSchedule) return fromSchedule;
+  return key === '6' || key === '7' ? 'free' : 'workday';
+}
+
+export function buildDefaultStorePlaces(stores: string[]): Record<string, StorePlaceMeta> {
+  const presets: Record<string, { km: number; fav: boolean }> = {
+    Penny: { km: 0.9, fav: true },
+    'Aldi Süd': { km: 1.4, fav: true },
+    Rewe: { km: 1.1, fav: true },
+    Lidl: { km: 2.3, fav: false },
+    Edeka: { km: 1.8, fav: false },
+    Kaufland: { km: 4.5, fav: false },
+    dm: { km: 1.2, fav: false },
+    'Go Asia': { km: 8.2, fav: false },
+  };
+  const out: Record<string, StorePlaceMeta> = {};
+  for (const store of stores) {
+    const p = presets[store];
+    out[store] = {
+      store,
+      isFavorite: p?.fav ?? false,
+      distanceKm: p?.km ?? 2.5,
+      // Stale by default until user verifies or GPS/route tracking updates it
+      distanceIsStale: true,
+    };
+  }
+  return out;
+}
+
+export function isOfferStale(offer: WeeklyOffer, todayIso: string, staleAfterDays = 7): boolean {
+  if (offer.validUntil && /^\d{4}-\d{2}-\d{2}$/.test(offer.validUntil)) {
+    if (offer.validUntil < todayIso) return true;
+    // Also mark far-older offers as stale if validFrom is much older than staleAfterDays
+    if (offer.validFrom && /^\d{4}-\d{2}-\d{2}$/.test(offer.validFrom)) {
+      const ageMs = Date.parse(`${todayIso}T00:00:00Z`) - Date.parse(`${offer.validFrom}T00:00:00Z`);
+      if (Number.isFinite(ageMs) && ageMs > staleAfterDays * 86_400_000) return true;
+    }
+  }
+  return false;
+}
 
 export const CONTAINER_PRESETS: Array<{ label: string; volumeMl: number }> = [
   { label: 'Kleine Soßenbox (250 ml)', volumeMl: 250 },
@@ -513,40 +726,69 @@ export function buildIcsCalendar(
     }
 
     const comp = entry?.componentId ? compById.get(entry.componentId) : undefined;
-    const title =
-      entry?.plannedTitle ||
-      (comp ? `${comp.name}${entry?.freshBase ? ` + ${entry.freshBase}` : ''}` : planDay?.mealTitle || '');
-    if (title) {
-      const mode = entry?.dayMode ?? 'normal';
-      const prefix =
-        mode === 'batch'
-          ? 'Batch kochen: '
-          : mode === 'quick_reheat'
-            ? 'Aufwärmen: '
-            : mode === 'guests'
-              ? `Kochen (${entry?.servings ?? 2} P.): `
-              : 'Kochen: ';
-      const duration = mode === 'batch' ? 60 : mode === 'quick_reheat' ? 15 : 30;
-      const [h, m] = parseClockTime(entry?.cookTime, 18);
-      const descParts: string[] = [];
-      if (entry) descParts.push(`${entry.servings} ${entry.servings === 1 ? 'Person' : 'Personen'}`);
-      if (comp) {
-        descParts.push(
-          `Aus ${comp.storage === 'freezer' ? 'Gefrierfach' : 'Kühlschrank'} (${comp.containerVolumeMl} ml Dose)`
+    const daySlots = entry?.mealSlots?.length ? entry.mealSlots : (planDay?.slots ?? []);
+    const hasEntrySlots = Boolean(entry?.mealSlots && entry.mealSlots.length > 0);
+    if (daySlots.length > 0 && !comp && (hasEntrySlots || !entry?.plannedTitle)) {
+      for (const slot of daySlots) {
+        const slotKey = (slot.slotId || slot.id || 'slot').replace(/[^a-zA-Z0-9_-]/g, '');
+        const [sh, sm] = parseClockTime(slot.time, slot.slotId === 'morning' ? 8 : slot.slotId === 'midday' ? 12 : 18);
+        const slotDur = Math.max(10, slot.prepMinutes || 20);
+        const slotDesc: string[] = [];
+        if (slot.whyGoodForSlot) slotDesc.push(slot.whyGoodForSlot);
+        const subs = (slot.ingredientDetails ?? [])
+          .filter((d) => d.status === 'ersetzt' && d.substituteWith)
+          .map((d) => `${d.substituteWith} statt ${d.name}`);
+        if (subs.length > 0) slotDesc.push(`Ersatz: ${subs.join('; ')}`);
+        if (slot.buyItems?.length) slotDesc.push(`Einkauf: ${slot.buyItems.join(', ')}`);
+        if (slot.sourceUrl) slotDesc.push(`Rezept: ${slot.sourceUrl}`);
+        if (entry?.note) slotDesc.push(entry.note);
+        lines.push(
+          'BEGIN:VEVENT',
+          `UID:sparkueche-meal-${compact}-${slotKey}@local`,
+          `DTSTAMP:${dtStamp}`,
+          `DTSTART:${formatLocalDateTime(dateIso, sh, sm)}`,
+          `DTEND:${formatLocalDateTime(dateIso, sh, sm, slotDur)}`,
+          foldIcsLine(`SUMMARY:${escapeIcsText(`${slot.label}: ${slot.title}`)}`),
+          foldIcsLine(`DESCRIPTION:${escapeIcsText(slotDesc.join(' · ') || 'Geplant mit SparKüche.')}`),
+          'END:VEVENT'
         );
       }
-      if (entry?.freshBase) descParts.push(`Frisch dazu: ${entry.freshBase}`);
-      if (entry?.note) descParts.push(entry.note);
-      lines.push(
-        'BEGIN:VEVENT',
-        `UID:sparkueche-meal-${compact}@local`,
-        `DTSTAMP:${dtStamp}`,
-        `DTSTART:${formatLocalDateTime(dateIso, h, m)}`,
-        `DTEND:${formatLocalDateTime(dateIso, h, m, duration)}`,
-        foldIcsLine(`SUMMARY:${escapeIcsText(`${prefix}${title}`)}`),
-        foldIcsLine(`DESCRIPTION:${escapeIcsText(descParts.join(' · '))}`),
-        'END:VEVENT'
-      );
+    } else {
+      const title =
+        entry?.plannedTitle ||
+        (comp ? `${comp.name}${entry?.freshBase ? ` + ${entry.freshBase}` : ''}` : planDay?.mealTitle || '');
+      if (title) {
+        const mode = entry?.dayMode ?? 'normal';
+        const prefix =
+          mode === 'batch'
+            ? 'Batch kochen: '
+            : mode === 'quick_reheat'
+              ? 'Aufwärmen: '
+              : mode === 'guests'
+                ? `Kochen (${entry?.servings ?? 2} P.): `
+                : 'Kochen: ';
+        const duration = mode === 'batch' ? 60 : mode === 'quick_reheat' ? 15 : 30;
+        const [h, m] = parseClockTime(entry?.cookTime, 18);
+        const descParts: string[] = [];
+        if (entry) descParts.push(`${entry.servings} ${entry.servings === 1 ? 'Person' : 'Personen'}`);
+        if (comp) {
+          descParts.push(
+            `Aus ${comp.storage === 'freezer' ? 'Gefrierfach' : 'Kühlschrank'} (${comp.containerVolumeMl} ml Dose)`
+          );
+        }
+        if (entry?.freshBase) descParts.push(`Frisch dazu: ${entry.freshBase}`);
+        if (entry?.note) descParts.push(entry.note);
+        lines.push(
+          'BEGIN:VEVENT',
+          `UID:sparkueche-meal-${compact}@local`,
+          `DTSTAMP:${dtStamp}`,
+          `DTSTART:${formatLocalDateTime(dateIso, h, m)}`,
+          `DTEND:${formatLocalDateTime(dateIso, h, m, duration)}`,
+          foldIcsLine(`SUMMARY:${escapeIcsText(`${prefix}${title}`)}`),
+          foldIcsLine(`DESCRIPTION:${escapeIcsText(descParts.join(' · '))}`),
+          'END:VEVENT'
+        );
+      }
     }
 
     if (comp && comp.storage === 'freezer' && (entry?.needsThawReminder ?? true)) {
