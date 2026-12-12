@@ -290,7 +290,7 @@ def parse_german_receipt_text(
         re.sub(r"\s+", " ", raw).strip()
         for raw in (raw_text or "").replace("\r", "\n").split("\n")
     ]
-    lines = [l for l in lines if l]
+    lines = [line for line in lines if line]
 
     header_slice = " ".join(lines[:8])
     full_joined = " ".join(lines)
