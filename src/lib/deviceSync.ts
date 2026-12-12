@@ -64,6 +64,56 @@ export interface PairingCodeResult {
   expiresAtMs: number;
 }
 
+export interface EnsureHouseholdResult {
+  groupId: string;
+  groupName: string;
+  ownerUid: string;
+  memberUids: string[];
+  version: number;
+  updatedByDeviceId: string;
+  updatedByName: string;
+  state: Partial<AppState> | null;
+  createdNew: boolean;
+}
+
+export function formatFirebaseSyncError(err: unknown, fallback = 'Synchronisation fehlgeschlagen.'): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  let inner = raw;
+  let path = '';
+  if (raw.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as { error?: string; path?: string };
+      if (parsed.error) inner = parsed.error;
+      if (parsed.path) path = parsed.path;
+    } catch {
+      // Keep raw string
+    }
+  }
+  const low = inner.toLowerCase();
+  if (low.includes('auth/popup-blocked') || low.includes('popup_blocked')) {
+    return 'Anmelde-Popup wurde vom Browser blockiert. Weiterleitung wird genutzt …';
+  }
+  if (low.includes('auth/popup-closed-by-user')) {
+    return 'Google-Anmeldefenster wurde geschlossen, bevor die Anmeldung abgeschlossen war.';
+  }
+  if (low.includes('auth/unauthorized-domain')) {
+    return 'Diese Domain ist in Firebase Auth noch nicht als autorisierte Domain freigegeben.';
+  }
+  if (low.includes('auth/operation-not-supported')) {
+    return 'Popup-Anmeldung wird hier nicht unterstützt — bitte erneut tippen für Weiterleitung.';
+  }
+  if (low.includes('auth/network-request-failed') || low.includes('client is offline') || low.includes('unavailable')) {
+    return 'Keine Verbindung zur Cloud — Änderungen bleiben lokal gespeichert und werden bei Verbindung nachgesendet.';
+  }
+  if (low.includes('permission-denied') || low.includes('missing or insufficient permissions')) {
+    if (path.includes('pairingCodes')) {
+      return 'Kopplungscode ist abgelaufen, ungültig oder gehört zu einer anderen Gruppe.';
+    }
+    return 'Cloud-Berechtigung abgewiesen. Bitte kurz trennen und erneut mit Google anmelden.';
+  }
+  return inner || fallback;
+}
+
 function detectPlatform(): 'desktop' | 'mobile' | 'tablet' {
   if (typeof navigator === 'undefined') return 'desktop';
   const ua = navigator.userAgent.toLowerCase();
@@ -204,12 +254,42 @@ function timestampToMs(ts: unknown): number {
   return 0;
 }
 
+function parseGroupSnapshot(
+  groupId: string,
+  data: Record<string, unknown>,
+  createdNew = false
+): EnsureHouseholdResult {
+  return {
+    groupId,
+    groupName: typeof data.name === 'string' && data.name.trim() ? data.name : 'Mein Haushalt',
+    ownerUid: typeof data.ownerUid === 'string' ? data.ownerUid : '',
+    memberUids: Array.isArray(data.memberUids) ? (data.memberUids as string[]) : [],
+    version: typeof data.version === 'number' && data.version >= 1 ? data.version : 1,
+    updatedByDeviceId: typeof data.updatedByDeviceId === 'string' ? data.updatedByDeviceId : '',
+    updatedByName: typeof data.updatedByName === 'string' ? data.updatedByName : 'Anderes Gerät',
+    state: (data.state && typeof data.state === 'object' ? data.state : null) as Partial<AppState> | null,
+    createdNew,
+  };
+}
+
+export async function fetchHouseholdVersion(groupId: string): Promise<number | null> {
+  try {
+    const snap = await getDoc(doc(db, 'syncGroups', groupId));
+    if (!snap.exists()) return null;
+    const v = snap.data().version;
+    return typeof v === 'number' && v >= 1 ? v : 1;
+  } catch {
+    return null;
+  }
+}
+
 export async function ensureHouseholdForUser(
   user: User,
   currentState: AppState,
   deviceMeta: LocalDeviceMeta
-): Promise<string> {
+): Promise<EnsureHouseholdResult> {
   const profilePath = `userProfiles/${user.uid}`;
+  const displayName = (user.displayName || user.email?.split('@')[0] || 'Haushalt').slice(0, 60);
   let existingGroupId = '';
   try {
     const profileSnap = await getDoc(doc(db, 'userProfiles', user.uid));
@@ -227,27 +307,52 @@ export async function ensureHouseholdForUser(
     try {
       const groupSnap = await getDoc(doc(db, 'syncGroups', existingGroupId));
       if (groupSnap.exists()) {
-        return existingGroupId;
+        const d = groupSnap.data();
+        const members = Array.isArray(d.memberUids) ? (d.memberUids as string[]) : [];
+        if (members.includes(user.uid) || d.ownerUid === user.uid) {
+          return parseGroupSnapshot(existingGroupId, d, false);
+        }
       }
     } catch {
-      // Group may have been deleted/left; recreate cleanly below
+      // Group may have been deleted/left; fall back to personal household cleanly below
     }
   }
 
   const cleanUid = user.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 'user';
   const groupId = `hh_${cleanUid}`;
-  const displayName = (user.displayName || user.email?.split('@')[0] || 'Haushalt').slice(0, 60);
 
+  // Check if personal household already exists before calling setDoc(version: 1)
+  try {
+    const personalSnap = await getDoc(doc(db, 'syncGroups', groupId));
+    if (personalSnap.exists()) {
+      const d = personalSnap.data();
+      try {
+        await setDoc(doc(db, 'userProfiles', user.uid), {
+          uid: user.uid,
+          activeGroupId: groupId,
+          displayName: displayName.slice(0, 80),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, profilePath);
+      }
+      return parseGroupSnapshot(groupId, d, false);
+    }
+  } catch {
+    // Document may not exist yet or unreadable until created below
+  }
+
+  const sanitized = sanitizeStateForFirestore(currentState);
   try {
     await setDoc(doc(db, 'syncGroups', groupId), {
       ownerUid: user.uid,
       name: `${displayName} Haushalt`.slice(0, 80),
       memberUids: [user.uid],
-      state: sanitizeStateForFirestore(currentState),
+      state: sanitized,
       version: 1,
       updatedAt: serverTimestamp(),
       updatedByDeviceId: deviceMeta.deviceId,
-      updatedByName: deviceMeta.name,
+      updatedByName: deviceMeta.name.slice(0, 64) || 'Gerät',
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `syncGroups/${groupId}`);
@@ -264,7 +369,17 @@ export async function ensureHouseholdForUser(
     handleFirestoreError(err, OperationType.WRITE, profilePath);
   }
 
-  return groupId;
+  return {
+    groupId,
+    groupName: `${displayName} Haushalt`.slice(0, 80),
+    ownerUid: user.uid,
+    memberUids: [user.uid],
+    version: 1,
+    updatedByDeviceId: deviceMeta.deviceId,
+    updatedByName: deviceMeta.name.slice(0, 64) || 'Gerät',
+    state: null,
+    createdNew: true,
+  };
 }
 
 export function subscribeHouseholdState(
@@ -479,7 +594,7 @@ export async function generatePairingCode(
 export async function joinHouseholdByPairingCode(
   rawCode: string,
   user: User
-): Promise<{ groupId: string; groupName: string }> {
+): Promise<EnsureHouseholdResult> {
   const code = rawCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
   if (code.length < 6 || code.length > 12) {
     throw new Error('Bitte einen gültigen 6-stelligen Kopplungscode eingeben.');
@@ -527,9 +642,25 @@ export async function joinHouseholdByPairingCode(
     handleFirestoreError(err, OperationType.WRITE, profilePath);
   }
 
+  try {
+    const joinedSnap = await getDoc(doc(db, 'syncGroups', codeData.groupId));
+    if (joinedSnap.exists()) {
+      return parseGroupSnapshot(codeData.groupId, joinedSnap.data(), false);
+    }
+  } catch {
+    // Listener will hydrate immediately afterwards
+  }
+
   return {
     groupId: codeData.groupId,
     groupName: codeData.groupName || 'Haushalt',
+    ownerUid: '',
+    memberUids: [user.uid],
+    version: 1,
+    updatedByDeviceId: '',
+    updatedByName: 'Haushalt',
+    state: null,
+    createdNew: false,
   };
 }
 
@@ -538,7 +669,7 @@ export async function leaveHouseholdGroup(
   user: User,
   currentState: AppState,
   deviceMeta: LocalDeviceMeta
-): Promise<string> {
+): Promise<EnsureHouseholdResult> {
   try {
     await deleteDoc(doc(db, 'syncGroups', groupId, 'devices', deviceMeta.deviceId)).catch(() => {});
     await updateDoc(doc(db, 'syncGroups', groupId), {
@@ -551,17 +682,32 @@ export async function leaveHouseholdGroup(
   const cleanUid = user.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 'user';
   const personalGroupId = `hh_${cleanUid}`;
   const displayName = (user.displayName || user.email?.split('@')[0] || 'Haushalt').slice(0, 60);
+  let nextVersion = 1;
   try {
-    await setDoc(doc(db, 'syncGroups', personalGroupId), {
-      ownerUid: user.uid,
-      name: `${displayName} Haushalt`.slice(0, 80),
-      memberUids: [user.uid],
-      state: sanitizeStateForFirestore(currentState),
-      version: 1,
-      updatedAt: serverTimestamp(),
-      updatedByDeviceId: deviceMeta.deviceId,
-      updatedByName: deviceMeta.name,
-    });
+    const existingSnap = await getDoc(doc(db, 'syncGroups', personalGroupId)).catch(() => null);
+    if (existingSnap && existingSnap.exists()) {
+      const existingVer = existingSnap.data().version;
+      nextVersion = typeof existingVer === 'number' && existingVer >= 1 ? existingVer + 1 : 2;
+      await updateDoc(doc(db, 'syncGroups', personalGroupId), {
+        name: `${displayName} Haushalt`.slice(0, 80),
+        state: sanitizeStateForFirestore(currentState),
+        version: nextVersion,
+        updatedAt: serverTimestamp(),
+        updatedByDeviceId: deviceMeta.deviceId,
+        updatedByName: deviceMeta.name.slice(0, 64) || 'Gerät',
+      });
+    } else {
+      await setDoc(doc(db, 'syncGroups', personalGroupId), {
+        ownerUid: user.uid,
+        name: `${displayName} Haushalt`.slice(0, 80),
+        memberUids: [user.uid],
+        state: sanitizeStateForFirestore(currentState),
+        version: 1,
+        updatedAt: serverTimestamp(),
+        updatedByDeviceId: deviceMeta.deviceId,
+        updatedByName: deviceMeta.name.slice(0, 64) || 'Gerät',
+      });
+    }
     await setDoc(doc(db, 'userProfiles', user.uid), {
       uid: user.uid,
       activeGroupId: personalGroupId,
@@ -571,5 +717,15 @@ export async function leaveHouseholdGroup(
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `syncGroups/${personalGroupId}`);
   }
-  return personalGroupId;
+  return {
+    groupId: personalGroupId,
+    groupName: `${displayName} Haushalt`.slice(0, 80),
+    ownerUid: user.uid,
+    memberUids: [user.uid],
+    version: nextVersion,
+    updatedByDeviceId: deviceMeta.deviceId,
+    updatedByName: deviceMeta.name.slice(0, 64) || 'Gerät',
+    state: null,
+    createdNew: nextVersion === 1,
+  };
 }

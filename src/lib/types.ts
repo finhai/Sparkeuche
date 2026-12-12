@@ -713,6 +713,8 @@ export interface PrivacyPreferences {
   autoPurgeReceiptsDays: number;
 }
 
+export type MobileStartTab = 'shopping' | 'inventory' | 'cook' | 'camera';
+
 export interface UserPreferences {
   diet: string;
   cuisines: string[];
@@ -732,6 +734,8 @@ export interface UserPreferences {
   stockUpStrategy?: StockUpStrategy;
   llmPowerProfile?: LlmPowerProfile;
   photoMode?: PhotoMode;
+  mobileStartTab?: MobileStartTab;
+  defaultShoppingStore?: string;
   adaptivePromptsEnabled?: boolean;
   defaultOpenShelfLifeDays?: number;
   expiryWarningDays?: number;

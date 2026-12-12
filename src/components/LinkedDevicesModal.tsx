@@ -1,14 +1,16 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowRightLeft,
   Check,
   Copy,
+  Download,
   Edit3,
   Laptop,
   Link2,
   LogOut,
   QrCode,
   RefreshCw,
+  ShieldCheck,
   Smartphone,
   Tablet,
   Trash2,
@@ -124,16 +126,30 @@ export const LinkedDevicesModal: React.FC<LinkedDevicesModalProps> = ({
   const [editingName, setEditingName] = useState(false);
   const [draftName, setDraftName] = useState(localDevice.name);
   const [joinInput, setJoinInput] = useState(initialJoinCode);
+  const [qrTargetTab, setQrTargetTab] = useState<TabKey>(() =>
+    activeTab === 'home' ? 'wochenplan' : activeTab
+  );
   const [copiedCode, setCopiedCode] = useState(false);
   const [handoffSuccessId, setHandoffSuccessId] = useState<string | null>(null);
   const [joining, setJoining] = useState(false);
+
+  useEffect(() => {
+    if (initialJoinCode) {
+      setJoinInput(initialJoinCode);
+    }
+  }, [initialJoinCode]);
 
   if (!open) return null;
 
   const mobileLanUrl =
     typeof window !== 'undefined'
-      ? `${window.location.origin}/?tab=${encodeURIComponent(activeTab)}&view=mobile`
+      ? `${window.location.origin}/?tab=${encodeURIComponent(qrTargetTab)}&view=mobile`
       : '';
+  const isLocalSelfSignedHost =
+    typeof window !== 'undefined' &&
+    (window.location.hostname.endsWith('.local') ||
+      /^(\d{1,3}\.){3}\d{1,3}$/.test(window.location.hostname) ||
+      window.location.hostname === 'localhost');
 
   const pairShareUrl =
     pairingCode && typeof window !== 'undefined'
@@ -245,16 +261,39 @@ export const LinkedDevicesModal: React.FC<LinkedDevicesModalProps> = ({
                   <QrCodeBox value={mobileLanUrl} size={136} />
                 </div>
               )}
-              <div className="flex-1 min-w-0 space-y-2">
+              <div className="flex-1 min-w-0 space-y-2.5">
                 <div className="flex items-center gap-2">
                   <QrCode className="w-4 h-4 text-[#DE6B9C]" />
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-[#FAF5F8]">
                     Auf Handy oder Tablet öffnen
                   </h4>
                 </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      { key: 'wochenplan', label: 'Einkaufsliste' },
+                      { key: 'vorrat', label: 'Vorrat' },
+                      { key: 'kochen', label: 'Koch-Modus' },
+                      { key: 'inbox', label: 'Kamera & Scan' },
+                    ] as Array<{ key: TabKey; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => setQrTargetTab(opt.key)}
+                      className={`h-7 px-2.5 rounded-md border text-[11px] font-medium transition-colors ${
+                        qrTargetTab === opt.key
+                          ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                          : 'bg-[#120F14] border-[#F5EFF3]/12 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
                 <p className="text-xs text-[#CFC1CB]">
                   QR-Code mit der Handykamera scannen, um direkt die Handy-Ansicht für{' '}
-                  <strong className="text-[#FAF5F8]">{TAB_LABELS[activeTab]}</strong> zu öffnen.
+                  <strong className="text-[#FAF5F8]">{TAB_LABELS[qrTargetTab]}</strong> zu öffnen.
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
                   <code className="px-2.5 py-1.5 rounded-lg bg-[#120F14] border border-[#F5EFF3]/10 text-[11px] text-[#E6B8CE] break-all">
@@ -271,6 +310,38 @@ export const LinkedDevicesModal: React.FC<LinkedDevicesModalProps> = ({
                 </div>
               </div>
             </div>
+
+            {isLocalSelfSignedHost && (
+              <div className="rounded-xl border border-[#E4B45C]/35 bg-[#1D1620] p-4 space-y-2.5 text-xs">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <p className="font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5">
+                      <ShieldCheck className="w-4 h-4 text-[#E4B45C]" />
+                      Warum warnt der Handy-Browser einmalig vor „Nicht sicher“?
+                    </p>
+                    <p className="text-[#CFC1CB] leading-relaxed">
+                      Im lokalen Heimnetz (<code>sparkueche.local</code> / LAN-IP) nutzt der Server ein selbstsigniertes
+                      Caddy-Zertifikat. Beim späteren öffentlichen Launch mit einer Domain wird automatisch ein
+                      offizielles Let&apos;s-Encrypt-Zertifikat ausgestellt — dann erscheint diese Warnung nie mehr.
+                    </p>
+                    <p className="text-[11px] text-[#A896A3]">
+                      Lokal für sofort ohne Warnung: Zertifikat einmalig aufs Handy laden und unter iOS/Android
+                      installieren bzw. im System-Zertifikatspeicher vertrauen.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href="/caddy-root.crt"
+                    download="sparkueche-root-ca.crt"
+                    className="h-8 px-3 rounded-lg bg-[#241B28] border border-[#E4B45C]/45 hover:border-[#E4B45C] text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[#E4B45C]" />
+                    Lokales Zertifikat laden (.crt)
+                  </a>
+                </div>
+              </div>
+            )}
           </div>
         ) : !firebaseUser ? (
           <div className="rounded-xl border border-[#C94B82]/35 bg-[#1D1620] p-5 space-y-4">

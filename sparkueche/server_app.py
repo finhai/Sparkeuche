@@ -450,6 +450,13 @@ def _build_app_state(uid: int) -> dict[str, Any]:
     if photo_mode not in ("real_only", "all", "icons_only"):
         photo_mode = "all"
     preferences_payload["photoMode"] = photo_mode
+    mobile_start_tab = preferences_repo.get_pref("mobile_start_tab", "shopping", user_id=uid).strip()
+    if mobile_start_tab not in ("shopping", "inventory", "cook", "camera"):
+        mobile_start_tab = "shopping"
+    preferences_payload["mobileStartTab"] = mobile_start_tab
+    default_shop_store = preferences_repo.get_pref("default_shopping_store", "", user_id=uid).strip()
+    if default_shop_store:
+        preferences_payload["defaultShoppingStore"] = default_shop_store
     preferences_payload["adaptivePromptsEnabled"] = (
         preferences_repo.get_pref("adaptive_prompts_enabled", "1", user_id=uid).strip() != "0"
     )
@@ -797,6 +804,8 @@ class PreferencesPatchBody(BaseModel):
     stockUpStrategy: dict[str, Any] | None = None
     llmPowerProfile: dict[str, Any] | None = None
     photoMode: str | None = None
+    mobileStartTab: str | None = None
+    defaultShoppingStore: str | None = None
     adaptivePromptsEnabled: bool | None = None
     inventoryView: str | None = None
     display: dict[str, Any] | None = None
@@ -2208,6 +2217,10 @@ def api_preferences_patch(body: PreferencesPatchBody, user: dict[str, Any] = Dep
         preferences_repo.set_pref("include_non_food_in_offers", "1" if body.includeNonFoodInOffers else "0", user_id=uid)
     if body.photoMode is not None and body.photoMode.strip() in ("real_only", "all", "icons_only"):
         preferences_repo.set_pref("photo_mode", body.photoMode.strip(), user_id=uid)
+    if body.mobileStartTab is not None and body.mobileStartTab.strip() in ("shopping", "inventory", "cook", "camera"):
+        preferences_repo.set_pref("mobile_start_tab", body.mobileStartTab.strip(), user_id=uid)
+    if body.defaultShoppingStore is not None:
+        preferences_repo.set_pref("default_shopping_store", body.defaultShoppingStore.strip()[:48], user_id=uid)
     if body.adaptivePromptsEnabled is not None:
         preferences_repo.set_pref("adaptive_prompts_enabled", "1" if body.adaptivePromptsEnabled else "0", user_id=uid)
     if any(x is not None for x in (body.postalCode, body.city, body.nearbyAreas, body.aldiRegion)) and body.locationHint is None:

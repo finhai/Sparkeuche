@@ -8,9 +8,11 @@ import {
   Flame,
   History,
   Loader2,
+  Plus,
   RotateCcw,
   Search,
   Send,
+  ShoppingCart,
   Sun,
   ThumbsUp,
   Utensils,
@@ -110,6 +112,7 @@ interface CookingTabProps {
   activeCookRecipeId: string | null;
   checkedSteps: Record<string, boolean>;
   onPlanRecipe: (recipe: RecipeCard) => void;
+  onAddToShopping?: (itemName: string, note?: string) => void;
   onRemovePlanned: (id: string) => void;
   onSelectActiveCook: (id: string | null) => void;
   onToggleStep: (key: string) => void;
@@ -143,6 +146,7 @@ export const CookingTab: React.FC<CookingTabProps> = ({
   activeCookRecipeId,
   checkedSteps,
   onPlanRecipe,
+  onAddToShopping,
   onRemovePlanned,
   onSelectActiveCook,
   onToggleStep,
@@ -183,7 +187,14 @@ export const CookingTab: React.FC<CookingTabProps> = ({
     Record<string, { loading: boolean; hits?: RecipeVerifyHit[]; error?: string }>
   >({});
   const [likedIds, setLikedIds] = useState<Record<string, boolean>>({});
+  const [addedShopKeys, setAddedShopKeys] = useState<Record<string, boolean>>({});
   const [statusMsg, setStatusMsg] = useState('');
+  const markShopKey = (key: string) => {
+    setAddedShopKeys((prev) => ({ ...prev, [key]: true }));
+    window.setTimeout(() => {
+      setAddedShopKeys((prev) => ({ ...prev, [key]: false }));
+    }, 1600);
+  };
   const [rescueLoading, setRescueLoading] = useState(false);
   const [liveRecipes, setLiveRecipes] = useState<RecipeCard[] | null>(null);
   const [liveCombo, setLiveCombo] = useState<{ titles: string[]; note: string } | null>(null);
@@ -773,19 +784,37 @@ export const CookingTab: React.FC<CookingTabProps> = ({
                                   </button>
                                 )}
                               </span>
-                              <span className="text-[#A896A3] tabular-nums shrink-0">
-                                {hasScale ? ing.amount : ing.amountNoScale} ·{' '}
-                                <span
-                                  className={
-                                    ing.status === 'vorrat'
-                                      ? 'text-[#6EC494]'
-                                      : ing.status === 'fehlt'
-                                        ? 'text-[#E4B45C]'
-                                        : 'text-[#A896A3]'
-                                  }
-                                >
-                                  {ing.status.replace('_', ' ')}
+                              <span className="inline-flex items-center gap-1.5 text-[#A896A3] tabular-nums shrink-0">
+                                <span>
+                                  {hasScale ? ing.amount : ing.amountNoScale} ·{' '}
+                                  <span
+                                    className={
+                                      ing.status === 'vorrat'
+                                        ? 'text-[#6EC494]'
+                                        : ing.status === 'fehlt'
+                                          ? 'text-[#E4B45C]'
+                                          : 'text-[#A896A3]'
+                                    }
+                                  >
+                                    {ing.status.replace('_', ' ')}
+                                  </span>
                                 </span>
+                                {onAddToShopping && ing.status === 'fehlt' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onAddToShopping(ing.name, recipe.title);
+                                      markShopKey(rowKey);
+                                      setStatusMsg(`„${ing.name}“ auf die Einkaufsliste gesetzt.`);
+                                    }}
+                                    title={`„${ing.name}“ auf Einkaufsliste setzen`}
+                                    aria-label={`„${ing.name}“ auf Einkaufsliste setzen`}
+                                    className="rounded px-1.5 py-0.5 bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#6EC494]/60 text-[10px] font-medium text-[#6EC494] inline-flex items-center gap-0.5 cursor-pointer"
+                                  >
+                                    <Plus className="w-2.5 h-2.5" />
+                                    {addedShopKeys[rowKey] ? 'Liste ✓' : 'Einkauf'}
+                                  </button>
+                                )}
                               </span>
                             </div>
                             {menuOpen && onAddExclusion && (
@@ -824,17 +853,45 @@ export const CookingTab: React.FC<CookingTabProps> = ({
                     return (
                       <div className="space-y-2">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onPlanRecipe(recipe);
-                              setStatusMsg(`„${recipe.title}“ eingeplant.`);
-                            }}
-                            className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3]"
-                          >
-                            <CalendarPlus className="w-3.5 h-3.5" />
-                            Einplanen
-                          </button>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onPlanRecipe(recipe);
+                                setStatusMsg(`„${recipe.title}“ eingeplant.`);
+                              }}
+                              className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3]"
+                            >
+                              <CalendarPlus className="w-3.5 h-3.5" />
+                              Einplanen
+                            </button>
+                            {onAddToShopping &&
+                              (() => {
+                                const missing = recipe.ingredients.filter((i) => i.status === 'fehlt');
+                                if (missing.length === 0) return null;
+                                const bulkKey = `bulk-${recipe.id}`;
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      for (const ing of missing) {
+                                        onAddToShopping(ing.name, recipe.title);
+                                      }
+                                      markShopKey(bulkKey);
+                                      setStatusMsg(
+                                        `${missing.length} fehlende Zutat(en) für „${recipe.title}“ auf die Einkaufsliste gesetzt.`
+                                      );
+                                    }}
+                                    className="h-9 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#6EC494]/60 text-xs font-medium text-[#CFC1CB] hover:text-[#6EC494] cursor-pointer"
+                                  >
+                                    <ShoppingCart className="w-3.5 h-3.5 text-[#6EC494]" />
+                                    {addedShopKeys[bulkKey]
+                                      ? 'Auf Liste ✓'
+                                      : `Fehlende (${missing.length})`}
+                                  </button>
+                                );
+                              })()}
+                          </div>
                           {vis.showSource && (
                             <div className="flex flex-wrap items-center gap-2.5 text-xs">
                               {onVerifyRecipe && !verifiedDirect && (
@@ -1034,6 +1091,47 @@ export const CookingTab: React.FC<CookingTabProps> = ({
                   {activePlanned.recipe.equipmentNotes}
                 </p>
               </div>
+              {activePlanned.recipe.ingredients.length > 0 && (
+                <details className="rounded-lg bg-[#161119] border border-[#F5EFF3]/10 px-3.5 py-2.5 text-xs">
+                  <summary className="cursor-pointer font-semibold text-[#CFC1CB] flex items-center justify-between">
+                    <span>Zutaten-Check ({activePlanned.recipe.ingredients.length})</span>
+                    {onAddToShopping &&
+                      activePlanned.recipe.ingredients.some((i) => i.status === 'fehlt') && (
+                        <span className="text-[#E4B45C] font-normal">
+                          {activePlanned.recipe.ingredients.filter((i) => i.status === 'fehlt').length} fehlt
+                        </span>
+                      )}
+                  </summary>
+                  <ul className="mt-2.5 space-y-1.5">
+                    {activePlanned.recipe.ingredients.map((ing) => {
+                      const activeKey = `active-${activePlanned.id}-${ing.name}`;
+                      return (
+                        <li key={ing.name} className="flex items-center justify-between gap-2">
+                          <span className="text-[#F5EFF3] truncate">{ing.name}</span>
+                          <span className="inline-flex items-center gap-2 shrink-0 text-[#A896A3] tabular-nums">
+                            <span>{hasScale ? ing.amount : ing.amountNoScale}</span>
+                            {onAddToShopping && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onAddToShopping(ing.name, activePlanned.recipe.title);
+                                  markShopKey(activeKey);
+                                  setStatusMsg(`„${ing.name}“ zum Nachkaufen vorgemerkt.`);
+                                }}
+                                title="Auf Einkaufsliste setzen"
+                                className="rounded px-1.5 py-0.5 bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#6EC494]/60 text-[11px] text-[#6EC494] inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <ShoppingCart className="w-3 h-3" />
+                                {addedShopKeys[activeKey] ? 'Liste ✓' : 'Nachkaufen'}
+                              </button>
+                            )}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </details>
+              )}
               <ol className="space-y-2.5">
                 {activePlanned.recipe.steps.map((step, idx) => {
                   const key = `${activePlanned.id}-${idx}`;

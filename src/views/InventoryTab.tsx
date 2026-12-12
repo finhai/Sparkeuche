@@ -14,6 +14,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  ShoppingCart,
   Trash2,
   X,
 } from 'lucide-react';
@@ -109,6 +110,7 @@ interface InventoryTabProps {
   onChangeDisplay?: (next: DisplayPreferences) => void;
   onChangeView: (view: InventoryViewStyle) => void;
   onUpdateItems: (updater: (prev: InventoryItem[]) => InventoryItem[]) => void;
+  onAddToShopping?: (item: InventoryItem) => void;
   onAddStapleToShopping?: (item: string, store: string, category: InventoryCategory) => void;
   onEnrichImages?: () => Promise<string>;
   onFetchPhotoCandidates?: (
@@ -183,6 +185,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
   onChangeDisplay,
   onChangeView,
   onUpdateItems,
+  onAddToShopping,
   onAddStapleToShopping,
   onEnrichImages,
   onFetchPhotoCandidates,
@@ -200,6 +203,15 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
   const [bulkMode, setBulkMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
   const [bulkTargetLoc, setBulkTargetLoc] = useState<StorageLocation>('Kühlschrank');
+  const [addedShopIds, setAddedShopIds] = useState<Record<string, boolean>>({});
+  const triggerAddToShopping = (item: InventoryItem) => {
+    if (!onAddToShopping) return;
+    onAddToShopping(item);
+    setAddedShopIds((prev) => ({ ...prev, [item.id]: true }));
+    window.setTimeout(() => {
+      setAddedShopIds((prev) => ({ ...prev, [item.id]: false }));
+    }, 1600);
+  };
 
   // Quick manual add
   const [newName, setNewName] = useState('');
@@ -2164,6 +2176,21 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                         <td className="py-2 px-3 text-xs text-[#A896A3] tabular-nums">{it.addedAt}</td>
                       )}
                       <td className="py-2 px-3 text-right whitespace-nowrap">
+                        {onAddToShopping && (
+                          <button
+                            type="button"
+                            aria-label={`${it.name} auf Einkaufsliste setzen`}
+                            title="Auf Einkaufsliste setzen"
+                            onClick={() => triggerAddToShopping(it)}
+                            className="p-1.5 text-[#A896A3] hover:text-[#6EC494]"
+                          >
+                            {addedShopIds[it.id] ? (
+                              <Check className="w-3.5 h-3.5 text-[#6EC494]" />
+                            ) : (
+                              <ShoppingCart className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        )}
                         <button
                           type="button"
                           aria-label={`Bestand von ${it.name} im Detail bearbeiten`}
@@ -2346,6 +2373,21 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                         }
                         className="mr-1.5 accent-[#C94B82] w-4 h-4 cursor-pointer"
                       />
+                    )}
+                    {onAddToShopping && (
+                      <button
+                        type="button"
+                        onClick={() => triggerAddToShopping(item)}
+                        aria-label={`${item.name} auf Einkaufsliste setzen`}
+                        title="Auf Einkaufsliste setzen"
+                        className="w-8 h-8 rounded-lg border border-[#F5EFF3]/10 hover:border-[#6EC494]/50 bg-[#241B28] inline-flex items-center justify-center text-[#CFC1CB] hover:text-[#6EC494]"
+                      >
+                        {addedShopIds[item.id] ? (
+                          <Check className="w-3.5 h-3.5 text-[#6EC494]" />
+                        ) : (
+                          <ShoppingCart className="w-3.5 h-3.5" />
+                        )}
+                      </button>
                     )}
                     <button
                       type="button"

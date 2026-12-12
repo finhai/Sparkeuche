@@ -69,7 +69,7 @@ import type {
   TabKey,
 } from '../lib/types';
 
-type MobileTab = 'camera' | 'inventory' | 'shopping' | 'cook' | 'more';
+export type MobileTab = 'camera' | 'inventory' | 'shopping' | 'cook' | 'more';
 
 interface QueuedShot {
   id: string;
@@ -82,6 +82,7 @@ interface QueuedShot {
 }
 
 interface MobileViewProps {
+  initialTab?: MobileTab;
   inboxCount: number;
   inventory?: InventoryItem[];
   shoppingList: ShoppingItem[];
@@ -105,6 +106,7 @@ interface MobileViewProps {
   onUpdateInventoryItems?: (updater: (prev: InventoryItem[]) => InventoryItem[]) => void;
   onToggleShopping: (id: string) => void;
   onAddShoppingItem?: (itemName: string, store?: string) => void;
+  onClearCheckedShopping?: () => void;
   onToggleStep: (key: string) => void;
   onMarkCooked: (planned: PlannedRecipe) => void;
   onSwitchToDesktop: (targetTab?: TabKey) => void;
@@ -190,6 +192,7 @@ const SwipeRow: React.FC<{
 };
 
 export const MobileView: React.FC<MobileViewProps> = ({
+  initialTab = 'shopping',
   inboxCount,
   inventory = [],
   shoppingList,
@@ -208,6 +211,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
   onUpdateInventoryItems,
   onToggleShopping,
   onAddShoppingItem,
+  onClearCheckedShopping,
   onToggleStep,
   onMarkCooked,
   onSwitchToDesktop,
@@ -222,7 +226,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
   onOpenLinkedDevices,
 }) => {
   const storeOptions = selectedStores && selectedStores.length > 0 ? selectedStores : DEFAULT_STORES;
-  const [tab, setTab] = useState<MobileTab>('camera');
+  const [tab, setTab] = useState<MobileTab>(initialTab ?? 'shopping');
   const [storeHint, setStoreHint] = useState('');
   const [rotation, setRotation] = useState<QuarterTurn>(0);
   const [cameraState, setCameraState] = useState<'idle' | 'starting' | 'active' | 'unavailable'>('idle');
@@ -246,7 +250,9 @@ export const MobileView: React.FC<MobileViewProps> = ({
 
   // Mobile Vorrat & Einkauf controls
   const [invSearch, setInvSearch] = useState('');
+  const [invFilter, setInvFilter] = useState<'all' | 'urgent' | 'open'>('all');
   const [invFeedback, setInvFeedback] = useState('');
+  const [cookFeedback, setCookFeedback] = useState('');
   const [quickShopName, setQuickShopName] = useState('');
   const [quickShopStore, setQuickShopStore] = useState(storeOptions[0] ?? 'Beliebig');
   const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>(() =>
@@ -318,15 +324,24 @@ export const MobileView: React.FC<MobileViewProps> = ({
 
   const sortedInventory = useMemo(() => {
     const q = invSearch.trim().toLowerCase();
-    const filtered = q
-      ? inventory.filter((it) => `${it.name} ${it.category} ${it.store ?? ''}`.toLowerCase().includes(q))
-      : inventory;
+    const filtered = inventory.filter((it) => {
+      if (q && !`${it.name} ${it.category} ${it.store ?? ''}`.toLowerCase().includes(q)) {
+        return false;
+      }
+      if (invFilter === 'urgent') {
+        return it.status === 'Kritisch (1-2 Tage)' || it.status === 'Bald (diese Woche)';
+      }
+      if (invFilter === 'open') {
+        return computeStockMetrics(it).hasOpened;
+      }
+      return true;
+    });
     const rank = (s: InventoryItem['status']) =>
       s === 'Kritisch (1-2 Tage)' ? 0 : s === 'Bald (diese Woche)' ? 1 : 2;
     return [...filtered].sort(
       (a, b) => rank(a.status) - rank(b.status) || (a.expiresAt || '9999').localeCompare(b.expiresAt || '9999')
     );
-  }, [inventory, invSearch]);
+  }, [inventory, invSearch, invFilter]);
 
   const urgentCount = useMemo(
     () => inventory.filter((it) => it.status === 'Kritisch (1-2 Tage)').length,
@@ -398,18 +413,13 @@ export const MobileView: React.FC<MobileViewProps> = ({
   }, [isSecure, stopCamera]);
 
   useEffect(() => {
+    // Camera stays off until explicitly started by the user; stop immediately when leaving tab or opening modals
     if (tab !== 'camera' || barcodeOpen || applianceOpen) {
       stopCamera();
       return;
     }
-    if (isSecure && typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia)) {
-      void startCamera();
-    } else {
-      setCameraState('unavailable');
-      setCameraHint('Über lokales HTTP öffnet der Auslöser direkt die Systemkamera deines Handys.');
-    }
     return () => stopCamera();
-  }, [tab, barcodeOpen, applianceOpen, isSecure, startCamera, stopCamera]);
+  }, [tab, barcodeOpen, applianceOpen, stopCamera]);
 
   useEffect(() => {
     if (tab !== 'camera' || cameraState !== 'active') return;
@@ -814,21 +824,25 @@ export const MobileView: React.FC<MobileViewProps> = ({
                       <Camera className="w-6 h-6 text-[#DE6B9C]" />
                     )}
                   </div>
-                  <div className="space-y-1 max-w-[240px]">
+                  <div className="space-y-1 max-w-[260px]">
                     <p className="text-sm font-medium text-[#F5EFF3]">
-                      {cameraState === 'starting' ? 'Kamera wird gestartet …' : 'Bereit für deine Aufnahme'}
+                      {cameraState === 'starting'
+                        ? 'Live-Vorschau wird gestartet …'
+                        : 'Kamera startet erst auf Tippen'}
                     </p>
                     <p className="text-xs text-[#A896A3] leading-relaxed">
-                      {cameraHint || 'Halte das Handy bequem hochkant mit einer Hand.'}
+                      {cameraHint ||
+                        'Starte unten die Live-Vorschau oder fotografiere bzw. wähle direkt über Auslöser & Galerie.'}
                     </p>
                   </div>
-                  {cameraState === 'unavailable' && isSecure && (
+                  {isSecure && cameraState !== 'starting' && (
                     <button
                       type="button"
                       onClick={() => void startCamera()}
-                      className="min-h-[44px] px-4 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 text-xs font-medium text-[#F5EFF3]"
+                      className="min-h-[44px] px-4 rounded-xl bg-[#6D214F] hover:bg-[#82285f] border border-[#C94B82]/50 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5"
                     >
-                      Erneut verbinden
+                      <Camera className="w-4 h-4" />
+                      {cameraState === 'unavailable' ? 'Live-Vorschau erneut starten' : 'Live-Vorschau starten'}
                     </button>
                   )}
                 </div>
@@ -843,7 +857,15 @@ export const MobileView: React.FC<MobileViewProps> = ({
                     onClick={() => setSelectedShotId(null)}
                     className="min-h-[44px] px-3 rounded-lg bg-black/70 border border-[#F5EFF3]/20 text-xs font-medium text-[#F5EFF3]"
                   >
-                    Zur Kamera
+                    Zurück
+                  </button>
+                ) : cameraState === 'active' ? (
+                  <button
+                    type="button"
+                    onClick={stopCamera}
+                    className="min-h-[44px] px-3 rounded-lg bg-black/70 border border-[#F5EFF3]/20 hover:border-[#C94B82]/60 text-xs font-medium text-[#F5EFF3]"
+                  >
+                    Vorschau aus
                   </button>
                 ) : rotation !== 0 ? (
                   <span className="px-2.5 py-1.5 rounded-md bg-black/70 text-[11px] font-medium text-[#F5EFF3] tabular-nums">
@@ -1051,8 +1073,31 @@ export const MobileView: React.FC<MobileViewProps> = ({
               className="w-full min-h-[44px] rounded-xl bg-[#1D1620] border border-[#F5EFF3]/12 px-3.5 text-sm text-[#F5EFF3] placeholder:text-[#A896A3]"
             />
 
+            <div className="flex items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: 'Alle' },
+                  { id: 'urgent', label: 'Bald fällig' },
+                  { id: 'open', label: 'Angebrochen' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setInvFilter(opt.id)}
+                  className={`min-h-[36px] px-3 rounded-lg border text-xs font-medium transition-colors ${
+                    invFilter === opt.id
+                      ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                      : 'bg-[#1D1620] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
             <p className="text-[11px] text-[#A896A3]">
-              Tipp: Links wischen = −1 verbraucht · Rechts wischen = Anbruch
+              Links wischen = −1 verbraucht · Rechts wischen = Anbruch
             </p>
 
             {invFeedback && (
@@ -1089,7 +1134,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
                         onSwipeLeft={onUpdateInventoryItems ? () => handleConsumeOneMobile(item) : undefined}
                         onSwipeRight={onUpdateInventoryItems ? () => handleOpenPackMobile(item) : undefined}
                       >
-                        <div className="px-3.5 py-2.5 flex items-center gap-3 min-h-[60px]">
+                        <div className="px-3.5 py-2.5 flex items-center gap-2.5 min-h-[60px]">
                           <ProductGlyph
                             iconKey={item.iconKey}
                             customImageDataUrl={item.customImageDataUrl}
@@ -1120,26 +1165,42 @@ export const MobileView: React.FC<MobileViewProps> = ({
                               </p>
                             )}
                           </div>
-                          {onUpdateInventoryItems && (
-                            <div className="flex items-center gap-1 shrink-0">
+                          <div className="flex items-center gap-1 shrink-0">
+                            {onAddShoppingItem && (
                               <button
                                 type="button"
-                                onClick={() => handleOpenPackMobile(item)}
-                                aria-label={`${item.name} als angebrochen markieren`}
-                                className="min-w-[44px] min-h-[44px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center"
+                                onClick={() => {
+                                  onAddShoppingItem(item.name, item.store);
+                                  setInvFeedback(`${item.name} auf die Einkaufsliste gesetzt.`);
+                                }}
+                                aria-label={`${item.name} auf Einkaufsliste setzen`}
+                                title="Auf Einkaufsliste"
+                                className="min-w-[44px] min-h-[44px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-[#6EC494] hover:border-[#6EC494]/50 inline-flex items-center justify-center"
                               >
-                                <PackageOpen className="w-4 h-4" />
+                                <ShoppingCart className="w-4 h-4" />
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => handleConsumeOneMobile(item)}
-                                aria-label={`${item.name} 1 Einheit verbrauchen`}
-                                className="min-w-[44px] min-h-[44px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-[#DE6B9C] hover:border-[#C94B82]/50 inline-flex items-center justify-center"
-                              >
-                                <Minus className="w-4 h-4" />
-                              </button>
-                            </div>
-                          )}
+                            )}
+                            {onUpdateInventoryItems && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenPackMobile(item)}
+                                  aria-label={`${item.name} als angebrochen markieren`}
+                                  className="min-w-[44px] min-h-[44px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center"
+                                >
+                                  <PackageOpen className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleConsumeOneMobile(item)}
+                                  aria-label={`${item.name} 1 Einheit verbrauchen`}
+                                  className="min-w-[44px] min-h-[44px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-[#DE6B9C] hover:border-[#C94B82]/50 inline-flex items-center justify-center"
+                                >
+                                  <Minus className="w-4 h-4" />
+                                </button>
+                              </>
+                            )}
+                          </div>
                         </div>
                       </SwipeRow>
                     </li>
@@ -1240,7 +1301,18 @@ export const MobileView: React.FC<MobileViewProps> = ({
 
             {doneShopping.length > 0 && (
               <div className="space-y-2">
-                <p className="text-xs text-[#A896A3] tabular-nums">Erledigt ({doneShopping.length})</p>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs text-[#A896A3] tabular-nums">Erledigt ({doneShopping.length})</p>
+                  {onClearCheckedShopping && (
+                    <button
+                      type="button"
+                      onClick={onClearCheckedShopping}
+                      className="min-h-[36px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-xs text-[#CFC1CB] hover:text-[#F5EFF3]"
+                    >
+                      Erledigte entfernen
+                    </button>
+                  )}
+                </div>
                 <ul className="rounded-xl bg-[#1D1620]/65 border border-[#F5EFF3]/[0.07] divide-y divide-[#F5EFF3]/[0.06] overflow-hidden">
                   {doneShopping.map((item) => (
                     <li key={item.id}>
@@ -1297,13 +1369,66 @@ export const MobileView: React.FC<MobileViewProps> = ({
                   </button>
                 </div>
 
-                <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-2">
-                  <h2 className="text-xs font-semibold text-[#CFC1CB]">Zutaten</h2>
+                <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-xs font-semibold text-[#CFC1CB]">Zutaten</h2>
+                    {onAddShoppingItem &&
+                      activePlanned.recipe.ingredients.some((i) => i.status === 'fehlt') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const missing = activePlanned.recipe.ingredients.filter(
+                              (i) => i.status === 'fehlt'
+                            );
+                            for (const ing of missing) {
+                              onAddShoppingItem(ing.name);
+                            }
+                            setCookFeedback(`${missing.length} fehlende Zutat(en) auf die Einkaufsliste gesetzt.`);
+                          }}
+                          className="min-h-[34px] px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#6EC494]/60 text-[11px] font-medium text-[#6EC494] inline-flex items-center gap-1"
+                        >
+                          <ShoppingCart className="w-3.5 h-3.5" />
+                          Fehlende einkaufen (
+                          {activePlanned.recipe.ingredients.filter((i) => i.status === 'fehlt').length})
+                        </button>
+                      )}
+                  </div>
+                  {cookFeedback && (
+                    <p role="status" className="text-xs text-[#6EC494]">
+                      {cookFeedback}
+                    </p>
+                  )}
                   <ul className="space-y-1.5 text-sm">
                     {activePlanned.recipe.ingredients.map((ing, idx) => (
-                      <li key={`${ing.name}-${idx}`} className="flex items-baseline justify-between gap-3">
-                        <span className="text-[#F5EFF3]">{ing.name}</span>
-                        <span className="text-xs text-[#A896A3] tabular-nums shrink-0">{ing.amount}</span>
+                      <li key={`${ing.name}-${idx}`} className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 min-w-0">
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              ing.status === 'vorrat'
+                                ? 'bg-[#6EC494]'
+                                : ing.status === 'fehlt'
+                                  ? 'bg-[#E4B45C]'
+                                  : 'bg-[#A896A3]'
+                            }`}
+                          />
+                          <span className="text-[#F5EFF3] truncate">{ing.name}</span>
+                        </span>
+                        <span className="inline-flex items-center gap-2 shrink-0">
+                          <span className="text-xs text-[#A896A3] tabular-nums">{ing.amount}</span>
+                          {onAddShoppingItem && ing.status === 'fehlt' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onAddShoppingItem(ing.name);
+                                setCookFeedback(`${ing.name} auf die Einkaufsliste gesetzt.`);
+                              }}
+                              aria-label={`${ing.name} auf Einkaufsliste setzen`}
+                              className="min-w-[34px] min-h-[34px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-[#6EC494] inline-flex items-center justify-center"
+                            >
+                              <ShoppingCart className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </span>
                       </li>
                     ))}
                   </ul>

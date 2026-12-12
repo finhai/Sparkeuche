@@ -11,6 +11,7 @@ import {
   Minus,
   PiggyBank,
   ShoppingBag,
+  ShoppingCart,
   Smartphone,
   Snowflake,
   Tag,
@@ -71,6 +72,8 @@ interface HomeTabProps {
   onNavigate: (tab: TabKey) => void;
   onSwitchToMobile: () => void;
   onConsumeOne: (item: InventoryItem) => void;
+  onAddInventoryToShopping?: (item: InventoryItem) => void;
+  onAddOfferToShopping?: (offer: WeeklyOffer) => void;
   onPlanRecipe: (recipe: RecipeCard) => void;
   onTogglePrivacyMask?: () => void;
   preferenceSuggestions?: PreferenceSuggestion[];
@@ -135,12 +138,21 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   onNavigate,
   onSwitchToMobile,
   onConsumeOne,
+  onAddInventoryToShopping,
+  onAddOfferToShopping,
   onPlanRecipe,
   onTogglePrivacyMask,
   preferenceSuggestions = [],
   onRespondSuggestion,
 }) => {
   const [copiedLink, setCopiedLink] = useState(false);
+  const [addedKeys, setAddedKeys] = useState<Record<string, boolean>>({});
+  const markAdded = (key: string) => {
+    setAddedKeys((prev) => ({ ...prev, [key]: true }));
+    window.setTimeout(() => {
+      setAddedKeys((prev) => ({ ...prev, [key]: false }));
+    }, 1600);
+  };
   const maskAmounts = Boolean(preferences.privacy?.maskAmountsOnHome);
   const formatMaybeMasked = (eur: number) => (maskAmounts ? '••• €' : formatEur(eur));
 
@@ -654,15 +666,35 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                           {metrics.hasOpened ? `${statusWord} · geöffnet` : statusWord}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => onConsumeOne(item)}
-                        aria-label={`Eine Einheit von ${item.name} verbrauchen`}
-                        title="1 Einheit verbrauchen"
-                        className="w-8 h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 hover:border-[#C94B82]/55 inline-flex items-center justify-center text-[#CFC1CB] hover:text-[#F5EFF3] shrink-0"
-                      >
-                        <Minus className="w-3.5 h-3.5" />
-                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {onAddInventoryToShopping && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onAddInventoryToShopping(item);
+                              markAdded(`inv-${item.id}`);
+                            }}
+                            aria-label={`${item.name} auf Einkaufsliste setzen`}
+                            title="Auf Einkaufsliste setzen"
+                            className="w-8 h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 hover:border-[#6EC494]/55 inline-flex items-center justify-center text-[#CFC1CB] hover:text-[#6EC494]"
+                          >
+                            {addedKeys[`inv-${item.id}`] ? (
+                              <Check className="w-3.5 h-3.5 text-[#6EC494]" />
+                            ) : (
+                              <ShoppingCart className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onConsumeOne(item)}
+                          aria-label={`Eine Einheit von ${item.name} verbrauchen`}
+                          title="1 Einheit verbrauchen"
+                          className="w-8 h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 hover:border-[#C94B82]/55 inline-flex items-center justify-center text-[#CFC1CB] hover:text-[#F5EFF3]"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </li>
                   );
                 })}
@@ -857,6 +889,24 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                           </p>
                         )}
                       </div>
+                      {onAddOfferToShopping && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onAddOfferToShopping(offer);
+                            markAdded(`off-${offer.id}`);
+                          }}
+                          aria-label={`${offer.product} auf Einkaufsliste setzen`}
+                          title="Auf Einkaufsliste setzen"
+                          className="w-8 h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 hover:border-[#6EC494]/55 inline-flex items-center justify-center text-[#CFC1CB] hover:text-[#6EC494] shrink-0"
+                        >
+                          {addedKeys[`off-${offer.id}`] ? (
+                            <Check className="w-3.5 h-3.5 text-[#6EC494]" />
+                          ) : (
+                            <ShoppingCart className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      )}
                     </li>
                   );
                 })}

@@ -194,6 +194,14 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
   const [exclInput, setExclInput] = useState('');
   const [exclMode, setExclMode] = useState<'snooze' | 'never'>('snooze');
   const [openTokenMenu, setOpenTokenMenu] = useState<{ dayIdx: number; label: string } | null>(null);
+  const [addedDayKeys, setAddedDayKeys] = useState<Record<string, boolean>>({});
+
+  const markDayAdded = (key: string) => {
+    setAddedDayKeys((prev) => ({ ...prev, [key]: true }));
+    window.setTimeout(() => {
+      setAddedDayKeys((prev) => ({ ...prev, [key]: false }));
+    }, 1800);
+  };
 
   const activeExclusions = useMemo(
     () => excludedRules.filter((r) => isExclusionActiveOn(r)),
@@ -626,6 +634,28 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-[#F5EFF3]">7-Tage-Plan</h2>
             <div className="flex flex-wrap items-center gap-2">
+              {mealPlan.days.some((d) => d.buyItems.length > 0) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fallbackStore = storeOptions[0] ?? 'Beliebig';
+                    for (const day of mealPlan.days) {
+                      const targetStore =
+                        day.storeHint && day.storeHint !== 'Vorrat' ? day.storeHint : fallbackStore;
+                      for (const buyItem of day.buyItems) {
+                        onAddShoppingItem(buyItem, targetStore, {
+                          note: `${day.day}: ${day.mealTitle}`,
+                        });
+                      }
+                    }
+                    markDayAdded('all-week');
+                  }}
+                  className="h-8 px-2.5 inline-flex items-center gap-1.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#6EC494]/60 text-xs font-medium text-[#6EC494] cursor-pointer"
+                >
+                  <ShoppingCart className="w-3.5 h-3.5" />
+                  {addedDayKeys['all-week'] ? 'Woche auf Liste ✓' : 'Alle Plan-Einkäufe übernehmen'}
+                </button>
+              )}
               {onAddExclusion && (
                 <button
                   type="button"
@@ -774,17 +804,43 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                         day.buyItems.length > 0 &&
                         renderIngredientTokens(day.buyItems, 'text-[#CFC1CB]', 'Einkauf')}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => onReplanDay(origIdx, day.mealTitle)}
-                      className={`h-8 px-2.5 shrink-0 rounded-md border text-xs cursor-pointer ${
-                        conflicts.length > 0
-                          ? 'bg-[#C94B82] border-[#C94B82] text-[#F5EFF3] font-semibold hover:bg-[#d65a90]'
-                          : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3]'
-                      }`}
-                    >
-                      {conflicts.length > 0 ? 'Ersetzen' : 'Tauschen'}
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {day.buyItems.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const targetStore =
+                              day.storeHint && day.storeHint !== 'Vorrat'
+                                ? day.storeHint
+                                : (storeOptions[0] ?? 'Beliebig');
+                            for (const buyItem of day.buyItems) {
+                              onAddShoppingItem(buyItem, targetStore, {
+                                note: `${day.day}: ${day.mealTitle}`,
+                              });
+                            }
+                            markDayAdded(`day-${origIdx}`);
+                          }}
+                          title="Fehlende Zutaten auf Einkaufsliste setzen"
+                          className="h-8 px-2.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#6EC494]/60 text-xs font-medium text-[#6EC494] inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <ShoppingCart className="w-3 h-3" />
+                          {addedDayKeys[`day-${origIdx}`]
+                            ? 'Liste ✓'
+                            : `+ Einkauf (${day.buyItems.length})`}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onReplanDay(origIdx, day.mealTitle)}
+                        className={`h-8 px-2.5 rounded-md border text-xs cursor-pointer ${
+                          conflicts.length > 0
+                            ? 'bg-[#C94B82] border-[#C94B82] text-[#F5EFF3] font-semibold hover:bg-[#d65a90]'
+                            : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                        }`}
+                      >
+                        {conflicts.length > 0 ? 'Ersetzen' : 'Tauschen'}
+                      </button>
+                    </div>
                   </div>
                   {activeMenuForDay && (
                     <div className="rounded-lg bg-[#151018] border border-[#F5EFF3]/12 px-3 py-2 flex flex-wrap items-center gap-1.5 text-[11px]">

@@ -87,6 +87,7 @@ import type {
   DisplayPreferences,
   ExcludedRule,
   InventoryCategory,
+  MobileStartTab,
   PrivacyPreferences,
   ScopeMode,
   SkillLevel,
@@ -141,6 +142,7 @@ interface SettingsTabProps {
   fullState?: AppState;
   onUpdatePreferences: (patch: Partial<UserPreferences>) => void;
   onToggleEquipment: (name: string) => void;
+  onSetEquipmentItems?: (patch: Record<string, boolean>) => void;
   onDeleteAppliance?: (id: string) => void;
   onSwitchToMobile?: () => void;
   onAddExcluded: (rule: Omit<ExcludedRule, 'id'>) => void;
@@ -168,6 +170,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   fullState,
   onUpdatePreferences,
   onToggleEquipment,
+  onSetEquipmentItems,
   onDeleteAppliance,
   onSwitchToMobile,
   onAddExcluded,
@@ -827,6 +830,67 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 </button>
               </div>
             )}
+          </div>
+
+          <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/[0.08] p-3.5 space-y-2">
+            <div>
+              <p className="text-xs font-semibold text-[#F5EFF3]">Handy-Startansicht</p>
+              <p className="text-[11px] text-[#A896A3] mt-0.5">
+                Startet die Smartphone-Ansicht automatisch auf deiner wichtigsten Seite — ohne ungefragt die Kamera zu öffnen.
+              </p>
+            </div>
+            <div className="inline-flex flex-wrap rounded-lg bg-[#120F14] p-1 border border-[#F5EFF3]/10 gap-0.5">
+              {(
+                [
+                  { key: 'shopping', label: 'Einkaufsliste' },
+                  { key: 'inventory', label: 'Vorrat' },
+                  { key: 'cook', label: 'Kochen' },
+                  { key: 'camera', label: 'Kamera & Scan' },
+                ] as Array<{ key: MobileStartTab; label: string }>
+              ).map((opt) => {
+                const active = (preferences.mobileStartTab ?? 'shopping') === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onUpdatePreferences({ mobileStartTab: opt.key })}
+                    className={`h-7 px-2.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                      active ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/[0.08] p-3.5 space-y-2">
+            <div>
+              <label htmlFor="pref-default-store" className="text-xs font-semibold text-[#F5EFF3] block">
+                Standard-Markt für Schnell-Einkäufe
+              </label>
+              <p className="text-[11px] text-[#A896A3] mt-0.5">
+                Wird vorausgewählt, wenn du Zutaten aus Rezepten, Vorrat oder Startseite auf die Einkaufsliste setzt.
+              </p>
+            </div>
+            <select
+              id="pref-default-store"
+              value={preferences.defaultShoppingStore ?? ''}
+              onChange={(e) => onUpdatePreferences({ defaultShoppingStore: e.target.value })}
+              className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+            >
+              <option value="">
+                Automatisch ({preferences.selectedStores[0] ?? 'Beliebig'})
+              </option>
+              {preferences.selectedStores.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+              <option value="Beliebig">Beliebig</option>
+            </select>
           </div>
         </div>
 
@@ -1596,31 +1660,48 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 ))}
               </div>
             )}
-            {PREFERRED_FOOD_GROUPS.map((group) => (
-              <div key={group.id} className="space-y-1.5">
-                <p className="text-[11px] font-semibold text-[#DE6B9C]">{group.label}</p>
-                <div className="flex flex-wrap gap-1.5">
-                  {group.items.map((food) => {
-                    const active = preferredFoods.includes(food);
-                    return (
-                      <button
-                        key={food}
-                        type="button"
-                        onClick={() => onUpdatePreferences({ preferredFoods: toggleStringInList(preferredFoods, food) })}
-                        aria-pressed={active}
-                        className={`h-7 px-2.5 rounded-md border text-xs transition-colors ${
-                          active
-                            ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
-                            : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
-                        }`}
-                      >
-                        {food}
-                      </button>
-                    );
-                  })}
+            {PREFERRED_FOOD_GROUPS.map((group) => {
+              const groupAllSelected = group.items.every((item) => preferredFoods.includes(item));
+              return (
+                <div key={group.id} className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] font-semibold text-[#DE6B9C]">{group.label}</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = groupAllSelected
+                          ? preferredFoods.filter((f) => !group.items.includes(f))
+                          : Array.from(new Set([...preferredFoods, ...group.items]));
+                        onUpdatePreferences({ preferredFoods: next });
+                      }}
+                      className="text-[11px] text-[#A896A3] hover:text-[#F5EFF3] cursor-pointer"
+                    >
+                      {groupAllSelected ? 'Gruppe abwählen' : 'Alle wählen'}
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {group.items.map((food) => {
+                      const active = preferredFoods.includes(food);
+                      return (
+                        <button
+                          key={food}
+                          type="button"
+                          onClick={() => onUpdatePreferences({ preferredFoods: toggleStringInList(preferredFoods, food) })}
+                          aria-pressed={active}
+                          className={`h-7 px-2.5 rounded-md border text-xs transition-colors ${
+                            active
+                              ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                              : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                          }`}
+                        >
+                          {food}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
             <form onSubmit={handleAddCustomFood} className="flex flex-wrap gap-2 pt-1">
               <input
                 type="text"
@@ -1893,10 +1974,34 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 open={Boolean(equipQuery) || undefined}
                 className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/[0.08] px-3.5 py-2.5"
               >
-                <summary className="text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer tabular-nums">
-                  {group.label} ({activeInGroup}/{group.items.length})
+                <summary className="text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer tabular-nums flex items-center justify-between gap-2">
+                  <span>
+                    {group.label} ({activeInGroup}/{group.items.length})
+                  </span>
                 </summary>
-                <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                <div className="mt-2 flex items-center justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextVal = activeInGroup < group.items.length;
+                      if (onSetEquipmentItems) {
+                        const patch: Record<string, boolean> = {};
+                        for (const item of group.items) patch[item] = nextVal;
+                        onSetEquipmentItems(patch);
+                      } else {
+                        for (const item of group.items) {
+                          if (Boolean(equipment[item]) !== nextVal) {
+                            onToggleEquipment(item);
+                          }
+                        }
+                      }
+                    }}
+                    className="text-[11px] text-[#DE6B9C] hover:underline cursor-pointer"
+                  >
+                    {activeInGroup === group.items.length ? 'Alle abwählen' : 'Alle in Gruppe aktivieren'}
+                  </button>
+                </div>
+                <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                   {visibleItems.map((name) => (
                     <label
                       key={name}
