@@ -8,10 +8,12 @@ import type {
   CookedComponent,
   CookingRhythm,
   DayScheduleType,
+  InventoryItem,
   LlmPowerProfile,
   MealPlan,
   MealSlotConfig,
   MealSlotIconKey,
+  OccasionPreferenceRule,
   ShiftPreset,
   StockUpStrategy,
   StorageContainer,
@@ -21,6 +23,16 @@ import type {
   WeeklyOffer,
   WorkScheduleConfig,
 } from './types';
+
+export const DEFAULT_OCCASION_RULES: OccasionPreferenceRule[] = [];
+
+export function computeInventorySignature(inventory: InventoryItem[]): string {
+  return [...inventory]
+    .filter((i) => i.quantity > 0)
+    .map((i) => `${i.id}:${i.name.trim().toLowerCase()}:${i.quantity}:${i.status}:${i.expiresAt || ''}:${i.stock?.openUnits?.length ?? 0}`)
+    .sort()
+    .join('|');
+}
 
 export const DEFAULT_CONTAINERS: StorageContainer[] = [
   {

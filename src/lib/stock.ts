@@ -1,10 +1,18 @@
-import { computeExpiresAt, extractFillTag, normalizeAmountWithFillTag, statusFromExpiry } from './domain';
+import {
+  computeExpiresAt,
+  detectContainerKind,
+  extractFillTag,
+  getPackagingLabel,
+  normalizeAmountWithFillTag,
+  statusFromExpiry,
+} from './domain';
 import type {
   FillLevelTag,
   InventoryCategory,
   InventoryItem,
   ItemStock,
   OpenUnit,
+  PackagingKind,
   StockUnit,
   StorageLocation,
 } from './types';
@@ -276,24 +284,187 @@ export function isDiscreteCountPack(
   return Boolean(st.packUnit && DISCRETE_COUNT_UNITS.has(st.packUnit) && (st.packSize ?? 1) > 1);
 }
 
-export function suggestShelfLifeAfterOpen(name: string, category: InventoryCategory): number {
+export function suggestShelfLifeAfterOpen(
+  name: string,
+  category: InventoryCategory,
+  packaging?: PackagingKind,
+  storageLocation?: StorageLocation
+): number {
   const low = (name || '').toLowerCase();
-  if (/milch|haferdrink|hafermilch|sojamilch|mandelmilch|sahne|schmand|kokosmilch/.test(low)) return 4;
-  if (/tofu|tempeh|seitan|hackfleisch|hähnchen|pute|fisch|lachs|thunfisch/.test(low)) return 3;
+  const detectedPkg =
+    packaging && packaging !== 'auto'
+      ? packaging
+      : (detectContainerKind(name, true) as Exclude<PackagingKind, 'auto'> | '');
+
+  if (storageLocation === 'Gefrierfach' || detectedPkg === 'frozen' || category === 'Tiefkühl') {
+    return 60;
+  }
+  if (/milch|haferdrink|hafermilch|sojamilch|mandelmilch|sahne|schmand|kokosmilch/.test(low)) {
+    return detectedPkg === 'can' ? 3 : 4;
+  }
+  if (/tofu|tempeh|seitan|hackfleisch|hähnchen|pute|fisch|lachs|thunfisch/.test(low)) {
+    return detectedPkg === 'can' ? 2 : 3;
+  }
   if (/frischkäse|quark|joghurt|skyr|ricotta|mascarpone|crème fraîche|hüttenkäse/.test(low)) return 5;
-  if (/passata|passierte tomaten|dosentomaten|tomatensauce|pesto/.test(low)) return 4;
-  if (/tomatenmark/.test(low)) return /\bdose\b/.test(low) ? 5 : 28;
-  if (/sojasauce|sojasoße|teriyaki|essig|reisessig|olivenöl|rapsöl|sesamöl|chiliöl|sriracha/.test(low)) return 180;
-  if (/erdnussbutter|erdnussmus|mandelmus|tahini|honig|marmelade|misopaste|gochujang|currypaste/.test(low)) return 90;
-  if (/senf|ketchup|mayo/.test(low)) return 60;
+  if (/passata|passierte tomaten|dosentomaten|tomatensauce|pesto/.test(low)) {
+    return detectedPkg === 'jar' ? 5 : 4;
+  }
+  if (/tomatenmark/.test(low)) {
+    return detectedPkg === 'can' || /\bdose\b/.test(low) ? 5 : 28;
+  }
+  if (/sojasauce|sojasoße|teriyaki|essig|reisessig|olivenöl|rapsöl|sesamöl|chiliöl|sriracha/.test(low)) {
+    return 180;
+  }
+  if (/erdnussbutter|erdnussmus|mandelmus|tahini|honig|marmelade|misopaste|gochujang|currypaste/.test(low)) {
+    return 90;
+  }
+  if (/senf|ketchup|mayo/.test(low)) return detectedPkg === 'tube' ? 75 : 60;
   if (/reis|pasta|spaghetti|nudeln|linse|mehl|haferflocken|zucker|salz|gewürz|pulver/.test(low)) return 180;
   if (/brot|toast|brötchen|wrap/.test(low)) return 4;
+
+  if (detectedPkg === 'tube') return 45;
+  if (detectedPkg === 'can') return 4;
+  if (detectedPkg === 'jar') {
+    if (category === 'Haushalt & Drogerie' || category === 'Küche & Non-Food') return 365;
+    return category === 'Trocken & Konserven' || category === 'Asia / Spezial' ? 60 : 7;
+  }
+  if (detectedPkg === 'bottle') {
+    if (category === 'Haushalt & Drogerie' || category === 'Küche & Non-Food') return 365;
+    if (category === 'Getränke') return 7;
+    if (category === 'Asia / Spezial') return 120;
+    return 30;
+  }
+  if (detectedPkg === 'cup') return 5;
+  if (detectedPkg === 'block') return category === 'Kühlung (Milch/Fleisch/Tofu)' ? 7 : 30;
+  if (detectedPkg === 'fresh') return 3;
+
   if (category === 'Frisch & Gemüse') return 3;
   if (category === 'Kühlung (Milch/Fleisch/Tofu)') return 4;
-  if (category === 'Tiefkühl') return 60;
   if (category === 'Asia / Spezial') return 90;
   if (category === 'Trocken & Konserven') return 90;
+  if (category === 'Haushalt & Drogerie' || category === 'Küche & Non-Food') return 365;
   return 7;
+}
+
+export interface ShelfLifeSuggestion {
+  shelfLifeDays: number;
+  afterOpenDays: number;
+  resolvedPackaging: Exclude<PackagingKind, 'auto'> | '';
+  reason: string;
+}
+
+/**
+ * Automatischer MHD-Vorschlag abhängig von Produktname, Verpackungsart, Kategorie und Lagerort.
+ */
+export function suggestShelfLifeProfile(
+  name: string,
+  category: InventoryCategory,
+  packaging: PackagingKind = 'auto',
+  storageLocation?: StorageLocation
+): ShelfLifeSuggestion {
+  const low = (name || '').toLowerCase();
+  const explicitPkg = packaging !== 'auto' ? packaging : '';
+  const detectedPkg = (explicitPkg ||
+    detectContainerKind(name, true) ||
+    '') as Exclude<PackagingKind, 'auto'> | '';
+  const afterOpenDays = suggestShelfLifeAfterOpen(name, category, packaging, storageLocation);
+
+  let shelfLifeDays: number;
+  if (storageLocation === 'Gefrierfach' || detectedPkg === 'frozen' || category === 'Tiefkühl') {
+    if (/hackfleisch|fisch|lachs|garnelen|hähnchen|fleisch/.test(low)) shelfLifeDays = 90;
+    else if (/eis|speiseeis|joghurteis/.test(low)) shelfLifeDays = 180;
+    else shelfLifeDays = 120;
+  } else if (detectedPkg === 'can') {
+    shelfLifeDays = 540;
+  } else if (detectedPkg === 'tube') {
+    shelfLifeDays = 180;
+  } else if (detectedPkg === 'jar') {
+    if (/honig|salz|gewürz|pulver/.test(low)) shelfLifeDays = 540;
+    else if (/pesto|frisch|antipasti/.test(low)) shelfLifeDays = 180;
+    else shelfLifeDays = 365;
+  } else if (detectedPkg === 'bottle') {
+    if (
+      /öl|essig|balsamico|sojasauce|sojasoße|teriyaki|sirup|tabasco|spülmittel|waschmittel|duschgel|shampoo/.test(low) ||
+      category === 'Haushalt & Drogerie' ||
+      category === 'Küche & Non-Food'
+    ) {
+      shelfLifeDays = 365;
+    } else if (/frischmilch|vollmilch|weidemilch|buttermilch|smoothie|frisch.*saft/.test(low)) {
+      shelfLifeDays = 9;
+    } else if (category === 'Kühlung (Milch/Fleisch/Tofu)') {
+      shelfLifeDays = 14;
+    } else {
+      shelfLifeDays = 180;
+    }
+  } else if (detectedPkg === 'carton') {
+    if (/frischmilch|vollmilch|weidemilch/.test(low)) shelfLifeDays = 10;
+    else if (/hafermilch|haferdrink|sojamilch|mandelmilch|h-milch/.test(low)) shelfLifeDays = 120;
+    else if (/\bei(er)?\b|freilandeier|bio-eier/.test(low)) shelfLifeDays = 21;
+    else if (category === 'Kühlung (Milch/Fleisch/Tofu)') shelfLifeDays = 14;
+    else shelfLifeDays = 270;
+  } else if (detectedPkg === 'cup') {
+    if (/schmand|crème fraîche|sahne|ricotta|mascarpone/.test(low)) shelfLifeDays = 14;
+    else shelfLifeDays = 18;
+  } else if (detectedPkg === 'block') {
+    if (/parmesan|grana padano|pecorino|hartkäse|schokolade|butter/.test(low)) shelfLifeDays = 30;
+    else if (/gouda|cheddar|emmental|tofu|tempeh|feta|mozzarella/.test(low)) shelfLifeDays = 16;
+    else if (/brot|toast|bacon|speck|schinken/.test(low)) shelfLifeDays = 7;
+    else shelfLifeDays = 21;
+  } else if (detectedPkg === 'bag') {
+    if (/brot|toast|brötchen|rucola|feldsalat|babyspinat|salat/.test(low)) shelfLifeDays = 5;
+    else if (/kartoffel|zwiebel|karotte|möhre|apfel/.test(low)) shelfLifeDays = 18;
+    else if (category === 'Frisch & Gemüse' || category === 'Backwaren & Sonstiges') shelfLifeDays = 7;
+    else shelfLifeDays = 270;
+  } else if (detectedPkg === 'fresh') {
+    if (/beere|himbeere|erdbeere|spinat|babyspinat|salat|romana|rucola|kräuter|koriander|basilikum|lachs|fisch|hackfleisch/.test(low)) {
+      shelfLifeDays = 3;
+    } else if (/kartoffel|zwiebel|knoblauch|ingwer|karotte|möhre|apfel|zitrone|limette|orange/.test(low)) {
+      shelfLifeDays = 14;
+    } else {
+      shelfLifeDays = 6;
+    }
+  } else {
+    switch (category) {
+      case 'Frisch & Gemüse':
+        shelfLifeDays = 6;
+        break;
+      case 'Kühlung (Milch/Fleisch/Tofu)':
+        shelfLifeDays = 10;
+        break;
+      case 'Backwaren & Sonstiges':
+        shelfLifeDays = 5;
+        break;
+      case 'Snacks & Süßes':
+        shelfLifeDays = 90;
+        break;
+      case 'Getränke':
+        shelfLifeDays = 120;
+        break;
+      case 'Haushalt & Drogerie':
+      case 'Küche & Non-Food':
+        shelfLifeDays = 365;
+        break;
+      default:
+        shelfLifeDays = 240;
+        break;
+    }
+  }
+
+  if (storageLocation === 'Kühlschrank' && detectedPkg === 'bag' && shelfLifeDays > 30) {
+    shelfLifeDays = Math.min(shelfLifeDays, 30);
+  }
+  if (storageLocation === 'Gewürzregal') {
+    shelfLifeDays = Math.max(shelfLifeDays, 365);
+  }
+
+  const pkgLabel = detectedPkg ? getPackagingLabel(detectedPkg) : '';
+  const parts = [pkgLabel || category, storageLocation].filter(Boolean);
+  return {
+    shelfLifeDays,
+    afterOpenDays: Math.min(shelfLifeDays, afterOpenDays),
+    resolvedPackaging: detectedPkg,
+    reason: `${parts.join(' · ')}: ca. ${shelfLifeDays} T. (offen ${Math.min(shelfLifeDays, afterOpenDays)} T.)`,
+  };
 }
 
 function makeOpenUnitId(): string {
@@ -1215,4 +1386,156 @@ export function parseUnitComparableSize(unitText: string, product = ''): number 
   if (!spec.packSize || !spec.packUnit) return Number.POSITIVE_INFINITY;
   const base = toBaseUnit(spec.packSize, spec.packUnit);
   return base.value;
+}
+
+export interface MultiServingConsumeInput {
+  ingredients: Array<{ name: string; amount?: string }>;
+  usedIngredients: string[];
+  baseServings?: number;
+  targetServings?: number;
+  servingsScale?: number;
+  todayIso: string;
+}
+
+export interface MultiServingConsumeResult {
+  nextInventory: InventoryItem[];
+  deductedItems: string[];
+  rescuedEur: number;
+  scaleFactor: number;
+}
+
+function estimatePieceGrams(itemName: string, unit: StockUnit): number {
+  const low = itemName.toLowerCase();
+  if (unit === 'scheibe') {
+    if (/brot|toast|baguette/.test(low)) return 35;
+    if (/käse|gouda|cheddar|edamer|schinken|salami|bacon|speck|wurst/.test(low)) return 25;
+    return 30;
+  }
+  if (/\bei(er)?\b/.test(low)) return 60;
+  if (/knoblauch/.test(low)) return 5;
+  if (/frühlingszwiebel|lauchzwiebel/.test(low)) return 20;
+  if (/avocado|tomate|paprika|zwiebel|apfel|birne|zitrone|potato|kartoffel|gurke/.test(low)) return 125;
+  return 100;
+}
+
+/**
+ * Sammel-Verbrauch bei Mehrpersonen-Portionen:
+ * Rechnet Gewichte, Volumen, Stückzahlen, Reste-Portionen und Feindosier-Würzmittel
+ * proportional zur gekochten Personenzahl über geöffnete und geschlossene Packungen ab (FIFO).
+ */
+export function applyMultiServingConsumption(
+  inventory: InventoryItem[],
+  input: MultiServingConsumeInput
+): MultiServingConsumeResult {
+  const baseSrv = Math.max(1, input.baseServings || 1);
+  const scaleFactor =
+    input.servingsScale && Number.isFinite(input.servingsScale) && input.servingsScale > 0
+      ? input.servingsScale
+      : Math.max(0.25, (input.targetServings ?? baseSrv) / baseSrv);
+
+  const deductedItems: string[] = [];
+  let rescuedEur = 0;
+
+  const nextInventory = inventory.flatMap((it) => {
+    const iLow = it.name.toLowerCase();
+    const matchedInUsed = input.usedIngredients.some((u) => {
+      const uLow = u.toLowerCase();
+      return uLow && (iLow.includes(uLow) || uLow.includes(iLow));
+    });
+    const ingMatch = input.ingredients.find((ing) => {
+      const ingLow = ing.name.toLowerCase();
+      return ingLow && (iLow.includes(ingLow) || ingLow.includes(iLow));
+    });
+    if (!matchedInUsed && !ingMatch) return [it];
+
+    const isAtRisk = it.status === 'Kritisch (1-2 Tage)' || it.status === 'Bald (diese Woche)';
+    if (isAtRisk) {
+      rescuedEur += it.priceEur && it.priceEur > 0 ? it.priceEur * 0.5 : 1.75;
+    }
+
+    const st = getEffectiveStock(it);
+
+    // 1. Gekochte Reste nach Portionen
+    if (st.isLeftover && st.portions && st.portions > 0) {
+      const portionsToUse = Math.max(
+        0.5,
+        Math.round((input.targetServings ?? baseSrv * scaleFactor) * 10) / 10
+      );
+      const res = deductFromStock(it, portionsToUse, 'portion', input.todayIso);
+      if (res.applied) {
+        deductedItems.push(`${it.name} (${formatNumberDe(portionsToUse, 1)} Port.)`);
+        return res.item ? [res.item] : [];
+      }
+    }
+
+    // 2. Exakt angegebene Rezeptmenge * Portions-Faktor
+    const parsed = ingMatch?.amount ? parsePackSpec(ingMatch.amount) : null;
+    if (parsed?.packSize && parsed.packUnit) {
+      const neededAmount = Math.round(parsed.packSize * scaleFactor * 100) / 100;
+      const directRes = deductFromStock(it, neededAmount, parsed.packUnit, input.todayIso);
+      if (directRes.applied) {
+        deductedItems.push(`${it.name} (${formatUnitValue(neededAmount, parsed.packUnit)})`);
+        return directRes.item ? [directRes.item] : [];
+      }
+
+      // Umrechnung Stück/Scheibe -> Gramm, falls Vorrat nach Gewicht erfasst wurde
+      const stockUnit = st.packUnit ?? st.looseUnit ?? st.openUnits[0]?.unit;
+      if (
+        (parsed.packUnit === 'stk' || parsed.packUnit === 'scheibe') &&
+        (stockUnit === 'g' || stockUnit === 'kg')
+      ) {
+        const approxGrams = Math.round(neededAmount * estimatePieceGrams(it.name, parsed.packUnit));
+        const gramRes = deductFromStock(it, approxGrams, 'g', input.todayIso);
+        if (gramRes.applied) {
+          deductedItems.push(`${it.name} (ca. ${approxGrams} g)`);
+          return gramRes.item ? [gramRes.item] : [];
+        }
+      }
+    }
+
+    // 3. Würzmittel, Öle, Pasten, Gewürze (skalierte Feindosierung, max 25 % pro Kochvorgang)
+    if (isSmallDoseCondiment(it)) {
+      const pct = Math.min(25, Math.max(4, Math.round(5 * scaleFactor)));
+      const fineRes = deductFromStock(it, pct, 'percent_of_pack', input.todayIso);
+      const tlEstimate = Math.max(1, Math.round(scaleFactor));
+      deductedItems.push(`${it.name} (ca. ${tlEstimate} TL)`);
+      return fineRes.item ? [fineRes.item] : [];
+    }
+
+    // 4. Stückzahl-Packungen (Eier, Scheiben, Brötchen, Tabs)
+    if (isDiscreteCountPack(st) && st.packUnit) {
+      const pieces = Math.max(1, Math.round(scaleFactor * baseSrv));
+      const pieceRes = deductFromStock(it, pieces, st.packUnit, input.todayIso);
+      if (pieceRes.applied) {
+        deductedItems.push(`${it.name} (${formatUnitValue(pieces, st.packUnit)})`);
+        return pieceRes.item ? [pieceRes.item] : [];
+      }
+    }
+
+    // 5. Fallback für Gewichts-/Volumen-Artikel ohne exakte Rezeptmenge: skaliert pro Portion
+    if (st.packSize && st.packUnit && (MASS_UNITS.has(st.packUnit) || VOLUME_UNITS.has(st.packUnit))) {
+      const pct = Math.max(20, Math.round(35 * scaleFactor));
+      const packRes = deductFromStock(it, pct, 'percent_of_pack', input.todayIso);
+      if (packRes.applied) {
+        deductedItems.push(`${it.name} (ca. ${pct} %)`);
+        return packRes.item ? [packRes.item] : [];
+      }
+    }
+
+    // 6. Stück-Einheiten (z. B. 1..N Avocados / Packungen bei Mehrpersonen)
+    const countToConsume = Math.max(1, Math.round(scaleFactor));
+    let current: InventoryItem | null = it;
+    for (let i = 0; i < countToConsume && current; i += 1) {
+      current = consumeOneUnit(current, input.todayIso);
+    }
+    deductedItems.push(countToConsume > 1 ? `${it.name} (${countToConsume}×)` : it.name);
+    return current ? [current] : [];
+  });
+
+  return {
+    nextInventory,
+    deductedItems,
+    rescuedEur: Math.round(rescuedEur * 100) / 100,
+    scaleFactor,
+  };
 }

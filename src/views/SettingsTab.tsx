@@ -52,11 +52,18 @@ import {
   sendBrowserNotification,
 } from '../lib/notifications';
 import {
+  CHEESE_FAVORITE_OPTIONS,
   COOKING_STYLE_OPTIONS,
   DIETARY_TAG_OPTIONS,
+  DISHWASHING_TOLERANCE_OPTIONS,
   DISPLAY_FIELD_LABELS,
   DISPLAY_PRESETS,
   EQUIPMENT_GROUPS,
+  MILK_FAVORITE_OPTIONS,
+  MORNING_HABIT_OPTIONS,
+  NUTRITION_FOCUS_OPTIONS,
+  OCCASION_CONTEXT_OPTIONS,
+  OCCASION_RULE_PRESETS,
   PREFERRED_FOOD_GROUPS,
   QUICK_CUISINES,
   QUICK_STORES,
@@ -91,11 +98,15 @@ import type {
   ApplianceProfile,
   AppState,
   CookingRhythm,
+  DishwashingTolerance,
   DisplayDensity,
   DisplayPreferences,
   ExcludedRule,
   InventoryCategory,
   MobileStartTab,
+  MorningHabit,
+  NutritionFocus,
+  OccasionPreferenceRule,
   PrivacyPreferences,
   ScopeMode,
   SkillLevel,
@@ -307,6 +318,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   // Custom drafts for expanded preferences & cookware
   const [customFoodDraft, setCustomFoodDraft] = useState('');
   const [customTagDraft, setCustomTagDraft] = useState('');
+  const [occProductDraft, setOccProductDraft] = useState('');
+  const [occContextDraft, setOccContextDraft] = useState<string>(OCCASION_CONTEXT_OPTIONS[0] ?? 'Nudelgerichte');
   const [equipSearch, setEquipSearch] = useState('');
   const [customEquipDraft, setCustomEquipDraft] = useState('');
 
@@ -314,6 +327,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const cookingStyles = preferences.cookingStyles ?? [];
   const dietaryTags = preferences.dietaryTags ?? [];
   const preferredFoods = preferences.preferredFoods ?? [];
+  const favoriteDairyMilk = preferences.favoriteDairyMilk ?? [];
+  const favoriteCheeses = preferences.favoriteCheeses ?? [];
+  const occasionRules = preferences.occasionRules ?? [];
   const customTags = preferences.customTags ?? [];
 
   const catalogSet = useMemo(() => new Set<string>(STORE_CATALOG), []);
@@ -1934,9 +1950,267 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
         <details className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/[0.08] px-3.5 py-2.5">
           <summary className="text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer">
-            Weitere Koch- &amp; Vorratsregeln (Schärfe, Erfahrung, Standard-Haltbarkeit, eigene Tags)
+            Lieblings-Milch &amp; Käse-Favoriten ({favoriteDairyMilk.length + favoriteCheeses.length} gewählt)
+          </summary>
+          <div className="mt-3 space-y-3">
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-semibold text-[#DE6B9C]">Milch &amp; Pflanzendrink-Favoriten</p>
+              <div className="flex flex-wrap gap-1.5">
+                {MILK_FAVORITE_OPTIONS.map((milk) => {
+                  const active = favoriteDairyMilk.includes(milk);
+                  return (
+                    <button
+                      key={milk}
+                      type="button"
+                      onClick={() =>
+                        onUpdatePreferences({
+                          favoriteDairyMilk: toggleStringInList(favoriteDairyMilk, milk),
+                        })
+                      }
+                      aria-pressed={active}
+                      className={`h-7 px-2.5 rounded-md border text-xs transition-colors ${
+                        active
+                          ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                          : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                      }`}
+                    >
+                      {milk}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-semibold text-[#DE6B9C]">Käse-Favoriten (auch für Anlass-Regeln)</p>
+              <div className="flex flex-wrap gap-1.5">
+                {CHEESE_FAVORITE_OPTIONS.map((cheese) => {
+                  const active = favoriteCheeses.includes(cheese);
+                  return (
+                    <button
+                      key={cheese}
+                      type="button"
+                      onClick={() =>
+                        onUpdatePreferences({
+                          favoriteCheeses: toggleStringInList(favoriteCheeses, cheese),
+                        })
+                      }
+                      aria-pressed={active}
+                      className={`h-7 px-2.5 rounded-md border text-xs transition-colors ${
+                        active
+                          ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                          : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                      }`}
+                    >
+                      {cheese}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <details className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/[0.08] px-3.5 py-2.5">
+          <summary className="text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer">
+            Anlass- &amp; Kombinations-Regeln ({occasionRules.filter((r) => r.enabled).length} aktiv — z. B. Parmesan → Nudelgerichte)
+          </summary>
+          <div className="mt-3 space-y-3">
+            <p className="text-[11px] text-[#A896A3]">
+              Lege fest, welches Produkt du zu welchem Koch-Anlass bevorzugst. Der Wochenplaner verknüpft passende Gerichte automatisch mit diesen Vorräten &amp; Angeboten.
+            </p>
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-semibold text-[#DE6B9C]">Schnell-Vorlagen</p>
+              <div className="flex flex-wrap gap-1.5">
+                {OCCASION_RULE_PRESETS.map((preset) => {
+                  const exists = occasionRules.some(
+                    (r) =>
+                      r.product.toLowerCase() === preset.product.toLowerCase() &&
+                      r.occasion.toLowerCase() === preset.occasion.toLowerCase()
+                  );
+                  return (
+                    <button
+                      key={`${preset.product}-${preset.occasion}`}
+                      type="button"
+                      disabled={exists}
+                      onClick={() => {
+                        const created: OccasionPreferenceRule = {
+                          id: `occ-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                          product: preset.product,
+                          occasion: preset.occasion,
+                          category: preset.category,
+                          enabled: true,
+                        };
+                        onUpdatePreferences({ occasionRules: [...occasionRules, created] });
+                      }}
+                      className={`h-7 px-2.5 rounded-md border text-xs transition-colors ${
+                        exists
+                          ? 'bg-[#18121B] border-[#6EC494]/35 text-[#6EC494]'
+                          : 'bg-[#241B28] border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer'
+                      }`}
+                    >
+                      {exists ? `✓ ${preset.product} → ${preset.occasion}` : `+ ${preset.product} → ${preset.occasion}`}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {occasionRules.length > 0 && (
+              <ul className="divide-y divide-[#F5EFF3]/[0.07] border-t border-[#F5EFF3]/[0.08]">
+                {occasionRules.map((rule) => (
+                  <li key={rule.id} className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={rule.enabled}
+                        onChange={() =>
+                          onUpdatePreferences({
+                            occasionRules: occasionRules.map((r) =>
+                              r.id === rule.id ? { ...r, enabled: !r.enabled } : r
+                            ),
+                          })
+                        }
+                        className="accent-[#C94B82]"
+                      />
+                      <span className={rule.enabled ? 'text-[#F5EFF3] font-medium' : 'text-[#A896A3] line-through'}>
+                        {rule.product}
+                      </span>
+                      <span className="text-[#DE6B9C]">→ {rule.occasion}</span>
+                      {rule.category && (
+                        <span className="text-[11px] text-[#A896A3]">({rule.category})</span>
+                      )}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdatePreferences({
+                          occasionRules: occasionRules.filter((r) => r.id !== rule.id),
+                        })
+                      }
+                      aria-label={`Anlass-Regel ${rule.product} entfernen`}
+                      className="p-1 text-[#A896A3] hover:text-rose-300 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const prod = occProductDraft.trim();
+                if (!prod) return;
+                const created: OccasionPreferenceRule = {
+                  id: `occ-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                  product: prod,
+                  occasion: occContextDraft,
+                  enabled: true,
+                };
+                onUpdatePreferences({ occasionRules: [...occasionRules, created] });
+                setOccProductDraft('');
+              }}
+              className="flex flex-wrap gap-2 pt-1"
+            >
+              <input
+                type="text"
+                aria-label="Produkt für Anlass-Regel"
+                value={occProductDraft}
+                onChange={(e) => setOccProductDraft(e.target.value)}
+                placeholder="Produkt / Lieblingszutat (z. B. Grana Padano, Romana)"
+                className="flex-1 min-w-[180px] h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+              />
+              <select
+                aria-label="Anlass auswählen"
+                value={occContextDraft}
+                onChange={(e) => setOccContextDraft(e.target.value)}
+                className="h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+              >
+                {OCCASION_CONTEXT_OPTIONS.map((ctx) => (
+                  <option key={ctx} value={ctx}>
+                    {ctx}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="submit"
+                className="h-8 px-3 inline-flex items-center gap-1 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#C94B82]/50 text-xs text-[#F5EFF3]"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Regel speichern
+              </button>
+            </form>
+          </div>
+        </details>
+
+        <details className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/[0.08] px-3.5 py-2.5">
+          <summary className="text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer">
+            Weitere Koch- &amp; Planungsregeln (Schärfe, Nährwerte, Abwasch, Frühstück, Wiederholung)
           </summary>
           <div className="mt-3 space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label htmlFor="pref-nutrition" className="block text-xs text-[#CFC1CB] mb-1">
+                  Ernährungs-Fokus im Planer
+                </label>
+                <select
+                  id="pref-nutrition"
+                  value={preferences.nutritionFocus ?? 'balanced'}
+                  onChange={(e) =>
+                    onUpdatePreferences({ nutritionFocus: e.target.value as NutritionFocus })
+                  }
+                  className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+                >
+                  {NUTRITION_FOCUS_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="pref-dishwashing" className="block text-xs text-[#CFC1CB] mb-1">
+                  Abwasch-Aufwand
+                </label>
+                <select
+                  id="pref-dishwashing"
+                  value={preferences.dishwashingTolerance ?? 'balanced'}
+                  onChange={(e) =>
+                    onUpdatePreferences({
+                      dishwashingTolerance: e.target.value as DishwashingTolerance,
+                    })
+                  }
+                  className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+                >
+                  {DISHWASHING_TOLERANCE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="pref-morning-habit" className="block text-xs text-[#CFC1CB] mb-1">
+                  Morgen-Gewohnheit (Frühstück)
+                </label>
+                <select
+                  id="pref-morning-habit"
+                  value={preferences.morningHabit ?? 'quick_sweet'}
+                  onChange={(e) =>
+                    onUpdatePreferences({ morningHabit: e.target.value as MorningHabit })
+                  }
+                  className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+                >
+                  {MORNING_HABIT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <div>
                 <label htmlFor="pref-spice" className="block text-xs text-[#CFC1CB] mb-1">
@@ -2011,7 +2285,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-center">
               <div>
                 <label htmlFor="pref-warn-days" className="block text-xs text-[#CFC1CB] mb-1">
                   Frühwarnung vor Ablauf (Tage)
@@ -2025,6 +2299,24 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   onChange={(e) =>
                     onUpdatePreferences({
                       expiryWarningDays: Math.max(1, Number.parseInt(e.target.value, 10) || 5),
+                    })
+                  }
+                  className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] tabular-nums"
+                />
+              </div>
+              <div>
+                <label htmlFor="pref-repeat-limit" className="block text-xs text-[#CFC1CB] mb-1">
+                  Max. Wiederholungen / Woche
+                </label>
+                <input
+                  id="pref-repeat-limit"
+                  type="number"
+                  min="1"
+                  max="5"
+                  value={preferences.weeklyRepeatLimit ?? 2}
+                  onChange={(e) =>
+                    onUpdatePreferences({
+                      weeklyRepeatLimit: Math.max(1, Math.min(5, Number.parseInt(e.target.value, 10) || 2)),
                     })
                   }
                   className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] tabular-nums"
@@ -2047,6 +2339,15 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   className="accent-[#C94B82]"
                 />
                 Salz, Pfeffer &amp; Öl voraussetzen
+              </label>
+              <label className="inline-flex items-center gap-2 text-xs text-[#CFC1CB] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(preferences.strictBudgetEnforcement)}
+                  onChange={(e) => onUpdatePreferences({ strictBudgetEnforcement: e.target.checked })}
+                  className="accent-[#C94B82]"
+                />
+                Wochenbudget strikt einhalten
               </label>
             </div>
 

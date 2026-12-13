@@ -6,6 +6,7 @@ import {
   BookOpen,
   CalendarCheck2,
   CalendarDays,
+  CheckCircle2,
   ChevronDown,
   ExternalLink,
   Heart,
@@ -31,6 +32,7 @@ import { WeekPlanChatPanel } from '../components/WeekPlanChatPanel';
 import {
   DEFAULT_DISPLAY_PREFERENCES,
   MODULAR_NECESSITY_MODULES,
+  PLAN_SCENARIO_META,
   STAPLE_GROUP_META,
   inferStapleGroup,
 } from '../lib/catalogs';
@@ -48,12 +50,18 @@ import {
 import {
   DAY_SCHEDULE_LABELS,
   DEFAULT_MEAL_SLOTS,
+  computeInventorySignature,
   getDayModeMeta,
   isOfferStale,
   resolveDayScheduleType,
 } from '../lib/plannerLogic';
 import { QUICK_SNACK_PRESETS, type QuickSnackPreset } from '../lib/seedData';
-import { evaluatePlanStapleAdvisories, getStorePlaceMeta, matchesWithSynonyms } from '../lib/smartPlanner';
+import {
+  evaluatePlanStapleAdvisories,
+  getStorePlaceMeta,
+  matchesWithSynonyms,
+  refreshMealPlanWithLiveData,
+} from '../lib/smartPlanner';
 import {
   addDaysIso,
   isExclusionActiveOn,
@@ -72,6 +80,7 @@ import type {
   MealPlanChatMessage,
   MealPlanDay,
   MealSlotConfig,
+  PlannedMealSlot,
   PreferenceSuggestion,
   ScopeMode,
   ShoppingAction,
@@ -162,6 +171,7 @@ interface PlannerTabProps {
   inventory?: InventoryItem[];
   cookedComponents?: CookedComponent[];
   stapleRules?: StapleRule[];
+  equipment?: Record<string, boolean>;
   onAddStapleRule?: (rule: Omit<StapleRule, 'id'>) => void;
   onUpdateStapleRules?: (next: StapleRule[]) => void;
   preferences?: UserPreferences;
@@ -190,6 +200,7 @@ interface PlannerTabProps {
     payload: { preset?: QuickSnackPreset; customTitle?: string; slotId: string }
   ) => void;
   onRemoveSlotFromDay?: (dayIndex: number, slotEntryId: string) => void;
+  onMarkSlotCooked?: (slot: PlannedMealSlot, servings: number) => void;
   onUpdateStorePlace?: (store: string, patch: Partial<StorePlaceMeta>) => void;
   excludedRules?: ExcludedRule[];
   onAddExclusion?: (rule: Omit<ExcludedRule, 'id'>) => void;
@@ -232,6 +243,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
   inventory = [],
   cookedComponents = [],
   stapleRules = [],
+  equipment,
   onAddStapleRule,
   onUpdateStapleRules,
   preferences,
@@ -248,6 +260,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
   onSyncPlanToCalendar,
   onAddQuickMealToDay,
   onRemoveSlotFromDay,
+  onMarkSlotCooked,
   onUpdateStorePlace,
   excludedRules = [],
   onAddExclusion,
@@ -268,6 +281,39 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
   onApplyProposedDays,
 }) => {
   const vis = display.planner;
+  const displayMealPlan = useMemo(
+    () =>
+      preferences
+        ? refreshMealPlanWithLiveData(mealPlan, {
+            inventory,
+            offers,
+            preferences,
+            todayIso,
+          })
+        : mealPlan,
+    [mealPlan, inventory, offers, preferences, todayIso]
+  );
+  const liveInventorySig = useMemo(() => computeInventorySignature(inventory), [inventory]);
+  const isPlanPantryStale = Boolean(
+    mealPlan.pantrySnapshotSignature && mealPlan.pantrySnapshotSignature !== liveInventorySig
+  );
+  const unscheduledUrgentItems = useMemo(() => {
+    const plannedPantryLower = displayMealPlan.days
+      .flatMap((d) => [d.mealTitle, ...d.usedFromPantry])
+      .join(' ')
+      .toLowerCase();
+    return inventory
+      .filter(
+        (i) =>
+          i.quantity > 0 &&
+          (i.status === 'Kritisch (1-2 Tage)' ||
+            (i.stock?.openUnits?.length ?? 0) > 0 ||
+            i.status === 'Bald (diese Woche)') &&
+          !plannedPantryLower.includes(i.name.toLowerCase().split(' ')[0] || i.name.toLowerCase())
+      )
+      .slice(0, 4);
+  }, [inventory, displayMealPlan.days]);
+
   const calendarByDate = useMemo(
     () => new Map(calendarDays.map((d) => [d.dateIso, d])),
     [calendarDays]
@@ -277,6 +323,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
   const [quickDraftByDay, setQuickDraftByDay] = useState<Record<number, string>>({});
   const [quickSlotByDay, setQuickSlotByDay] = useState<Record<number, string>>({});
   const [openQuickAddDay, setOpenQuickAddDay] = useState<number | null>(null);
+  const [cookedSlotFeedback, setCookedSlotFeedback] = useState<Record<string, boolean>>({});
   const [calendarSyncedFeedback, setCalendarSyncedFeedback] = useState(false);
   const [showAddStaple, setShowAddStaple] = useState(false);
   const [stapleNameInput, setStapleNameInput] = useState('');
@@ -295,18 +342,18 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
         offers,
         preferences,
         todayIso,
-        strictCheapOffersOnly: mealPlan.strictCheapOffersOnly ?? true,
+        strictCheapOffersOnly: displayMealPlan.strictCheapOffersOnly ?? true,
       });
     }
-    return mealPlan.stapleAdvisories ?? [];
+    return displayMealPlan.stapleAdvisories ?? [];
   }, [
     stapleRules,
     inventory,
     offers,
     preferences,
     todayIso,
-    mealPlan.strictCheapOffersOnly,
-    mealPlan.stapleAdvisories,
+    displayMealPlan.strictCheapOffersOnly,
+    displayMealPlan.stapleAdvisories,
   ]);
 
   const activeMealSlots = useMemo(
@@ -494,7 +541,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
 
   const sortedDays = useMemo(() => {
     const factor = daySortDir === 'asc' ? 1 : -1;
-    return mealPlan.days
+    return displayMealPlan.days
       .map((day, origIdx) => ({ day, origIdx }))
       .sort((a, b) => {
         let cmp = 0;
@@ -521,7 +568,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
         }
         return cmp * factor || a.origIdx - b.origIdx;
       });
-  }, [mealPlan.days, daySort, daySortDir]);
+  }, [displayMealPlan.days, daySort, daySortDir]);
 
   const pendingCount = Object.values(pendingActions).filter((a) => a !== 'keep').length;
   const checkedCount = shoppingList.filter((i) => i.checked).length;
@@ -553,10 +600,10 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-serif text-2xl sm:text-3xl font-medium tracking-tight text-[#F5EFF3]">
-            Wochenplan · {mealPlan.weekKey}
+            Wochenplan · {displayMealPlan.weekKey}
           </h1>
           <p className="mt-1 text-sm text-[#CFC1CB] tabular-nums">
-            Geschätzter Einkauf {formatEur(mealPlan.estimatedTotalEur)} · Monats-Wochenziel{' '}
+            Geschätzter Einkauf {formatEur(displayMealPlan.estimatedTotalEur)} · Monats-Wochenziel{' '}
             <span className="text-[#F5EFF3] font-medium">{formatEur(weeklyTargetEur)}</span>
           </p>
         </div>
@@ -614,7 +661,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
         active={activeSubTab}
         onChange={setActiveSubTab}
         items={[
-          { key: 'week', label: 'Wochenplan', icon: <Utensils className="w-3.5 h-3.5" />, badge: mealPlan.days.length },
+          { key: 'week', label: 'Wochenplan', icon: <Utensils className="w-3.5 h-3.5" />, badge: displayMealPlan.days.length },
           {
             key: 'shopping',
             label: 'Einkaufsliste',
@@ -815,7 +862,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
           {preferences && onApplyGuidedPlan && (
             <GuidedWeekPlanWizard
               todayIso={todayIso}
-              currentPlan={mealPlan}
+              currentPlan={displayMealPlan}
               weeklyTargetEur={weeklyTargetEur}
               inventory={inventory}
               offers={offers}
@@ -824,9 +871,39 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
               calendarDays={calendarDays}
               cookedComponents={cookedComponents}
               stapleRules={stapleRules}
+              equipment={equipment}
               onGenerateAndApply={onApplyGuidedPlan}
               onUpdateStorePlace={onUpdateStorePlace}
             />
+          )}
+
+          {(isPlanPantryStale || unscheduledUrgentItems.length > 0) && (
+            <div className="rounded-xl bg-[#241B28] border border-[#E4B45C]/45 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-[#E4B45C] shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <p className="font-semibold text-[#F5EFF3]">
+                    {isPlanPantryStale
+                      ? 'Vorräte wurden seit der letzten Plan-Erstellung geändert'
+                      : 'Dringende / offene Vorräte noch nicht im Plan'}
+                  </p>
+                  <p className="text-[#CFC1CB]">
+                    Zutaten-Status wurde live abgeglichen
+                    {unscheduledUrgentItems.length > 0
+                      ? ` · Offen zum Verbrauchen: ${unscheduledUrgentItems.map((i) => i.name).join(', ')}`
+                      : '.'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onReplanWeek}
+                className="h-8 px-3 rounded-lg bg-[#E4B45C]/20 border border-[#E4B45C]/50 hover:bg-[#E4B45C]/30 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5 text-[#E4B45C]" />
+                Mit aktuellem Vorrat neu optimieren
+              </button>
+            </div>
           )}
 
           {chatContext && onAppendChatMessages && onResetChat && onApplyProposedDays && (
@@ -858,17 +935,22 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="text-sm font-semibold text-[#F5EFF3]">
-                    {mealPlan.days.length}-Tage-Plan
-                    {mealPlan.planBudgetEur ? ` · Budgetziel ${formatEur(mealPlan.planBudgetEur)}` : ''}
+                    {displayMealPlan.days.length}-Tage-Plan
+                    {displayMealPlan.planBudgetEur ? ` · Budgetziel ${formatEur(displayMealPlan.planBudgetEur)}` : ''}
                   </h2>
                   <span className="text-xs text-[#CFC1CB] tabular-nums">
-                    ({formatEur(mealPlan.estimatedTotalEur)} geschätzt)
+                    ({formatEur(displayMealPlan.estimatedTotalEur)} geschätzt)
                   </span>
+                  {displayMealPlan.scenario && (
+                    <span className="text-[11px] px-2 py-0.5 rounded bg-[#6D214F]/55 border border-[#C94B82]/40 text-[#F5EFF3]">
+                      {PLAN_SCENARIO_META.find((m) => m.key === displayMealPlan.scenario)?.shortLabel ?? displayMealPlan.scenario}
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-[#A896A3] mt-0.5">
                   {formatCleanSummary(
-                    mealPlan.weekSummary,
-                    `${mealPlan.days.filter((d) => Boolean(d.mealTitle) || (d.slots && d.slots.length > 0)).length} von ${mealPlan.days.length} Tagen geplant.`
+                    displayMealPlan.weekSummary,
+                    `${displayMealPlan.days.filter((d) => Boolean(d.mealTitle) || (d.slots && d.slots.length > 0)).length} von ${displayMealPlan.days.length} Tagen geplant.`
                   )}
                 </p>
               </div>
@@ -884,17 +966,42 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                 ))}
               </div>
             </div>
-            {mealPlan.planBudgetEur && mealPlan.planBudgetEur > 0 ? (
+            {(displayMealPlan.constraintReport ||
+              (displayMealPlan.appliedOccasionRules && displayMealPlan.appliedOccasionRules.length > 0)) && (
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#CFC1CB] tabular-nums">
+                {displayMealPlan.constraintReport && (
+                  <span className="px-2 py-0.5 rounded bg-[#18121B] border border-[#F5EFF3]/[0.08]">
+                    {displayMealPlan.constraintReport.pantryUrgentUsedCount} dringende Vorräte verplant ·{' '}
+                    {displayMealPlan.constraintReport.pantryZeroCostDays}× 0-€-Vorratstag ·{' '}
+                    {displayMealPlan.constraintReport.offersMatchedCount} Angebots-Treffer
+                    {displayMealPlan.constraintReport.strictBudgetEnforced
+                      ? (displayMealPlan.constraintReport.budgetOverrunEur ?? 0) > 0
+                        ? ` · Budget um ${formatEur(displayMealPlan.constraintReport.budgetOverrunEur ?? 0)} überschritten`
+                        : ' · Budget eingehalten ✓'
+                      : ''}
+                  </span>
+                )}
+                {(displayMealPlan.appliedOccasionRules ?? []).map((rule) => (
+                  <span
+                    key={rule}
+                    className="px-2 py-0.5 rounded bg-[#6EC494]/10 border border-[#6EC494]/30 text-[#6EC494]"
+                  >
+                    {rule}
+                  </span>
+                ))}
+              </div>
+            )}
+            {displayMealPlan.planBudgetEur && displayMealPlan.planBudgetEur > 0 ? (
               <div className="space-y-1">
                 <div className="h-1.5 rounded-full bg-[#140F17] overflow-hidden">
                   <div
                     className={`h-full rounded-full transition-all ${
-                      mealPlan.estimatedTotalEur > mealPlan.planBudgetEur
+                      displayMealPlan.estimatedTotalEur > displayMealPlan.planBudgetEur
                         ? 'bg-[#E66A6A]'
                         : 'bg-[#6EC494]'
                     }`}
                     style={{
-                      width: `${Math.min(100, Math.max(4, Math.round((mealPlan.estimatedTotalEur / mealPlan.planBudgetEur) * 100)))}%`,
+                      width: `${Math.min(100, Math.max(4, Math.round((displayMealPlan.estimatedTotalEur / displayMealPlan.planBudgetEur) * 100)))}%`,
                     }}
                   />
                 </div>
@@ -1327,12 +1434,12 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                   {calendarSyncedFeedback ? 'Im Kalender ✓' : 'In Kalender eintragen'}
                 </button>
               )}
-              {mealPlan.days.some((d) => d.buyItems.length > 0) && (
+              {displayMealPlan.days.some((d) => d.buyItems.length > 0) && (
                 <button
                   type="button"
                   onClick={() => {
                     const fallbackStore = storeOptions[0] ?? 'Beliebig';
-                    for (const day of mealPlan.days) {
+                    for (const day of displayMealPlan.days) {
                       const targetStore =
                         day.storeHint && day.storeHint !== 'Vorrat' ? day.storeHint.split(' / ')[0] : fallbackStore;
                       for (const buyItem of day.buyItems) {
@@ -1630,6 +1737,28 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                                     Rezept-Link
                                   </a>
                                 )}
+                                {onMarkSlotCooked &&
+                                  (slot.usedFromPantry.length > 0 || (slot.ingredientDetails?.length ?? 0) > 0) && (() => {
+                                    const targetServings = day.servings || cal?.servings || slot.servings || 1;
+                                    const doneCook = Boolean(cookedSlotFeedback[slot.id]);
+                                    return (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          onMarkSlotCooked(slot, targetServings);
+                                          setCookedSlotFeedback((prev) => ({ ...prev, [slot.id]: true }));
+                                          window.setTimeout(() => {
+                                            setCookedSlotFeedback((prev) => ({ ...prev, [slot.id]: false }));
+                                          }, 2400);
+                                        }}
+                                        title={`Zutaten für ${targetServings} ${targetServings === 1 ? 'Person' : 'Personen'} gesammelt aus Vorrat abziehen`}
+                                        className="h-7 px-2 inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#6EC494]/60 text-[11px] text-[#6EC494] cursor-pointer tabular-nums"
+                                      >
+                                        <CheckCircle2 className="w-3 h-3" />
+                                        {doneCook ? 'Abgebucht ✓' : `Gekocht (${targetServings} P.)`}
+                                      </button>
+                                    );
+                                  })()}
                                 {slot.steps && slot.steps.length > 0 && (
                                   <button
                                     type="button"

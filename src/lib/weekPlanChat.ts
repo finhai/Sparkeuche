@@ -2,7 +2,11 @@ import { rankRescueRecipes } from './domain';
 import { prepareOptimizedPlanContext, validateProposedPlanDays } from './plannerContext';
 import { DEFAULT_MEAL_SLOTS, DEFAULT_WORK_SCHEDULE } from './plannerLogic';
 import { RECIPE_CATALOG } from './seedData';
-import { generateGuidedMealPlan } from './smartPlanner';
+import {
+  generateGuidedMealPlan,
+  recipeMatchesDietaryTags,
+  recipeMatchesEquipment,
+} from './smartPlanner';
 import type {
   CalendarDayEntry,
   CookedComponent,
@@ -35,6 +39,7 @@ export interface WeekPlanChatContextInput {
   calendarDays: CalendarDayEntry[];
   cookedComponents: CookedComponent[];
   stapleRules?: StapleRule[];
+  equipment?: Record<string, boolean>;
 }
 
 function buildSmartLocalPlanFallback(
@@ -76,11 +81,17 @@ function buildSmartLocalPlanFallback(
 
   const maxMinutesHint = /schnell|20|25|wenig zeit|unter der woche/i.test(low) ? 25 : ctx.preferences.maxPrepMinutes || 35;
   const wish = [userMessage, urgentNames.slice(0, 3).join(' ')].filter(Boolean).join(' ');
+  const hardRules = ctx.excludedRules.filter((r) => r.mode !== 'max_per_week');
+  const filteredCatalog = RECIPE_CATALOG.filter(
+    (rec) =>
+      recipeMatchesDietaryTags(rec, ctx.preferences.dietaryTags) &&
+      recipeMatchesEquipment(rec, ctx.equipment)
+  );
   const ranked = rankRescueRecipes(
-    RECIPE_CATALOG,
+    filteredCatalog.length > 0 ? filteredCatalog : RECIPE_CATALOG,
     ctx.inventory,
     ctx.preferences.diet,
-    ctx.excludedRules,
+    hardRules,
     wish,
     ctx.todayIso,
     {
@@ -128,6 +139,7 @@ function buildSmartLocalPlanFallback(
       excludedRules: ctx.excludedRules,
       cookedComponents: ctx.cookedComponents,
       stapleRules: ctx.stapleRules,
+      equipment: ctx.equipment,
       todayIso: ctx.todayIso,
     });
     return {
@@ -280,6 +292,10 @@ export async function sendWeekPlanChatMessage(
             cookingRhythm: ctx.preferences.cookingRhythm,
             planLeftovers: ctx.preferences.planLeftovers,
             selectedStores: ctx.preferences.selectedStores,
+            dietaryTags: optimized.dietaryTags,
+            favoriteDairyMilk: optimized.favoriteDairyMilk,
+            favoriteCheeses: optimized.favoriteCheeses,
+            occasionRules: optimized.occasionRules,
           },
           excludedItems: optimized.activeExclusions,
           calendarDays: ctx.calendarDays.map((c) => ({

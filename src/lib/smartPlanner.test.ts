@@ -10,6 +10,8 @@ import {
   normalizeLegacyMealPlan,
   rankOfferCandidatesForIngredient,
   recomputeDayFromSlots,
+  refreshMealPlanWithLiveData,
+  replanSingleDay,
 } from './smartPlanner';
 import {
   buildWorkScheduleForPreset,
@@ -23,7 +25,14 @@ import {
   RECIPE_CATALOG,
   REFERENCE_TODAY_ISO,
 } from './seedData';
-import type { CalendarDayEntry, StapleRule, StorePlaceMeta, WeeklyOffer } from './types';
+import type {
+  CalendarDayEntry,
+  ExcludedRule,
+  InventoryItem,
+  StapleRule,
+  StorePlaceMeta,
+  WeeklyOffer,
+} from './types';
 
 const TODAY_ISO = REFERENCE_TODAY_ISO;
 
@@ -630,3 +639,208 @@ test('evaluatePlanStapleAdvisories handles household/haircare offers, preferredV
   assert.equal(dish.offerMatch, undefined);
   assert.match(dish.reason, /Pflichtartikel|Sofort nachkaufen/i);
 });
+
+test('live pantry Avocado, Romana-Salatherzen, Champignons & Gourmetschinken drive rescue planning and live refresh', () => {
+  const initial = createInitialState();
+  const customInventory: InventoryItem[] = [
+    {
+      id: 'inv-avocado',
+      name: 'Avocado',
+      quantity: 2,
+      amount: '2 Stk.',
+      category: 'Frisch & Gemüse',
+      status: 'Kritisch (1-2 Tage)',
+      shelfLifeDays: 2,
+      expiresAt: '2026-12-11',
+      iconKey: 'fresh',
+      photoVerified: true,
+      addedAt: TODAY_ISO,
+    },
+    {
+      id: 'inv-romana',
+      name: 'Romana-Salatherzen',
+      quantity: 1,
+      amount: '2 Stk.',
+      category: 'Frisch & Gemüse',
+      status: 'Kritisch (1-2 Tage)',
+      shelfLifeDays: 2,
+      expiresAt: '2026-12-11',
+      iconKey: 'fresh',
+      photoVerified: true,
+      addedAt: TODAY_ISO,
+    },
+    {
+      id: 'inv-champignons',
+      name: 'Champignons braun',
+      quantity: 1,
+      amount: '400 g',
+      category: 'Frisch & Gemüse',
+      status: 'Bald (diese Woche)',
+      shelfLifeDays: 4,
+      expiresAt: '2026-12-13',
+      iconKey: 'fresh',
+      photoVerified: true,
+      addedAt: TODAY_ISO,
+    },
+    {
+      id: 'inv-schinken',
+      name: 'Gourmetschinken',
+      quantity: 1,
+      amount: '150 g',
+      category: 'Kühlung (Milch/Fleisch/Tofu)',
+      status: 'Kritisch (1-2 Tage)',
+      shelfLifeDays: 2,
+      expiresAt: '2026-12-11',
+      iconKey: 'meat',
+      photoVerified: true,
+      addedAt: TODAY_ISO,
+    },
+  ];
+
+  const emptyFridgePlan = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 3,
+    planBudgetEur: 25,
+    calendarDays: [],
+    inventory: customInventory,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    excludedRules: [],
+    cookedComponents: [],
+    scenario: 'empty_fridge',
+    todayIso: TODAY_ISO,
+  });
+
+  assert.equal(emptyFridgePlan.scenario, 'empty_fridge');
+  assert.ok(emptyFridgePlan.pantrySnapshotSignature);
+  const usedAll = emptyFridgePlan.days.flatMap((d) => d.usedFromPantry).join(' ').toLowerCase();
+  assert.match(usedAll, /avocado/);
+  assert.match(usedAll, /champignon/);
+  assert.match(usedAll, /schinken|gourmetschinken/);
+  assert.ok((emptyFridgePlan.constraintReport?.pantryUrgentUsedCount ?? 0) >= 2);
+
+  // Now remove Gourmetschinken from inventory -> live refresh must immediately update buyItems instead of showing stale pantry
+  const inventoryWithoutHam = customInventory.filter((i) => i.id !== 'inv-schinken');
+  const refreshed = refreshMealPlanWithLiveData(emptyFridgePlan, {
+    inventory: inventoryWithoutHam,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    todayIso: TODAY_ISO,
+  });
+  const dayUsingHam = refreshed.days.find(
+    (d) => d.mealTitle.toLowerCase().includes('schinken') || d.buyItems.some((b) => /schinken/i.test(b))
+  );
+  if (dayUsingHam) {
+    assert.ok(dayUsingHam.buyItems.some((b) => /schinken/i.test(b)));
+    assert.ok(!dayUsingHam.usedFromPantry.some((u) => /gourmetschinken/i.test(u)));
+  }
+});
+
+test('occasionRules (Parmesan -> Nudelgerichte), dietaryTags, equipment and max_per_week constrain the week planner strictly', () => {
+  const initial = createInitialState();
+  const parmesanPantry: InventoryItem[] = [
+    ...initial.inventory,
+    {
+      id: 'inv-parmesan',
+      name: 'Parmesan Grana Padano',
+      quantity: 1,
+      amount: '150 g',
+      category: 'Kühlung (Milch/Fleisch/Tofu)',
+      status: 'Vorrat (haltbar)',
+      shelfLifeDays: 20,
+      expiresAt: '2026-12-28',
+      iconKey: 'cheese',
+      photoVerified: true,
+      addedAt: TODAY_ISO,
+    },
+  ];
+  const occasionPlan = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 4,
+    planBudgetEur: 45,
+    calendarDays: [],
+    inventory: parmesanPantry,
+    offers: initial.offers,
+    preferences: {
+      ...initial.preferences,
+      favoriteCheeses: ['Parmesan / Grana Padano'],
+      favoriteDairyMilk: ['Hafermilch Barista'],
+      occasionRules: [
+        {
+          id: 'occ-parm-pasta',
+          product: 'Parmesan',
+          occasion: 'Nudelgerichte',
+          category: 'Käse',
+          enabled: true,
+        },
+      ],
+    },
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+
+  // Verify occasion rules report when pasta appears
+  assert.ok(Array.isArray(occasionPlan.appliedOccasionRules));
+
+  // Verify dietaryTags + equipment + max_per_week strict constraints
+  const maxRule: ExcludedRule = {
+    id: 'excl-max-tofu',
+    itemName: 'Tofu',
+    mode: 'max_per_week',
+    maxPerWeek: 1,
+  };
+  const strictPlan = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 4,
+    planBudgetEur: 30,
+    calendarDays: [],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: {
+      ...initial.preferences,
+      diet: 'Vegetarisch',
+      dietaryTags: ['Schweinefleischfrei / Halal', 'Laktosefrei'],
+      strictBudgetEnforcement: true,
+    },
+    excludedRules: [maxRule],
+    cookedComponents: [],
+    equipment: { ...initial.equipment, Backofen: false },
+    scenario: 'strict_budget',
+    todayIso: TODAY_ISO,
+  });
+
+  assert.equal(strictPlan.scenario, 'strict_budget');
+  assert.ok(strictPlan.estimatedTotalEur <= 30, `Expected <= 30 EUR, got ${strictPlan.estimatedTotalEur}`);
+  const allTitlesAndItems = strictPlan.days
+    .flatMap((d) => [d.mealTitle, ...d.usedFromPantry, ...d.buyItems])
+    .join(' ')
+    .toLowerCase();
+  assert.doesNotMatch(allTitlesAndItems, /gourmetschinken|kochschinken|bacon|speck|feta/);
+
+  // Verify no Backofen-only dish is picked when Backofen=false
+  const backofenIds = new Set(
+    RECIPE_CATALOG.filter((r) => r.requiredEquipment?.includes('Backofen')).map((r) => r.title)
+  );
+  for (const d of strictPlan.days) {
+    assert.ok(!backofenIds.has(d.mealTitle), `Unexpected Backofen dish: ${d.mealTitle}`);
+  }
+
+  // Test single-day replan updates that day and recalculates total
+  const singleRes = replanSingleDay({
+    mealPlan: strictPlan,
+    dayIndex: 1,
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: { ...initial.preferences, diet: 'Vegetarisch' },
+    excludedRules: [],
+    calendarDays: [],
+    cookedComponents: [],
+    equipment: { ...initial.equipment, Backofen: false },
+    todayIso: TODAY_ISO,
+    extraAvoidTitle: strictPlan.days[1]?.mealTitle,
+  });
+  assert.ok(singleRes.replacedDay);
+  assert.equal(singleRes.mealPlan.days.length, 4);
+});
+

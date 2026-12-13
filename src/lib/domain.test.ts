@@ -37,6 +37,7 @@ import {
 import { createInitialState, RECIPE_CATALOG, REFERENCE_TODAY_ISO } from './seedData';
 import {
   addSealedPacks,
+  applyMultiServingConsumption,
   computeStockMetrics,
   consumeOpenUnit,
   deductFromStock,
@@ -47,6 +48,7 @@ import {
   isSmallDoseCondiment,
   openPackAndDeduct,
   openSealedPack,
+  suggestShelfLifeProfile,
 } from './stock';
 import type { InventoryItem } from './types';
 
@@ -762,6 +764,131 @@ test('condiments, sauces, oils, and spices use small dosing presets instead of 1
   // Calling openSealedPack step-down on already-open soy sauce drops by ~5% instead of 25%
   const steppedSoy = openSealedPack(afterSoySpoon, REFERENCE_TODAY_ISO);
   assert.equal(steppedSoy.stock?.openUnits[0].fillPercent, 89);
+});
+
+test('suggestShelfLifeProfile adapts unopened and opened shelf life to packaging and storage', () => {
+  const tomatoPasteTube = suggestShelfLifeProfile('San Fabio Tomatenmark (Tube)', 'Trocken & Konserven', 'tube');
+  assert.equal(tomatoPasteTube.resolvedPackaging, 'tube');
+  assert.equal(tomatoPasteTube.shelfLifeDays, 180);
+  assert.equal(tomatoPasteTube.afterOpenDays, 28);
+
+  const tomatoCan = suggestShelfLifeProfile('Mutti Polpa (Dose)', 'Trocken & Konserven', 'can');
+  assert.equal(tomatoCan.resolvedPackaging, 'can');
+  assert.equal(tomatoCan.shelfLifeDays, 540);
+  assert.equal(tomatoCan.afterOpenDays, 4);
+
+  const freshSpinach = suggestShelfLifeProfile('Frischer Babyspinat', 'Frisch & Gemüse', 'fresh');
+  assert.equal(freshSpinach.resolvedPackaging, 'fresh');
+  assert.equal(freshSpinach.shelfLifeDays, 3);
+  assert.equal(freshSpinach.afterOpenDays, 3);
+
+  const frozenSpinach = suggestShelfLifeProfile('Spinat', 'Frisch & Gemüse', 'auto', 'Gefrierfach');
+  assert.equal(frozenSpinach.shelfLifeDays, 120);
+  assert.equal(frozenSpinach.afterOpenDays, 60);
+
+  const parmesanBlock = suggestShelfLifeProfile('Parmesan am Stück', 'Kühlung (Milch/Fleisch/Tofu)', 'block');
+  assert.equal(parmesanBlock.shelfLifeDays, 30);
+  assert.ok(parmesanBlock.reason.length > 0);
+});
+
+test('applyMultiServingConsumption scales weights, slices-to-grams, condiments, and leftovers for 4 people', () => {
+  const inventory: InventoryItem[] = [
+    {
+      id: 'inv-pasta',
+      name: 'Barilla Spaghetti',
+      quantity: 2,
+      amount: '500 g',
+      category: 'Trocken & Konserven',
+      status: 'Vorrat (haltbar)',
+      shelfLifeDays: 365,
+      expiresAt: '2027-06-01',
+      iconKey: 'pasta',
+      photoVerified: true,
+      addedAt: REFERENCE_TODAY_ISO,
+    },
+    {
+      id: 'inv-cheese',
+      name: 'Gouda jung',
+      quantity: 1,
+      amount: '250 g',
+      category: 'Kühlung (Milch/Fleisch/Tofu)',
+      status: 'Kritisch (1-2 Tage)',
+      priceEur: 2.2,
+      shelfLifeDays: 14,
+      expiresAt: '2026-12-13',
+      iconKey: 'cheese',
+      photoVerified: true,
+      addedAt: REFERENCE_TODAY_ISO,
+    },
+    {
+      id: 'inv-soy-batch',
+      name: 'Kikkoman Sojasauce',
+      quantity: 1,
+      amount: '250 ml',
+      category: 'Asia / Spezial',
+      status: 'Vorrat (haltbar)',
+      shelfLifeDays: 240,
+      expiresAt: '2027-06-12',
+      iconKey: 'sauce_bottle',
+      photoVerified: true,
+      addedAt: REFERENCE_TODAY_ISO,
+    },
+    {
+      id: 'inv-leftover',
+      name: 'Vorkoch-Curry',
+      quantity: 1,
+      amount: '5 Portionen',
+      category: 'Kühlung (Milch/Fleisch/Tofu)',
+      status: 'Bald (diese Woche)',
+      shelfLifeDays: 4,
+      expiresAt: '2026-12-15',
+      iconKey: 'cooked',
+      photoVerified: true,
+      addedAt: REFERENCE_TODAY_ISO,
+      stock: {
+        sealedCount: 0,
+        openUnits: [],
+        isLeftover: true,
+        portions: 5,
+      },
+    },
+  ];
+
+  // Scale a 2-serving recipe up to 4 servings (factor 2.0)
+  const result = applyMultiServingConsumption(inventory, {
+    baseServings: 2,
+    targetServings: 4,
+    todayIso: REFERENCE_TODAY_ISO,
+    usedIngredients: ['Barilla Spaghetti', 'Gouda jung', 'Kikkoman Sojasauce', 'Vorkoch-Curry'],
+    ingredients: [
+      { name: 'Barilla Spaghetti', amount: '200 g' }, // -> 400 g deducted across 500 g pack
+      { name: 'Gouda jung', amount: '2 Scheiben' }, // -> 4 Scheiben (~100 g) converted cleanly to g
+      { name: 'Kikkoman Sojasauce', amount: 'etwas' }, // -> scaled condiment deduction, not wiped out
+      { name: 'Vorkoch-Curry', amount: '' }, // -> 4 portions deducted from 5 portions leftover
+    ],
+  });
+
+  assert.equal(result.scaleFactor, 2);
+  assert.ok(result.rescuedEur > 0);
+  assert.equal(result.deductedItems.length, 4);
+
+  const pastaAfter = result.nextInventory.find((i) => i.id === 'inv-pasta');
+  assert.ok(pastaAfter);
+  // Started with 2 x 500g = 1000g, minus 400g = 1 sealed 500g + 1 open 100g = 600g
+  assert.equal(computeStockMetrics(pastaAfter).totalMassG, 600);
+
+  const cheeseAfter = result.nextInventory.find((i) => i.id === 'inv-cheese');
+  assert.ok(cheeseAfter);
+  // 250g - (4 Scheiben * 25g = 100g) = 150g remaining
+  assert.equal(computeStockMetrics(cheeseAfter).totalMassG, 150);
+
+  const soyAfter = result.nextInventory.find((i) => i.id === 'inv-soy-batch');
+  assert.ok(soyAfter);
+  assert.ok((computeStockMetrics(soyAfter).totalVolumeMl ?? 0) >= 220);
+
+  const leftoverAfter = result.nextInventory.find((i) => i.id === 'inv-leftover');
+  assert.ok(leftoverAfter);
+  assert.equal(leftoverAfter.stock?.portions, 1);
 });
 
 

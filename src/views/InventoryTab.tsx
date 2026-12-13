@@ -67,6 +67,7 @@ import {
   consumeOneUnit,
   parsePackSpec,
   suggestShelfLifeAfterOpen,
+  suggestShelfLifeProfile,
   syncItemWithStock,
 } from '../lib/stock';
 import {
@@ -230,7 +231,8 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
   const [newQty, setNewQty] = useState('1');
   const [newAmount, setNewAmount] = useState('');
   const [newCategory, setNewCategory] = useState<InventoryCategory>('Trocken & Konserven');
-  const [newDays, setNewDays] = useState('14');
+  const [newDays, setNewDays] = useState('240');
+  const [daysManuallyEdited, setDaysManuallyEdited] = useState(false);
   const [showAddOptions, setShowAddOptions] = useState(false);
   const [newPackaging, setNewPackaging] = useState<PackagingKind>('auto');
   const [newAddMode, setNewAddMode] = useState<AddMode>('sealed');
@@ -240,9 +242,37 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
   const [newStore, setNewStore] = useState('');
   const [newPrice, setNewPrice] = useState('');
   const [newOpenDays, setNewOpenDays] = useState('');
+  const [openDaysManuallyEdited, setOpenDaysManuallyEdited] = useState(false);
   const [newTags, setNewTags] = useState<string[]>([]);
   const [newNotes, setNewNotes] = useState('');
   const [formError, setFormError] = useState('');
+
+  const shelfSuggestion = useMemo(
+    () =>
+      suggestShelfLifeProfile(
+        newName,
+        newCategory,
+        newPackaging,
+        (newLocation || undefined) as StorageLocation | undefined
+      ),
+    [newName, newCategory, newPackaging, newLocation]
+  );
+
+  useEffect(() => {
+    if (!daysManuallyEdited) {
+      setNewDays(String(shelfSuggestion.shelfLifeDays));
+    }
+    if (!openDaysManuallyEdited && (newName.trim() || newPackaging !== 'auto')) {
+      setNewOpenDays(String(shelfSuggestion.afterOpenDays));
+    }
+  }, [
+    shelfSuggestion.shelfLifeDays,
+    shelfSuggestion.afterOpenDays,
+    daysManuallyEdited,
+    openDaysManuallyEdited,
+    newName,
+    newPackaging,
+  ]);
 
   // Filters & sorting
   const [search, setSearch] = useState('');
@@ -698,11 +728,13 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
     setNewPackaging('auto');
     setNewAddMode('sealed');
     setNewOpenFill('75');
-    setNewDays('14');
+    setNewDays('240');
+    setDaysManuallyEdited(false);
     setNewLocation('');
     setNewStore('');
     setNewPrice('');
     setNewOpenDays('');
+    setOpenDaysManuallyEdited(false);
     setNewTags([]);
     setNewNotes('');
     setFormError('');
@@ -1155,7 +1187,11 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
               min="1"
               max="730"
               value={newDays}
-              onChange={(e) => setNewDays(e.target.value)}
+              onChange={(e) => {
+                setNewDays(e.target.value);
+                setDaysManuallyEdited(true);
+              }}
+              title={shelfSuggestion.reason}
               className="w-full h-10 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-sm text-[#F5EFF3] tabular-nums"
             />
           </div>
@@ -1311,8 +1347,11 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                   min={1}
                   max={730}
                   value={newOpenDays}
-                  onChange={(e) => setNewOpenDays(e.target.value)}
-                  placeholder="auto"
+                  onChange={(e) => {
+                    setNewOpenDays(e.target.value);
+                    setOpenDaysManuallyEdited(e.target.value.trim().length > 0);
+                  }}
+                  placeholder={String(shelfSuggestion.afterOpenDays)}
                   className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] tabular-nums"
                 />
               </div>
@@ -1329,6 +1368,25 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                   className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
                 />
               </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#A896A3] bg-[#241B28]/70 border border-[#F5EFF3]/8 rounded-lg px-2.5 py-1.5">
+              <span>
+                MHD-Vorschlag: <span className="text-[#E6D9E2]">{shelfSuggestion.reason}</span> (nach Öffnung ca. {shelfSuggestion.afterOpenDays} T.)
+              </span>
+              {(daysManuallyEdited || openDaysManuallyEdited) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDaysManuallyEdited(false);
+                    setOpenDaysManuallyEdited(false);
+                    setNewDays(String(shelfSuggestion.shelfLifeDays));
+                    setNewOpenDays(String(shelfSuggestion.afterOpenDays));
+                  }}
+                  className="text-[#E682AA] hover:text-[#F5EFF3] font-medium underline underline-offset-2"
+                >
+                  Vorschlag übernehmen
+                </button>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[11px] text-[#A896A3] mr-1">Tags:</span>

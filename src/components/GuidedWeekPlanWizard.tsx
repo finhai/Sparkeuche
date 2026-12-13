@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   CalendarCheck2,
   Check,
@@ -13,6 +13,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import { MealSlotIconBadge } from './MealSlotIcon';
+import { PLAN_SCENARIO_META } from '../lib/catalogs';
 import { formatEur } from '../lib/domain';
 import {
   buildWorkScheduleForPreset,
@@ -39,6 +40,7 @@ import type {
   MealSlotConfig,
   MealSlotIconKey,
   MealSlotType,
+  PlanScenarioKey,
   ShiftPreset,
   StapleRule,
   StorePlaceMeta,
@@ -58,6 +60,7 @@ interface GuidedWeekPlanWizardProps {
   calendarDays: CalendarDayEntry[];
   cookedComponents: CookedComponent[];
   stapleRules?: StapleRule[];
+  equipment?: Record<string, boolean>;
   onGenerateAndApply: (
     nextPlan: MealPlan,
     options: {
@@ -100,6 +103,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   calendarDays,
   cookedComponents,
   stapleRules = [],
+  equipment,
   onGenerateAndApply,
   onUpdateStorePlace,
 }) => {
@@ -114,6 +118,17 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   );
   const [planBudgetEur, setPlanBudgetEur] = useState<number>(
     currentPlan.planBudgetEur ?? Math.max(25, Math.round(weeklyTargetEur || 45))
+  );
+  const [scenario, setScenario] = useState<PlanScenarioKey>(
+    currentPlan.scenario ??
+      (preferences.workSchedule?.preset === 'flexible_focus'
+        ? 'batch_focus'
+        : preferences.strictBudgetEnforcement
+          ? 'strict_budget'
+          : 'balanced_pantry')
+  );
+  const [strictBudgetEnforcement, setStrictBudgetEnforcement] = useState<boolean>(
+    Boolean(preferences.strictBudgetEnforcement ?? currentPlan.constraintReport?.strictBudgetEnforced)
   );
   const [goals, setGoals] = useState<GuidedPlanGoals>({
     prioritizePantry: true,
@@ -153,6 +168,47 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
 
   const [syncToCalendar, setSyncToCalendar] = useState(true);
 
+  useEffect(() => {
+    if (preferences.mealSlots && preferences.mealSlots.length > 0) {
+      setMealSlots(preferences.mealSlots.map((s) => ({ ...s })));
+    }
+  }, [preferences.mealSlots]);
+
+  useEffect(() => {
+    if (preferences.workSchedule) {
+      setWorkSchedule({
+        preset: preferences.workSchedule.preset ?? DEFAULT_WORK_SCHEDULE.preset,
+        weekdayTypes: {
+          ...DEFAULT_WORK_SCHEDULE.weekdayTypes,
+          ...(preferences.workSchedule.weekdayTypes ?? {}),
+        },
+      });
+    }
+  }, [preferences.workSchedule]);
+
+  useEffect(() => {
+    setLocalStorePlaces(() => {
+      const out: Record<string, StorePlaceMeta> = {};
+      for (const s of preferences.selectedStores) {
+        out[s] = { ...getStorePlaceMeta(s, preferences.storePlaces) };
+      }
+      return out;
+    });
+  }, [preferences.selectedStores, preferences.storePlaces]);
+
+  useEffect(() => {
+    setStrictBudgetEnforcement(Boolean(preferences.strictBudgetEnforcement));
+  }, [preferences.strictBudgetEnforcement]);
+
+  const urgentInventoryCount = inventory.filter(
+    (i) =>
+      i.quantity > 0 &&
+      (i.status === 'Kritisch (1-2 Tage)' ||
+        i.status === 'Bald (diese Woche)' ||
+        (i.stock?.openUnits?.length ?? 0) > 0)
+  ).length;
+  const activeOccasionCount = (preferences.occasionRules ?? []).filter((r) => r.enabled).length;
+
   const activeFoodOffers = offers.filter(
     (o) =>
       (o.offerCategory === 'Kochen' || o.offerCategory === 'Snacks & Getränke') &&
@@ -163,6 +219,32 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
       (o.offerCategory === 'Kochen' || o.offerCategory === 'Snacks & Getränke') &&
       isOfferStale(o, todayIso, preferences.offersStaleAfterDays ?? 7)
   ).length;
+
+  function applyScenarioSelection(nextScenario: PlanScenarioKey) {
+    setScenario(nextScenario);
+    if (nextScenario === 'empty_fridge') {
+      setGoals((prev) => ({ ...prev, prioritizePantry: true }));
+    } else if (nextScenario === 'strict_budget') {
+      setStrictBudgetEnforcement(true);
+      setGoals((prev) => ({
+        ...prev,
+        tightBudgetMode: true,
+        strictCheapOffersOnly: true,
+        prioritizePantry: true,
+      }));
+    } else if (nextScenario === 'batch_focus') {
+      setGoals((prev) => ({
+        ...prev,
+        focusBatchMode: true,
+        includeBatchLeftovers: true,
+      }));
+    } else if (nextScenario === 'high_protein') {
+      setGoals((prev) => ({
+        ...prev,
+        balanceDailyNutrients: true,
+      }));
+    }
+  }
 
   function updateSlot(id: string, patch: Partial<MealSlotConfig>) {
     setMealSlots((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
@@ -230,6 +312,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
         ...localStorePlaces,
       },
       defaultPlanDays: planDaysCount,
+      strictBudgetEnforcement,
     };
     const generated = generateGuidedMealPlan({
       startDateIso,
@@ -244,6 +327,8 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
       excludedRules,
       cookedComponents,
       stapleRules,
+      equipment,
+      scenario,
       todayIso,
       goals: {
         ...goals,
@@ -288,8 +373,10 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
               Geführter Plan-Assistent (ohne langes Tippen)
             </h2>
             <p className="text-xs text-[#CFC1CB] truncate">
+              {PLAN_SCENARIO_META.find((m) => m.key === scenario)?.shortLabel ?? 'Ausgewogen'} ·{' '}
               {planDaysCount} Tage · {formatEur(planBudgetEur)} Budget · {enabledSlotCount} Essenszeiten ·{' '}
-              {SHIFT_PRESET_META.find((p) => p.preset === workSchedule.preset)?.label ?? 'Individuell'}
+              {urgentInventoryCount} dringende Vorräte
+              {activeOccasionCount > 0 ? ` · ${activeOccasionCount} Anlass-Regeln` : ''}
             </p>
           </div>
         </div>
@@ -340,6 +427,42 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
 
           {step === 1 && (
             <div className="space-y-4">
+              {/* Scenario switcher */}
+              <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#F5EFF3]">
+                    Planungs-Szenario wählen
+                  </span>
+                  <span className="text-[11px] text-[#A896A3] tabular-nums">
+                    Live-Basis: {inventory.filter((i) => i.quantity > 0).length} Vorratsartikel ({urgentInventoryCount} dringend/offen)
+                    {activeOccasionCount > 0 ? ` · ${activeOccasionCount} Anlass-Regeln` : ''}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5">
+                  {PLAN_SCENARIO_META.map((sc) => {
+                    const active = scenario === sc.key;
+                    return (
+                      <button
+                        key={sc.key}
+                        type="button"
+                        onClick={() => applyScenarioSelection(sc.key)}
+                        title={sc.description}
+                        className={`rounded-lg border px-2.5 py-2 text-left cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                            : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                        }`}
+                      >
+                        <span className="block text-[11px] font-semibold truncate">{sc.shortLabel}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[11px] text-[#CFC1CB]">
+                  {PLAN_SCENARIO_META.find((sc) => sc.key === scenario)?.description}
+                </p>
+              </div>
+
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 p-3 space-y-2">
                   <label className="text-xs font-medium text-[#CFC1CB] block">
@@ -402,6 +525,15 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                     aria-label="Plan-Budget"
                     className="w-full accent-[#C94B82]"
                   />
+                  <label className="inline-flex items-center gap-2 text-[11px] text-[#CFC1CB] cursor-pointer pt-0.5">
+                    <input
+                      type="checkbox"
+                      checked={strictBudgetEnforcement}
+                      onChange={(e) => setStrictBudgetEnforcement(e.target.checked)}
+                      className="accent-[#C94B82]"
+                    />
+                    <span>Budget strikt einhalten (max. {formatEur(planBudgetEur)})</span>
+                  </label>
                 </div>
 
                 <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 p-3 space-y-2">

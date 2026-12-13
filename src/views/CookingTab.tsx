@@ -1316,6 +1316,14 @@ export const CookingTab: React.FC<CookingTabProps> = ({
                   </div>
                 )}
               </div>
+              {activePlanned.recipe.usedIngredients.length > 0 && (
+                <p className="text-xs text-[#CFC1CB] bg-[#161119] border border-[#F5EFF3]/[0.08] rounded-lg px-3.5 py-2 tabular-nums">
+                  <span className="font-semibold text-[#6EC494]">
+                    Sammel-Verbrauch ({activeServings} {activeServings === 1 ? 'Person' : 'Personen'}):
+                  </span>{' '}
+                  {activePlanned.recipe.usedIngredients.join(', ')}
+                </p>
+              )}
               <div className="flex flex-wrap gap-2 pt-1">
                 <button
                   type="button"
@@ -1328,7 +1336,7 @@ export const CookingTab: React.FC<CookingTabProps> = ({
                     const restMsg =
                       leftoverPortions > 0
                         ? ` und ${leftoverPortions} Rest-Portion(en) in Vorrat/Kalender gesichert.`
-                        : ' und Zutatenmengen im Vorrat abgezogen.';
+                        : ` — Vorrat für ${activeServings} ${activeServings === 1 ? 'Person' : 'Personen'} gesammelt abgebucht.`;
                     setLeftoverPortions(0);
                     setStatusMsg(`„${activePlanned.recipe.title}“ als gekocht gespeichert${restMsg}`);
                   }}

@@ -66,10 +66,13 @@ For **home-server deployment** with FastAPI, SQLite WAL backups, Caddy TLS, and 
 │   └── index.css           # Tailwind CSS v4 & multi-theme variables
 ├── public/
 │   └── product-photos/     # 78 local studio product images & PWA icons
-├── docs/screenshots/       # Desktop, mobile, setup-wizard & theme screenshots
+├── docs/
+│   ├── BENUTZERHANDBUCH_DESKTOP.md  # Ausführliches Desktop-Handbuch (Deutsch)
+│   ├── BENUTZERHANDBUCH_MOBIL.md    # Ausführliches Handy-Modus-Handbuch (Deutsch)
+│   └── screenshots/                 # Desktop, mobile, setup-wizard & theme screenshots
 ├── server.ts               # Express + Vite middleware / production server
 ├── sparkueche/             # Self-hosted FastAPI + SQLite + Ollama backend & systemd/Caddy configs
-├── guide.md                # Full illustrated User & First-Setup Guide
+├── guide.md                # Full illustrated User & First-Setup Guide (English)
 ├── ROADMAP.md              # Project roadmap & release milestones
 └── MIGRATION.md            # Self-hosted Linux server update & migration guide
 ```
@@ -78,6 +81,8 @@ For **home-server deployment** with FastAPI, SQLite WAL backups, Caddy TLS, and 
 
 ## Documentation
 
-- **[User & First-Setup Guide (`guide.md`)](./guide.md)** — Walkthrough of the 5-step onboarding wizard, themes, device sync, all 9 Desktop tabs, and Mobile parity views with screenshots.
-- **[Roadmap (`ROADMAP.md`)](./ROADMAP.md)** — Completed phases (`v1.0` – `v2.8`) and upcoming milestones.
+- **[Benutzerhandbuch Desktop (`docs/BENUTZERHANDBUCH_DESKTOP.md`)](./docs/BENUTZERHANDBUCH_DESKTOP.md)** — Vollständige deutsche Anleitung für die `PC-Ansicht` (Ersteinrichtung, alle 9 Tabs, Live-Wochenplan, Anlass-Regeln, Backups & Sync).
+- **[Benutzerhandbuch Mobil (`docs/BENUTZERHANDBUCH_MOBIL.md`)](./docs/BENUTZERHANDBUCH_MOBIL.md)** — Vollständige deutsche Anleitung für den `Handy-Modus` (Kamera, Barcode, Wischgesten, Wake-Lock, Offline-Modus & Vollfunktions-Hub).
+- **[User & First-Setup Guide (`guide.md`)](./guide.md)** — English walkthrough of the 5-step onboarding wizard, themes, device sync, Desktop tabs, and Mobile parity views.
+- **[Roadmap (`ROADMAP.md`)](./ROADMAP.md)** — Completed phases (`v1.0` – `v2.9`) and upcoming milestones.
 - **[Server Migration Guide (`MIGRATION.md`)](./MIGRATION.md)** — Updating and operating the self-hosted `sparkueche` server instance.

@@ -3,6 +3,8 @@
 Lebende Projekt-Roadmap für **SparKüche** (100 % lokale Küchen-, Vorrats-, Angebots-, Wochenplan- und strikt monatsisolierte Budget-App).
 Fortschritt wird direkt per Checkbox gepflegt und bei jedem Release aktualisiert.
 
+> **Aktueller Stand:** **Phase 3.9 (`v2.8`) & Phase 3.10 (`v2.9`) 100 % abgeschlossen** (inkl. automatischer MHD-Vorschläge nach Verpackungsart, Sammel-Verbrauch für Mehrpersonen-Portionen und separaten deutschen Benutzerhandbüchern für PC & Handy) — nächster Schritt ist Phase 4 (`v2.3`: nur noch *Dual-LLM-RAM/VRAM-Betrieb* offen) sowie Phase 5 (`v3.0` Multi-Tenant-SaaS).
+
 ---
 
 ## Phase 0 — Sauberes Basis-Release & GitHub-Neustart (`v1.0`)
@@ -128,11 +130,20 @@ Fortschritt wird direkt per Checkbox gepflegt und bei jedem Release aktualisiert
 
 ## Phase 3.9 — Präzise Verpackungs-, Stück- & Würzmittel-Logik, Doku & Onboarding (`v2.8`)
 
-- [x] **Interaktive 5-Schritte-Ersteinrichtung (`IntroSetupModal`) & Benutzerhandbuch (`guide.md`)**: geführter Start-Assistent für Farbthema, Standort/PLZ (`Aldi Süd/Nord`), Ernährung & Kochrhythmus, Küchengeräte/Lagergrößen und Monatsbudget inkl. vollständig bebildertem Desktop-/Mobile-Guide & `README.md`
+- [x] **Interaktive 5-Schritte-Ersteinrichtung (`IntroSetupModal`) & Benutzerhandbücher (`docs/BENUTZERHANDBUCH_DESKTOP.md`, `docs/BENUTZERHANDBUCH_MOBIL.md`, `guide.md`)**: geführter Start-Assistent für Farbthema, Standort/PLZ (`Aldi Süd/Nord`), Ernährung & Kochrhythmus, Küchengeräte/Lagergrößen und Monatsbudget inkl. vollständig bebildertem Desktop- und Handy-Handbuch sowie `README.md`
 - [x] **Mobile Layout-Härtung & vollständige Bild-/Katalog-Parität**: überlauffreie Toolbars auf `390 px`, Produkt- & Angebotsfotos mobil nachladen/hochladen/wechseln, eigener Produktkatalog, manuelle Angebote & eigene Märkte, Korbvergleich, Koch-Q&A sowie Bildmodus-/Datenschutz-Schalter direkt in `MobileView`
 - [x] **Intelligentes Öffnen von Packungen, Multipacks & Stückzahl-Abzug**: Multipacks (`3×200 g`, `6×1,25 l`) werden in einzelne Untereinheiten aufgelöst; Stückzahl-Packungen (`10 Stk.`, `8 Scheiben`, `65 Tabs`) bieten direkt beim Öffnen einen Stück-Abzug (`QuickOpenDeductBar` & `−1/+1`-Stepper) statt Prozent-Schätzungen
 - [x] **Feindosierung für Würzmittel, Saucen, Öle & Gewürze**: Erkennung von Sojasauce, Senf, Chiliöl, Ketchup, Pasten & Gewürzen mit feinen Schritten (`−1 TL`, `−1 EL`, `−2 g`/`−5 g`, `−5 %`/`−10 %`, `1–100 %`-Raster) statt grober `¼`-Sprünge — inkl. Schutz vor Komplettverbrauch beim automatischen Kochen-Abzug
-- [ ] **Automatische MHD-Vorschläge nach Verpackungsart & Sammel-Verbrauch bei Mehrpersonen-Portionen**
+- [x] **Automatische MHD-Vorschläge nach Verpackungsart & Sammel-Verbrauch bei Mehrpersonen-Portionen**: `suggestShelfLifeProfile` schlägt anhand von Produktname, Kategorie, Verpackung (`Tube`, `Dose`, `Glas`, `Flasche`, `Becher`, `Frisch`, `Tiefkühl`) und Lagerort (`Gefrierfach`) realistische Haltbarkeiten vor und nach Öffnung vor; `applyMultiServingConsumption` rechnet beim Kochen und Abhaken im Wochenplan (PC & Mobil) alle verwendeten Vorratszutaten proportional für 1–12 Personen über Gewicht, Volumen, Stück-zu-Gramm-Umrechnung und Reste-Portionen ab
+
+---
+
+## Phase 3.10 — Live-Vorrats-Planer, Anlass-Präferenzen & Strenge Szenario-Suche (`v2.9`)
+
+- [x] **Live-Vorratsabgleich & dynamische Reste-Rettung ohne Altlasten**: Jede Vorratsänderung, jeder Bon-Scan und jedes abgehakte Gericht aktualisiert `usedFromPantry` / `buyItems` live (`refreshMealPlanWithLiveData`) inkl. virtueller Mehr-Tage-Bestandsabbuchung, Änderungshinweis im Wochenplan und automatischen Kombi-Ideen für beliebige dringende Vorräte (z. B. *Avocado, Romana-Salatherzen, Champignons, Gourmetschinken*)
+- [x] **Strenge Filterung nach allen aktiven Vorgaben**: Unverträglichkeits-/Ernährungs-Tags (`Laktosefrei`, `Glutenfrei`, `Schweinefleischfrei / Halal`, `Nussfrei`, …), vorhandene Küchengeräte (`equipment`), Wochen-Obergrenzen (`max_per_week`), `assumeBasicPantry`, Tageszeit-/Wochenend-Kochzeiten sowie hartes Budget-Limit (`strictBudgetEnforcement`)
+- [x] **Erweiterte „Küche & Vorlieben“-Steuerung**: Lieblings-Milch & Käse-Favoriten, **Anlass- & Kombinations-Regeln** (z. B. *Parmesan → Nudelgerichte*, *Hafermilch Barista → Kaffee & Porridge*), Ernährungsfokus, Abwasch-Toleranz, Frühstücks-Gewohnheit und maximale Wochen-Wiederholungen
+- [x] **6 Planungs-Szenarien & vollwertiger Einzel-Tag-Tausch**: Auswahl direkt im Plan-Assistenten (*Ausgewogen & Vorrat*, *Kühlschrank leer*, *Striktes Budget*, *Batch & Fokus*, *High-Protein*, *Gäste & Wochenende*) sowie präferenztreues Einzel-Tag-Umplanen (`replanSingleDay`) mit Reste- und Angebots-Integration
 
 ---
 

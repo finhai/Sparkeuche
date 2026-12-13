@@ -79,12 +79,13 @@ import {
   matchesWithSynonyms,
   normalizeLegacyMealPlan,
   recomputeDayFromSlots,
+  refreshMealPlanWithLiveData,
+  replanSingleDay,
 } from './lib/smartPlanner';
 import {
+  applyMultiServingConsumption,
   computeStockMetrics,
   consumeOneUnit,
-  deductFromStock,
-  isSmallDoseCondiment,
   openSealedPack,
   parsePackSpec,
   suggestShelfLifeAfterOpen,
@@ -101,6 +102,7 @@ import {
   DEFAULT_CONTAINERS,
   DEFAULT_LLM_POWER_PROFILE,
   DEFAULT_MEAL_SLOTS,
+  DEFAULT_OCCASION_RULES,
   DEFAULT_STOCK_UP_STRATEGY,
   DEFAULT_STORAGE_PROFILE,
   DEFAULT_WORK_SCHEDULE,
@@ -124,7 +126,6 @@ import {
 import {
   EMPTY_TASTE_MEMORY,
   addDaysIso,
-  findMatchingExclusions,
   parsePrepMinutesClient,
   recordLocalTasteSignal,
   respondLocalPreferenceSuggestion,
@@ -159,6 +160,7 @@ import type {
   PackagingKind,
   PhotoCandidate,
   PhotoMode,
+  PlannedMealSlot,
   PlannedRecipe,
   QuarterTurn,
   QueueJobNotice,
@@ -387,11 +389,126 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
   const cleanedInventory = Array.isArray(incoming.inventory)
     ? incoming.inventory.map((it) => repairInventoryItem(it))
     : base.inventory.map((it) => repairInventoryItem(it));
+  const mergedOffers = Array.isArray(incoming.offers) ? incoming.offers : base.offers;
   const normalizedMealPlan = normalizeLegacyMealPlan(incoming.mealPlan ?? base.mealPlan) ?? base.mealPlan;
+  const mergedPreferences: AppState['preferences'] = {
+    ...base.preferences,
+    ...(incoming.preferences ?? {}),
+    selectedStores: mergedStores,
+    photoMode,
+    mobileStartTab,
+    theme,
+    onboardingCompleted,
+    defaultShoppingStore:
+      typeof incoming.preferences?.defaultShoppingStore === 'string'
+        ? incoming.preferences.defaultShoppingStore
+        : base.preferences.defaultShoppingStore,
+    adaptivePromptsEnabled: incoming.preferences?.adaptivePromptsEnabled ?? true,
+    cookingRhythm: incoming.preferences?.cookingRhythm ?? base.preferences.cookingRhythm ?? 'batch',
+    favoriteDairyMilk: Array.isArray(incoming.preferences?.favoriteDairyMilk)
+      ? incoming.preferences.favoriteDairyMilk
+      : (base.preferences.favoriteDairyMilk ?? []),
+    favoriteCheeses: Array.isArray(incoming.preferences?.favoriteCheeses)
+      ? incoming.preferences.favoriteCheeses
+      : (base.preferences.favoriteCheeses ?? []),
+    occasionRules: Array.isArray(incoming.preferences?.occasionRules)
+      ? incoming.preferences.occasionRules
+      : (base.preferences.occasionRules ?? DEFAULT_OCCASION_RULES.map((r) => ({ ...r }))),
+    dishwashingTolerance:
+      incoming.preferences?.dishwashingTolerance ?? base.preferences.dishwashingTolerance ?? 'balanced',
+    nutritionFocus:
+      incoming.preferences?.nutritionFocus ?? base.preferences.nutritionFocus ?? 'balanced',
+    morningHabit:
+      incoming.preferences?.morningHabit ?? base.preferences.morningHabit ?? 'quick_sweet',
+    strictBudgetEnforcement:
+      typeof incoming.preferences?.strictBudgetEnforcement === 'boolean'
+        ? incoming.preferences.strictBudgetEnforcement
+        : Boolean(base.preferences.strictBudgetEnforcement),
+    weeklyRepeatLimit:
+      typeof incoming.preferences?.weeklyRepeatLimit === 'number' && incoming.preferences.weeklyRepeatLimit >= 1
+        ? incoming.preferences.weeklyRepeatLimit
+        : (base.preferences.weeklyRepeatLimit ?? 2),
+    containers:
+      Array.isArray(incoming.preferences?.containers) && incoming.preferences.containers.length > 0
+        ? incoming.preferences.containers
+        : DEFAULT_CONTAINERS.map((c) => ({ ...c })),
+    storageProfile: {
+      ...DEFAULT_STORAGE_PROFILE,
+      ...(incoming.preferences?.storageProfile ?? {}),
+    },
+    stockUpStrategy: {
+      ...DEFAULT_STOCK_UP_STRATEGY,
+      ...(incoming.preferences?.stockUpStrategy ?? {}),
+    },
+    llmPowerProfile: {
+      ...DEFAULT_LLM_POWER_PROFILE,
+      ...(incoming.preferences?.llmPowerProfile ?? {}),
+    },
+    display: mergeDisplayPreferences(incoming.preferences?.display),
+    monthlySavingsGoalEur:
+      incoming.preferences?.monthlySavingsGoalEur ?? base.preferences.monthlySavingsGoalEur ?? 65,
+    eatingOutBaselineEur:
+      incoming.preferences?.eatingOutBaselineEur ?? base.preferences.eatingOutBaselineEur ?? 12.5,
+    customInventoryCategories: Array.isArray(incoming.preferences?.customInventoryCategories)
+      ? incoming.preferences.customInventoryCategories
+      : (base.preferences.customInventoryCategories ?? []),
+    customBudgetCategories: Array.isArray(incoming.preferences?.customBudgetCategories)
+      ? incoming.preferences.customBudgetCategories
+      : (base.preferences.customBudgetCategories ?? []),
+    privacy: {
+      ...DEFAULT_PRIVACY_PREFERENCES,
+      ...(base.preferences.privacy ?? {}),
+      ...(incoming.preferences?.privacy ?? {}),
+    },
+    expiryNotifications: {
+      ...DEFAULT_EXPIRY_NOTIFICATIONS,
+      ...(base.preferences.expiryNotifications ?? {}),
+      ...(incoming.preferences?.expiryNotifications ?? {}),
+    },
+    offerExclusions: {
+      excludedGroups: Array.isArray(incoming.preferences?.offerExclusions?.excludedGroups)
+        ? incoming.preferences.offerExclusions.excludedGroups
+        : (base.preferences.offerExclusions?.excludedGroups ?? DEFAULT_OFFER_EXCLUSIONS.excludedGroups),
+      excludedKeywords: Array.isArray(incoming.preferences?.offerExclusions?.excludedKeywords)
+        ? incoming.preferences.offerExclusions.excludedKeywords
+        : (base.preferences.offerExclusions?.excludedKeywords ?? DEFAULT_OFFER_EXCLUSIONS.excludedKeywords),
+    },
+    mealSlots:
+      Array.isArray(incoming.preferences?.mealSlots) && incoming.preferences.mealSlots.length > 0
+        ? incoming.preferences.mealSlots
+        : (base.preferences.mealSlots ?? DEFAULT_MEAL_SLOTS.map((s) => ({ ...s }))),
+    workSchedule: {
+      preset: incoming.preferences?.workSchedule?.preset ?? base.preferences.workSchedule?.preset ?? DEFAULT_WORK_SCHEDULE.preset,
+      weekdayTypes: {
+        ...DEFAULT_WORK_SCHEDULE.weekdayTypes,
+        ...(base.preferences.workSchedule?.weekdayTypes ?? {}),
+        ...(incoming.preferences?.workSchedule?.weekdayTypes ?? {}),
+      },
+    },
+    storePlaces: {
+      ...buildDefaultStorePlaces(mergedStores),
+      ...(base.preferences.storePlaces ?? {}),
+      ...(incoming.preferences?.storePlaces ?? {}),
+    },
+    offersStaleAfterDays:
+      typeof incoming.preferences?.offersStaleAfterDays === 'number' && incoming.preferences.offersStaleAfterDays >= 1
+        ? incoming.preferences.offersStaleAfterDays
+        : (base.preferences.offersStaleAfterDays ?? 7),
+    defaultPlanDays:
+      typeof incoming.preferences?.defaultPlanDays === 'number' && incoming.preferences.defaultPlanDays >= 1
+        ? incoming.preferences.defaultPlanDays
+        : (base.preferences.defaultPlanDays ?? 7),
+  };
+  const liveRefreshedMealPlan = refreshMealPlanWithLiveData(normalizedMealPlan, {
+    inventory: cleanedInventory,
+    offers: mergedOffers,
+    preferences: mergedPreferences,
+    todayIso: REFERENCE_TODAY_ISO,
+  });
   return {
     ...base,
     ...incoming,
-    mealPlan: normalizedMealPlan,
+    mealPlan: liveRefreshedMealPlan,
     inventory: cleanedInventory,
     calendarDays: Array.isArray(incoming.calendarDays) ? incoming.calendarDays : base.calendarDays,
     cookedComponents: Array.isArray(incoming.cookedComponents) ? incoming.cookedComponents : base.cookedComponents,
@@ -418,91 +535,7 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
       ...DEFAULT_EQUIPMENT,
       ...(incoming.equipment ?? {}),
     },
-    preferences: {
-      ...base.preferences,
-      ...(incoming.preferences ?? {}),
-      selectedStores: mergedStores,
-      photoMode,
-      mobileStartTab,
-      theme,
-      onboardingCompleted,
-      defaultShoppingStore:
-        typeof incoming.preferences?.defaultShoppingStore === 'string'
-          ? incoming.preferences.defaultShoppingStore
-          : base.preferences.defaultShoppingStore,
-      adaptivePromptsEnabled: incoming.preferences?.adaptivePromptsEnabled ?? true,
-      cookingRhythm: incoming.preferences?.cookingRhythm ?? base.preferences.cookingRhythm ?? 'batch',
-      containers:
-        Array.isArray(incoming.preferences?.containers) && incoming.preferences.containers.length > 0
-          ? incoming.preferences.containers
-          : DEFAULT_CONTAINERS.map((c) => ({ ...c })),
-      storageProfile: {
-        ...DEFAULT_STORAGE_PROFILE,
-        ...(incoming.preferences?.storageProfile ?? {}),
-      },
-      stockUpStrategy: {
-        ...DEFAULT_STOCK_UP_STRATEGY,
-        ...(incoming.preferences?.stockUpStrategy ?? {}),
-      },
-      llmPowerProfile: {
-        ...DEFAULT_LLM_POWER_PROFILE,
-        ...(incoming.preferences?.llmPowerProfile ?? {}),
-      },
-      display: mergeDisplayPreferences(incoming.preferences?.display),
-      monthlySavingsGoalEur:
-        incoming.preferences?.monthlySavingsGoalEur ?? base.preferences.monthlySavingsGoalEur ?? 65,
-      eatingOutBaselineEur:
-        incoming.preferences?.eatingOutBaselineEur ?? base.preferences.eatingOutBaselineEur ?? 12.5,
-      customInventoryCategories: Array.isArray(incoming.preferences?.customInventoryCategories)
-        ? incoming.preferences.customInventoryCategories
-        : (base.preferences.customInventoryCategories ?? []),
-      customBudgetCategories: Array.isArray(incoming.preferences?.customBudgetCategories)
-        ? incoming.preferences.customBudgetCategories
-        : (base.preferences.customBudgetCategories ?? []),
-      privacy: {
-        ...DEFAULT_PRIVACY_PREFERENCES,
-        ...(base.preferences.privacy ?? {}),
-        ...(incoming.preferences?.privacy ?? {}),
-      },
-      expiryNotifications: {
-        ...DEFAULT_EXPIRY_NOTIFICATIONS,
-        ...(base.preferences.expiryNotifications ?? {}),
-        ...(incoming.preferences?.expiryNotifications ?? {}),
-      },
-      offerExclusions: {
-        excludedGroups: Array.isArray(incoming.preferences?.offerExclusions?.excludedGroups)
-          ? incoming.preferences.offerExclusions.excludedGroups
-          : (base.preferences.offerExclusions?.excludedGroups ?? DEFAULT_OFFER_EXCLUSIONS.excludedGroups),
-        excludedKeywords: Array.isArray(incoming.preferences?.offerExclusions?.excludedKeywords)
-          ? incoming.preferences.offerExclusions.excludedKeywords
-          : (base.preferences.offerExclusions?.excludedKeywords ?? DEFAULT_OFFER_EXCLUSIONS.excludedKeywords),
-      },
-      mealSlots:
-        Array.isArray(incoming.preferences?.mealSlots) && incoming.preferences.mealSlots.length > 0
-          ? incoming.preferences.mealSlots
-          : (base.preferences.mealSlots ?? DEFAULT_MEAL_SLOTS.map((s) => ({ ...s }))),
-      workSchedule: {
-        preset: incoming.preferences?.workSchedule?.preset ?? base.preferences.workSchedule?.preset ?? DEFAULT_WORK_SCHEDULE.preset,
-        weekdayTypes: {
-          ...DEFAULT_WORK_SCHEDULE.weekdayTypes,
-          ...(base.preferences.workSchedule?.weekdayTypes ?? {}),
-          ...(incoming.preferences?.workSchedule?.weekdayTypes ?? {}),
-        },
-      },
-      storePlaces: {
-        ...buildDefaultStorePlaces(mergedStores),
-        ...(base.preferences.storePlaces ?? {}),
-        ...(incoming.preferences?.storePlaces ?? {}),
-      },
-      offersStaleAfterDays:
-        typeof incoming.preferences?.offersStaleAfterDays === 'number' && incoming.preferences.offersStaleAfterDays >= 1
-          ? incoming.preferences.offersStaleAfterDays
-          : (base.preferences.offersStaleAfterDays ?? 7),
-      defaultPlanDays:
-        typeof incoming.preferences?.defaultPlanDays === 'number' && incoming.preferences.defaultPlanDays >= 1
-          ? incoming.preferences.defaultPlanDays
-          : (base.preferences.defaultPlanDays ?? 7),
-    },
+    preferences: mergedPreferences,
     budgetLimits: {
       ...base.budgetLimits,
       ...(incoming.budgetLimits ?? {}),
@@ -1252,7 +1285,16 @@ export default function App() {
   function handleUpdateInventoryItems(updater: (prev: InventoryItem[]) => InventoryItem[]) {
     const before = stateRef.current.inventory;
     const after = updater(before);
-    setState((prev) => ({ ...prev, inventory: after }));
+    setState((prev) => ({
+      ...prev,
+      inventory: after,
+      mealPlan: refreshMealPlanWithLiveData(prev.mealPlan, {
+        inventory: after,
+        offers: prev.offers,
+        preferences: prev.preferences,
+        todayIso,
+      }),
+    }));
     if (!serverMode) return;
 
     const beforeMap = new Map(before.map((item) => [item.id, item]));
@@ -1606,10 +1648,17 @@ export default function App() {
         }
       }
 
+      const nextInventory = [...addedInv, ...prev.inventory];
       return {
         ...prev,
         inbox: nextInbox,
-        inventory: [...addedInv, ...prev.inventory],
+        inventory: nextInventory,
+        mealPlan: refreshMealPlanWithLiveData(prev.mealPlan, {
+          inventory: nextInventory,
+          offers: prev.offers,
+          preferences: prev.preferences,
+          todayIso,
+        }),
         expenses: nextExpenses,
         receipts: nextReceipts,
       };
@@ -1664,40 +1713,16 @@ export default function App() {
     const leftoverCount = Math.max(0, Math.min(16, Math.round(opts?.leftoverPortions ?? 0)));
     const leftoverStorage = opts?.leftoverStorage === 'freezer' ? 'freezer' : 'fridge';
     setState((prev) => {
-      const deducted: string[] = [];
-      let rescuedEur = 0;
-      const nextInventory = prev.inventory.flatMap((it) => {
-        const iLow = it.name.toLowerCase();
-        const usedMatch = planned.recipe.usedIngredients.some((u) => {
-          const uLow = u.toLowerCase();
-          return iLow.includes(uLow) || uLow.includes(iLow);
-        });
-        if (!usedMatch) return [it];
-        const isAtRisk = it.status === 'Kritisch (1-2 Tage)' || it.status === 'Bald (diese Woche)';
-        if (isAtRisk) {
-          rescuedEur += it.priceEur && it.priceEur > 0 ? it.priceEur * 0.5 : 1.75;
-        }
-        const ingMatch = planned.recipe.ingredients.find((ing) => {
-          const ingLow = ing.name.toLowerCase();
-          return iLow.includes(ingLow) || ingLow.includes(iLow);
-        });
-        const parsed = ingMatch ? parsePackSpec(ingMatch.amount) : null;
-        if (parsed?.packSize && parsed.packUnit) {
-          const res = deductFromStock(it, parsed.packSize * scale, parsed.packUnit, todayIso);
-          if (res.applied) {
-            deducted.push(`${it.name} (${ingMatch?.amount ?? ''})`.trim());
-            return res.item ? [res.item] : [];
-          }
-        }
-        if (isSmallDoseCondiment(it)) {
-          const fineRes = deductFromStock(it, 5, 'percent_of_pack', todayIso);
-          deducted.push(`${it.name} (ca. 1 TL)`);
-          return fineRes.item ? [fineRes.item] : [];
-        }
-        deducted.push(it.name);
-        const updated = consumeOneUnit(it, todayIso);
-        return updated ? [updated] : [];
+      const consumed = applyMultiServingConsumption(prev.inventory, {
+        ingredients: planned.recipe.ingredients,
+        usedIngredients: planned.recipe.usedIngredients,
+        baseServings: Math.max(1, planned.recipe.servings || 1),
+        servingsScale: scale,
+        todayIso,
       });
+      const deducted = consumed.deductedItems;
+      const rescuedEur = consumed.rescuedEur;
+      const nextInventory = consumed.nextInventory;
 
       const autoSavingsEntry: SavingsEntry | null =
         rescuedEur >= 0.5
@@ -1752,6 +1777,12 @@ export default function App() {
       const nextBase: AppState = {
         ...prev,
         inventory: nextInventory,
+        mealPlan: refreshMealPlanWithLiveData(prev.mealPlan, {
+          inventory: nextInventory,
+          offers: prev.offers,
+          preferences: prev.preferences,
+          todayIso,
+        }),
         plannedRecipes: remainingPlanned,
         activeCookRecipeId: remainingPlanned[0]?.id ?? null,
         cookedComponents: newComponent ? [newComponent, ...prev.cookedComponents] : prev.cookedComponents,
@@ -1773,6 +1804,138 @@ export default function App() {
           targetLabel: planned.recipe.title,
           cuisine: planned.recipe.cuisine,
           prepMinutes: planned.recipe.prepMinutes || parsePrepMinutesClient(planned.recipe.prepTime),
+        },
+        todayIso
+      );
+      return { ...nextBase, ...learned };
+    });
+  }
+
+  function handleMarkPlannedSlotCooked(slot: PlannedMealSlot, targetServings: number) {
+    const cleanServings = Math.max(1, Math.min(12, Math.round(targetServings || slot.servings || 1)));
+    setState((prev) => {
+      const slotIngredients = (slot.ingredientDetails ?? []).map((d) => ({
+        name: d.name,
+        amount: d.amount,
+      }));
+      const consumed = applyMultiServingConsumption(prev.inventory, {
+        ingredients: slotIngredients,
+        usedIngredients: slot.usedFromPantry,
+        baseServings: Math.max(1, slot.servings || 1),
+        targetServings: cleanServings,
+        todayIso,
+      });
+
+      const nextInventory = consumed.nextInventory;
+      const rescuedEur = consumed.rescuedEur;
+      const autoSavingsEntry: SavingsEntry | null =
+        rescuedEur >= 0.5
+          ? {
+              id: `sav-slot-rescue-${Date.now()}`,
+              kind: 'rescued_food',
+              amountEur: rescuedEur,
+              label: `Gerettet (${cleanServings} P.): ${slot.title}`,
+              dateIso: todayIso,
+            }
+          : prev.preferences.eatingOutBaselineEur && prev.preferences.eatingOutBaselineEur > 4
+            ? {
+                id: `sav-slot-cook-${Date.now()}`,
+                kind: 'home_cooked',
+                amountEur:
+                  Math.round(
+                    Math.max(
+                      2,
+                      ((prev.preferences.eatingOutBaselineEur ?? 12.5) -
+                        Math.max(0, slot.estimatedCostEur) -
+                        3.5) *
+                        Math.max(1, cleanServings * 0.7)
+                    ) * 100
+                  ) / 100,
+                label: `Selbst gekocht (${cleanServings} P.): ${slot.title}`,
+                dateIso: todayIso,
+              }
+            : null;
+
+      const syntheticCard: RecipeCard = {
+        id: `slot-cooked-${slot.id}`,
+        title: slot.title,
+        cuisine: prev.preferences.cuisines[0] ?? 'Alltag',
+        prepTime: slot.prepTime || `${slot.prepMinutes || 20} Min.`,
+        prepMinutes: slot.prepMinutes || 20,
+        servings: cleanServings,
+        estimatedExtraCostEur: slot.estimatedCostEur,
+        dietTags: ['Alles (ausgewogen & günstig)'],
+        mealTypes: [slot.slotType === 'breakfast' ? 'breakfast' : slot.slotType === 'snack' ? 'snack' : 'dinner'],
+        summary: slot.whyGoodForSlot,
+        ingredients: (slot.ingredientDetails ?? []).map((d) => ({
+          name: d.name,
+          amount: d.amount || '',
+          amountNoScale: d.amount || '',
+          status:
+            d.status === 'vorrat'
+              ? ('vorrat' as const)
+              : d.status === 'ersetzt'
+                ? ('ersetzt' as const)
+                : d.status === 'optional'
+                  ? ('optional_weggelassen' as const)
+                  : ('fehlt' as const),
+        })),
+        steps: slot.steps ?? [],
+        usedIngredients: slot.usedFromPantry,
+        missingIngredients: slot.buyItems,
+        requiredEquipment: [],
+        equipmentNotes: '',
+        sourceTitle: slot.sourceTitle ?? 'Wochenplan',
+        sourceUrl: slot.sourceUrl ?? '',
+      };
+
+      const isMealPrepSlot = slot.storeHint === 'Vorrat (Meal-Prep)';
+      let nextCookedComponents = prev.cookedComponents;
+      if (isMealPrepSlot && prev.cookedComponents.length > 0) {
+        let remainingToDeduct = cleanServings;
+        const normalizedTitle = slot.title.toLowerCase();
+        nextCookedComponents = prev.cookedComponents.flatMap((comp) => {
+          if (remainingToDeduct <= 0) return [comp];
+          const compName = comp.name.toLowerCase();
+          if (normalizedTitle.startsWith(compName) || normalizedTitle.includes(compName)) {
+            const take = Math.min(comp.portionsRemaining, remainingToDeduct);
+            remainingToDeduct -= take;
+            const left = comp.portionsRemaining - take;
+            return left <= 0 ? [] : [{ ...comp, portionsRemaining: left }];
+          }
+          return [comp];
+        });
+      }
+
+      const nextBase: AppState = {
+        ...prev,
+        inventory: nextInventory,
+        cookedComponents: nextCookedComponents,
+        mealPlan: refreshMealPlanWithLiveData(prev.mealPlan, {
+          inventory: nextInventory,
+          offers: prev.offers,
+          preferences: prev.preferences,
+          todayIso,
+        }),
+        savingsLog: autoSavingsEntry ? [autoSavingsEntry, ...(prev.savingsLog ?? [])] : (prev.savingsLog ?? []),
+        cookedRecipes: [
+          {
+            id: `cook-slot-${Date.now()}`,
+            cookedAt: todayIso,
+            recipe: syntheticCard,
+            deductedItems: consumed.deductedItems,
+          },
+          ...prev.cookedRecipes,
+        ],
+      };
+
+      const learned = recordLocalTasteSignal(
+        nextBase,
+        {
+          signalType: 'dish_cooked',
+          targetLabel: slot.title,
+          cuisine: syntheticCard.cuisine,
+          prepMinutes: slot.prepMinutes || 20,
         },
         todayIso
       );
@@ -2441,6 +2604,7 @@ export default function App() {
       calendarDays: state.calendarDays,
       cookedComponents: state.cookedComponents,
       stapleRules: state.stapleRules ?? [],
+      equipment: state.equipment,
     }),
     [
       todayIso,
@@ -2452,6 +2616,7 @@ export default function App() {
       state.calendarDays,
       state.cookedComponents,
       state.stapleRules,
+      state.equipment,
     ]
   );
 
@@ -2600,42 +2765,6 @@ export default function App() {
     }
   }
 
-  function pickFilteredPreviewDay(
-    dayIdx: number,
-    currentDay: MealPlanDay,
-    rules: ExcludedRule[],
-    extraAvoidTitle?: string
-  ): MealPlanDay | null {
-    const avoid = new Set(
-      [currentDay.mealTitle, extraAvoidTitle || '']
-        .map((t) => t.trim().toLowerCase())
-        .filter(Boolean)
-    );
-    const eligible = RECIPE_CATALOG.filter((recipe) => {
-      const texts = [
-        recipe.title,
-        recipe.summary,
-        ...recipe.usedIngredients,
-        ...recipe.missingIngredients,
-        ...recipe.ingredients.map((i) => i.name),
-      ];
-      return findMatchingExclusions(texts, rules, todayIso).length === 0;
-    });
-    if (eligible.length === 0) return null;
-    const distinct = eligible.filter((r) => !avoid.has(r.title.trim().toLowerCase()));
-    const pool = distinct.length > 0 ? distinct : eligible;
-    const alt = pool[(dayIdx + Math.floor(Date.now() / 1000)) % pool.length];
-    return {
-      ...currentDay,
-      mealTitle: alt.title,
-      prepTime: alt.prepTime,
-      estimatedCostEur: alt.estimatedExtraCostEur,
-      storeHint: alt.missingIngredients.length === 0 ? 'Vorrat' : 'Penny',
-      usedFromPantry: alt.usedIngredients.slice(0, 3),
-      buyItems: alt.missingIngredients,
-    };
-  }
-
   function handleExcludeAndReplanDay(itemName: string, mode: 'snooze' | 'never', dayIndex: number) {
     const cleaned = itemName.trim();
     if (!cleaned) return;
@@ -2667,24 +2796,36 @@ export default function App() {
         { ...newRule, id: `excl-${Date.now()}` },
         ...prev.excludedRules.filter((r) => r.itemName.trim().toLowerCase() !== low),
       ];
-      const days = [...prev.mealPlan.days];
+      let nextPlan = prev.mealPlan;
       let replanNotice: string | null =
         mode === 'snooze'
           ? `„${cleaned}“ für 7 Tage pausiert.`
           : `„${cleaned}“ dauerhaft ausgeschlossen.`;
-      if (days[dayIndex]) {
-        const replacement = pickFilteredPreviewDay(dayIndex, days[dayIndex], nextRules);
-        if (replacement) {
-          days[dayIndex] = replacement;
-          replanNotice = `${replanNotice} ${days[dayIndex].day} wurde auf „${replacement.mealTitle}“ umgeplant.`;
+      if (prev.mealPlan.days[dayIndex]) {
+        const res = replanSingleDay({
+          mealPlan: prev.mealPlan,
+          dayIndex,
+          inventory: prev.inventory,
+          offers: prev.offers,
+          preferences: prev.preferences,
+          excludedRules: nextRules,
+          calendarDays: prev.calendarDays,
+          cookedComponents: prev.cookedComponents,
+          equipment: prev.equipment,
+          todayIso,
+          extraAvoidTitle: prev.mealPlan.days[dayIndex].mealTitle,
+        });
+        nextPlan = res.mealPlan;
+        if (res.replacedDay?.mealTitle) {
+          replanNotice = `${replanNotice} ${res.replacedDay.day} wurde auf „${res.replacedDay.mealTitle}“ umgeplant.`;
         } else {
-          replanNotice = `${replanNotice} Im Demo-Katalog passt kein alternatives Rezept ohne ausgeschlossene Zutaten.`;
+          replanNotice = `${replanNotice} Keine passende Alternative ohne ausgeschlossene Zutaten gefunden.`;
         }
       }
       const nextBase: AppState = {
         ...prev,
         excludedRules: nextRules,
-        mealPlan: { ...prev.mealPlan, days },
+        mealPlan: nextPlan,
         replanNotice,
       };
       if (mode === 'snooze') {
@@ -3250,9 +3391,15 @@ export default function App() {
         calendarDays: prev.calendarDays,
         cookedComponents: prev.cookedComponents,
         stapleRules: prev.stapleRules ?? [],
+        equipment: prev.equipment,
+        scenario: prev.mealPlan.scenario,
         avoidTitles: prev.mealPlan.days.map((d) => d.mealTitle),
       });
-      return { ...prev, mealPlan: nextPlan };
+      return {
+        ...prev,
+        mealPlan: nextPlan,
+        replanNotice: `Wochenplan mit aktuellem Vorrat (${prev.inventory.filter((i) => i.quantity > 0).length} Artikel) & Präferenzen neu optimiert.`,
+      };
     });
   }
 
@@ -3274,19 +3421,31 @@ export default function App() {
     }
     pushQueueNotice('Tag neu planen', state.preferences.recipeModel, 800);
     setState((prev) => {
-      const days = [...prev.mealPlan.days];
-      const cur = days[dayIdx];
-      if (!cur) return prev;
-      const replacement = pickFilteredPreviewDay(dayIdx, cur, prev.excludedRules, extraAvoidTitle);
-      if (!replacement) {
+      const res = replanSingleDay({
+        mealPlan: prev.mealPlan,
+        dayIndex: dayIdx,
+        inventory: prev.inventory,
+        offers: prev.offers,
+        preferences: prev.preferences,
+        excludedRules: prev.excludedRules,
+        calendarDays: prev.calendarDays,
+        cookedComponents: prev.cookedComponents,
+        equipment: prev.equipment,
+        todayIso,
+        extraAvoidTitle,
+      });
+      if (!res.replacedDay) {
         return {
           ...prev,
           replanNotice:
-            'Im Demo-Katalog gibt es derzeit kein weiteres Rezept ohne deine ausgeschlossenen Zutaten.',
+            'Für diesen Tag konnte keine alternative Mahlzeit innerhalb der aktiven Einschränkungen gefunden werden.',
         };
       }
-      days[dayIdx] = replacement;
-      return { ...prev, mealPlan: { ...prev.mealPlan, days } };
+      return {
+        ...prev,
+        mealPlan: res.mealPlan,
+        replanNotice: `${res.replacedDay.day} auf „${res.replacedDay.mealTitle || 'Neu geplant'}“ mit aktuellem Vorrat umgestellt.`,
+      };
     });
   }
 
@@ -3751,6 +3910,7 @@ export default function App() {
       preferences={state.preferences}
       calendarDays={state.calendarDays}
       stapleRules={state.stapleRules ?? []}
+      equipment={state.equipment}
       onAddStapleRule={(rule) => handleUpsertStapleRule(rule)}
       onUpdateStapleRules={handleUpdateStapleRules}
       onOpenCalendar={() => handleSelectTab('kalender')}
@@ -3765,6 +3925,7 @@ export default function App() {
       onSyncPlanToCalendar={handleSyncPlanToCalendar}
       onAddQuickMealToDay={handleAddQuickMealToDay}
       onRemoveSlotFromDay={handleRemoveSlotFromDay}
+      onMarkSlotCooked={handleMarkPlannedSlotCooked}
       onUpdateStorePlace={handleUpdateStorePlace}
       excludedRules={state.excludedRules}
       onAddExclusion={handleAddExclusion}
@@ -4479,6 +4640,7 @@ export default function App() {
             onSyncPlanToCalendar={handleSyncPlanToCalendar}
             onAddQuickMealToDay={handleAddQuickMealToDay}
             onRemoveSlotFromDay={handleRemoveSlotFromDay}
+            onMarkSlotCooked={handleMarkPlannedSlotCooked}
             onUpdateStorePlace={handleUpdateStorePlace}
             onPlanRecipe={handlePlanRecipe}
             onAddExclusion={handleAddExclusion}

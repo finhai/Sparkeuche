@@ -424,6 +424,10 @@ export interface RecipeCard {
   sourceTitle: string;
   sourceUrl: string;
   isDirectSource?: boolean;
+  allergens?: string[];
+  occasionTags?: string[];
+  dishesCount?: 'one_pot' | 'normal' | 'multi';
+  isGuestFriendly?: boolean;
 }
 
 export interface RecipeVerifyHit {
@@ -509,6 +513,28 @@ export interface PlanStapleAdvisory {
   reason: string;
 }
 
+export type PlanScenarioKey =
+  | 'balanced_pantry'
+  | 'empty_fridge'
+  | 'strict_budget'
+  | 'batch_focus'
+  | 'high_protein'
+  | 'guests_weekend';
+
+export interface PlanConstraintReport {
+  budgetRespected: boolean;
+  dietaryRespected: boolean;
+  equipmentRespected: boolean;
+  occasionMatchesCount: number;
+  rescuedUrgentCount: number;
+  pantryUrgentUsedCount?: number;
+  pantryZeroCostDays?: number;
+  offersMatchedCount?: number;
+  strictBudgetEnforced?: boolean;
+  budgetOverrunEur?: number;
+  notes: string[];
+}
+
 export interface MealPlan {
   weekKey: string;
   weekSummary: string;
@@ -525,6 +551,10 @@ export interface MealPlan {
   lifePreset?: ShiftPreset;
   focusBatchMode?: boolean;
   tightBudgetMode?: boolean;
+  scenario?: PlanScenarioKey;
+  pantrySnapshotSignature?: string;
+  appliedOccasionRules?: string[];
+  constraintReport?: PlanConstraintReport;
 }
 
 export interface MealPlanChatMessage {
@@ -936,6 +966,27 @@ export interface PrivacyPreferences {
 export type MobileStartTab = 'shopping' | 'inventory' | 'cook' | 'camera';
 export type ThemeId = 'bordeaux' | 'midnight' | 'forest' | 'light';
 
+export type DishwashingTolerance = 'low_effort' | 'balanced' | 'any';
+export type NutritionFocus =
+  | 'balanced'
+  | 'high_protein'
+  | 'veggie_rich'
+  | 'low_carb'
+  | 'budget_comfort';
+export type MorningHabit =
+  | 'quick_sweet'
+  | 'savory_protein'
+  | 'porridge_oats'
+  | 'coffee_only';
+
+export interface OccasionPreferenceRule {
+  id: string;
+  product: string;
+  occasion: string;
+  category?: string;
+  enabled: boolean;
+}
+
 export interface UserPreferences {
   theme?: ThemeId;
   onboardingCompleted?: boolean;
@@ -944,6 +995,14 @@ export interface UserPreferences {
   cookingStyles?: string[];
   dietaryTags?: string[];
   preferredFoods?: string[];
+  favoriteDairyMilk?: string[];
+  favoriteCheeses?: string[];
+  occasionRules?: OccasionPreferenceRule[];
+  dishwashingTolerance?: DishwashingTolerance;
+  nutritionFocus?: NutritionFocus;
+  morningHabit?: MorningHabit;
+  strictBudgetEnforcement?: boolean;
+  weeklyRepeatLimit?: number;
   spiceLevel?: SpiceLevel;
   skillLevel?: SkillLevel;
   dislikes: string;

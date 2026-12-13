@@ -20,7 +20,7 @@ import {
   snapshotVideoToCanvas,
 } from '../lib/imageOrientation';
 import { formatPhotoSourceLabel, normalizeEan, readFileAsDataUrl } from '../lib/localCatalog';
-import { computeStockMetrics } from '../lib/stock';
+import { computeStockMetrics, suggestShelfLifeProfile } from '../lib/stock';
 import type {
   BarcodeLookupResult,
   InventoryCategory,
@@ -203,7 +203,13 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
           setQuantityLabel(sanitizeAmountLabel(res.quantity || '', cleanFoundName));
           setCategory(res.category || 'Trocken & Konserven');
           setStore(res.store || '');
-          setShelfLifeDays(String(res.shelfLifeDays || 14));
+          const suggested = suggestShelfLifeProfile(
+            cleanFoundName,
+            res.category || 'Trocken & Konserven',
+            'auto',
+            storageLocation || undefined
+          );
+          setShelfLifeDays(String(res.shelfLifeDays && res.shelfLifeDays !== 14 ? res.shelfLifeDays : suggested.shelfLifeDays));
           setImageUrl(res.imageUrl || '');
           setImageSource(res.source === 'none' ? 'manual' : res.source);
         } else {
@@ -212,7 +218,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
           setQuantityLabel('');
           setCategory('Trocken & Konserven');
           setStore('');
-          setShelfLifeDays('14');
+          setShelfLifeDays('240');
           setImageUrl('');
           setImageSource('manual');
         }

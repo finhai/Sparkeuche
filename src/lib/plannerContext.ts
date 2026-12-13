@@ -5,7 +5,11 @@ import {
   rankRescueRecipes,
 } from './domain';
 import { DEFAULT_MEAL_SLOTS, isOfferStale } from './plannerLogic';
-import { getStorePlaceMeta } from './smartPlanner';
+import {
+  getStorePlaceMeta,
+  recipeMatchesDietaryTags,
+  recipeMatchesEquipment,
+} from './smartPlanner';
 import { RECIPE_CATALOG } from './seedData';
 import { findMatchingExclusions, isExclusionActiveOn } from './tasteLearning';
 import type {
@@ -64,6 +68,10 @@ export interface OptimizedPlanContext {
     storage: string;
     expiresAt: string;
   }>;
+  dietaryTags: string[];
+  favoriteDairyMilk: string[];
+  favoriteCheeses: string[];
+  occasionRules: Array<{ product: string; occasion: string }>;
 }
 
 export interface OptimizePlanInput {
@@ -75,6 +83,7 @@ export interface OptimizePlanInput {
   excludedRules: ExcludedRule[];
   calendarDays: CalendarDayEntry[];
   cookedComponents: CookedComponent[];
+  equipment?: Record<string, boolean>;
   userWish?: string;
 }
 
@@ -91,9 +100,10 @@ function isRuleExclusionText(text: string, activeTerms: string[]): boolean {
  * 4) Pre-computes top 5 pantry-rescuing recipe ideas as concrete anchors.
  */
 export function prepareOptimizedPlanContext(ctx: OptimizePlanInput): OptimizedPlanContext {
+  const hardRules = ctx.excludedRules.filter((r) => r.mode !== 'max_per_week');
   const activeExclusions = Array.from(
     new Set([
-      ...ctx.excludedRules
+      ...hardRules
         .filter((r) => isExclusionActiveOn(r, ctx.todayIso))
         .map((r) => r.itemName.trim())
         .filter(Boolean),
@@ -193,11 +203,16 @@ export function prepareOptimizedPlanContext(ctx: OptimizePlanInput): OptimizedPl
     .join(' ');
   const combinedWish = [ctx.userWish || '', urgentNames].filter(Boolean).join(' ');
 
+  const eligibleCatalog = RECIPE_CATALOG.filter(
+    (rec) =>
+      recipeMatchesDietaryTags(rec, ctx.preferences.dietaryTags) &&
+      recipeMatchesEquipment(rec, ctx.equipment)
+  );
   const ranked = rankRescueRecipes(
-    RECIPE_CATALOG,
+    eligibleCatalog.length > 0 ? eligibleCatalog : RECIPE_CATALOG,
     ctx.inventory,
     ctx.preferences.diet,
-    ctx.excludedRules,
+    hardRules,
     combinedWish,
     ctx.todayIso,
     {
@@ -252,6 +267,12 @@ export function prepareOptimizedPlanContext(ctx: OptimizePlanInput): OptimizedPl
     enabledSlots,
     favoritePlaces,
     availableComponents,
+    dietaryTags: ctx.preferences.dietaryTags ?? [],
+    favoriteDairyMilk: ctx.preferences.favoriteDairyMilk ?? [],
+    favoriteCheeses: ctx.preferences.favoriteCheeses ?? [],
+    occasionRules: (ctx.preferences.occasionRules ?? [])
+      .filter((r) => r.enabled)
+      .map((r) => ({ product: r.product, occasion: r.occasion })),
   };
 }
 
@@ -278,14 +299,26 @@ export function validateProposedPlanDays(
     .map((s) => s.trim().toLowerCase())
     .filter((s) => s.length >= 3);
 
+  const hardRules = ctx.excludedRules.filter((r) => r.mode !== 'max_per_week');
+  const eligibleCatalog = RECIPE_CATALOG.filter(
+    (rec) =>
+      recipeMatchesDietaryTags(rec, ctx.preferences.dietaryTags) &&
+      recipeMatchesEquipment(rec, ctx.equipment)
+  );
   const safeRecipes = rankRescueRecipes(
-    RECIPE_CATALOG,
+    eligibleCatalog.length > 0 ? eligibleCatalog : RECIPE_CATALOG,
     ctx.inventory,
     ctx.preferences.diet,
-    ctx.excludedRules,
+    hardRules,
     '',
     ctx.todayIso,
-    { prioritizeOpened: true }
+    {
+      preferredFoods: ctx.preferences.preferredFoods,
+      cuisines: ctx.preferences.cuisines,
+      cookingStyles: ctx.preferences.cookingStyles,
+      preferredSpice: ctx.preferences.spiceLevel,
+      prioritizeOpened: true,
+    }
   );
 
   let fallbackCursor = 0;
@@ -311,7 +344,7 @@ export function validateProposedPlanDays(
       ...(Array.isArray(day.usedFromPantry) ? day.usedFromPantry : []),
       ...(Array.isArray(day.buyItems) ? day.buyItems : []),
     ];
-    const hitsExclusion = findMatchingExclusions(textsToCheck, ctx.excludedRules, ctx.todayIso).length > 0;
+    const hitsExclusion = findMatchingExclusions(textsToCheck, hardRules, ctx.todayIso).length > 0;
     const hitsDislike = dislikeTerms.some((term) =>
       textsToCheck.some((t) => t.toLowerCase().includes(term))
     );

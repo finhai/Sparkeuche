@@ -159,6 +159,7 @@ import {
   consumeOneUnit,
   openSealedPack,
   suggestShelfLifeAfterOpen,
+  suggestShelfLifeProfile,
 } from '../lib/stock';
 import type { WeekPlanChatContextInput } from '../lib/weekPlanChat';
 import type {
@@ -194,6 +195,7 @@ import type {
   PackagingKind,
   PhotoCandidate,
   PhotoMode,
+  PlannedMealSlot,
   PlannedRecipe,
   QuarterTurn,
   RecipeCard,
@@ -389,6 +391,7 @@ interface MobileViewProps {
     payload: { preset?: QuickSnackPreset; customTitle?: string; slotId: string }
   ) => void;
   onRemoveSlotFromDay?: (dayIndex: number, slotEntryId: string) => void;
+  onMarkSlotCooked?: (slot: PlannedMealSlot, servings: number) => void;
   onUpdateStorePlace?: (store: string, patch: Partial<import('../lib/types').StorePlaceMeta>) => void;
   onPlanRecipe?: (recipe: RecipeCard) => void;
   onAddExclusion?: (rule: Omit<ExcludedRule, 'id'>) => void;
@@ -664,6 +667,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
   onSyncPlanToCalendar,
   onAddQuickMealToDay,
   onRemoveSlotFromDay,
+  onMarkSlotCooked,
   onUpdateStorePlace,
   onPlanRecipe,
   onAddExclusion,
@@ -790,7 +794,8 @@ export const MobileView: React.FC<MobileViewProps> = ({
   const [addInvQty, setAddInvQty] = useState('1');
   const [addInvAmount, setAddInvAmount] = useState('');
   const [addInvCat, setAddInvCat] = useState<InventoryCategory>('Trocken & Konserven');
-  const [addInvDays, setAddInvDays] = useState('14');
+  const [addInvDays, setAddInvDays] = useState('240');
+  const [addInvDaysTouched, setAddInvDaysTouched] = useState(false);
   const [addInvStore, setAddInvStore] = useState(storeOptions[0] ?? 'Rewe');
   const [addInvLoc, setAddInvLoc] = useState<StorageLocation>('Vorratsschrank');
   const [addInvPkg, setAddInvPkg] = useState<PackagingKind>('auto');
@@ -800,6 +805,15 @@ export const MobileView: React.FC<MobileViewProps> = ({
   const [addInvScope, setAddInvScope] = useState<ScopeMode>(
     preferences?.privacy?.defaultScope ?? 'household'
   );
+  const mobileShelfSuggestion = useMemo(
+    () => suggestShelfLifeProfile(addInvName, addInvCat, addInvPkg, addInvLoc),
+    [addInvName, addInvCat, addInvPkg, addInvLoc]
+  );
+  useEffect(() => {
+    if (!addInvDaysTouched) {
+      setAddInvDays(String(mobileShelfSuggestion.shelfLifeDays));
+    }
+  }, [mobileShelfSuggestion.shelfLifeDays, addInvDaysTouched]);
   const [invBulkMode, setInvBulkMode] = useState(false);
   const [invSelectedIds, setInvSelectedIds] = useState<Record<string, boolean>>({});
   const [invBulkLoc, setInvBulkLoc] = useState<StorageLocation>('Vorratsschrank');
@@ -2560,7 +2574,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
                       const created = addInvStartOpen
                         ? openSealedPack(baseItem, todayIso, {
                             initialFillPercent: 100,
-                            shelfLifeAfterOpenDays: suggestShelfLifeAfterOpen(taggedName, addInvCat) || 4,
+                            shelfLifeAfterOpenDays: mobileShelfSuggestion.afterOpenDays || 4,
                           })
                         : baseItem;
                       onUpdateInventoryItems((prev) => [created, ...prev]);
@@ -2571,6 +2585,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
                       setAddInvStartOpen(false);
                       setAddInvQty('1');
                       setAddInvPkg('auto');
+                      setAddInvDaysTouched(false);
                       setShowMobileAddInv(false);
                       setInvFeedback(`${created.name} zum Vorrat hinzugefügt.`);
                     }}
@@ -2723,7 +2738,10 @@ export const MobileView: React.FC<MobileViewProps> = ({
                           min={1}
                           max={1095}
                           value={addInvDays}
-                          onChange={(e) => setAddInvDays(e.target.value)}
+                          onChange={(e) => {
+                            setAddInvDays(e.target.value);
+                            setAddInvDaysTouched(true);
+                          }}
                           className="w-16 min-h-[38px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
                         />
                         <button
@@ -2734,6 +2752,21 @@ export const MobileView: React.FC<MobileViewProps> = ({
                         </button>
                       </div>
                     </div>
+                    <p className="text-[11px] text-[#A896A3] flex items-center justify-between gap-2">
+                      <span>Vorschlag: {mobileShelfSuggestion.reason}</span>
+                      {addInvDaysTouched && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAddInvDays(String(mobileShelfSuggestion.shelfLifeDays));
+                            setAddInvDaysTouched(false);
+                          }}
+                          className="text-[#DE6B9C] underline shrink-0"
+                        >
+                          Übernehmen
+                        </button>
+                      )}
+                    </p>
                   </form>
                 )}
 
@@ -3392,6 +3425,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
                         calendarDays={calendarDays}
                         cookedComponents={cookedComponents}
                         stapleRules={stapleRules}
+                        equipment={equipment}
                         onGenerateAndApply={(nextPlan, opts) => {
                           onApplyGuidedPlan(nextPlan, opts);
                           setShowMobileWizard(false);
@@ -3768,17 +3802,36 @@ export const MobileView: React.FC<MobileViewProps> = ({
                                       Ersetzt: {subs.join('; ')}
                                     </p>
                                   )}
-                                  {slot.sourceUrl && (
-                                    <a
-                                      href={slot.sourceUrl}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="inline-flex items-center gap-1 text-[10px] text-[#DE6B9C] hover:underline"
-                                    >
-                                      <ExternalLink className="w-3 h-3" />
-                                      {slot.sourceTitle || 'Originalrezept ansehen'}
-                                    </a>
-                                  )}
+                                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                                    {slot.sourceUrl && (
+                                      <a
+                                        href={slot.sourceUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 text-[10px] text-[#DE6B9C] hover:underline"
+                                      >
+                                        <ExternalLink className="w-3 h-3" />
+                                        {slot.sourceTitle || 'Originalrezept ansehen'}
+                                      </a>
+                                    )}
+                                    {onMarkSlotCooked &&
+                                      (slot.usedFromPantry.length > 0 || (slot.ingredientDetails?.length ?? 0) > 0) && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const srv = d.servings || slot.servings || 1;
+                                            onMarkSlotCooked(slot, srv);
+                                            setFeedback({
+                                              tone: 'ok',
+                                              text: `„${slot.title}“ (${srv} P.) aus Vorrat abgebucht.`,
+                                            });
+                                          }}
+                                          className="min-h-[30px] px-2 rounded-md bg-[#1D1620] border border-[#6EC494]/40 text-[10px] font-medium text-[#6EC494] ml-auto tabular-nums"
+                                        >
+                                          Gekocht ({d.servings || slot.servings || 1} P.)
+                                        </button>
+                                      )}
+                                  </div>
                                 </div>
                               );
                             })}
@@ -6082,6 +6135,15 @@ export const MobileView: React.FC<MobileViewProps> = ({
                     </div>
                   )}
                 </div>
+
+                {activePlanned.recipe.usedIngredients.length > 0 && (
+                  <p className="text-[11px] text-[#CFC1CB] bg-[#1D1620] border border-[#F5EFF3]/[0.08] rounded-xl px-3 py-2 tabular-nums">
+                    <span className="font-semibold text-[#6EC494]">
+                      Sammel-Verbrauch ({cookServings} P.):
+                    </span>{' '}
+                    {activePlanned.recipe.usedIngredients.join(', ')}
+                  </p>
+                )}
 
                 <div className="flex items-center gap-2">
                   <button
