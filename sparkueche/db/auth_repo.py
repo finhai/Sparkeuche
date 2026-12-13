@@ -715,18 +715,29 @@ def get_totp_status(user_id: int, *, db_path: str | Path | None = None) -> dict[
             (int(user_id),),
         ).fetchone()
     if not row:
-        return {"enabled": False, "pendingSetup": False, "remainingRecoveryCodes": 0, "verifiedAt": ""}
+        return {
+            "enabled": False,
+            "pendingSetup": False,
+            "recoveryCodesRemaining": 0,
+            "remainingRecoveryCodes": 0,
+            "enabledAt": "",
+            "verifiedAt": "",
+        }
     try:
         hashes = json.loads(str(row["recovery_hashes_json"] or "[]"))
         remaining = len(hashes) if isinstance(hashes, list) else 0
     except ValueError:
         remaining = 0
     enabled = bool(row["enabled"])
+    rem_count = remaining if enabled else 0
+    verified_at = str(row["verified_at"] or "")
     return {
         "enabled": enabled,
         "pendingSetup": not enabled,
-        "remainingRecoveryCodes": remaining if enabled else 0,
-        "verifiedAt": str(row["verified_at"] or ""),
+        "recoveryCodesRemaining": rem_count,
+        "remainingRecoveryCodes": rem_count,
+        "enabledAt": verified_at,
+        "verifiedAt": verified_at,
     }
 
 

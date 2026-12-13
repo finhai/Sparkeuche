@@ -462,7 +462,7 @@ def test_single_use_password_reset_token_revokes_sessions() -> None:
         # Existing sessions revoked and token cannot be reused
         assert auth_repo.get_user_by_session_token(bob_session, db_path=db) is None
         assert auth_repo.validate_password_reset_token(issued["token"], db_path=db) is None
-        auth_ok, _, _ = auth_repo.authenticate_user("bob", "BobNeuPasswort456!", db_path=db)
+        auth_ok, _ = auth_repo.authenticate_user("bob", "BobNeuPasswort456!", db_path=db)
         assert auth_ok is not None
 
 
@@ -471,7 +471,7 @@ def test_gdpr_export_delete_quotas_and_audit_logs(monkeypatch) -> None:
         tmp = Path(td)
         db = _fresh_db(tmp)
         monkeypatch.setattr(config, "DATA_DIR", tmp / "data")
-        monkeypatch.setenv("SPARKUECHE_QUOTA_SCAN_DAILY", "2")
+        monkeypatch.setenv("SPARKUECHE_QUOTA_SCANS_DAILY", "2")
         monkeypatch.setenv("SPARKUECHE_MAX_USER_STORAGE_MB", "10")
 
         admin = auth_repo.create_initial_admin("alice", "AlicePasswort123!", db_path=db)
@@ -504,7 +504,7 @@ def test_gdpr_export_delete_quotas_and_audit_logs(monkeypatch) -> None:
         )
         logs = governance_repo.list_audit_logs(limit=10, db_path=db)
         assert logs[0]["eventType"] == "login_success"
-        assert logs[0]["clientIp"] == "192.168.2.x"
+        assert logs[0]["clientIp"] == "192.168.2.*"
 
         # Last active admin cannot delete their own account
         try:
