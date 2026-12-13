@@ -11,7 +11,15 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import config
-from db import auth_repo, budget_repo, governance_repo, inbox_repo, inventory_repo, offers_repo, preferences_repo
+from db import (
+    auth_repo,
+    budget_repo,
+    governance_repo,
+    inbox_repo,
+    inventory_repo,
+    offers_repo,
+    preferences_repo,
+)
 from db.connection import get_connection, init_db, reset_schema_cache
 from scripts.backup_db import run_backup, verify_backup_restore
 from services.llm_queue import acquire_llm_slot, reset_queue_state_for_tests
