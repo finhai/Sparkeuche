@@ -370,8 +370,8 @@ def test_backup_restore_verification_and_locked_llm_defaults() -> None:
         restored_path = tmp / "restored" / "check.db"
         summary = verify_backup_restore(gz, restore_target=restored_path)
         assert summary["ok"] is True
-        assert summary["inventory_rows"] == 1
-        assert summary["users_rows"] == 1
+        assert summary["inventory"] == 1
+        assert summary["users"] == 1
         assert restored_path.exists()
 
     profile = config.get_server_llm_profile()
