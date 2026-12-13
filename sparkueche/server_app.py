@@ -108,6 +108,7 @@ from services.location import (
     sanitize_rewe_market_id,
 )
 from services.net_safety import is_confined_data_image_path
+from services.offers.base import classify_offer_category, repair_inventory_category
 from services.offers.engine import fetch_weekly_offers
 from services.planner_engine import (
     VALID_COOKING_RHYTHMS,
@@ -2604,8 +2605,6 @@ def api_inbox_commit(
         ]
         offers_repo.save_offers(normalized)
     else:
-        from services.offers.base import repair_inventory_category
-
         raw_items = body.items if (body and body.items is not None) else (payload.get("items") or [])
         archived_items: list[dict[str, Any]] = []
         for it in raw_items:

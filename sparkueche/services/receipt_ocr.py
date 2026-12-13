@@ -23,6 +23,7 @@ from urllib.parse import urlparse
 
 from db.inventory_repo import sanitize_amount_label
 from services.ingredient_icons import sanitize_product_name
+from services.offers.base import _build_boundary_regex, infer_inventory_category
 from services.receipt_enhance import (
     sanitize_excluded_note,
     sanitize_receipt_store,
@@ -124,11 +125,6 @@ _EXCLUDED_DEPOSIT_OR_FEE_RE = re.compile(
     r"papiertüte|papiertasche|einkaufstasche|beutel|kühlbox|rabatt|sofortrabatt|coupon|"
     r"gutschein|preisnachlass|storno|preiskorrektur|mitarbeiter[-\s]*rabatt)\b",
     re.IGNORECASE,
-)
-
-from services.offers.base import (
-    _build_boundary_regex,
-    infer_inventory_category,
 )
 
 _NON_FOOD_EXCLUDE_RE = _build_boundary_regex(

@@ -405,7 +405,11 @@ def test_fair_round_robin_across_users_and_overload_error(monkeypatch: pytest.Mo
 
 def test_category_separation_guards_and_boundary_matching() -> None:
     from schemas import normalize_inventory_category, normalize_offer_category
-    from services.offers.base import classify_offer_category, infer_inventory_category, repair_inventory_category
+    from services.offers.base import (
+        classify_offer_category,
+        infer_inventory_category,
+        repair_inventory_category,
+    )
 
     # Substring-Bleed-Schutz in Schemas ("Reis" darf nicht auf "ei"/"eis" matchen)
     assert normalize_inventory_category("Basmatireis") == "Trocken & Konserven"

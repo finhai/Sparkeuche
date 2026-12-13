@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import re
+from dataclasses import dataclass
 
 
 def _build_boundary_regex(specs: tuple[str, ...]) -> re.Pattern[str]:
