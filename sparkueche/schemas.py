@@ -19,6 +19,7 @@ from config import (
     URGENCY_STATUSES,
     ensure_ollama_prefix,
 )
+from services.offers.base import infer_inventory_category, repair_inventory_category
 
 _PRICE_RE = re.compile(r"-?\d+(?:[.,]\d+)?")
 
@@ -119,7 +120,8 @@ def normalize_inventory_category(value: Any) -> str:
         return "Backwaren & Sonstiges"
     if _INV_FRESH_CAT_RE.search(raw):
         return "Frisch & Gemüse"
-    return "Trocken & Konserven"
+    inferred_cat, _, _ = infer_inventory_category(raw)
+    return inferred_cat
 
 
 OfferCategoryLiteral = Literal[
@@ -285,7 +287,6 @@ class ScannedFoodItem(BaseModel):
     def _sanitize_fields(self) -> ScannedFoodItem:
         from db.inventory_repo import sanitize_amount_label
         from services.ingredient_icons import sanitize_product_name
-        from services.offers.base import repair_inventory_category
 
         clean_name = sanitize_product_name(self.name) or self.name
         self.name = clean_name
