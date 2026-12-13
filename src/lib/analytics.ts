@@ -161,12 +161,18 @@ export interface MonthlyAnalyticsResult {
   label: string;
   isCurrentMonth: boolean;
   isFutureMonth: boolean;
+  hasData: boolean;
+  hasExpenseData: boolean;
+  isEstimated: boolean;
   totalLimit: number;
   totalSpent: number;
   monthRemaining: number;
   budgetSavedEur: number;
+  realizedBudgetSavedEur: number;
+  projectedBudgetSavedEur: number;
   projectedMonthEndSpentEur: number;
   trackedSavingsEur: number;
+  realizedCombinedSavedEur: number;
   totalCombinedSavedEur: number;
   savingsGoalEur: number;
   goalProgressPct: number;
@@ -225,18 +231,33 @@ export function computeMonthlyAnalytics(
     ? round2(dailyAvgSpentEur * daysInMonth)
     : totalSpent;
 
-  // Budget underspend: for closed months actual remaining >= 0; for current month projected underspend if expenses exist
-  const budgetSavedEur = isFutureMonth
+  const savingsEntries = (state.savingsLog ?? []).filter(
+    (s) => s.dateIso.startsWith(yearMonth) && matchesScope(s.scope, scopeFilter)
+  );
+  const receiptCount = state.receipts.filter((r) => r.scannedAt.startsWith(yearMonth)).length;
+  const mealsCookedCount = state.cookedRecipes.filter((c) => c.cookedAt.startsWith(yearMonth)).length;
+
+  const hasExpenseData = monthExpenses.length > 0;
+  const hasData =
+    hasExpenseData || savingsEntries.length > 0 || receiptCount > 0 || mealsCookedCount > 0;
+
+  // Budget underspend:
+  // - Future months: 0
+  // - Closed past months: actual remaining ONLY if expenses were recorded in that month (no ghost budget savings on empty months)
+  // - Current unfinished month: realized budget underspend is 0 until month-end; projected underspend is an approximation
+  const realizedBudgetSavedEur =
+    !isCurrentMonth && !isFutureMonth && hasExpenseData
+      ? round2(Math.max(0, monthRemaining))
+      : 0;
+  const projectedBudgetSavedEur = isFutureMonth
     ? 0
     : isCurrentMonth
       ? totalSpent > 0
         ? round2(Math.max(0, totalLimit - projectedMonthEndSpentEur))
         : 0
-      : round2(Math.max(0, monthRemaining));
-
-  const savingsEntries = (state.savingsLog ?? []).filter(
-    (s) => s.dateIso.startsWith(yearMonth) && matchesScope(s.scope, scopeFilter)
-  );
+      : realizedBudgetSavedEur;
+  const budgetSavedEur = projectedBudgetSavedEur;
+  const isEstimated = isCurrentMonth && projectedBudgetSavedEur > 0;
 
   const savingsByKind: Record<SavingsKind, number> = {
     offer_discount: 0,
@@ -249,6 +270,7 @@ export function computeMonthlyAnalytics(
     savingsByKind[s.kind] = round2(savingsByKind[s.kind] + s.amountEur);
   }
   const trackedSavingsEur = round2(savingsEntries.reduce((sum, s) => sum + s.amountEur, 0));
+  const realizedCombinedSavedEur = round2(trackedSavingsEur + realizedBudgetSavedEur);
   const totalCombinedSavedEur = round2(trackedSavingsEur + budgetSavedEur);
 
   const savingsGoalEur = Math.max(1, state.preferences.monthlySavingsGoalEur ?? 65);
@@ -286,9 +308,6 @@ export function computeMonthlyAnalytics(
     }))
     .sort((a, b) => b.spent - a.spent);
 
-  const receiptCount = state.receipts.filter((r) => r.scannedAt.startsWith(yearMonth)).length;
-  const mealsCookedCount = state.cookedRecipes.filter((c) => c.cookedAt.startsWith(yearMonth)).length;
-
   const momDeltaEur = prevExpenses.length > 0 ? round2(totalSpent - prevSpent) : null;
   const momDeltaPct =
     prevExpenses.length > 0 && prevSpent > 0
@@ -300,12 +319,18 @@ export function computeMonthlyAnalytics(
     label: formatMonthNameDe(yearMonth),
     isCurrentMonth,
     isFutureMonth,
+    hasData,
+    hasExpenseData,
+    isEstimated,
     totalLimit,
     totalSpent,
     monthRemaining,
     budgetSavedEur,
+    realizedBudgetSavedEur,
+    projectedBudgetSavedEur,
     projectedMonthEndSpentEur,
     trackedSavingsEur,
+    realizedCombinedSavedEur,
     totalCombinedSavedEur,
     savingsGoalEur,
     goalProgressPct,
@@ -327,10 +352,15 @@ export interface QuarterlyMonthPoint {
   yearMonth: string;
   shortLabel: string;
   label: string;
+  hasData: boolean;
+  isCurrentMonth: boolean;
+  isFutureMonth: boolean;
+  isEstimated: boolean;
   totalSpent: number;
   totalLimit: number;
   budgetSavedEur: number;
   trackedSavingsEur: number;
+  realizedCombinedSavedEur: number;
   totalCombinedSavedEur: number;
   txCount: number;
   mealsCookedCount: number;
@@ -341,10 +371,15 @@ export interface QuarterlyAnalyticsResult {
   label: string;
   prevQuarterKey: string;
   months: QuarterlyMonthPoint[];
+  hasData: boolean;
+  monthsWithDataCount: number;
+  isEstimate: boolean;
   totalLimit: number;
   totalSpent: number;
   budgetSavedEur: number;
   trackedSavingsEur: number;
+  realizedSavedEur: number;
+  estimatedQuarterSavedEur: number;
   totalCombinedSavedEur: number;
   savingsRatePct: number;
   avgMonthlySpentEur: number;
@@ -378,11 +413,59 @@ export function computeQuarterlyAnalytics(
   );
 
   const activeMonths = monthlyResults.filter((m) => !m.isFutureMonth);
+  const monthsWithData = monthlyResults.filter((m) => m.hasData);
+  const monthsWithDataCount = monthsWithData.length;
+  const hasData = monthsWithDataCount > 0;
+  const hasInProgressOrFutureMonth = monthlyResults.some((m) => m.isCurrentMonth || m.isFutureMonth);
+  const isEstimate = hasInProgressOrFutureMonth;
+
   const totalLimit = round2(monthlyResults.reduce((sum, m) => sum + m.totalLimit, 0));
   const totalSpent = round2(monthlyResults.reduce((sum, m) => sum + m.totalSpent, 0));
   const budgetSavedEur = round2(monthlyResults.reduce((sum, m) => sum + m.budgetSavedEur, 0));
   const trackedSavingsEur = round2(monthlyResults.reduce((sum, m) => sum + m.trackedSavingsEur, 0));
+  const realizedSavedEur = round2(
+    monthlyResults.reduce((sum, m) => sum + m.realizedCombinedSavedEur, 0)
+  );
   const totalCombinedSavedEur = round2(budgetSavedEur + trackedSavingsEur);
+
+  // Approximate quarterly savings when the quarter / current month is not yet done:
+  // - Past empty months (before tracking started) contribute 0 € instead of full budget limits.
+  // - Closed past months with data contribute their actual realized savings.
+  // - The current unfinished month contributes its projected month-end savings (using >= 5 elapsed days to stabilize early-month pacing).
+  // - Remaining future months in the quarter are approximated from the average observed monthly pace.
+  let estimatedQuarterSavedEur = realizedSavedEur;
+  if (!hasData) {
+    estimatedQuarterSavedEur = 0;
+  } else if (hasInProgressOrFutureMonth) {
+    let closedWithDataTotal = 0;
+    let currentMonthApprox = 0;
+    let observedCount = 0;
+    for (const m of monthlyResults) {
+      if (m.isFutureMonth) continue;
+      if (m.isCurrentMonth) {
+        if (m.hasData) {
+          const [y, mon] = m.yearMonth.split('-').map(Number);
+          const daysInMonth = new Date(Date.UTC(y || 2026, mon || 12, 0)).getUTCDate();
+          const elapsedDays = Math.max(1, Number(todayIso.slice(8, 10)) || 1);
+          const paceDivisor = Math.max(5, elapsedDays);
+          const projectedTracked =
+            m.trackedSavingsEur > 0
+              ? Math.max(m.trackedSavingsEur, round2((m.trackedSavingsEur / paceDivisor) * daysInMonth))
+              : 0;
+          currentMonthApprox = round2(projectedTracked + m.projectedBudgetSavedEur);
+          observedCount += 1;
+        }
+      } else if (m.hasData) {
+        closedWithDataTotal = round2(closedWithDataTotal + m.realizedCombinedSavedEur);
+        observedCount += 1;
+      }
+    }
+    const futureMonthCount = monthlyResults.filter((m) => m.isFutureMonth).length;
+    const avgObservedMonthlyApprox =
+      observedCount > 0 ? round2((closedWithDataTotal + currentMonthApprox) / observedCount) : 0;
+    const futureApprox = round2(avgObservedMonthlyApprox * futureMonthCount);
+    estimatedQuarterSavedEur = round2(closedWithDataTotal + currentMonthApprox + futureApprox);
+  }
 
   const savingsByKind: Record<SavingsKind, number> = {
     offer_discount: 0,
@@ -445,20 +528,20 @@ export function computeQuarterlyAnalytics(
 
   const avgDivisor = Math.max(
     1,
-    activeMonths.filter((m) => m.txCount > 0 || m.trackedSavingsEur > 0).length || activeMonths.length
+    activeMonths.filter((m) => m.hasData).length || activeMonths.length
   );
   const avgMonthlySpentEur = round2(totalSpent / avgDivisor);
 
   const grossBaseline = totalSpent + trackedSavingsEur;
   const savingsRatePct =
-    grossBaseline > 0 ? Math.round((totalCombinedSavedEur / grossBaseline) * 100) : 0;
+    grossBaseline > 0 && hasData ? Math.round((totalCombinedSavedEur / grossBaseline) * 100) : 0;
 
   // Previous quarter delta
   const prevMeta = parseQuarterKey(prevQuarterKey);
   const prevMonthly = prevMeta.months.map((ym) =>
     computeMonthlyAnalytics(state, ym, todayIso, scopeFilter)
   );
-  const prevHasData = prevMonthly.some((m) => m.txCount > 0 || m.trackedSavingsEur > 0);
+  const prevHasData = prevMonthly.some((m) => m.hasData);
   const prevSpent = round2(prevMonthly.reduce((sum, m) => sum + m.totalSpent, 0));
   const prevSaved = round2(prevMonthly.reduce((sum, m) => sum + m.totalCombinedSavedEur, 0));
 
@@ -470,18 +553,28 @@ export function computeQuarterlyAnalytics(
       yearMonth: m.yearMonth,
       shortLabel: formatShortMonthNameDe(m.yearMonth),
       label: m.label,
+      hasData: m.hasData,
+      isCurrentMonth: m.isCurrentMonth,
+      isFutureMonth: m.isFutureMonth,
+      isEstimated: m.isEstimated,
       totalSpent: m.totalSpent,
       totalLimit: m.totalLimit,
       budgetSavedEur: m.budgetSavedEur,
       trackedSavingsEur: m.trackedSavingsEur,
+      realizedCombinedSavedEur: m.realizedCombinedSavedEur,
       totalCombinedSavedEur: m.totalCombinedSavedEur,
       txCount: m.txCount,
       mealsCookedCount: m.mealsCookedCount,
     })),
+    hasData,
+    monthsWithDataCount,
+    isEstimate,
     totalLimit,
     totalSpent,
     budgetSavedEur,
     trackedSavingsEur,
+    realizedSavedEur,
+    estimatedQuarterSavedEur,
     totalCombinedSavedEur,
     savingsRatePct,
     avgMonthlySpentEur,
@@ -733,7 +826,11 @@ export function buildQuarterlyReviewCsv(review: QuarterlyAnalyticsResult): strin
   lines.push(['Gesamtausgaben (EUR)', review.totalSpent.toFixed(2).replace('.', ',')].join(';'));
   lines.push(['Budget-Unterschreitung (EUR)', review.budgetSavedEur.toFixed(2).replace('.', ',')].join(';'));
   lines.push(['Erfasste Sparvorteile (EUR)', review.trackedSavingsEur.toFixed(2).replace('.', ',')].join(';'));
-  lines.push(['Gesamtersparnis (EUR)', review.totalCombinedSavedEur.toFixed(2).replace('.', ',')].join(';'));
+  lines.push(['Bisher realisiert (EUR)', review.realizedSavedEur.toFixed(2).replace('.', ',')].join(';'));
+  lines.push([
+    review.isEstimate ? 'Quartals-Schätzung ca. (EUR)' : 'Gesamtersparnis (EUR)',
+    (review.isEstimate ? review.estimatedQuarterSavedEur : review.realizedSavedEur).toFixed(2).replace('.', ','),
+  ].join(';'));
   lines.push('');
   lines.push(['Monat', 'Ausgaben (EUR)', 'Budget (EUR)', 'Budget gespart (EUR)', 'Deals & Rettung (EUR)', 'Gesamt gespart (EUR)', 'Gekochte Gerichte'].join(';'));
   for (const m of review.months) {
@@ -753,11 +850,16 @@ export function buildQuarterlyReviewCsv(review: QuarterlyAnalyticsResult): strin
 }
 
 export function formatQuarterlyReviewMarkdown(review: QuarterlyAnalyticsResult): string {
+  const savingsHeadline = !review.hasData
+    ? 'Noch keine Daten'
+    : review.isEstimate
+      ? `ca. ${formatEur(review.estimatedQuarterSavedEur)} (Schätzung; bisher realisiert: ${formatEur(review.realizedSavedEur)})`
+      : `${formatEur(review.realizedSavedEur)} (${review.savingsRatePct} % Sparquote)`;
   const lines: string[] = [
     `# SparKüche Quartalsbilanz — ${review.label}`,
     '',
     `- **Ausgaben gesamt:** ${formatEur(review.totalSpent)} (von ${formatEur(review.totalLimit)} Budget)`,
-    `- **Gesamtersparnis:** ${formatEur(review.totalCombinedSavedEur)} (${review.savingsRatePct} % Sparquote)`,
+    `- **Gesamtersparnis:** ${savingsHeadline}`,
     `  - Budget-Unterschreitung: ${formatEur(review.budgetSavedEur)}`,
     `  - Angebots- & Korbwechsel: ${formatEur(review.savingsByKind.offer_discount + review.savingsByKind.basket_swap)}`,
     `  - Vorrat gerettet (MHD): ${formatEur(review.savingsByKind.rescued_food)}`,
@@ -765,9 +867,10 @@ export function formatQuarterlyReviewMarkdown(review: QuarterlyAnalyticsResult):
     `- **Gekochte Gerichte:** ${review.totalMealsCooked} · **Buchungen:** ${review.totalTxCount}`,
     '',
     '## Monatsverlauf',
-    ...review.months.map(
-      (m) =>
-        `- **${m.label}**: ${formatEur(m.totalSpent)} ausgegeben · ${formatEur(m.totalCombinedSavedEur)} gespart (${m.mealsCookedCount}× gekocht)`
+    ...review.months.map((m) =>
+      m.hasData
+        ? `- **${m.label}**: ${formatEur(m.totalSpent)} ausgegeben · ${m.isEstimated ? 'ca. ' : ''}${formatEur(m.totalCombinedSavedEur)} gespart (${m.mealsCookedCount}× gekocht)`
+        : `- **${m.label}**: Noch keine Daten`
     ),
     '',
     '## Top-Märkte',

@@ -27,6 +27,7 @@ import {
   previewInventoryCleanup,
   rankRescueRecipes,
   repairInventoryItem,
+  repairOfferCategory,
   resolveAccurateProductPhotoUrl,
   resolveIngredientIconKey,
   resolveProductPhotoUrl,
@@ -187,12 +188,36 @@ test('deriveOfferCategory classifies household, drugstore, kitchen, and tech/lei
   assert.equal(deriveOfferCategory('Persil Waschmittel 50 WL'), 'Haushalt & Reinigung');
   assert.equal(deriveOfferCategory('Balea Duschgel Sensitive'), 'Drogerie & Pflege');
   assert.equal(deriveOfferCategory('Edelstahl-Bratpfanne 28 cm'), 'Küche & Wohnen');
+  assert.equal(deriveOfferCategory('Isolier-Trinkbecher 400 ml'), 'Küche & Wohnen');
   assert.equal(deriveOfferCategory('Varta AA Batterien 16 Stk.'), 'Technik, Freizeit & Sonstiges');
   assert.equal(isNonFoodOfferCategory('Küche & Wohnen'), true);
   assert.equal(isNonFoodOfferCategory('Kochen'), false);
   assert.equal(resolveIngredientIconKey('Edelstahl-Bratpfanne'), 'kitchenware');
   assert.equal(resolveIngredientIconKey('Persil Waschmittel'), 'household');
   assert.equal(resolveIngredientIconKey('Balea Shampoo'), 'drugstore');
+
+  // Dairy / dessert cups ("Becher") must stay in food categories even if legacy raw category was Küche & Wohnen
+  assert.equal(deriveOfferCategory('Müller Joghurt mit der Ecke', 'Küche & Wohnen', '150-g-Becher'), 'Kochen');
+  assert.equal(deriveOfferCategory('Ehrmann Almighurt', 'Küche & Wohnen', '150-100 g Becher/Packung'), 'Kochen');
+  assert.equal(deriveOfferCategory('Milsani Schmand', 'Küche & Wohnen', '24 % Fett, 200-g-Becher'), 'Kochen');
+  assert.equal(deriveOfferCategory('Ehrmann Grand Dessert', 'Küche & Wohnen', '190 g Becher'), 'Snacks & Getränke');
+  assert.equal(deriveOfferCategory('Mousse au Chocolat', 'Küche & Wohnen', '75g Becher'), 'Snacks & Getränke');
+  assert.equal(
+    repairOfferCategory({
+      product: 'Berchtesgadener Land Frucht-Joghurt',
+      unit: '150g Becher',
+      offerCategory: 'Küche & Wohnen',
+    }),
+    'Kochen'
+  );
+  assert.equal(
+    repairOfferCategory({
+      product: 'Edelstahl-Bratpfanne 28 cm',
+      unit: '1 Stück',
+      offerCategory: 'Küche & Wohnen',
+    }),
+    'Küche & Wohnen'
+  );
 });
 
 test('computeNormalizedUnitPrice formats comparable German unit prices across packs and units', () => {

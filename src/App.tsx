@@ -57,6 +57,7 @@ import {
   mergeShoppingItems,
   normalizeAmountWithFillTag,
   repairInventoryItem,
+  repairOfferCategory,
   resolveIngredientIconKey,
   sanitizeAmountLabel,
   sanitizeProductName,
@@ -405,7 +406,10 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
   const cleanedInventory = Array.isArray(incoming.inventory)
     ? incoming.inventory.map((it) => repairInventoryItem(it))
     : base.inventory.map((it) => repairInventoryItem(it));
-  const mergedOffers = Array.isArray(incoming.offers) ? incoming.offers : base.offers;
+  const mergedOffers = (Array.isArray(incoming.offers) ? incoming.offers : base.offers).map((offer) => {
+    const repaired = repairOfferCategory(offer);
+    return repaired === offer.offerCategory ? offer : { ...offer, offerCategory: repaired };
+  });
   const normalizedMealPlan = normalizeLegacyMealPlan(incoming.mealPlan ?? base.mealPlan) ?? base.mealPlan;
   const mergedPreferences: AppState['preferences'] = {
     ...base.preferences,
@@ -4069,9 +4073,13 @@ export default function App() {
         ...res.report,
         storeReports: mergedReports.length > 0 ? mergedReports : res.report.storeReports,
       };
+      const repairedIncomingOffers = res.offers.map((offer) => {
+        const repaired = repairOfferCategory(offer);
+        return repaired === offer.offerCategory ? offer : { ...offer, offerCategory: repaired };
+      });
       return {
         ...prev,
-        offers: [...res.offers, ...kept],
+        offers: [...repairedIncomingOffers, ...kept],
         lastOfferFetchReport: mergedReport,
       };
     });
@@ -4510,6 +4518,10 @@ export default function App() {
       activePlanned={activePlanned}
       calendarDays={state.calendarDays}
       cookedComponents={state.cookedComponents}
+      budgetLimits={state.budgetLimits}
+      expenses={state.expenses}
+      receipts={state.receipts}
+      cookedRecipes={state.cookedRecipes}
       savingsLog={state.savingsLog ?? []}
       recipeCatalog={RECIPE_CATALOG}
       excludedRules={state.excludedRules}

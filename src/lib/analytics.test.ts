@@ -161,3 +161,62 @@ test('CSV and Markdown exporters format quarterly reviews, expenses, and invento
   const invCsv = buildInventoryCsv(seed.inventory);
   assert.match(invCsv, /Name;Menge;Einheit\/Packung;Kategorie;Lagerort;Status;MHD;Markt;Preis \(EUR\);Bereich;Tags/);
 });
+
+test('computeQuarterlyAnalytics does not invent savings for empty quarters or empty prior months in an unfinished quarter', () => {
+  const seed = createInitialState();
+  const emptyState = {
+    budgetLimits: seed.budgetLimits,
+    expenses: [],
+    receipts: [],
+    cookedRecipes: [],
+    savingsLog: [],
+    preferences: seed.preferences,
+  };
+
+  const emptyQ4 = computeQuarterlyAnalytics(emptyState, '2026-Q4', '2026-12-13');
+  assert.equal(emptyQ4.hasData, false);
+  assert.equal(emptyQ4.isEstimate, true);
+  assert.equal(emptyQ4.realizedSavedEur, 0);
+  assert.equal(emptyQ4.estimatedQuarterSavedEur, 0);
+  assert.equal(emptyQ4.budgetSavedEur, 0);
+  assert.equal(emptyQ4.totalCombinedSavedEur, 0);
+  assert.equal(emptyQ4.months[0].budgetSavedEur, 0);
+  assert.equal(emptyQ4.months[1].budgetSavedEur, 0);
+
+  const partialDecState = {
+    ...emptyState,
+    expenses: [
+      {
+        id: 'exp-dec-1',
+        source: 'Aldi Süd',
+        budgetCategory: 'Kochen & Grundnahrungsmittel' as const,
+        amountEur: 45,
+        spentAt: '2026-12-10',
+        note: 'Wocheneinkauf',
+      },
+    ],
+    savingsLog: [
+      {
+        id: 'sav-dec-1',
+        dateIso: '2026-12-10',
+        kind: 'offer_discount' as const,
+        amountEur: 6.5,
+        label: 'Angebote',
+      },
+    ],
+  };
+
+  const partialQ4 = computeQuarterlyAnalytics(partialDecState, '2026-Q4', '2026-12-13');
+  assert.equal(partialQ4.hasData, true);
+  assert.equal(partialQ4.monthsWithDataCount, 1);
+  assert.equal(partialQ4.isEstimate, true);
+  // Empty Oct & Nov must contribute 0 EUR, not full budget limits
+  assert.equal(partialQ4.months[0].hasData, false);
+  assert.equal(partialQ4.months[0].totalCombinedSavedEur, 0);
+  assert.equal(partialQ4.months[1].hasData, false);
+  assert.equal(partialQ4.months[1].totalCombinedSavedEur, 0);
+  // Realized savings exclude unfinished-month budget projection, while estimatedQuarterSavedEur provides an approximation
+  assert.equal(partialQ4.realizedSavedEur, 6.5);
+  assert.ok(partialQ4.estimatedQuarterSavedEur > partialQ4.realizedSavedEur);
+});
+

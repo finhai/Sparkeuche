@@ -123,10 +123,19 @@ KITCHEN_HOME_KEYWORDS: tuple[str, ...] = (
     "frischhaltedose",
     "trinkflasche",
     "thermoskanne",
-    "tasse",
-    "becher",
-    "teller",
-    "schüssel",
+    "kaffeetasse",
+    "teetasse",
+    "trinkbecher",
+    "kaffeebecher",
+    "thermobecher",
+    "messbecher",
+    "zahnputzbecher",
+    "suppenteller",
+    "essteller",
+    "speiseteller",
+    "frühstücksteller",
+    "salatschüssel",
+    "rührschüssel",
     "besteck",
     "wasserkocher",
     "toaster",
@@ -144,6 +153,33 @@ KITCHEN_HOME_KEYWORDS: tuple[str, ...] = (
     "kerze",
     "duftkerze",
     "aufbewahrungsbox",
+)
+
+FOOD_DAIRY_GUARD_KEYWORDS: tuple[str, ...] = (
+    "joghurt",
+    "yoghurt",
+    "almighurt",
+    "froop",
+    "schmand",
+    "quark",
+    "skyr",
+    "kefir",
+    "buttermilch",
+    "schlagsahne",
+    "crème fraîche",
+    "creme fraiche",
+    "mascarpone",
+    "ricotta",
+    "mozzarella",
+    "frischkäse",
+    "hüttenkäse",
+    "pudding",
+    "grand dessert",
+    "mousse au chocolat",
+    "milchreis",
+    "grießbrei",
+    "schokopudding",
+    "vanillepudding",
 )
 
 TECH_LEISURE_KEYWORDS: tuple[str, ...] = (
@@ -311,13 +347,23 @@ def is_snack_or_drink_offer(text: str) -> bool:
 def classify_offer_category(product: str, raw_category: str = "", unit: str = "") -> str:
     """Klassifiziert ein Angebot deterministisch in eine der 6 SparKüche-Kategorien."""
     cleaned = (raw_category or "").strip().lower()
+    product_low = (product or "").lower()
     combined = f"{product} {unit}".lower()
+    is_guarded_dairy_or_food = any(kw in product_low for kw in FOOD_DAIRY_GUARD_KEYWORDS) and not any(
+        kw in product_low for kw in (*HOUSEHOLD_KEYWORDS, *DRUGSTORE_KEYWORDS, *TECH_LEISURE_KEYWORDS)
+    )
 
     if cleaned in ("haushalt & reinigung", "haushalt", "reinigung", "putzmittel", "waschen"):
         return "Haushalt & Reinigung"
     if cleaned in ("drogerie & pflege", "drogerie", "pflege", "kosmetik", "hygiene"):
         return "Drogerie & Pflege"
-    if cleaned in ("küche & wohnen", "kueche & wohnen", "wohnen", "haushaltswaren", "küchenhelfer"):
+    if not is_guarded_dairy_or_food and cleaned in (
+        "küche & wohnen",
+        "kueche & wohnen",
+        "wohnen",
+        "haushaltswaren",
+        "küchenhelfer",
+    ):
         return "Küche & Wohnen"
     if cleaned in ("technik, freizeit & sonstiges", "technik", "freizeit", "garten", "werkzeug", "tierbedarf", "kleidung", "non-food"):
         return "Technik, Freizeit & Sonstiges"
@@ -326,12 +372,14 @@ def classify_offer_category(product: str, raw_category: str = "", unit: str = ""
         return "Haushalt & Reinigung"
     if any(kw in combined for kw in DRUGSTORE_KEYWORDS):
         return "Drogerie & Pflege"
-    if any(kw in combined for kw in KITCHEN_HOME_KEYWORDS):
+    if not is_guarded_dairy_or_food and any(kw in combined for kw in KITCHEN_HOME_KEYWORDS):
         return "Küche & Wohnen"
     if any(kw in combined for kw in TECH_LEISURE_KEYWORDS):
         return "Technik, Freizeit & Sonstiges"
 
     if cleaned in ("snacks & getränke", "snacks & getraenke", "snacks", "getränke", "getraenke"):
+        return "Snacks & Getränke"
+    if any(kw in product_low for kw in ("grand dessert", "mousse au chocolat", "pudding", "milchreis")):
         return "Snacks & Getränke"
     if is_snack_or_drink_offer(combined):
         return "Snacks & Getränke"

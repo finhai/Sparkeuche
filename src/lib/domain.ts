@@ -496,13 +496,29 @@ const KITCHEN_HOME_KEYWORDS = [
   'backform',
   'schneidebrett',
   'kochmesser',
+  'messerblock',
   'vorratsdose',
   'frischhaltedose',
   'trinkflasche',
   'thermoskanne',
+  'kaffeetasse',
+  'teetasse',
+  'trinkbecher',
+  'kaffeebecher',
+  'thermobecher',
+  'messbecher',
+  'zahnputzbecher',
+  'suppenteller',
+  'essteller',
+  'speiseteller',
+  'frühstücksteller',
+  'salatschüssel',
+  'rührschüssel',
+  'besteck',
   'wasserkocher',
   'toaster',
   'mixer',
+  'stabmixer',
   'airfryer',
   'heißluftfritteuse',
   'kaffeemaschine',
@@ -512,6 +528,33 @@ const KITCHEN_HOME_KEYWORDS = [
   'kissen',
   'decke',
   'duftkerze',
+];
+
+const FOOD_DAIRY_GUARD_KEYWORDS = [
+  'joghurt',
+  'yoghurt',
+  'almighurt',
+  'froop',
+  'schmand',
+  'quark',
+  'skyr',
+  'kefir',
+  'buttermilch',
+  'schlagsahne',
+  'crème fraîche',
+  'creme fraiche',
+  'mascarpone',
+  'ricotta',
+  'mozzarella',
+  'frischkäse',
+  'hüttenkäse',
+  'pudding',
+  'grand dessert',
+  'mousse au chocolat',
+  'milchreis',
+  'grießbrei',
+  'schokopudding',
+  'vanillepudding',
 ];
 
 const TECH_LEISURE_KEYWORDS = [
@@ -2058,27 +2101,63 @@ export function isNonFoodOfferCategory(category: OfferCategory): boolean {
 
 export function deriveOfferCategory(product: string, rawCategory = '', unit = ''): OfferCategory {
   const low = rawCategory.trim().toLowerCase();
+  const productLow = product.toLowerCase();
   const combined = `${product} ${unit}`.toLowerCase();
+  const isGuardedFood =
+    FOOD_DAIRY_GUARD_KEYWORDS.some((kw) => productLow.includes(kw)) &&
+    !HOUSEHOLD_KEYWORDS.some((kw) => productLow.includes(kw)) &&
+    !DRUGSTORE_KEYWORDS.some((kw) => productLow.includes(kw)) &&
+    !TECH_LEISURE_KEYWORDS.some((kw) => productLow.includes(kw));
 
   if (low.includes('haushalt') || low.includes('reinig')) return 'Haushalt & Reinigung';
   if (low.includes('drogerie') || low.includes('pflege') || low.includes('kosmetik')) return 'Drogerie & Pflege';
-  if (low.includes('küche') || low.includes('kueche') || low.includes('wohnen')) return 'Küche & Wohnen';
+  if (!isGuardedFood && (low.includes('küche') || low.includes('kueche') || low.includes('wohnen'))) {
+    return 'Küche & Wohnen';
+  }
   if (low.includes('technik') || low.includes('freizeit') || low.includes('garten') || low.includes('non-food')) {
     return 'Technik, Freizeit & Sonstiges';
   }
 
   if (HOUSEHOLD_KEYWORDS.some((kw) => combined.includes(kw))) return 'Haushalt & Reinigung';
   if (DRUGSTORE_KEYWORDS.some((kw) => combined.includes(kw))) return 'Drogerie & Pflege';
-  if (KITCHEN_HOME_KEYWORDS.some((kw) => combined.includes(kw))) return 'Küche & Wohnen';
+  if (!isGuardedFood && KITCHEN_HOME_KEYWORDS.some((kw) => combined.includes(kw))) return 'Küche & Wohnen';
   if (TECH_LEISURE_KEYWORDS.some((kw) => combined.includes(kw))) return 'Technik, Freizeit & Sonstiges';
 
   if (low === 'snacks & getränke' || low === 'snacks' || low === 'getränke') {
+    return 'Snacks & Getränke';
+  }
+  if (
+    productLow.includes('grand dessert') ||
+    productLow.includes('mousse au chocolat') ||
+    productLow.includes('pudding') ||
+    productLow.includes('milchreis')
+  ) {
     return 'Snacks & Getränke';
   }
   if (SNACK_KEYWORDS.some((kw) => combined.includes(kw))) {
     return 'Snacks & Getränke';
   }
   return 'Kochen';
+}
+
+export function repairOfferCategory(
+  offer: Pick<WeeklyOffer, 'product' | 'offerCategory' | 'unit'>
+): OfferCategory {
+  if (offer.offerCategory !== 'Küche & Wohnen') {
+    return offer.offerCategory;
+  }
+  const productLow = offer.product.toLowerCase();
+  const hasExplicitKitchenKeyword = KITCHEN_HOME_KEYWORDS.some((kw) => productLow.includes(kw));
+  if (hasExplicitKitchenKeyword) {
+    return offer.offerCategory;
+  }
+  const hasGuardedFood = FOOD_DAIRY_GUARD_KEYWORDS.some((kw) => productLow.includes(kw));
+  const looksLikeCupFoodUnit =
+    /\bbecher\b/i.test(offer.unit || '') && /\b\d+\s*(?:-\s*\d+\s*)?-?\s*(?:g|ml)\b/i.test(offer.unit || '');
+  if (hasGuardedFood || looksLikeCupFoodUnit) {
+    return deriveOfferCategory(offer.product, '', offer.unit);
+  }
+  return offer.offerCategory;
 }
 
 export interface NormalizedUnitPrice {

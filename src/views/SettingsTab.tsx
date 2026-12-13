@@ -1595,7 +1595,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             <div className="pt-4 border-t border-[#F5EFF3]/[0.08] space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-[#F5EFF3]">
-                  Dein Konto-Speicher &amp; heutige KI-Kontingente
+                  {Object.values(accountSummary.quotas).some((q) => q.limit > 0)
+                    ? 'Dein Konto-Speicher & heutige KI-Kontingente'
+                    : 'Dein Konto-Speicher & heutige Nutzung (kein Tageslimit)'}
                 </span>
                 <span className="text-[#CFC1CB] tabular-nums">
                   Medien-Speicher: {accountSummary.storage.usedMb.toFixed(1)} / {accountSummary.storage.limitMb} MB
@@ -1615,7 +1617,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                       key={k}
                       className="rounded-md bg-[#161119] border border-[#F5EFF3]/[0.08] px-2.5 py-1"
                     >
-                      {labels[k] || k}: {q.used} / {q.limit}
+                      {labels[k] || k}:{' '}
+                      {q.limit > 0 ? `${q.used} / ${q.limit}` : `${q.used} heute · unbegrenzt`}
                     </span>
                   );
                 })}
@@ -2058,14 +2061,18 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
           {sysStatus.quotas && Object.keys(sysStatus.quotas).length > 0 && (
             <div className="pt-2 border-t border-[#F5EFF3]/[0.07] space-y-1.5">
-              <p className="text-[11px] font-medium text-[#CFC1CB]">Heutige KI-Kontingente (Admin-Konto):</p>
+              <p className="text-[11px] font-medium text-[#CFC1CB]">
+                {Object.values(sysStatus.quotas).some((q) => q.limit > 0)
+                  ? 'Heutige KI-Kontingente (Admin-Konto):'
+                  : 'Heutige Nutzung (Admin-Konto, ohne Tageslimit):'}
+              </p>
               <div className="flex flex-wrap gap-2 text-[11px] text-[#A896A3] tabular-nums">
                 {Object.entries(sysStatus.quotas).map(([k, q]) => (
                   <span
                     key={k}
                     className="rounded-md bg-[#161119] border border-[#F5EFF3]/[0.08] px-2.5 py-1 text-[#CFC1CB]"
                   >
-                    {k}: {q.used} / {q.limit}
+                    {k}: {q.limit > 0 ? `${q.used} / ${q.limit}` : `${q.used} heute · unbegrenzt`}
                   </span>
                 ))}
               </div>

@@ -14,11 +14,11 @@ from db.connection import get_connection
 _AUDIT_RETENTION_MAX = 2000
 
 _DEFAULT_QUOTAS: dict[str, tuple[str, int]] = {
-    "scan": ("SPARKUECHE_QUOTA_SCANS_DAILY", 40),
-    "recipe": ("SPARKUECHE_QUOTA_RECIPES_DAILY", 30),
-    "plan": ("SPARKUECHE_QUOTA_PLANS_DAILY", 15),
-    "followup": ("SPARKUECHE_QUOTA_FOLLOWUPS_DAILY", 60),
-    "appliance": ("SPARKUECHE_QUOTA_APPLIANCES_DAILY", 20),
+    "scan": ("SPARKUECHE_QUOTA_SCANS_DAILY", 0),
+    "recipe": ("SPARKUECHE_QUOTA_RECIPES_DAILY", 0),
+    "plan": ("SPARKUECHE_QUOTA_PLANS_DAILY", 0),
+    "followup": ("SPARKUECHE_QUOTA_FOLLOWUPS_DAILY", 0),
+    "appliance": ("SPARKUECHE_QUOTA_APPLIANCES_DAILY", 0),
 }
 
 
@@ -154,11 +154,16 @@ def list_audit_logs(
 
 
 def get_quota_limit(action_kind: str) -> int:
-    env_key, default_val = _DEFAULT_QUOTAS.get(action_kind, ("SPARKUECHE_QUOTA_DEFAULT_DAILY", 40))
+    env_key, default_val = _DEFAULT_QUOTAS.get(action_kind, ("SPARKUECHE_QUOTA_DEFAULT_DAILY", 0))
     raw = (os.getenv(env_key) or "").strip()
     if raw:
+        if raw.lower() in ("0", "off", "none", "unlimited"):
+            return 0
         try:
-            return max(1, min(5000, int(raw)))
+            parsed = int(raw)
+            if parsed <= 0:
+                return 0
+            return min(5000, parsed)
         except ValueError:
             pass
     return default_val
@@ -185,7 +190,7 @@ def check_and_consume_quota(
             (uid, day, kind),
         ).fetchone()
         current = int(row["used_count"] or 0) if row else 0
-        if current + step > limit:
+        if limit > 0 and current + step > limit:
             raise QuotaExceededError(kind, limit, current)
         new_val = current + step
         conn.execute(
@@ -198,7 +203,11 @@ def check_and_consume_quota(
             """,
             (uid, day, kind, new_val, now_iso),
         )
-    return {"used": new_val, "limit": limit, "remaining": max(0, limit - new_val)}
+    return {
+        "used": new_val,
+        "limit": limit,
+        "remaining": max(0, limit - new_val) if limit > 0 else 0,
+    }
 
 
 def get_user_quota_summary(
@@ -219,7 +228,11 @@ def get_user_quota_summary(
     for kind in _DEFAULT_QUOTAS:
         limit = get_quota_limit(kind)
         used = used_map.get(kind, 0)
-        out[kind] = {"used": used, "limit": limit, "remaining": max(0, limit - used)}
+        out[kind] = {
+            "used": used,
+            "limit": limit,
+            "remaining": max(0, limit - used) if limit > 0 else 0,
+        }
     return out
 
 

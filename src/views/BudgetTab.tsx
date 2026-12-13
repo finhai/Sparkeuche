@@ -377,7 +377,12 @@ export const BudgetTab: React.FC<BudgetTabProps> = ({
     {
       key: 'reviews',
       label: 'Monats- & Quartalsbilanz',
-      badge: maskAmounts ? undefined : formatEur(quarterStats.totalCombinedSavedEur),
+      badge:
+        maskAmounts || !quarterStats.hasData
+          ? undefined
+          : quarterStats.isEstimate
+            ? `ca. ${formatEur(quarterStats.estimatedQuarterSavedEur)}`
+            : formatEur(quarterStats.realizedSavedEur),
       icon: <PiggyBank className="w-3.5 h-3.5" />,
     },
     {
@@ -564,8 +569,11 @@ export const BudgetTab: React.FC<BudgetTabProps> = ({
 
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
               <div className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.08] p-3.5">
-                <p className="text-xs text-[#A896A3]">Gesamtersparnis</p>
+                <p className="text-xs text-[#A896A3]">
+                  {monthStats.isEstimated ? 'Gesamtersparnis (ca.)' : 'Gesamtersparnis'}
+                </p>
                 <p className="mt-1 text-xl font-semibold text-[#6EC494] tabular-nums">
+                  {monthStats.isEstimated && !maskAmounts ? 'ca. ' : ''}
                   {fmtMoney(monthStats.totalCombinedSavedEur)}
                 </p>
                 <p className="mt-0.5 text-[11px] text-[#CFC1CB] tabular-nums">
@@ -597,6 +605,7 @@ export const BudgetTab: React.FC<BudgetTabProps> = ({
                   {monthStats.isCurrentMonth ? 'Erw. Budget-Reserve' : 'Budget unter Limit'}
                 </p>
                 <p className="mt-1 text-xl font-semibold text-[#E4B45C] tabular-nums">
+                  {monthStats.isEstimated && !maskAmounts ? 'ca. ' : ''}
                   {fmtMoney(monthStats.budgetSavedEur)}
                 </p>
                 <p className="mt-0.5 text-[11px] text-[#A896A3] tabular-nums">
@@ -895,18 +904,37 @@ export const BudgetTab: React.FC<BudgetTabProps> = ({
           {/* Quarter KPI Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="rounded-xl bg-[#1D1620] border border-[#6EC494]/30 p-4 space-y-1.5">
-              <p className="text-xs text-[#A896A3]">Quartals-Ersparnis gesamt</p>
+              <p className="text-xs text-[#A896A3]">
+                {quarterStats.isEstimate && quarterStats.hasData
+                  ? 'Quartals-Ersparnis (ca.-Schätzung)'
+                  : 'Quartals-Ersparnis gesamt'}
+              </p>
               <p className="text-2xl font-semibold text-[#6EC494] tabular-nums">
-                {fmtMoney(quarterStats.totalCombinedSavedEur)}
+                {!quarterStats.hasData
+                  ? fmtMoney(0)
+                  : quarterStats.isEstimate
+                    ? `${maskAmounts ? '' : 'ca. '}${fmtMoney(quarterStats.estimatedQuarterSavedEur)}`
+                    : fmtMoney(quarterStats.realizedSavedEur)}
               </p>
               <p className="text-xs text-[#CFC1CB] tabular-nums">
-                Sparquote {quarterStats.savingsRatePct} %
-                {quarterStats.savedDeltaVsPrevEur !== null && (
-                  <span className="text-[#A896A3]">
-                    {' · '}
-                    {quarterStats.savedDeltaVsPrevEur >= 0 ? '+' : ''}
-                    {fmtMoney(quarterStats.savedDeltaVsPrevEur)} vs. {quarterStats.prevQuarterKey}
-                  </span>
+                {!quarterStats.hasData ? (
+                  'Noch keine Daten in diesem Quartal'
+                ) : quarterStats.isEstimate ? (
+                  <>
+                    Bisher realisiert: {fmtMoney(quarterStats.realizedSavedEur)} · Sparquote{' '}
+                    {quarterStats.savingsRatePct} %
+                  </>
+                ) : (
+                  <>
+                    Sparquote {quarterStats.savingsRatePct} %
+                    {quarterStats.savedDeltaVsPrevEur !== null && (
+                      <span className="text-[#A896A3]">
+                        {' · '}
+                        {quarterStats.savedDeltaVsPrevEur >= 0 ? '+' : ''}
+                        {fmtMoney(quarterStats.savedDeltaVsPrevEur)} vs. {quarterStats.prevQuarterKey}
+                      </span>
+                    )}
+                  </>
                 )}
               </p>
             </div>
@@ -937,8 +965,11 @@ export const BudgetTab: React.FC<BudgetTabProps> = ({
             </div>
 
             <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-1.5">
-              <p className="text-xs text-[#A896A3]">Budget-Unterschreitung</p>
+              <p className="text-xs text-[#A896A3]">
+                {quarterStats.isEstimate ? 'Erw. Budget-Reserve' : 'Budget-Unterschreitung'}
+              </p>
               <p className="text-2xl font-semibold text-[#E4B45C] tabular-nums">
+                {quarterStats.isEstimate && quarterStats.budgetSavedEur > 0 && !maskAmounts ? 'ca. ' : ''}
                 {fmtMoney(quarterStats.budgetSavedEur)}
               </p>
               <p className="text-xs text-[#A896A3] tabular-nums">
@@ -986,12 +1017,21 @@ export const BudgetTab: React.FC<BudgetTabProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs mb-2">
                         <span className="font-semibold text-[#F5EFF3]">{m.label}</span>
                         <div className="flex items-center gap-3 tabular-nums">
-                          <span className="text-[#CFC1CB]">
-                            Ausgaben: <strong className="text-[#F5EFF3]">{fmtMoney(m.totalSpent)}</strong>
-                          </span>
-                          <span className="text-[#6EC494] font-semibold">
-                            Gespart: {fmtMoney(m.totalCombinedSavedEur)}
-                          </span>
+                          {!m.hasData ? (
+                            <span className="text-[#A896A3]">
+                              {m.isFutureMonth ? 'Ausstehend' : 'Keine Daten'}
+                            </span>
+                          ) : (
+                            <>
+                              <span className="text-[#CFC1CB]">
+                                Ausgaben: <strong className="text-[#F5EFF3]">{fmtMoney(m.totalSpent)}</strong>
+                              </span>
+                              <span className="text-[#6EC494] font-semibold">
+                                Gespart: {m.isEstimated && !maskAmounts ? 'ca. ' : ''}
+                                {fmtMoney(m.totalCombinedSavedEur)}
+                              </span>
+                            </>
+                          )}
                         </div>
                       </div>
                       <div className="relative h-2.5 w-full rounded-full bg-[#2B2130] overflow-hidden">
@@ -1010,7 +1050,13 @@ export const BudgetTab: React.FC<BudgetTabProps> = ({
                           {m.txCount} Buchungen · {m.mealsCookedCount}× gekocht
                         </span>
                         <span>
-                          Budget-Rest: {fmtMoney(m.budgetSavedEur)} · Erfasst: {fmtMoney(m.trackedSavingsEur)}
+                          {!m.hasData
+                            ? m.isFutureMonth
+                              ? 'Monat hat noch nicht begonnen'
+                              : 'Keine Ausgaben oder Sparbuchungen erfasst'
+                            : m.isCurrentMonth && m.isEstimated
+                              ? `Monat läuft (Hochrechnung) · Erw. Rest: ca. ${fmtMoney(m.budgetSavedEur)} · Erfasst: ${fmtMoney(m.trackedSavingsEur)}`
+                              : `Budget-Rest: ${fmtMoney(m.budgetSavedEur)} · Erfasst: ${fmtMoney(m.trackedSavingsEur)}`}
                         </span>
                       </div>
                     </button>

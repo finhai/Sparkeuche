@@ -29,9 +29,13 @@ import { formatDetectedScanLabel } from '../lib/imageOrientation';
 import { collectThawReminders, getDayModeMeta } from '../lib/plannerLogic';
 import { computeStockMetrics } from '../lib/stock';
 import type {
+  ArchivedReceipt,
+  BudgetCategory,
   CalendarDayEntry,
   CookedComponent,
+  CookedRecipeLog,
   ExcludedRule,
+  ExpenseEntry,
   InventoryItem,
   MealPlan,
   PlannedRecipe,
@@ -61,6 +65,10 @@ interface HomeTabProps {
   activePlanned: PlannedRecipe | null;
   calendarDays?: CalendarDayEntry[];
   cookedComponents?: CookedComponent[];
+  budgetLimits?: Record<BudgetCategory, number>;
+  expenses?: ExpenseEntry[];
+  receipts?: ArchivedReceipt[];
+  cookedRecipes?: CookedRecipeLog[];
   savingsLog?: SavingsEntry[];
   recipeCatalog: RecipeCard[];
   excludedRules: ExcludedRule[];
@@ -127,6 +135,10 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   activePlanned,
   calendarDays = [],
   cookedComponents = [],
+  budgetLimits,
+  expenses = [],
+  receipts = [],
+  cookedRecipes = [],
   savingsLog = [],
   recipeCatalog,
   excludedRules,
@@ -160,19 +172,19 @@ export const HomeTab: React.FC<HomeTabProps> = ({
   const activeQuarter = getQuarterFromMonth(activeMonth);
   const analyticsSeed = useMemo(
     () => ({
-      budgetLimits: {
+      budgetLimits: budgetLimits ?? {
         'Kochen & Grundnahrungsmittel': cookingBudgetLimit,
         'Snacks, Süßes & Getränke': 0,
         'Auswärts / Bäcker / Sonstiges': 0,
         'Haushalt, Drogerie & Non-Food': 0,
       },
-      expenses: [],
-      receipts: [],
-      cookedRecipes: [],
+      expenses,
+      receipts,
+      cookedRecipes,
       savingsLog,
       preferences,
     }),
-    [cookingBudgetLimit, savingsLog, preferences]
+    [budgetLimits, cookingBudgetLimit, expenses, receipts, cookedRecipes, savingsLog, preferences]
   );
   const monthlySavingsSummary = useMemo(
     () => computeMonthlyAnalytics(analyticsSeed, activeMonth, todayIso),
@@ -479,10 +491,16 @@ export const HomeTab: React.FC<HomeTabProps> = ({
               <PiggyBank className="w-3.5 h-3.5 text-[#6EC494]" />
             </div>
             <p className="mt-1 text-2xl sm:text-3xl font-semibold tracking-tight text-[#6EC494] tabular-nums">
-              {formatMaybeMasked(monthlySavingsSummary.totalCombinedSavedEur)}
+              {!monthlySavingsSummary.hasData
+                ? formatMaybeMasked(0)
+                : `${monthlySavingsSummary.isEstimated && !maskAmounts ? 'ca. ' : ''}${formatMaybeMasked(monthlySavingsSummary.totalCombinedSavedEur)}`}
             </p>
             <p className="mt-1 text-xs text-[#CFC1CB] tabular-nums">
-              Quartal {activeQuarter.label}: {formatMaybeMasked(quarterlySavingsSummary.totalCombinedSavedEur)}
+              {!quarterlySavingsSummary.hasData
+                ? `Quartal ${activeQuarter.label}: noch keine Daten`
+                : quarterlySavingsSummary.isEstimate
+                  ? `Quartal ${activeQuarter.label}: ${maskAmounts ? '' : 'ca. '}${formatMaybeMasked(quarterlySavingsSummary.estimatedQuarterSavedEur)}`
+                  : `Quartal ${activeQuarter.label}: ${formatMaybeMasked(quarterlySavingsSummary.realizedSavedEur)}`}
             </p>
           </button>
         </div>
