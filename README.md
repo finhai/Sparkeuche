@@ -43,8 +43,8 @@ The development server runs at `http://localhost:3000`.
 # TypeScript check
 npm run lint
 
-# Run domain, stock, receipt, analytics, photo & calendar unit tests
-npx tsx --test src/lib/*.test.ts
+# Run domain, stock, receipt, analytics, offer-fetcher & stress unit tests
+npx tsx --test src/lib/*.test.ts src/server/*.test.ts
 
 # Production build (Vite + bundled Express server)
 npm run build
@@ -84,5 +84,5 @@ For **home-server deployment** with FastAPI, SQLite WAL backups, Caddy TLS, and 
 - **[Benutzerhandbuch Desktop (`docs/BENUTZERHANDBUCH_DESKTOP.md`)](./docs/BENUTZERHANDBUCH_DESKTOP.md)** — Vollständige deutsche Anleitung für die `PC-Ansicht` (Ersteinrichtung, alle 9 Tabs, Live-Wochenplan, Anlass-Regeln, Backups & Sync).
 - **[Benutzerhandbuch Mobil (`docs/BENUTZERHANDBUCH_MOBIL.md`)](./docs/BENUTZERHANDBUCH_MOBIL.md)** — Vollständige deutsche Anleitung für den `Handy-Modus` (Kamera, Barcode, Wischgesten, Wake-Lock, Offline-Modus & Vollfunktions-Hub).
 - **[User & First-Setup Guide (`guide.md`)](./guide.md)** — English walkthrough of the 5-step onboarding wizard, themes, device sync, Desktop tabs, and Mobile parity views.
-- **[Roadmap (`ROADMAP.md`)](./ROADMAP.md)** — Completed phases (`v1.0` – `v2.9`) and upcoming milestones.
+- **[Roadmap (`ROADMAP.md`)](./ROADMAP.md)** — Completed phases (`v1.0` – `v3.0`) and remaining host deployment / optional scaling items.
 - **[Server Migration Guide (`MIGRATION.md`)](./MIGRATION.md)** — Updating and operating the self-hosted `sparkueche` server instance.

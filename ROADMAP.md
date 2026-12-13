@@ -20,7 +20,7 @@ Fortschritt wird direkt per Checkbox gepflegt und bei jedem Release aktualisiert
 - [x] Saubere `.env` (`0600`) ohne Cloud-Schlüssel + Pre-Commit-Hook (`.githooks/pre-commit`)
 - [x] Automatisches Backup einmal manuell testen und Wiederherstellung verifizieren (`scripts/backup_db.py --verify` / `--restore-to` mit `PRAGMA integrity_check` & Tabellenprüfung)
 - [ ] Altes Verzeichnis (`/home/faule/Sparkueche_old_20261211`) & alte Rollback-Reste auf dem Host manuell prüfen und entfernen
-- [ ] Neues, sauberes privates GitHub-Repository anlegen und `v2.0` pushen
+- [x] Neues, sauberes privates GitHub-Repository anlegen und `v2.0` pushen (`finhai/Sparkeuche`)
 
 ---
 
@@ -193,7 +193,7 @@ Abgestimmt auf den **einzelnen Heimserver (`FastAPI + SQLite + Ollama`, 100 % lo
 - [x] **DSGVO-Kontofunktionen**: vollständiger JSON-Server-Export mit SHA-256-Prüfsumme (`GET /api/account/export`) sowie unwiderrufliche Kontolöschung (`DELETE /api/account` inkl. Medienverzeichnis `data/user_<id>/` und Schutz des letzten aktiven Admins)
 
 ### 5.2 Fair-Queuing, Kontingente & Überlastschutz (GPU-/RAM-Stabilität)
-- [x] **Fair-Queuing (Round-Robin pro Konto)** auf VRAM- und RAM-Lane in `services/llm_queue.py` inkl. Starvation-Schutz (`60 s`), sodass kein Einzelkonto andere eingeladene Nutzer blockieren kann
+- [x] **Fair-Queuing (Round-Robin pro Konto)** auf VRAM- und RAM-Lane in `services/llm_queue.py` inkl. Starvation-Schutz (`90 s`), sodass kein Einzelkonto andere eingeladene Nutzer blockieren kann
 - [x] **Live-Auftragsstatus & Abbruch** via `/api/queue` & `/api/events` (SSE-Stream inkl. `fairQueuing`-Status)
 - [x] **Tägliche Nutzungs-Kontingente (Quotas)** pro Benutzerkonto in SQLite (`usage_quotas` für Scans, Rezepte, Wochenpläne, Rückfragen & Geräte-Erkennung)
 - [x] **Mehrstufiges Rate-Limiting** pro IP und pro Benutzerkonto (`_AUTH_LIMITER`, `_WRITE_LIMITER`, `_LLM_USER_LIMITER`)
@@ -204,4 +204,5 @@ Abgestimmt auf den **einzelnen Heimserver (`FastAPI + SQLite + Ollama`, 100 % lo
 - [x] **Sicherheits-Audit-Logs** (`security_audit_logs`, automatisch auf max. `2.000` Einträge begrenzt, IP-Maskierung, ohne Geheimnisse oder Bon-Inhalte) inkl. Admin-Ansicht (`/api/admin/audit-logs`)
 - [x] **Erweiterter Admin-Systemstatus** (`GET /api/system/status`): zeigt Ollama, RAM-Offload, `fairQueuing`, aktuelles SQLite-Backup-Archiv (`spar_kueche_*.db.gz`), Medienverbrauch, Tages-Kontingente & letzte Audit-Ereignisse
 - [x] **Automatisierte Tests** für TOTP-2FA, Recovery-Codes, Reset-Tokens, DSGVO-Export/-Löschung, Kontingente, Audit-Logs, CSP-/HSTS-Header, `429`/`503` `Retry-After` und Round-Robin-Fair-Queuing (`test_auth_and_isolation.py`, `test_llm_queue_and_icons.py`, `test_phase5_http.py`)
+- [x] **Hochlast-, Parallelitäts- & Backpressure-Stresstests** für SQLite-WAL-Konkurrenz inkl. Live-Backup, LLM-Queue-Überlastung, IP-Rate-Limiter sowie große Vorrats-/Angebots-Datensätze im Frontend (`sparkueche/tests/test_stress_load.py`, `src/lib/stress.test.ts`)
 - [ ] Optional bei späterem Hardware-Wachstum über einen Einzel-Host hinaus: externe Datenbank / verteilte Worker / Prometheus-Export

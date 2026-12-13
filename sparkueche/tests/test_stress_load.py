@@ -373,8 +373,8 @@ class StressConcurrencyTests(unittest.TestCase):
 
 
 try:
-    from fastapi.testclient import TestClient  # type: ignore[import-not-found]
     import pytest  # type: ignore[import-not-found]
+    from fastapi.testclient import TestClient  # type: ignore[import-not-found]
 except ImportError:
     TestClient = None  # type: ignore[assignment]
     pytest = None  # type: ignore[assignment]
@@ -383,7 +383,7 @@ except ImportError:
 if TestClient is not None and pytest is not None:
 
     def test_http_burst_concurrency_inventory_shopping_and_backpressure(
-        monkeypatch: "pytest.MonkeyPatch",
+        monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
     ) -> None:
         import server_app
