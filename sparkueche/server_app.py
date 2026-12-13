@@ -1563,6 +1563,21 @@ def api_change_password(
     return {"ok": True}
 
 
+@app.get("/api/account/summary")
+def api_account_summary(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    uid = int(user["id"])
+    used_mb = round(governance_repo.measure_user_media_bytes(uid) / (1024 * 1024), 2)
+    return {
+        "quotas": governance_repo.get_user_quota_summary(uid),
+        "storage": {
+            "usedMb": used_mb,
+            "limitMb": governance_repo.get_max_user_storage_mb(),
+        },
+        "totp": auth_repo.get_totp_status(uid),
+        "fairQueuing": True,
+    }
+
+
 @app.get("/api/account/export")
 def api_account_export(request: Request, user: dict[str, Any] = Depends(require_user)) -> JSONResponse:
     uid = int(user["id"])

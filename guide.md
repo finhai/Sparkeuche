@@ -187,7 +187,7 @@ Strict month-isolated spending and real savings accountability:
 ### 4.9 Einstellungen (`Settings`)
 Organize household preferences cleanly across structured sub-tabs:
 - **Oberfläche & Ansicht**: Theme switcher (**Farbthema**), **Ersteinrichtung starten** button, information density presets, per-field visibility toggles, product photo mode, mobile start tab, and adaptive taste learning toggle.
-- **Standort & Märkte**, **Ernährung & Stil**, **Geräte & Lager**, **Vorrat & Regeln**, **Mitteilungen & Sync**, **Datenschutz & Verlauf**, and **Daten & Self-Hosting** (verified JSON backups, CSV exports, and one-click history reset that keeps your current pantry intact).
+- **Standort & Märkte**, **Ernährung & Stil**, **Geräte & Lager**, **Vorrat & Regeln**, **Mitteilungen & Sync**, **Datenschutz & Verlauf** (low-storage thin-client toggle, device cache reset, **GDPR account export with SHA-256**, verified JSON backups, CSV exports, history reset keeping pantry, and irrevocable **account deletion**), and **Konto & System** (optional **TOTP 2FA** + recovery codes, daily AI quotas & storage overview, plus admin invite-only links, one-time reset links, and security audit logs).
 
 ![Desktop — Einstellungen Tab](docs/screenshots/desktop-einstellungen.png)
 

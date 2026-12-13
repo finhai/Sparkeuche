@@ -121,7 +121,8 @@ Dein verlässlicher Helfer direkt neben Herd und Schneidebrett:
   - **PLZ & Aldi Süd/Nord-Erkennung**, Standard-Portionen, Max.-Kochzeit, Abneigungen und **Einrichtung** (5-Schritte-Assistent).
   - **Farbthema** (`Dark Bordeaux`, `Nachtblau`, `Tannengrün`, `Tageslicht`), **Informationsdichte**, **Diskret-Modus** und **Start-Tab**.
   - **Bilder, Katalog & Datenschutz**: *Bilder in Listen*, *Externe Produktfotos erlauben*, *Alle Fotos neu laden* und direkter Zugriff auf den **Produktkatalog**.
-  - **Märkte, Küchengeräte, Ablauf-Mitteilungen & 1-Klick-JSON-Backup**.
+  - **Märkte, Küchengeräte, Ablauf-Mitteilungen & 1-Klick-JSON-Backup** (sowie **Geräte-Cache leeren** im Server-First-Sparmodus).
+  - Konto-Sicherheit (**2FA / TOTP**, Passwort, Einladungen, Reset-Links, **DSGVO-Export & Kontolöschung**) steht dir jederzeit über **Mehr → Alle App-Bereiche → Alle Einstellungen** zur Verfügung.
 
 ![Mobil — Mehr Full-Parity Hub](screenshots/mobile-more.png)
 

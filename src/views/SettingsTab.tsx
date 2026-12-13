@@ -37,6 +37,7 @@ import { SortControl, type SortOption } from '../components/SortControl';
 import { SubTabBar, type SubTabItem } from '../components/SubTabBar';
 import {
   api,
+  type AccountSummaryResponse,
   type AuditLogEntry,
   type AuthUser,
   type InvitationRecord,
@@ -352,8 +353,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [deleteAccountBusy, setDeleteAccountBusy] = useState(false);
   const [deleteAccountMsg, setDeleteAccountMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // Local server status (admin only) & local device storage summary
+  // Local server status (admin only), member account summary & local device storage summary
   const [sysStatus, setSysStatus] = useState<SystemStatusResponse | null>(null);
+  const [accountSummary, setAccountSummary] = useState<AccountSummaryResponse | null>(null);
   const [sysRefreshing, setSysRefreshing] = useState(false);
   const [extendedAuditLogs, setExtendedAuditLogs] = useState<AuditLogEntry[] | null>(null);
   const [auditBusy, setAuditBusy] = useState(false);
@@ -483,16 +485,28 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   useEffect(() => {
     if (!serverMode || !currentUser) {
       setTotpStatus(null);
+      setAccountSummary(null);
       return;
     }
     let cancelled = false;
     api
-      .getTotpStatus()
-      .then((st) => {
-        if (!cancelled) setTotpStatus(st);
+      .getAccountSummary()
+      .then((summary) => {
+        if (!cancelled) {
+          setAccountSummary(summary);
+          if (summary.totp) setTotpStatus(summary.totp);
+        }
       })
       .catch(() => {
-        // Ignore
+        // Fallback to direct TOTP status endpoint if summary is unavailable
+        api
+          .getTotpStatus()
+          .then((st) => {
+            if (!cancelled) setTotpStatus(st);
+          })
+          .catch(() => {
+            // Ignore
+          });
       });
     return () => {
       cancelled = true;
@@ -1339,10 +1353,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         <section className="rounded-xl bg-[#1D1620] border border-[#C94B82]/35 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
             <h2 className="text-sm font-semibold text-[#F5EFF3]">
-              Self-Hosted Paket v2.7 — FastAPI + React PWA (192.168.2.38)
+              Self-Hosted Server v3.0 — FastAPI + SQLite + Ollama (sparkueche.local)
             </h2>
             <p className="text-xs text-[#CFC1CB] max-w-2xl">
-              Enthält den FastAPI-Server (<code className="text-[#F5EFF3]">server_app.py</code>) mit automatischer SQLite-Migration, das gebaute Frontend (<code className="text-[#F5EFF3]">frontend_dist/</code>), <strong className="text-[#F5EFF3]">echte-Fotos-Standard &amp; Bild-Entfernen</strong>, <strong className="text-[#F5EFF3]">geprüfte Einzelrezept-Links</strong>, <strong className="text-[#F5EFF3]">Zutaten-Ausschluss direkt im Wochenplan</strong>, <strong className="text-[#F5EFF3]">lokal mitlernende Vorlieben mit Rückfrage</strong>, <strong className="text-[#F5EFF3]">paginierten Komplett-Angebotsabruf + eigene/zukünftige Markt-URLs</strong> sowie alle Funktionen aus v2.6 und <code className="text-[#F5EFF3]">scripts/deploy_server.sh</code>.
+              Enthält den FastAPI-Server (<code className="text-[#F5EFF3]">server_app.py</code>) mit Invite-Only-Zugang,
+              TOTP-2FA, Reset-Links, DSGVO-Export/-Löschung, Fair-Queuing-LLM-Warteschlange, Tages-Kontingenten und
+              automatischer Update-Migration per <code className="text-[#F5EFF3]">./scripts/migrate_to_local_server.sh --pull</code>.
             </p>
           </div>
           <div className="flex flex-col items-stretch sm:items-end gap-1.5 shrink-0">
@@ -1353,7 +1369,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               className="h-10 px-4 inline-flex items-center justify-center gap-2 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-60 text-xs font-semibold text-[#F5EFF3] cursor-pointer"
             >
               <Download className="w-4 h-4" />
-              {downloading ? 'Lade Paket …' : 'Server-Paket v2.7 laden (.tar.gz)'}
+              {downloading ? 'Lade Paket …' : 'Server-Paket v3.0 laden (.tar.gz)'}
             </button>
             {downloadError && <span className="text-[11px] text-[#E66A6A]">{downloadError}</span>}
           </div>
@@ -1574,6 +1590,38 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               </form>
             )}
           </div>
+
+          {accountSummary && (
+            <div className="pt-4 border-t border-[#F5EFF3]/[0.08] space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-[#F5EFF3]">
+                  Dein Konto-Speicher &amp; heutige KI-Kontingente
+                </span>
+                <span className="text-[#CFC1CB] tabular-nums">
+                  Medien-Speicher: {accountSummary.storage.usedMb.toFixed(1)} / {accountSummary.storage.limitMb} MB
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2 text-[11px] text-[#CFC1CB] tabular-nums">
+                {Object.entries(accountSummary.quotas).map(([k, q]) => {
+                  const labels: Record<string, string> = {
+                    scan: 'Scans',
+                    recipe: 'Rezepte',
+                    plan: 'Wochenpläne',
+                    followup: 'Rückfragen',
+                    appliance: 'Geräte-Erkennung',
+                  };
+                  return (
+                    <span
+                      key={k}
+                      className="rounded-md bg-[#161119] border border-[#F5EFF3]/[0.08] px-2.5 py-1"
+                    >
+                      {labels[k] || k}: {q.used} / {q.limit}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </section>
       )}
 

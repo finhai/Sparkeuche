@@ -230,7 +230,8 @@ Alle Haushaltsparameter sauber in Themen-Reitern geordnet:
   - **Lieblings-Milch & Käse-Favoriten**: Markiere z. B. *Hafermilch Barista*, *Frische Vollmilch*, *Parmesan / Grana Padano*, *Feta*, *Mozzarella*.
   - **Anlass- & Kombinations-Regeln**: Lege konkrete Paarungen per Preset oder frei fest — z. B. **Parmesan → Nudelgerichte**, **Feta → Auflauf & Salate** oder **Hafermilch Barista → Kaffee & Porridge** (einzeln aktivierbar oder löschbar).
   - **Ernährungsfokus, Abwasch-Toleranz, Morgenroutine & maximale Wochen-Wiederholungen**.
-- **Geräte & Lager**, **Standort & Märkte** (inkl. Favoriten-Markt & Distanzbestätigung), **Grundvorrat & Regeln**, **Mitteilungen & Sync** (Ablauf-Push + `WireGuard`/`Tailscale`-Anleitung), **Datenschutz & Verlauf** sowie **Daten & Self-Hosting** (JSON-Backup mit SHA-256-Prüfsumme, CSV-Export und Historie-Reset mit Erhalt des Vorrats).
+- **Geräte & Lager**, **Standort & Märkte** (inkl. Favoriten-Markt & Distanzbestätigung), **Grundvorrat & Regeln**, **Mitteilungen & Sync** (Ablauf-Push + `WireGuard`/`Tailscale`-Anleitung) sowie **Datenschutz & Verlauf** (Server-First **Minimaler Gerätespeicher**, **Geräte-Cache leeren**, **DSGVO Server-Export mit SHA-256**, JSON-Vollbackup, CSV-Export, Historie-Reset mit Erhalt des Vorrats sowie unwiderrufliche **Kontolöschung**).
+- **Konto & Sicherheit / System** (im Server-Modus): Passwort ändern, **2FA per Authenticator-App (TOTP + 6 Einmal-Wiederherstellungscodes)**, Einsicht in eigenes Medien-Speicherlimit & heutige KI-Kontingente sowie für Admins: **Invite-Only-Einladungslinks (`/?invite=...`)**, **Einmal-Passwort-Reset-Links (`/?reset=...`)**, Haushaltskonten-Verwaltung, Live-Ollama-/Queue-Diagnose und **Sicherheits-Audit-Logs**.
 
 ![Desktop — Einstellungen](screenshots/desktop-einstellungen.png)
 

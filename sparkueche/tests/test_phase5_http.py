@@ -169,12 +169,21 @@ def test_totp_reset_link_gdpr_and_system_status_http(
         assert bob_client.get("/api/state").status_code == 401
         assert bob_client.get(f"/api/auth/reset/{reset_token}").status_code == 404
 
+        assert bob_client.get("/api/account/summary").status_code == 401
         bob_login = bob_client.post(
             "/api/auth/login",
             json={"username": "bob", "password": "BobNeuPasswort456!"},
             headers=hdr,
         )
         assert bob_login.status_code == 200
+
+        summary_res = bob_client.get("/api/account/summary")
+        assert summary_res.status_code == 200
+        summary_data = summary_res.json()
+        assert summary_data["fairQueuing"] is True
+        assert "scan" in summary_data["quotas"]
+        assert summary_data["storage"]["limitMb"] >= 10
+        assert summary_data["totp"]["enabled"] is False
 
         # GDPR export returns SHA-256 digest & attachment header without password_hash
         export_res = bob_client.get("/api/account/export")

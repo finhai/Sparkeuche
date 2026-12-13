@@ -167,6 +167,16 @@ export interface SystemStatusResponse {
   auditRecent?: AuditLogEntry[];
 }
 
+export interface AccountSummaryResponse {
+  quotas: Record<string, QuotaMetricSummary>;
+  storage: {
+    usedMb: number;
+    limitMb: number;
+  };
+  totp?: TotpStatus;
+  fairQueuing?: boolean;
+}
+
 export interface RescueResponse {
   recipes: RecipeCard[];
   twoMealCombo: string[];
@@ -343,6 +353,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ currentPassword, newPassword }),
     }),
+  getAccountSummary: () => requestJson<AccountSummaryResponse>('/api/account/summary'),
   exportAccountData: () => requestJson<Record<string, unknown>>('/api/account/export'),
   deleteAccount: (password: string) =>
     requestJson<{ ok: boolean }>('/api/account', {
