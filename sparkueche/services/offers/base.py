@@ -99,8 +99,33 @@ PET_SUPPLIES_KEYWORDS: tuple[str, ...] = (
     "winston katze",
     "winston katzen",
     "winston hund",
+    "winston",
     "max & mila",
     "max & mila's world",
+    "max's world",
+    "maxs world",
+    "mila's world",
+    "milas world",
+    "gourmet mon petit",
+    "gourmet nature's creations",
+    "gourmet revelations",
+    "gourmet a la carte",
+    "catsan",
+    "biokat's",
+    "biokats",
+    "thomas katzenstreu",
+    "fit+fun",
+    "fit + fun",
+    "premiere katzenstreu",
+    "knabberstangen",
+    "katzenmilch",
+    "katzengras",
+    "nagerstreu",
+    "kleintierstreu",
+    "vogelsand",
+    "hundebiscuit",
+    "hundekuchen",
+    "welpenfutter",
     "kitekat",
     "cesar",
     "frolic",
@@ -162,6 +187,66 @@ GARDEN_SUBSTRATE_GUARD_KEYWORDS: tuple[str, ...] = (
     "anzuchterde",
     "dünger",
     "flüssigdünger",
+    "hornmehl",
+    "knochenmehl",
+    "blutmehl",
+    "urgesteinsmehl",
+    "steinmehl",
+)
+
+ORNAMENTAL_FLOWER_SPECIFIC_KEYWORDS: tuple[str, ...] = (
+    "weihnachtsstern",
+    "princettia",
+    "weihnachtskaktus",
+    "schmetterlingsorchidee",
+    "orchidee",
+    "phalaenopsis",
+    "christrose",
+    "amaryllis",
+    "hyazinthe",
+    "hyazinthen",
+    "flamingoblume",
+    "anthurie",
+    "alpenveilchen",
+    "cyclamen",
+    "kalanchoe",
+    "picea",
+    "picea-bäumchen",
+    "zuckerhutfichte",
+    "nordmanntanne",
+    "topftanne",
+    "weihnachtsbaum",
+    "christbaum",
+    "adventskranz",
+    "türkranz",
+    "blumenstrauß",
+    "rosenstrauß",
+    "tulpenstrauß",
+    "schnittblumen",
+    "blumenzwiebeln",
+    "blumenerde",
+    "pflanzerde",
+    "blumentopf",
+    "pflanztopf",
+    "blumenkasten",
+    "zimmerpflanze",
+    "topfpflanze",
+    "grünpflanze",
+    "sukkulente",
+    "kakteen",
+    "kaktus",
+    "rasensamen",
+    "rasendünger",
+    "gartendünger",
+    "dünger",
+    "gießkanne",
+    "gartenschlauch",
+    "gartenschere",
+    "hornmehl",
+    "knochenmehl",
+    "blutmehl",
+    "urgesteinsmehl",
+    "steinmehl",
 )
 
 ORNAMENTAL_PLANT_KEYWORDS: tuple[str, ...] = (
@@ -214,6 +299,11 @@ ORNAMENTAL_PLANT_KEYWORDS: tuple[str, ...] = (
     "gießkanne",
     "gartenschlauch",
     "gartenschere",
+    "hornmehl",
+    "knochenmehl",
+    "blutmehl",
+    "urgesteinsmehl",
+    "steinmehl",
 )
 
 SNACK_KEYWORDS: tuple[str, ...] = (
@@ -230,18 +320,45 @@ SNACK_KEYWORDS: tuple[str, ...] = (
     "salzgebäck",
     "knabber",
     "knabbermix",
+    "~knabbermix",
+    "knabber-mix",
+    "nussmix",
+    "nuss-mix",
+    "nuss-frucht-mix",
+    "knabberbox",
+    "knabberspaß",
+    "snackmix",
+    "snack-mix",
+    "partymix",
+    "party-mix",
     "popcorn",
     "cracker",
+    "reiscracker",
+    "reiswaffeln",
+    "maiswaffeln",
     "cheez-it",
+    "tuc",
+    "pringles",
+    "funny-frisch",
+    "chio",
+    "lorenz",
+    "crunchips",
+    "erdnusslocken",
+    "zwiebelringe",
     "nic nac",
     "nic nac's",
+    "nicnacs",
     "pretzel",
+    "kokoschips",
+    "bananenchips",
+    "apfelchips",
     "schokolade",
     "~schokolade",
     "vollmilchschokolade",
     "zartbitterschokolade",
     "schoko",
     "schokoriegel",
+    "schoko-riegel",
     "schokokissen",
     "zimtkissen",
     "schokobons",
@@ -249,6 +366,9 @@ SNACK_KEYWORDS: tuple[str, ...] = (
     "vanillepudding",
     "pudding",
     "~pudding",
+    "protein pudding",
+    "high protein pudding",
+    "protein mousse",
     "grand dessert",
     "mousse au chocolat",
     "mousse",
@@ -291,6 +411,54 @@ SNACK_KEYWORDS: tuple[str, ...] = (
     "protein powder",
     "proteinpulver",
     "protein duo",
+    "protein bar",
+    "protein bars",
+    "protein-bar",
+    "waffle bar",
+    "protein waffle",
+    "waffle",
+    "waffles",
+    "waffel",
+    "snack bar",
+    "energy bar",
+    "oat bar",
+    "nut bar",
+    "cereal bar",
+    "granola bar",
+    "designer bar",
+    "protein crisp",
+    "protein shake",
+    "protein drink",
+    "proteinriegel",
+    "protein-riegel",
+    "eiweißriegel",
+    "energieriegel",
+    "haferriegel",
+    "nussriegel",
+    "fruchtriegel",
+    "knusperriegel",
+    "maxinutrition",
+    "maxi nutrition",
+    "more nutrition",
+    "barebells",
+    "esn designer",
+    "esn protein",
+    "corny",
+    "powerbar",
+    "clif bar",
+    "quetschie",
+    "quetschies",
+    "quetschbeutel",
+    "fruchtmus",
+    "obstmus",
+    "freche freunde",
+    "erdbär",
+    "hirsekringel",
+    "maiskringel",
+    "maisstangen",
+    "babykeks",
+    "babykekse",
+    "kinderkeks",
     "keks",
     "kekse",
     "~kekse",
@@ -311,7 +479,6 @@ SNACK_KEYWORDS: tuple[str, ...] = (
     "kaugummi",
     "riegel",
     "müsliriegel",
-    "proteinriegel",
     "marshmallow",
     "studentenfutter",
     "eis am stiel",
@@ -559,6 +726,10 @@ HOUSEHOLD_KEYWORDS: tuple[str, ...] = (
     "~wäscheparfüm",
     "fleckensalz",
     "fleckenentferner",
+    "~fleckenentferner",
+    "fleckenspray",
+    "fleckenbürste",
+    "flecken-bürste",
     "wäschebleiche",
     "farbfangtücher",
     "schmutzfangtücher",
@@ -568,13 +739,16 @@ HOUSEHOLD_KEYWORDS: tuple[str, ...] = (
     "spülmaschinencaps",
     "geschirrspültabs",
     "geschirrspülcaps",
+    "spülmaschinen-tabs",
+    "geschirrspül-tabs",
+    "powerballs",
     "spültabs",
     "spülmaschinenpulver",
     "spülmaschinengel",
     "spülmaschinensalz",
     "maschinenpfleger",
-    "spülmittel",
-    "handspülmittel",
+    "~spülmittel",
+    "spülbalsam",
     "klarspüler",
     "allzweckreiniger",
     "badreiniger",
@@ -584,8 +758,12 @@ HOUSEHOLD_KEYWORDS: tuple[str, ...] = (
     "wc-gel",
     "wc frisch",
     "wc-frisch",
+    "wc-einhänger",
+    "klostein",
     "duftspüler",
     "~duftspüler",
+    "duftstempel",
+    "wc-duftstempel",
     "kraft-aktiv-duftspüler",
     "glasreiniger",
     "bodenreiniger",
@@ -598,6 +776,7 @@ HOUSEHOLD_KEYWORDS: tuple[str, ...] = (
     "fettlöser",
     "putzmittel",
     "entkalker",
+    "~entkalker",
     "scheuermilch",
     "rohrreiniger",
     "abflussreiniger",
@@ -611,6 +790,11 @@ HOUSEHOLD_KEYWORDS: tuple[str, ...] = (
     "küchenrolle",
     "küchentücher",
     "zewa",
+    "tempo",
+    "softis",
+    "regina",
+    "kokett",
+    "alouette",
     "taschentücher",
     "servietten",
     "müllbeutel",
@@ -657,6 +841,15 @@ HOUSEHOLD_KEYWORDS: tuple[str, ...] = (
     "finish",
     "somat",
     "pril",
+    "fairy",
+    "viss",
+    "ajax",
+    "der general",
+    "domestos",
+    "swirl",
+    "vanish",
+    "sil 1-für-alles",
+    "sil flecken",
     "frosch",
     "lenor",
     "vernel",
@@ -671,6 +864,80 @@ HOUSEHOLD_KEYWORDS: tuple[str, ...] = (
     "calgon",
     "dr. beckmann",
     "pfandflasche",
+)
+
+HOUSEHOLD_EXPLICIT_PRODUCT_KEYWORDS: tuple[str, ...] = (
+    "waschmittel",
+    "~waschmittel",
+    "waschkapseln",
+    "waschcaps",
+    "~megaperls",
+    "weichspüler",
+    "~weichspüler",
+    "wäscheduft",
+    "~wäscheparfüm",
+    "wäscheparfüm",
+    "fleckensalz",
+    "~fleckenentferner",
+    "fleckenspray",
+    "fleckenbürste",
+    "flecken-bürste",
+    "wäschebleiche",
+    "farbfangtücher",
+    "schmutzfangtücher",
+    "gallseife",
+    "spülmaschinentabs",
+    "spülmaschinencaps",
+    "geschirrspültabs",
+    "geschirrspülcaps",
+    "spülmaschinen-tabs",
+    "geschirrspül-tabs",
+    "powerballs",
+    "spültabs",
+    "spülmaschinenpulver",
+    "spülmaschinengel",
+    "spülmaschinensalz",
+    "maschinenpfleger",
+    "~spülmittel",
+    "spülbalsam",
+    "klarspüler",
+    "~reiniger",
+    "wc-stein",
+    "wc-gel",
+    "wc frisch",
+    "wc-frisch",
+    "wc-einhänger",
+    "klostein",
+    "~duftspüler",
+    "duftstempel",
+    "wc-duftstempel",
+    "fettlöser",
+    "putzmittel",
+    "~entkalker",
+    "scheuermilch",
+    "schimmelentferner",
+    "möbelpolitur",
+    "desinfektionsmittel",
+    "desinfektionsspray",
+    "toilettenpapier",
+    "klopapier",
+    "küchenrolle",
+    "küchentücher",
+    "taschentücher",
+    "servietten",
+    "müllbeutel",
+    "mülltüten",
+    "biomüllbeutel",
+    "putzschwamm",
+    "topfschwamm",
+    "mikrofasertuch",
+    "mikrofasertücher",
+    "reinigungstücher",
+    "bodenwischtücher",
+    "raumerfrischer",
+    "~lufterfrischer",
+    "raumduft",
+    "raumspray",
 )
 
 DRUGSTORE_KEYWORDS: tuple[str, ...] = (
@@ -720,6 +987,7 @@ DRUGSTORE_KEYWORDS: tuple[str, ...] = (
     "bodymilk",
     "handcreme",
     "fußcreme",
+    "fußbalsam",
     "gesichtscreme",
     "tagescreme",
     "nachtcreme",
@@ -727,6 +995,8 @@ DRUGSTORE_KEYWORDS: tuple[str, ...] = (
     "feuchtigkeitscreme",
     "körpercreme",
     "bodycreme",
+    "bodybutter",
+    "körperbutter",
     "sonnencreme",
     "sonnenmilch",
     "sonnenspray",
@@ -735,6 +1005,11 @@ DRUGSTORE_KEYWORDS: tuple[str, ...] = (
     "pflegecreme",
     "wundschutzcreme",
     "babycreme",
+    "babysanft",
+    "babybad",
+    "babywaschgel",
+    "pflegetücher",
+    "stilleinlagen",
     "nivea creme",
     "körperöl",
     "massageöl",
@@ -744,9 +1019,19 @@ DRUGSTORE_KEYWORDS: tuple[str, ...] = (
     "abschminkmilch",
     "gesichtswasser",
     "mizellenwasser",
+    "gesichtsreiniger",
+    "hautreiniger",
+    "porenreiniger",
+    "reinigungsschaum",
+    "waschlotion",
+    "intimwaschlotion",
     "waschgel",
     "gesichtspeeling",
+    "peeling",
     "gesichtsmaske",
+    "tuchmaske",
+    "feuchtigkeitsmaske",
+    "augenpads",
     "glow serum",
     "peptide glow serum",
     "hyaluron",
@@ -769,6 +1054,7 @@ DRUGSTORE_KEYWORDS: tuple[str, ...] = (
     "interdentalbürsten",
     "haftcreme",
     "rasierer",
+    "rasierklinge",
     "rasierklingen",
     "rasierschaum",
     "rasiergel",
@@ -783,9 +1069,18 @@ DRUGSTORE_KEYWORDS: tuple[str, ...] = (
     "wattepads",
     "wattestäbchen",
     "tampons",
-    "binden",
     "damenbinden",
+    "monatsbinden",
+    "hygienebinden",
+    "hygiene-binden",
     "slipeinlagen",
+    "always ultra",
+    "always discreet",
+    "always binden",
+    "camelia",
+    "jessa",
+    "facelle",
+    "carefree",
     "kondome",
     "gleitgel",
     "actigel",
@@ -799,6 +1094,7 @@ DRUGSTORE_KEYWORDS: tuple[str, ...] = (
     "händedesinfektion",
     "desinfektionsgel",
     "parfüm",
+    "parfum",
     "eau de toilette",
     "eau de parfum",
     "duftset",
@@ -848,7 +1144,9 @@ DRUGSTORE_KEYWORDS: tuple[str, ...] = (
     "tangle teezer",
     "invisibobble",
     "cremedusche",
+    "cremebad",
     "duschschaum",
+    "körperspray",
     "haarschneider",
     "bartschneider",
     "g.bellini",
@@ -960,17 +1258,10 @@ KITCHEN_HOME_KEYWORDS: tuple[str, ...] = (
     "filterkartuschen",
     "brita",
     "maxtra",
-    "sodastream",
     "co2-zylinder",
     "tauschzylinder",
     "wärmflasche",
     "wasserkocher",
-    "toaster",
-    "sandwichtoaster",
-    "kontaktgrill",
-    "waffeleisen",
-    "reiskocher",
-    "eierkocher",
     "stabmixer",
     "handmixer",
     "standmixer",
@@ -979,18 +1270,21 @@ KITCHEN_HOME_KEYWORDS: tuple[str, ...] = (
     "zerkleinerer",
     "smoothie-maker",
     "küchenmaschine",
-    "airfryer",
-    "heißluftfritteuse",
-    "fritteuse",
     "kaffeemaschine",
     "kaffeevollautomat",
     "siebträgermaschine",
     "kapselmaschine",
     "milchaufschäumer",
     "kaffeemühle",
-    "mikrowelle",
     "vakuumierer",
     "küchenwaage",
+    "tischgrill",
+    "elektrogrill",
+    "gasgrill",
+    "holzkohlegrill",
+    "kugelgrill",
+    "raclette-grill",
+    "raclette grill",
     "bettwäsche",
     "spannbettlaken",
     "bettdecke",
@@ -1053,12 +1347,28 @@ FOOD_DAIRY_GUARD_KEYWORDS: tuple[str, ...] = (
     "buttermilch",
     "fruchtbuttermilch",
     "schlagsahne",
+    "sprühsahne",
     "sahne",
     "crème fraîche",
     "creme fraiche",
     "creme vega",
     "creme cuisine",
     "kochcreme",
+    "pflanzencreme",
+    "pflanzen creme",
+    "pflanzen-creme",
+    "cremefine",
+    "rama cremefine",
+    "bratcreme",
+    "schlagcreme",
+    "hafersahne",
+    "sojasahne",
+    "kokossahne",
+    "reissahne",
+    "mandelsahne",
+    "pflanzensahne",
+    "kondensmilch",
+    "kaffeesahne",
     "saure sahne",
     "mascarpone",
     "ricotta",
@@ -1077,6 +1387,18 @@ FOOD_DAIRY_GUARD_KEYWORDS: tuple[str, ...] = (
     "~butter",
     "kerrygold",
     "margarine",
+    "pflanzenmargarine",
+    "pflanzenfett",
+    "kokosfett",
+    "frittierfett",
+    "speisefett",
+    "rama",
+    "becel",
+    "sanella",
+    "lätta",
+    "alsan",
+    "palmin",
+    "biskin",
     "käse",
     "~käse",
     "gouda",
@@ -1265,6 +1587,8 @@ TECH_LEISURE_KEYWORDS: tuple[str, ...] = (
     "fortissima",
     "wolle",
     "haarklammer",
+    "sägemehl",
+    "holzmehl",
 )
 
 NON_FOOD_KEYWORDS: tuple[str, ...] = (
@@ -1421,10 +1745,12 @@ COOKING_STAPLE_GUARD_KEYWORDS: tuple[str, ...] = (
 _PET_SUPPLIES_RE = _build_boundary_regex(PET_SUPPLIES_KEYWORDS)
 _CULINARY_HERB_RE = _build_boundary_regex(CULINARY_HERB_KEYWORDS)
 _GARDEN_SUBSTRATE_GUARD_RE = _build_boundary_regex(GARDEN_SUBSTRATE_GUARD_KEYWORDS)
+_ORNAMENTAL_FLOWER_SPECIFIC_RE = _build_boundary_regex(ORNAMENTAL_FLOWER_SPECIFIC_KEYWORDS)
 _ORNAMENTAL_PLANTS_RE = _build_boundary_regex(ORNAMENTAL_PLANT_KEYWORDS)
 _KAKTUSFEIGE_GUARD_RE = _build_boundary_regex(("kaktusfeige", "kaktusfeigen"))
 
 _HOUSEHOLD_RE = _build_boundary_regex(HOUSEHOLD_KEYWORDS)
+_HOUSEHOLD_EXPLICIT_PRODUCT_RE = _build_boundary_regex(HOUSEHOLD_EXPLICIT_PRODUCT_KEYWORDS)
 _DRUGSTORE_RE = _build_boundary_regex(DRUGSTORE_KEYWORDS)
 _KITCHEN_HOME_RE = _build_boundary_regex(KITCHEN_HOME_KEYWORDS)
 _TECH_LEISURE_RE = _build_boundary_regex(TECH_LEISURE_KEYWORDS)
@@ -1434,6 +1760,85 @@ _DRINK_RE = _build_boundary_regex(DRINK_KEYWORDS)
 _NON_BEVERAGE_COOKING_GUARD_RE = _build_boundary_regex(NON_BEVERAGE_COOKING_GUARD_KEYWORDS)
 _FOOD_DAIRY_GUARD_RE = _build_boundary_regex(FOOD_DAIRY_GUARD_KEYWORDS)
 _COOKING_STAPLE_RE = _build_boundary_regex(COOKING_STAPLE_GUARD_KEYWORDS)
+
+_APPLIANCE_PREP_WORD_RE = _build_boundary_regex(
+    (
+        "airfryer",
+        "air-fryer",
+        "heißluftfritteuse",
+        "fritteuse",
+        "mikrowelle",
+        "mikrowellen",
+        "toaster",
+        "sandwichtoaster",
+        "sandwichmaker",
+        "kontaktgrill",
+        "waffeleisen",
+        "reiskocher",
+        "eierkocher",
+    )
+)
+_APPLIANCE_HARDWARE_HINT_RE = _build_boundary_regex(
+    (
+        "watt",
+        "fassungsvermögen",
+        "korb",
+        "korbvolumen",
+        "timer",
+        "display",
+        "temperatur",
+        "antihaft",
+        "edelstahl",
+        "gehäuse",
+        "küchengerät",
+        "elektrogerät",
+        "haushaltsgerät",
+        "leistungsstufen",
+        "ninja",
+        "philips",
+        "tefal",
+        "silvercrest",
+        "ambiano",
+        "severin",
+        "russell hobbs",
+        "cosori",
+        "clatronic",
+        "mediashop",
+        "kitchenaid",
+        "bosch",
+        "kenwood",
+        "braun",
+        "krups",
+        "wmf",
+        "emerio",
+        "tristar",
+        "princess",
+        "medion",
+        "klarstein",
+        "gourmetmaxx",
+        "unold",
+        "rommelsbacher",
+        "delonghi",
+    )
+)
+_APPLIANCE_WATT_SPEC_RE = re.compile(r"\b\d{2,4}\s*w(?:att)?\b", re.IGNORECASE)
+
+_BARE_SODASTREAM_RE = re.compile(r"(?:^|[^a-zäöüß0-9])sodastream(?=$|[^a-zäöüß0-9])", re.IGNORECASE)
+_SODASTREAM_DRINK_HINT_RE = _build_boundary_regex(
+    (
+        "sirup",
+        "geschmack",
+        "konzentrat",
+        "pepsi",
+        "mirinda",
+        "7up",
+        "cola",
+        "orange",
+        "zitrone",
+        "limette",
+        "holunder",
+    )
+)
 
 _COMPOUND_ICE_CREAM_RE = re.compile(
     r"(?:^|[^a-zäöüß0-9])(?:[a-zäöüß]+-eis|eis-(?!salat|bein|würfel)[a-zäöüß]+)(?=$|[^a-zäöüß0-9])",
@@ -1634,9 +2039,31 @@ def _is_cookware_teapot(text: str) -> bool:
     return bool(_TEEKANNE_HARDWARE_HINT_RE.search(text))
 
 
+def _is_kitchen_appliance_hardware(text: string) -> bool:
+    if not _APPLIANCE_PREP_WORD_RE.search(text):
+        return False
+    if _APPLIANCE_HARDWARE_HINT_RE.search(text) or _APPLIANCE_WATT_SPEC_RE.search(text):
+        return True
+    if _has_any_recognized_food_signal(text) or re.search(r"\b\d+(?:[.,]\d+)?\s*(?:g|kg|ml)\b", text, re.IGNORECASE):
+        return False
+    return True
+
+
+def _is_sodastream_hardware(text: str) -> bool:
+    if not _BARE_SODASTREAM_RE.search(text):
+        return False
+    return not bool(_SODASTREAM_DRINK_HINT_RE.search(text))
+
+
 def _is_kitchen_home_nonfood(text: str) -> bool:
     norm = _normalize_classify_text(text)
-    return bool(_KITCHEN_HOME_RE.search(norm) or _is_cookware_pan(norm) or _is_cookware_teapot(norm))
+    return bool(
+        _KITCHEN_HOME_RE.search(norm)
+        or _is_cookware_pan(norm)
+        or _is_cookware_teapot(norm)
+        or _is_kitchen_appliance_hardware(norm)
+        or _is_sodastream_hardware(norm)
+    )
 
 
 def _is_ornamental_plant(text: str) -> bool:
@@ -1646,6 +2073,12 @@ def _is_ornamental_plant(text: str) -> bool:
     if _KAKTUSFEIGE_GUARD_RE.search(norm):
         return False
     if _CULINARY_HERB_RE.search(norm) and not _GARDEN_SUBSTRATE_GUARD_RE.search(norm):
+        return False
+    if (
+        not _GARDEN_SUBSTRATE_GUARD_RE.search(norm)
+        and not _ORNAMENTAL_FLOWER_SPECIFIC_RE.search(norm)
+        and _has_any_recognized_food_signal(norm)
+    ):
         return False
     return True
 
@@ -1663,19 +2096,53 @@ def _is_culinary_herb_food(text: str) -> bool:
     return True
 
 
+def _has_any_recognized_food_signal(text: str) -> bool:
+    return bool(
+        _CULINARY_HERB_RE.search(text)
+        or _FOOD_DAIRY_GUARD_RE.search(text)
+        or _COOKING_STAPLE_RE.search(text)
+        or _NON_BEVERAGE_COOKING_GUARD_RE.search(text)
+        or _INV_FROZEN_RE.search(text)
+        or _INV_ASIA_RE.search(text)
+        or _INV_PANTRY_DRY_RE.search(text)
+        or _INV_CHILLED_RE.search(text)
+        or _INV_BAKERY_RE.search(text)
+        or _INV_FRESH_RE.search(text)
+        or _DRINK_RE.search(text)
+        or _is_snack_or_dessert(text)
+    )
+
+
+def _classify_non_food_offer_category(text: str) -> str | None:
+    norm = _normalize_classify_text(text)
+    if _PET_SUPPLIES_RE.search(norm):
+        return "Technik, Freizeit & Sonstiges"
+    is_household = bool(_HOUSEHOLD_RE.search(norm) or _KITCHEN_CONSUMABLES_RE.search(norm))
+    is_drugstore = bool(
+        _DRUGSTORE_RE.search(norm)
+        and not (
+            re.search(r"\bnahrungsergänzung\b", norm, re.IGNORECASE)
+            and (_is_snack_or_dessert(norm) or _FOOD_DAIRY_GUARD_RE.search(norm))
+        )
+    )
+    if is_household:
+        if is_drugstore and not _HOUSEHOLD_EXPLICIT_PRODUCT_RE.search(norm) and not _KITCHEN_CONSUMABLES_RE.search(norm):
+            return "Drogerie & Pflege"
+        return "Haushalt & Reinigung"
+    if is_drugstore:
+        return "Drogerie & Pflege"
+    if _is_kitchen_home_nonfood(norm):
+        return "Küche & Wohnen"
+    if _is_ornamental_plant(norm) or _TECH_LEISURE_RE.search(norm):
+        return "Technik, Freizeit & Sonstiges"
+    return None
+
+
 def is_non_food_offer(text: str) -> bool:
     s = _normalize_classify_text(text)
     if not s:
         return False
-    return bool(
-        _PET_SUPPLIES_RE.search(s)
-        or _HOUSEHOLD_RE.search(s)
-        or _KITCHEN_CONSUMABLES_RE.search(s)
-        or _DRUGSTORE_RE.search(s)
-        or _is_kitchen_home_nonfood(s)
-        or _is_ornamental_plant(s)
-        or _TECH_LEISURE_RE.search(s)
-    )
+    return _classify_non_food_offer_category(s) is not None
 
 
 def _is_snack_or_dessert(text: str) -> bool:
@@ -1742,14 +2209,14 @@ def _classify_raw_category_segment(
         return "Technik, Freizeit & Sonstiges"
 
     if re.search(
-        r"\b(?:snacks\s*&\s*getränke|snacks\s*&\s*getraenke|snacks|knabbereien|salzgebäck|chips|süßwaren|süßigkeiten|schokoladen|schokolade|schokoaufstrich|kekse|fruchtgummi|kaffee|tee|softdrinks|wasser|bier|wein|rotweine|weissweine|weißweine|roséweine|sekt|champagner|cava|liköre|wodka|cocktails|spirituosen|alkohol|eis|speiseeis|desserts|getränke|getraenke)\b",
+        r"\b(?:snacks\s*&\s*getränke|snacks\s*&\s*getraenke|snacks|knabbereien|knabberartikel|salzgebäck|chips|nussmix|studentenfutter|proteinriegel|protein-riegel|süßwaren|süßigkeiten|schokoladen|schokolade|schokoaufstrich|kekse|fruchtgummi|kaffee|tee|softdrinks|wasser|bier|wein|rotweine|weissweine|weißweine|roséweine|sekt|champagner|cava|liköre|wodka|cocktails|spirituosen|alkohol|eis|speiseeis|desserts|getränke|getraenke)\b",
         low,
         re.IGNORECASE,
     ):
         return None if has_cooking_food_signal else "Snacks & Getränke"
 
     if re.search(
-        r"\b(?:käse|hartkäse|weichkäse|schnittkäse|joghurt|milch|butter|eier|wurst|würste|schinken|salami|fleisch|rindfleisch|schweinefleisch|geflügel|wildfleisch|hackfleisch|mariniertes\s+fleisch|tiefkühlfleisch|tiefkühlgerichte|frischfisch|räucherfisch|meeresfrüchte|fischkonserven|gemüsekonserven|obst|gemüse|beeren|melonen|zitrusfrüchte|exotische\s+früchte|trockenobst|paprika|tomaten|salate\s+und\s+blattgemüse|wurzelgemüse|zwiebeln\s+und\s+knoblauch|nudeln|eier-teigwaren|teigwaren|reis|mehl|backzubehör|fonds|soßen|hollandaise|pesto|dips|salatdressing|essig\s+und\s+balsamico|öle\s+und\s+fette|gewürzmischungen|salz|honig|marmeladen|herzhafte\s+aufstriche|brot|antipasti|babynahrung|instantgerichte|kartoffelgerichte|nüsse)\b",
+        r"\b(?:käse|hartkäse|weichkäse|schnittkäse|joghurt|milch|butter|margarine|speisefette|eier|wurst|würste|schinken|salami|fleisch|rindfleisch|schweinefleisch|geflügel|wildfleisch|hackfleisch|mariniertes\s+fleisch|tiefkühlfleisch|tiefkühlgerichte|tiefkühlkost|tiefkühlprodukte|tiefkühlgemüse|pommes|frischfisch|räucherfisch|meeresfrüchte|fischkonserven|gemüsekonserven|konserven|fertiggerichte|suppen|saucen|obst|gemüse|küchenkräuter|beeren|melonen|zitrusfrüchte|exotische\s+früchte|trockenobst|paprika|tomaten|salate\s+und\s+blattgemüse|wurzelgemüse|zwiebeln\s+und\s+knoblauch|nudeln|eier-teigwaren|teigwaren|reis|mehl|mehle|stärken|getreide|backzutaten|backzubehör|fonds|soßen|hollandaise|pesto|dips|salatdressing|essig|essig\s+und\s+balsamico|öle\s+und\s+fette|gewürzmischungen|salz|honig|marmeladen|herzhafte\s+aufstriche|brot|antipasti|babynahrung|instantgerichte|kartoffelgerichte|nüsse)\b",
         low,
         re.IGNORECASE,
     ):
@@ -1790,20 +2257,19 @@ def classify_offer_category(product: str, raw_category: str = "", unit: str = ""
     combined = f"{product_text} {unit_text}".strip()
 
     # 1. Produkt-/Einheiten-Non-Food zuerst (Tierfutter -> Haushalt -> Drogerie -> Küche -> Zierpflanzen/Technik)
-    if _PET_SUPPLIES_RE.search(combined):
-        return "Technik, Freizeit & Sonstiges"
-    if _HOUSEHOLD_RE.search(combined) or _KITCHEN_CONSUMABLES_RE.search(combined):
-        return "Haushalt & Reinigung"
-    if _DRUGSTORE_RE.search(combined):
-        return "Drogerie & Pflege"
-    if _is_kitchen_home_nonfood(combined):
-        return "Küche & Wohnen"
-    if _is_ornamental_plant(combined) or _TECH_LEISURE_RE.search(combined):
-        return "Technik, Freizeit & Sonstiges"
+    non_food = _classify_non_food_offer_category(combined)
+    if non_food:
+        return non_food
 
     is_culinary_herb = _is_culinary_herb_food(combined)
     is_plant_milk = bool(_FOOD_PLANT_MILK_RE.search(combined))
+    has_food_match = _has_any_recognized_food_signal(combined)
     is_non_bev_cooking = bool(_NON_BEVERAGE_COOKING_GUARD_RE.search(combined))
+    is_frozen_savory = bool(
+        _INV_FROZEN_RE.search(combined)
+        and not _INV_FROZEN_NON_PIZZA_GUARD_RE.search(combined)
+        and not _is_snack_or_dessert(combined)
+    )
 
     # 2. Eindeutige Tiernahrung/Feuerwerk-Blattkategorie aus Feed prüfen
     if raw_category and re.search(
@@ -1826,13 +2292,7 @@ def classify_offer_category(product: str, raw_category: str = "", unit: str = ""
         return "Snacks & Getränke"
 
     # 4. Erkannte Koch- & Frische-Lebensmittel durch laute Prospekt-Tags nicht umbiegen lassen
-    has_food_signal = bool(
-        is_culinary_herb
-        or _FOOD_DAIRY_GUARD_RE.search(combined)
-        or _COOKING_STAPLE_RE.search(combined)
-        or is_non_bev_cooking
-    )
-    if has_food_signal:
+    if is_culinary_herb or has_food_match or is_frozen_savory or is_non_bev_cooking:
         return "Kochen"
 
     # 5. Hierarchische Prospekt-Kategorie nur als Fallback für unklare Produktnamen nutzen
@@ -1889,7 +2349,30 @@ _INV_FROZEN_RE = _build_boundary_regex(
         "pommes",
         "pommes frites",
         "frites",
+        "fries",
+        "french fries",
+        "curly fries",
+        "sweet potato fries",
+        "steakhouse fries",
+        "crinkle fries",
+        "süßkartoffel-pommes",
+        "airfryer frites",
+        "airfryer pommes",
+        "backofen-pommes",
+        "backofen pommes",
         "kroketten",
+        "wedges",
+        "kartoffelwedges",
+        "potato wedges",
+        "country potatoes",
+        "kartoffelecken",
+        "kartoffelspalten",
+        "rösti",
+        "kartoffelrösti",
+        "kartoffelpuffer",
+        "reibekuchen",
+        "hash browns",
+        "herzoginkartoffeln",
         "beeren-mix tk",
         "beerenmix tk",
         "spinat tk",
@@ -1900,10 +2383,15 @@ _INV_FROZEN_RE = _build_boundary_regex(
         "naturgemüse",
         "königsgemüse",
         "rahm-königsgemüse",
+        "kaisergemüse",
+        "leipziger allerlei",
+        "rahm-gemüse",
+        "rahmgemüse",
         "gemüsepfanne",
         "asiapfanne",
         "fischstäbchen",
         "backfisch",
+        "schlemmerfilet",
         "gyoza",
         "dumplings",
         "frühlingsrollen",
@@ -2063,6 +2551,12 @@ _INV_PANTRY_DRY_RE = _build_boundary_regex(
         "speiseöl",
         "butterschmalz",
         "ghee",
+        "pflanzenfett",
+        "kokosfett",
+        "frittierfett",
+        "speisefett",
+        "palmin",
+        "biskin",
         "paprikapulver",
         "knoblauchpulver",
         "zwiebelpulver",
@@ -2072,8 +2566,18 @@ _INV_PANTRY_DRY_RE = _build_boundary_regex(
         "kakaopulver",
         "backpulver",
         "vanillezucker",
+        "vanilleextrakt",
         "trockenhefe",
+        "frischhefe",
+        "hefe",
+        "natron",
+        "backnatron",
         "gelierzucker",
+        "tortenguss",
+        "gelatine",
+        "agar-agar",
+        "saucenbinder",
+        "soßenbinder",
         "chiliflocken",
         "gewürz",
         "gewürze",
@@ -2087,6 +2591,7 @@ _INV_PANTRY_DRY_RE = _build_boundary_regex(
         "oregano",
         "kurkuma",
         "kreuzkümmel",
+        "cumin",
         "zimt",
         "brühe",
         "gemüsebrühe",
@@ -2121,7 +2626,28 @@ _INV_PANTRY_DRY_RE = _build_boundary_regex(
         "mehl",
         "weizenmehl",
         "dinkelmehl",
+        "vollkornmehl",
+        "roggenmehl",
+        "kartoffelmehl",
+        "hafermehl",
+        "reismehl",
+        "maismehl",
+        "mandelmehl",
+        "kokosmehl",
+        "kichererbsenmehl",
+        "buchweizenmehl",
+        "lupinenmehl",
+        "sojamehl",
+        "pizzamehl",
+        "spätzlemehl",
+        "johannisbrotkernmehl",
+        "guarkernmehl",
         "speisestärke",
+        "maisstärke",
+        "kartoffelstärke",
+        "weizenstärke",
+        "tapiokastärke",
+        "tapioka",
         "haferflocken",
         "müsli",
         "porridge",
@@ -2132,10 +2658,13 @@ _INV_PANTRY_DRY_RE = _build_boundary_regex(
         "quinoa",
         "polenta",
         "grieß",
+        "maisgrieß",
         "paniermehl",
         "semmelbrösel",
         "zucker",
         "puderzucker",
+        "kuvertüre",
+        "schokotropfen",
         "linsen",
         "kichererbsen",
         "kidneybohnen",
@@ -2148,6 +2677,8 @@ _INV_PANTRY_DRY_RE = _build_boundary_regex(
         "tomatensuppe",
         "suppe",
         "eintopf",
+        "fertiggericht",
+        "konserve",
         "honig",
         "blütenhonig",
         "ahornsirup",
@@ -2168,6 +2699,21 @@ _INV_PANTRY_DRY_RE = _build_boundary_regex(
         "tomatensaft",
         "thunfisch",
         "kochwein",
+        "babybrei",
+        "babynahrung",
+        "babygläschen",
+        "gemüsebrei",
+        "abendbrei",
+        "milchbrei",
+        "folgemilch",
+        "anfangsmilch",
+        "pre-nahrung",
+        "kindermilch",
+        "bebivita",
+        "alete",
+        "holle",
+        "milupa",
+        "aptamil",
     )
 )
 
@@ -2205,9 +2751,24 @@ _INV_CHILLED_RE = _build_boundary_regex(
         "skyr",
         "sahne",
         "schlagsahne",
+        "sprühsahne",
         "kochcreme",
         "creme cuisine",
         "creme vega",
+        "pflanzencreme",
+        "pflanzen creme",
+        "pflanzen-creme",
+        "cremefine",
+        "rama cremefine",
+        "bratcreme",
+        "schlagcreme",
+        "hafersahne",
+        "sojasahne",
+        "kokossahne",
+        "reissahne",
+        "mandelsahne",
+        "pflanzensahne",
+        "kaffeesahne",
         "crème fraîche",
         "creme fraiche",
         "schmand",
@@ -2219,6 +2780,12 @@ _INV_CHILLED_RE = _build_boundary_regex(
         "trüffelbutter",
         "kerrygold",
         "margarine",
+        "pflanzenmargarine",
+        "rama",
+        "becel",
+        "sanella",
+        "lätta",
+        "alsan",
         "streichfett",
         "griebenschmalz",
         "gänseschmalz",
@@ -2462,6 +3029,17 @@ _INV_FRESH_RE = _build_boundary_regex(
         "brokkoli",
         "broccoli",
         "blumenkohl",
+        "röschen",
+        "röschen-trio",
+        "blumenkohlröschen",
+        "brokkoliröschen",
+        "gemüsetrio",
+        "gemüse-trio",
+        "gemüsemix",
+        "gemüse-mix",
+        "gemüsemischung",
+        "ofengemüse",
+        "grillgemüse",
         "rosenkohl",
         "weißkohl",
         "weisskohl",
@@ -2579,7 +3157,12 @@ def infer_inventory_category(name: str, offer_category: str = "") -> tuple[str, 
     if _PET_SUPPLIES_RE.search(text):
         return ("Küche & Non-Food", 365, True)
     if _DRUGSTORE_RE.search(text) or _HOUSEHOLD_RE.search(text):
-        return ("Haushalt & Drogerie", 365, True)
+        is_nahrung_snack_or_dairy = bool(
+            re.search(r"\bnahrungsergänzung\b", text, re.IGNORECASE)
+            and (_is_snack_or_dessert(text) or _FOOD_DAIRY_GUARD_RE.search(text))
+        )
+        if not is_nahrung_snack_or_dairy:
+            return ("Haushalt & Drogerie", 365, True)
     if (
         _KITCHEN_CONSUMABLES_RE.search(text)
         or _is_kitchen_home_nonfood(text)

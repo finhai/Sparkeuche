@@ -10,6 +10,10 @@ from pathlib import Path
 from typing import Any
 
 import config
+from services.offers.base import (
+    _PET_SUPPLIES_RE,
+    _classify_non_food_offer_category,
+)
 
 _ICON_DIR = config.ICON_DIR
 PHOTO_META_FILENAME = "photo_meta.json"
@@ -306,49 +310,50 @@ _GRAM_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(g|ml|kg|l)\b", re.IGNORECASE)
 
 # Zusammengesetzte Begriffe strikt VOR einfachen Basiszutaten prüfen!
 _COMPOUND_ICON_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
-    (("waschmittel", "vollwaschmittel", "colorwaschmittel", "weichspüler", "spülmaschinentabs", "geschirrspültabs", "spülmittel", "allzweckreiniger", "badreiniger", "wc-reiniger", "glasreiniger", "entkalker", "scheuermilch", "toilettenpapier", "klopapier", "küchenrolle", "taschentücher", "müllbeutel", "gefrierbeutel", "alufolie", "backpapier", "putzschwamm", "mikrofasertuch"), "household"),
-    (("shampoo", "haarspülung", "duschgel", "duschbad", "handseife", "flüssigseife", "seife", "zahnpasta", "zahncreme", "zahnbürste", "mundspülung", "deodorant", "bodylotion", "handcreme", "gesichtscreme", "sonnencreme", "sonnenmilch", "rasierer", "windeln", "feuchttücher", "wattepads", "parfüm"), "drugstore"),
-    (("bratpfanne", "schmorpfanne", "grillpfanne", "wokpfanne", "kochtopf", "topfset", "auflaufform", "backform", "schneidebrett", "kochmesser", "vorratsdose", "frischhaltedose", "thermoskanne", "trinkflasche", "trinkbecher", "kaffeebecher", "thermobecher", "kaffeetasse", "teetasse", "suppenteller", "essteller", "salatschüssel", "wasserkocher", "toaster", "stabmixer", "handmixer", "standmixer", "airfryer", "heißluftfritteuse", "kaffeemaschine", "teelicht"), "kitchenware"),
-    (("batterien", "batterie", "akku", "powerbank", "ladekabel", "usb-c", "ladegerät", "steckdosenleiste", "glühbirne", "leuchtmittel", "led-lampe", "led-birne", "kopfhörer", "werkzeug", "akkuschrauber", "bohrer", "klebeband"), "electronics"),
-    (("katzenfutter", "katzenstreu", "hundefutter", "tiernahrung", "leckerli"), "pet"),
+    (("gesichtsreiniger", "hautreiniger", "porenreiniger", "reinigungsschaum", "reinigungsmilch"), "drugstore"),
+    (("waschmittel", "vollwaschmittel", "colorwaschmittel", "weichspüler", "spülmaschinentabs", "geschirrspültabs", "geschirrspülmittel", "spülmittel", "allzweckreiniger", "badreiniger", "wc-reiniger", "glasreiniger", "hygienereiniger", "duftspüler", "entkalker", "scheuermilch", "toilettenpapier", "klopapier", "küchenrolle", "taschentücher", "müllbeutel", "gefrierbeutel", "alufolie", "backpapier", "putzschwamm", "mikrofasertuch"), "household"),
+    (("shampoo", "haarspülung", "duschgel", "duschbad", "duschcreme", "handseife", "cremeseife", "creme-seife", "flüssigseife", "seife", "zahnpasta", "zahncreme", "zahnbürste", "mundspülung", "deodorant", "bodylotion", "handcreme", "gesichtscreme", "pflegecreme", "babysanft", "sonnencreme", "sonnenmilch", "rasierer", "windeln", "feuchttücher", "wattepads", "parfüm"), "drugstore"),
+    (("bratpfanne", "schmorpfanne", "grillpfanne", "wokpfanne", "kochtopf", "topfset", "auflaufform", "backform", "schneidebrett", "kochmesser", "vorratsdose", "frischhaltedose", "thermoskanne", "trinkflasche", "trinkbecher", "kaffeebecher", "thermobecher", "kaffeetasse", "teetasse", "suppenteller", "essteller", "salatschüssel", "wasserkocher", "toaster", "stabmixer", "handmixer", "standmixer", "kaffeemaschine", "teelicht", "tischgrill", "elektrogrill", "gasgrill", "holzkohlegrill", "kugelgrill"), "kitchenware"),
+    (("batterien", "batterie", "akku", "powerbank", "ladekabel", "usb-c", "ladegerät", "steckdosenleiste", "glühbirne", "leuchtmittel", "led-lampe", "led-birne", "kopfhörer", "werkzeug", "akkuschrauber", "bohrer", "klebeband", "sägemehl", "holzmehl"), "electronics"),
+    (("katzenfutter", "katzennahrung", "katzennassfutter", "katzenstreu", "hundefutter", "hundenahrung", "hundenassfutter", "tiernahrung", "alleinfuttermittel", "leckerli", "kaustangen", "knabberstangen", "knuspertaschen", "katzenmilch", "katzengras", "sheba", "whiskas", "purina", "vitakraft", "winston", "max's world", "maxs world", "mila's world", "milas world", "gourmet gold", "gourmet perle", "gourmet mon petit", "felix so gut wie es aussieht", "felix doppelt lecker", "cachet", "romeo", "dokas", "dreamies", "cesar", "pedigree", "frolic", "kitekat", "animonda", "dein bestes", "catsan", "biokat's", "biokats"), "pet"),
     (("bettwäsche", "spannbettlaken", "handtuch", "duschtuch", "kopfkissen", "dekokissen", "wohndecke", "fleecedecke", "socken", "t-shirt", "pullover", "jacke", "leggings", "hausschuhe"), "textile"),
-    (("blumenerde", "zimmerpflanze", "topfpflanze", "blumentopf", "gartendünger", "gießkanne"), "garden"),
+    (("blumenerde", "pflanzerde", "zimmerpflanze", "topfpflanze", "blumentopf", "weihnachtsstern", "weihnachtskaktus", "orchidee", "christrose", "gartendünger", "rasendünger", "gießkanne", "hornmehl", "knochenmehl", "blutmehl", "urgesteinsmehl", "steinmehl"), "garden"),
     (("tomatenmark (dose)", "tomatenmark dose", "dose tomatenmark"), "tomato_can"),
     (("tomatenmark", "tomato paste", "dreifach konzentriert", "3-fach konzentriert"), "tomato_paste"),
     (("dosentomaten", "gehackte tomaten", "stückige tomaten", "geschälte tomaten", "polpa", "pizzatomaten"), "tomato_can"),
     (("tomatensauce", "tomatensoße", "nudelsauce", "bolognese", "sugo", "passata", "passierte tomaten", "marinara", "arrabbiata"), "sauce_pot"),
-    (("chiliöl", "chilioel", "knoblauchöl", "knoblauchoel", "kräuteröl", "kraeuteroel", "sesamöl", "olivenöl", "rapsöl", "sonnenblumenöl", "pflanzenöl", "speiseöl", "bratöl"), "oil"),
+    (("chiliöl", "chilioel", "knoblauchöl", "knoblauchoel", "kräuteröl", "kraeuteroel", "sesamöl", "olivenöl", "rapsöl", "sonnenblumenöl", "pflanzenöl", "speiseöl", "bratöl", "pflanzencreme", "pflanzen creme", "pflanzen-creme", "bratcreme"), "oil"),
     (("paprikapulver", "knoblauchpulver", "zwiebelpulver", "chilipulver", "chiliflocken", "currypulver", "kurkuma", "kreuzkümmel", "cumin", "oregano", "basilikum getrocknet", "gewürz", "salz", "pfeffer", "brühe"), "salt"),
-    (("joghurt eis", "joghurteis", "fruchteis", "milcheis", "speiseeis", "eiscreme", "frozen yogurt", "tiefkühl", "tiefkuehl", "tk-", "pizza", "fischstäbchen", "pfannengemüse", "spinat tk"), "frozen"),
-    (("frischkäse", "frischkaese", "hüttenkäse", "huettenkaese", "ricotta", "mascarpone", "schmand", "crème fraîche", "creme fraiche", "quark", "sahne", "joghurt", "skyr"), "cream_dairy"),
+    (("joghurt eis", "joghurteis", "fruchteis", "milcheis", "speiseeis", "eiscreme", "frozen yogurt", "tiefkühl", "tiefkuehl", "tk-", "tk-pizza", "pizza", "fischstäbchen", "schlemmerfilet", "pfannengemüse", "spinat tk", "rahmspinat", "fries", "frites", "pommes", "wedges", "kartoffelwedges", "kroketten", "rösti", "kartoffelpuffer", "kaisergemüse"), "frozen"),
+    (("frischkäse", "frischkaese", "hüttenkäse", "huettenkaese", "ricotta", "mascarpone", "schmand", "crème fraîche", "creme fraiche", "quark", "sahne", "sprühsahne", "joghurt", "skyr", "cremefine", "kochcreme", "hafersahne", "sojasahne", "kokossahne", "reissahne", "mandelsahne", "pflanzensahne", "kondensmilch", "kaffeesahne"), "cream_dairy"),
+    (("kartoffelmehl", "kartoffelstärke", "speisestärke", "maisstärke", "weizenstärke", "reismehl", "maismehl", "mandelmehl", "kokosmehl", "kichererbsenmehl", "buchweizenmehl", "sojamehl", "roggenmehl", "dinkelmehl", "weizenmehl", "vollkornmehl", "pizzamehl", "saucenbinder", "soßenbinder", "mehl", "haferflocken", "zucker", "backpulver", "trockenhefe", "frischhefe", "natron", "hefe", "grieß", "müsli"), "flour"),
     (("nutella", "nuss-nougat", "schokocreme", "haselnusscreme", "erdnussbutter", "erdnussmus", "mandelmus", "cashewmus", "tahini", "nüsse", "nuesse", "mandeln", "walnüsse", "erdnüsse", "cashews"), "nuts"),
     (("sojasauce", "sojasoße", "teriyaki", "fischsauce", "austernsauce", "hoisin", "worcester", "essig", "reisessig", "mirin", "balsamico", "sriracha"), "sauce_bottle"),
     (("wasabi", "senf", "mayonnaise", "mayo", "remoulade", "knoblauchpaste", "ingwerpaste", "currypaste", "miso", "gochujang", "doenjang", "sambal"), "tube_condiment"),
     (("ketchup", "bbq sauce", "sweet chili"), "bottle"),
     (("nudeln", "pasta", "spaghetti", "penne", "fusilli", "rigatoni", "ramen", "ramyun", "udon", "soba", "reisnudeln", "glasnudeln", "mie-nudeln"), "pasta"),
     (("reis", "basmati", "jasminreis", "sushireis", "risotto"), "rice"),
-    (("kartoffelchips", "chips", "flips", "schokolade", "pralinen", "keks", "cookie", "riegel", "gummibärchen", "haribo", "nussmix", "popcorn", "nachos", "grand dessert", "mousse au chocolat"), "snack"),
+    (("kartoffelchips", "chips", "flips", "schokolade", "pralinen", "keks", "cookie", "riegel", "protein bar", "protein-bar", "waffle bar", "proteinriegel", "protein pudding", "knabbermix", "quetschie", "quetschies", "quetschbeutel", "freche freunde", "gummibärchen", "haribo", "nussmix", "popcorn", "nachos", "cracker", "reiscracker", "reiswaffeln", "pringles", "tuc", "grand dessert", "mousse au chocolat"), "snack"),
     (("cola", "fanta", "sprite", "limonade", "orangensaft", "apfelsaft", "schorle", "mineralwasser", "radler", "prosecco", "eistee"), "drink"),
-    (("kartoffel", "süßkartoffel", "pommes", "gnocchi"), "potato"),
+    (("kartoffel", "süßkartoffel", "gnocchi"), "potato"),
     (("tomate", "cherrytomate", "rispentomate"), "tomato"),
     (("zwiebel", "schalotte", "frühlingszwiebel", "lauch", "porree"), "onion"),
     (("knoblauch", "ingwer"), "garlic"),
     (("paprika", "chili", "peperoni"), "pepper"),
     (("karotte", "möhre", "moehre"), "carrot"),
     (("gurke", "zucchini"), "cucumber"),
-    (("brokkoli", "blumenkohl", "spinat", "salat", "rucola", "kohl", "pak choi", "bok choy", "kimchi", "nori", "edamame"), "greens"),
+    (("brokkoli", "blumenkohl", "röschen", "gemüsemix", "gemüsetrio", "spinat", "salat", "rucola", "kohl", "pak choi", "bok choy", "kimchi", "nori", "edamame", "petersilie", "schnittlauch", "basilikum", "koriander", "dill", "rosmarin", "thymian"), "greens"),
     (("pilz", "champignon", "shiitake"), "mushroom"),
     (("apfel", "birne", "banane", "avocado", "zitrone", "limette", "limone", "orange", "mandarine", "weintraube", "traube", "erdbeer", "blaubeer", "himbeer", "beeren", "mango"), "fruit"),
     (("milch", "hafermilch", "haferdrink", "sojamilch", "kokosmilch", "kokosnuss-milch", "kokosnussmilch", "mandelmilch"), "milk"),
     (("käse", "kaese", "gouda", "mozzarella", "mözzarelli", "mozzarelli", "parmesan", "cheddar", "feta", "emmental", "camembert"), "cheese"),
-    (("butter", "margarine", "butterschmalz"), "butter"),
+    (("butter", "margarine", "butterschmalz", "pflanzenfett", "kokosfett", "frittierfett", "speisefett", "palmin", "biskin", "alsan", "rama", "becel", "sanella", "lätta"), "butter"),
     (("ei", "eier", "freilandeier", "bio-eier"), "egg"),
     (("tofu", "tempeh", "seitan"), "tofu"),
     (("hähnchen", "haehnchen", "pute", "hackfleisch", "rind", "schwein", "wurst", "schinken", "speck", "bacon", "salami", "steak"), "meat"),
     (("lachs", "thunfisch", "fisch", "garnele", "forelle", "hering"), "fish"),
     (("brot", "toast", "brötchen", "semmel", "baguette", "wrap", "tortilla", "croissant", "brezel"), "bread"),
     (("linse", "kichererbse", "bohne", "kidney", "mais", "erbse"), "legumes"),
-    (("mehl", "haferflocken", "zucker", "backpulver", "hefe", "grieß", "müsli"), "flour"),
     (("kaffee", "espresso", "cappuccino", "kaffeebohnen", "filterkaffee", "matcha", "kräutertee", "grüntee", "schwarztee", "kamillentee", "früchtetee", "pfefferminztee", "tee", "teebeutel"), "coffee"),
 )
 
@@ -435,10 +440,10 @@ _LIGHTING_BIRNE_CONTEXT_RE = re.compile(
 )
 
 _DRUGSTORE_PET_NONFOOD_RE = re.compile(
-    r"\b(?:katzenfutter|katzenstreu|hundefutter|hundesnack|tiernahrung|shampoo|duschgel|"
-    r"waschmittel|weichsp[üu]ler|sp[üu]lmaschinentabs|geschirrsp[üu]ltabs|wc[-\s]?reiniger|"
+    r"\b(?:katzenfutter|katzennahrung|katzennassfutter|katzenstreu|hundefutter|hundenahrung|hundesnack|tiernahrung|alleinfuttermittel|"
+    r"shampoo|duschgel|waschmittel|weichsp[üu]ler|sp[üu]lmaschinentabs|geschirrsp[üu]ltabs|wc[-\s]?reiniger|"
     r"rohrreiniger|entkalker|scheuermilch|deodorant|deo[-\s]?roll|zahnpasta|zahncreme|"
-    r"windeln|tampons|binden|rasierklingen|haarfarbe)\b",
+    r"windeln|tampons|damenbinden|monatsbinden|hygienebinden|always\s+ultra|rasierklingen|haarfarbe)\b",
     re.IGNORECASE,
 )
 
@@ -498,11 +503,41 @@ def sanitize_product_name(raw_name: str) -> str:
 
 def resolve_ingredient_icon_key(name: str) -> str:
     """Ordnet deutsche Produktnamen mit Komposita-Priorität einem Icon-Key zu."""
-    low = sanitize_product_name(name).lower()
+    clean = sanitize_product_name(name)
+    low = clean.lower()
     if not low:
         return "pantry_generic"
     if "tomatenmark" in low and any(tok in low for tok in ("dose", "tin", "konserve")):
         return "tomato_can"
+    non_food_category = _classify_non_food_offer_category(clean)
+    if non_food_category == "Technik, Freizeit & Sonstiges":
+        if _PET_SUPPLIES_RE.search(clean):
+            return "pet"
+        if re.search(
+            r"(?:bettwäsche|handtuch|duschtuch|kopfkissen|dekokissen|wohndecke|fleecedecke|socken|t-shirt|jacke|pullover|jeans|pyjama|schuhe|hausschuhe|leggings)",
+            low,
+            re.IGNORECASE,
+        ):
+            return "textile"
+        if re.search(
+            r"(?:blumenerde|pflanzerde|blumentopf|zimmerpflanze|topfpflanze|weihnachtsstern|weihnachtskaktus|orchidee|christrose|gartendünger|rasendünger|gießkanne|hornmehl|knochenmehl|blutmehl|urgesteinsmehl|steinmehl|pflanze)",
+            low,
+            re.IGNORECASE,
+        ):
+            return "garden"
+        return "electronics"
+    if non_food_category == "Haushalt & Reinigung":
+        return "household"
+    if non_food_category == "Drogerie & Pflege":
+        return "drugstore"
+    if non_food_category == "Küche & Wohnen":
+        if re.search(
+            r"(?:bettwäsche|handtuch|duschtuch|kopfkissen|dekokissen|wohndecke|fleecedecke)",
+            low,
+            re.IGNORECASE,
+        ):
+            return "textile"
+        return "kitchenware"
     for keywords, icon_key in _COMPOUND_ICON_RULES:
         for kw in keywords:
             if len(kw) <= 3:
@@ -538,14 +573,14 @@ def detect_known_brands(text: str) -> set[str]:
 _DEFAULT_CONTAINER_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
     (("tomatenmark", "tomato paste", "wasabi", "zahnpasta", "knoblauchpaste", "ingwerpaste"), "tube"),
     (("senf", "remoulade"), "tube"),
-    (("kokosmilch", "kokosnuss-milch", "kokosnussmilch", "kokosnuss milch", "thunfisch", "dosentomaten", "gehackte tomaten", "stückige tomaten", "geschälte tomaten", "polpa", "pizzatomaten", "mais", "kidney"), "can"),
-    (("tiefkühl", "tiefkuehl", "tk-", "pizza", "fischstäbchen", "speiseeis", "eiscreme", "joghurt eis", "joghurteis", "fruchteis", "milcheis", "gyoza", "dumpling", "edamame"), "frozen"),
-    (("passata", "passierte tomaten", "sojasauce", "sojasoße", "teriyaki", "fischsauce", "austernsauce", "essig", "reisessig", "mirin", "balsamico", "sriracha", "ketchup", "olivenöl", "rapsöl", "sonnenblumenöl", "sesamöl", "bratöl", "cola", "fanta", "sprite", "limo", "saft", "wasser", "sprudel", "bier", "wein", "duschgel", "shampoo", "spülung", "spülmittel", "waschmittel", "weichspüler"), "bottle"),
+    (("kokosmilch", "kokosnuss-milch", "kokosnussmilch", "kokosnuss milch", "thunfisch", "dosentomaten", "gehackte tomaten", "stückige tomaten", "geschälte tomaten", "polpa", "pizzatomaten", "zuckermais", "kidney"), "can"),
+    (("tiefkühl", "tiefkuehl", "tk-", "pizza", "fischstäbchen", "schlemmerfilet", "fries", "frites", "pommes", "wedges", "kroketten", "rösti", "kartoffelpuffer", "kaisergemüse", "speiseeis", "eiscreme", "joghurt eis", "joghurteis", "fruchteis", "milcheis", "gyoza", "dumpling", "edamame"), "frozen"),
+    (("passata", "passierte tomaten", "sojasauce", "sojasoße", "teriyaki", "fischsauce", "austernsauce", "essig", "reisessig", "mirin", "balsamico", "sriracha", "ketchup", "olivenöl", "rapsöl", "sonnenblumenöl", "sesamöl", "bratöl", "pflanzencreme", "pflanzen creme", "pflanzen-creme", "bratcreme", "cola", "fanta", "sprite", "limo", "saft", "wasser", "sprudel", "bier", "wein", "duschgel", "shampoo", "spülung", "spülmittel", "geschirrspülmittel", "waschmittel", "weichspüler", "allzweckreiniger", "badreiniger", "wc-reiniger", "glasreiniger", "hygienereiniger", "duftspüler", "handseife", "flüssigseife", "cremeseife", "frosch"), "bottle"),
     (("tomatensauce", "tomatensoße", "nudelsauce", "bolognese", "sugo", "marinara", "arrabbiata", "erdnussbutter", "erdnussmus", "mandelmus", "tahini", "pesto", "honig", "marmelade", "konfitüre", "chiliöl", "chilioel", "currypaste", "kimchi", "paprikapulver", "gewürz"), "jar"),
     (("hafermilch", "haferdrink", "sojamilch", "mandelmilch", "milch", "eier", "freilandeier", "bio-eier", "spaghetti"), "carton"),
-    (("frischkäse", "frischkaese", "hüttenkäse", "huettenkaese", "ricotta", "mascarpone", "schmand", "crème fraîche", "creme fraiche", "quark", "joghurt", "skyr", "sahne", "miso", "gochujang"), "cup"),
-    (("butter", "margarine", "tofu", "tempeh", "käse", "kaese", "gouda", "parmesan", "mozzarella", "mözzarelli", "mozzarelli", "cheddar", "feta", "brot", "schokolade", "bacon", "speck"), "block"),
-    (("reis", "basmati", "jasminreis", "sushireis", "linse", "mehl", "haferflocken", "zucker", "müsli", "penne", "fusilli", "rigatoni", "ramen", "ramyun", "udon", "reisnudeln", "glasnudeln", "panko", "nori", "wrap", "tortilla", "kartoffel", "zwiebel", "chips", "nachos", "kaffee", "kaffeebohnen", "spülmaschinentabs", "geschirrspültabs"), "bag"),
+    (("frischkäse", "frischkaese", "hüttenkäse", "huettenkaese", "ricotta", "mascarpone", "schmand", "crème fraîche", "creme fraiche", "quark", "joghurt", "skyr", "sahne", "sprühsahne", "cremefine", "kochcreme", "hafersahne", "sojasahne", "kokossahne", "reissahne", "mandelsahne", "pflanzensahne", "miso", "gochujang"), "cup"),
+    (("butter", "margarine", "pflanzenfett", "kokosfett", "frittierfett", "speisefett", "palmin", "biskin", "alsan", "rama", "becel", "sanella", "lätta", "tofu", "tempeh", "käse", "kaese", "gouda", "parmesan", "mozzarella", "mözzarelli", "mozzarelli", "cheddar", "feta", "brot", "schokolade", "bacon", "speck"), "block"),
+    (("reis", "basmati", "jasminreis", "sushireis", "linse", "mehl", "kartoffelmehl", "kartoffelstärke", "maisstärke", "haferflocken", "zucker", "müsli", "penne", "fusilli", "rigatoni", "ramen", "ramyun", "udon", "reisnudeln", "glasnudeln", "panko", "nori", "wrap", "tortilla", "kartoffel", "zwiebel", "chips", "nachos", "knabbermix", "nussmix", "studentenfutter", "kaffee", "kaffeebohnen", "spülmaschinentabs", "geschirrspültabs"), "bag"),
     (("spinat", "brokkoli", "paprika", "karotte", "möhre", "moehre", "knoblauch", "ingwer", "frühlingszwiebel", "pak choi", "bok choy", "spargel", "gurke", "zucchini", "champignon", "pilz", "cherrytomate", "rispentomate", "tomate", "avocado", "apfel", "banane", "zitrone", "limette", "lachs"), "fresh"),
 )
 

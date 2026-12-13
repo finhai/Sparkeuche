@@ -1943,7 +1943,11 @@ export const OffersTab: React.FC<OffersTabProps> = ({
             const unitPriceLabel = normUnit?.label || offer.basePrice || '';
             const isBestUnitDeal = bestUnitPriceIds.has(offer.id);
             const discountPct = computeDiscountPercent(offer.price, offer.originalPrice);
-            const iconKey = offer.iconKey || resolveIngredientIconKey(offer.product);
+            const freshIconKey = resolveIngredientIconKey(offer.product);
+            const iconKey =
+              freshIconKey !== 'pantry_generic' || !offer.iconKey || offer.iconKey === 'kitchenware'
+                ? freshIconKey
+                : offer.iconKey;
             const nonFood = isNonFoodOfferCategory(offer.offerCategory);
             const offerStale = isOfferStale(offer, todayIso, offersStaleAfterDays);
             const offerPlace = getStorePlaceMeta(offer.store, storePlaces);

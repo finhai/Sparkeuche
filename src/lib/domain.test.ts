@@ -1229,3 +1229,90 @@ test('real store catalog edge cases: cleaning, fireworks, teapot guard, umbrella
   assert.equal(deriveOfferCategory('Wolle Fortissima', 'Wohnen', '1 Stk'), 'Technik, Freizeit & Sonstiges');
 });
 
+test('refined catalog disambiguation: fries vs appliances, plant cooking creams vs plants, flours, veggie mixes, baby pouches, protein bars, multipurpose brands and pet food', () => {
+  // Contextual kitchen appliances vs food prepared with appliance words
+  assert.equal(deriveOfferCategory('MC CAIN Airfryer Frites', 'Tiefkühlkost', '600 g'), 'Kochen');
+  assert.equal(inferInventoryCategory('MC CAIN Airfryer Frites').category, 'Tiefkühl');
+  assert.equal(resolveIngredientIconKey('MC CAIN Airfryer Frites'), 'frozen');
+  assert.equal(resolveProductPhotoUrl('MC CAIN Airfryer Frites'), '/product-photos/frozen_box.jpg');
+
+  assert.equal(deriveOfferCategory('Philips Airfryer XL 2000 W', 'Küche', '1 Stk.'), 'Küche & Wohnen');
+  assert.equal(resolveIngredientIconKey('Philips Airfryer XL 2000 W'), 'kitchenware');
+  assert.equal(resolveProductPhotoUrl('Philips Airfryer XL 2000 W'), '/product-photos/frying_pan.jpg');
+
+  assert.equal(deriveOfferCategory('Mikrowellen-Popcorn Salzig', 'Snacks', '3 x 100 g'), 'Snacks & Getränke');
+  assert.equal(deriveOfferCategory('SodaStream Sirup Pepsi Max', 'Getränke', '440 ml'), 'Snacks & Getränke');
+  assert.equal(deriveOfferCategory('SodaStream CO2-Zylinder', 'Küche & Haushalt', '1 Stk.'), 'Küche & Wohnen');
+
+  // Cooking plant creams/fats vs ornamental plants
+  assert.equal(deriveOfferCategory('Bellasan Pflanzen Creme', 'Kühlung', '500 ml'), 'Kochen');
+  assert.equal(resolveIngredientIconKey('Bellasan Pflanzen Creme'), 'oil');
+  assert.equal(resolveProductPhotoUrl('Bellasan Pflanzen Creme'), '/product-photos/olive_oil_bottle.jpg');
+
+  assert.equal(deriveOfferCategory('Rama Cremefine zum Kochen', 'Milchprodukte', '250 ml'), 'Kochen');
+  assert.equal(inferInventoryCategory('Rama Cremefine zum Kochen').category, 'Kühlung (Milch/Fleisch/Tofu)');
+  assert.equal(resolveProductPhotoUrl('Rama Cremefine zum Kochen'), '/product-photos/yogurt_cup.jpg');
+
+  assert.equal(deriveOfferCategory('Palmin Kokosfett', '', '250 g'), 'Kochen');
+  assert.equal(resolveProductPhotoUrl('Palmin Kokosfett'), '/product-photos/butter_block.jpg');
+
+  assert.equal(deriveOfferCategory('Gardenline Pflanze', 'Garten', '1 Topf'), 'Technik, Freizeit & Sonstiges');
+  assert.equal(resolveIngredientIconKey('Gardenline Pflanze'), 'garden');
+
+  // Flours, potato starch, sauces, and vegetable mixes
+  assert.equal(deriveOfferCategory('KÜCHENMEISTER Kartoffelmehl', 'Backzutaten', '250 g'), 'Kochen');
+  assert.equal(inferInventoryCategory('KÜCHENMEISTER Kartoffelmehl').category, 'Trocken & Konserven');
+  assert.equal(resolveIngredientIconKey('KÜCHENMEISTER Kartoffelmehl'), 'flour');
+  assert.equal(resolveProductPhotoUrl('KÜCHENMEISTER Kartoffelmehl'), '/product-photos/flour_bag.jpg');
+
+  assert.equal(deriveOfferCategory('Hornmehl Naturdünger', 'Garten', '2,5 kg'), 'Technik, Freizeit & Sonstiges');
+  assert.equal(resolveIngredientIconKey('Hornmehl Naturdünger'), 'garden');
+
+  assert.equal(deriveOfferCategory('K-GOLD EDITION Röschen-Trio', '', '600 g'), 'Kochen');
+  assert.equal(
+    repairOfferCategory({
+      product: 'K-GOLD EDITION Röschen-Trio',
+      offerCategory: 'Technik, Freizeit & Sonstiges',
+      unit: '600 g',
+      note: 'Blumenkohl, Broccoli und Romanesco',
+    }),
+    'Kochen'
+  );
+
+  // Baby snacks vs baby skincare and nutrition bars
+  assert.equal(deriveOfferCategory('erdbär Freche Freunde Bio Quetschie', 'Drogerie', '100 g'), 'Snacks & Getränke');
+  assert.equal(deriveOfferCategory('HiPP Babysanft Pflegecreme', 'Drogerie', '75 ml'), 'Drogerie & Pflege');
+  assert.equal(deriveOfferCategory('Maxi Nutrition Protein Waffle Bar', 'Nahrungsergänzung', '45 g'), 'Snacks & Getränke');
+  assert.equal(inferInventoryCategory('Maxi Nutrition Protein Waffle Bar').category, 'Snacks & Süßes');
+  assert.equal(
+    evaluateOfferExclusion(
+      { product: 'erdbär Freche Freunde Bio Quetschie', unit: '100 g', offerCategory: 'Snacks & Getränke' },
+      { excludedGroups: ['baby'], excludedKeywords: [] }
+    ).excluded,
+    true
+  );
+
+  // Multipurpose brands (Frosch / Palmolive) and pet treats
+  assert.equal(deriveOfferCategory('FROSCH Reiniger Zitrone', 'Drogerie', '750 ml'), 'Haushalt & Reinigung');
+  assert.equal(resolveIngredientIconKey('FROSCH Reiniger Zitrone'), 'household');
+  assert.equal(resolveProductPhotoUrl('FROSCH Reiniger Zitrone'), '/product-photos/detergent_bottle.jpg');
+
+  assert.equal(deriveOfferCategory('Frosch Creme-Seife Aloe Vera', 'Drogerie', '300 ml'), 'Drogerie & Pflege');
+  assert.equal(resolveIngredientIconKey('Frosch Creme-Seife Aloe Vera'), 'drugstore');
+  assert.equal(resolveProductPhotoUrl('Frosch Creme-Seife Aloe Vera'), '/product-photos/shower_gel_bottle.jpg');
+
+  assert.equal(deriveOfferCategory('PALMOLIVE Geschirrspülmittel', 'Drogerie', '500 ml'), 'Haushalt & Reinigung');
+  assert.equal(deriveOfferCategory('Palmolive Duschcreme', 'Drogerie', '250 ml'), 'Drogerie & Pflege');
+
+  for (const pet of [
+    "MILA'S WORLD Herzhafte Häppchen",
+    "Max's World Gourmet Festtags",
+    'Winston Katzen-Leckerlis mit Hähnchen',
+  ]) {
+    assert.equal(deriveOfferCategory(pet, 'Snacks'), 'Technik, Freizeit & Sonstiges', pet);
+    assert.equal(inferInventoryCategory(pet).category, 'Küche & Non-Food', pet);
+    assert.equal(resolveIngredientIconKey(pet), 'pet', pet);
+    assert.equal(resolveAccurateProductPhotoUrl(pet), null, pet);
+  }
+  assert.equal(deriveOfferCategory('CLARKYS Knabbermix', 'Snacks', '250 g'), 'Snacks & Getränke');
+});

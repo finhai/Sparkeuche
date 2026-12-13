@@ -442,5 +442,56 @@ def test_category_separation_guards_and_boundary_matching() -> None:
     assert resolve_ingredient_icon_key("Kamillentee") == "coffee"
 
 
+def test_refined_catalog_disambiguation_and_icons() -> None:
+    from services.offers.base import classify_offer_category, infer_inventory_category
 
+    # Kontextuelle Geräte- vs. Lebensmittel-Klassifikation
+    assert classify_offer_category("MC CAIN Airfryer Frites", "Tiefkühlkost", "600 g") == "Kochen"
+    assert infer_inventory_category("MC CAIN Airfryer Frites")[0] == "Tiefkühl"
+    assert resolve_ingredient_icon_key("MC CAIN Airfryer Frites") == "frozen"
 
+    assert classify_offer_category("Philips Airfryer XL 2000 W", "Küche", "1 Stk.") == "Küche & Wohnen"
+    assert resolve_ingredient_icon_key("Philips Airfryer XL 2000 W") == "kitchenware"
+
+    assert classify_offer_category("Mikrowellen-Popcorn Salzig", "Snacks", "3 x 100 g") == "Snacks & Getränke"
+    assert classify_offer_category("SodaStream Sirup Pepsi Max", "Getränke", "440 ml") == "Snacks & Getränke"
+    assert classify_offer_category("SodaStream CO2-Zylinder", "Küche", "1 Stk.") == "Küche & Wohnen"
+
+    # Pflanzencreme & Kochcreme vs. Zierpflanze
+    assert classify_offer_category("Bellasan Pflanzen Creme", "Kühlung", "500 ml") == "Kochen"
+    assert resolve_ingredient_icon_key("Bellasan Pflanzen Creme") == "oil"
+    assert classify_offer_category("Rama Cremefine zum Kochen", "Milchprodukte", "250 ml") == "Kochen"
+    assert infer_inventory_category("Rama Cremefine zum Kochen")[0] == "Kühlung (Milch/Fleisch/Tofu)"
+    assert classify_offer_category("Gardenline Pflanze", "Garten", "1 Topf") == "Technik, Freizeit & Sonstiges"
+    assert resolve_ingredient_icon_key("Gardenline Pflanze") == "garden"
+
+    # Mehle, Stärken & Gemüsemixe
+    assert classify_offer_category("KÜCHENMEISTER Kartoffelmehl", "Backzutaten", "250 g") == "Kochen"
+    assert infer_inventory_category("KÜCHENMEISTER Kartoffelmehl")[0] == "Trocken & Konserven"
+    assert resolve_ingredient_icon_key("KÜCHENMEISTER Kartoffelmehl") == "flour"
+    assert classify_offer_category("Hornmehl Naturdünger", "Garten", "2,5 kg") == "Technik, Freizeit & Sonstiges"
+    assert resolve_ingredient_icon_key("Hornmehl Naturdünger") == "garden"
+    assert classify_offer_category("K-GOLD EDITION Röschen-Trio", "", "600 g") == "Kochen"
+
+    # Quetschies, Proteinriegel, Mehrzweckmarken & Tierfutter
+    assert classify_offer_category("erdbär Freche Freunde Bio Quetschie", "Drogerie", "100 g") == "Snacks & Getränke"
+    assert classify_offer_category("HiPP Babysanft Pflegecreme", "Drogerie", "75 ml") == "Drogerie & Pflege"
+    assert classify_offer_category("Maxi Nutrition Protein Waffle Bar", "Nahrungsergänzung", "45 g") == "Snacks & Getränke"
+    assert infer_inventory_category("Maxi Nutrition Protein Waffle Bar")[0] == "Snacks & Süßes"
+
+    assert classify_offer_category("FROSCH Reiniger Zitrone", "Drogerie", "750 ml") == "Haushalt & Reinigung"
+    assert resolve_ingredient_icon_key("FROSCH Reiniger Zitrone") == "household"
+    assert classify_offer_category("Frosch Creme-Seife Aloe Vera", "Drogerie", "300 ml") == "Drogerie & Pflege"
+    assert resolve_ingredient_icon_key("Frosch Creme-Seife Aloe Vera") == "drugstore"
+    assert classify_offer_category("PALMOLIVE Geschirrspülmittel", "Drogerie", "500 ml") == "Haushalt & Reinigung"
+    assert classify_offer_category("Palmolive Duschcreme", "Drogerie", "250 ml") == "Drogerie & Pflege"
+
+    for pet in (
+        "MILA'S WORLD Herzhafte Häppchen",
+        "Max's World Gourmet Festtags",
+        "Winston Katzen-Leckerlis mit Hähnchen",
+    ):
+        assert classify_offer_category(pet, "Snacks") == "Technik, Freizeit & Sonstiges"
+        assert infer_inventory_category(pet)[0] == "Küche & Non-Food"
+        assert resolve_ingredient_icon_key(pet) == "pet"
+    assert classify_offer_category("CLARKYS Knabbermix", "Snacks", "250 g") == "Snacks & Getränke"

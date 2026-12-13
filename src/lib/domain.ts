@@ -31,6 +31,7 @@ import {
   REGIONAL_CUISINE_OPTIONS,
 } from './catalogs';
 import {
+  classifyNonFoodOfferCategory,
   classifyOfferWithConfidence,
   deriveOfferCategory,
   DRUGSTORE_CARE_RE,
@@ -40,6 +41,7 @@ import {
   isNonFoodInventoryCategory,
   isNonFoodOfferCategory,
   KITCHEN_CONSUMABLES_RE,
+  PET_SUPPLIES_RE,
   repairOfferCategory,
   TECH_LEISURE_RE,
 } from './categories';
@@ -420,13 +422,13 @@ const CONTAINER_KEYWORDS: Record<KnownPackagingKind, string[]> = {
 const DEFAULT_CONTAINER_RULES: Array<[string[], KnownPackagingKind]> = [
   [['tomatenmark', 'tomato paste', 'wasabi', 'zahnpasta', 'knoblauchpaste', 'ingwerpaste', 'senf', 'remoulade'], 'tube'],
   [['kokosmilch', 'kokosnuss-milch', 'kokosnussmilch', 'kokosnuss milch', 'thunfisch', 'dosentomaten', 'gehackte tomaten', 'stückige tomaten', 'geschälte tomaten', 'polpa', 'pizzatomaten', 'mais', 'kidney'], 'can'],
-  [['tiefkühl', 'tiefkuehl', 'tk-', 'pizza', 'fischstäbchen', 'speiseeis', 'eiscreme', 'joghurt eis', 'joghurteis', 'fruchteis', 'milcheis'], 'frozen'],
-  [['passata', 'passierte tomaten', 'sojasauce', 'sojasoße', 'teriyaki', 'essig', 'balsamico', 'sriracha', 'ketchup', 'bbq sauce', 'sweet chili', 'olivenöl', 'rapsöl', 'sonnenblumenöl', 'sesamöl', 'bratöl', 'cola', 'fanta', 'sprite', 'limo', 'saft', 'wasser', 'sprudel', 'bier', 'wein', 'duschgel', 'shampoo', 'spülung', 'spülmittel', 'waschmittel', 'weichspüler'], 'bottle'],
+  [['tiefkühl', 'tiefkuehl', 'tk-', 'pizza', 'fischstäbchen', 'schlemmerfilet', 'fries', 'frites', 'pommes', 'wedges', 'kroketten', 'rösti', 'kartoffelpuffer', 'kaisergemüse', 'speiseeis', 'eiscreme', 'joghurt eis', 'joghurteis', 'fruchteis', 'milcheis'], 'frozen'],
+  [['passata', 'passierte tomaten', 'sojasauce', 'sojasoße', 'teriyaki', 'essig', 'balsamico', 'sriracha', 'ketchup', 'bbq sauce', 'sweet chili', 'olivenöl', 'rapsöl', 'sonnenblumenöl', 'sesamöl', 'bratöl', 'pflanzencreme', 'pflanzen creme', 'pflanzen-creme', 'bratcreme', 'cola', 'fanta', 'sprite', 'limo', 'saft', 'wasser', 'sprudel', 'bier', 'wein', 'duschgel', 'shampoo', 'spülung', 'spülmittel', 'geschirrspülmittel', 'waschmittel', 'weichspüler', 'allzweckreiniger', 'badreiniger', 'wc-reiniger', 'glasreiniger', 'hygienereiniger', 'duftspüler', 'handseife', 'flüssigseife', 'cremeseife', 'frosch'], 'bottle'],
   [['tomatensauce', 'tomatensoße', 'nudelsauce', 'bolognese', 'sugo', 'marinara', 'arrabbiata', 'erdnussbutter', 'erdnussmus', 'mandelmus', 'tahini', 'pesto', 'honig', 'marmelade', 'konfitüre', 'chiliöl', 'chilioel', 'currypaste', 'paprikapulver', 'gewürz'], 'jar'],
   [['hafermilch', 'haferdrink', 'sojamilch', 'mandelmilch', 'milch', 'eier', 'freilandeier', 'bio-eier', 'spaghetti'], 'carton'],
-  [['frischkäse', 'frischkaese', 'hüttenkäse', 'huettenkaese', 'ricotta', 'mascarpone', 'schmand', 'crème fraîche', 'creme fraiche', 'quark', 'joghurt', 'skyr', 'sahne'], 'cup'],
-  [['butter', 'margarine', 'tofu', 'tempeh', 'käse', 'kaese', 'gouda', 'parmesan', 'mozzarella', 'mözzarelli', 'mozzarelli', 'cheddar', 'feta', 'brot', 'schokolade', 'bacon', 'speck'], 'block'],
-  [['reis', 'basmati', 'jasminreis', 'linse', 'mehl', 'haferflocken', 'zucker', 'müsli', 'penne', 'fusilli', 'rigatoni', 'kartoffel', 'zwiebel', 'chips', 'nachos', 'kaffee', 'kaffeebohnen', 'spülmaschinentabs', 'geschirrspültabs'], 'bag'],
+  [['frischkäse', 'frischkaese', 'hüttenkäse', 'huettenkaese', 'ricotta', 'mascarpone', 'schmand', 'crème fraîche', 'creme fraiche', 'quark', 'joghurt', 'skyr', 'sahne', 'sprühsahne', 'cremefine', 'kochcreme', 'hafersahne', 'sojasahne', 'kokossahne', 'reissahne', 'mandelsahne', 'pflanzensahne'], 'cup'],
+  [['butter', 'margarine', 'pflanzenfett', 'kokosfett', 'frittierfett', 'speisefett', 'palmin', 'biskin', 'alsan', 'rama', 'becel', 'sanella', 'lätta', 'tofu', 'tempeh', 'käse', 'kaese', 'gouda', 'parmesan', 'mozzarella', 'mözzarelli', 'mozzarelli', 'cheddar', 'feta', 'brot', 'schokolade', 'bacon', 'speck'], 'block'],
+  [['reis', 'basmati', 'jasminreis', 'linse', 'mehl', 'kartoffelmehl', 'kartoffelstärke', 'haferflocken', 'zucker', 'müsli', 'penne', 'fusilli', 'rigatoni', 'kartoffel', 'zwiebel', 'chips', 'nachos', 'knabbermix', 'nussmix', 'studentenfutter', 'kaffee', 'kaffeebohnen', 'spülmaschinentabs', 'geschirrspültabs'], 'bag'],
   [['spinat', 'brokkoli', 'paprika', 'karotte', 'möhre', 'moehre', 'knoblauch', 'frühlingszwiebel', 'gurke', 'zucchini', 'champignon', 'pilz', 'cherrytomate', 'rispentomate', 'tomate', 'avocado', 'apfel', 'banane', 'zitrone', 'lachs'], 'fresh'],
 ];
 
@@ -447,20 +449,48 @@ const LIQUID_TOMATO_CONFLICTS = [
 const HOUSEHOLD_ICON_KEYWORDS = [
   'waschmittel',
   'weichspüler',
+  'wäscheduft',
+  'wäscheparfüm',
   'spülmaschinentabs',
   'geschirrspültabs',
+  'spülmaschinen-tabs',
+  'geschirrspül-tabs',
+  'spültabs',
+  'powerballs',
+  'geschirrspülmittel',
   'spülmittel',
+  'spülbalsam',
   'klarspüler',
   'allzweckreiniger',
   'badreiniger',
   'wc-reiniger',
+  'wc-frisch',
+  'wc frisch',
+  'wc-stein',
+  'wc-gel',
+  'wc-einhänger',
+  'klostein',
+  'duftspüler',
+  'duftstempel',
   'glasreiniger',
+  'bodenreiniger',
+  'hygienereiniger',
+  'backofenreiniger',
+  'edelstahlreiniger',
+  'rohrreiniger',
+  'abflussreiniger',
   'entkalker',
   'scheuermilch',
+  'fleckenentferner',
+  'fleckensalz',
+  'fleckenspray',
+  'gallseife',
   'toilettenpapier',
   'klopapier',
   'küchenrolle',
+  'küchentücher',
   'taschentücher',
+  'servietten',
   'müllbeutel',
   'gefrierbeutel',
   'alufolie',
@@ -468,31 +498,90 @@ const HOUSEHOLD_ICON_KEYWORDS = [
   'backpapier',
   'putzschwamm',
   'mikrofasertuch',
+  'swiffer',
+  'bref',
+  'sagrotan',
+  'domestos',
+  'viss',
+  'ajax',
+  'der general',
+  'pril',
+  'fairy',
+  'finish',
+  'somat',
+  'persil',
+  'ariel',
+  'lenor',
+  'vernel',
+  'kuschelweich',
+  'zewa',
+  'tempo',
 ];
 
 const DRUGSTORE_ICON_KEYWORDS = [
+  'gesichtsreiniger',
+  'hautreiniger',
+  'porenreiniger',
+  'reinigungsschaum',
+  'reinigungsmilch',
   'shampoo',
   'haarspülung',
+  'conditioner',
+  'haarkur',
   'duschgel',
   'duschbad',
+  'duschcreme',
+  'cremedusche',
+  'badesalz',
+  'schaumbad',
   'handseife',
   'flüssigseife',
+  'cremeseife',
   'seife',
   'zahnpasta',
   'zahncreme',
   'zahnbürste',
   'mundspülung',
   'deodorant',
+  'deo-roller',
+  'deo-spray',
+  'bodyspray',
   'bodylotion',
+  'bodybutter',
+  'körperbutter',
   'handcreme',
+  'fußcreme',
+  'fußbalsam',
   'gesichtscreme',
+  'tagescreme',
+  'nachtcreme',
+  'pflegecreme',
+  'hautcreme',
+  'wundschutzcreme',
+  'babysanft',
+  'babybad',
+  'babywaschgel',
   'sonnencreme',
   'sonnenmilch',
+  'lippenpflege',
+  'labello',
+  'mizellenwasser',
+  'gesichtsmaske',
+  'tuchmaske',
   'rasierer',
+  'rasierklinge',
+  'rasierschaum',
   'windeln',
+  'pampers',
   'feuchttücher',
   'wattepads',
+  'tampons',
+  'damenbinden',
+  'monatsbinden',
+  'hygienebinden',
+  'slipeinlagen',
   'parfüm',
+  'parfum',
 ];
 
 const NON_BUYABLE_ITEMS = new Set([
@@ -505,49 +594,50 @@ const NON_BUYABLE_ITEMS = new Set([
 ]);
 
 const COMPOUND_ICON_RULES: Array<[string[], string]> = [
+  [['gesichtsreiniger', 'hautreiniger', 'porenreiniger', 'reinigungsschaum', 'reinigungsmilch'], 'drugstore'],
   [HOUSEHOLD_ICON_KEYWORDS, 'household'],
   [DRUGSTORE_ICON_KEYWORDS, 'drugstore'],
-  [['bratpfanne', 'schmorpfanne', 'grillpfanne', 'wokpfanne', 'kochtopf', 'topfset', 'auflaufform', 'backform', 'schneidebrett', 'kochmesser', 'vorratsdose', 'frischhaltedose', 'thermoskanne', 'trinkflasche', 'trinkbecher', 'kaffeebecher', 'thermobecher', 'wasserkocher', 'toaster', 'stabmixer', 'handmixer', 'standmixer', 'airfryer', 'heißluftfritteuse', 'kaffeemaschine', 'teelicht'], 'kitchenware'],
-  [['batterien', 'batterie', 'akku', 'powerbank', 'ladekabel', 'usb-c', 'ladegerät', 'steckdosenleiste', 'glühbirne', 'leuchtmittel', 'led-lampe', 'led-birne', 'kopfhörer', 'werkzeug', 'akkuschrauber', 'bohrer'], 'electronics'],
-  [['katzenfutter', 'katzennahrung', 'katzennassfutter', 'katzenstreu', 'hundefutter', 'hundenahrung', 'hundenassfutter', 'tiernahrung', 'alleinfuttermittel', 'kaustangen', 'knuspertaschen', 'sheba', 'whiskas', 'purina', 'vitakraft', 'felix so gut wie es aussieht', 'felix doppelt lecker', 'cachet', 'romeo', 'dokas'], 'pet'],
+  [['bratpfanne', 'schmorpfanne', 'grillpfanne', 'wokpfanne', 'kochtopf', 'topfset', 'auflaufform', 'backform', 'schneidebrett', 'kochmesser', 'vorratsdose', 'frischhaltedose', 'thermoskanne', 'trinkflasche', 'trinkbecher', 'kaffeebecher', 'thermobecher', 'wasserkocher', 'stabmixer', 'handmixer', 'standmixer', 'kaffeemaschine', 'teelicht', 'tischgrill', 'elektrogrill', 'gasgrill', 'holzkohlegrill', 'kugelgrill'], 'kitchenware'],
+  [['batterien', 'batterie', 'akku', 'powerbank', 'ladekabel', 'usb-c', 'ladegerät', 'steckdosenleiste', 'glühbirne', 'leuchtmittel', 'led-lampe', 'led-birne', 'kopfhörer', 'werkzeug', 'akkuschrauber', 'bohrer', 'sägemehl', 'holzmehl'], 'electronics'],
+  [['katzenfutter', 'katzennahrung', 'katzennassfutter', 'katzenstreu', 'hundefutter', 'hundenahrung', 'hundenassfutter', 'tiernahrung', 'alleinfuttermittel', 'kaustangen', 'knabberstangen', 'knuspertaschen', 'katzenmilch', 'katzengras', 'sheba', 'whiskas', 'purina', 'vitakraft', 'winston', "max's world", 'maxs world', "mila's world", 'milas world', 'gourmet gold', 'gourmet perle', 'gourmet mon petit', 'felix so gut wie es aussieht', 'felix doppelt lecker', 'cachet', 'romeo', 'dokas', 'dreamies', 'cesar', 'pedigree', 'frolic', 'kitekat', 'animonda', 'dein bestes', 'catsan', "biokat's", 'biokats'], 'pet'],
   [['bettwäsche', 'handtuch', 'duschtuch', 'kopfkissen', 'dekokissen', 'wohndecke', 'fleecedecke', 'socken', 't-shirt', 'jacke', 'pullover'], 'textile'],
-  [['blumenerde', 'blumentopf', 'zimmerpflanze', 'topfpflanze', 'weihnachtsstern', 'weihnachtskaktus', 'orchidee', 'christrose', 'gartendünger', 'gießkanne'], 'garden'],
+  [['blumenerde', 'pflanzerde', 'blumentopf', 'zimmerpflanze', 'topfpflanze', 'weihnachtsstern', 'weihnachtskaktus', 'orchidee', 'christrose', 'gartendünger', 'rasendünger', 'gießkanne', 'hornmehl', 'knochenmehl', 'blutmehl', 'urgesteinsmehl', 'steinmehl'], 'garden'],
   [['tomatenmark (dose)', 'tomatenmark dose', 'dose tomatenmark'], 'tomato_can'],
   [['tomatenmark', 'tomato paste', 'dreifach konzentriert', '3-fach konzentriert'], 'tomato_paste'],
   [['dosentomaten', 'gehackte tomaten', 'stückige tomaten', 'geschälte tomaten', 'polpa', 'pizzatomaten'], 'tomato_can'],
   [['tomatensauce', 'tomatensoße', 'nudelsauce', 'bolognese', 'sugo', 'passata', 'passierte tomaten'], 'sauce_pot'],
-  [['chiliöl', 'chilioel', 'knoblauchöl', 'kräuteröl', 'sesamöl', 'olivenöl', 'rapsöl', 'sonnenblumenöl', 'pflanzenöl', 'speiseöl', 'bratöl'], 'oil'],
+  [['chiliöl', 'chilioel', 'knoblauchöl', 'kräuteröl', 'sesamöl', 'olivenöl', 'rapsöl', 'sonnenblumenöl', 'pflanzenöl', 'speiseöl', 'bratöl', 'pflanzencreme', 'pflanzen creme', 'pflanzen-creme', 'bratcreme'], 'oil'],
   [['paprikapulver', 'knoblauchpulver', 'chilipulver', 'chiliflocken', 'currypulver', 'salz', 'pfeffer', 'brühe', 'gewürz'], 'salt'],
-  [['joghurt eis', 'joghurteis', 'fruchteis', 'milcheis', 'speiseeis', 'eiscreme', 'frozen yogurt', 'tk-pizza', 'tiefkühl', 'tk-', 'fischstäbchen', 'pfannengemüse'], 'frozen'],
-  [['frischkäse', 'hüttenkäse', 'ricotta', 'mascarpone', 'schmand', 'crème fraîche', 'creme fraiche', 'quark', 'joghurt', 'skyr', 'sahne'], 'cream_dairy'],
+  [['joghurt eis', 'joghurteis', 'fruchteis', 'milcheis', 'speiseeis', 'eiscreme', 'frozen yogurt', 'tk-pizza', 'tiefkühl', 'tk-', 'fischstäbchen', 'schlemmerfilet', 'pfannengemüse', 'fries', 'frites', 'pommes', 'wedges', 'kartoffelwedges', 'kroketten', 'rösti', 'kartoffelpuffer', 'kaisergemüse', 'rahmspinat'], 'frozen'],
+  [['frischkäse', 'hüttenkäse', 'ricotta', 'mascarpone', 'schmand', 'crème fraîche', 'creme fraiche', 'quark', 'joghurt', 'skyr', 'sahne', 'sprühsahne', 'cremefine', 'kochcreme', 'hafersahne', 'sojasahne', 'kokossahne', 'reissahne', 'mandelsahne', 'pflanzensahne', 'kondensmilch', 'kaffeesahne'], 'cream_dairy'],
+  [['kartoffelmehl', 'kartoffelstärke', 'speisestärke', 'maisstärke', 'weizenstärke', 'reismehl', 'maismehl', 'mandelmehl', 'kokosmehl', 'kichererbsenmehl', 'buchweizenmehl', 'sojamehl', 'roggenmehl', 'dinkelmehl', 'weizenmehl', 'vollkornmehl', 'pizzamehl', 'saucenbinder', 'soßenbinder', 'mehl', 'haferflocken', 'zucker', 'müsli', 'backpulver', 'trockenhefe', 'frischhefe', 'natron'], 'flour'],
   [['nutella', 'nuss-nougat', 'schokocreme', 'haselnusscreme', 'erdnussbutter', 'erdnussmus', 'mandelmus', 'tahini', 'nüsse', 'mandeln', 'cashews', 'walnüsse'], 'nuts'],
   [['sojasauce', 'sojasoße', 'teriyaki', 'essig', 'balsamico', 'sriracha'], 'sauce_bottle'],
   [['wasabi', 'senf', 'mayonnaise', 'mayo', 'remoulade', 'currypaste'], 'tube_condiment'],
   [['ketchup', 'bbq sauce', 'sweet chili'], 'bottle'],
   [['spaghetti', 'penne', 'fusilli', 'rigatoni', 'pasta', 'nudeln', 'ramen', 'udon'], 'pasta'],
   [['basmati', 'jasminreis', 'risotto', 'reis'], 'rice'],
-  [['kartoffelchips', 'chips', 'flips', 'schokolade', 'pralinen', 'keks', 'cookie', 'riegel', 'gummibärchen', 'haribo', 'popcorn', 'grand dessert', 'mousse au chocolat'], 'snack'],
+  [['kartoffelchips', 'chips', 'flips', 'schokolade', 'pralinen', 'keks', 'cookie', 'riegel', 'protein bar', 'protein-bar', 'waffle bar', 'proteinriegel', 'protein pudding', 'knabbermix', 'nussmix', 'studentenfutter', 'quetschie', 'quetschies', 'quetschbeutel', 'freche freunde', 'gummibärchen', 'haribo', 'popcorn', 'cracker', 'reiscracker', 'reiswaffeln', 'pringles', 'tuc', 'grand dessert', 'mousse au chocolat'], 'snack'],
   [['cola', 'fanta', 'sprite', 'limonade', 'orangensaft', 'apfelsaft', 'schorle', 'radler', 'prosecco', 'eistee', 'mineralwasser'], 'drink'],
-  [['kartoffel', 'süßkartoffel', 'pommes', 'gnocchi'], 'potato'],
+  [['kartoffel', 'süßkartoffel', 'gnocchi'], 'potato'],
   [['tomate', 'cherrytomate', 'rispentomate'], 'tomato'],
   [['zwiebel', 'schalotte', 'frühlingszwiebel', 'lauch', 'porree'], 'onion'],
   [['knoblauch'], 'garlic'],
   [['paprika', 'chili', 'peperoni'], 'pepper'],
   [['karotte', 'möhre'], 'carrot'],
   [['gurke', 'zucchini'], 'cucumber'],
-  [['brokkoli', 'blumenkohl', 'spinat', 'salat', 'rucola', 'pak choi', 'kohl', 'petersilie', 'schnittlauch', 'basilikum', 'koriander', 'dill', 'rosmarin', 'thymian'], 'greens'],
+  [['brokkoli', 'blumenkohl', 'röschen', 'gemüsemix', 'gemüsetrio', 'spinat', 'salat', 'rucola', 'pak choi', 'kohl', 'petersilie', 'schnittlauch', 'basilikum', 'koriander', 'dill', 'rosmarin', 'thymian'], 'greens'],
   [['champignon', 'shiitake', 'pilz'], 'mushroom'],
   [['apfel', 'birne', 'banane', 'avocado', 'zitrone', 'limette', 'limone', 'orange', 'beeren', 'erdbeer', 'weintraube', 'traube'], 'fruit'],
   [['hafermilch', 'haferdrink', 'sojamilch', 'mandelmilch', 'milch', 'kokosmilch', 'kokosnuss-milch', 'kokosnussmilch'], 'milk'],
   [['gouda', 'mozzarella', 'mözzarelli', 'mozzarelli', 'parmesan', 'cheddar', 'feta', 'emmental', 'käse'], 'cheese'],
-  [['butter', 'margarine'], 'butter'],
+  [['butter', 'margarine', 'pflanzenfett', 'kokosfett', 'frittierfett', 'speisefett', 'palmin', 'biskin', 'alsan', 'rama', 'becel', 'sanella', 'lätta'], 'butter'],
   [['freilandeier', 'bio-eier', 'eier', 'ei'], 'egg'],
   [['tofu', 'tempeh', 'seitan'], 'tofu'],
   [['hähnchen', 'pute', 'hackfleisch', 'rind', 'schwein', 'wurst', 'schinken', 'speck', 'bacon', 'salami'], 'meat'],
   [['lachs', 'thunfisch', 'fisch', 'garnele', 'forelle'], 'fish'],
   [['brot', 'toast', 'brötchen', 'semmel', 'baguette', 'wrap', 'tortilla', 'brezel'], 'bread'],
   [['linse', 'kichererbse', 'bohne', 'kidney', 'mais', 'erbse'], 'legumes'],
-  [['mehl', 'haferflocken', 'zucker', 'müsli', 'backpulver'], 'flour'],
   [['kaffee', 'espresso', 'cappuccino', 'kaffeebohnen', 'kräutertee', 'grüntee', 'schwarztee', 'kamillentee', 'früchtetee', 'pfefferminztee', 'tee', 'matcha'], 'coffee'],
 ];
 
@@ -633,7 +723,7 @@ const LIGHTING_BIRNE_CONTEXT_RE =
   /(?:\bbirne\b.*\b(?:led|watt|lumen|volt|lampe|licht|e27|e14|gu10|dimmbar|fassung|sockel)\b|\b(?:led|watt|lumen|volt|lampe|licht|e27|e14|gu10|dimmbar|fassung|sockel)\b.*\bbirne\b|\b\d+(?:[.,]\d+)?\s*w\b.*\b(?:led|birne|lampe|licht|e27|e14|gu10)\b)/i;
 
 const DRUGSTORE_PET_NONFOOD_RE =
-  /\b(?:katzenfutter|katzennahrung|katzennassfutter|katzenstreu|hundefutter|hundenahrung|hundenassfutter|hundesnack|tiernahrung|alleinfuttermittel|shampoo|duschgel|waschmittel|megaperls|weichsp[üu]ler|kuschelweich|sp[üu]lmaschinentabs|sp[üu]lmaschinencaps|geschirrsp[üu]ltabs|wc[-\s]?reiniger|wc[-\s]?frisch|rohrreiniger|entkalker|scheuermilch|lufterfrischer|deodorant|bodyspray|deo[-\s]?roll|zahnpasta|zahncreme|windeln|tampons|binden|rasierklingen|haarfarbe)\b/i;
+  /\b(?:katzenfutter|katzennahrung|katzennassfutter|katzenstreu|hundefutter|hundenahrung|hundenassfutter|hundesnack|tiernahrung|alleinfuttermittel|shampoo|duschgel|waschmittel|megaperls|weichsp[üu]ler|kuschelweich|sp[üu]lmaschinentabs|sp[üu]lmaschinencaps|geschirrsp[üu]ltabs|wc[-\s]?reiniger|wc[-\s]?frisch|rohrreiniger|entkalker|scheuermilch|lufterfrischer|deodorant|bodyspray|deo[-\s]?roll|zahnpasta|zahncreme|windeln|tampons|damenbinden|monatsbinden|hygienebinden|always\s+ultra|rasierklingen|haarfarbe)\b/i;
 
 export function isNonFoodLightingOrHardwareText(text: string): boolean {
   const s = (text || '').trim();
@@ -701,10 +791,34 @@ export function sanitizeProductName(rawName: string): string {
 }
 
 export function resolveIngredientIconKey(name: string): string {
-  const low = sanitizeProductName(name).toLowerCase();
+  const clean = sanitizeProductName(name);
+  const low = clean.toLowerCase();
   if (!low) return 'pantry_generic';
   if (low.includes('tomatenmark') && /\b(dose|tin|konserve)\b/.test(low)) {
     return 'tomato_can';
+  }
+  const nonFoodCategory = classifyNonFoodOfferCategory(clean);
+  if (nonFoodCategory === 'Technik, Freizeit & Sonstiges') {
+    if (PET_SUPPLIES_RE.test(clean)) return 'pet';
+    if (/(?:bettwäsche|handtuch|duschtuch|kopfkissen|dekokissen|wohndecke|fleecedecke|socken|t-shirt|jacke|pullover|jeans|pyjama|schuhe|hausschuhe|leggings)/i.test(low)) {
+      return 'textile';
+    }
+    if (/(?:blumenerde|pflanzerde|blumentopf|zimmerpflanze|topfpflanze|weihnachtsstern|weihnachtskaktus|orchidee|christrose|gartendünger|rasendünger|gießkanne|hornmehl|knochenmehl|blutmehl|urgesteinsmehl|steinmehl|pflanze)/i.test(low)) {
+      return 'garden';
+    }
+    return 'electronics';
+  }
+  if (nonFoodCategory === 'Haushalt & Reinigung') {
+    return 'household';
+  }
+  if (nonFoodCategory === 'Drogerie & Pflege') {
+    return 'drugstore';
+  }
+  if (nonFoodCategory === 'Küche & Wohnen') {
+    if (/(?:bettwäsche|handtuch|duschtuch|kopfkissen|dekokissen|wohndecke|fleecedecke)/i.test(low)) {
+      return 'textile';
+    }
+    return 'kitchenware';
   }
   for (const [keywords, key] of COMPOUND_ICON_RULES) {
     for (const kw of keywords) {
@@ -955,7 +1069,60 @@ export function resolveProductPhotoUrl(
     explicitPackaging && explicitPackaging !== 'auto' ? explicitPackaging : '';
   const detectedExplicit = detectContainerKind(combined, false);
   const pkg = explicitKind || detectedExplicit || detectContainerKind(combined, true);
-  const key = iconKey || resolveIngredientIconKey(name || '');
+  const computedKey = resolveIngredientIconKey(name || '');
+  const key =
+    !iconKey ||
+    iconKey === 'pantry_generic' ||
+    (computedKey !== 'pantry_generic' &&
+      (computedKey === 'pet' ||
+        computedKey === 'household' ||
+        computedKey === 'drugstore' ||
+        computedKey === 'garden' ||
+        computedKey === 'textile' ||
+        computedKey === 'electronics' ||
+        computedKey === 'frozen' ||
+        computedKey === 'flour' ||
+        iconKey === 'kitchenware'))
+      ? computedKey
+      : iconKey;
+
+  // 0. Non-Food strikt vor Lebensmitteln abfangen (damit z. B. "Winston Hähnchen" kein Fleisch-Foto zeigt)
+  if (key === 'household') {
+    if (
+      combined.includes('spülmaschinentabs') ||
+      combined.includes('geschirrspültabs') ||
+      combined.includes('spülmaschinen-tabs') ||
+      combined.includes('geschirrspül-tabs') ||
+      combined.includes('spültabs') ||
+      combined.includes('powerballs') ||
+      /\btabs\b/.test(combined)
+    ) {
+      return photoPath('dish_tabs_box');
+    }
+    if (
+      combined.includes('toilettenpapier') ||
+      combined.includes('klopapier') ||
+      combined.includes('küchenrolle') ||
+      combined.includes('küchentücher') ||
+      combined.includes('taschentücher') ||
+      combined.includes('servietten')
+    ) {
+      return photoPath('paper_rolls');
+    }
+    return photoPath('detergent_bottle');
+  }
+  if (key === 'drugstore') {
+    return photoPath('shower_gel_bottle');
+  }
+  if (key === 'kitchenware') {
+    return photoPath('frying_pan');
+  }
+  if (key === 'electronics') {
+    return photoPath('batteries_pack');
+  }
+  if (key === 'pet' || key === 'garden' || key === 'textile') {
+    return photoPath('generic_jar');
+  }
 
   // 1. Tomatenprodukte strikt nach Verpackungsart unterscheiden
   if (combined.includes('tomatenmark') || combined.includes('tomato paste')) {
@@ -1080,7 +1247,13 @@ export function resolveProductPhotoUrl(
     combined.includes('kichererbse') ||
     combined.includes('bohne') ||
     combined.includes('kidney') ||
-    combined.includes('mais') ||
+    (combined.includes('mais') &&
+      !combined.includes('maisstärke') &&
+      !combined.includes('maismehl') &&
+      !combined.includes('maisgrieß') &&
+      !combined.includes('maiswaffel') &&
+      !combined.includes('maiskringel') &&
+      !combined.includes('maisstangen')) ||
     combined.includes('erbse') ||
     combined.includes('edamame') ||
     key === 'legumes'
@@ -1149,9 +1322,20 @@ export function resolveProductPhotoUrl(
     combined.includes('joghurt eis') ||
     combined.includes('joghurteis') ||
     combined.includes('fruchteis') ||
-    combined.includes('milcheis')
+    combined.includes('milcheis') ||
+    combined.includes('fries') ||
+    combined.includes('frites') ||
+    combined.includes('pommes')
   ) {
     return photoPath('frozen_box');
+  }
+  if (
+    combined.includes('pflanzencreme') ||
+    combined.includes('pflanzen creme') ||
+    combined.includes('pflanzen-creme') ||
+    combined.includes('bratcreme')
+  ) {
+    return photoPath('olive_oil_bottle');
   }
   if (combined.includes('frischkäse') || combined.includes('frischkaese') || combined.includes('philadelphia') || combined.includes('exquisa') || combined.includes('mascarpone') || combined.includes('ricotta')) {
     return photoPath('cream_cheese_cup');
@@ -1162,6 +1346,8 @@ export function resolveProductPhotoUrl(
     combined.includes('skyr') ||
     combined.includes('schmand') ||
     combined.includes('sahne') ||
+    combined.includes('cremefine') ||
+    combined.includes('kochcreme') ||
     combined.includes('crème fraîche') ||
     combined.includes('creme fraiche') ||
     key === 'cream_dairy'
@@ -1209,6 +1395,23 @@ export function resolveProductPhotoUrl(
   if (key === 'tube_condiment' || combined.includes('senf') || combined.includes('wasabi') || combined.includes('meerrettich')) {
     return photoPath('mustard_tube');
   }
+  if (combined.includes('haferflocken') || combined.includes('müsli') || combined.includes('porridge') || combined.includes('granola') || combined.includes('dinkelflocken') || combined.includes('cornflakes')) {
+    return photoPath('oats_bag');
+  }
+  if (
+    key === 'flour' ||
+    combined.includes('mehl') ||
+    combined.includes('zucker') ||
+    combined.includes('stärke') ||
+    combined.includes('grieß') ||
+    combined.includes('couscous') ||
+    combined.includes('bulgur') ||
+    combined.includes('quinoa') ||
+    combined.includes('saucenbinder') ||
+    combined.includes('soßenbinder')
+  ) {
+    return photoPath('flour_bag');
+  }
   if (
     combined.includes('nutella') ||
     combined.includes('nuss-nougat') ||
@@ -1237,19 +1440,20 @@ export function resolveProductPhotoUrl(
   if (combined.includes('tortilla') || combined.includes('wrap') || combined.includes('dürüm') || combined.includes('fladenbrot') || combined.includes('naan') || combined.includes('pita') || combined.includes('reispapier')) {
     return photoPath('tortilla_wraps_pack');
   }
-  if (combined.includes('haferflocken') || combined.includes('müsli') || combined.includes('porridge') || combined.includes('granola') || combined.includes('dinkelflocken') || combined.includes('cornflakes')) {
-    return photoPath('oats_bag');
-  }
   if (key === 'rice' || combined.includes('reis') || combined.includes('basmati') || combined.includes('jasmin') || combined.includes('risotto') || combined.includes('sushi')) {
     return photoPath('rice_bag');
-  }
-  if (key === 'flour' || combined.includes('mehl') || combined.includes('zucker') || combined.includes('stärke') || combined.includes('grieß') || combined.includes('couscous') || combined.includes('bulgur') || combined.includes('quinoa')) {
-    return photoPath('flour_bag');
   }
   if (
     key === 'butter' ||
     combined.includes('butter') ||
     combined.includes('margarine') ||
+    combined.includes('pflanzenfett') ||
+    combined.includes('kokosfett') ||
+    combined.includes('frittierfett') ||
+    combined.includes('speisefett') ||
+    combined.includes('palmin') ||
+    combined.includes('biskin') ||
+    combined.includes('alsan') ||
     combined.includes('sanella') ||
     combined.includes('rama') ||
     combined.includes('becel') ||
@@ -2707,7 +2911,7 @@ export const OFFER_EXCLUSION_PRESETS: readonly OfferExclusionPreset[] = [
     key: 'baby',
     label: 'Baby & Kleinkind',
     shortLabel: 'Kein Babybedarf',
-    examples: 'Windeln, Feuchttücher, Babybrei, Folgemilch',
+    examples: 'Windeln, Feuchttücher, Babybrei, Quetschies, Folgemilch',
     keywords: [
       'windeln',
       'windel',
@@ -2716,11 +2920,20 @@ export const OFFER_EXCLUSION_PRESETS: readonly OfferExclusionPreset[] = [
       'babynahrung',
       'babybrei',
       'babypflege',
+      'babysanft',
+      'babybad',
+      'babywaschgel',
+      'stilleinlagen',
       'folgemilch',
       'anfangsmilch',
       'pre-nahrung',
       'schnuller',
       'quetschie',
+      'quetschies',
+      'quetschbeutel',
+      'freche freunde',
+      'erdbär',
+      'alete',
       'wundschutzcreme',
       'hipp ',
       'bebivita',

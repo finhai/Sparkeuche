@@ -371,6 +371,20 @@ function validatePreviewStoreUrl(raw: string): string {
   return parsed.toString();
 }
 
+function repairCachedOffer(offer: WeeklyOffer): WeeklyOffer {
+  const repairedCategory = repairOfferCategory(offer);
+  const freshIconKey = resolveIngredientIconKey(offer.product);
+  const nextIconKey =
+    freshIconKey !== offer.iconKey &&
+    (freshIconKey !== 'pantry_generic' || offer.iconKey === 'kitchenware' || !offer.iconKey)
+      ? freshIconKey
+      : offer.iconKey;
+  if (repairedCategory === offer.offerCategory && nextIconKey === offer.iconKey) {
+    return offer;
+  }
+  return { ...offer, offerCategory: repairedCategory, iconKey: nextIconKey };
+}
+
 function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
   const mergedStores =
     Array.isArray(incoming.preferences?.selectedStores) && incoming.preferences.selectedStores.length > 0
@@ -406,10 +420,9 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
   const cleanedInventory = Array.isArray(incoming.inventory)
     ? incoming.inventory.map((it) => repairInventoryItem(it))
     : base.inventory.map((it) => repairInventoryItem(it));
-  const mergedOffers = (Array.isArray(incoming.offers) ? incoming.offers : base.offers).map((offer) => {
-    const repaired = repairOfferCategory(offer);
-    return repaired === offer.offerCategory ? offer : { ...offer, offerCategory: repaired };
-  });
+  const mergedOffers = (Array.isArray(incoming.offers) ? incoming.offers : base.offers).map((offer) =>
+    repairCachedOffer(offer)
+  );
   const normalizedMealPlan = normalizeLegacyMealPlan(incoming.mealPlan ?? base.mealPlan) ?? base.mealPlan;
   const mergedPreferences: AppState['preferences'] = {
     ...base.preferences,
@@ -1694,15 +1707,18 @@ export default function App() {
     setState((prev) => {
       const nextInbox = prev.inbox.filter((e) => e.id !== preparedEntry.id);
       if (preparedEntry.scanType === 'flyer') {
-        const addedOffers = preparedEntry.offers.map((o, idx) => ({
-          ...o,
-          id: `off-${Date.now()}-${idx}`,
-          offerCategory: repairOfferCategory({
-            product: o.product,
-            offerCategory: o.offerCategory,
-            unit: o.unit,
-          }),
-        }));
+        const addedOffers = preparedEntry.offers.map((o, idx) =>
+          repairCachedOffer({
+            ...o,
+            id: `off-${Date.now()}-${idx}`,
+            offerCategory: repairOfferCategory({
+              product: o.product,
+              offerCategory: o.offerCategory,
+              unit: o.unit,
+              note: o.note,
+            }),
+          })
+        );
         return { ...prev, inbox: nextInbox, offers: [...addedOffers, ...prev.offers] };
       }
 
@@ -4073,10 +4089,7 @@ export default function App() {
         ...res.report,
         storeReports: mergedReports.length > 0 ? mergedReports : res.report.storeReports,
       };
-      const repairedIncomingOffers = res.offers.map((offer) => {
-        const repaired = repairOfferCategory(offer);
-        return repaired === offer.offerCategory ? offer : { ...offer, offerCategory: repaired };
-      });
+      const repairedIncomingOffers = res.offers.map((offer) => repairCachedOffer(offer));
       return {
         ...prev,
         offers: [...repairedIncomingOffers, ...kept],

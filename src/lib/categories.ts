@@ -109,8 +109,33 @@ export const PET_SUPPLIES_RE = buildBoundaryRegex([
   'winston katze',
   'winston katzen',
   'winston hund',
+  'winston',
   "max & mila",
   "max & mila's world",
+  "max's world",
+  'maxs world',
+  "mila's world",
+  'milas world',
+  'gourmet mon petit',
+  "gourmet nature's creations",
+  'gourmet revelations',
+  'gourmet a la carte',
+  'catsan',
+  "biokat's",
+  'biokats',
+  'thomas katzenstreu',
+  'fit+fun',
+  'fit + fun',
+  'premiere katzenstreu',
+  'knabberstangen',
+  'katzenmilch',
+  'katzengras',
+  'nagerstreu',
+  'kleintierstreu',
+  'vogelsand',
+  'hundebiscuit',
+  'hundekuchen',
+  'welpenfutter',
   'kitekat',
   'cesar',
   'frolic',
@@ -174,6 +199,67 @@ const GARDEN_SUBSTRATE_GUARD_RE = buildBoundaryRegex([
   'anzuchterde',
   'dünger',
   'flüssigdünger',
+  'hornmehl',
+  'knochenmehl',
+  'blutmehl',
+  'urgesteinsmehl',
+  'steinmehl',
+]);
+
+// Eindeutige Zierpflanzen-, Schnittblumen- & Gartenzubehör-Begriffe (ohne nacktes "pflanze"/"pflanzen")
+const ORNAMENTAL_FLOWER_SPECIFIC_RE = buildBoundaryRegex([
+  'weihnachtsstern',
+  'princettia',
+  'weihnachtskaktus',
+  'schmetterlingsorchidee',
+  'orchidee',
+  'phalaenopsis',
+  'christrose',
+  'amaryllis',
+  'hyazinthe',
+  'hyazinthen',
+  'flamingoblume',
+  'anthurie',
+  'alpenveilchen',
+  'cyclamen',
+  'kalanchoe',
+  'picea',
+  'picea-bäumchen',
+  'zuckerhutfichte',
+  'nordmanntanne',
+  'topftanne',
+  'weihnachtsbaum',
+  'christbaum',
+  'adventskranz',
+  'türkranz',
+  'blumenstrauß',
+  'rosenstrauß',
+  'tulpenstrauß',
+  'schnittblumen',
+  'blumenzwiebeln',
+  'blumenerde',
+  'pflanzerde',
+  'blumentopf',
+  'pflanztopf',
+  'blumenkasten',
+  'zimmerpflanze',
+  'topfpflanze',
+  'grünpflanze',
+  'sukkulente',
+  'kakteen',
+  'kaktus',
+  'rasensamen',
+  'rasendünger',
+  'gartendünger',
+  'dünger',
+  'gießkanne',
+  'gartenschlauch',
+  'gartenschere',
+  'hornmehl',
+  'knochenmehl',
+  'blutmehl',
+  'urgesteinsmehl',
+  'steinmehl',
 ]);
 
 // Zierpflanzen & Floristik (Technik, Freizeit & Sonstiges — NICHT Kochen)
@@ -227,6 +313,11 @@ export const ORNAMENTAL_PLANTS_RE = buildBoundaryRegex([
   'gießkanne',
   'gartenschlauch',
   'gartenschere',
+  'hornmehl',
+  'knochenmehl',
+  'blutmehl',
+  'urgesteinsmehl',
+  'steinmehl',
 ]);
 
 const KAKTUSFEIGE_GUARD_RE = buildBoundaryRegex(['kaktusfeige', 'kaktusfeigen']);
@@ -254,6 +345,10 @@ export const HOUSEHOLD_CLEANING_RE = buildBoundaryRegex([
   '~wäscheparfüm',
   'fleckensalz',
   'fleckenentferner',
+  '~fleckenentferner',
+  'fleckenspray',
+  'fleckenbürste',
+  'flecken-bürste',
   'wäschebleiche',
   'farbfangtücher',
   'schmutzfangtücher',
@@ -263,13 +358,16 @@ export const HOUSEHOLD_CLEANING_RE = buildBoundaryRegex([
   'spülmaschinencaps',
   'geschirrspültabs',
   'geschirrspülcaps',
+  'spülmaschinen-tabs',
+  'geschirrspül-tabs',
+  'powerballs',
   'spültabs',
   'spülmaschinenpulver',
   'spülmaschinengel',
   'spülmaschinensalz',
   'maschinenpfleger',
-  'spülmittel',
-  'handspülmittel',
+  '~spülmittel',
+  'spülbalsam',
   'klarspüler',
   'allzweckreiniger',
   'badreiniger',
@@ -279,8 +377,12 @@ export const HOUSEHOLD_CLEANING_RE = buildBoundaryRegex([
   'wc-gel',
   'wc frisch',
   'wc-frisch',
+  'wc-einhänger',
+  'klostein',
   'duftspüler',
   '~duftspüler',
+  'duftstempel',
+  'wc-duftstempel',
   'kraft-aktiv-duftspüler',
   'glasreiniger',
   'bodenreiniger',
@@ -293,6 +395,7 @@ export const HOUSEHOLD_CLEANING_RE = buildBoundaryRegex([
   'fettlöser',
   'putzmittel',
   'entkalker',
+  '~entkalker',
   'scheuermilch',
   'rohrreiniger',
   'abflussreiniger',
@@ -306,6 +409,11 @@ export const HOUSEHOLD_CLEANING_RE = buildBoundaryRegex([
   'küchenrolle',
   'küchentücher',
   'zewa',
+  'tempo',
+  'softis',
+  'regina',
+  'kokett',
+  'alouette',
   'taschentücher',
   'servietten',
   'müllbeutel',
@@ -352,6 +460,15 @@ export const HOUSEHOLD_CLEANING_RE = buildBoundaryRegex([
   'finish',
   'somat',
   'pril',
+  'fairy',
+  'viss',
+  'ajax',
+  'der general',
+  'domestos',
+  'swirl',
+  'vanish',
+  'sil 1-für-alles',
+  'sil flecken',
   'frosch',
   'lenor',
   'vernel',
@@ -365,6 +482,81 @@ export const HOUSEHOLD_CLEANING_RE = buildBoundaryRegex([
   'formil',
   'calgon',
   'dr. beckmann',
+]);
+
+// Eindeutige Haushalts-Produktbegriffe (ohne Mehrzweck-Marken wie "Frosch", die auch Cremeseife herstellen)
+const HOUSEHOLD_EXPLICIT_PRODUCT_RE = buildBoundaryRegex([
+  'waschmittel',
+  '~waschmittel',
+  'waschkapseln',
+  'waschcaps',
+  '~megaperls',
+  'weichspüler',
+  '~weichspüler',
+  'wäscheduft',
+  '~wäscheparfüm',
+  'wäscheparfüm',
+  'fleckensalz',
+  '~fleckenentferner',
+  'fleckenspray',
+  'fleckenbürste',
+  'flecken-bürste',
+  'wäschebleiche',
+  'farbfangtücher',
+  'schmutzfangtücher',
+  'gallseife',
+  'spülmaschinentabs',
+  'spülmaschinencaps',
+  'geschirrspültabs',
+  'geschirrspülcaps',
+  'spülmaschinen-tabs',
+  'geschirrspül-tabs',
+  'powerballs',
+  'spültabs',
+  'spülmaschinenpulver',
+  'spülmaschinengel',
+  'spülmaschinensalz',
+  'maschinenpfleger',
+  '~spülmittel',
+  'spülbalsam',
+  'klarspüler',
+  '~reiniger',
+  'wc-stein',
+  'wc-gel',
+  'wc frisch',
+  'wc-frisch',
+  'wc-einhänger',
+  'klostein',
+  '~duftspüler',
+  'duftstempel',
+  'wc-duftstempel',
+  'fettlöser',
+  'putzmittel',
+  '~entkalker',
+  'scheuermilch',
+  'schimmelentferner',
+  'möbelpolitur',
+  'desinfektionsmittel',
+  'desinfektionsspray',
+  'toilettenpapier',
+  'klopapier',
+  'küchenrolle',
+  'küchentücher',
+  'taschentücher',
+  'servietten',
+  'müllbeutel',
+  'mülltüten',
+  'biomüllbeutel',
+  'putzschwamm',
+  'topfschwamm',
+  'mikrofasertuch',
+  'mikrofasertücher',
+  'reinigungstücher',
+  'bodenwischtücher',
+  'raumerfrischer',
+  '~lufterfrischer',
+  'raumduft',
+  'raumspray',
 ]);
 
 // Küchenfolien, Backpapier, Gefrierbeutel & Filter: im Angebots-Tab unter "Haushalt & Reinigung",
@@ -434,6 +626,7 @@ export const DRUGSTORE_CARE_RE = buildBoundaryRegex([
   'bodymilk',
   'handcreme',
   'fußcreme',
+  'fußbalsam',
   'gesichtscreme',
   'tagescreme',
   'nachtcreme',
@@ -441,6 +634,8 @@ export const DRUGSTORE_CARE_RE = buildBoundaryRegex([
   'feuchtigkeitscreme',
   'körpercreme',
   'bodycreme',
+  'bodybutter',
+  'körperbutter',
   'sonnencreme',
   'sonnenmilch',
   'sonnenspray',
@@ -449,6 +644,11 @@ export const DRUGSTORE_CARE_RE = buildBoundaryRegex([
   'pflegecreme',
   'wundschutzcreme',
   'babycreme',
+  'babysanft',
+  'babybad',
+  'babywaschgel',
+  'pflegetücher',
+  'stilleinlagen',
   'nivea creme',
   'körperöl',
   'massageöl',
@@ -458,9 +658,19 @@ export const DRUGSTORE_CARE_RE = buildBoundaryRegex([
   'abschminkmilch',
   'gesichtswasser',
   'mizellenwasser',
+  'gesichtsreiniger',
+  'hautreiniger',
+  'porenreiniger',
+  'reinigungsschaum',
+  'waschlotion',
+  'intimwaschlotion',
   'waschgel',
   'gesichtspeeling',
+  'peeling',
   'gesichtsmaske',
+  'tuchmaske',
+  'feuchtigkeitsmaske',
+  'augenpads',
   'glow serum',
   'peptide glow serum',
   'hyaluron',
@@ -483,6 +693,7 @@ export const DRUGSTORE_CARE_RE = buildBoundaryRegex([
   'interdentalbürsten',
   'haftcreme',
   'rasierer',
+  'rasierklinge',
   'rasierklingen',
   'rasierschaum',
   'rasiergel',
@@ -497,9 +708,18 @@ export const DRUGSTORE_CARE_RE = buildBoundaryRegex([
   'wattepads',
   'wattestäbchen',
   'tampons',
-  'binden',
   'damenbinden',
+  'monatsbinden',
+  'hygienebinden',
+  'hygiene-binden',
   'slipeinlagen',
+  'always ultra',
+  'always discreet',
+  'always binden',
+  'camelia',
+  'jessa',
+  'facelle',
+  'carefree',
   'kondome',
   'gleitgel',
   'actigel',
@@ -513,6 +733,7 @@ export const DRUGSTORE_CARE_RE = buildBoundaryRegex([
   'händedesinfektion',
   'desinfektionsgel',
   'parfüm',
+  'parfum',
   'eau de toilette',
   'eau de parfum',
   'duftset',
@@ -562,7 +783,9 @@ export const DRUGSTORE_CARE_RE = buildBoundaryRegex([
   'tangle teezer',
   'invisibobble',
   'cremedusche',
+  'cremebad',
   'duschschaum',
+  'körperspray',
   'haarschneider',
   'bartschneider',
   'g.bellini',
@@ -675,17 +898,10 @@ export const KITCHEN_HOME_RE = buildBoundaryRegex([
   'filterkartuschen',
   'brita',
   'maxtra',
-  'sodastream',
   'co2-zylinder',
   'tauschzylinder',
   'wärmflasche',
   'wasserkocher',
-  'toaster',
-  'sandwichtoaster',
-  'kontaktgrill',
-  'waffeleisen',
-  'reiskocher',
-  'eierkocher',
   'stabmixer',
   'handmixer',
   'standmixer',
@@ -694,18 +910,21 @@ export const KITCHEN_HOME_RE = buildBoundaryRegex([
   'zerkleinerer',
   'smoothie-maker',
   'küchenmaschine',
-  'airfryer',
-  'heißluftfritteuse',
-  'fritteuse',
   'kaffeemaschine',
   'kaffeevollautomat',
   'siebträgermaschine',
   'kapselmaschine',
   'milchaufschäumer',
   'kaffeemühle',
-  'mikrowelle',
   'vakuumierer',
   'küchenwaage',
+  'tischgrill',
+  'elektrogrill',
+  'gasgrill',
+  'holzkohlegrill',
+  'kugelgrill',
+  'raclette-grill',
+  'raclette grill',
   'bettwäsche',
   'spannbettlaken',
   'bettdecke',
@@ -750,6 +969,81 @@ export const KITCHEN_HOME_RE = buildBoundaryRegex([
   'aufbewahrungsbox',
   'aufbewahrungskorb',
   'kleiderbügel',
+]);
+
+// Geräte-Schlagwörter, die auch als Zubereitungshinweis auf Lebensmitteln vorkommen (z. B. "Airfryer Frites", "Mikrowellen-Popcorn")
+const APPLIANCE_PREP_WORD_RE = buildBoundaryRegex([
+  'airfryer',
+  'air-fryer',
+  'heißluftfritteuse',
+  'fritteuse',
+  'mikrowelle',
+  'mikrowellen',
+  'toaster',
+  'sandwichtoaster',
+  'sandwichmaker',
+  'kontaktgrill',
+  'waffeleisen',
+  'reiskocher',
+  'eierkocher',
+]);
+const APPLIANCE_HARDWARE_HINT_RE = buildBoundaryRegex([
+  'watt',
+  'fassungsvermögen',
+  'korb',
+  'korbvolumen',
+  'timer',
+  'display',
+  'temperatur',
+  'antihaft',
+  'edelstahl',
+  'gehäuse',
+  'küchengerät',
+  'elektrogerät',
+  'haushaltsgerät',
+  'leistungsstufen',
+  'ninja',
+  'philips',
+  'tefal',
+  'silvercrest',
+  'ambiano',
+  'severin',
+  'russell hobbs',
+  'cosori',
+  'clatronic',
+  'mediashop',
+  'kitchenaid',
+  'bosch',
+  'kenwood',
+  'braun',
+  'krups',
+  'wmf',
+  'emerio',
+  'tristar',
+  'princess',
+  'medion',
+  'klarstein',
+  'gourmetmaxx',
+  'unold',
+  'rommelsbacher',
+  'delonghi',
+]);
+const APPLIANCE_WATT_SPEC_RE = /\b\d{2,4}\s*w(?:att)?\b/i;
+
+// SodaStream: Wassersprudler/Flaschen sind Küche & Wohnen, aber "SodaStream Sirup" ist Snacks & Getränke
+const BARE_SODASTREAM_RE = /(?:^|[^a-zäöüß0-9])sodastream(?=$|[^a-zäöüß0-9])/i;
+const SODASTREAM_DRINK_HINT_RE = buildBoundaryRegex([
+  'sirup',
+  'geschmack',
+  'konzentrat',
+  'pepsi',
+  'mirinda',
+  '7up',
+  'cola',
+  'orange',
+  'zitrone',
+  'limette',
+  'holunder',
 ]);
 
 // Kontextuelle Pfannen-Prüfung (z. B. "Aluguss-Pfanne 28 cm", aber NICHT "Gemüsepfanne 450 g")
@@ -799,9 +1093,29 @@ function isCookwareTeapot(text: string): boolean {
   return false;
 }
 
+function isKitchenApplianceHardware(text: string): boolean {
+  if (!APPLIANCE_PREP_WORD_RE.test(text)) return false;
+  if (APPLIANCE_HARDWARE_HINT_RE.test(text) || APPLIANCE_WATT_SPEC_RE.test(text)) return true;
+  if (hasAnyRecognizedFoodSignal(text) || /\b\d+(?:[.,]\d+)?\s*(?:g|kg|ml)\b/i.test(text)) {
+    return false;
+  }
+  return true;
+}
+
+function isSodaStreamHardware(text: string): boolean {
+  if (!BARE_SODASTREAM_RE.test(text)) return false;
+  return !SODASTREAM_DRINK_HINT_RE.test(text);
+}
+
 export function isKitchenHomeNonFoodText(text: string): boolean {
   const norm = normalizeClassifyText(text);
-  return KITCHEN_HOME_RE.test(norm) || isCookwarePan(norm) || isCookwareTeapot(norm);
+  return (
+    KITCHEN_HOME_RE.test(norm) ||
+    isCookwarePan(norm) ||
+    isCookwareTeapot(norm) ||
+    isKitchenApplianceHardware(norm) ||
+    isSodaStreamHardware(norm)
+  );
 }
 
 export const TECH_LEISURE_RE = buildBoundaryRegex([
@@ -965,6 +1279,8 @@ export const TECH_LEISURE_RE = buildBoundaryRegex([
   'fortissima',
   'wolle',
   'haarklammer',
+  'sägemehl',
+  'holzmehl',
 ]);
 
 // ---------------------------------------------------------------------------
@@ -1202,18 +1518,45 @@ const OFFER_SNACK_RE = buildBoundaryRegex([
   'salzgebäck',
   'knabber',
   'knabbermix',
+  '~knabbermix',
+  'knabber-mix',
+  'nussmix',
+  'nuss-mix',
+  'nuss-frucht-mix',
+  'knabberbox',
+  'knabberspaß',
+  'snackmix',
+  'snack-mix',
+  'partymix',
+  'party-mix',
   'popcorn',
   'cracker',
+  'reiscracker',
+  'reiswaffeln',
+  'maiswaffeln',
   'cheez-it',
+  'tuc',
+  'pringles',
+  'funny-frisch',
+  'chio',
+  'lorenz',
+  'crunchips',
+  'erdnusslocken',
+  'zwiebelringe',
   'nic nac',
   "nic nac's",
+  'nicnacs',
   'pretzel',
+  'kokoschips',
+  'bananenchips',
+  'apfelchips',
   'schokolade',
   '~schokolade',
   'vollmilchschokolade',
   'zartbitterschokolade',
   'schoko',
   'schokoriegel',
+  'schoko-riegel',
   'schokokissen',
   'zimtkissen',
   'schokobons',
@@ -1221,6 +1564,9 @@ const OFFER_SNACK_RE = buildBoundaryRegex([
   'vanillepudding',
   'pudding',
   '~pudding',
+  'protein pudding',
+  'high protein pudding',
+  'protein mousse',
   'grand dessert',
   'mousse au chocolat',
   'mousse',
@@ -1263,6 +1609,54 @@ const OFFER_SNACK_RE = buildBoundaryRegex([
   'protein powder',
   'proteinpulver',
   'protein duo',
+  'protein bar',
+  'protein bars',
+  'protein-bar',
+  'waffle bar',
+  'protein waffle',
+  'waffle',
+  'waffles',
+  'waffel',
+  'snack bar',
+  'energy bar',
+  'oat bar',
+  'nut bar',
+  'cereal bar',
+  'granola bar',
+  'designer bar',
+  'protein crisp',
+  'protein shake',
+  'protein drink',
+  'proteinriegel',
+  'protein-riegel',
+  'eiweißriegel',
+  'energieriegel',
+  'haferriegel',
+  'nussriegel',
+  'fruchtriegel',
+  'knusperriegel',
+  'maxinutrition',
+  'maxi nutrition',
+  'more nutrition',
+  'barebells',
+  'esn designer',
+  'esn protein',
+  'corny',
+  'powerbar',
+  'clif bar',
+  'quetschie',
+  'quetschies',
+  'quetschbeutel',
+  'fruchtmus',
+  'obstmus',
+  'freche freunde',
+  'erdbär',
+  'hirsekringel',
+  'maiskringel',
+  'maisstangen',
+  'babykeks',
+  'babykekse',
+  'kinderkeks',
   'keks',
   'kekse',
   '~kekse',
@@ -1283,7 +1677,6 @@ const OFFER_SNACK_RE = buildBoundaryRegex([
   'kaugummi',
   'riegel',
   'müsliriegel',
-  'proteinriegel',
   'marshmallow',
   'studentenfutter',
   'eis am stiel',
@@ -1322,12 +1715,28 @@ export const FOOD_DAIRY_GUARD_RE = buildBoundaryRegex([
   'buttermilch',
   'fruchtbuttermilch',
   'schlagsahne',
+  'sprühsahne',
   'sahne',
   'crème fraîche',
   'creme fraiche',
   'creme vega',
   'creme cuisine',
   'kochcreme',
+  'pflanzencreme',
+  'pflanzen creme',
+  'pflanzen-creme',
+  'cremefine',
+  'rama cremefine',
+  'bratcreme',
+  'schlagcreme',
+  'hafersahne',
+  'sojasahne',
+  'kokossahne',
+  'reissahne',
+  'mandelsahne',
+  'pflanzensahne',
+  'kondensmilch',
+  'kaffeesahne',
   'saure sahne',
   'mascarpone',
   'ricotta',
@@ -1346,6 +1755,18 @@ export const FOOD_DAIRY_GUARD_RE = buildBoundaryRegex([
   '~butter',
   'kerrygold',
   'margarine',
+  'pflanzenmargarine',
+  'pflanzenfett',
+  'kokosfett',
+  'frittierfett',
+  'speisefett',
+  'rama',
+  'becel',
+  'sanella',
+  'lätta',
+  'alsan',
+  'palmin',
+  'biskin',
   'käse',
   '~käse',
   'gouda',
@@ -1400,10 +1821,34 @@ const INVENTORY_FROZEN_RE = buildBoundaryRegex([
   'sorbet',
   'fischstäbchen',
   'backfisch',
+  'schlemmerfilet',
   'pommes',
   'pommes frites',
   'frites',
+  'fries',
+  'french fries',
+  'curly fries',
+  'sweet potato fries',
+  'steakhouse fries',
+  'crinkle fries',
+  'süßkartoffel-pommes',
+  'airfryer frites',
+  'airfryer pommes',
+  'backofen-pommes',
+  'backofen pommes',
   'kroketten',
+  'wedges',
+  'kartoffelwedges',
+  'potato wedges',
+  'country potatoes',
+  'kartoffelecken',
+  'kartoffelspalten',
+  'rösti',
+  'kartoffelrösti',
+  'kartoffelpuffer',
+  'reibekuchen',
+  'hash browns',
+  'herzoginkartoffeln',
   'beeren-mix tk',
   'beerenmix tk',
   'spinat tk',
@@ -1414,6 +1859,10 @@ const INVENTORY_FROZEN_RE = buildBoundaryRegex([
   'naturgemüse',
   'königsgemüse',
   'rahm-königsgemüse',
+  'kaisergemüse',
+  'leipziger allerlei',
+  'rahm-gemüse',
+  'rahmgemüse',
   'gemüsepfanne',
   'asiapfanne',
   'gyoza',
@@ -1565,6 +2014,12 @@ const INVENTORY_PANTRY_DRY_RE = buildBoundaryRegex([
   'speiseöl',
   'butterschmalz',
   'ghee',
+  'pflanzenfett',
+  'kokosfett',
+  'frittierfett',
+  'speisefett',
+  'palmin',
+  'biskin',
   'paprikapulver',
   'knoblauchpulver',
   'zwiebelpulver',
@@ -1576,7 +2031,16 @@ const INVENTORY_PANTRY_DRY_RE = buildBoundaryRegex([
   'vanillezucker',
   'vanilleextrakt',
   'trockenhefe',
+  'frischhefe',
+  'hefe',
+  'natron',
+  'backnatron',
   'gelierzucker',
+  'tortenguss',
+  'gelatine',
+  'agar-agar',
+  'saucenbinder',
+  'soßenbinder',
   'chiliflocken',
   'gewürz',
   'gewürze',
@@ -1635,8 +2099,27 @@ const INVENTORY_PANTRY_DRY_RE = buildBoundaryRegex([
   'weizenmehl',
   'dinkelmehl',
   'vollkornmehl',
+  'roggenmehl',
+  'kartoffelmehl',
+  'hafermehl',
+  'reismehl',
+  'maismehl',
+  'mandelmehl',
+  'kokosmehl',
+  'kichererbsenmehl',
+  'buchweizenmehl',
+  'lupinenmehl',
+  'sojamehl',
+  'pizzamehl',
+  'spätzlemehl',
+  'johannisbrotkernmehl',
+  'guarkernmehl',
   'speisestärke',
   'maisstärke',
+  'kartoffelstärke',
+  'weizenstärke',
+  'tapiokastärke',
+  'tapioka',
   'haferflocken',
   'dinkelflocken',
   'müsli',
@@ -1648,11 +2131,14 @@ const INVENTORY_PANTRY_DRY_RE = buildBoundaryRegex([
   'quinoa',
   'polenta',
   'grieß',
+  'maisgrieß',
   'paniermehl',
   'semmelbrösel',
   'zucker',
   'puderzucker',
   'brauner zucker',
+  'kuvertüre',
+  'schokotropfen',
   'linsen',
   'rote linsen',
   'belugalinsen',
@@ -1713,6 +2199,21 @@ const INVENTORY_PANTRY_DRY_RE = buildBoundaryRegex([
   'tomatensaft',
   'weissweinessig',
   'kochwein',
+  'babybrei',
+  'babynahrung',
+  'babygläschen',
+  'gemüsebrei',
+  'abendbrei',
+  'milchbrei',
+  'folgemilch',
+  'anfangsmilch',
+  'pre-nahrung',
+  'kindermilch',
+  'bebivita',
+  'alete',
+  'holle',
+  'milupa',
+  'aptamil',
 ]);
 
 const INVENTORY_CHILLED_RE = buildBoundaryRegex([
@@ -1748,9 +2249,24 @@ const INVENTORY_CHILLED_RE = buildBoundaryRegex([
   'skyr',
   'sahne',
   'schlagsahne',
+  'sprühsahne',
   'kochcreme',
   'creme cuisine',
   'creme vega',
+  'pflanzencreme',
+  'pflanzen creme',
+  'pflanzen-creme',
+  'cremefine',
+  'rama cremefine',
+  'bratcreme',
+  'schlagcreme',
+  'hafersahne',
+  'sojasahne',
+  'kokossahne',
+  'reissahne',
+  'mandelsahne',
+  'pflanzensahne',
+  'kaffeesahne',
   'crème fraîche',
   'creme fraiche',
   'schmand',
@@ -1762,6 +2278,12 @@ const INVENTORY_CHILLED_RE = buildBoundaryRegex([
   'trüffelbutter',
   'kerrygold',
   'margarine',
+  'pflanzenmargarine',
+  'rama',
+  'becel',
+  'sanella',
+  'lätta',
+  'alsan',
   'streichfett',
   'griebenschmalz',
   'gänseschmalz',
@@ -2040,6 +2562,17 @@ const INVENTORY_FRESH_RE = buildBoundaryRegex([
   'brokkoli',
   'broccoli',
   'blumenkohl',
+  'röschen',
+  'röschen-trio',
+  'blumenkohlröschen',
+  'brokkoliröschen',
+  'gemüsetrio',
+  'gemüse-trio',
+  'gemüsemix',
+  'gemüse-mix',
+  'gemüsemischung',
+  'ofengemüse',
+  'grillgemüse',
   'romanesco',
   'rosenkohl',
   'weißkohl',
@@ -2230,6 +2763,13 @@ function isOrnamentalPlantText(text: string): boolean {
   if (!ORNAMENTAL_PLANTS_RE.test(norm)) return false;
   if (KAKTUSFEIGE_GUARD_RE.test(norm)) return false;
   if (CULINARY_HERB_RE.test(norm) && !GARDEN_SUBSTRATE_GUARD_RE.test(norm)) return false;
+  if (
+    !GARDEN_SUBSTRATE_GUARD_RE.test(norm) &&
+    !ORNAMENTAL_FLOWER_SPECIFIC_RE.test(norm) &&
+    hasAnyRecognizedFoodSignal(norm)
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -2263,19 +2803,26 @@ export function classifyNonFoodOfferCategory(text: string): OfferCategory | null
   if (PET_SUPPLIES_RE.test(norm)) {
     return 'Technik, Freizeit & Sonstiges';
   }
-  // 2. Haushalt & Reinigung + Küchenverbrauchsmaterial
-  if (HOUSEHOLD_CLEANING_RE.test(norm) || KITCHEN_CONSUMABLES_RE.test(norm)) {
+  // 2. Haushalt & Reinigung vs. Drogerie & Pflege (Mehrzweck-Marken wie "Frosch" geben bei Cremeseife/Duschgel Drogerie Vorrang)
+  const isHousehold = HOUSEHOLD_CLEANING_RE.test(norm) || KITCHEN_CONSUMABLES_RE.test(norm);
+  const isDrugstore =
+    DRUGSTORE_CARE_RE.test(norm) &&
+    !(/\bnahrungsergänzung\b/i.test(norm) && (isSnackOrDessertText(norm) || FOOD_DAIRY_GUARD_RE.test(norm)));
+  if (isHousehold) {
+    if (isDrugstore && !HOUSEHOLD_EXPLICIT_PRODUCT_RE.test(norm) && !KITCHEN_CONSUMABLES_RE.test(norm)) {
+      return 'Drogerie & Pflege';
+    }
     return 'Haushalt & Reinigung';
   }
   // 3. Drogerie & Pflege
-  if (DRUGSTORE_CARE_RE.test(norm)) {
+  if (isDrugstore) {
     return 'Drogerie & Pflege';
   }
   // 4. Küche & Wohnen
   if (isKitchenHomeNonFoodText(norm)) {
     return 'Küche & Wohnen';
   }
-  // 5. Zierpflanzen (nach Küchenkräuter-Guard) sowie Technik, Freizeit, Feuerwerk, Textil
+  // 5. Zierpflanzen (nach Küchenkräuter- & Pflanzenlebensmittel-Guard) sowie Technik, Freizeit, Feuerwerk, Textil
   if (isOrnamentalPlantText(norm) || TECH_LEISURE_RE.test(norm)) {
     return 'Technik, Freizeit & Sonstiges';
   }
@@ -2382,7 +2929,7 @@ function classifyRawCategorySegment(
 
   // Getränke, Süßwaren, Snacks (nur wenn kein explizites Koch-/Frische-Signal erkannt wurde)
   if (
-    /\b(?:snacks\s*&\s*getränke|snacks\s*&\s*getraenke|snacks|knabbereien|salzgebäck|chips|süßwaren|süßigkeiten|schokoladen|schokolade|schokoaufstrich|kekse|fruchtgummi|kaffee|tee|softdrinks|wasser|bier|wein|rotweine|weissweine|weißweine|roséweine|sekt|champagner|cava|liköre|wodka|cocktails|spirituosen|alkohol|eis|speiseeis|desserts|getränke|getraenke)\b/i.test(
+    /\b(?:snacks\s*&\s*getränke|snacks\s*&\s*getraenke|snacks|knabbereien|knabberartikel|salzgebäck|chips|nussmix|studentenfutter|proteinriegel|protein-riegel|süßwaren|süßigkeiten|schokoladen|schokolade|schokoaufstrich|kekse|fruchtgummi|kaffee|tee|softdrinks|wasser|bier|wein|rotweine|weissweine|weißweine|roséweine|sekt|champagner|cava|liköre|wodka|cocktails|spirituosen|alkohol|eis|speiseeis|desserts|getränke|getraenke)\b/i.test(
       low
     )
   ) {
@@ -2391,7 +2938,7 @@ function classifyRawCategorySegment(
 
   // Explizite Lebensmittel-/Koch-Blattkategorien (Marktguru / REWE / KaufDA-Leaf)
   if (
-    /\b(?:käse|hartkäse|weichkäse|schnittkäse|joghurt|milch|butter|eier|wurst|würste|schinken|salami|fleisch|rindfleisch|schweinefleisch|geflügel|wildfleisch|hackfleisch|mariniertes\s+fleisch|tiefkühlfleisch|tiefkühlgerichte|frischfisch|räucherfisch|meeresfrüchte|fischkonserven|gemüsekonserven|obst|gemüse|beeren|melonen|zitrusfrüchte|exotische\s+früchte|trockenobst|paprika|tomaten|salate\s+und\s+blattgemüse|wurzelgemüse|zwiebeln\s+und\s+knoblauch|nudeln|eier-teigwaren|teigwaren|reis|mehl|backzubehör|fonds|soßen|hollandaise|pesto|dips|salatdressing|essig\s+und\s+balsamico|öle\s+und\s+fette|gewürzmischungen|salz|honig|marmeladen|herzhafte\s+aufstriche|brot|antipasti|babynahrung|instantgerichte|kartoffelgerichte|nüsse)\b/i.test(
+    /\b(?:käse|hartkäse|weichkäse|schnittkäse|joghurt|milch|butter|margarine|speisefette|eier|wurst|würste|schinken|salami|fleisch|rindfleisch|schweinefleisch|geflügel|wildfleisch|hackfleisch|mariniertes\s+fleisch|tiefkühlfleisch|tiefkühlgerichte|tiefkühlkost|tiefkühlprodukte|tiefkühlgemüse|pommes|frischfisch|räucherfisch|meeresfrüchte|fischkonserven|gemüsekonserven|konserven|fertiggerichte|suppen|saucen|obst|gemüse|küchenkräuter|beeren|melonen|zitrusfrüchte|exotische\s+früchte|trockenobst|paprika|tomaten|salate\s+und\s+blattgemüse|wurzelgemüse|zwiebeln\s+und\s+knoblauch|nudeln|eier-teigwaren|teigwaren|reis|mehl|mehle|stärken|getreide|backzutaten|backzubehör|fonds|soßen|hollandaise|pesto|dips|salatdressing|essig|essig\s+und\s+balsamico|öle\s+und\s+fette|gewürzmischungen|salz|honig|marmeladen|herzhafte\s+aufstriche|brot|antipasti|babynahrung|instantgerichte|kartoffelgerichte|nüsse)\b/i.test(
       low
     )
   ) {
@@ -2498,7 +3045,7 @@ const VALID_OFFER_CATEGORIES = new Set<OfferCategory>([
 ]);
 
 export function repairOfferCategory(
-  offer: { product: string; offerCategory: OfferCategory; unit?: string }
+  offer: { product: string; offerCategory: OfferCategory; unit?: string; note?: string }
 ): OfferCategory {
   const { category: derived, confident } = classifyOfferWithConfidence(offer.product, '', offer.unit || '');
   if (!VALID_OFFER_CATEGORIES.has(offer.offerCategory)) {
@@ -2510,6 +3057,23 @@ export function repairOfferCategory(
   // Eindeutige Fehlzuordnungen in ALLEN Kategorien automatisch heilen
   if (confident) {
     return derived;
+  }
+  // Falls Produktname + Einheit generisch sind (z. B. "Röschen-Trio" + Notiz "Blumenkohl, Brokkoli"),
+  // Notiz nur als sicheren Food-Retter nutzen (niemals für Non-Food-Werbephrasen)
+  const noteNorm = normalizeClassifyText(offer.note || '');
+  if (
+    noteNorm &&
+    !isKitchenHomeNonFoodText(noteNorm) &&
+    !DRUGSTORE_CARE_RE.test(noteNorm) &&
+    !HOUSEHOLD_CLEANING_RE.test(noteNorm) &&
+    !PET_SUPPLIES_RE.test(noteNorm)
+  ) {
+    if (hasAnyRecognizedFoodSignal(noteNorm) || isCulinaryHerbFoodText(noteNorm)) {
+      if (isSnackOrDessertText(noteNorm) && !FOOD_DAIRY_GUARD_RE.test(noteNorm) && !INVENTORY_FRESH_RE.test(noteNorm)) {
+        return 'Snacks & Getränke';
+      }
+      return 'Kochen';
+    }
   }
   // Schutz für alte Becher-Milchprodukte aus Prospekt-Kategorie "Küche & Wohnen"
   const looksLikeCupFoodUnit =
