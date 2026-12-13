@@ -27,7 +27,8 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isVerifiedUser() && request.auth.token.email == 'someone.faule@gmail.com';
+      return isVerifiedUser()
+        && request.auth.token.email in ['ledges.tahr382@eagereverest.com', 'someone.faule@gmail.com'];
     }
 
     function isGroupMember(groupId) {

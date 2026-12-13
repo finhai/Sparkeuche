@@ -4865,7 +4865,20 @@ export const MobileView: React.FC<MobileViewProps> = ({
                             <button
                               type="button"
                               disabled={mobileOffersFetching}
-                              onClick={() => void onFetchWeeklyOffers(single)}
+                              onClick={async () => {
+                                setMobileOffersFetching(true);
+                                setMobileOfferHint('');
+                                try {
+                                  const rep = await onFetchWeeklyOffers(single);
+                                  setMobileOfferHint(
+                                    rep ? `${rep.total} Angebote für ${single} geladen.` : `${single} aktualisiert.`
+                                  );
+                                } catch (err) {
+                                  setMobileOfferHint(err instanceof Error ? err.message : 'Abruf fehlgeschlagen.');
+                                } finally {
+                                  setMobileOffersFetching(false);
+                                }
+                              }}
                               className="min-h-[38px] px-3 rounded-lg bg-[#6D214F] text-xs font-semibold text-[#F5EFF3]"
                             >
                               {single} abrufen

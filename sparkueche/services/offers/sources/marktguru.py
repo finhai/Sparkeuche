@@ -383,7 +383,16 @@ def _normalize_marktguru_item(
             return None
     brand_obj = raw.get("brand")
     prod_obj = raw.get("product")
-    brand = str(brand_obj.get("name") or "").strip() if isinstance(brand_obj, dict) else ""
+    raw_brand = str(brand_obj.get("name") or "").strip() if isinstance(brand_obj, dict) else ""
+    brand = (
+        ""
+        if re.fullmatch(
+            r"(?:thisisnobrand\d*|nobrand\d*|no\s*brand|ohne\s*marke|keine\s*marke|unbekannt)",
+            raw_brand,
+            re.IGNORECASE,
+        )
+        else raw_brand
+    )
     prod_name = str(prod_obj.get("name") or "").strip() if isinstance(prod_obj, dict) else ""
     desc = str(raw.get("description") or "").strip()
     base_title = prod_name or desc
@@ -411,11 +420,14 @@ def _normalize_marktguru_item(
     else:
         unit = unit_short or str(raw.get("volume") or "").strip()
     categories = raw.get("categories") or []
-    raw_cat = (
-        str(categories[0].get("name") or "")
-        if (categories and isinstance(categories[0], dict))
-        else ""
-    )
+    cat_names = [
+        str(c.get("name") or "").strip()
+        for c in categories
+        if isinstance(c, dict) and str(c.get("name") or "").strip()
+    ]
+    if desc and re.search(r"\b(?:alleinfuttermittel|ergänzungsfuttermittel)\b", desc, re.IGNORECASE):
+        cat_names.append("Alleinfuttermittel")
+    raw_cat = " > ".join(cat_names)
     valid_dates = raw.get("validityDates") or []
     first_date = valid_dates[0] if (valid_dates and isinstance(valid_dates[0], dict)) else {}
     valid_from = str(first_date.get("from") or "")[:10]

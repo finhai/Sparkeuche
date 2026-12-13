@@ -312,6 +312,57 @@ export const OffersTab: React.FC<OffersTabProps> = ({
   const [visibleLimit, setVisibleLimit] = useState(OFFERS_PAGE_SIZE);
   const fetchAbortRef = useRef<AbortController | null>(null);
 
+  const handleRunOfferFetch = async (targetStore: string) => {
+    if (!onFetchWeeklyOffers) return;
+    const ctrl = new AbortController();
+    fetchAbortRef.current = ctrl;
+    setFetching(true);
+    setAddedHintTone('ok');
+    setAddedHint('Lade aktuelle Wochenangebote …');
+    try {
+      const report = await onFetchWeeklyOffers(targetStore, {
+        onProgress: (msg) => setAddedHint(msg),
+        signal: ctrl.signal,
+      });
+      if (report) {
+        const errCount = report.errors?.length ?? 0;
+        const noteCount =
+          report.storeReports?.filter((r) => r.savedCount === 0 && !r.error).length ?? 0;
+        if (report.total > 0 && errCount === 0 && noteCount === 0) {
+          setAddedHintTone('ok');
+          setAddedHint(`Wochenangebote aktualisiert: ${report.total} Angebote für ${report.week_key} geladen.`);
+        } else if (report.total > 0 && errCount === 0) {
+          setAddedHintTone('ok');
+          setAddedHint(
+            `Wochenangebote aktualisiert: ${report.total} Angebote geladen (${noteCount} Markt${noteCount === 1 ? '' : 'e'} ohne Online-Feed — Details im Bericht).`
+          );
+        } else if (report.total > 0) {
+          setAddedHintTone('warn');
+          setAddedHint(
+            `Wochenangebote aktualisiert: ${report.total} Angebote geladen (${errCount} Hinweise im Abrufbericht).`
+          );
+          setShowFetchReport(true);
+        } else {
+          setAddedHintTone('warn');
+          const firstErr = report.errors?.[0] ? ` (${report.errors[0]})` : '';
+          setAddedHint(`Abruf abgeschlossen, aber 0 Angebote gefunden${firstErr}.`);
+          setShowFetchReport(true);
+        }
+      } else {
+        setAddedHintTone('ok');
+        setAddedHint('Wochenangebote wurden aktualisiert.');
+      }
+    } catch (err) {
+      setAddedHintTone('warn');
+      setAddedHint(err instanceof Error ? err.message : 'Abruf fehlgeschlagen.');
+    } finally {
+      if (fetchAbortRef.current === ctrl) {
+        fetchAbortRef.current = null;
+      }
+      setFetching(false);
+    }
+  };
+
   useEffect(() => {
     setVisibleLimit(OFFERS_PAGE_SIZE);
   }, [
@@ -724,55 +775,7 @@ export const OffersTab: React.FC<OffersTabProps> = ({
             <button
               type="button"
               disabled={fetching}
-              onClick={async () => {
-                const ctrl = new AbortController();
-                fetchAbortRef.current = ctrl;
-                setFetching(true);
-                setAddedHintTone('ok');
-                setAddedHint('Lade aktuelle Wochenangebote …');
-                try {
-                  const report = await onFetchWeeklyOffers(storeFilter, {
-                    onProgress: (msg) => setAddedHint(msg),
-                    signal: ctrl.signal,
-                  });
-                  if (report) {
-                    const errCount = report.errors?.length ?? 0;
-                    const noteCount =
-                      report.storeReports?.filter((r) => r.savedCount === 0 && !r.error).length ?? 0;
-                    if (report.total > 0 && errCount === 0 && noteCount === 0) {
-                      setAddedHintTone('ok');
-                      setAddedHint(`Wochenangebote aktualisiert: ${report.total} Angebote für ${report.week_key} geladen.`);
-                    } else if (report.total > 0 && errCount === 0) {
-                      setAddedHintTone('ok');
-                      setAddedHint(
-                        `Wochenangebote aktualisiert: ${report.total} Angebote geladen (${noteCount} Markt${noteCount === 1 ? '' : 'e'} ohne Online-Feed — Details im Bericht).`
-                      );
-                    } else if (report.total > 0) {
-                      setAddedHintTone('warn');
-                      setAddedHint(
-                        `Wochenangebote aktualisiert: ${report.total} Angebote geladen (${errCount} Hinweise im Abrufbericht).`
-                      );
-                      setShowFetchReport(true);
-                    } else {
-                      setAddedHintTone('warn');
-                      const firstErr = report.errors?.[0] ? ` (${report.errors[0]})` : '';
-                      setAddedHint(`Abruf abgeschlossen, aber 0 Angebote gefunden${firstErr}.`);
-                      setShowFetchReport(true);
-                    }
-                  } else {
-                    setAddedHintTone('ok');
-                    setAddedHint('Wochenangebote wurden aktualisiert.');
-                  }
-                } catch (err) {
-                  setAddedHintTone('warn');
-                  setAddedHint(err instanceof Error ? err.message : 'Abruf fehlgeschlagen.');
-                } finally {
-                  if (fetchAbortRef.current === ctrl) {
-                    fetchAbortRef.current = null;
-                  }
-                  setFetching(false);
-                }
-              }}
+              onClick={() => void handleRunOfferFetch(storeFilter)}
               className="h-9 px-3.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-60 text-xs font-semibold text-[#F5EFF3]"
             >
               {fetching ? 'Lade Angebote …' : storeFilter === 'Alle' ? 'Alle abrufen' : `${storeFilter} abrufen`}
@@ -1874,7 +1877,7 @@ export const OffersTab: React.FC<OffersTabProps> = ({
                   <button
                     type="button"
                     disabled={fetching}
-                    onClick={() => void onFetchWeeklyOffers(singleStore)}
+                    onClick={() => void handleRunOfferFetch(singleStore)}
                     className="h-8 px-3 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-medium text-[#F5EFF3] cursor-pointer"
                   >
                     {singleStore} jetzt abrufen

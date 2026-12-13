@@ -279,7 +279,12 @@ export function normalizeMarktguruOffer(
 ): Omit<WeeklyOffer, 'id'> | null {
   const brandObj = raw.brand && typeof raw.brand === 'object' ? (raw.brand as Record<string, unknown>) : null;
   const prodObj = raw.product && typeof raw.product === 'object' ? (raw.product as Record<string, unknown>) : null;
-  const brand = String(brandObj?.name || '').trim();
+  const rawBrand = String(brandObj?.name || '').trim();
+  const brand = /^(?:thisisnobrand\d*|nobrand\d*|no\s*brand|ohne\s*marke|keine\s*marke|unbekannt)$/i.test(
+    rawBrand
+  )
+    ? ''
+    : rawBrand;
   const prodName = String(prodObj?.name || '').trim();
   const desc = String(raw.description || '').trim();
   const baseTitle = prodName || desc;
@@ -339,10 +344,13 @@ export function normalizeMarktguruOffer(
   }
 
   const categories = Array.isArray(raw.categories) ? raw.categories : [];
-  const rawCat =
-    categories[0] && typeof categories[0] === 'object'
-      ? String((categories[0] as Record<string, unknown>).name || '')
-      : '';
+  const catNames = categories
+    .map((c) => (c && typeof c === 'object' ? String((c as Record<string, unknown>).name || '').trim() : ''))
+    .filter(Boolean);
+  if (/\b(?:alleinfuttermittel|ergänzungsfuttermittel)\b/i.test(desc)) {
+    catNames.push('Alleinfuttermittel');
+  }
+  const rawCat = catNames.join(' > ');
 
   let imageUrl = '';
   let hasExplicitZeroImages = false;

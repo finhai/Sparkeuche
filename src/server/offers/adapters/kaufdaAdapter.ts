@@ -367,7 +367,7 @@ async function getFallbackBrochuresFromStorePage(
   return [];
 }
 
-function parseKaufdaOfferNode(
+export function parseKaufdaOfferNode(
   node: Record<string, unknown>,
   store: string,
   weekKey: string
@@ -458,9 +458,9 @@ function parseKaufdaOfferNode(
 
     const catPaths = Array.isArray(prod.categoryPaths) ? prod.categoryPaths : [];
     const rawCat = catPaths
-      .map((c) => (c && typeof c === 'object' ? String((c as Record<string, unknown>).name || '') : ''))
+      .map((c) => (c && typeof c === 'object' ? String((c as Record<string, unknown>).name || '').trim() : ''))
       .filter(Boolean)
-      .join(' ');
+      .join(' > ');
 
     const discPct = computeDiscountPercent(price, originalPrice) || sharedDiscountPct;
     const saleLabel = discPct >= 5 ? `-${discPct}%` : undefined;

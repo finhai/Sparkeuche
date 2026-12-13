@@ -193,7 +193,18 @@ async function runAdaptersForStore(ctx: OfferAdapterContext): Promise<{
   truncated: boolean;
 }> {
   const matchingAdapters = getRegisteredOfferAdapters().filter((adapter) => adapter.supports(ctx));
-  const settled = await Promise.all(matchingAdapters.map((adapter) => adapter.fetch(ctx)));
+  const settled = await Promise.all(
+    matchingAdapters.map((adapter) =>
+      adapter.fetch(ctx).catch((err): AdapterFetchResult => ({
+        sourceId: adapter.id,
+        sourceLabel: adapter.label,
+        status: 'unreachable',
+        offers: [],
+        pagesFetched: 0,
+        reason: err instanceof Error ? err.message : 'Angebotsquelle derzeit nicht erreichbar.',
+      }))
+    )
+  );
 
   const results: AdapterFetchResult[] = [];
   const rawOffers: Omit<WeeklyOffer, 'id'>[] = [];

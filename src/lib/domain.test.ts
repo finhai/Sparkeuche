@@ -1141,6 +1141,91 @@ test('clearDeviceCaches and measureDeviceStorageKb track and purge localStorage 
   }
 });
 
+test('culinary herbs stay in cooking/fresh while ornamental plants and pet food stay in Technik, Freizeit & Sonstiges', () => {
+  // Culinary herbs must resist KaufDA/Marktguru Garten/Pflanzen tags and heal cached non-food offers
+  assert.equal(
+    deriveOfferCategory('REWE Beste Wahl Petersilie', 'Heimwerken und Garten > Gartenpflanzen > Pflanzen > Kräuter', '40-g-Pckg.'),
+    'Kochen'
+  );
+  assert.equal(
+    deriveOfferCategory('REWE Beste Wahl Schnittlauch', 'Garten > Pflanzen', '25-g-Pckg.'),
+    'Kochen'
+  );
+  assert.equal(deriveOfferCategory('Basilikum XL', 'Pflanzen', 'im Topf'), 'Kochen');
+  assert.equal(
+    repairOfferCategory({
+      product: 'REWE Beste Wahl Petersilie',
+      unit: 'Ursprung: siehe Etikett 40-g-Pckg.',
+      offerCategory: 'Technik, Freizeit & Sonstiges',
+    }),
+    'Kochen'
+  );
+  assert.equal(
+    repairOfferCategory({
+      product: 'REWE Beste Wahl Schnittlauch',
+      unit: 'Ursprung: siehe Etikett 25-g-Pckg.',
+      offerCategory: 'Technik, Freizeit & Sonstiges',
+    }),
+    'Kochen'
+  );
+  assert.equal(inferInventoryCategory('REWE Beste Wahl Petersilie').category, 'Frisch & Gemüse');
+  assert.equal(inferInventoryCategory('REWE Beste Wahl Schnittlauch').category, 'Frisch & Gemüse');
 
+  // Ornamental plants go to Technik, Freizeit & Sonstiges (except edible Kaktusfeige)
+  for (const plant of ['Weihnachtsstern', 'Weihnachtskaktus', 'Schmetterlingsorchidee', 'Christrose']) {
+    assert.equal(deriveOfferCategory(plant, 'Pflanzen'), 'Technik, Freizeit & Sonstiges', plant);
+    assert.equal(inferInventoryCategory(plant).category, 'Küche & Non-Food', plant);
+  }
+  assert.equal(deriveOfferCategory('Kaktusfeige', 'Obst & Gemüse'), 'Kochen');
+  assert.equal(inferInventoryCategory('Kaktusfeige').category, 'Frisch & Gemüse');
 
+  // Pet food takes strict precedence over embedded meat/fish/gourmet words
+  for (const pet of [
+    'Sheba Katzennahrung',
+    'Sheba Katzen Nassfutter',
+    'Vitakraft Bonas Kaustangen mit Huhn oder Filets Streifen mit Entenbrust',
+    "Max & Mila's World Gourmet Getrocknete Filets",
+  ]) {
+    assert.equal(deriveOfferCategory(pet), 'Technik, Freizeit & Sonstiges', pet);
+    assert.equal(inferInventoryCategory(pet).category, 'Küche & Non-Food', pet);
+  }
+});
+
+test('real store catalog edge cases: cleaning, fireworks, teapot guard, umbrella stripping, compounds and soft hyphens', () => {
+  assert.equal(deriveOfferCategory('Persil Universal Megaperls', 'Drogerie'), 'Haushalt & Reinigung');
+  assert.equal(deriveOfferCategory('WC Frisch Kraft-Aktiv-Duftspüler', 'Reinigen'), 'Haushalt & Reinigung');
+  assert.equal(deriveOfferCategory('Comet Feuerwerk', 'Feuerwerk'), 'Technik, Freizeit & Sonstiges');
+  assert.equal(deriveOfferCategory('Nintendo eShop Card 25 €'), 'Technik, Freizeit & Sonstiges');
+  assert.equal(deriveOfferCategory('Teekanne Kräutertee', '', '20 Beutel'), 'Snacks & Getränke');
+  assert.equal(deriveOfferCategory('Teekanne Edelstahl mit Siebeinsatz', '', '1,2 l'), 'Küche & Wohnen');
+  assert.equal(deriveOfferCategory('Rubin Wasserfilter Kartuschen', '', '3 Stk.'), 'Küche & Wohnen');
+
+  // Soft hyphens, KaufDA umbrella "Lebensmittel und Getränke", plant milks, desserts, and German compounds
+  assert.equal(deriveOfferCategory('Rinder-Rouladen', 'Lebensmittel und Getränke > Fleisch'), 'Kochen');
+  assert.equal(deriveOfferCategory('Kerrygold Extra', 'Lebensmittel und Getränke > Butter'), 'Kochen');
+  assert.equal(deriveOfferCategory('Fromi Comté', 'Lebensmittel und Getränke > Hartkäse'), 'Kochen');
+  assert.equal(deriveOfferCategory('ja! Grüne Tafelbirnen', 'Lebensmittel und Getränke > Obst'), 'Kochen');
+  assert.equal(deriveOfferCategory('REWE Bio Rote Bio Tafeläpfel', 'Lebensmittel und Getränke'), 'Kochen');
+  assert.equal(deriveOfferCategory('Lamm\u00ad-Medaillons', 'Lebensmittel und Getränke'), 'Kochen');
+  assert.equal(deriveOfferCategory('Miracel Whip Salatcreme', 'Lebensmittel und Getränke'), 'Kochen');
+  assert.equal(deriveOfferCategory('REWE Feine Welt Trüffelbutter', 'Lebensmittel und Getränke'), 'Kochen');
+  assert.equal(deriveOfferCategory('Alpro Barista Kokosdrink', 'Lebensmittel und Getränke'), 'Kochen');
+
+  assert.equal(deriveOfferCategory('REWE Feine Welt Crème brûlée', 'Lebensmittel und Getränke'), 'Snacks & Getränke');
+  assert.equal(deriveOfferCategory('REWE Feine Welt Premium Eierlikör', 'Lebensmittel und Getränke'), 'Snacks & Getränke');
+  assert.equal(deriveOfferCategory('Bratapfel-Eis', 'Lebensmittel und Getränke'), 'Snacks & Getränke');
+  assert.equal(inferInventoryCategory('Bratapfel-Eis').category, 'Tiefkühl');
+  assert.equal(deriveOfferCategory('CoffeeB Coffee Balls', 'Lebensmittel und Getränke'), 'Snacks & Getränke');
+
+  // Additional real-feed fixes discovered in 8-store live check
+  assert.equal(deriveOfferCategory('FELIX Doppelt lecker vom Land in Gelee', 'Drogerie', '60 x 85 g'), 'Technik, Freizeit & Sonstiges');
+  assert.equal(deriveOfferCategory('FELIX So gut wie es aussieht', 'Drogerie', '60 x 85 g'), 'Technik, Freizeit & Sonstiges');
+  assert.equal(deriveOfferCategory('KUSCHELWEICH', 'Drogerie', '1 l'), 'Haushalt & Reinigung');
+  assert.equal(deriveOfferCategory('Gardenline Italienische Festtagskräuter', 'Pflanzen', '1 Stk'), 'Kochen');
+  assert.equal(deriveOfferCategory('Philadelphia Kräuter', 'Snacks', '195-g-Pckg.'), 'Kochen');
+  assert.equal(deriveOfferCategory('Best Moments Burrata', 'Snacks', '125 g'), 'Kochen');
+  assert.equal(deriveOfferCategory('Henglein Kloßteig', 'Snacks', '750 g'), 'Kochen');
+  assert.equal(deriveOfferCategory('Hafermast-brust', 'Snacks', '1 kg'), 'Kochen');
+  assert.equal(deriveOfferCategory('Wolle Fortissima', 'Wohnen', '1 Stk'), 'Technik, Freizeit & Sonstiges');
+});
 

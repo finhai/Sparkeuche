@@ -498,7 +498,7 @@ def _parse_kaufda_offer_node(
         cat_paths = prod.get("categoryPaths") if isinstance(prod.get("categoryPaths"), list) else None
         if cat_paths is None and isinstance(prod.get("categories"), list):
             cat_paths = prod["categories"]
-        raw_cat = " ".join(
+        raw_cat = " > ".join(
             str(c.get("name") or "").strip()
             for c in (cat_paths or [])
             if isinstance(c, dict) and c.get("name")
@@ -522,7 +522,7 @@ def _parse_kaufda_offer_node(
             "valid_from": valid_from,
             "valid_until": valid_until,
             "sale_label": sale_label,
-            "offer_category": raw_cat[:80],
+            "offer_category": raw_cat[:240],
             "image_url": img_url,
         }
         if orig_price is not None:

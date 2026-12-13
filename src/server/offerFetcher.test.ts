@@ -17,6 +17,7 @@ import {
   splitDescriptionUnitAndBasePrice,
 } from './offerFetcher';
 import { parseHitAngeboteHtml } from './offers/adapters/hitAdapter';
+import { parseKaufdaOfferNode } from './offers/adapters/kaufdaAdapter';
 import { normalizeMarktguruOffer } from './offers/adapters/marktguruAdapter';
 import { parseReweStationaryPayload, sanitizeReweMarketId } from './offers/adapters/reweAdapter';
 
@@ -405,5 +406,74 @@ test('sanitizeReweMarketId and parseReweStationaryPayload extract offers, prices
   assert.equal(offers[1].price, 0.35);
 });
 
+test('normalizeMarktguruOffer filters placeholder brands, joins categories, and detects pet food descriptions', () => {
+  const petOffer = normalizeMarktguruOffer(
+    {
+      id: 88001,
+      brand: { name: 'thisisnobrand123' },
+      product: { name: "Max & Mila's World Gourmet Festtagspastete" },
+      description: 'Alleinfuttermittel für ausgewachsene Hunde, 300 g Schale',
+      price: 1.29,
+      quantity: 300,
+      unit: { shortName: 'g' },
+      categories: [{ name: 'Tierbedarf' }, { name: 'Hundefutter' }],
+    },
+    'Lidl',
+    '2026-W51'
+  );
+  assert.ok(petOffer);
+  assert.equal(petOffer.product, "Max & Mila's World Gourmet Festtagspastete");
+  assert.equal(petOffer.offerCategory, 'Technik, Freizeit & Sonstiges');
 
+  const wcOffer = normalizeMarktguruOffer(
+    {
+      id: 88002,
+      brand: { name: 'WC Frisch' },
+      product: { name: 'Kraft-Aktiv-Duftspüler' },
+      price: 1.49,
+      categories: [{ name: 'Drogerie' }, { name: 'Reinigen' }],
+    },
+    'Rossmann',
+    '2026-W51'
+  );
+  assert.ok(wcOffer);
+  assert.equal(wcOffer.offerCategory, 'Haushalt & Reinigung');
+});
 
+test('parseKaufdaOfferNode preserves leaf categoryPaths and culinary herb guards', () => {
+  const node = {
+    products: [
+      {
+        name: 'Comté',
+        brandName: 'Fromi',
+        description: [{ paragraph: '200 g Stück' }],
+        categoryPaths: [
+          { name: 'Lebensmittel und Getränke' },
+          { name: 'Milchprodukte & Käse' },
+          { name: 'Hartkäse' },
+        ],
+      },
+      {
+        name: 'Petersilie',
+        brandName: 'REWE Beste Wahl',
+        description: [{ paragraph: '40-g-Pckg.' }],
+        categoryPaths: [
+          { name: 'Heimwerken und Garten' },
+          { name: 'Gartenpflanzen' },
+          { name: 'Pflanzen' },
+        ],
+      },
+    ],
+    deals: [
+      { type: 'SALES_PRICE', description: 'Comté', min: 3.49 },
+      { type: 'SALES_PRICE', description: 'Petersilie', min: 0.99 },
+    ],
+  };
+
+  const parsed = parseKaufdaOfferNode(node, 'Rewe', '2026-W51');
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].product, 'Fromi Comté');
+  assert.equal(parsed[0].offerCategory, 'Kochen');
+  assert.equal(parsed[1].product, 'REWE Beste Wahl Petersilie');
+  assert.equal(parsed[1].offerCategory, 'Kochen');
+});

@@ -509,9 +509,9 @@ const COMPOUND_ICON_RULES: Array<[string[], string]> = [
   [DRUGSTORE_ICON_KEYWORDS, 'drugstore'],
   [['bratpfanne', 'schmorpfanne', 'grillpfanne', 'wokpfanne', 'kochtopf', 'topfset', 'auflaufform', 'backform', 'schneidebrett', 'kochmesser', 'vorratsdose', 'frischhaltedose', 'thermoskanne', 'trinkflasche', 'trinkbecher', 'kaffeebecher', 'thermobecher', 'wasserkocher', 'toaster', 'stabmixer', 'handmixer', 'standmixer', 'airfryer', 'heißluftfritteuse', 'kaffeemaschine', 'teelicht'], 'kitchenware'],
   [['batterien', 'batterie', 'akku', 'powerbank', 'ladekabel', 'usb-c', 'ladegerät', 'steckdosenleiste', 'glühbirne', 'leuchtmittel', 'led-lampe', 'led-birne', 'kopfhörer', 'werkzeug', 'akkuschrauber', 'bohrer'], 'electronics'],
-  [['katzenfutter', 'katzenstreu', 'hundefutter', 'tiernahrung'], 'pet'],
+  [['katzenfutter', 'katzennahrung', 'katzennassfutter', 'katzenstreu', 'hundefutter', 'hundenahrung', 'hundenassfutter', 'tiernahrung', 'alleinfuttermittel', 'kaustangen', 'knuspertaschen', 'sheba', 'whiskas', 'purina', 'vitakraft', 'felix so gut wie es aussieht', 'felix doppelt lecker', 'cachet', 'romeo', 'dokas'], 'pet'],
   [['bettwäsche', 'handtuch', 'duschtuch', 'kopfkissen', 'dekokissen', 'wohndecke', 'fleecedecke', 'socken', 't-shirt', 'jacke', 'pullover'], 'textile'],
-  [['blumenerde', 'blumentopf', 'zimmerpflanze', 'topfpflanze', 'gartendünger', 'gießkanne'], 'garden'],
+  [['blumenerde', 'blumentopf', 'zimmerpflanze', 'topfpflanze', 'weihnachtsstern', 'weihnachtskaktus', 'orchidee', 'christrose', 'gartendünger', 'gießkanne'], 'garden'],
   [['tomatenmark (dose)', 'tomatenmark dose', 'dose tomatenmark'], 'tomato_can'],
   [['tomatenmark', 'tomato paste', 'dreifach konzentriert', '3-fach konzentriert'], 'tomato_paste'],
   [['dosentomaten', 'gehackte tomaten', 'stückige tomaten', 'geschälte tomaten', 'polpa', 'pizzatomaten'], 'tomato_can'],
@@ -535,7 +535,7 @@ const COMPOUND_ICON_RULES: Array<[string[], string]> = [
   [['paprika', 'chili', 'peperoni'], 'pepper'],
   [['karotte', 'möhre'], 'carrot'],
   [['gurke', 'zucchini'], 'cucumber'],
-  [['brokkoli', 'blumenkohl', 'spinat', 'salat', 'rucola', 'pak choi', 'kohl'], 'greens'],
+  [['brokkoli', 'blumenkohl', 'spinat', 'salat', 'rucola', 'pak choi', 'kohl', 'petersilie', 'schnittlauch', 'basilikum', 'koriander', 'dill', 'rosmarin', 'thymian'], 'greens'],
   [['champignon', 'shiitake', 'pilz'], 'mushroom'],
   [['apfel', 'birne', 'banane', 'avocado', 'zitrone', 'limette', 'limone', 'orange', 'beeren', 'erdbeer', 'weintraube', 'traube'], 'fruit'],
   [['hafermilch', 'haferdrink', 'sojamilch', 'mandelmilch', 'milch', 'kokosmilch', 'kokosnuss-milch', 'kokosnussmilch'], 'milk'],
@@ -633,7 +633,7 @@ const LIGHTING_BIRNE_CONTEXT_RE =
   /(?:\bbirne\b.*\b(?:led|watt|lumen|volt|lampe|licht|e27|e14|gu10|dimmbar|fassung|sockel)\b|\b(?:led|watt|lumen|volt|lampe|licht|e27|e14|gu10|dimmbar|fassung|sockel)\b.*\bbirne\b|\b\d+(?:[.,]\d+)?\s*w\b.*\b(?:led|birne|lampe|licht|e27|e14|gu10)\b)/i;
 
 const DRUGSTORE_PET_NONFOOD_RE =
-  /\b(?:katzenfutter|katzenstreu|hundefutter|hundesnack|tiernahrung|shampoo|duschgel|waschmittel|weichsp[üu]ler|sp[üu]lmaschinentabs|geschirrsp[üu]ltabs|wc[-\s]?reiniger|rohrreiniger|entkalker|scheuermilch|deodorant|deo[-\s]?roll|zahnpasta|zahncreme|windeln|tampons|binden|rasierklingen|haarfarbe)\b/i;
+  /\b(?:katzenfutter|katzennahrung|katzennassfutter|katzenstreu|hundefutter|hundenahrung|hundenassfutter|hundesnack|tiernahrung|alleinfuttermittel|shampoo|duschgel|waschmittel|megaperls|weichsp[üu]ler|kuschelweich|sp[üu]lmaschinentabs|sp[üu]lmaschinencaps|geschirrsp[üu]ltabs|wc[-\s]?reiniger|wc[-\s]?frisch|rohrreiniger|entkalker|scheuermilch|lufterfrischer|deodorant|bodyspray|deo[-\s]?roll|zahnpasta|zahncreme|windeln|tampons|binden|rasierklingen|haarfarbe)\b/i;
 
 export function isNonFoodLightingOrHardwareText(text: string): boolean {
   const s = (text || '').trim();

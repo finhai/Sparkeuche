@@ -271,6 +271,11 @@ async function createServer() {
   const app = express();
   app.use(express.json({ limit: '12mb' }));
 
+  app.get('/api/health', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, mode: 'preview', port: PORT });
+  });
+
   app.post('/api/receipts/parse-text', (req, res) => {
     const body = (req.body || {}) as { text?: unknown; store?: unknown };
     const text = typeof body.text === 'string' ? body.text.trim() : '';
