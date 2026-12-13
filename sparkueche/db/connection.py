@@ -674,8 +674,7 @@ def get_connection(db_path: str | Path | None = None) -> Iterator[sqlite3.Connec
     conn = sqlite3.connect(str(path), timeout=15.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     try:
-        conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute("PRAGMA busy_timeout = 10000;")
+        conn.execute("PRAGMA busy_timeout = 15000;")
         conn.execute("PRAGMA synchronous = NORMAL;")
         conn.execute("PRAGMA foreign_keys = ON;")
         yield conn
@@ -700,6 +699,7 @@ def init_db(db_path: str | Path | None = None, *, force: bool = False) -> Path:
             config.CATALOG_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
             _best_effort_chmod(config.DATA_DIR, 0o700)
             with get_connection(path) as conn:
+                conn.execute("PRAGMA journal_mode = WAL;")
                 conn.executescript(_SCHEMA_SQL)
                 _migrate_legacy_tables(conn)
                 conn.executescript(_INDEX_SQL)

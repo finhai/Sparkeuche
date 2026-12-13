@@ -711,6 +711,13 @@ export default function App() {
   const [syncing, setSyncing] = useState(false);
   const [serverBusy, setServerBusy] = useState(0);
   const [apiError, setApiError] = useState('');
+  const syncingRef = useRef(syncing);
+  syncingRef.current = syncing;
+  const serverBusyRef = useRef(serverBusy);
+  serverBusyRef.current = serverBusy;
+  const mutationEpochRef = useRef(0);
+  const refreshInFlightRef = useRef<Promise<void> | null>(null);
+  const lastFocusRefreshAtRef = useRef(0);
 
   // Spotify-style Linked Devices & Cross-Device Sync (Firebase)
   const [localDevice, setLocalDevice] = useState<LocalDeviceMeta>(() => getOrCreateLocalDevice());
@@ -744,37 +751,52 @@ export default function App() {
   }, []);
 
   const refreshServerState = useCallback(
-    async (opts?: { silent?: boolean }) => {
+    async (opts?: { silent?: boolean; force?: boolean }) => {
       if (!serverMode) return;
-      if (!opts?.silent) setSyncing(true);
-      try {
-        const remote = await api.getState();
-        setOfflineFallbackMode(false);
-        setState((prev) => ({
-          ...hydrateState(remote, {
-            ...createInitialState(),
-            savingsLog: [],
-            stapleRules: [],
-            mealPlanChat: [],
-          }),
-          checkedCookSteps: prev.checkedCookSteps,
-          replanNotice: prev.replanNotice,
-        }));
-      } catch (err) {
-        if (
-          isNetworkUnavailableError(err) &&
-          (loadServerSnapshot() || stateRef.current.inventory.length > 0)
-        ) {
-          setOfflineFallbackMode(true);
-          setApiError('');
-          return;
-        }
-        if (!opts?.silent) {
-          handleApiFailure(err, 'Daten konnten nicht geladen werden.');
-        }
-      } finally {
-        if (!opts?.silent) setSyncing(false);
+      if (refreshInFlightRef.current && !opts?.force) {
+        return refreshInFlightRef.current;
       }
+      let run!: Promise<void>;
+      run = (async () => {
+        if (!opts?.silent) setSyncing(true);
+        const startEpoch = mutationEpochRef.current;
+        try {
+          const remote = await api.getState();
+          setOfflineFallbackMode(false);
+          if (mutationEpochRef.current !== startEpoch) {
+            return;
+          }
+          setState((prev) => ({
+            ...hydrateState(remote, {
+              ...createInitialState(),
+              savingsLog: [],
+              stapleRules: [],
+              mealPlanChat: [],
+            }),
+            checkedCookSteps: prev.checkedCookSteps,
+            replanNotice: prev.replanNotice,
+          }));
+        } catch (err) {
+          if (
+            isNetworkUnavailableError(err) &&
+            (loadServerSnapshot() || stateRef.current.inventory.length > 0)
+          ) {
+            setOfflineFallbackMode(true);
+            setApiError('');
+            return;
+          }
+          if (!opts?.silent) {
+            handleApiFailure(err, 'Daten konnten nicht geladen werden.');
+          }
+        } finally {
+          if (!opts?.silent) setSyncing(false);
+          if (refreshInFlightRef.current === run) {
+            refreshInFlightRef.current = null;
+          }
+        }
+      })();
+      refreshInFlightRef.current = run;
+      return run;
     },
     [serverMode, handleApiFailure]
   );
@@ -793,6 +815,7 @@ export default function App() {
       } = {}
     ) => {
       setApiError('');
+      mutationEpochRef.current += 1;
       if (onNetworkUnavailable && typeof navigator !== 'undefined' && !navigator.onLine) {
         onNetworkUnavailable();
         return;
@@ -800,7 +823,9 @@ export default function App() {
       if (trackBusy) setServerBusy((c) => c + 1);
       try {
         await task();
-        if (refresh && getOfflineQueueCount() === 0) await refreshServerState();
+        if (refresh && getOfflineQueueCount() === 0) {
+          await refreshServerState({ silent: true, force: true });
+        }
       } catch (err) {
         if (onNetworkUnavailable && isNetworkUnavailableError(err)) {
           onNetworkUnavailable();
@@ -808,7 +833,9 @@ export default function App() {
           return;
         }
         handleApiFailure(err);
-        if (refresh && getOfflineQueueCount() === 0) await refreshServerState();
+        if (refresh && getOfflineQueueCount() === 0) {
+          await refreshServerState({ silent: true, force: true });
+        }
         throw err;
       } finally {
         if (trackBusy) setServerBusy((c) => Math.max(0, c - 1));
@@ -951,7 +978,7 @@ export default function App() {
       const onStateChanged = () => {
         if (sseDebounce !== null) window.clearTimeout(sseDebounce);
         sseDebounce = window.setTimeout(() => {
-          if (serverBusy === 0 && !syncing && getOfflineQueueCount() === 0) {
+          if (serverBusyRef.current === 0 && !syncingRef.current && getOfflineQueueCount() === 0) {
             void refreshServerState({ silent: true });
           }
         }, 250);
@@ -961,15 +988,18 @@ export default function App() {
 
     const onOnline = () => {
       void replayOfflineQueue().then(() => {
-        if (getOfflineQueueCount() === 0 && serverBusy === 0 && !syncing) {
+        if (getOfflineQueueCount() === 0 && serverBusyRef.current === 0 && !syncingRef.current) {
           void refreshServerState({ silent: true });
         }
       });
     };
     const onFocusOrVisible = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastFocusRefreshAtRef.current < 2500) return;
+      lastFocusRefreshAtRef.current = now;
       void replayOfflineQueue();
-      if (serverBusy === 0 && !syncing && getOfflineQueueCount() === 0) {
+      if (serverBusyRef.current === 0 && !syncingRef.current && getOfflineQueueCount() === 0) {
         void refreshServerState({ silent: true });
       }
     };
@@ -979,10 +1009,10 @@ export default function App() {
         void replayOfflineQueue();
         return;
       }
-      if (serverBusy === 0 && !syncing) {
+      if (serverBusyRef.current === 0 && !syncingRef.current) {
         void refreshServerState({ silent: true });
       }
-    }, 12000);
+    }, 15000);
     window.addEventListener('online', onOnline);
     window.addEventListener('focus', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
@@ -994,11 +1024,30 @@ export default function App() {
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
-  }, [serverMode, currentUser, serverBusy, syncing, refreshServerState, replayOfflineQueue]);
+  }, [serverMode, currentUser, refreshServerState, replayOfflineQueue]);
 
-  // Poll FIFO Ollama queue (+ parallel RAM lane) while active in server mode
+  // Initial queue fetch on login in server mode
   useEffect(() => {
     if (!serverMode || !currentUser) return;
+    let cancelled = false;
+    api
+      .getQueue()
+      .then((q) => {
+        if (cancelled) return;
+        setQueueJobs(q.jobs);
+        setQueueMax(q.maxQueue || 8);
+        setRamLaneStatus(q.ramLane ?? null);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [serverMode, currentUser]);
+
+  // Poll FIFO Ollama queue (+ parallel RAM lane) only while work is active
+  const hasActiveQueueWork = serverBusy > 0 || queueJobs.length > 0 || Boolean(ramLaneStatus?.busy);
+  useEffect(() => {
+    if (!serverMode || !currentUser || !hasActiveQueueWork) return;
     let cancelled = false;
     const poll = () => {
       api
@@ -1014,13 +1063,12 @@ export default function App() {
         });
     };
     poll();
-    if (serverBusy === 0 && queueJobs.length === 0 && !ramLaneStatus?.busy) return;
     const timer = window.setInterval(poll, 2500);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [serverMode, currentUser, serverBusy, queueJobs.length, ramLaneStatus?.busy]);
+  }, [serverMode, currentUser, hasActiveQueueWork]);
 
   // Keep heavy local caches disabled when running Server-First / Cloud-Sync with lowDeviceStorage
   const lowDeviceStorage = state.preferences.privacy?.lowDeviceStorage !== false;
@@ -1031,27 +1079,35 @@ export default function App() {
     setCatalogLocalPersistEnabled(allowHeavyLocalCaches);
   }, [hasRemoteBackend, lowDeviceStorage]);
 
-  // Persist local demo state in preview mode, and keep slim offline snapshot in server mode
+  // Persist local demo state in preview mode (debounced to keep typing/swiping responsive), and slim offline snapshot in server mode
   useEffect(() => {
     if (!serverMode) {
-      try {
-        const toStore =
-          firebaseUser && syncGroupId && lowDeviceStorage
-            ? compactStateForDeviceCache(state, { serverSlim: true })
-            : lowDeviceStorage
-              ? compactStateForDeviceCache(state, { serverSlim: false })
-              : state;
-        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(toStore));
-      } catch {
-        // Ignore storage quota errors
-      }
-      return;
+      const writeLocal = () => {
+        try {
+          const latest = stateRef.current;
+          const toStore =
+            firebaseUser && syncGroupId && lowDeviceStorage
+              ? compactStateForDeviceCache(latest, { serverSlim: true })
+              : lowDeviceStorage
+                ? compactStateForDeviceCache(latest, { serverSlim: false })
+                : latest;
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(toStore));
+        } catch {
+          // Ignore storage quota errors
+        }
+      };
+      const timer = window.setTimeout(writeLocal, 280);
+      window.addEventListener('pagehide', writeLocal);
+      return () => {
+        window.clearTimeout(timer);
+        window.removeEventListener('pagehide', writeLocal);
+      };
     }
     if (!currentUser && !offlineFallbackMode) return;
     const timer = window.setTimeout(() => {
       const savedAt = saveServerSnapshot(
         currentUser?.username || initialServerSnapshot?.username || 'Haushalt',
-        state,
+        stateRef.current,
         { lowDeviceStorage }
       );
       setLastSnapshotAt(savedAt);
@@ -1356,26 +1412,27 @@ export default function App() {
     }, durationMs);
   }
 
-  function handleUpdateInventoryItems(updater: (prev: InventoryItem[]) => InventoryItem[]) {
-    const before = stateRef.current.inventory;
-    const after = updater(before);
-    setState((prev) => ({
-      ...prev,
-      inventory: after,
-      mealPlan: refreshMealPlanWithLiveData(prev.mealPlan, {
-        inventory: after,
-        offers: prev.offers,
-        preferences: prev.preferences,
-        todayIso,
-      }),
-    }));
-    if (!serverMode) return;
+  async function runBounded<T>(items: T[], concurrency: number, worker: (item: T) => Promise<void>) {
+    const limit = Math.max(1, concurrency);
+    for (let i = 0; i < items.length; i += limit) {
+      await Promise.all(items.slice(i, i + limit).map((item) => worker(item)));
+    }
+  }
 
+  function syncInventoryDiffToServer(
+    before: InventoryItem[],
+    after: InventoryItem[],
+    extraTasks?: Array<() => Promise<unknown>>
+  ) {
+    if (!serverMode) return;
     const beforeMap = new Map(before.map((item) => [item.id, item]));
     const afterMap = new Map(after.map((item) => [item.id, item]));
 
     const pendingDeletes: string[] = [];
     const pendingPatches: Array<{ id: string; patch: Record<string, unknown> }> = [];
+    const pendingCreates: InventoryItem[] = [];
+    const pendingVerifyIds: string[] = [];
+
     for (const prevItem of before) {
       if (!afterMap.has(prevItem.id) && /^\d+$/.test(prevItem.id)) {
         pendingDeletes.push(prevItem.id);
@@ -1383,7 +1440,11 @@ export default function App() {
     }
     for (const nextItem of after) {
       const prevItem = beforeMap.get(nextItem.id);
-      if (!prevItem || !/^\d+$/.test(nextItem.id)) continue;
+      if (!prevItem) {
+        pendingCreates.push(nextItem);
+        continue;
+      }
+      if (!/^\d+$/.test(nextItem.id)) continue;
       const patch: Parameters<typeof api.patchInventoryItem>[1] = {};
       if (prevItem.name !== nextItem.name) patch.name = nextItem.name;
       if (prevItem.quantity !== nextItem.quantity) patch.quantity = nextItem.quantity;
@@ -1416,6 +1477,19 @@ export default function App() {
       if (Object.keys(patch).length > 0) {
         pendingPatches.push({ id: nextItem.id, patch: patch as Record<string, unknown> });
       }
+      if (!prevItem.photoVerified && nextItem.photoVerified) {
+        pendingVerifyIds.push(nextItem.id);
+      }
+    }
+
+    if (
+      pendingDeletes.length === 0 &&
+      pendingPatches.length === 0 &&
+      pendingCreates.length === 0 &&
+      pendingVerifyIds.length === 0 &&
+      (!extraTasks || extraTasks.length === 0)
+    ) {
+      return;
     }
 
     const queueInventoryDiffs = () => {
@@ -1429,48 +1503,65 @@ export default function App() {
 
     void runServerMutation(
       async () => {
-        for (const delId of pendingDeletes) {
+        await runBounded(pendingDeletes, 6, async (delId) => {
           await api.deleteInventoryItem(delId);
-        }
-        for (const nextItem of after) {
-          const prevItem = beforeMap.get(nextItem.id);
-          if (!prevItem) {
-            await api.createInventoryItem({
-              name: nextItem.name,
-              quantity: nextItem.quantity,
-              amount: nextItem.amount,
-              category: nextItem.category,
-              status: nextItem.status,
-              shelfLifeDays: nextItem.shelfLifeDays,
-              expiresAt: nextItem.expiresAt,
-              stock: nextItem.stock,
-              storageLocation: nextItem.storageLocation,
-              store: nextItem.store,
-              priceEur: nextItem.priceEur,
-              tags: nextItem.tags,
-              notes: nextItem.notes,
-              barcode: nextItem.barcode,
-            });
-            continue;
-          }
-          if (!/^\d+$/.test(nextItem.id)) continue;
-          const matchingPatch = pendingPatches.find((p) => p.id === nextItem.id);
-          if (matchingPatch) {
-            await api.patchInventoryItem(
-              nextItem.id,
-              matchingPatch.patch as Parameters<typeof api.patchInventoryItem>[1]
-            );
-          }
-          if (!prevItem.photoVerified && nextItem.photoVerified) {
-            await api.verifyInventoryPhoto(nextItem.id);
-          }
+        });
+        await runBounded(pendingCreates, 4, async (nextItem) => {
+          await api.createInventoryItem({
+            name: nextItem.name,
+            quantity: nextItem.quantity,
+            amount: nextItem.amount,
+            category: nextItem.category,
+            status: nextItem.status,
+            shelfLifeDays: nextItem.shelfLifeDays,
+            expiresAt: nextItem.expiresAt,
+            stock: nextItem.stock,
+            storageLocation: nextItem.storageLocation,
+            store: nextItem.store,
+            priceEur: nextItem.priceEur,
+            tags: nextItem.tags,
+            notes: nextItem.notes,
+            barcode: nextItem.barcode,
+          });
+        });
+        await runBounded(pendingPatches, 6, async (entry) => {
+          await api.patchInventoryItem(
+            entry.id,
+            entry.patch as Parameters<typeof api.patchInventoryItem>[1]
+          );
+        });
+        await runBounded(pendingVerifyIds, 6, async (verifyId) => {
+          await api.verifyInventoryPhoto(verifyId);
+        });
+        if (extraTasks && extraTasks.length > 0) {
+          await runBounded(extraTasks, 4, async (task) => {
+            await task();
+          });
         }
       },
       {
+        // Only fetch full state when new items were created (to obtain numeric server IDs); patches/deletes are already optimistic
+        refresh: pendingCreates.length > 0,
         onNetworkUnavailable:
           pendingDeletes.length > 0 || pendingPatches.length > 0 ? queueInventoryDiffs : undefined,
       }
     ).catch(() => {});
+  }
+
+  function handleUpdateInventoryItems(updater: (prev: InventoryItem[]) => InventoryItem[]) {
+    const before = stateRef.current.inventory;
+    const after = updater(before);
+    setState((prev) => ({
+      ...prev,
+      inventory: after,
+      mealPlan: refreshMealPlanWithLiveData(prev.mealPlan, {
+        inventory: after,
+        offers: prev.offers,
+        preferences: prev.preferences,
+        todayIso,
+      }),
+    }));
+    syncInventoryDiffToServer(before, after);
   }
 
   function applyPendingShoppingActions(fromTabLeave = false) {
@@ -1887,100 +1978,115 @@ export default function App() {
 
   function handleMarkPlannedSlotCooked(slot: PlannedMealSlot, targetServings: number) {
     const cleanServings = Math.max(1, Math.min(12, Math.round(targetServings || slot.servings || 1)));
-    setState((prev) => {
-      const slotIngredients = (slot.ingredientDetails ?? []).map((d) => ({
-        name: d.name,
-        amount: d.amount,
-      }));
-      const consumed = applyMultiServingConsumption(prev.inventory, {
-        ingredients: slotIngredients,
-        usedIngredients: slot.usedFromPantry,
-        baseServings: Math.max(1, slot.servings || 1),
-        targetServings: cleanServings,
-        todayIso,
-      });
+    const prevSnapshot = stateRef.current;
+    const slotIngredients = (slot.ingredientDetails ?? []).map((d) => ({
+      name: d.name,
+      amount: d.amount,
+    }));
+    const consumed = applyMultiServingConsumption(prevSnapshot.inventory, {
+      ingredients: slotIngredients,
+      usedIngredients: slot.usedFromPantry,
+      baseServings: Math.max(1, slot.servings || 1),
+      targetServings: cleanServings,
+      todayIso,
+    });
 
-      const nextInventory = consumed.nextInventory;
-      const rescuedEur = consumed.rescuedEur;
-      const autoSavingsEntry: SavingsEntry | null =
-        rescuedEur >= 0.5
+    const nextInventory = consumed.nextInventory;
+    const rescuedEur = consumed.rescuedEur;
+    const autoSavingsEntry: SavingsEntry | null =
+      rescuedEur >= 0.5
+        ? {
+            id: `sav-slot-rescue-${Date.now()}`,
+            kind: 'rescued_food',
+            amountEur: rescuedEur,
+            label: `Gerettet (${cleanServings} P.): ${slot.title}`,
+            dateIso: todayIso,
+          }
+        : prevSnapshot.preferences.eatingOutBaselineEur && prevSnapshot.preferences.eatingOutBaselineEur > 4
           ? {
-              id: `sav-slot-rescue-${Date.now()}`,
-              kind: 'rescued_food',
-              amountEur: rescuedEur,
-              label: `Gerettet (${cleanServings} P.): ${slot.title}`,
+              id: `sav-slot-cook-${Date.now()}`,
+              kind: 'home_cooked',
+              amountEur:
+                Math.round(
+                  Math.max(
+                    2,
+                    ((prevSnapshot.preferences.eatingOutBaselineEur ?? 12.5) -
+                      Math.max(0, slot.estimatedCostEur) -
+                      3.5) *
+                      Math.max(1, cleanServings * 0.7)
+                  ) * 100
+                ) / 100,
+              label: `Selbst gekocht (${cleanServings} P.): ${slot.title}`,
               dateIso: todayIso,
             }
-          : prev.preferences.eatingOutBaselineEur && prev.preferences.eatingOutBaselineEur > 4
-            ? {
-                id: `sav-slot-cook-${Date.now()}`,
-                kind: 'home_cooked',
-                amountEur:
-                  Math.round(
-                    Math.max(
-                      2,
-                      ((prev.preferences.eatingOutBaselineEur ?? 12.5) -
-                        Math.max(0, slot.estimatedCostEur) -
-                        3.5) *
-                        Math.max(1, cleanServings * 0.7)
-                    ) * 100
-                  ) / 100,
-                label: `Selbst gekocht (${cleanServings} P.): ${slot.title}`,
-                dateIso: todayIso,
-              }
-            : null;
+          : null;
 
-      const syntheticCard: RecipeCard = {
-        id: `slot-cooked-${slot.id}`,
-        title: slot.title,
-        cuisine: prev.preferences.cuisines[0] ?? 'Alltag',
-        prepTime: slot.prepTime || `${slot.prepMinutes || 20} Min.`,
-        prepMinutes: slot.prepMinutes || 20,
-        servings: cleanServings,
-        estimatedExtraCostEur: slot.estimatedCostEur,
-        dietTags: ['Alles (ausgewogen & günstig)'],
-        mealTypes: [slot.slotType === 'breakfast' ? 'breakfast' : slot.slotType === 'snack' ? 'snack' : 'dinner'],
-        summary: slot.whyGoodForSlot,
-        ingredients: (slot.ingredientDetails ?? []).map((d) => ({
-          name: d.name,
-          amount: d.amount || '',
-          amountNoScale: d.amount || '',
-          status:
-            d.status === 'vorrat'
-              ? ('vorrat' as const)
-              : d.status === 'ersetzt'
-                ? ('ersetzt' as const)
-                : d.status === 'optional'
-                  ? ('optional_weggelassen' as const)
-                  : ('fehlt' as const),
-        })),
-        steps: slot.steps ?? [],
-        usedIngredients: slot.usedFromPantry,
-        missingIngredients: slot.buyItems,
-        requiredEquipment: [],
-        equipmentNotes: '',
-        sourceTitle: slot.sourceTitle ?? 'Wochenplan',
-        sourceUrl: slot.sourceUrl ?? '',
-      };
+    const syntheticCard: RecipeCard = {
+      id: `slot-cooked-${slot.id}`,
+      title: slot.title,
+      cuisine: prevSnapshot.preferences.cuisines[0] ?? 'Alltag',
+      prepTime: slot.prepTime || `${slot.prepMinutes || 20} Min.`,
+      prepMinutes: slot.prepMinutes || 20,
+      servings: cleanServings,
+      estimatedExtraCostEur: slot.estimatedCostEur,
+      dietTags: ['Alles (ausgewogen & günstig)'],
+      mealTypes: [slot.slotType === 'breakfast' ? 'breakfast' : slot.slotType === 'snack' ? 'snack' : 'dinner'],
+      summary: slot.whyGoodForSlot,
+      ingredients: (slot.ingredientDetails ?? []).map((d) => ({
+        name: d.name,
+        amount: d.amount || '',
+        amountNoScale: d.amount || '',
+        status:
+          d.status === 'vorrat'
+            ? ('vorrat' as const)
+            : d.status === 'ersetzt'
+              ? ('ersetzt' as const)
+              : d.status === 'optional'
+                ? ('optional_weggelassen' as const)
+                : ('fehlt' as const),
+      })),
+      steps: slot.steps ?? [],
+      usedIngredients: slot.usedFromPantry,
+      missingIngredients: slot.buyItems,
+      requiredEquipment: [],
+      equipmentNotes: '',
+      sourceTitle: slot.sourceTitle ?? 'Wochenplan',
+      sourceUrl: slot.sourceUrl ?? '',
+    };
 
-      const isMealPrepSlot = slot.storeHint === 'Vorrat (Meal-Prep)';
-      let nextCookedComponents = prev.cookedComponents;
-      if (isMealPrepSlot && prev.cookedComponents.length > 0) {
-        let remainingToDeduct = cleanServings;
-        const normalizedTitle = slot.title.toLowerCase();
-        nextCookedComponents = prev.cookedComponents.flatMap((comp) => {
-          if (remainingToDeduct <= 0) return [comp];
-          const compName = comp.name.toLowerCase();
-          if (normalizedTitle.startsWith(compName) || normalizedTitle.includes(compName)) {
-            const take = Math.min(comp.portionsRemaining, remainingToDeduct);
-            remainingToDeduct -= take;
-            const left = comp.portionsRemaining - take;
-            return left <= 0 ? [] : [{ ...comp, portionsRemaining: left }];
+    const isMealPrepSlot = slot.storeHint === 'Vorrat (Meal-Prep)';
+    let nextCookedComponents = prevSnapshot.cookedComponents;
+    const componentMutations: Array<() => Promise<unknown>> = [];
+    if (isMealPrepSlot && prevSnapshot.cookedComponents.length > 0) {
+      let remainingToDeduct = cleanServings;
+      const normalizedTitle = slot.title.toLowerCase();
+      nextCookedComponents = prevSnapshot.cookedComponents.flatMap((comp) => {
+        if (remainingToDeduct <= 0) return [comp];
+        const compName = comp.name.toLowerCase();
+        if (normalizedTitle.startsWith(compName) || normalizedTitle.includes(compName)) {
+          const take = Math.min(comp.portionsRemaining, remainingToDeduct);
+          remainingToDeduct -= take;
+          const left = comp.portionsRemaining - take;
+          if (left <= 0) {
+            if (/^\d+$/.test(comp.id)) {
+              componentMutations.push(() => api.deleteCookedComponent(comp.id));
+            }
+            return [];
           }
-          return [comp];
-        });
-      }
+          if (/^\d+$/.test(comp.id)) {
+            componentMutations.push(() => api.patchCookedComponent(comp.id, { portionsRemaining: left }));
+          }
+          return [{ ...comp, portionsRemaining: left }];
+        }
+        return [comp];
+      });
+    }
 
+    const nextSavingsLog = autoSavingsEntry
+      ? [autoSavingsEntry, ...(prevSnapshot.savingsLog ?? [])]
+      : (prevSnapshot.savingsLog ?? []);
+
+    setState((prev) => {
       const nextBase: AppState = {
         ...prev,
         inventory: nextInventory,
@@ -1991,7 +2097,7 @@ export default function App() {
           preferences: prev.preferences,
           todayIso,
         }),
-        savingsLog: autoSavingsEntry ? [autoSavingsEntry, ...(prev.savingsLog ?? [])] : (prev.savingsLog ?? []),
+        savingsLog: nextSavingsLog,
         cookedRecipes: [
           {
             id: `cook-slot-${Date.now()}`,
@@ -2015,6 +2121,22 @@ export default function App() {
       );
       return { ...nextBase, ...learned };
     });
+
+    if (serverMode) {
+      const extraTasks: Array<() => Promise<unknown>> = [...componentMutations];
+      if (autoSavingsEntry) {
+        extraTasks.push(() => api.patchPreferences({ savingsLog: nextSavingsLog }));
+      }
+      extraTasks.push(() =>
+        api.recordTasteSignal({
+          signalType: 'dish_cooked',
+          targetLabel: slot.title,
+          cuisine: syntheticCard.cuisine,
+          prepMinutes: slot.prepMinutes || 20,
+        })
+      );
+      syncInventoryDiffToServer(prevSnapshot.inventory, nextInventory, extraTasks);
+    }
   }
 
   function handleToggleShopping(id: string) {
@@ -3367,22 +3489,25 @@ export default function App() {
       replanNotice: `${nextPlan.days.length}-Tage-Plan (${nextPlan.estimatedTotalEur.toFixed(2).replace('.', ',')} €)${options.syncToCalendar ? ' erstellt & in Kalender eingetragen.' : ' erstellt.'}`,
     }));
     if (serverMode) {
-      void runServerMutation(async () => {
-        await api.patchPreferences({
-          mealSlots: options.mealSlots,
-          workSchedule: options.workSchedule,
-          defaultPlanDays: options.defaultPlanDays,
-          storePlaces: options.storePlaces,
-        });
-        if (options.syncToCalendar) {
-          const planDates = new Set(nextPlan.days.map((d) => d.dateIso));
-          for (const calDay of syncedCalendar) {
-            if (planDates.has(calDay.dateIso)) {
-              await api.upsertCalendarDay(calDay.dateIso, calDay);
-            }
-          }
-        }
-      }).catch(() => {});
+      const planDates = new Set(nextPlan.days.map((d) => d.dateIso));
+      const daysToSync = options.syncToCalendar
+        ? syncedCalendar.filter((calDay) => planDates.has(calDay.dateIso))
+        : [];
+      void runServerMutation(
+        async () => {
+          await api.saveMealPlan(nextPlan);
+          await api.patchPreferences({
+            mealSlots: options.mealSlots,
+            workSchedule: options.workSchedule,
+            defaultPlanDays: options.defaultPlanDays,
+            storePlaces: options.storePlaces,
+          });
+          await runBounded(daysToSync, 6, async (calDay) => {
+            await api.upsertCalendarDay(calDay.dateIso, calDay);
+          });
+        },
+        { refresh: false }
+      ).catch(() => {});
     }
   }
 
@@ -3395,13 +3520,15 @@ export default function App() {
     }));
     if (serverMode) {
       const planDates = new Set(stateRef.current.mealPlan.days.map((d) => d.dateIso));
-      void runServerMutation(async () => {
-        for (const calDay of synced) {
-          if (planDates.has(calDay.dateIso)) {
+      const daysToSync = synced.filter((calDay) => planDates.has(calDay.dateIso));
+      void runServerMutation(
+        async () => {
+          await runBounded(daysToSync, 6, async (calDay) => {
             await api.upsertCalendarDay(calDay.dateIso, calDay);
-          }
-        }
-      }).catch(() => {});
+          });
+        },
+        { refresh: false }
+      ).catch(() => {});
     }
   }
 
@@ -3409,73 +3536,90 @@ export default function App() {
     dayIndex: number,
     payload: { preset?: QuickSnackPreset; customTitle?: string; slotId: string }
   ) {
-    setState((prev) => {
-      const targetDay = prev.mealPlan.days[dayIndex];
-      if (!targetDay) return prev;
-      const configuredSlots =
-        prev.preferences.mealSlots?.length ? prev.preferences.mealSlots : DEFAULT_MEAL_SLOTS;
-      const slotCfg =
-        configuredSlots.find((s) => s.id === payload.slotId) ?? configuredSlots[0] ?? DEFAULT_MEAL_SLOTS[0];
-      const dayScheduleType =
-        targetDay.scheduleType ??
-        resolveDayScheduleType(targetDay.dateIso, prev.preferences.workSchedule ?? DEFAULT_WORK_SCHEDULE);
-      const newSlot = createQuickMealSlot({
-        slotConfig: slotCfg,
-        scheduleType: dayScheduleType,
-        preset: payload.preset,
-        customTitle: payload.customTitle,
-        inventory: prev.inventory,
-        offers: prev.offers,
-        preferences: prev.preferences,
-        todayIso,
-      });
-      const existingSlots = targetDay.slots ?? [];
-      const sameSlotIdx = existingSlots.findIndex((s) => s.slotId === slotCfg.id && s.isQuickAdd);
-      const nextSlots =
-        sameSlotIdx >= 0
-          ? [...existingSlots, { ...newSlot, id: `${newSlot.id}-${existingSlots.length}` }]
-          : [
-              ...existingSlots.filter((s) => s.slotId !== slotCfg.id || slotCfg.id !== 'morning'),
-              newSlot,
-            ];
-      nextSlots.sort((a, b) => a.time.localeCompare(b.time));
-      const updatedDay = recomputeDayFromSlots({ ...targetDay, slots: nextSlots });
-      const nextDays = prev.mealPlan.days.map((d, idx) => (idx === dayIndex ? updatedDay : d));
-      const nextTotal = Math.round(nextDays.reduce((s, d) => s + d.estimatedCostEur, 0) * 100) / 100;
-      const nextPlan: MealPlan = {
-        ...prev.mealPlan,
-        days: nextDays,
-        estimatedTotalEur: nextTotal,
-      };
-      const hasCalEntry = prev.calendarDays.some((c) => c.dateIso === updatedDay.dateIso);
-      const nextCalendarDays = hasCalEntry
-        ? applyMealPlanToCalendarDays(
-            { ...nextPlan, days: [updatedDay] },
-            prev.calendarDays
-          )
-        : prev.calendarDays;
-      return {
-        ...prev,
-        mealPlan: nextPlan,
-        calendarDays: nextCalendarDays,
-        replanNotice: `„${newSlot.title}“ zu ${updatedDay.day} (${slotCfg.label}) hinzugefügt.`,
-      };
+    const prev = stateRef.current;
+    const targetDay = prev.mealPlan.days[dayIndex];
+    if (!targetDay) return;
+    const configuredSlots =
+      prev.preferences.mealSlots?.length ? prev.preferences.mealSlots : DEFAULT_MEAL_SLOTS;
+    const slotCfg =
+      configuredSlots.find((s) => s.id === payload.slotId) ?? configuredSlots[0] ?? DEFAULT_MEAL_SLOTS[0];
+    const dayScheduleType =
+      targetDay.scheduleType ??
+      resolveDayScheduleType(targetDay.dateIso, prev.preferences.workSchedule ?? DEFAULT_WORK_SCHEDULE);
+    const newSlot = createQuickMealSlot({
+      slotConfig: slotCfg,
+      scheduleType: dayScheduleType,
+      preset: payload.preset,
+      customTitle: payload.customTitle,
+      inventory: prev.inventory,
+      offers: prev.offers,
+      preferences: prev.preferences,
+      todayIso,
     });
+    const existingSlots = targetDay.slots ?? [];
+    const sameSlotIdx = existingSlots.findIndex((s) => s.slotId === slotCfg.id && s.isQuickAdd);
+    const nextSlots =
+      sameSlotIdx >= 0
+        ? [...existingSlots, { ...newSlot, id: `${newSlot.id}-${existingSlots.length}` }]
+        : [
+            ...existingSlots.filter((s) => s.slotId !== slotCfg.id || slotCfg.id !== 'morning'),
+            newSlot,
+          ];
+    nextSlots.sort((a, b) => a.time.localeCompare(b.time));
+    const updatedDay = recomputeDayFromSlots({ ...targetDay, slots: nextSlots });
+    const nextDays = prev.mealPlan.days.map((d, idx) => (idx === dayIndex ? updatedDay : d));
+    const nextTotal = Math.round(nextDays.reduce((s, d) => s + d.estimatedCostEur, 0) * 100) / 100;
+    const nextPlan: MealPlan = {
+      ...prev.mealPlan,
+      days: nextDays,
+      estimatedTotalEur: nextTotal,
+    };
+    const hasCalEntry = prev.calendarDays.some((c) => c.dateIso === updatedDay.dateIso);
+    const nextCalendarDays = hasCalEntry
+      ? applyMealPlanToCalendarDays({ ...nextPlan, days: [updatedDay] }, prev.calendarDays)
+      : prev.calendarDays;
+    const updatedCalDay = hasCalEntry
+      ? nextCalendarDays.find((c) => c.dateIso === updatedDay.dateIso)
+      : undefined;
+
+    setState((cur) => ({
+      ...cur,
+      mealPlan: nextPlan,
+      calendarDays: nextCalendarDays,
+      replanNotice: `„${newSlot.title}“ zu ${updatedDay.day} (${slotCfg.label}) hinzugefügt.`,
+    }));
+
+    if (serverMode) {
+      void runServerMutation(
+        async () => {
+          await api.saveMealPlan(nextPlan);
+          if (updatedCalDay) {
+            await api.upsertCalendarDay(updatedCalDay.dateIso, updatedCalDay);
+          }
+        },
+        { refresh: false }
+      ).catch(() => {});
+    }
   }
 
   function handleRemoveSlotFromDay(dayIndex: number, slotEntryId: string) {
-    setState((prev) => {
-      const targetDay = prev.mealPlan.days[dayIndex];
-      if (!targetDay || !targetDay.slots) return prev;
-      const nextSlots = targetDay.slots.filter((s) => s.id !== slotEntryId);
-      const updatedDay = recomputeDayFromSlots({ ...targetDay, slots: nextSlots });
-      const nextDays = prev.mealPlan.days.map((d, idx) => (idx === dayIndex ? updatedDay : d));
-      const nextTotal = Math.round(nextDays.reduce((s, d) => s + d.estimatedCostEur, 0) * 100) / 100;
-      return {
-        ...prev,
-        mealPlan: { ...prev.mealPlan, days: nextDays, estimatedTotalEur: nextTotal },
-      };
-    });
+    const prev = stateRef.current;
+    const targetDay = prev.mealPlan.days[dayIndex];
+    if (!targetDay || !targetDay.slots) return;
+    const nextSlots = targetDay.slots.filter((s) => s.id !== slotEntryId);
+    const updatedDay = recomputeDayFromSlots({ ...targetDay, slots: nextSlots });
+    const nextDays = prev.mealPlan.days.map((d, idx) => (idx === dayIndex ? updatedDay : d));
+    const nextTotal = Math.round(nextDays.reduce((s, d) => s + d.estimatedCostEur, 0) * 100) / 100;
+    const nextPlan: MealPlan = { ...prev.mealPlan, days: nextDays, estimatedTotalEur: nextTotal };
+
+    setState((cur) => ({
+      ...cur,
+      mealPlan: nextPlan,
+    }));
+
+    if (serverMode) {
+      void runServerMutation(() => api.saveMealPlan(nextPlan), { refresh: false }).catch(() => {});
+    }
   }
 
   function handleReplanWeek() {
@@ -3693,15 +3837,17 @@ export default function App() {
       },
     }));
     if (serverMode) {
+      const eqEntries = Object.entries(payload.equipmentPatch);
+      const budgetEntries = Object.entries(payload.budgetLimits);
       void runServerMutation(
         async () => {
           await api.patchPreferences(payload.preferencesPatch);
-          for (const [k, v] of Object.entries(payload.equipmentPatch)) {
+          await runBounded(eqEntries, 6, async ([k, v]) => {
             await api.setEquipment(k, v);
-          }
-          for (const [cat, val] of Object.entries(payload.budgetLimits)) {
+          });
+          await runBounded(budgetEntries, 6, async ([cat, val]) => {
             await api.setBudgetLimit(cat as BudgetCategory, val);
-          }
+          });
         },
         { refresh: false }
       ).catch(() => {});
@@ -4250,9 +4396,9 @@ export default function App() {
         if (serverMode) {
           void runServerMutation(
             async () => {
-              for (const [k, v] of entries) {
+              await runBounded(entries, 6, async ([k, v]) => {
                 await api.setEquipment(k, v);
-              }
+              });
             },
             { refresh: false }
           ).catch(() => {});

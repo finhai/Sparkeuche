@@ -518,59 +518,119 @@ const SwipeRow: React.FC<{
   children: React.ReactNode;
 }> = ({ onSwipeLeft, onSwipeRight, leftHint, rightHint, children }) => {
   const startRef = useRef<{ x: number; y: number } | null>(null);
-  const [offsetX, setOffsetX] = useState(0);
-  const [lockedAxis, setLockedAxis] = useState<'h' | 'v' | null>(null);
+  const axisRef = useRef<'h' | 'v' | null>(null);
+  const offsetXRef = useRef(0);
+  const swipedRef = useRef(false);
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  const rightHintRef = useRef<HTMLDivElement | null>(null);
+  const leftHintRef = useRef<HTMLDivElement | null>(null);
+  const [dragging, setDragging] = useState(false);
+
+  const applyVisualOffset = (nextX: number, immediate: boolean) => {
+    offsetXRef.current = nextX;
+    const row = rowRef.current;
+    if (row) {
+      if (immediate) {
+        row.style.transition = 'none';
+      } else {
+        row.style.transition = '';
+      }
+      row.style.transform = nextX !== 0 ? `translate3d(${nextX}px, 0, 0)` : '';
+    }
+    if (rightHintRef.current) {
+      rightHintRef.current.style.opacity = nextX > 12 ? '1' : '0';
+    }
+    if (leftHintRef.current) {
+      leftHintRef.current.style.opacity = nextX < -12 ? '1' : '0';
+    }
+  };
+
+  const resetSwipe = () => {
+    startRef.current = null;
+    axisRef.current = null;
+    setDragging(false);
+    applyVisualOffset(0, false);
+  };
 
   return (
-    <div className="relative overflow-hidden bg-[#161119]">
-      {offsetX > 12 && rightHint && (
-        <div className="absolute inset-y-0 left-0 flex items-center pl-4 text-xs font-semibold text-[#6EC494] pointer-events-none">
+    <div className="relative overflow-hidden bg-[#161119]" style={{ touchAction: 'pan-y' }}>
+      {rightHint && (
+        <div
+          ref={rightHintRef}
+          style={{ opacity: 0 }}
+          className="absolute inset-y-0 left-0 flex items-center pl-4 text-xs font-semibold text-[#6EC494] pointer-events-none transition-opacity duration-75"
+        >
           {rightHint}
         </div>
       )}
-      {offsetX < -12 && leftHint && (
-        <div className="absolute inset-y-0 right-0 flex items-center pr-4 text-xs font-semibold text-[#DE6B9C] pointer-events-none">
+      {leftHint && (
+        <div
+          ref={leftHintRef}
+          style={{ opacity: 0 }}
+          className="absolute inset-y-0 right-0 flex items-center pr-4 text-xs font-semibold text-[#DE6B9C] pointer-events-none transition-opacity duration-75"
+        >
           {leftHint}
         </div>
       )}
       <div
+        ref={rowRef}
         onTouchStart={(e) => {
+          if (e.touches.length !== 1) return;
+          const targetEl = e.target as HTMLElement | null;
+          if (targetEl?.closest('input, textarea, select, [data-no-swipe="true"]')) {
+            startRef.current = null;
+            return;
+          }
           const t = e.touches[0];
           startRef.current = { x: t.clientX, y: t.clientY };
-          setLockedAxis(null);
+          axisRef.current = null;
+          swipedRef.current = false;
+          offsetXRef.current = 0;
         }}
         onTouchMove={(e) => {
-          if (!startRef.current) return;
+          if (!startRef.current || e.touches.length !== 1) return;
           const t = e.touches[0];
           const dx = t.clientX - startRef.current.x;
           const dy = t.clientY - startRef.current.y;
-          let axis = lockedAxis;
-          if (!axis && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
-            axis = Math.abs(dx) > Math.abs(dy) ? 'h' : 'v';
-            setLockedAxis(axis);
+          if (!axisRef.current && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
+            axisRef.current = Math.abs(dx) > Math.abs(dy) * 1.1 ? 'h' : 'v';
+            if (axisRef.current === 'h') {
+              setDragging(true);
+            }
           }
-          if (axis === 'h') {
+          if (axisRef.current === 'h') {
             const clamped = Math.max(onSwipeLeft ? -96 : 0, Math.min(onSwipeRight ? 96 : 0, dx));
-            setOffsetX(clamped);
+            if (Math.abs(clamped) > 10) {
+              swipedRef.current = true;
+            }
+            applyVisualOffset(clamped, true);
           }
         }}
         onTouchEnd={() => {
-          if (offsetX <= -56 && onSwipeLeft) {
+          const finalOffset = offsetXRef.current;
+          const hadHorizontal = axisRef.current === 'h' && Math.abs(finalOffset) > 10;
+          if (finalOffset <= -56 && onSwipeLeft) {
             onSwipeLeft();
-          } else if (offsetX >= 56 && onSwipeRight) {
+          } else if (finalOffset >= 56 && onSwipeRight) {
             onSwipeRight();
           }
-          startRef.current = null;
-          setLockedAxis(null);
-          setOffsetX(0);
+          resetSwipe();
+          if (hadHorizontal) {
+            window.setTimeout(() => {
+              swipedRef.current = false;
+            }, 80);
+          }
         }}
-        onTouchCancel={() => {
-          startRef.current = null;
-          setLockedAxis(null);
-          setOffsetX(0);
+        onTouchCancel={resetSwipe}
+        onClickCapture={(e) => {
+          if (swipedRef.current) {
+            e.preventDefault();
+            e.stopPropagation();
+            swipedRef.current = false;
+          }
         }}
-        style={offsetX !== 0 ? { transform: `translateX(${offsetX}px)` } : undefined}
-        className="relative bg-[#1D1620] transition-transform duration-150 ease-out"
+        style={{ willChange: dragging ? 'transform' : undefined }}
+        className={`relative bg-[#1D1620] ${dragging ? '' : 'transition-transform duration-150 ease-out'}`}
       >
         {children}
       </div>
@@ -778,9 +838,11 @@ export const MobileView: React.FC<MobileViewProps> = ({
   const [offlineQueueCount, setOfflineQueueCount] = useState(() => getOfflineQueueCount());
   const [reconnecting, setReconnecting] = useState(false);
 
-  // Pull-to-refresh state
-  const pullStartYRef = useRef<number | null>(null);
-  const [pullDistance, setPullDistance] = useState(0);
+  // Pull-to-refresh state (DOM-ref driven during drag to avoid 60Hz full-view re-renders)
+  const pullStartRef = useRef<{ x: number; y: number } | null>(null);
+  const pullDistanceRef = useRef(0);
+  const pullIndicatorRef = useRef<HTMLDivElement | null>(null);
+  const pullTextRef = useRef<HTMLSpanElement | null>(null);
   const [pullRefreshing, setPullRefreshing] = useState(false);
 
   // Mobile Vorrat, Einkauf, Kochen, Bon-Prüfung & Standalone Mehr-Subpages
@@ -973,25 +1035,28 @@ export const MobileView: React.FC<MobileViewProps> = ({
   }, [timerEndAtMs]);
 
   useEffect(() => {
-    try {
-      const snapshot: MobileSessionSnapshot = {
-        tab,
-        shoppingSubTab,
-        cookSubTab,
-        invViewMode,
-        activeMoreSection,
-        shopGroupedByStore,
-        offerStoreFilter,
-        cookServingsById,
-        checkedCookIngredients,
-        timerDurationSec,
-        timerEndAtMs,
-        savedAt: new Date().toISOString(),
-      };
-      window.localStorage.setItem(MOBILE_SESSION_STORAGE_KEY, JSON.stringify(snapshot));
-    } catch {
-      // Ignore storage quota restrictions
-    }
+    const timer = window.setTimeout(() => {
+      try {
+        const snapshot: MobileSessionSnapshot = {
+          tab,
+          shoppingSubTab,
+          cookSubTab,
+          invViewMode,
+          activeMoreSection,
+          shopGroupedByStore,
+          offerStoreFilter,
+          cookServingsById,
+          checkedCookIngredients,
+          timerDurationSec,
+          timerEndAtMs,
+          savedAt: new Date().toISOString(),
+        };
+        window.localStorage.setItem(MOBILE_SESSION_STORAGE_KEY, JSON.stringify(snapshot));
+      } catch {
+        // Ignore storage quota restrictions
+      }
+    }, 250);
+    return () => window.clearTimeout(timer);
   }, [
     tab,
     shoppingSubTab,
@@ -1775,42 +1840,88 @@ export const MobileView: React.FC<MobileViewProps> = ({
     <div
       className="min-h-[100svh] bg-[#120F14] text-[#F5EFF3] pb-24"
       onTouchStart={(e) => {
+        if (e.touches.length !== 1 || pullRefreshing) {
+          pullStartRef.current = null;
+          return;
+        }
+        const targetEl = e.target as HTMLElement | null;
+        if (targetEl?.closest('[role="dialog"], .fixed.inset-0, input, textarea, select')) {
+          pullStartRef.current = null;
+          return;
+        }
         if (typeof window !== 'undefined' && window.scrollY <= 4) {
-          pullStartYRef.current = e.touches[0].clientY;
+          pullStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+          pullDistanceRef.current = 0;
+        } else {
+          pullStartRef.current = null;
         }
       }}
       onTouchMove={(e) => {
-        if (pullStartYRef.current === null) return;
-        const dy = e.touches[0].clientY - pullStartYRef.current;
-        if (dy > 0 && (typeof window === 'undefined' || window.scrollY <= 4)) {
-          setPullDistance(Math.min(84, Math.round(dy * 0.55)));
+        if (!pullStartRef.current || e.touches.length !== 1) return;
+        const dx = e.touches[0].clientX - pullStartRef.current.x;
+        const dy = e.touches[0].clientY - pullStartRef.current.y;
+        if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 12) {
+          pullStartRef.current = null;
+          pullDistanceRef.current = 0;
+          if (pullIndicatorRef.current) {
+            pullIndicatorRef.current.style.opacity = '0';
+            pullIndicatorRef.current.style.transform = 'translate3d(-50%, -12px, 0)';
+          }
+          return;
+        }
+        if (dy > 18 && (typeof window === 'undefined' || window.scrollY <= 4)) {
+          const dist = Math.min(84, Math.round((dy - 18) * 0.55));
+          pullDistanceRef.current = dist;
+          if (pullIndicatorRef.current) {
+            pullIndicatorRef.current.style.opacity = dist > 8 ? '1' : '0';
+            pullIndicatorRef.current.style.transform = `translate3d(-50%, ${Math.min(18, Math.round(dist * 0.25))}px, 0)`;
+          }
+          if (pullTextRef.current) {
+            pullTextRef.current.textContent =
+              dist >= 48 ? 'Zum Aktualisieren loslassen' : 'Herunterziehen zum Aktualisieren';
+          }
         } else {
-          setPullDistance(0);
+          pullDistanceRef.current = 0;
+          if (pullIndicatorRef.current) {
+            pullIndicatorRef.current.style.opacity = '0';
+          }
         }
       }}
       onTouchEnd={() => {
-        if (pullDistance >= 54) {
+        const shouldRefresh = pullDistanceRef.current >= 48;
+        pullStartRef.current = null;
+        pullDistanceRef.current = 0;
+        if (pullIndicatorRef.current) {
+          pullIndicatorRef.current.style.opacity = '0';
+          pullIndicatorRef.current.style.transform = 'translate3d(-50%, -12px, 0)';
+        }
+        if (shouldRefresh) {
           void triggerRefresh();
         }
-        pullStartYRef.current = null;
-        setPullDistance(0);
+      }}
+      onTouchCancel={() => {
+        pullStartRef.current = null;
+        pullDistanceRef.current = 0;
+        if (pullIndicatorRef.current) {
+          pullIndicatorRef.current.style.opacity = '0';
+        }
       }}
     >
-      {(pullDistance > 14 || pullRefreshing) && (
-        <div
-          role="status"
-          className="max-w-md mx-auto px-4 pt-2 text-center text-xs text-[#DE6B9C] flex items-center justify-center gap-1.5"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${pullRefreshing ? 'animate-spin' : ''}`} />
-          <span>
-            {pullRefreshing
-              ? 'Aktualisiere Vorrat & Einkauf …'
-              : pullDistance >= 54
-                ? 'Zum Aktualisieren loslassen'
-                : 'Herunterziehen zum Aktualisieren'}
-          </span>
-        </div>
-      )}
+      <div
+        ref={pullIndicatorRef}
+        role="status"
+        style={
+          pullRefreshing
+            ? { opacity: 1, transform: 'translate3d(-50%, 8px, 0)' }
+            : { opacity: 0, transform: 'translate3d(-50%, -12px, 0)' }
+        }
+        className="fixed top-2 left-1/2 z-40 pointer-events-none rounded-full bg-[#1D1620]/95 border border-[#C94B82]/45 px-3 py-1.5 text-xs text-[#DE6B9C] shadow-lg flex items-center justify-center gap-1.5 transition-[opacity,transform] duration-150"
+      >
+        <RefreshCw className={`w-3.5 h-3.5 ${pullRefreshing ? 'animate-spin' : ''}`} />
+        <span ref={pullTextRef}>
+          {pullRefreshing ? 'Aktualisiere Vorrat & Einkauf …' : 'Herunterziehen zum Aktualisieren'}
+        </span>
+      </div>
 
       <div
         className={`${

@@ -6,7 +6,7 @@ import json
 import re
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -188,13 +188,14 @@ def resolve_client_ip(peer_host: str, forwarded_for: str = "") -> str:
 
 
 class SlidingWindowRateLimiter:
-    """Thread-sicheres Sliding-Window-Rate-Limit pro Schlüssel (z. B. Client-IP)."""
+    """Thread-sicheres, speicherbegrenztes Sliding-Window-Rate-Limit pro Schlüssel (z. B. Client-IP)."""
 
-    def __init__(self, max_requests: int = 20, window_seconds: float = 300.0) -> None:
+    def __init__(self, max_requests: int = 20, window_seconds: float = 300.0, max_buckets: int = 4096) -> None:
         self.max_requests = max(1, int(max_requests))
         self.window_seconds = max(1.0, float(window_seconds))
+        self.max_buckets = max(64, int(max_buckets))
         self._lock = threading.Lock()
-        self._buckets: dict[str, deque[float]] = {}
+        self._buckets: OrderedDict[str, deque[float]] = OrderedDict()
 
     def allow(self, key: str, *, now: float | None = None) -> tuple[bool, int]:
         ts = time.monotonic() if now is None else float(now)
@@ -202,18 +203,26 @@ class SlidingWindowRateLimiter:
         with self._lock:
             dq = self._buckets.get(key)
             if dq is None:
+                while len(self._buckets) >= self.max_buckets:
+                    oldest_key, oldest_vals = next(iter(self._buckets.items()))
+                    if not oldest_vals or oldest_vals[-1] <= cutoff:
+                        if hasattr(self._buckets, "popitem"):
+                            self._buckets.popitem(last=False)
+                        else:
+                            self._buckets.pop(oldest_key, None)
+                    else:
+                        # Evict least-recently-used key when capacity is reached under flood load
+                        self._buckets.pop(oldest_key, None)
                 dq = deque()
                 self._buckets[key] = dq
+            elif hasattr(self._buckets, "move_to_end"):
+                self._buckets.move_to_end(key)
             while dq and dq[0] <= cutoff:
                 dq.popleft()
             if len(dq) >= self.max_requests:
                 retry_after = max(1, int(self.window_seconds - (ts - dq[0]) + 0.999))
                 return False, retry_after
             dq.append(ts)
-            if len(self._buckets) > 2048:
-                stale = [k for k, vals in self._buckets.items() if not vals or vals[-1] <= cutoff]
-                for k in stale:
-                    del self._buckets[k]
             return True, 0
 
 

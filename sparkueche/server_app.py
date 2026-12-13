@@ -176,6 +176,8 @@ def _notify_user_state_changed(user_id: int, topic: str = "state") -> None:
     with _SSE_LOCK:
         subs = list(_SSE_SUBSCRIBERS.get(int(user_id), ()))
     for loop, queue in subs:
+        if loop.is_closed():
+            continue
         try:
             loop.call_soon_threadsafe(_enqueue_sse_topic, queue, topic)
         except RuntimeError:
@@ -186,6 +188,8 @@ def _notify_all_offers_changed(topic: str = "offers") -> None:
     with _SSE_LOCK:
         all_subs = [sub for bucket in _SSE_SUBSCRIBERS.values() for sub in bucket]
     for loop, queue in all_subs:
+        if loop.is_closed():
+            continue
         try:
             loop.call_soon_threadsafe(_enqueue_sse_topic, queue, topic)
         except RuntimeError:

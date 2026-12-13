@@ -403,8 +403,24 @@ function findPantryItemMatch(
   ingredientName: string,
   inventory: InventoryItem[],
   todayIso?: string,
-  remainingUses?: Map<string, number>
+  remainingUses?: Map<string, number>,
+  cache?: PlannerLookupCache
 ): InventoryItem | undefined {
+  if (cache) {
+    const key = ingredientName.trim().toLowerCase();
+    let ordered = cache.pantryMatchCache.get(key);
+    if (!ordered) {
+      ordered = [];
+      for (const entry of cache.sortedActiveInventory) {
+        if (matchesWithSynonyms(ingredientName, entry.item.name)) {
+          ordered.push(entry.item);
+        }
+      }
+      cache.pantryMatchCache.set(key, ordered);
+    }
+    if (!remainingUses) return ordered[0];
+    return ordered.find((item) => (remainingUses.get(item.id) ?? 0) > 0);
+  }
   const matches = inventory.filter((item) => {
     if (item.quantity <= 0) return false;
     if (remainingUses && (remainingUses.get(item.id) ?? 0) <= 0) return false;
@@ -413,6 +429,49 @@ function findPantryItemMatch(
   if (matches.length === 0) return undefined;
   matches.sort((a, b) => inventoryUrgencyWeight(b, todayIso) - inventoryUrgencyWeight(a, todayIso));
   return matches[0];
+}
+
+interface PlannerLookupCache {
+  sortedActiveInventory: Array<{ item: InventoryItem; lowerName: string }>;
+  eligibleOffers: WeeklyOffer[];
+  pantryMatchCache: Map<string, InventoryItem[]>;
+  pantrySubCache: Map<string, Array<{ item: InventoryItem; note: string }>>;
+  offerRankCache: Map<string, OfferRankResult | null>;
+}
+
+function createPlannerLookupCache(
+  inventory: InventoryItem[],
+  offers: WeeklyOffer[],
+  preferences: UserPreferences,
+  todayIso: string
+): PlannerLookupCache {
+  const weighted = inventory
+    .filter((item) => item.quantity > 0)
+    .map((item) => ({
+      item,
+      lowerName: item.name.toLowerCase(),
+      weight: inventoryUrgencyWeight(item, todayIso),
+    }));
+  weighted.sort((a, b) => b.weight - a.weight);
+
+  const selectedStores = preferences.selectedStores;
+  const eligibleOffers = offers.filter((offer) => {
+    if (offer.offerCategory !== 'Kochen' && offer.offerCategory !== 'Snacks & Getränke') {
+      return false;
+    }
+    if (selectedStores.length > 0 && !selectedStores.some((s) => storeMatches(offer.store, s))) {
+      return false;
+    }
+    return true;
+  });
+
+  return {
+    sortedActiveInventory: weighted.map(({ item, lowerName }) => ({ item, lowerName })),
+    eligibleOffers,
+    pantryMatchCache: new Map(),
+    pantrySubCache: new Map(),
+    offerRankCache: new Map(),
+  };
 }
 
 export function evaluatePlanStapleAdvisories(params: {
@@ -627,8 +686,31 @@ function findPantrySubstitution(
   ingredientName: string,
   inventory: InventoryItem[],
   todayIso?: string,
-  remainingUses?: Map<string, number>
+  remainingUses?: Map<string, number>,
+  cache?: PlannerLookupCache
 ): { item: InventoryItem; note: string } | null {
+  if (cache) {
+    const key = ingredientName.trim().toLowerCase();
+    let ordered = cache.pantrySubCache.get(key);
+    if (!ordered) {
+      ordered = [];
+      for (const rule of SUBSTITUTION_RULES) {
+        if (!rule.target.test(ingredientName)) continue;
+        for (const sub of rule.substitutes) {
+          for (const entry of cache.sortedActiveInventory) {
+            if (entry.lowerName.includes(sub)) {
+              ordered.push({ item: entry.item, note: rule.note });
+            }
+          }
+          if (ordered.length > 0) break;
+        }
+        if (ordered.length > 0) break;
+      }
+      cache.pantrySubCache.set(key, ordered);
+    }
+    if (!remainingUses) return ordered[0] ?? null;
+    return ordered.find((cand) => (remainingUses.get(cand.item.id) ?? 0) > 0) ?? null;
+  }
   for (const rule of SUBSTITUTION_RULES) {
     if (!rule.target.test(ingredientName)) continue;
     for (const sub of rule.substitutes) {
@@ -704,6 +786,7 @@ export function recipeMatchesOccasion(recipe: RecipeCard, occasion: string): boo
 export interface AnalyzeRecipeOptions {
   remainingUses?: Map<string, number>;
   consumeLedger?: boolean;
+  lookupCache?: PlannerLookupCache;
 }
 
 export function analyzeRecipeIngredients(
@@ -731,12 +814,13 @@ export function analyzeRecipeIngredients(
 
   const remainingUses = options?.remainingUses;
   const consumeLedger = Boolean(options?.consumeLedger && remainingUses);
+  const lookupCache = options?.lookupCache;
 
   let extraCost = 0;
 
   for (const ing of recipe.ingredients) {
     const isOptional = ing.status === 'optional_weggelassen';
-    const pantryHit = findPantryItemMatch(ing.name, inventory, todayIso, remainingUses);
+    const pantryHit = findPantryItemMatch(ing.name, inventory, todayIso, remainingUses, lookupCache);
     if (pantryHit) {
       if (consumeLedger && remainingUses) {
         remainingUses.set(pantryHit.id, Math.max(0, (remainingUses.get(pantryHit.id) ?? 1) - 1));
@@ -765,7 +849,7 @@ export function analyzeRecipeIngredients(
       continue;
     }
 
-    const sub = findPantrySubstitution(ing.name, inventory, todayIso, remainingUses);
+    const sub = findPantrySubstitution(ing.name, inventory, todayIso, remainingUses, lookupCache);
     if (sub) {
       if (consumeLedger && remainingUses) {
         remainingUses.set(sub.item.id, Math.max(0, (remainingUses.get(sub.item.id) ?? 1) - 1));
@@ -792,14 +876,32 @@ export function analyzeRecipeIngredients(
       continue;
     }
 
-    const rankedOffer = rankOfferCandidatesForIngredient(
-      ing.name,
-      offers,
-      preferences.storePlaces,
-      preferences.selectedStores,
-      todayIso,
-      preferences.offersStaleAfterDays ?? 7
-    );
+    let rankedOffer: OfferRankResult | null;
+    if (lookupCache) {
+      const offerKey = ing.name.trim().toLowerCase();
+      if (lookupCache.offerRankCache.has(offerKey)) {
+        rankedOffer = lookupCache.offerRankCache.get(offerKey) ?? null;
+      } else {
+        rankedOffer = rankOfferCandidatesForIngredient(
+          ing.name,
+          lookupCache.eligibleOffers,
+          preferences.storePlaces,
+          preferences.selectedStores,
+          todayIso,
+          preferences.offersStaleAfterDays ?? 7
+        );
+        lookupCache.offerRankCache.set(offerKey, rankedOffer);
+      }
+    } else {
+      rankedOffer = rankOfferCandidatesForIngredient(
+        ing.name,
+        offers,
+        preferences.storePlaces,
+        preferences.selectedStores,
+        todayIso,
+        preferences.offersStaleAfterDays ?? 7
+      );
+    }
 
     if (rankedOffer) {
       matchedOffers.push(rankedOffer);
@@ -845,7 +947,13 @@ export function analyzeRecipeIngredients(
       appliedOccasionRules.push(ruleLabel);
       continue;
     }
-    const pantryOccasionHit = findPantryItemMatch(rule.product, inventory, todayIso, remainingUses);
+    const pantryOccasionHit = findPantryItemMatch(
+      rule.product,
+      inventory,
+      todayIso,
+      remainingUses,
+      lookupCache
+    );
     if (pantryOccasionHit) {
       appliedOccasionRules.push(ruleLabel);
       if (consumeLedger && remainingUses) {
@@ -1727,8 +1835,14 @@ export function generateGuidedMealPlan(input: GuidedPlanInput): MealPlan {
         ? dietSafeFallback
         : RECIPE_CATALOG;
 
-  // Virtual multi-day inventory depletion ledger
+  // Virtual multi-day inventory depletion ledger + shared O(1) lookup cache
   const remainingUses = buildInventoryUsesLedger(input.inventory);
+  const lookupCache = createPlannerLookupCache(
+    input.inventory,
+    input.offers,
+    input.preferences,
+    input.todayIso
+  );
   const recipeUseCount = new Map<string, number>();
   const weeklyExclusionCount = new Map<string, number>();
   const recentRecipeIds: string[] = [];
@@ -1834,7 +1948,7 @@ export function generateGuidedMealPlan(input: GuidedPlanInput): MealPlan {
           input.offers,
           input.preferences,
           input.todayIso,
-          { remainingUses, consumeLedger: false }
+          { remainingUses, consumeLedger: false, lookupCache }
         );
         let score = 0;
 
@@ -1989,7 +2103,7 @@ export function generateGuidedMealPlan(input: GuidedPlanInput): MealPlan {
         input.offers,
         input.preferences,
         input.todayIso,
-        { remainingUses, consumeLedger: true }
+        { remainingUses, consumeLedger: true, lookupCache }
       );
       const rec = winner.rec;
 
@@ -2314,6 +2428,7 @@ export function refreshMealPlanWithLiveData(
 ): MealPlan {
   const { inventory, offers, preferences, todayIso } = params;
   const remainingUses = buildInventoryUsesLedger(inventory);
+  const lookupCache = createPlannerLookupCache(inventory, offers, preferences, todayIso);
   const fullPool: RecipeCard[] = [...RECIPE_CATALOG];
   let totalOffersUsed = 0;
   const appliedOccasions = new Set<string>(mealPlan.appliedOccasionRules ?? []);
@@ -2330,10 +2445,10 @@ export function refreshMealPlanWithLiveData(
         }
         if (slot.storeHint === 'Vorrat (Batch-Rest)') {
           const nextUsed = slot.usedFromPantry.filter((name) =>
-            Boolean(findPantryItemMatch(name, inventory, todayIso))
+            Boolean(findPantryItemMatch(name, inventory, todayIso, undefined, lookupCache))
           );
           const removed = slot.usedFromPantry.filter(
-            (name) => !findPantryItemMatch(name, inventory, todayIso)
+            (name) => !findPantryItemMatch(name, inventory, todayIso, undefined, lookupCache)
           );
           if (removed.length === 0) return slot;
           const nextBuy = Array.from(new Set([...slot.buyItems, ...removed]));
@@ -2406,7 +2521,7 @@ export function refreshMealPlanWithLiveData(
           offers,
           preferences,
           todayIso,
-          { remainingUses, consumeLedger: true }
+          { remainingUses, consumeLedger: true, lookupCache }
         );
         totalOffersUsed += analysis.matchedOffers.length;
         analysis.appliedOccasionRules.forEach((o) => appliedOccasions.add(o));
@@ -2435,7 +2550,7 @@ export function refreshMealPlanWithLiveData(
       offers,
       preferences,
       todayIso,
-      { remainingUses, consumeLedger: true }
+      { remainingUses, consumeLedger: true, lookupCache }
     );
     totalOffersUsed += analysis.matchedOffers.length;
     return {
