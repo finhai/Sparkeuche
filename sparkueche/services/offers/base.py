@@ -616,15 +616,6 @@ HOUSEHOLD_KEYWORDS: tuple[str, ...] = (
     "müllbeutel",
     "mülltüten",
     "biomüllbeutel",
-    "gefrierbeutel",
-    "zip-beutel",
-    "alufolie",
-    "frischhaltefolie",
-    "backpapier",
-    "butterbrotpapier",
-    "kaffeefilter",
-    "filtertüten",
-    "teefilter",
     "putzschwamm",
     "topfschwamm",
     "schwamm",
@@ -1679,6 +1670,7 @@ def is_non_food_offer(text: str) -> bool:
     return bool(
         _PET_SUPPLIES_RE.search(s)
         or _HOUSEHOLD_RE.search(s)
+        or _KITCHEN_CONSUMABLES_RE.search(s)
         or _DRUGSTORE_RE.search(s)
         or _is_kitchen_home_nonfood(s)
         or _is_ornamental_plant(s)
@@ -1800,7 +1792,7 @@ def classify_offer_category(product: str, raw_category: str = "", unit: str = ""
     # 1. Produkt-/Einheiten-Non-Food zuerst (Tierfutter -> Haushalt -> Drogerie -> Küche -> Zierpflanzen/Technik)
     if _PET_SUPPLIES_RE.search(combined):
         return "Technik, Freizeit & Sonstiges"
-    if _HOUSEHOLD_RE.search(combined):
+    if _HOUSEHOLD_RE.search(combined) or _KITCHEN_CONSUMABLES_RE.search(combined):
         return "Haushalt & Reinigung"
     if _DRUGSTORE_RE.search(combined):
         return "Drogerie & Pflege"
@@ -1865,9 +1857,6 @@ def is_non_food_category(category: str) -> bool:
 
 
 KITCHEN_CONSUMABLE_KEYWORDS: tuple[str, ...] = (
-    "müllbeutel",
-    "mülltüten",
-    "biomüllbeutel",
     "gefrierbeutel",
     "zip-beutel",
     "alufolie",
