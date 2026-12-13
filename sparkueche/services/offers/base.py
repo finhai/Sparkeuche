@@ -2039,7 +2039,7 @@ def _is_cookware_teapot(text: str) -> bool:
     return bool(_TEEKANNE_HARDWARE_HINT_RE.search(text))
 
 
-def _is_kitchen_appliance_hardware(text: string) -> bool:
+def _is_kitchen_appliance_hardware(text: str) -> bool:
     if not _APPLIANCE_PREP_WORD_RE.search(text):
         return False
     if _APPLIANCE_HARDWARE_HINT_RE.search(text) or _APPLIANCE_WATT_SPEC_RE.search(text):
