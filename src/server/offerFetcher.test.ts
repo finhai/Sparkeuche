@@ -350,9 +350,9 @@ test('parseHitAngeboteHtml, normalizeMarktguruOffer, and deduplicateStoreOffers 
     'Edeka',
     '2026-W50'
   );
-  assert.equal(ranked.length, 2);
+  assert.equal(ranked.length, 1);
+  assert.equal(ranked[0].unit, '1 l');
   assert.equal(ranked[0].imageUrl, 'https://mg2de.b-cdn.net/api/v1/offers/99001/images/default/0/large.webp');
-  assert.equal(ranked[1].imageUrl, 'https://mg2de.b-cdn.net/api/v1/offers/99001/images/default/0/large.webp');
 });
 
 test('sanitizeReweMarketId and parseReweStationaryPayload extract offers, prices, and unit metadata', () => {
@@ -476,4 +476,51 @@ test('parseKaufdaOfferNode preserves leaf categoryPaths and culinary herb guards
   assert.equal(parsed[0].offerCategory, 'Kochen');
   assert.equal(parsed[1].product, 'REWE Beste Wahl Petersilie');
   assert.equal(parsed[1].offerCategory, 'Kochen');
+});
+
+test('deduplicateStoreOffers collapses brochure variants within one shop keeping cheapest offer and single category', () => {
+  const deduped = deduplicateStoreOffers(
+    [
+      {
+        store: 'Edeka',
+        product: 'MÜLLER Joghurt mit der Ecke, versch. Sorten',
+        price: 0.69,
+        unit: '150-g-Becher',
+        basePrice: '4,60 €/kg',
+        validUntil: '2026-12-19',
+        offerCategory: 'Snacks & Getränke',
+        weekKey: '2026-W51',
+        iconKey: 'yogurt',
+      },
+      {
+        store: 'Edeka',
+        product: 'Müller Joghurt mit der Ecke',
+        price: 0.49,
+        unit: '113-150 g',
+        basePrice: '',
+        validUntil: '2026-12-19',
+        offerCategory: 'Kochen',
+        weekKey: '2026-W51',
+        iconKey: 'yogurt',
+        imageUrl: 'https://mg2de.b-cdn.net/api/v1/offers/777/images/default/0/large.webp',
+      },
+      {
+        store: 'Edeka',
+        product: 'Müller Joghurt mit der Ecke Aktion',
+        price: 0.59,
+        unit: '',
+        basePrice: '',
+        validUntil: '2026-12-19',
+        offerCategory: 'Küche & Wohnen',
+        weekKey: '2026-W51',
+        iconKey: 'yogurt',
+      },
+    ],
+    'Edeka',
+    '2026-W51'
+  );
+  assert.equal(deduped.length, 1);
+  assert.equal(deduped[0].price, 0.49);
+  assert.equal(deduped[0].offerCategory, 'Kochen');
+  assert.equal(deduped[0].imageUrl, 'https://mg2de.b-cdn.net/api/v1/offers/777/images/default/0/large.webp');
 });

@@ -4340,9 +4340,11 @@ export const MobileView: React.FC<MobileViewProps> = ({
                         return;
                       }
                       const orig = parseGermanFloat(manualOfferOrigPrice);
-                      const derivedCat: OfferCategory =
-                        manualOfferCategory === 'auto' ? deriveOfferCategory(cleanName) : manualOfferCategory;
                       const unitStr = manualOfferUnit.trim() || '1 Stk';
+                      const derivedCat: OfferCategory =
+                        manualOfferCategory === 'auto'
+                          ? deriveOfferCategory(cleanName, '', unitStr)
+                          : manualOfferCategory;
                       const roundedPrice = Math.round(price * 100) / 100;
                       onAddManualOffer({
                         product: cleanName,

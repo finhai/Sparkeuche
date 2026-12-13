@@ -832,7 +832,12 @@ export const OffersTab: React.FC<OffersTabProps> = ({
           }
         }}
         items={[
-          { key: 'all', label: 'Alle Angebote', icon: <Tag className="w-3.5 h-3.5" />, badge: offers.length },
+          {
+            key: 'all',
+            label: 'Alle Angebote',
+            icon: <Tag className="w-3.5 h-3.5" />,
+            badge: subTabCounts.cooking + subTabCounts.snacks + subTabCounts.nonfood,
+          },
           {
             key: 'cooking',
             label: 'Kochen & Frische',

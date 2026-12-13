@@ -13,6 +13,7 @@ import {
   computeDiscountPercent,
   computeNormalizedUnitPrice,
   deductNumericAmount,
+  deduplicateOffersCheapestAcrossStores,
   deriveOfferCategory,
   detectAldiRegion,
   detectContainerKind,
@@ -24,6 +25,7 @@ import {
   measureDeviceStorageKb,
   mergeShoppingItems,
   normalizeAmountWithFillTag,
+  normalizeCanonicalOfferName,
   parseGermanFloat,
   previewInventoryCleanup,
   rankRescueRecipes,
@@ -1316,3 +1318,127 @@ test('refined catalog disambiguation: fries vs appliances, plant cooking creams 
   }
   assert.equal(deriveOfferCategory('CLARKYS Knabbermix', 'Snacks', '250 g'), 'Snacks & Getränke');
 });
+
+test('strict single-category isolation stops flavored dairy, baking staples, and ambiguous terms from bleeding across categories', () => {
+  // Flavored yogurt / dairy variants stay strictly in Kochen & Kühlung (no split between plain and Schoko-Balls)
+  for (const variant of [
+    'MÜLLER Joghurt mit der Ecke',
+    'Müller Joghurt mit der Ecke versch. Sorten',
+    'MÜLLER Joghurt mit der Ecke Schoko-Balls',
+    'MÜLLER Joghurt mit der Ecke Knusper-Keks',
+    'Ehrmann Almighurt Schoko-Crisp',
+  ]) {
+    assert.equal(deriveOfferCategory(variant, 'Snacks', '150 g'), 'Kochen', variant);
+    assert.equal(inferInventoryCategory(variant).category, 'Kühlung (Milch/Fleisch/Tofu)', variant);
+  }
+
+  // Genuine confectionery, ice cream & desserts still land in Snacks & Getränke / Tiefkühl
+  assert.equal(deriveOfferCategory('Ritter Sport Joghurt', 'Schokolade', '100 g'), 'Snacks & Getränke');
+  assert.equal(inferInventoryCategory('Ritter Sport Joghurt').category, 'Snacks & Süßes');
+  assert.equal(deriveOfferCategory('Ehrmann Grand Dessert Schoko', 'Desserts', '190 g'), 'Snacks & Getränke');
+  assert.equal(deriveOfferCategory('Mövenpick Joghurteis', 'Eis', '850 ml'), 'Snacks & Getränke');
+  assert.equal(inferInventoryCategory('Mövenpick Joghurteis').category, 'Tiefkühl');
+  assert.equal(deriveOfferCategory('Leibniz Butterkeks', 'Kekse', '200 g'), 'Snacks & Getränke');
+
+  // Baking ingredients & ambiguous flour/bakery words stay in Kochen / Trocken & Konserven
+  for (const bakingItem of [
+    'Dr. Oetker Kuvertüre Zartbitter',
+    'Backkakao schwach entölt',
+    'Rumaroma Backaroma',
+    'Helles Weizenmehl Type 405',
+    'Helles Bauernbrot',
+  ]) {
+    assert.equal(deriveOfferCategory(bakingItem, '', '250 g'), 'Kochen', bakingItem);
+  }
+  assert.equal(inferInventoryCategory('Dr. Oetker Kuvertüre Zartbitter').category, 'Trocken & Konserven');
+  assert.equal(deriveOfferCategory('Augustiner Helles Bier', 'Getränke', '20×0,5 l'), 'Snacks & Getränke');
+  assert.equal(deriveOfferCategory('Regina Küchenrolle', 'Haushalt', '4 Rollen'), 'Haushalt & Reinigung');
+});
+
+test('normalizeCanonicalOfferName and deduplicateOffersCheapestAcrossStores keep only the single cheapest offer per product across shops', () => {
+  assert.equal(
+    normalizeCanonicalOfferName('MÜLLER Joghurt mit der Ecke, 150-g-Becher, versch. Sorten'),
+    'müller joghurt mit der ecke'
+  );
+  assert.equal(
+    normalizeCanonicalOfferName('Mueller Joghurt mit der Ecke Aktion'),
+    'müller joghurt mit der ecke'
+  );
+
+  const deduped = deduplicateOffersCheapestAcrossStores(
+    [
+      {
+        id: 'o-edeka',
+        store: 'Edeka',
+        product: 'MÜLLER Joghurt mit der Ecke, versch. Sorten',
+        price: 0.69,
+        unit: '150-g-Becher',
+        basePrice: '4,60 €/kg',
+        validUntil: '2026-12-19',
+        offerCategory: 'Snacks & Getränke',
+        weekKey: '2026-W51',
+        iconKey: 'yogurt',
+      },
+      {
+        id: 'o-aldi',
+        store: 'Aldi Süd',
+        product: 'Mueller Joghurt mit der Ecke',
+        price: 0.49,
+        unit: '113-150 g',
+        basePrice: '',
+        validUntil: '2026-12-19',
+        offerCategory: 'Kochen',
+        weekKey: '2026-W51',
+        iconKey: 'yogurt',
+      },
+      {
+        id: 'o-lidl',
+        store: 'Lidl',
+        product: 'Müller Joghurt mit der Ecke Aktion',
+        price: 0.39,
+        unit: '150 g',
+        basePrice: '2,60 €/kg',
+        validUntil: '2026-12-19',
+        offerCategory: 'Kochen',
+        weekKey: '2026-W51',
+        iconKey: 'yogurt',
+      },
+      // Distinct pack tiers (single bottle vs 6-pack crate) stay separate!
+      {
+        id: 'o-cola-single',
+        store: 'Rewe',
+        product: 'Coca-Cola Zero',
+        price: 1.19,
+        unit: '1,25 l',
+        basePrice: '0,95 €/l',
+        validUntil: '2026-12-19',
+        offerCategory: 'Snacks & Getränke',
+        weekKey: '2026-W51',
+        iconKey: 'drink',
+      },
+      {
+        id: 'o-cola-crate',
+        store: 'Aldi Süd',
+        product: 'Coca-Cola Zero',
+        price: 4.49,
+        unit: '6×1,25 l',
+        basePrice: '0,60 €/l',
+        validUntil: '2026-12-19',
+        offerCategory: 'Snacks & Getränke',
+        weekKey: '2026-W51',
+        iconKey: 'drink',
+      },
+    ],
+    ['Rewe']
+  );
+
+  const joghurtOffers = deduped.filter((o) => o.product.toLowerCase().includes('joghurt'));
+  assert.equal(joghurtOffers.length, 1);
+  assert.equal(joghurtOffers[0].store, 'Lidl');
+  assert.equal(joghurtOffers[0].price, 0.39);
+  assert.equal(joghurtOffers[0].offerCategory, 'Kochen');
+
+  const colaOffers = deduped.filter((o) => o.product.toLowerCase().includes('coca-cola'));
+  assert.equal(colaOffers.length, 2);
+});
+

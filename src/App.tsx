@@ -51,6 +51,7 @@ import {
   clearDeviceCaches,
   compactStateForDeviceCache,
   computeExpiresAt,
+  deduplicateOffersCheapestAcrossStores,
   detectKnownBrands,
   formatLocationHint,
   getPackagingLabel,
@@ -385,6 +386,13 @@ function repairCachedOffer(offer: WeeklyOffer): WeeklyOffer {
   return { ...offer, offerCategory: repairedCategory, iconKey: nextIconKey };
 }
 
+function getFavoriteStoreNames(storePlaces?: Record<string, { isFavorite?: boolean }>): string[] {
+  if (!storePlaces) return [];
+  return Object.entries(storePlaces)
+    .filter(([, meta]) => Boolean(meta?.isFavorite))
+    .map(([store]) => store);
+}
+
 function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
   const mergedStores =
     Array.isArray(incoming.preferences?.selectedStores) && incoming.preferences.selectedStores.length > 0
@@ -532,15 +540,18 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
         ? incoming.preferences.defaultPlanDays
         : (base.preferences.defaultPlanDays ?? 7),
   };
+  const favoriteStoreNames = getFavoriteStoreNames(mergedPreferences.storePlaces);
+  const dedupedOffers = deduplicateOffersCheapestAcrossStores(mergedOffers, favoriteStoreNames);
   const liveRefreshedMealPlan = refreshMealPlanWithLiveData(normalizedMealPlan, {
     inventory: cleanedInventory,
-    offers: mergedOffers,
+    offers: dedupedOffers,
     preferences: mergedPreferences,
     todayIso: REFERENCE_TODAY_ISO,
   });
   return {
     ...base,
     ...incoming,
+    offers: dedupedOffers,
     mealPlan: liveRefreshedMealPlan,
     inventory: cleanedInventory,
     calendarDays: Array.isArray(incoming.calendarDays) ? incoming.calendarDays : base.calendarDays,
@@ -603,7 +614,7 @@ function loadState(): AppState {
   } catch {
     // Fallback to clean deterministic seed data
   }
-  return wipeHistoryKeepInventoryState(base, { todayIso: today });
+  return wipeHistoryKeepInventoryState(hydrateState(base, base), { todayIso: today });
 }
 
 export default function App() {
@@ -1719,7 +1730,9 @@ export default function App() {
             }),
           })
         );
-        return { ...prev, inbox: nextInbox, offers: [...addedOffers, ...prev.offers] };
+        const favStores = getFavoriteStoreNames(prev.preferences.storePlaces);
+        const deduped = deduplicateOffersCheapestAcrossStores([...addedOffers, ...prev.offers], favStores);
+        return { ...prev, inbox: nextInbox, offers: deduped };
       }
 
       const knownStores = Array.from(new Set([...prev.preferences.selectedStores, ...STORE_CATALOG]));
@@ -4090,9 +4103,11 @@ export default function App() {
         storeReports: mergedReports.length > 0 ? mergedReports : res.report.storeReports,
       };
       const repairedIncomingOffers = res.offers.map((offer) => repairCachedOffer(offer));
+      const favStores = getFavoriteStoreNames(prev.preferences.storePlaces);
+      const dedupedOffers = deduplicateOffersCheapestAcrossStores([...repairedIncomingOffers, ...kept], favStores);
       return {
         ...prev,
-        offers: [...repairedIncomingOffers, ...kept],
+        offers: dedupedOffers,
         lastOfferFetchReport: mergedReport,
       };
     });
@@ -4153,10 +4168,14 @@ export default function App() {
           void runServerMutation(() => api.createOffer(offer)).catch(() => {});
           return;
         }
-        setState((prev) => ({
-          ...prev,
-          offers: [{ ...offer, id: `off-${Date.now()}` }, ...prev.offers],
-        }));
+        setState((prev) => {
+          const repaired = repairCachedOffer({ ...offer, id: `off-${Date.now()}` });
+          const favStores = getFavoriteStoreNames(prev.preferences.storePlaces);
+          return {
+            ...prev,
+            offers: deduplicateOffersCheapestAcrossStores([repaired, ...prev.offers], favStores),
+          };
+        });
       }}
       onDeleteOffer={(id) => {
         setState((prev) => ({ ...prev, offers: prev.offers.filter((o) => o.id !== id) }));
@@ -4871,10 +4890,14 @@ export default function App() {
                 void runServerMutation(() => api.createOffer(offer)).catch(() => {});
                 return;
               }
-              setState((prev) => ({
-                ...prev,
-                offers: [{ ...offer, id: `off-${Date.now()}` }, ...prev.offers],
-              }));
+              setState((prev) => {
+                const repaired = repairCachedOffer({ ...offer, id: `off-${Date.now()}` });
+                const favStores = getFavoriteStoreNames(prev.preferences.storePlaces);
+                return {
+                  ...prev,
+                  offers: deduplicateOffersCheapestAcrossStores([repaired, ...prev.offers], favStores),
+                };
+              });
             }}
             onDeleteOffer={(id) => {
               setState((prev) => ({ ...prev, offers: prev.offers.filter((o) => o.id !== id) }));

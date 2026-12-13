@@ -45,15 +45,29 @@ import {
   repairOfferCategory,
   TECH_LEISURE_RE,
 } from './categories';
+import {
+  areOfferSizesCompatible,
+  deduplicateOffersCanonical,
+  deduplicateOffersCheapestAcrossStores,
+  normalizeCanonicalOfferName,
+  parseOfferComparableRange,
+  scoreOfferImageUrl,
+} from './offerDedup';
 import { mergeItemStocks } from './stock';
 
 export {
+  areOfferSizesCompatible,
   classifyOfferWithConfidence,
+  deduplicateOffersCanonical,
+  deduplicateOffersCheapestAcrossStores,
   deriveOfferCategory,
   inferInventoryCategory,
   isNonFoodInventoryCategory,
   isNonFoodOfferCategory,
+  normalizeCanonicalOfferName,
+  parseOfferComparableRange,
   repairOfferCategory,
+  scoreOfferImageUrl,
 };
 
 export const DEFAULT_POSTAL_CODE = '85635';

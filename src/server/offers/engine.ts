@@ -1,4 +1,8 @@
 import crypto from 'node:crypto';
+import {
+  deduplicateOffersCanonical,
+  deduplicateOffersCheapestAcrossStores,
+} from '../../lib/offerDedup';
 import type {
   OfferFetchReport,
   OfferProbeResult,
@@ -85,67 +89,17 @@ function buildOfferId(store: string, weekKey: string, idx: number, product: stri
   return `off-${weekKey}-${slug}-${idx}`;
 }
 
-function scoreOfferImageUrl(url?: string): number {
-  const clean = (url || '').trim().toLowerCase();
-  if (!clean) return 0;
-  if (clean.includes('img.hit.de/')) return 4;
-  if (clean.includes('mg2de.b-cdn.net/')) return clean.includes('large.webp') ? 3 : 2;
-  if (clean.includes('content-media.bonial.biz/')) {
-    return clean.endsWith('/main.jpg') || clean.includes('/main.jpg?') ? 1 : 2;
-  }
-  return 3;
-}
-
 export function deduplicateStoreOffers(
   rawOffers: Omit<WeeklyOffer, 'id'>[],
   store: string,
   weekKey: string,
   cap = 900
 ): WeeklyOffer[] {
-  const deduped: WeeklyOffer[] = [];
-  const indexByKey = new Map<string, number>();
-  const bestImageByItemPrice = new Map<string, string>();
-
-  for (const raw of rawOffers) {
-    const product = raw.product.trim();
-    if (!product || raw.price <= 0) continue;
-    const itemPriceKey = `${raw.store.toLowerCase()}::${product.toLowerCase()}::${raw.price.toFixed(2)}`;
-    if (scoreOfferImageUrl(raw.imageUrl) > scoreOfferImageUrl(bestImageByItemPrice.get(itemPriceKey))) {
-      if (raw.imageUrl) bestImageByItemPrice.set(itemPriceKey, raw.imageUrl);
-    }
-    const key = `${itemPriceKey}::${raw.unit.toLowerCase()}`;
-    const existingIdx = indexByKey.get(key);
-    if (existingIdx !== undefined) {
-      const existing = deduped[existingIdx];
-      if (raw.imageUrl && scoreOfferImageUrl(raw.imageUrl) > scoreOfferImageUrl(existing.imageUrl)) {
-        existing.imageUrl = raw.imageUrl;
-      }
-      if (!existing.basePrice && raw.basePrice) existing.basePrice = raw.basePrice;
-      if (!existing.validFrom && raw.validFrom) existing.validFrom = raw.validFrom;
-      if (!existing.validUntil && raw.validUntil) existing.validUntil = raw.validUntil;
-      if (!existing.saleLabel && raw.saleLabel) existing.saleLabel = raw.saleLabel;
-      if (!existing.originalPrice && raw.originalPrice && raw.originalPrice > existing.price) {
-        existing.originalPrice = raw.originalPrice;
-      }
-      continue;
-    }
-    if (deduped.length >= cap) break;
-    indexByKey.set(key, deduped.length);
-    deduped.push({
-      ...raw,
-      id: buildOfferId(store, weekKey, deduped.length, product),
-    });
-  }
-
-  for (const entry of deduped) {
-    const itemPriceKey = `${entry.store.toLowerCase()}::${entry.product.toLowerCase()}::${entry.price.toFixed(2)}`;
-    const best = bestImageByItemPrice.get(itemPriceKey);
-    if (best && scoreOfferImageUrl(best) > scoreOfferImageUrl(entry.imageUrl)) {
-      entry.imageUrl = best;
-    }
-  }
-
-  return deduped;
+  const canonical = deduplicateOffersCanonical(rawOffers, { sameStoreOnly: true }).slice(0, cap);
+  return canonical.map((raw, idx) => ({
+    ...raw,
+    id: buildOfferId(store, weekKey, idx, raw.product),
+  }));
 }
 
 function pickPrimaryStatus(results: AdapterFetchResult[]): OfferSourceStatus {
@@ -378,13 +332,15 @@ export async function fetchWeeklyOffersDeterministic(
     });
   }
 
+  const dedupedAcrossStores = deduplicateOffersCheapestAcrossStores(allOffers, storeList);
+
   return {
-    offers: allOffers,
+    offers: dedupedAcrossStores,
     report: {
       week_key: weekKey,
       fetchedAt: new Date().toISOString(),
-      total: allOffers.length,
-      cached_images: allOffers.filter((o) => Boolean(o.imageUrl)).length,
+      total: dedupedAcrossStores.length,
+      cached_images: dedupedAcrossStores.filter((o) => Boolean(o.imageUrl)).length,
       errors,
       storeReports,
     },

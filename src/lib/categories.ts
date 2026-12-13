@@ -1497,7 +1497,50 @@ const NON_BEVERAGE_COOKING_GUARD_RE = buildBoundaryRegex([
   'agavendicksaft',
   'reissirup',
   'zuckerrübensirup',
+  'backaroma',
+  'rumaroma',
+  'rum-aroma',
+  'buttervanille',
+  'zitronenaroma',
+  'mandelaroma',
+  'glühweingewürz',
+  'weingelee',
+  'pizzateig',
+  'brotbackmischung',
+  'traubenkernöl',
+  'schokoraspel',
+  'raspelschokolade',
+  'kuvertüre',
+  'schokotropfen',
 ]);
+
+const BAKERY_OR_FLOUR_DRINK_GUARD_RE = buildBoundaryRegex([
+  'mehl',
+  'weizenmehl',
+  'dinkelmehl',
+  'roggenmehl',
+  'vollkornmehl',
+  'brot',
+  'bauernbrot',
+  'mischbrot',
+  'brötchen',
+  'semmel',
+  'semmeln',
+  'toast',
+  'backmischung',
+]);
+const AMBIGUOUS_BEER_WORD_RE = /(?:^|[^a-zäöüß0-9])(?:helles|export)(?=$|[^a-zäöüß0-9])/i;
+const EXPLICIT_BEER_CONTEXT_RE =
+  /(?:^|[^a-zäöüß0-9])(?:bier|pils|lager|brauerei|bräu|kiste|20\s*[x×]\s*0[.,]5|0[.,]5\s*l|0[.,]33\s*l|alkoholfrei)(?=$|[^a-zäöüß0-9])/i;
+
+function isBeverageOfferText(text: string): boolean {
+  if (!OFFER_DRINK_RE.test(text)) return false;
+  if (AMBIGUOUS_BEER_WORD_RE.test(text) && !EXPLICIT_BEER_CONTEXT_RE.test(text) && BAKERY_OR_FLOUR_DRINK_GUARD_RE.test(text)) {
+    const withoutAmbiguous = text.replace(/\b(?:helles|export)\b/gi, ' ');
+    return OFFER_DRINK_RE.test(withoutAmbiguous);
+  }
+  return true;
+}
 
 // Kompositum-sichere Eiscreme-Erkennung (trifft "Bratapfel-Eis", "Eis-Tannenbäume", "Speiseeis",
 // aber NIEMALS "Reis", "Mais", "Preis", "Fleisch", "Eisbergsalat" oder "Eisbein")
@@ -1693,6 +1736,148 @@ const OFFER_SNACK_RE = buildBoundaryRegex([
   'wassereis',
   'softeis',
   'sorbet',
+]);
+
+// Eindeutige Süßwaren, Desserts & Eiscreme, die auch bei Milch-/Frucht-/Nuss-Wörtern in "Snacks & Getränke" gehören
+// (z. B. "Ritter Sport Joghurt", "Ehrmann Grand Dessert", "Mousse au Chocolat", "Milchschnitte", "Nutella", "Leibniz Butterkeks").
+// Aromatisierte Molkereiprodukte wie "MÜLLER Joghurt mit der Ecke Schoko-Balls / Knusper-Keks" fallen ausdrücklich NICHT darunter!
+const EXPLICIT_CONFECTIONERY_OR_DESSERT_RE = buildBoundaryRegex([
+  'speiseeis',
+  'eiscreme',
+  '~eiscreme',
+  'joghurteis',
+  'joghurt eis',
+  'joghurt-eis',
+  'frozen yogurt',
+  'fruchteis',
+  'milcheis',
+  'wassereis',
+  'softeis',
+  'stieleis',
+  'eis am stiel',
+  'sorbet',
+  'magnum',
+  'cornetto',
+  'ben & jerry',
+  'häagen-dazs',
+  'grand dessert',
+  'pudding',
+  '~pudding',
+  'schokopudding',
+  'vanillepudding',
+  'protein pudding',
+  'high protein pudding',
+  'protein mousse',
+  'mousse au chocolat',
+  'mousse',
+  'crème brûlée',
+  'creme brulee',
+  'tiramisu',
+  'panna cotta',
+  'cannoli',
+  'milchreis',
+  'grießbrei',
+  'trinkjoghurt',
+  'actimel',
+  'müllermilch',
+  'schokomilch',
+  'smoothie',
+  'kinder pingui',
+  'kinder riegel',
+  'kinder bueno',
+  'kinder schokolade',
+  'kinder country',
+  'milchschnitte',
+  'maxi king',
+  'duplo',
+  'hanuta',
+  'knoppers',
+  'toffifee',
+  'merci',
+  'lindor',
+  'ritter sport',
+  'milka',
+  'ferrero',
+  'mon chéri',
+  'mon cheri',
+  'küsschen',
+  'pralinen',
+  'pralinés',
+  'praline',
+  'haribo',
+  'katjes',
+  'gummibärchen',
+  'fruchtgummi',
+  'schokobons',
+  'schokoriegel',
+  'schoko-riegel',
+  'proteinriegel',
+  'protein-riegel',
+  'eiweißriegel',
+  'energieriegel',
+  'haferriegel',
+  'nussriegel',
+  'fruchtriegel',
+  'knusperriegel',
+  'müsliriegel',
+  'protein bar',
+  'protein bars',
+  'protein-bar',
+  'snack bar',
+  'energy bar',
+  'oat bar',
+  'nut bar',
+  'cereal bar',
+  'granola bar',
+  'designer bar',
+  'protein shake',
+  'protein drink',
+  'nutella',
+  'nuss-nougat-creme',
+  'nuss-nougat',
+  'haselnusscreme',
+  'schokocreme',
+  'schokoaufstrich',
+  'schokokissen',
+  'zimtkissen',
+  'butterkeks',
+  'leibniz',
+  'prinzenrolle',
+  'oreo',
+  'pick up',
+  'spekulatius',
+  'lebkuchen',
+  'dominosteine',
+  'schokolade',
+  '~schokolade',
+  'vollmilchschokolade',
+  'zartbitterschokolade',
+]);
+
+// Back-Grundzutaten (dürfen nicht als Naschkram wegklassifiziert werden)
+const BAKING_PANTRY_GUARD_RE = buildBoundaryRegex([
+  'kuvertüre',
+  'backkakao',
+  'kakaopulver',
+  'kakaobutter',
+  'schokotropfen',
+  'schokoraspel',
+  'raspelschokolade',
+  'tortenguss',
+  'gelierzucker',
+  'vanillezucker',
+  'vanilleextrakt',
+  'backpulver',
+  'natron',
+  'backnatron',
+  'backaroma',
+  'rumaroma',
+  'rum-aroma',
+  'buttervanille',
+  'zitronenaroma',
+  'mandelaroma',
+  'backmischung',
+  'brotbackmischung',
 ]);
 
 function isSnackOrDessertText(text: string): boolean {
@@ -2139,6 +2324,15 @@ const INVENTORY_PANTRY_DRY_RE = buildBoundaryRegex([
   'brauner zucker',
   'kuvertüre',
   'schokotropfen',
+  'schokoraspel',
+  'raspelschokolade',
+  'kakaobutter',
+  'backaroma',
+  'rumaroma',
+  'rum-aroma',
+  'buttervanille',
+  'zitronenaroma',
+  'mandelaroma',
   'linsen',
   'rote linsen',
   'belugalinsen',
@@ -2786,14 +2980,31 @@ function hasAnyRecognizedFoodSignal(text: string): boolean {
   return (
     CULINARY_HERB_RE.test(text) ||
     FOOD_DAIRY_GUARD_RE.test(text) ||
+    BAKING_PANTRY_GUARD_RE.test(text) ||
     INVENTORY_FROZEN_RE.test(text) ||
     INVENTORY_ASIA_RE.test(text) ||
     INVENTORY_PANTRY_DRY_RE.test(text) ||
     INVENTORY_CHILLED_RE.test(text) ||
     INVENTORY_BAKERY_RE.test(text) ||
     INVENTORY_FRESH_RE.test(text) ||
-    OFFER_DRINK_RE.test(text) ||
+    isBeverageOfferText(text) ||
     isSnackOrDessertText(text)
+  );
+}
+
+function hasCookingFoodSignal(text: string): boolean {
+  return (
+    CULINARY_HERB_RE.test(text) ||
+    FOOD_PLANT_MILK_RE.test(text) ||
+    FOOD_DAIRY_GUARD_RE.test(text) ||
+    BAKING_PANTRY_GUARD_RE.test(text) ||
+    NON_BEVERAGE_COOKING_GUARD_RE.test(text) ||
+    INVENTORY_ASIA_RE.test(text) ||
+    INVENTORY_PANTRY_DRY_RE.test(text) ||
+    INVENTORY_CHILLED_RE.test(text) ||
+    INVENTORY_BAKERY_RE.test(text) ||
+    INVENTORY_FRESH_RE.test(text) ||
+    (INVENTORY_FROZEN_RE.test(text) && !FROZEN_NON_PIZZA_GUARD_RE.test(text) && !isSnackOrDessertText(text))
   );
 }
 
@@ -2811,6 +3022,15 @@ export function classifyNonFoodOfferCategory(text: string): OfferCategory | null
   if (isHousehold) {
     if (isDrugstore && !HOUSEHOLD_EXPLICIT_PRODUCT_RE.test(norm) && !KITCHEN_CONSUMABLES_RE.test(norm)) {
       return 'Drogerie & Pflege';
+    }
+    // Reine Mehrzweck-Markentreffer (z. B. "Regina" ohne "Toilettenpapier"/"Küchenrolle") nicht über erkannte Lebensmittel stellen
+    if (
+      !HOUSEHOLD_EXPLICIT_PRODUCT_RE.test(norm) &&
+      !KITCHEN_CONSUMABLES_RE.test(norm) &&
+      !isDrugstore &&
+      hasCookingFoodSignal(norm)
+    ) {
+      return null;
     }
     return 'Haushalt & Reinigung';
   }
@@ -2990,40 +3210,62 @@ export function classifyOfferWithConfidence(
     return { category: nonFoodFromProduct, confident: true };
   }
 
-  // 2. Kulinarische Kräuter schützen (vor Prospekt-"Garten/Pflanzen"-Hinweisen)
+  // 2. Kulinarische Kräuter, Milchprodukte, Backzutaten & Koch-Signale ermitteln
   const isCulinaryHerb = isCulinaryHerbFoodText(combined);
   const isPlantMilk = FOOD_PLANT_MILK_RE.test(combined);
+  const isDairyFood = FOOD_DAIRY_GUARD_RE.test(combined);
+  const isBakingStaple = BAKING_PANTRY_GUARD_RE.test(combined);
   const hasFoodMatch = hasAnyRecognizedFoodSignal(combined);
   const isNonBeverageCooking = NON_BEVERAGE_COOKING_GUARD_RE.test(combined);
+  const isExplicitConfectioneryOrDessert =
+    EXPLICIT_CONFECTIONERY_OR_DESSERT_RE.test(combined) || COMPOUND_ICE_CREAM_RE.test(combined);
   const isFrozenSavory =
     INVENTORY_FROZEN_RE.test(combined) &&
     !FROZEN_NON_PIZZA_GUARD_RE.test(combined) &&
     !isSnackOrDessertText(combined);
+  const hasCookingSignal =
+    isCulinaryHerb ||
+    isPlantMilk ||
+    isDairyFood ||
+    isBakingStaple ||
+    isNonBeverageCooking ||
+    isFrozenSavory ||
+    hasCookingFoodSignal(combined);
 
   // 3. Eindeutige Tiernahrung/Non-Food-Blattkategorie aus Feed prüfen, falls Produktname generisch ist
   // (z. B. "Max & Mila's World Gourmet Festtagspastete" mit Marktguru-Kategorie "Hundefutter")
   if (rawCategory) {
-    const rawNonFood = classifyRawOfferCategoryHint(rawCategory, false, isCulinaryHerb);
+    const rawNonFood = classifyRawOfferCategoryHint(rawCategory, hasCookingSignal, isCulinaryHerb);
     if (rawNonFood === 'Technik, Freizeit & Sonstiges' && /\b(?:katzenfutter|hundefutter|tiernahrung|tierbedarf|alleinfuttermittel|feuerwerk)\b/i.test(rawCategory)) {
       return { category: rawNonFood, confident: true };
     }
   }
 
-  // 4. Snacks, Süßigkeiten, Desserts, Eis & Getränke (nach Non-Food, Pflanzenmilch & Koch-Guards)
-  if (isSnackOrDessertText(combined)) {
+  // 4. Explizite Süßwaren, Desserts, Eis & Getränke (nach Non-Food, Pflanzenmilch & Koch-Guards)
+  if (isExplicitConfectioneryOrDessert && !isBakingStaple) {
     return { category: 'Snacks & Getränke', confident: true };
   }
-  if (OFFER_DRINK_RE.test(combined) && !isNonBeverageCooking && !isPlantMilk) {
+  if (isBeverageOfferText(combined) && !isNonBeverageCooking && !isPlantMilk) {
     return { category: 'Snacks & Getränke', confident: true };
   }
 
-  // 5. Konkrete Koch- & Frische-Lebensmittel (inkl. kulinarischer Kräuter)
-  if (isCulinaryHerb || hasFoodMatch || isFrozenSavory || isNonBeverageCooking) {
+  // 5. Kern-Milchprodukte & Backzutaten bleiben streng in "Kochen" (verhindert Kategorie-Split z. B. bei "Joghurt mit der Ecke Schoko-Balls / Knusper-Keks")
+  if (isDairyFood || isBakingStaple) {
     return { category: 'Kochen', confident: true };
   }
 
-  // 6. Fallback über hierarchische Prospekt-Kategorie bei unbekannten Produktnamen
-  const fromRaw = classifyRawOfferCategoryHint(rawCategory, false, isCulinaryHerb);
+  // 6. Übrige Snacks (z. B. Chips, Cracker, Salzgebäck — auch mit "Sweet Chili" / "Paprika"-Geschmack)
+  if (isSnackOrDessertText(combined)) {
+    return { category: 'Snacks & Getränke', confident: true };
+  }
+
+  // 7. Konkrete Koch- & Frische-Lebensmittel (inkl. kulinarischer Kräuter)
+  if (isCulinaryHerb || hasCookingSignal || hasFoodMatch || isFrozenSavory || isNonBeverageCooking) {
+    return { category: 'Kochen', confident: true };
+  }
+
+  // 8. Fallback über hierarchische Prospekt-Kategorie bei unbekannten Produktnamen
+  const fromRaw = classifyRawOfferCategoryHint(rawCategory, hasCookingSignal, isCulinaryHerb);
   if (fromRaw) {
     return { category: fromRaw, confident: false };
   }
@@ -3096,6 +3338,12 @@ export function inferInventoryCategory(
 ): InventoryClassificationResult {
   const text = normalizeClassifyText(name);
   const offerCategory = options?.offerCategory;
+  const isNonBeverageCooking = NON_BEVERAGE_COOKING_GUARD_RE.test(text);
+  const isPlantMilk = FOOD_PLANT_MILK_RE.test(text);
+  const isDairyFood = FOOD_DAIRY_GUARD_RE.test(text);
+  const isBakingStaple = BAKING_PANTRY_GUARD_RE.test(text);
+  const isExplicitConfectioneryOrDessert =
+    EXPLICIT_CONFECTIONERY_OR_DESSERT_RE.test(text) || COMPOUND_ICE_CREAM_RE.test(text);
 
   // 1. Tierbedarf & Tiernahrung ZUERST (vor Fleisch/Fisch-Regeln)
   if (PET_SUPPLIES_RE.test(text)) {
@@ -3103,7 +3351,13 @@ export function inferInventoryCategory(
   }
 
   // 2. Haushalt, Reinigung & Drogerie (VOR Lebensmitteln wg. Duschgel/Shampoo/Scheuermilch/Sonnenmilch)
-  if (DRUGSTORE_CARE_RE.test(text) || HOUSEHOLD_CLEANING_RE.test(text)) {
+  if (
+    DRUGSTORE_CARE_RE.test(text) ||
+    (HOUSEHOLD_CLEANING_RE.test(text) &&
+      (HOUSEHOLD_EXPLICIT_PRODUCT_RE.test(text) ||
+        KITCHEN_CONSUMABLES_RE.test(text) ||
+        !hasCookingFoodSignal(text)))
+  ) {
     return { category: 'Haushalt & Drogerie', shelfLifeDays: 365, confident: true };
   }
 
@@ -3128,24 +3382,25 @@ export function inferInventoryCategory(
   }
 
   // 6. Getränke (VOR Frisch & Snacks wg. Apfelsaft, Orangensaft, Kaffee, Tee, Wein, Bier; mit Koch- & Pflanzendrink-Guard)
-  const isNonBeverageCooking = NON_BEVERAGE_COOKING_GUARD_RE.test(text);
-  const isPlantMilk = FOOD_PLANT_MILK_RE.test(text);
-  if (OFFER_DRINK_RE.test(text) && !isNonBeverageCooking && !isPlantMilk) {
+  if (isBeverageOfferText(text) && !isNonBeverageCooking && !isPlantMilk) {
     return { category: 'Getränke', shelfLifeDays: 90, confident: true };
   }
 
-  // 7. Snacks & Süßes (VOR Frisch & Kühlung wg. Kartoffelchips, Nuss-Nougat-Creme, Schokopudding, Grand Dessert)
-  if (OFFER_SNACK_RE.test(text)) {
+  // 7. Snacks & Süßes (VOR Frisch & Kühlung für echte Desserts/Snacks, aber NACH Back-/Milchprodukt-Schutz)
+  if (
+    (isExplicitConfectioneryOrDessert && !isBakingStaple) ||
+    (OFFER_SNACK_RE.test(text) && !isDairyFood && !isBakingStaple)
+  ) {
     return { category: 'Snacks & Süßes', shelfLifeDays: 60, confident: true };
   }
 
   // 8. Trocken & Konserven (Konserven, Passata, Pesto, Öle, Gewürze, Pasta, Reis, Mehl — STRIKT VOR Frisch & Kühlung!)
-  if (INVENTORY_PANTRY_DRY_RE.test(text)) {
+  if (INVENTORY_PANTRY_DRY_RE.test(text) || isBakingStaple) {
     return { category: 'Trocken & Konserven', shelfLifeDays: 180, confident: true };
   }
 
   // 9. Kühlung (Milch, Joghurt, Käse, Butter, Fleisch, Wurst, Fisch, Tofu, Eier)
-  if (INVENTORY_CHILLED_RE.test(text)) {
+  if (INVENTORY_CHILLED_RE.test(text) || isDairyFood) {
     return { category: 'Kühlung (Milch/Fleisch/Tofu)', shelfLifeDays: 8, confident: true };
   }
 
