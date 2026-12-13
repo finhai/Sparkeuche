@@ -522,5 +522,10 @@ def test_gdpr_export_delete_quotas_and_audit_logs(monkeypatch) -> None:
         assert not (config.DATA_DIR / f"user_{bob['id']}").exists()
         assert inventory_repo.list_inventory(user_id=bob["id"], db_path=db) == []
 
-
-
+        bk_dir = tmp / "backups"
+        run_backup(db_path=db, backup_dir=bk_dir, verify=True)
+        bk_summary = governance_repo.get_latest_backup_summary(backup_dir=bk_dir)
+        assert bk_summary["available"] is True
+        assert bk_summary["archiveCount"] == 1
+        assert bk_summary["latestFile"].startswith("spar_kueche_")
+        assert bk_summary["latestSizeBytes"] > 0

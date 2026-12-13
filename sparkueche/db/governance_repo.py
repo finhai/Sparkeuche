@@ -269,10 +269,26 @@ def get_latest_backup_summary(*, backup_dir: Path | None = None) -> dict[str, An
         or Path(os.getenv("SPARKUECHE_BACKUP_DIR") or "/home/faule/Sparkueche_backups")
     ).expanduser()
     if not dest_root.exists() or not dest_root.is_dir():
-        return {"available": False, "archiveCount": 0, "latestFile": "", "latestAt": "", "latestSizeKb": 0.0}
+        return {
+            "available": False,
+            "archiveCount": 0,
+            "latestFile": "",
+            "latestAt": "",
+            "latestMtime": "",
+            "latestSizeKb": 0.0,
+            "latestSizeBytes": 0,
+        }
     archives = sorted(dest_root.glob("spar_kueche_*.db.gz"), key=lambda p: p.stat().st_mtime, reverse=True)
     if not archives:
-        return {"available": False, "archiveCount": 0, "latestFile": "", "latestAt": "", "latestSizeKb": 0.0}
+        return {
+            "available": False,
+            "archiveCount": 0,
+            "latestFile": "",
+            "latestAt": "",
+            "latestMtime": "",
+            "latestSizeKb": 0.0,
+            "latestSizeBytes": 0,
+        }
     latest = archives[0]
     st = latest.stat()
     mtime_iso = datetime.fromtimestamp(st.st_mtime, tz=UTC).replace(microsecond=0).isoformat()
@@ -281,5 +297,7 @@ def get_latest_backup_summary(*, backup_dir: Path | None = None) -> dict[str, An
         "archiveCount": len(archives),
         "latestFile": latest.name,
         "latestAt": mtime_iso,
+        "latestMtime": mtime_iso,
         "latestSizeKb": round(st.st_size / 1024.0, 1),
+        "latestSizeBytes": int(st.st_size),
     }

@@ -202,6 +202,6 @@ Abgestimmt auf den **einzelnen Heimserver (`FastAPI + SQLite + Ollama`, 100 % lo
 
 ### 5.3 Audit-Logs, Beobachtbarkeit & Qualitätssicherung
 - [x] **Sicherheits-Audit-Logs** (`security_audit_logs`, automatisch auf max. `2.000` Einträge begrenzt, IP-Maskierung, ohne Geheimnisse oder Bon-Inhalte) inkl. Admin-Ansicht (`/api/admin/audit-logs`)
-- [x] **Erweiterter Admin-Systemstatus** (`GET /api/system/status`): zeigt Ollama, RAM-Offload, `fairQueuing`, aktuelles SQLite-Backup-Archiv (`sparkueche_backup_*.db.gz`), Medienverbrauch, Tages-Kontingente & letzte Audit-Ereignisse
-- [x] **Automatisierte Tests** für TOTP-2FA, Recovery-Codes, Reset-Tokens, DSGVO-Export/-Löschung, Kontingente, Audit-Logs und Round-Robin-Fair-Queuing (`test_auth_and_isolation.py`, `test_llm_queue_and_icons.py`)
+- [x] **Erweiterter Admin-Systemstatus** (`GET /api/system/status`): zeigt Ollama, RAM-Offload, `fairQueuing`, aktuelles SQLite-Backup-Archiv (`spar_kueche_*.db.gz`), Medienverbrauch, Tages-Kontingente & letzte Audit-Ereignisse
+- [x] **Automatisierte Tests** für TOTP-2FA, Recovery-Codes, Reset-Tokens, DSGVO-Export/-Löschung, Kontingente, Audit-Logs, CSP-/HSTS-Header, `429`/`503` `Retry-After` und Round-Robin-Fair-Queuing (`test_auth_and_isolation.py`, `test_llm_queue_and_icons.py`, `test_phase5_http.py`)
 - [ ] Optional bei späterem Hardware-Wachstum über einen Einzel-Host hinaus: externe Datenbank / verteilte Worker / Prometheus-Export

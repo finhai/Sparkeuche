@@ -14,6 +14,7 @@ import {
   MapPin,
   Palette,
   Plus,
+  RefreshCw,
   Search,
   Server,
   Shield,
@@ -36,6 +37,7 @@ import { SortControl, type SortOption } from '../components/SortControl';
 import { SubTabBar, type SubTabItem } from '../components/SubTabBar';
 import {
   api,
+  type AuditLogEntry,
   type AuthUser,
   type InvitationRecord,
   type PasswordResetLinkResponse,
@@ -352,6 +354,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
   // Local server status (admin only) & local device storage summary
   const [sysStatus, setSysStatus] = useState<SystemStatusResponse | null>(null);
+  const [sysRefreshing, setSysRefreshing] = useState(false);
+  const [extendedAuditLogs, setExtendedAuditLogs] = useState<AuditLogEntry[] | null>(null);
+  const [auditBusy, setAuditBusy] = useState(false);
   const [storageSummary, setStorageSummary] = useState(() => measureDeviceStorageKb());
 
   // Location & store selection
@@ -497,6 +502,34 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   async function refreshUsers() {
     const res = await api.listUsers();
     setUsers(res.users);
+  }
+
+  async function refreshSystemStatus() {
+    setSysRefreshing(true);
+    try {
+      const s = await api.getSystemStatus();
+      setSysStatus(s);
+      if (extendedAuditLogs !== null) {
+        const logsRes = await api.getAuditLogs(100);
+        setExtendedAuditLogs(logsRes.logs);
+      }
+    } catch {
+      // Keep previous diagnosis snapshot if refresh fails temporarily
+    } finally {
+      setSysRefreshing(false);
+    }
+  }
+
+  async function handleLoadExtendedAuditLogs() {
+    setAuditBusy(true);
+    try {
+      const res = await api.getAuditLogs(100);
+      setExtendedAuditLogs(res.logs);
+    } catch {
+      // Keep compact auditRecent fallback
+    } finally {
+      setAuditBusy(false);
+    }
   }
 
   async function refreshInvitations() {
@@ -1677,7 +1710,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 <div>
                   <span className="text-[#F5EFF3] font-medium">{u.displayName}</span>{' '}
                   <span className="text-[#A896A3]">
-                    @{u.username} · {u.role === 'admin' ? 'Admin' : 'Mitglied'} · {u.isActive ? 'aktiv' : 'deaktiviert'}
+                    @{u.username} · {u.role === 'admin' ? 'Admin' : 'Mitglied'} · {u.isActive ? 'aktiv' : 'deaktiviert'} ·{' '}
+                    <span className={u.totpEnabled ? 'text-[#6EC494]' : 'text-[#A896A3]'}>
+                      {u.totpEnabled ? '2FA aktiv' : '2FA aus'}
+                    </span>
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -1899,10 +1935,21 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       {/* Server Mode (Admin only): Local Ollama, Quotas, Backup & Security Audit */}
       {activeSubTab === 'system' && isAdmin && sysStatus && (
         <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-4">
-          <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
-            <Server className="w-4 h-4 text-[#DE6B9C]" />
-            Lokaler Heimserver (Admin-Diagnose)
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
+              <Server className="w-4 h-4 text-[#DE6B9C]" />
+              Lokaler Heimserver (Admin-Diagnose)
+            </h2>
+            <button
+              type="button"
+              disabled={sysRefreshing}
+              onClick={() => void refreshSystemStatus()}
+              className="h-8 px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${sysRefreshing ? 'animate-spin' : ''}`} />
+              {sysRefreshing ? 'Aktualisiere …' : 'Aktualisieren'}
+            </button>
+          </div>
           <div className="flex flex-wrap gap-x-6 gap-y-1.5 text-xs text-[#CFC1CB] tabular-nums">
             <span>
               Ollama:{' '}
@@ -1947,7 +1994,15 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               <span>
                 Backup-Archiv:{' '}
                 {sysStatus.backup.latestFile
-                  ? `${sysStatus.backup.latestFile} (${sysStatus.backup.archiveCount} gesamt)`
+                  ? `${sysStatus.backup.latestFile} (${
+                      sysStatus.backup.latestSizeBytes > 0
+                        ? `${Math.max(1, Math.round(sysStatus.backup.latestSizeBytes / 1024))} KB, `
+                        : ''
+                    }${sysStatus.backup.archiveCount} gesamt${
+                      sysStatus.backup.latestMtime
+                        ? `, ${sysStatus.backup.latestMtime.slice(0, 16).replace('T', ' ')} UTC`
+                        : ''
+                    })`
                   : 'noch kein Server-Archiv'}
               </span>
             )}
@@ -1969,28 +2024,46 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </div>
           )}
 
-          {sysStatus.auditRecent && sysStatus.auditRecent.length > 0 && (
-            <details className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.08] px-3.5 py-2.5">
-              <summary className="text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer">
-                Sicherheits-Audit-Log (letzte {sysStatus.auditRecent.length} Ereignisse)
-              </summary>
-              <ul className="mt-2.5 divide-y divide-[#F5EFF3]/[0.06] text-[11px] tabular-nums">
-                {sysStatus.auditRecent.map((entry) => (
-                  <li key={entry.id} className="py-1.5 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[#F5EFF3] font-mono">
-                      {entry.eventType}
-                      {entry.actorLabel ? ` · @${entry.actorLabel}` : ''}
-                      {entry.detail ? ` (${entry.detail})` : ''}
-                    </span>
-                    <span className="text-[#A896A3]">
-                      {entry.clientIp ? `${entry.clientIp} · ` : ''}
-                      {entry.createdAt.slice(0, 19).replace('T', ' ')} UTC
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </details>
-          )}
+          {(() => {
+            const visibleAudit = extendedAuditLogs ?? sysStatus.auditRecent ?? [];
+            if (visibleAudit.length === 0) return null;
+            return (
+              <details className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.08] px-3.5 py-2.5">
+                <summary className="text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer">
+                  Sicherheits-Audit-Log (letzte {visibleAudit.length} Ereignisse)
+                </summary>
+                <div className="mt-2 flex justify-end">
+                  <button
+                    type="button"
+                    disabled={auditBusy}
+                    onClick={() => void handleLoadExtendedAuditLogs()}
+                    className="h-7 px-2.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] disabled:opacity-60 cursor-pointer"
+                  >
+                    {auditBusy
+                      ? 'Lade Verlauf …'
+                      : extendedAuditLogs !== null
+                        ? 'Bis 100 Ereignisse aktualisieren'
+                        : 'Mehr laden (bis 100)'}
+                  </button>
+                </div>
+                <ul className="mt-2 divide-y divide-[#F5EFF3]/[0.06] text-[11px] tabular-nums">
+                  {visibleAudit.map((entry) => (
+                    <li key={entry.id} className="py-1.5 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[#F5EFF3] font-mono">
+                        {entry.eventType}
+                        {entry.actorLabel ? ` · @${entry.actorLabel}` : ''}
+                        {entry.detail ? ` (${entry.detail})` : ''}
+                      </span>
+                      <span className="text-[#A896A3]">
+                        {entry.clientIp ? `${entry.clientIp} · ` : ''}
+                        {entry.createdAt.slice(0, 19).replace('T', ' ')} UTC
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            );
+          })()}
         </section>
       )}
 

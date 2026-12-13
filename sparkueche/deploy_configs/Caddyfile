@@ -16,11 +16,15 @@ https://sparkueche.local, https://192.168.2.38 {
     tls internal
 
     header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
         X-Content-Type-Options "nosniff"
         Referrer-Policy "no-referrer"
         X-Frame-Options "SAMEORIGIN"
         -Server
     }
+
+    @non_api not path /api/*
+    header @non_api Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; font-src 'self' data:; connect-src 'self' https://world.openfoodfacts.org https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com; object-src 'none'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
 
     handle /caddy-root.crt {
         root * /var/lib/caddy/.local/share/caddy/pki/authorities/local
@@ -52,3 +56,46 @@ https://sparkueche.local, https://192.168.2.38 {
         reverse_proxy 127.0.0.1:8502
     }
 }
+
+# ---------------------------------------------------------------------------
+# Vorlage für öffentlichen Invite-Only-Betrieb mit eigener Domain & Let's Encrypt:
+# 1. DNS A/AAAA-Record auf deine öffentliche IP setzen & Ports 80/443 am Router freigeben
+# 2. 'kueche.example.de' durch deine Domain ersetzen, Kommentarzeichen (#) entfernen
+# 3. 'sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy'
+# ---------------------------------------------------------------------------
+# kueche.example.de {
+#     encode zstd gzip
+#
+#     header {
+#         Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+#         X-Content-Type-Options "nosniff"
+#         Referrer-Policy "no-referrer"
+#         X-Frame-Options "SAMEORIGIN"
+#         -Server
+#     }
+#
+#     @non_api not path /api/*
+#     header @non_api Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; font-src 'self' data:; connect-src 'self' https://world.openfoodfacts.org https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com; object-src 'none'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
+#
+#     handle /manifest.webmanifest {
+#         root * /var/www/sparkueche-pwa
+#         header Content-Type application/manifest+json
+#         file_server
+#     }
+#
+#     handle /sw.js {
+#         root * /var/www/sparkueche-pwa
+#         header Cache-Control "no-cache"
+#         file_server
+#     }
+#
+#     @pwa_assets path /pwa-192x192.png /pwa-512x512.png /pwa-maskable-512x512.png /apple-touch-icon.png /icon.svg
+#     handle @pwa_assets {
+#         root * /var/www/sparkueche-pwa
+#         file_server
+#     }
+#
+#     handle {
+#         reverse_proxy 127.0.0.1:8502
+#     }
+# }

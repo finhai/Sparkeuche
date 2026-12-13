@@ -225,12 +225,52 @@ export function getLocalTodayIso(): string {
 
 export class ApiError extends Error {
   status: number;
+  retryAfterSeconds?: number;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, retryAfterSeconds?: number) {
     super(message);
     this.status = status;
+    this.retryAfterSeconds = retryAfterSeconds;
     this.name = 'ApiError';
   }
+}
+
+export function parseRetryAfterHeader(rawRetry: string | null): number | undefined {
+  if (!rawRetry) return undefined;
+  const trimmed = rawRetry.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const val = Number(trimmed);
+    return val > 0 ? val : undefined;
+  }
+  const parsedDateMs = Date.parse(trimmed);
+  if (Number.isFinite(parsedDateMs)) {
+    const deltaSec = Math.ceil((parsedDateMs - Date.now()) / 1000);
+    return deltaSec > 0 ? deltaSec : undefined;
+  }
+  return undefined;
+}
+
+export function buildApiError(
+  status: number,
+  payload: unknown,
+  retryAfterHeader: string | null = null
+): ApiError {
+  const parsedRetry = parseRetryAfterHeader(retryAfterHeader);
+  const rawDetail =
+    payload &&
+    typeof payload === 'object' &&
+    'detail' in payload &&
+    typeof (payload as { detail: unknown }).detail === 'string'
+      ? (payload as { detail: string }).detail.trim()
+      : '';
+  let message = rawDetail || `Serverfehler (HTTP ${status}).`;
+  if (parsedRetry && parsedRetry > 0) {
+    const mentionsWait = /sekund|min\.?|minute|retry|wartezeit/i.test(message);
+    if (!mentionsWait) {
+      message = `${message} Bitte in ca. ${parsedRetry} Sekunden erneut versuchen.`;
+    }
+  }
+  return new ApiError(status, message, parsedRetry);
 }
 
 async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
@@ -255,11 +295,7 @@ async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
     }
   }
   if (!res.ok) {
-    const detail =
-      payload && typeof payload === 'object' && 'detail' in payload && typeof (payload as { detail: unknown }).detail === 'string'
-        ? (payload as { detail: string }).detail
-        : `Serverfehler (HTTP ${res.status}).`;
-    throw new ApiError(res.status, detail);
+    throw buildApiError(res.status, payload, res.headers.get('Retry-After'));
   }
   return payload as T;
 }

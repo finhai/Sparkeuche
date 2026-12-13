@@ -970,7 +970,7 @@ def validate_password_reset_token(
     with get_connection(db_path) as conn:
         row = conn.execute(
             """
-            SELECT p.expires_at, p.used_at, u.username, u.is_active
+            SELECT p.expires_at, p.used_at, u.username, u.display_name, u.is_active
             FROM password_reset_tokens p
             JOIN users u ON u.id = p.user_id
             WHERE p.token_hash = ?
@@ -985,6 +985,7 @@ def validate_password_reset_token(
     return {
         "valid": True,
         "username": str(row["username"]),
+        "displayName": str(row["display_name"] or ""),
         "expiresAt": str(row["expires_at"]),
     }
 
