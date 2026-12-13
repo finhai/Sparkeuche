@@ -154,11 +154,7 @@ ensure_target_env() {
 
 if [[ -n "${TARGET_HOST}" ]]; then
   echo "[2/5] Vorab-Backup auf ${TARGET_HOST} erstellen (bestehende SQLite-DB schützen) …"
-  ssh "${TARGET_HOST}" "bash -lc '
-    if [[ -f \"${TARGET_DIR}/spar_kueche.db\" ]] && [[ -x \"${TARGET_DIR}/.venv/bin/python3\" ]]; then
-      cd \"${TARGET_DIR}\" && PYTHONPATH=\"${TARGET_DIR}\" \"${TARGET_DIR}/.venv/bin/python3\" scripts/backup_db.py
-    fi
-  '"
+  ssh "${TARGET_HOST}" "if [[ -f \"${TARGET_DIR}/spar_kueche.db\" ]] && [[ -x \"${TARGET_DIR}/.venv/bin/python3\" ]]; then cd \"${TARGET_DIR}\" && PYTHONPATH=\"${TARGET_DIR}\" \"${TARGET_DIR}/.venv/bin/python3\" - --db-path \"${TARGET_DIR}/spar_kueche.db\"; fi" < "${REPO_ROOT}/sparkueche/scripts/backup_db.py"
 
   echo "[3/5] Server-Code & frontend_dist per rsync nach ${TARGET_HOST}:${TARGET_DIR} übertragen …"
   echo "      (Geschützt: .env, .venv/, spar_kueche.db*, data/, Backups)"
@@ -194,7 +190,9 @@ if [[ -n "${TARGET_HOST}" ]]; then
 else
   echo "[2/5] Lokales Vorab-Backup prüfen …"
   if [[ -f "${TARGET_DIR}/spar_kueche.db" ]] && [[ -x "${TARGET_DIR}/.venv/bin/python3" ]]; then
-    (cd "${TARGET_DIR}" && PYTHONPATH="${TARGET_DIR}" "${TARGET_DIR}/.venv/bin/python3" scripts/backup_db.py)
+    PYTHONPATH="${REPO_ROOT}/sparkueche" "${TARGET_DIR}/.venv/bin/python3" \
+      "${REPO_ROOT}/sparkueche/scripts/backup_db.py" \
+      --db-path "${TARGET_DIR}/spar_kueche.db"
   fi
 
   if [[ "${REPO_ROOT}/sparkueche" != "${TARGET_DIR}" ]]; then

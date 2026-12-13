@@ -14,22 +14,26 @@ from typing import Any
 
 import config
 
-_REQUIRED_TABLES: tuple[str, ...] = (
-    "users",
-    "sessions",
-    "invitations",
+_CORE_TABLES: tuple[str, ...] = (
     "inventory",
     "offers",
     "expenses",
     "budget_limits",
     "user_preferences",
 )
+_AUTH_TABLES: tuple[str, ...] = (
+    "users",
+    "sessions",
+    "invitations",
+)
+_REQUIRED_TABLES: tuple[str, ...] = _CORE_TABLES
 
 
 def verify_backup_restore(
     backup_gz_path: Path,
     *,
     restore_target: Path | None = None,
+    require_auth_tables: bool = False,
 ) -> dict[str, Any]:
     """Entpackt eine .db.gz-Sicherung testweise, prüft PRAGMA integrity_check und Kerntabellen."""
     src_gz = Path(backup_gz_path).expanduser().resolve()
@@ -51,11 +55,12 @@ def verify_backup_restore(
                 str(r[0])
                 for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
             }
-            missing = [t for t in _REQUIRED_TABLES if t not in tables]
+            expected = _CORE_TABLES + (_AUTH_TABLES if require_auth_tables else ())
+            missing = [t for t in expected if t not in tables]
             if missing:
                 raise RuntimeError(f"Fehlende Kerntabellen im Backup: {', '.join(missing)}")
 
-            users_count = int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+            users_count = int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]) if "users" in tables else 0
             inventory_count = int(conn.execute("SELECT COUNT(*) FROM inventory").fetchone()[0])
 
         if restore_target is not None:
@@ -137,10 +142,15 @@ if __name__ == "__main__":
     from db.connection import load_dotenv_file
 
     parser = argparse.ArgumentParser(description="SparKüche SQLite-WAL-Backup & Restore-Verifikation")
+    parser.add_argument("--db-path", type=Path, default=None, help="Pfad zur zu sichernden SQLite-Datenbank")
     parser.add_argument("--verify", type=Path, default=None, help="Vorhandenes .db.gz-Backup entpacken und prüfen")
     parser.add_argument("--restore-to", type=Path, default=None, help="Zielpfad für Test-Wiederherstellung")
     args = parser.parse_args()
 
+    if args.db_path is not None:
+        target_env = args.db_path.expanduser().resolve().parent / ".env"
+        if target_env.is_file():
+            load_dotenv_file(target_env)
     load_dotenv_file()
     if args.verify is not None:
         res = verify_backup_restore(args.verify, restore_target=args.restore_to)
@@ -149,10 +159,9 @@ if __name__ == "__main__":
             f"{res['users']} Konten, {res['inventory']} Vorratsartikel ({res['sizeBytes']} Bytes)"
         )
     else:
-        out = run_backup(verify=True)
+        out = run_backup(db_path=args.db_path, verify=True)
         res = verify_backup_restore(out)
         print(
             f"Backup erstellt & verifiziert: {out} "
             f"({res['sizeBytes']} Bytes, {res['tableCount']} Tabellen, {res['users']} Konten)"
         )
-

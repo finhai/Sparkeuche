@@ -368,11 +368,23 @@ def test_backup_restore_verification_and_locked_llm_defaults() -> None:
 
         gz = run_backup(db_path=db, backup_dir=tmp / "backups", keep_days=14, verify=True)
         restored_path = tmp / "restored" / "check.db"
-        summary = verify_backup_restore(gz, restore_target=restored_path)
+        summary = verify_backup_restore(gz, restore_target=restored_path, require_auth_tables=True)
         assert summary["ok"] is True
         assert summary["inventory"] == 1
         assert summary["users"] == 1
         assert restored_path.exists()
+
+        # Legacy-/Vor-Migrations-Datenbank ohne neuere Auth-Tabellen (z. B. invitations)
+        legacy_db = tmp / "legacy.db"
+        with sqlite3.connect(str(legacy_db)) as lconn:
+            for tbl in ("inventory", "offers", "expenses", "budget_limits", "user_preferences"):
+                lconn.execute(f"CREATE TABLE {tbl} (id INTEGER PRIMARY KEY)")
+            lconn.execute("INSERT INTO inventory (id) VALUES (1)")
+        legacy_gz = run_backup(db_path=legacy_db, backup_dir=tmp / "legacy_backups", keep_days=14, verify=True)
+        legacy_summary = verify_backup_restore(legacy_gz)
+        assert legacy_summary["ok"] is True
+        assert legacy_summary["inventory"] == 1
+        assert legacy_summary["users"] == 0
 
     profile = config.get_server_llm_profile()
     assert str(profile["recipeModel"]).startswith("ollama/")
