@@ -19,6 +19,8 @@ DEFAULT_SEARXNG_URL = "http://127.0.0.1:8080"
 
 DEFAULT_RECIPE_MODEL = "ollama/sparkueche-koch"
 DEFAULT_VISION_MODEL = "ollama/sparkueche-scanner"
+DEFAULT_RAM_MODEL = "ollama/qwen3:4b"
+DEFAULT_RAM_MIN_FREE_MB = 4096
 OPTIONAL_EMBED_MODEL = "ollama/nomic-embed-text"
 
 AVAILABLE_MODELS: tuple[str, ...] = (
@@ -257,6 +259,11 @@ def get_default_recipe_model() -> str:
 
 def get_default_vision_model() -> str:
     raw = os.getenv("SPARKUECHE_VISION_MODEL") or os.getenv("OLLAMA_VISION_MODEL") or DEFAULT_VISION_MODEL
+    return ensure_ollama_prefix(raw)
+
+
+def get_default_ram_model() -> str:
+    raw = os.getenv("SPARKUECHE_RAM_MODEL") or os.getenv("OLLAMA_RAM_MODEL") or DEFAULT_RAM_MODEL
     return ensure_ollama_prefix(raw)
 
 

@@ -68,6 +68,9 @@ export const DEFAULT_LLM_POWER_PROFILE: LlmPowerProfile = {
   cooldownSeconds: 1.5,
   maxPromptTokens: 4800,
   batchSameModel: true,
+  dualLlmEnabled: false,
+  ramModel: 'ollama/qwen3:4b',
+  ramMinFreeMb: 4096,
 };
 
 

@@ -22,10 +22,20 @@ _COLD_START_DEFAULTS: dict[str, float] = {
 }
 
 _CONDITION = threading.Condition()
-_QUEUE: deque[_QueueTicket] = deque()
-_ACTIVE: _QueueTicket | None = None
-_LAST_FINISHED_AT: float = 0.0
-_PREVIOUS_MODEL: str = ""
+_LANES: dict[str, dict[str, Any]] = {
+    "vram": {
+        "queue": deque(),
+        "active": None,
+        "last_finished_at": 0.0,
+        "previous_model": "",
+    },
+    "ram": {
+        "queue": deque(),
+        "active": None,
+        "last_finished_at": 0.0,
+        "previous_model": "",
+    },
+}
 _DURATIONS: dict[str, deque[float]] = {k: deque(maxlen=12) for k in _COLD_START_DEFAULTS}
 _NEXT_ID = 1
 
@@ -37,6 +47,7 @@ class _QueueTicket:
     task_kind: str
     model_name: str
     user_label: str
+    lane: str = "vram"
     enqueued_at: float = field(default_factory=time.monotonic)
     started_at: float | None = None
     estimated_s: float = 16.0
@@ -49,6 +60,7 @@ class LLMSlot:
     model_name: str
     previous_model: str
     waited_s: float
+    lane: str = "vram"
 
 
 def classify_task_kind(task_label: str) -> str:
@@ -122,38 +134,77 @@ def emit_progress(progress_cb: Callable[..., Any] | None, message: str = "", **k
         progress_cb()
 
 
-def _estimate_active_remaining_unlocked(now: float) -> float:
-    if _ACTIVE is None or _ACTIVE.started_at is None:
+def _norm_lane(lane: str | None) -> str:
+    return "ram" if str(lane or "").strip().lower() == "ram" else "vram"
+
+
+def _estimate_active_remaining_unlocked(now: float, lane: str = "vram") -> float:
+    active = _LANES[lane]["active"]
+    if active is None or active.started_at is None:
         return 0.0
-    elapsed = max(0.0, now - _ACTIVE.started_at)
-    return round(max(1.5, _ACTIVE.estimated_s - elapsed), 1)
+    elapsed = max(0.0, now - active.started_at)
+    return round(max(1.5, active.estimated_s - elapsed), 1)
 
 
-def _estimate_wait_for_index_unlocked(idx: int, now: float) -> float:
-    wait = _estimate_active_remaining_unlocked(now)
-    for pos, ticket in enumerate(_QUEUE):
+def _estimate_wait_for_index_unlocked(idx: int, now: float, lane: str = "vram") -> float:
+    wait = _estimate_active_remaining_unlocked(now, lane=lane)
+    for pos, ticket in enumerate(_LANES[lane]["queue"]):
         if pos >= idx:
             break
         wait += ticket.estimated_s
     return round(wait, 1)
 
 
+def resolve_dual_llm_route(
+    task_kind: str,
+    *,
+    dual_enabled: bool,
+    ram_model: str,
+    ram_min_free_mb: float,
+    vram_model: str,
+) -> dict[str, Any]:
+    """Entscheidet anhand von Task-Typ und freiem System-RAM, ob ein Modell im RAM parallel zur GPU läuft."""
+    avail_mb = get_available_ram_mb()
+    min_mb = max(1024.0, float(ram_min_free_mb or 4096))
+    ram_ok = avail_mb is None or avail_mb >= min_mb
+    if dual_enabled and task_kind in ("refine", "default") and ram_ok and (ram_model or "").strip():
+        return {
+            "lane": "ram",
+            "model": ram_model.strip(),
+            "num_gpu": 0,
+            "min_ram_mb": min_mb,
+            "ram_available_mb": avail_mb,
+        }
+    return {
+        "lane": "vram",
+        "model": vram_model,
+        "num_gpu": None,
+        "min_ram_mb": None,
+        "ram_available_mb": avail_mb,
+    }
+
+
 def get_llm_queue_status() -> dict[str, Any]:
     max_queue = int(os.getenv("SPARKUECHE_MAX_LLM_QUEUE") or "8")
     now = time.monotonic()
     with _CONDITION:
+        vram_lane = _LANES["vram"]
+        ram_lane = _LANES["ram"]
+        vram_active = vram_lane["active"]
+        ram_active = ram_lane["active"]
         active_info = None
-        if _ACTIVE is not None:
-            elapsed = round(max(0.0, now - (_ACTIVE.started_at or now)), 1)
-            remaining = _estimate_active_remaining_unlocked(now)
+        if vram_active is not None:
+            elapsed = round(max(0.0, now - (vram_active.started_at or now)), 1)
+            remaining = _estimate_active_remaining_unlocked(now, lane="vram")
             active_info = {
-                "ticket_id": _ACTIVE.ticket_id,
-                "task_label": _ACTIVE.task_label,
-                "task_kind": _ACTIVE.task_kind,
-                "model_name": _ACTIVE.model_name,
-                "user_label": _ACTIVE.user_label,
+                "ticket_id": vram_active.ticket_id,
+                "task_label": vram_active.task_label,
+                "task_kind": vram_active.task_kind,
+                "model_name": vram_active.model_name,
+                "user_label": vram_active.user_label,
+                "lane": "vram",
                 "elapsed_s": elapsed,
-                "estimated_s": _ACTIVE.estimated_s,
+                "estimated_s": vram_active.estimated_s,
                 "remaining_s": remaining,
             }
         waiting = [
@@ -163,20 +214,35 @@ def get_llm_queue_status() -> dict[str, Any]:
                 "task_label": t.task_label,
                 "model_name": t.model_name,
                 "user_label": t.user_label,
-                "estimated_wait_s": _estimate_wait_for_index_unlocked(idx, now),
+                "lane": t.lane,
+                "estimated_wait_s": _estimate_wait_for_index_unlocked(idx, now, lane="vram"),
             }
-            for idx, t in enumerate(_QUEUE)
+            for idx, t in enumerate(vram_lane["queue"])
         ]
-        total_wait = _estimate_wait_for_index_unlocked(len(_QUEUE), now) if (_ACTIVE or _QUEUE) else 0.0
+        ram_active_info = None
+        if ram_active is not None:
+            ram_active_info = {
+                "ticket_id": ram_active.ticket_id,
+                "task_label": ram_active.task_label,
+                "model_name": ram_active.model_name,
+                "user_label": ram_active.user_label,
+                "remaining_s": _estimate_active_remaining_unlocked(now, lane="ram"),
+            }
+        total_wait = _estimate_wait_for_index_unlocked(len(vram_lane["queue"]), now, lane="vram") if (vram_active or vram_lane["queue"]) else 0.0
         return {
-            "busy": _ACTIVE is not None,
+            "busy": vram_active is not None,
             "active": active_info,
-            "waiting_count": len(_QUEUE),
+            "waiting_count": len(vram_lane["queue"]),
             "max_queue": max_queue,
             "max_per_user": max(1, int(os.getenv("SPARKUECHE_MAX_LLM_PER_USER") or "3")),
             "waiting": waiting,
             "total_estimated_wait_s": total_wait,
             "avg_durations_s": {k: _avg_duration(k) for k in _COLD_START_DEFAULTS},
+            "ram_lane": {
+                "busy": ram_active is not None,
+                "waiting_count": len(ram_lane["queue"]),
+                "active": ram_active_info,
+            },
         }
 
 
@@ -208,48 +274,55 @@ def acquire_llm_slot(
     max_wait_s: float | None = None,
     cooldown_s: float | None = None,
     batch_same_model: bool = True,
+    lane: str = "vram",
     progress_cb: Callable[..., Any] | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> Iterator[LLMSlot]:
-    """Serialisiert lokale Ollama-Aufrufe mit optionaler Netzteil-Pause und Modell-Affinität."""
-    global _ACTIVE, _LAST_FINISHED_AT, _NEXT_ID, _PREVIOUS_MODEL
+    """Serialisiert Ollama-Aufrufe pro Lane ('vram' GPU-FIFO bzw. parallele 'ram'-Lane)."""
+    global _NEXT_ID
 
+    resolved_lane = _norm_lane(lane)
     max_queue = int(os.getenv("SPARKUECHE_MAX_LLM_QUEUE") or "8")
     max_per_user = max(1, int(os.getenv("SPARKUECHE_MAX_LLM_PER_USER") or "3"))
     wait_limit = float(max_wait_s if max_wait_s is not None else (os.getenv("SPARKUECHE_LLM_QUEUE_WAIT_S") or "240"))
     raw_cooldown = cooldown_s if cooldown_s is not None else float(os.getenv("SPARKUECHE_LLM_COOLDOWN_S") or "2.0")
     effective_cooldown = max(0.0, min(30.0, float(raw_cooldown)))
-    ram_floor = float(min_ram_mb if min_ram_mb is not None else (os.getenv("SPARKUECHE_MIN_LLM_RAM_MB") or "900"))
+    default_ram_floor = "2048" if resolved_lane == "ram" else (os.getenv("SPARKUECHE_MIN_LLM_RAM_MB") or "900")
+    ram_floor = float(min_ram_mb if min_ram_mb is not None else default_ram_floor)
     kind = classify_task_kind(task_label)
     norm_user = (user_label or "Lokal").strip() or "Lokal"
     starvation_cap_s = 90.0
 
-    def _pick_next_ticket_unlocked(now_ts: float) -> _QueueTicket | None:
-        if not _QUEUE:
+    def _pick_next_ticket_unlocked(now_ts: float, lane_state: dict[str, Any]) -> _QueueTicket | None:
+        q: deque[_QueueTicket] = lane_state["queue"]
+        prev_model = lane_state["previous_model"]
+        if not q:
             return None
-        head = _QUEUE[0]
-        if batch_same_model and _PREVIOUS_MODEL and head.model_name != _PREVIOUS_MODEL:
+        head = q[0]
+        if batch_same_model and prev_model and head.model_name != prev_model:
             if (now_ts - head.enqueued_at) < starvation_cap_s:
-                for candidate in _QUEUE:
-                    if candidate.model_name == _PREVIOUS_MODEL:
+                for candidate in q:
+                    if candidate.model_name == prev_model:
                         return candidate
         return head
 
     with _CONDITION:
+        lane_state = _LANES[resolved_lane]
+        lane_queue: deque[_QueueTicket] = lane_state["queue"]
         if cancel_check and cancel_check():
             raise JobCancelledError("Anfrage wurde vor dem Einreihen abgebrochen.")
-        user_in_flight = sum(1 for t in _QUEUE if t.user_label == norm_user)
-        if _ACTIVE is not None and _ACTIVE.user_label == norm_user:
+        user_in_flight = sum(1 for t in lane_queue if t.user_label == norm_user)
+        if lane_state["active"] is not None and lane_state["active"].user_label == norm_user:
             user_in_flight += 1
         if user_in_flight >= max_per_user:
             raise RuntimeError(
                 f"Für dein Konto laufen bereits {user_in_flight} von maximal {max_per_user} gleichzeitigen KI-Aufträgen. "
                 "Bitte warte kurz, bis eine Anfrage abgeschlossen ist."
             )
-        if _ACTIVE is not None and len(_QUEUE) >= max_queue:
-            est = _estimate_wait_for_index_unlocked(len(_QUEUE), time.monotonic())
+        if lane_state["active"] is not None and len(lane_queue) >= max_queue:
+            est = _estimate_wait_for_index_unlocked(len(lane_queue), time.monotonic(), lane=resolved_lane)
             raise RuntimeError(
-                f"Die lokale KI-Warteschlange ist voll ({len(_QUEUE)}/{max_queue}, ca. {est:.0f} s Wartezeit). "
+                f"Die lokale KI-Warteschlange ist voll ({len(lane_queue)}/{max_queue}, ca. {est:.0f} s Wartezeit). "
                 "Bitte in einem Moment erneut versuchen."
             )
         ticket = _QueueTicket(
@@ -258,10 +331,11 @@ def acquire_llm_slot(
             task_kind=kind,
             model_name=model_name,
             user_label=norm_user,
+            lane=resolved_lane,
             estimated_s=_avg_duration(kind),
         )
         _NEXT_ID += 1
-        _QUEUE.append(ticket)
+        lane_queue.append(ticket)
 
         last_emit = 0.0
         try:
@@ -276,18 +350,19 @@ def acquire_llm_slot(
                         f"Zeitüberschreitung in der KI-Warteschlange nach {wait_limit:.0f} s für '{task_label}'."
                     )
 
-                next_ticket = _pick_next_ticket_unlocked(now)
+                next_ticket = _pick_next_ticket_unlocked(now, lane_state)
                 is_next = bool(next_ticket is not None and next_ticket.ticket_id == ticket.ticket_id)
-                cooldown_rem = max(0.0, effective_cooldown - (now - _LAST_FINISHED_AT)) if _LAST_FINISHED_AT > 0 else 0.0
-                if _ACTIVE is None and is_next and cooldown_rem <= 0.0:
-                    _QUEUE.remove(ticket)
+                last_finished = float(lane_state["last_finished_at"])
+                cooldown_rem = max(0.0, effective_cooldown - (now - last_finished)) if last_finished > 0 else 0.0
+                if lane_state["active"] is None and is_next and cooldown_rem <= 0.0:
+                    lane_queue.remove(ticket)
                     ticket.started_at = now
-                    _ACTIVE = ticket
-                    previous_model = _PREVIOUS_MODEL
+                    lane_state["active"] = ticket
+                    previous_model = str(lane_state["previous_model"] or "")
                     break
 
-                pos = next((i + 1 for i, t in enumerate(_QUEUE) if t.ticket_id == ticket.ticket_id), len(_QUEUE))
-                est_wait = _estimate_wait_for_index_unlocked(pos - 1, now)
+                pos = next((i + 1 for i, t in enumerate(lane_queue) if t.ticket_id == ticket.ticket_id), len(lane_queue))
+                est_wait = _estimate_wait_for_index_unlocked(pos - 1, now, lane=resolved_lane)
                 if last_emit == 0.0 or (now - last_emit) >= 1.2:
                     emit_progress(
                         progress_cb,
@@ -299,11 +374,11 @@ def acquire_llm_slot(
                     )
                     last_emit = now
 
-                step = min(0.4, max(0.05, cooldown_rem)) if (_ACTIVE is None and is_next and cooldown_rem > 0) else 0.4
+                step = min(0.4, max(0.05, cooldown_rem)) if (lane_state["active"] is None and is_next and cooldown_rem > 0) else 0.4
                 _CONDITION.wait(timeout=step)
         except BaseException:
-            if ticket in _QUEUE:
-                _QUEUE.remove(ticket)
+            if ticket in lane_queue:
+                lane_queue.remove(ticket)
             _CONDITION.notify_all()
             raise
 
@@ -313,13 +388,15 @@ def acquire_llm_slot(
         model_name=model_name,
         previous_model=previous_model,
         waited_s=round(time.monotonic() - ticket.enqueued_at, 2),
+        lane=resolved_lane,
     )
     started = time.monotonic()
     try:
         _check_ram_guard(ram_floor, cancel_check, progress_cb)
+        lane_tag = "RAM-Offload" if resolved_lane == "ram" else "lokal"
         emit_progress(
             progress_cb,
-            f"Starte lokal: {task_label} ({model_name})",
+            f"Starte {lane_tag}: {task_label} ({model_name})",
             phase="running",
             queue_position=0,
             estimated_wait_s=0.0,
@@ -330,21 +407,22 @@ def acquire_llm_slot(
         duration = max(0.05, time.monotonic() - started)
         with _CONDITION:
             _DURATIONS[kind].append(duration)
-            _PREVIOUS_MODEL = model_name
-            _LAST_FINISHED_AT = time.monotonic()
-            if _ACTIVE is not None and _ACTIVE.ticket_id == ticket.ticket_id:
-                _ACTIVE = None
+            lane_state["previous_model"] = model_name
+            lane_state["last_finished_at"] = time.monotonic()
+            if lane_state["active"] is not None and lane_state["active"].ticket_id == ticket.ticket_id:
+                lane_state["active"] = None
             _CONDITION.notify_all()
 
 
 def reset_queue_state_for_tests() -> None:
     """Hilfsfunktion ausschließlich für isolierte Unit-Tests."""
-    global _ACTIVE, _LAST_FINISHED_AT, _PREVIOUS_MODEL, _NEXT_ID
+    global _NEXT_ID
     with _CONDITION:
-        _QUEUE.clear()
-        _ACTIVE = None
-        _LAST_FINISHED_AT = 0.0
-        _PREVIOUS_MODEL = ""
+        for lane_state in _LANES.values():
+            lane_state["queue"].clear()
+            lane_state["active"] = None
+            lane_state["last_finished_at"] = 0.0
+            lane_state["previous_model"] = ""
         _NEXT_ID = 1
         for dq in _DURATIONS.values():
             dq.clear()

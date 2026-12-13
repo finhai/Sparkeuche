@@ -3282,3 +3282,84 @@ export function sanitizeReceiptExcludedNote(note: string): string {
   return cleaned;
 }
 
+function stripInlineBase64Url(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  return url.startsWith('data:image/') ? undefined : url;
+}
+
+/**
+ * Reduziert den im Browser abgelegten Offline-Snapshot im Server-Modus auf ein Minimum:
+ * entfernt inline Base64-Fotos (Server hält Medien unter /api/media), kürzt historische Arrays
+ * und verhindert unnötigen Speicherverbrauch auf Handy und Desktop.
+ */
+export function compactStateForDeviceCache(state: AppState): AppState {
+  const compactRecipes = (list: AppState['cookedRecipes']) =>
+    (list ?? []).slice(0, 12).map((entry) => ({
+      ...entry,
+      recipe: {
+        ...entry.recipe,
+        steps: (entry.recipe.steps ?? []).slice(0, 10),
+      },
+    }));
+
+  const compactOffers = (state.offers ?? []).slice(0, 120).map((offer) => ({
+    ...offer,
+    imageUrl: stripInlineBase64Url(offer.imageUrl),
+  }));
+
+  return {
+    ...state,
+    inventory: (state.inventory ?? []).map((item) => ({
+      ...item,
+      customImageDataUrl: stripInlineBase64Url(item.customImageDataUrl),
+    })),
+    inbox: (state.inbox ?? []).slice(0, 15).map((entry) => ({
+      ...entry,
+      imageDataUrl: stripInlineBase64Url(entry.imageDataUrl),
+    })),
+    offers: compactOffers,
+    receipts: (state.receipts ?? []).slice(0, 15),
+    cookedRecipes: compactRecipes(state.cookedRecipes),
+    expenses: (state.expenses ?? []).slice(0, 120),
+    savingsLog: (state.savingsLog ?? []).slice(0, 120),
+    chatMessages: (state.chatMessages ?? []).slice(-10),
+  };
+}
+
+export function measureDeviceStorageKb(): {
+  totalKb: number;
+  snapshotKb: number;
+  queueKb: number;
+  imageCacheKb: number;
+} {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return { totalKb: 0, snapshotKb: 0, queueKb: 0, imageCacheKb: 0 };
+  }
+  let totalBytes = 0;
+  let snapshotBytes = 0;
+  let queueBytes = 0;
+  let imageCacheBytes = 0;
+  try {
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i);
+      if (!key) continue;
+      const val = window.localStorage.getItem(key) ?? '';
+      const bytes = (key.length + val.length) * 2;
+      totalBytes += bytes;
+      if (key.includes('snapshot') || key.includes('storage')) snapshotBytes += bytes;
+      else if (key.includes('queue')) queueBytes += bytes;
+      else if (key.includes('photo') || key.includes('catalog')) imageCacheBytes += bytes;
+    }
+  } catch {
+    // Ignore storage inspection issues
+  }
+  const toKb = (b: number) => Math.round((b / 1024) * 10) / 10;
+  return {
+    totalKb: toKb(totalBytes),
+    snapshotKb: toKb(snapshotBytes),
+    queueKb: toKb(queueBytes),
+    imageCacheKb: toKb(imageCacheBytes),
+  };
+}
+
+

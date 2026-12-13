@@ -190,12 +190,15 @@ def ollama_chat_text(
     temperature: float = 0.25,
     base_url: str | None = None,
     num_thread: int | None = None,
+    num_gpu: int | None = None,
+    lane: str = "vram",
+    min_ram_mb: float | None = None,
     cooldown_s: float | None = None,
     batch_same_model: bool = True,
     progress_cb: Callable[..., Any] | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> str:
-    """Streamt /api/chat über die Warteschlange und unterstützt Live-Abbruch sowie PSU-Pacing."""
+    """Streamt /api/chat über die Warteschlange (VRAM-FIFO oder paralleler RAM-Offload) inkl. Live-Abbruch."""
     import httpx
 
     resolved_url = (base_url or get_ollama_base_url()).rstrip("/")
@@ -207,6 +210,8 @@ def ollama_chat_text(
     resolved_threads = _resolve_num_thread(num_thread)
     if resolved_threads is not None:
         options["num_thread"] = resolved_threads
+    if num_gpu is not None:
+        options["num_gpu"] = max(0, int(num_gpu))
 
     payload: dict[str, Any] = {
         "model": ollama_model,
@@ -222,12 +227,14 @@ def ollama_chat_text(
         task_label=task_label,
         model_name=prefixed_model,
         user_label=user_label,
+        min_ram_mb=min_ram_mb,
         cooldown_s=cooldown_s,
         batch_same_model=batch_same_model,
+        lane=lane,
         progress_cb=progress_cb,
         cancel_check=cancel_check,
     ) as slot:
-        if slot.previous_model and slot.previous_model != prefixed_model:
+        if slot.lane == "vram" and slot.previous_model and slot.previous_model != prefixed_model:
             avail = get_available_ram_mb()
             if avail is not None and avail < 2600:
                 emit_progress(progress_cb, f"Entlade vorheriges Modell ({slot.previous_model}) …", phase="switching")
@@ -274,6 +281,9 @@ def ollama_chat_json(
     temperature: float = 0.15,
     base_url: str | None = None,
     num_thread: int | None = None,
+    num_gpu: int | None = None,
+    lane: str = "vram",
+    min_ram_mb: float | None = None,
     cooldown_s: float | None = None,
     batch_same_model: bool = True,
     progress_cb: Callable[..., Any] | None = None,
@@ -292,6 +302,9 @@ def ollama_chat_json(
                 temperature=temperature,
                 base_url=base_url,
                 num_thread=num_thread,
+                num_gpu=num_gpu,
+                lane=lane,
+                min_ram_mb=min_ram_mb,
                 cooldown_s=cooldown_s,
                 batch_same_model=batch_same_model,
                 progress_cb=progress_cb,

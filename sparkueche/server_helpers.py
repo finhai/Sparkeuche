@@ -884,30 +884,43 @@ def serialize_meal_plan_row(row: dict[str, Any] | None, *, week_key: str, today:
     ref = today or date.today()
     monday = ref - timedelta(days=ref.weekday())
     days = []
-    for idx, raw_day in enumerate(raw_days[:7]):
+    for idx, raw_day in enumerate(raw_days[:14]):
         if not isinstance(raw_day, dict):
             continue
         fallback_date = (monday + timedelta(days=idx)).isoformat()
-        days.append(
-            {
-                "day": str(raw_day.get("day") or _DAY_NAMES[idx % 7]),
-                "dateIso": str(raw_day.get("date_iso") or raw_day.get("dateIso") or fallback_date)[:10],
-                "mealTitle": str(raw_day.get("meal_title") or raw_day.get("mealTitle") or "Noch offen"),
-                "prepTime": str(raw_day.get("prep_time") or raw_day.get("prepTime") or "25 Min."),
-                "servings": max(1, int(raw_day.get("servings") or 2)),
-                "estimatedCostEur": round(float(raw_day.get("estimated_cost_eur") or raw_day.get("estimatedCostEur") or 0.0), 2),
-                "storeHint": str(raw_day.get("store_hint") or raw_day.get("storeHint") or "Vorrat"),
-                "usedFromPantry": _split_csv(raw_day.get("used_from_pantry") or raw_day.get("usedFromPantry")),
-                "buyItems": _split_csv(raw_day.get("buy_items") or raw_day.get("buyItems")),
-            }
-        )
-    return {
+        day_obj: dict[str, Any] = {
+            "day": str(raw_day.get("day") or _DAY_NAMES[idx % 7]),
+            "dateIso": str(raw_day.get("date_iso") or raw_day.get("dateIso") or fallback_date)[:10],
+            "mealTitle": str(raw_day.get("meal_title") or raw_day.get("mealTitle") or "Noch offen"),
+            "prepTime": str(raw_day.get("prep_time") or raw_day.get("prepTime") or "25 Min."),
+            "servings": max(1, int(raw_day.get("servings") or 2)),
+            "estimatedCostEur": round(float(raw_day.get("estimated_cost_eur") or raw_day.get("estimatedCostEur") or 0.0), 2),
+            "storeHint": str(raw_day.get("store_hint") or raw_day.get("storeHint") or "Vorrat"),
+            "usedFromPantry": _split_csv(raw_day.get("used_from_pantry") or raw_day.get("usedFromPantry")),
+            "buyItems": _split_csv(raw_day.get("buy_items") or raw_day.get("buyItems")),
+        }
+        if isinstance(raw_day.get("slots"), list):
+            day_obj["slots"] = raw_day["slots"]
+        if raw_day.get("totalCostEur") is not None:
+            day_obj["totalCostEur"] = round(float(raw_day.get("totalCostEur") or 0.0), 2)
+        if raw_day.get("locked"):
+            day_obj["locked"] = True
+        if raw_day.get("lockNote"):
+            day_obj["lockNote"] = str(raw_day.get("lockNote"))
+        if raw_day.get("dayMode"):
+            day_obj["dayMode"] = str(raw_day.get("dayMode"))
+        days.append(day_obj)
+    out: dict[str, Any] = {
         "weekKey": str(structured.get("week_key") or structured.get("weekKey") or week_key),
         "weekSummary": str(structured.get("week_summary") or structured.get("weekSummary") or row.get("plan_text") or ""),
         "detourRecommendation": str(structured.get("detour_recommendation") or structured.get("detourRecommendation") or ""),
         "estimatedTotalEur": round(float(structured.get("estimated_total_eur") or structured.get("estimatedTotalEur") or 0.0), 2),
         "days": days,
     }
+    for opt_key in ("scenario", "budgetCapEur", "constraintReport", "recipeOverrides", "stapleAdvisories", "generatedAt"):
+        if opt_key in structured and structured[opt_key] is not None:
+            out[opt_key] = structured[opt_key]
+    return out
 
 
 def serialize_excluded_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -967,9 +980,29 @@ def sanitize_queue_status(status: dict[str, Any], *, viewer_username: str, is_ad
                 "remainingS": max(1, int(round(float(item.get("estimated_wait_s") or 1.0)))),
             }
         )
-    return {
+    ram_lane_raw = status.get("ram_lane")
+    ram_lane_dto: dict[str, Any] | None = None
+    if isinstance(ram_lane_raw, dict):
+        ram_active = ram_lane_raw.get("active")
+        ram_lane_dto = {
+            "busy": bool(ram_lane_raw.get("busy")),
+            "waitingCount": int(ram_lane_raw.get("waiting_count") or 0),
+        }
+        if isinstance(ram_active, dict):
+            ram_owner = str(ram_active.get("user_label") or "")
+            ram_lane_dto["activeLabel"] = (
+                str(ram_active.get("task_label") or "RAM-Offload")
+                if (is_admin or ram_owner == viewer_username)
+                else "RAM-Offload aktiv"
+            )
+            ram_lane_dto["activeModel"] = str(ram_active.get("model_name") or "")
+
+    out_dto: dict[str, Any] = {
         "busy": bool(status.get("busy")),
         "maxQueue": int(status.get("max_queue") or 8),
         "maxPerUser": int(status.get("max_per_user") or 3),
         "jobs": jobs,
     }
+    if ram_lane_dto is not None:
+        out_dto["ramLane"] = ram_lane_dto
+    return out_dto

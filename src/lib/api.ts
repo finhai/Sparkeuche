@@ -11,6 +11,7 @@ import type {
   ExcludedRule,
   ExpenseEntry,
   InventoryItem,
+  MealPlan,
   OfferFetchReport,
   OfferProbeResult,
   PhotoCandidateSource,
@@ -47,6 +48,20 @@ export interface QueueResponse {
   maxQueue: number;
   maxPerUser: number;
   jobs: QueueJobNotice[];
+  ramLane?: {
+    busy: boolean;
+    waitingCount: number;
+    activeLabel?: string;
+    activeModel?: string;
+  };
+}
+
+export interface DualLlmStatus {
+  enabled: boolean;
+  ramModel: string;
+  ramMinFreeMb: number;
+  canOffloadNow: boolean;
+  ramAvailableMb: number | null;
 }
 
 export interface SystemStatusResponse {
@@ -56,6 +71,7 @@ export interface SystemStatusResponse {
   ramAvailableMb: number | null;
   diskFreeGb: number;
   queue: QueueResponse;
+  dualLlm?: DualLlmStatus;
 }
 
 export interface RescueResponse {
@@ -708,6 +724,11 @@ export const api = {
     requestJson<{ ok: boolean }>('/api/meal-plan/generate', {
       method: 'POST',
       body: JSON.stringify({ dayToReplace, avoidTitles }),
+    }),
+  saveMealPlan: (plan: MealPlan) =>
+    requestJson<{ ok: boolean }>('/api/meal-plan', {
+      method: 'PUT',
+      body: JSON.stringify(plan),
     }),
   createShoppingItem: (payload: {
     item: string;

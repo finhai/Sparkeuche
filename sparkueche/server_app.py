@@ -111,6 +111,7 @@ from services.planner_engine import (
     build_compact_rolling_meal_prompt,
     load_planning_profiles,
     sanitize_containers,
+    sanitize_llm_power_profile,
     sanitize_stock_up_strategy,
     sanitize_storage_profile,
 )
@@ -553,11 +554,75 @@ def _build_app_state(uid: int) -> dict[str, Any]:
         try:
             parsed_priv = json.loads(raw_privacy)
             if isinstance(parsed_priv, dict):
+                raw_scope = str(parsed_priv.get("defaultScope") or "household")
                 preferences_payload["privacy"] = {
                     "localOnlyStrict": bool(parsed_priv.get("localOnlyStrict", True)),
                     "excludeExternalImageEnrichment": bool(parsed_priv.get("excludeExternalImageEnrichment", False)),
                     "maskAmountsInOverview": bool(parsed_priv.get("maskAmountsInOverview", False)),
+                    "maskAmountsOnHome": bool(parsed_priv.get("maskAmountsOnHome", parsed_priv.get("maskAmountsInOverview", False))),
                     "hideNotesInBudget": bool(parsed_priv.get("hideNotesInBudget", False)),
+                    "hideSensitiveNotes": bool(parsed_priv.get("hideSensitiveNotes", parsed_priv.get("hideNotesInBudget", False))),
+                    "defaultScope": "private" if raw_scope == "private" else "household",
+                    "autoPurgeReceiptsDays": max(0, min(365, int(parsed_priv.get("autoPurgeReceiptsDays") or 0))),
+                    "lowDeviceStorage": bool(parsed_priv.get("lowDeviceStorage", True)),
+                }
+        except (ValueError, TypeError):
+            pass
+
+    raw_theme = preferences_repo.get_pref("ui_theme", "", user_id=uid).strip()
+    if raw_theme in ("bordeaux", "midnight", "forest", "light"):
+        preferences_payload["theme"] = raw_theme
+    raw_onboarding = preferences_repo.get_pref("onboarding_completed", "", user_id=uid).strip()
+    if raw_onboarding in ("0", "1"):
+        preferences_payload["onboardingCompleted"] = raw_onboarding == "1"
+
+    for pref_key, ui_key in (
+        ("favorite_dairy_milk", "favoriteDairyMilk"),
+        ("favorite_cheeses", "favoriteCheeses"),
+    ):
+        raw_favs = preferences_repo.get_pref(pref_key, "", user_id=uid)
+        if raw_favs:
+            try:
+                preferences_payload[ui_key] = sanitize_string_list(json.loads(raw_favs), max_items=30, max_len=60)
+            except ValueError:
+                pass
+
+    raw_occasions = preferences_repo.get_pref("occasion_rules_json", "", user_id=uid)
+    if raw_occasions:
+        try:
+            parsed_occ = json.loads(raw_occasions)
+            if isinstance(parsed_occ, list):
+                preferences_payload["occasionRules"] = [r for r in parsed_occ if isinstance(r, dict)][:40]
+        except ValueError:
+            pass
+
+    raw_dish = preferences_repo.get_pref("dishwashing_tolerance", "", user_id=uid).strip()
+    if raw_dish in ("low_effort", "balanced", "any"):
+        preferences_payload["dishwashingTolerance"] = raw_dish
+    raw_nutr = preferences_repo.get_pref("nutrition_focus", "", user_id=uid).strip()
+    if raw_nutr in ("balanced", "high_protein", "veggie_rich", "low_carb", "budget_comfort"):
+        preferences_payload["nutritionFocus"] = raw_nutr
+    raw_morn = preferences_repo.get_pref("morning_habit", "", user_id=uid).strip()
+    if raw_morn in ("quick_sweet", "savory_eggs", "coffee_only", "flexible"):
+        preferences_payload["morningHabit"] = raw_morn
+    raw_strict_bud = preferences_repo.get_pref("strict_budget_enforcement", "", user_id=uid).strip()
+    if raw_strict_bud in ("0", "1"):
+        preferences_payload["strictBudgetEnforcement"] = raw_strict_bud == "1"
+    raw_rep_lim = preferences_repo.get_pref("weekly_repeat_limit", "", user_id=uid).strip()
+    if raw_rep_lim:
+        try:
+            preferences_payload["weeklyRepeatLimit"] = max(1, min(5, int(raw_rep_lim)))
+        except ValueError:
+            pass
+
+    raw_offer_excl = preferences_repo.get_pref("offer_exclusions_json", "", user_id=uid)
+    if raw_offer_excl:
+        try:
+            parsed_oe = json.loads(raw_offer_excl)
+            if isinstance(parsed_oe, dict):
+                preferences_payload["offerExclusions"] = {
+                    "excludedGroups": sanitize_string_list(parsed_oe.get("excludedGroups") or [], max_items=25, max_len=40),
+                    "excludedKeywords": sanitize_string_list(parsed_oe.get("excludedKeywords") or [], max_items=80, max_len=48),
                 }
         except ValueError:
             pass
@@ -809,6 +874,20 @@ class MealPlanGenerateBody(BaseModel):
     avoidTitles: list[str] = Field(default_factory=list)
 
 
+class MealPlanSaveBody(BaseModel):
+    weekKey: str = ""
+    weekSummary: str = ""
+    detourRecommendation: str = ""
+    estimatedTotalEur: float = 0.0
+    days: list[dict[str, Any]] = Field(default_factory=list)
+    scenario: str | None = None
+    budgetCapEur: float | None = None
+    constraintReport: dict[str, Any] | None = None
+    recipeOverrides: dict[str, Any] | None = None
+    stapleAdvisories: list[dict[str, Any]] | None = None
+    generatedAt: str | None = None
+
+
 class ShoppingCreateBody(BaseModel):
     item: str
     store: str = "Beliebig"
@@ -893,6 +972,17 @@ class PreferencesPatchBody(BaseModel):
     customBudgetCategories: list[str] | None = None
     savingsLog: list[dict[str, Any]] | None = None
     stapleRules: list[dict[str, Any]] | None = None
+    theme: str | None = None
+    onboardingCompleted: bool | None = None
+    favoriteDairyMilk: list[str] | None = None
+    favoriteCheeses: list[str] | None = None
+    occasionRules: list[dict[str, Any]] | None = None
+    dishwashingTolerance: str | None = None
+    nutritionFocus: str | None = None
+    morningHabit: str | None = None
+    strictBudgetEnforcement: bool | None = None
+    weeklyRepeatLimit: int | None = None
+    offerExclusions: dict[str, Any] | None = None
 
 
 class CalendarDayPutBody(BaseModel):
@@ -1163,14 +1253,27 @@ def api_get_media(path: str = Query(..., min_length=1, max_length=300), user: di
 
 @app.get("/api/system/status")
 async def api_system_status(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    uid = int(user["id"])
     ollama = await run_in_threadpool(fetch_ollama_health)
     usage = shutil.disk_usage(config.BASE_DIR)
+    ram_avail = get_available_ram_mb()
+    power = load_planning_profiles(uid)["llmPowerProfile"]
+    dual_enabled = bool(power.get("dualLlmEnabled", False))
+    ram_min_mb = int(power.get("ramMinFreeMb") or config.DEFAULT_RAM_MIN_FREE_MB)
+    ram_model = str(power.get("ramModel") or config.get_default_ram_model())
     return {
         "ollamaReachable": bool(ollama.get("reachable")),
         "models": list(ollama.get("models") or []),
         "runningModels": list(ollama.get("running") or []),
-        "ramAvailableMb": get_available_ram_mb(),
+        "ramAvailableMb": ram_avail,
         "diskFreeGb": round(usage.free / (1024**3), 1),
+        "dualLlm": {
+            "enabled": dual_enabled,
+            "ramModel": ram_model,
+            "ramMinFreeMb": ram_min_mb,
+            "canOffloadNow": bool(dual_enabled and (ram_avail is None or ram_avail >= ram_min_mb)),
+            "ramAvailableMb": ram_avail,
+        },
         "queue": sanitize_queue_status(
             get_llm_queue_status(),
             viewer_username=str(user["username"]),
@@ -2491,6 +2594,18 @@ async def api_meal_plan_generate(body: MealPlanGenerateBody, user: dict[str, Any
     return {"ok": True}
 
 
+@app.put("/api/meal-plan")
+def api_meal_plan_save(body: MealPlanSaveBody, user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
+    uid = int(user["id"])
+    structured = body.model_dump(exclude_none=True)
+    encoded = json.dumps(structured, ensure_ascii=False)
+    if len(encoded.encode("utf-8")) > 524288:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Wochenplan ist zu groß zum Speichern.")
+    offers_repo.save_meal_plan(str(body.weekSummary or "")[:400], structured, user_id=uid)
+    _notify_user_state_changed(uid, "planner")
+    return {"ok": True}
+
+
 @app.post("/api/shopping")
 def api_shopping_create(body: ShoppingCreateBody, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
     uid = int(user["id"])
@@ -2732,12 +2847,59 @@ def api_preferences_patch(body: PreferencesPatchBody, user: dict[str, Any] = Dep
     if body.customBudgetCategories is not None:
         cleaned_bud_cats = sanitize_string_list(body.customBudgetCategories, max_items=30, max_len=48)
         preferences_repo.set_pref("custom_budget_categories", json.dumps(cleaned_bud_cats, ensure_ascii=False), user_id=uid)
+    if body.llmPowerProfile is not None:
+        clean_power = sanitize_llm_power_profile(body.llmPowerProfile)
+        preferences_repo.set_pref("llm_power_profile_json", json.dumps(clean_power, ensure_ascii=False), user_id=uid)
+    if body.theme is not None and body.theme.strip() in ("bordeaux", "midnight", "forest", "light"):
+        preferences_repo.set_pref("ui_theme", body.theme.strip(), user_id=uid)
+    if body.onboardingCompleted is not None:
+        preferences_repo.set_pref("onboarding_completed", "1" if body.onboardingCompleted else "0", user_id=uid)
+    if body.favoriteDairyMilk is not None:
+        cleaned_milk = sanitize_string_list(body.favoriteDairyMilk, max_items=30, max_len=60)
+        preferences_repo.set_pref("favorite_dairy_milk", json.dumps(cleaned_milk, ensure_ascii=False), user_id=uid)
+    if body.favoriteCheeses is not None:
+        cleaned_cheese = sanitize_string_list(body.favoriteCheeses, max_items=30, max_len=60)
+        preferences_repo.set_pref("favorite_cheeses", json.dumps(cleaned_cheese, ensure_ascii=False), user_id=uid)
+    if body.occasionRules is not None:
+        clean_occ = [
+            {
+                "id": str(r.get("id") or "")[:64],
+                "product": str(r.get("product") or "")[:64],
+                "occasion": str(r.get("occasion") or "")[:80],
+                "enabled": bool(r.get("enabled", True)),
+            }
+            for r in body.occasionRules[:40]
+            if isinstance(r, dict) and r.get("product") and r.get("occasion")
+        ]
+        preferences_repo.set_pref("occasion_rules_json", json.dumps(clean_occ, ensure_ascii=False), user_id=uid)
+    if body.dishwashingTolerance is not None and body.dishwashingTolerance.strip() in ("low_effort", "balanced", "any"):
+        preferences_repo.set_pref("dishwashing_tolerance", body.dishwashingTolerance.strip(), user_id=uid)
+    if body.nutritionFocus is not None and body.nutritionFocus.strip() in ("balanced", "high_protein", "veggie_rich", "low_carb", "budget_comfort"):
+        preferences_repo.set_pref("nutrition_focus", body.nutritionFocus.strip(), user_id=uid)
+    if body.morningHabit is not None and body.morningHabit.strip() in ("quick_sweet", "savory_eggs", "coffee_only", "flexible"):
+        preferences_repo.set_pref("morning_habit", body.morningHabit.strip(), user_id=uid)
+    if body.strictBudgetEnforcement is not None:
+        preferences_repo.set_pref("strict_budget_enforcement", "1" if body.strictBudgetEnforcement else "0", user_id=uid)
+    if body.weeklyRepeatLimit is not None:
+        preferences_repo.set_pref("weekly_repeat_limit", str(max(1, min(5, int(body.weeklyRepeatLimit)))), user_id=uid)
+    if body.offerExclusions is not None:
+        clean_oe = {
+            "excludedGroups": sanitize_string_list(body.offerExclusions.get("excludedGroups") or [], max_items=25, max_len=40),
+            "excludedKeywords": sanitize_string_list(body.offerExclusions.get("excludedKeywords") or [], max_items=80, max_len=48),
+        }
+        preferences_repo.set_pref("offer_exclusions_json", json.dumps(clean_oe, ensure_ascii=False), user_id=uid)
     if body.privacy is not None:
+        raw_scope = str(body.privacy.get("defaultScope") or "household")
         clean_priv = {
             "localOnlyStrict": bool(body.privacy.get("localOnlyStrict", True)),
             "excludeExternalImageEnrichment": bool(body.privacy.get("excludeExternalImageEnrichment", False)),
-            "maskAmountsInOverview": bool(body.privacy.get("maskAmountsInOverview", False)),
-            "hideNotesInBudget": bool(body.privacy.get("hideNotesInBudget", False)),
+            "maskAmountsInOverview": bool(body.privacy.get("maskAmountsInOverview", body.privacy.get("maskAmountsOnHome", False))),
+            "maskAmountsOnHome": bool(body.privacy.get("maskAmountsOnHome", body.privacy.get("maskAmountsInOverview", False))),
+            "hideNotesInBudget": bool(body.privacy.get("hideNotesInBudget", body.privacy.get("hideSensitiveNotes", False))),
+            "hideSensitiveNotes": bool(body.privacy.get("hideSensitiveNotes", body.privacy.get("hideNotesInBudget", False))),
+            "defaultScope": "private" if raw_scope == "private" else "household",
+            "autoPurgeReceiptsDays": max(0, min(365, int(body.privacy.get("autoPurgeReceiptsDays") or 0))),
+            "lowDeviceStorage": bool(body.privacy.get("lowDeviceStorage", True)),
         }
         preferences_repo.set_pref("privacy_json", json.dumps(clean_priv, ensure_ascii=False), user_id=uid)
     if body.expiryNotifications is not None:

@@ -28,6 +28,7 @@ export const DEFAULT_PRIVACY_PREFERENCES: PrivacyPreferences = {
   localOnlyStrict: true,
   defaultScope: 'household',
   autoPurgeReceiptsDays: 0,
+  lowDeviceStorage: true,
 };
 
 export const SAVINGS_KIND_LABELS: Record<SavingsKind, string> = {

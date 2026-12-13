@@ -143,7 +143,34 @@ def refine_offers(
 
     ambiguous_indices = [idx for idx, it in enumerate(deduped) if _is_ambiguous_offer(it)][:max_refine]
     if use_llm and ambiguous_indices:
+        from config import get_default_ram_model, get_default_recipe_model
+        from db import preferences_repo
+        from services.llm_queue import resolve_dual_llm_route
         from services.local_llm import ollama_chat_json
+
+        dual_enabled = (os.getenv("SPARKUECHE_DUAL_LLM") or "").strip().lower() in ("1", "true", "yes")
+        ram_model = get_default_ram_model()
+        ram_min_free_mb = 4096
+        try:
+            raw_power = preferences_repo.get_pref("llm_power_profile_json", "", user_id=1)
+            if raw_power:
+                parsed_power = json.loads(raw_power)
+                if isinstance(parsed_power, dict):
+                    dual_enabled = bool(parsed_power.get("dualLlmEnabled", dual_enabled))
+                    if parsed_power.get("ramModel"):
+                        ram_model = str(parsed_power["ramModel"]).strip()
+                    if parsed_power.get("ramMinFreeMb"):
+                        ram_min_free_mb = int(parsed_power["ramMinFreeMb"])
+        except Exception:
+            pass
+
+        route = resolve_dual_llm_route(
+            "refine",
+            dual_enabled=dual_enabled,
+            ram_model=ram_model,
+            ram_min_free_mb=ram_min_free_mb,
+            vram_model=get_default_recipe_model(),
+        )
 
         batch_size = 10
         for offset in range(0, len(ambiguous_indices), batch_size):
@@ -166,6 +193,10 @@ def refine_offers(
             try:
                 resp = ollama_chat_json(
                     messages,
+                    model=route["model"],
+                    lane=route["lane"],
+                    num_gpu=route["num_gpu"],
+                    min_ram_mb=route["min_ram_mb"],
                     task_label="Angebots-Bereinigung",
                     progress_cb=progress_cb,
                     cancel_check=cancel_check,

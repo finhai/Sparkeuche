@@ -713,6 +713,10 @@ export interface LlmPowerProfile {
   cooldownSeconds: number;
   maxPromptTokens: number;
   batchSameModel: boolean;
+  /** Optional Phase 4 Dual-LLM mode: run compact model on CPU/RAM in parallel with VRAM GPU tasks. */
+  dualLlmEnabled?: boolean;
+  ramModel?: string;
+  ramMinFreeMb?: number;
 }
 
 export type CalendarDayMode =
@@ -961,6 +965,8 @@ export interface PrivacyPreferences {
   localOnlyStrict: boolean;
   defaultScope: ScopeMode;
   autoPurgeReceiptsDays: number;
+  /** Keep local browser cache stripped of base64 photos & redundant server history. */
+  lowDeviceStorage?: boolean;
 }
 
 export type MobileStartTab = 'shopping' | 'inventory' | 'cook' | 'camera';
