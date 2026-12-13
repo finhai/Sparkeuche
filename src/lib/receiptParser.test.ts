@@ -176,3 +176,34 @@ test('parseGermanReceiptText strips inline unit-price tails like 0,89 € x and 
   assert.equal(eis?.amount, '470 g');
 });
 
+test('parseGermanReceiptText cleanly separates sauces, drinks, meat, cookware, and drugstore non-food', () => {
+  const text = `
+    Edeka
+    Geschälte Tomaten 400g      0,99 A
+    Tomatensauce 350g            1,49 A
+    Apfelsaft 1 l                1,29 A
+    Schweinefilet 500g           4,99 A
+    Kokosmilch 400ml             1,39 A
+    Basmatireis 1kg              2,29 A
+    Nuss-Nougat-Creme 400g       2,99 A
+    Backpapier 30 Bogen          1,19 B
+    Balea Duschgel 300ml         0,85 B
+    SUMME EUR                    17,46
+  `;
+  const parsed = parseGermanReceiptText(text);
+  const byName = (needle: string) =>
+    parsed.items.find((it) => it.name.toLowerCase().includes(needle.toLowerCase()));
+
+  assert.equal(byName('geschälte tomaten')?.category, 'Trocken & Konserven');
+  assert.equal(byName('tomatensauce')?.category, 'Trocken & Konserven');
+  assert.equal(byName('apfelsaft')?.category, 'Getränke');
+  assert.equal(byName('schweinefilet')?.category, 'Kühlung (Milch/Fleisch/Tofu)');
+  assert.equal(byName('kokosmilch')?.category, 'Asia / Spezial');
+  assert.equal(byName('basmatireis')?.category, 'Trocken & Konserven');
+  assert.equal(byName('nuss-nougat-creme')?.category, 'Snacks & Süßes');
+  assert.equal(byName('backpapier'), undefined);
+  assert.equal(byName('duschgel'), undefined);
+  assert.ok(parsed.excludedNote.toLowerCase().includes('non-food'));
+});
+
+

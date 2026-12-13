@@ -4,6 +4,10 @@ import {
   sanitizeReceiptExcludedNote,
   sanitizeReceiptStoreLabel,
 } from './domain';
+import {
+  inferInventoryCategory,
+  NON_FOOD_RECEIPT_EXCLUDE_RE,
+} from './categories';
 import type { InventoryCategory, StagedScanEntry, StagedScanItem } from './types';
 
 export interface ParsedReceiptResult {
@@ -98,14 +102,7 @@ const TAX_OR_CHANGE_RE =
 const EXCLUDED_DEPOSIT_OR_FEE_RE =
   /\b(?:pfand|leergut|einwegpfand|mehrwegpfand|pfandrückgabe|pfandbon|tragetasche|papiertüte|papiertasche|einkaufstasche|beutel|kühlbox|rabatt|sofortrabatt|coupon|gutschein|preisnachlass|storno|preiskorrektur|mitarbeiter[-\s]*rabatt)\b/i;
 
-const NON_FOOD_EXCLUDE_RE =
-  /\b(?:toilettenpapier|küchenrolle|spülmittel|geschirrspül|waschmittel|weichspüler|duschgel|shampoo|zahnpasta|deo\b|rasier|müllbeutel|backpapier|alufolie|frischhalte|kerze|batterie|katzenfutter|hundefutter|katzenstreu|zeitschrift|magazin|tabak|zigarette|briefmarke|telefonkarte)\b/i;
-
-const SNACKS_DRINKS_RE =
-  /\b(?:chips|flips|nachos|erdnüsse|salzstangen|schokolade|schoko|praline|kekse|keks|gummibär|haribo|bonbon|riegel|eis\b|speiseeis|nutella|cola|fanta|sprite|limonade|eistee|energy|red\s*bull|saft|schorle|wasser|sprudel|mineralwasser|bier|pils|weizen|wein|sekt|prosecco|kaffee|espresso|cappuccino|kakao)\b/i;
-
-const OTHER_BAKERY_RE =
-  /\b(?:brötchen|croissant|laugenstange|brezel|berliner|kuchen|teilchen|schnecke|baguette|ciabatta|bäcker)\b/i;
+const NON_FOOD_EXCLUDE_RE = NON_FOOD_RECEIPT_EXCLUDE_RE;
 
 function parseGermanNumber(raw: string): number {
   const cleaned = raw.replace(/\s+/g, '').replace(',', '.');
@@ -153,48 +150,9 @@ export function classifyReceiptItemCategory(name: string): {
   category: InventoryCategory;
   shelfLifeDays: number;
 } {
-  const low = (sanitizeProductName(name) || name).toLowerCase();
-  if (NON_FOOD_EXCLUDE_RE.test(low)) {
-    return { category: 'Haushalt & Drogerie', shelfLifeDays: 365 };
-  }
-  if (
-    /\b(?:tiefkühl|\btk\b|pizza|pommes|beeren\s*mix|spinat\s*tk|erbsen\s*tk|fischstäbchen|gyoza|joghurt\s*eis|joghurteis|fruchteis|milcheis|speiseeis|eiscreme)\b/i.test(
-      low
-    )
-  ) {
-    return { category: 'Tiefkühl', shelfLifeDays: 120 };
-  }
-  if (
-    /\b(?:tomate|gurke|salat|paprika|karotte|möhre|zwiebel|knoblauch|kartoffel|brokkoli|blumenkohl|zucchini|aubergine|pilz|champignon|apfel|äpfel|banane|zitrone|orange|beere|erdbeere|avocado|ingwer|petersilie|basilikum|schnittlauch|rucola|spinat|lauch|porree)\b/i.test(
-      low
-    )
-  ) {
-    return { category: 'Frisch & Gemüse', shelfLifeDays: 6 };
-  }
-  if (
-    /\b(?:milch|h-milch|haferdrink|sojadrink|mandeldrink|joghurt|quark|sahne|schlagsahne|crème|creme\s*fraiche|schmand|butter|margarine|käse|gouda|mozzarella|mözzarelli|mozzarelli|frischkäse|parmesan|emmentaler|feta|tofu|fleisch|hähnchen|hühnchen|pute|rind|schwein|hack|wurst|schinken|speck|bacon|salami|lachs|fisch|ei\b|eier|freiland)\b/i.test(
-      low
-    )
-  ) {
-    return { category: 'Kühlung (Milch/Fleisch/Tofu)', shelfLifeDays: 8 };
-  }
-  if (
-    /\b(?:sojasauce|sriracha|teriyaki|sesamöl|kokosmilch|curry|kimchi|miso|nori|udon|ramen|reisnudeln|gochujang|wasabi)\b/i.test(
-      low
-    )
-  ) {
-    return { category: 'Asia / Spezial', shelfLifeDays: 180 };
-  }
-  if (SNACKS_DRINKS_RE.test(low)) {
-    if (/\b(?:cola|fanta|sprite|limonade|eistee|energy|saft|schorle|wasser|sprudel|bier|wein|sekt|prosecco)\b/i.test(low)) {
-      return { category: 'Getränke', shelfLifeDays: 90 };
-    }
-    return { category: 'Snacks & Süßes', shelfLifeDays: 60 };
-  }
-  if (OTHER_BAKERY_RE.test(low) || /\b(?:brot|vollkornbrot|toast)\b/i.test(low)) {
-    return { category: 'Backwaren & Sonstiges', shelfLifeDays: 5 };
-  }
-  return { category: 'Trocken & Konserven', shelfLifeDays: 180 };
+  const clean = sanitizeProductName(name) || name;
+  const { category, shelfLifeDays } = inferInventoryCategory(clean);
+  return { category, shelfLifeDays };
 }
 
 interface QtySpec {

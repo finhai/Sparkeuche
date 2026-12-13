@@ -2593,13 +2593,19 @@ def api_inbox_commit(
                 "unit": o.get("unit") or "",
                 "base_price": o.get("basePrice") if "basePrice" in o else o.get("base_price") or "",
                 "valid_until": o.get("validUntil") if "validUntil" in o else o.get("valid_until") or "",
-                "offer_category": o.get("offerCategory") if "offerCategory" in o else o.get("offer_category") or "Kochen",
+                "offer_category": classify_offer_category(
+                    str(o["product"]),
+                    str(o.get("offerCategory") if "offerCategory" in o else o.get("offer_category") or ""),
+                    str(o.get("unit") or ""),
+                ),
             }
             for o in raw_offers
             if isinstance(o, dict) and o.get("product")
         ]
         offers_repo.save_offers(normalized)
     else:
+        from services.offers.base import repair_inventory_category
+
         raw_items = body.items if (body and body.items is not None) else (payload.get("items") or [])
         archived_items: list[dict[str, Any]] = []
         for it in raw_items:
@@ -2611,12 +2617,10 @@ def api_inbox_commit(
                 amt = inventory_repo.normalize_amount_with_fill_tag(amt, "¾ voll", fallback_name=item_name)
             days = int(it.get("shelfLifeDays") if "shelfLifeDays" in it else it.get("shelf_life_days") or 14)
             item_ean = catalog_repo.normalize_ean(str(it.get("barcode") or it.get("ean") or ""))
-            cat_safe = inventory_category_safe(str(it.get("category") or ""))
-            low_name = item_name.lower()
-            if cat_safe == "Frisch & Gemüse" and any(
-                tok in low_name for tok in ("mozzarella", "käse", "gouda", "bacon", "schinken", "speck", "milch", "joghurt", "quark")
-            ):
-                cat_safe = "Kühlung (Milch/Fleisch/Tofu)"
+            cat_safe = repair_inventory_category(
+                item_name,
+                inventory_category_safe(str(it.get("category") or "")),
+            )
             matched_img, _ = _resolve_catalog_image_for_item(item_name, ean=item_ean, user_id=uid)
             inventory_repo.add_inventory_item(
                 item_name,

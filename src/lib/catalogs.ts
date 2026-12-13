@@ -16,6 +16,11 @@ import type {
   StorageLocation,
   ThemeId,
 } from './types';
+import {
+  isCleanPaperNonFoodText,
+  isHairBathNonFoodText,
+  mapOfferToInventoryCategory,
+} from './categories';
 
 export interface ThemeMeta {
   id: ThemeId;
@@ -1235,21 +1240,14 @@ export const MODULAR_NECESSITY_MODULES: readonly ModularNecessityModule[] = [
   },
 ];
 
-const HAIR_BATH_RE =
-  /(shampoo|spülung|conditioner|haargel|haarwachs|haarspray|haarkur|haaröl|haarfarbe|trockenshampoo|bürste|kamm|duschgel|duschbad|seife|handseife|zahnpasta|zahncreme|zahnbürste|mundspülung|deo|deodorant|creme|lotion|rasier|bart|pflege|balea|alverde|head.*shoulders|pantene|garnier|schwarzkopf|nivea)/i;
-
-const CLEAN_PAPER_RE =
-  /(toilettenpapier|klopapier|küchenrolle|küchentücher|zewa|taschentücher|wattepads|wattestäbchen|feuchttücher|waschmittel|weichspüler|spülmaschinen|spültabs|spülmittel|reiniger|putzmittel|entkalker|müllbeutel|mülltüten|gefrierbeutel|backpapier|alufolie|frischhaltefolie|schwamm|lappen|batterie)/i;
-
 export function inferStapleGroup(
   name: string,
   category?: InventoryCategory,
   explicit?: StapleGroup
 ): StapleGroup {
   if (explicit) return explicit;
-  const low = name.toLowerCase();
-  if (HAIR_BATH_RE.test(low)) return 'haarpflege_bad';
-  if (CLEAN_PAPER_RE.test(low)) return 'reinigung_papier';
+  if (isHairBathNonFoodText(name)) return 'haarpflege_bad';
+  if (isCleanPaperNonFoodText(name)) return 'reinigung_papier';
   if (category === 'Haushalt & Drogerie') return 'haarpflege_bad';
   if (category === 'Küche & Non-Food') return 'reinigung_papier';
   return 'kueche';
@@ -1268,16 +1266,6 @@ export function mapOfferCategoryToInventoryCategory(
   offerCategory?: OfferCategory,
   productName = ''
 ): InventoryCategory {
-  if (offerCategory === 'Drogerie & Pflege') return 'Haushalt & Drogerie';
-  if (offerCategory === 'Haushalt & Reinigung') {
-    const g = inferStapleGroup(productName);
-    return g === 'haarpflege_bad' ? 'Haushalt & Drogerie' : 'Küche & Non-Food';
-  }
-  if (offerCategory === 'Küche & Wohnen') return 'Küche & Non-Food';
-  if (offerCategory === 'Snacks & Getränke') return 'Snacks & Süßes';
-  const inferred = inferStapleGroup(productName);
-  if (inferred === 'haarpflege_bad') return 'Haushalt & Drogerie';
-  if (inferred === 'reinigung_papier') return 'Küche & Non-Food';
-  return 'Trocken & Konserven';
+  return mapOfferToInventoryCategory(offerCategory, productName);
 }
 

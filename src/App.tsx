@@ -1697,6 +1697,11 @@ export default function App() {
         const addedOffers = preparedEntry.offers.map((o, idx) => ({
           ...o,
           id: `off-${Date.now()}-${idx}`,
+          offerCategory: repairOfferCategory({
+            product: o.product,
+            offerCategory: o.offerCategory,
+            unit: o.unit,
+          }),
         }));
         return { ...prev, inbox: nextInbox, offers: [...addedOffers, ...prev.offers] };
       }
@@ -1714,17 +1719,12 @@ export default function App() {
         const cleanName = sanitizeProductName(it.name) || it.name.trim();
         const cleanAmount = sanitizeAmountLabel(it.amount || '', cleanName);
         const parsed = parsePackSpec(cleanAmount || cleanName);
-        const repairedCat =
-          it.category === 'Frisch & Gemüse' &&
-          /\b(?:mozzarella|käse|gouda|bacon|schinken|speck|milch|joghurt|quark)\b/i.test(cleanName)
-            ? 'Kühlung (Milch/Fleisch/Tofu)'
-            : it.category;
-        const baseItem: InventoryItem = {
+        const baseItem: InventoryItem = repairInventoryItem({
           id: `inv-${Date.now()}-${idx}`,
           name: cleanName,
           quantity: qty,
           amount: normalizeAmountWithFillTag(cleanAmount, it.isOpened ? '¾ voll' : undefined, cleanName),
-          category: repairedCat,
+          category: it.category,
           status: statusFromExpiry(exp, todayIso),
           shelfLifeDays: shelfDays,
           expiresAt: exp,
@@ -1733,10 +1733,10 @@ export default function App() {
           iconKey: resolveIngredientIconKey(cleanName),
           photoVerified: detectKnownBrands(cleanName).length === 0,
           addedAt: todayIso,
-        };
+        });
         if (it.isOpened) {
           const afterOpenDays =
-            prev.preferences.defaultOpenShelfLifeDays ?? suggestShelfLifeAfterOpen(it.name, it.category);
+            prev.preferences.defaultOpenShelfLifeDays ?? suggestShelfLifeAfterOpen(baseItem.name, baseItem.category);
           const openExpCandidate = computeExpiresAt(afterOpenDays, new Date(`${todayIso}T12:00:00Z`));
           const openExp = openExpCandidate < exp ? openExpCandidate : exp;
           const sealedCount = Math.max(0, Math.floor(qty) - 1);

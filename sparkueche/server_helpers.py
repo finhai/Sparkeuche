@@ -527,18 +527,9 @@ def normalize_offer_category_ui(raw: str) -> str:
     cleaned = (raw or "").strip()
     if cleaned in OFFER_CATEGORIES:
         return cleaned
-    low = cleaned.lower()
-    if any(tok in low for tok in ("haushalt", "reinig", "wasch", "spül", "papier")):
-        return "Haushalt & Reinigung"
-    if any(tok in low for tok in ("drogerie", "pflege", "kosmetik", "hygiene", "shampoo")):
-        return "Drogerie & Pflege"
-    if any(tok in low for tok in ("küche", "kueche", "wohnen", "pfanne", "topf", "geschirr")):
-        return "Küche & Wohnen"
-    if any(tok in low for tok in ("technik", "freizeit", "garten", "werkzeug", "tier", "kleidung", "non-food")):
-        return "Technik, Freizeit & Sonstiges"
-    if any(tok in low for tok in ("snack", "getränk", "getraenk", "süß", "drink")):
-        return "Snacks & Getränke"
-    return "Kochen"
+    from schemas import normalize_offer_category
+
+    return normalize_offer_category(cleaned)
 
 
 def compute_base_price_label(price: float, unit: str = "", product: str = "") -> str:

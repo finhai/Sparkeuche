@@ -645,6 +645,7 @@ export const OffersTab: React.FC<OffersTabProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  setActiveSubTab('all');
                   setStoreFilter('Alle');
                   setCatFilter('Alle');
                   setSearch('');
@@ -1588,7 +1589,14 @@ export const OffersTab: React.FC<OffersTabProps> = ({
           <select
             id="offer-cat"
             value={catFilter}
-            onChange={(e) => setCatFilter(e.target.value as 'Alle' | OfferCategory)}
+            onChange={(e) => {
+              const next = e.target.value as 'Alle' | OfferCategory;
+              setCatFilter(next);
+              if (next === 'Kochen') setActiveSubTab('cooking');
+              else if (next === 'Snacks & Getränke') setActiveSubTab('snacks');
+              else if (next !== 'Alle' && isNonFoodOfferCategory(next)) setActiveSubTab('nonfood');
+              else if (next === 'Alle' && activeSubTab !== 'nonfood') setActiveSubTab('all');
+            }}
             className="w-full h-9 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 px-2.5 text-xs text-[#F5EFF3]"
           >
             <option value="Alle">Alle Kategorien</option>
@@ -1886,6 +1894,7 @@ export const OffersTab: React.FC<OffersTabProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      setActiveSubTab('all');
                       setCatFilter('Alle');
                       setSearch('');
                       setOnlyDiscount(false);

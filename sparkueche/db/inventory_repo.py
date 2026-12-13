@@ -10,6 +10,7 @@ from typing import Any
 from config import FILL_LEVEL_TAGS, URGENCY_STATUSES
 from db.connection import get_connection
 from services.ingredient_icons import is_non_food_lighting_or_hardware, sanitize_product_name
+from services.offers.base import repair_inventory_category
 
 _FILL_TAG_PATTERN = re.compile(
     r"(?:\s*[·,|(/\-]\s*|\s+|^)(?:voll|¾\s*voll|3/4\s*voll|½\s*voll|1/2\s*voll|¼\s*voll|1/4\s*voll|kleiner\s*rest|angebrochen|offen)(?:\s*\))?",
@@ -392,16 +393,7 @@ def preview_inventory_cleanup(*, user_id: int = 1, db_path: str | Path | None = 
         clean_name = sanitize_product_name(orig_name) or _WHITESPACE_RE.sub(" ", orig_name.strip())
         norm_amt = normalize_amount_with_fill_tag(str(item.get("amount") or ""), fallback_name=clean_name)
         orig_cat = str(item.get("category") or "")
-        if _FROZEN_ICE_CREAM_RE.search(clean_name) and orig_cat in (
-            "Frisch & Gemüse",
-            "Snacks & Süßes",
-            "Kühlung (Milch/Fleisch/Tofu)",
-        ):
-            next_cat = "Tiefkühl"
-        elif orig_cat == "Frisch & Gemüse" and _DAIRY_MEAT_CATEGORY_FIX_RE.search(clean_name):
-            next_cat = "Kühlung (Milch/Fleisch/Tofu)"
-        else:
-            next_cat = orig_cat
+        next_cat = repair_inventory_category(clean_name, orig_cat)
         if clean_name != orig_name or next_cat != orig_cat:
             name_changes.append((int(item["id"]), orig_name, clean_name, orig_cat, next_cat))
         if norm_amt != item["amount"]:
@@ -434,16 +426,7 @@ def repair_corrupted_inventory_items(*, user_id: int = 1, db_path: str | Path | 
                 else normalize_amount_with_fill_tag(orig_amt, fallback_name=clean_name)
             )
             orig_cat = str(item.get("category") or "")
-            if _FROZEN_ICE_CREAM_RE.search(clean_name) and orig_cat in (
-                "Frisch & Gemüse",
-                "Snacks & Süßes",
-                "Kühlung (Milch/Fleisch/Tofu)",
-            ):
-                next_cat = "Tiefkühl"
-            elif orig_cat == "Frisch & Gemüse" and _DAIRY_MEAT_CATEGORY_FIX_RE.search(clean_name):
-                next_cat = "Kühlung (Milch/Fleisch/Tofu)"
-            else:
-                next_cat = orig_cat
+            next_cat = repair_inventory_category(clean_name, orig_cat)
             raw_img = str(item.get("image_url") or "").strip()
             name_changed = clean_name != orig_name
             had_receipt_noise = bool(_RECEIPT_PRICE_NOISE_RE.search(orig_name))

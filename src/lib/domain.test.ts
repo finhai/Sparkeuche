@@ -19,6 +19,7 @@ import {
   detectKnownBrands,
   evaluateOfferExclusion,
   getStoreEmptyBadgeMeta,
+  inferInventoryCategory,
   isNonFoodOfferCategory,
   measureDeviceStorageKb,
   mergeShoppingItems,
@@ -38,6 +39,7 @@ import {
   stripStoreLinePrefix,
   wipeHistoryKeepInventoryState,
 } from './domain';
+import { mapOfferCategoryToInventoryCategory } from './catalogs';
 import { createInitialState, RECIPE_CATALOG, REFERENCE_TODAY_ISO } from './seedData';
 import {
   addSealedPacks,
@@ -218,6 +220,122 @@ test('deriveOfferCategory classifies household, drugstore, kitchen, and tech/lei
     }),
     'Küche & Wohnen'
   );
+});
+
+test('category classification avoids substring bleed between cooking, snacks/drinks, and non-food', () => {
+  // Food words containing drink/snack/non-food substrings must stay in Kochen
+  assert.equal(deriveOfferCategory('Schweinefilet frisch', 'Snacks & Getränke'), 'Kochen');
+  assert.equal(deriveOfferCategory('Bierwurst Aufschnitt', 'Snacks & Getränke'), 'Kochen');
+  assert.equal(deriveOfferCategory('Bierschinken 150 g', 'Snacks & Getränke'), 'Kochen');
+  assert.equal(deriveOfferCategory('Weintrauben hell kernlos', 'Snacks & Getränke'), 'Kochen');
+  assert.equal(deriveOfferCategory('Limonen 500 g Netz', 'Snacks & Getränke'), 'Kochen');
+  assert.equal(deriveOfferCategory('Rodeo Chili Bohnen', 'Drogerie & Pflege'), 'Kochen');
+  assert.equal(deriveOfferCategory('Crème fraîche 200 g', 'Drogerie & Pflege'), 'Kochen');
+  assert.equal(deriveOfferCategory('Pflanzenöl 1 l', 'Technik, Freizeit & Sonstiges'), 'Kochen');
+  assert.equal(deriveOfferCategory('Pfannengemüse Italia 450 g', 'Küche & Wohnen'), 'Kochen');
+  assert.equal(deriveOfferCategory('Gemüsepfanne Asia', 'Küche & Wohnen'), 'Kochen');
+  assert.equal(deriveOfferCategory('Schokokissen Müsli 500 g', 'Küche & Wohnen'), 'Snacks & Getränke');
+  assert.equal(deriveOfferCategory('Weißweinessig 500 ml', 'Snacks & Getränke'), 'Kochen');
+  assert.equal(deriveOfferCategory('Reiswein Mirin 250 ml', 'Snacks & Getränke'), 'Kochen');
+  assert.equal(deriveOfferCategory('Semmelbrösel 400 g', 'Küche & Wohnen'), 'Kochen');
+  assert.equal(deriveOfferCategory('Passierte Tomaten', 'Für die Küche', '500 g'), 'Kochen');
+
+  // Hardware & cosmetics containing food words must stay strictly in Non-Food
+  assert.equal(deriveOfferCategory('Melitta Kaffeefilter 1x4 80 Stk.'), 'Haushalt & Reinigung');
+  assert.equal(deriveOfferCategory('Bosch Kaffeemaschine Filter'), 'Küche & Wohnen');
+  assert.equal(deriveOfferCategory('Profissimo Teelichter 100er'), 'Küche & Wohnen');
+  assert.equal(deriveOfferCategory('Alpecin Bier-Shampoo 250 ml'), 'Drogerie & Pflege');
+  assert.equal(deriveOfferCategory('Nivea Kokos-Duschgel 250 ml'), 'Drogerie & Pflege');
+  assert.equal(deriveOfferCategory('Viss Scheuermilch 500 ml'), 'Haushalt & Reinigung');
+  assert.equal(deriveOfferCategory('Garnier Sonnenmilch LSF 50'), 'Drogerie & Pflege');
+  assert.equal(deriveOfferCategory('Elvital Haaröl 100 ml'), 'Drogerie & Pflege');
+  assert.equal(deriveOfferCategory('Nuss-Nougat-Creme 400 g', 'Drogerie & Pflege'), 'Snacks & Getränke');
+
+  // repairOfferCategory heals misclassifications in all 6 directions
+  assert.equal(repairOfferCategory({ product: 'Coca-Cola Zero', unit: '1,5 l', offerCategory: 'Kochen' }), 'Snacks & Getränke');
+  assert.equal(repairOfferCategory({ product: 'Balea Duschgel', unit: '300 ml', offerCategory: 'Kochen' }), 'Drogerie & Pflege');
+  assert.equal(repairOfferCategory({ product: 'Varta AA Batterien', unit: '12 Stk.', offerCategory: 'Kochen' }), 'Technik, Freizeit & Sonstiges');
+  assert.equal(repairOfferCategory({ product: 'Pril Spülmittel', unit: '450 ml', offerCategory: 'Drogerie & Pflege' }), 'Haushalt & Reinigung');
+  assert.equal(repairOfferCategory({ product: 'Basmatireis 1 kg', unit: '1 kg', offerCategory: 'Snacks & Getränke' }), 'Kochen');
+
+  // Word boundaries for short icon keywords ('tee')
+  assert.notEqual(resolveIngredientIconKey('Rote Beete 500 g'), 'coffee');
+  assert.equal(resolveIngredientIconKey('Teelichter 50er'), 'kitchenware');
+  assert.equal(resolveIngredientIconKey('Kamillentee 20 Beutel'), 'coffee');
+});
+
+test('mapOfferCategoryToInventoryCategory and repairInventoryItem isolate food and non-food inventory buckets', () => {
+  assert.equal(mapOfferCategoryToInventoryCategory('Haushalt & Reinigung', 'Persil Waschmittel'), 'Haushalt & Drogerie');
+  assert.equal(mapOfferCategoryToInventoryCategory('Haushalt & Reinigung', 'Backpapier Zuschnitte'), 'Küche & Non-Food');
+  assert.equal(mapOfferCategoryToInventoryCategory('Küche & Wohnen', 'Edelstahl Bratpfanne'), 'Küche & Non-Food');
+  assert.equal(mapOfferCategoryToInventoryCategory('Kochen', 'Müller Joghurt mit der Ecke'), 'Kühlung (Milch/Fleisch/Tofu)');
+  assert.equal(mapOfferCategoryToInventoryCategory('Snacks & Getränke', 'Coca-Cola 1,5 l'), 'Getränke');
+  assert.equal(mapOfferCategoryToInventoryCategory('Kochen', 'Kikkoman Sojasauce'), 'Asia / Spezial');
+
+  assert.equal(inferInventoryCategory('Geschälte Tomaten Dose').category, 'Trocken & Konserven');
+  assert.equal(inferInventoryCategory('Tomatensauce Basilikum').category, 'Trocken & Konserven');
+  assert.equal(inferInventoryCategory('Pflanzenöl 1 l').category, 'Trocken & Konserven');
+  assert.equal(inferInventoryCategory('Frische Tomaten 500 g').category, 'Frisch & Gemüse');
+
+  const dryInChilled = repairInventoryItem({
+    id: 'inv-bleed-1',
+    name: 'Basmatireis',
+    quantity: 1,
+    amount: '1 kg',
+    category: 'Kühlung (Milch/Fleisch/Tofu)',
+    status: 'Vorrat (haltbar)',
+    shelfLifeDays: 180,
+    expiresAt: '2027-05-01',
+    iconKey: 'rice',
+    photoVerified: true,
+    addedAt: REFERENCE_TODAY_ISO,
+  });
+  assert.equal(dryInChilled.category, 'Trocken & Konserven');
+
+  const asiaInChilled = repairInventoryItem({
+    id: 'inv-bleed-2',
+    name: 'Kokosmilch',
+    quantity: 2,
+    amount: '400 ml',
+    category: 'Kühlung (Milch/Fleisch/Tofu)',
+    status: 'Vorrat (haltbar)',
+    shelfLifeDays: 180,
+    expiresAt: '2027-05-01',
+    iconKey: 'coconut_milk',
+    photoVerified: true,
+    addedAt: REFERENCE_TODAY_ISO,
+  });
+  assert.equal(asiaInChilled.category, 'Asia / Spezial');
+
+  const passataInFresh = repairInventoryItem({
+    id: 'inv-bleed-3',
+    name: 'Passierte Tomaten',
+    quantity: 1,
+    amount: '500 g',
+    category: 'Frisch & Gemüse',
+    status: 'Bald (diese Woche)',
+    shelfLifeDays: 6,
+    expiresAt: '2026-12-17',
+    iconKey: 'tomato_sauce',
+    photoVerified: true,
+    addedAt: REFERENCE_TODAY_ISO,
+  });
+  assert.equal(passataInFresh.category, 'Trocken & Konserven');
+
+  const nutellaInDrugstore = repairInventoryItem({
+    id: 'inv-bleed-4',
+    name: 'Nuss-Nougat-Creme',
+    quantity: 1,
+    amount: '400 g',
+    category: 'Haushalt & Drogerie',
+    status: 'Vorrat (haltbar)',
+    shelfLifeDays: 180,
+    expiresAt: '2027-05-01',
+    iconKey: 'spread',
+    photoVerified: true,
+    addedAt: REFERENCE_TODAY_ISO,
+  });
+  assert.equal(nutellaInDrugstore.category, 'Snacks & Süßes');
 });
 
 test('computeNormalizedUnitPrice formats comparable German unit prices across packs and units', () => {

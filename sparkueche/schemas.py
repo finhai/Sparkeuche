@@ -61,25 +61,64 @@ def normalize_urgency_status(value: Any) -> str:
     return URGENCY_STATUSES[2]
 
 
+_INV_FRESH_CAT_RE = re.compile(r"(?:^|[^a-zäöüß0-9])(?:gemüse|gemuese|obst|salat|frisch|kräuter|kraeuter)(?=$|[^a-zäöüß0-9])", re.IGNORECASE)
+_INV_CHILLED_CAT_RE = re.compile(
+    r"(?:^|[^a-zäöüß0-9])(?:kühl\w*|kuehl\w*|milch|vollmilch|frischmilch|käse|kaese|joghurt|quark|skyr|schmand|fleisch|wurst|tofu|ei|eier|freilandeier|butter|margarine|lachs|fisch)(?=$|[^a-zäöüß0-9])",
+    re.IGNORECASE,
+)
+_INV_ASIA_CAT_RE = re.compile(
+    r"(?:^|[^a-zäöüß0-9])(?:asia|spezial|sojasauce|sojasoße|kokosmilch|currypaste|ramen|udon|miso|wasabi|kimchi|gochujang|sriracha|teriyaki)(?=$|[^a-zäöüß0-9])",
+    re.IGNORECASE,
+)
+_INV_FROZEN_CAT_RE = re.compile(
+    r"(?:^|[^a-zäöüß0-9])(?:tiefkühl\w*|tiefkuehl\w*|tiefgefroren\w*|tk|eiscreme|speiseeis|joghurteis|joghurt\s*eis|fruchteis|milcheis|frozen)(?=$|[^a-zäöüß0-9])",
+    re.IGNORECASE,
+)
+_INV_SNACK_CAT_RE = re.compile(
+    r"(?:^|[^a-zäöüß0-9])(?:snacks?|süß\w*|suess\w*|chips|schoko\w*|keks\w*|gummi\w*|riegel|nutella|nuss-nougat\w*|pudding|dessert)(?=$|[^a-zäöüß0-9])",
+    re.IGNORECASE,
+)
+_INV_DRINK_CAT_RE = re.compile(
+    r"(?:^|[^a-zäöüß0-9])(?:getränk\w*|getraenk\w*|mineralwasser|wasser|apfelsaft|orangensaft|saft|schorle|cola|limo|limonade|bier|wein|rotwein|weißwein|prosecco|tee|kaffee|espresso|cappuccino)(?=$|[^a-zäöüß0-9])",
+    re.IGNORECASE,
+)
+_INV_BAKERY_CAT_RE = re.compile(
+    r"(?:^|[^a-zäöüß0-9])(?:brot|vollkornbrot|brötchen|broetchen|backwaren|toast|semmel|brezel|baguette|croissant|kuchen|tortilla|wrap\w*)(?=$|[^a-zäöüß0-9])",
+    re.IGNORECASE,
+)
+_INV_HOUSEHOLD_CAT_RE = re.compile(
+    r"(?:^|[^a-zäöüß0-9])(?:haushalt\s*&\s*drogerie|waschmittel|weichspüler|allzweckreiniger|reiniger|putzmittel|drogerie|pflege|shampoo|duschgel|seife|handseife|toilettenpapier|klopapier|küchenrolle|zahnpasta|deodorant|deo|hygiene)(?=$|[^a-zäöüß0-9])",
+    re.IGNORECASE,
+)
+_INV_NONFOOD_CAT_RE = re.compile(
+    r"(?:^|[^a-zäöüß0-9])(?:küche\s*&\s*non-food|kueche\s*&\s*non-food|bratpfanne|kochtopf|topfset|non-food|nonfood|werkzeug|technik|batterie\w*|garten|blumenerde|textil\w*|katzenfutter|hundefutter|backpapier|alufolie)(?=$|[^a-zäöüß0-9])",
+    re.IGNORECASE,
+)
+
+
 def normalize_inventory_category(value: Any) -> str:
     raw = coerce_str(value).lower()
     for cat in INVENTORY_CATEGORIES:
         if cat.lower() == raw:
             return cat
-    mapping: list[tuple[tuple[str, ...], str]] = [
-        (("gemüse", "gemuese", "obst", "salat", "frisch", "kräuter"), "Frisch & Gemüse"),
-        (("kühl", "kuehl", "milch", "käse", "kaese", "joghurt", "quark", "fleisch", "wurst", "tofu", "ei", "butter"), "Kühlung (Milch/Fleisch/Tofu)"),
-        (("asia", "soja", "curry", "ramen", "miso", "wasabi", "kimchi", "spezial"), "Asia / Spezial"),
-        (("snack", "süß", "suess", "chips", "schoko", "keks", "gummi", "riegel"), "Snacks & Süßes"),
-        (("getränk", "getraenk", "wasser", "saft", "cola", "limo", "bier", "tee", "kaffee"), "Getränke"),
-        (("tiefkühl", "tiefkuehl", "tk", "gefroren", "eis"), "Tiefkühl"),
-        (("brot", "brötchen", "broetchen", "back", "toast", "semmel", "brezel", "kuchen"), "Backwaren & Sonstiges"),
-        (("haushalt", "reinig", "wasch", "drogerie", "pflege", "shampoo", "duschgel", "seife", "papier", "hygiene"), "Haushalt & Drogerie"),
-        (("pfanne", "topf", "non-food", "nonfood", "werkzeug", "technik", "batterie", "garten", "textil", "wohnen"), "Küche & Non-Food"),
-    ]
-    for tokens, target in mapping:
-        if any(tok in raw for tok in tokens):
-            return target
+    if _INV_HOUSEHOLD_CAT_RE.search(raw):
+        return "Haushalt & Drogerie"
+    if _INV_NONFOOD_CAT_RE.search(raw):
+        return "Küche & Non-Food"
+    if _INV_FROZEN_CAT_RE.search(raw):
+        return "Tiefkühl"
+    if _INV_ASIA_CAT_RE.search(raw):
+        return "Asia / Spezial"
+    if _INV_DRINK_CAT_RE.search(raw):
+        return "Getränke"
+    if _INV_SNACK_CAT_RE.search(raw):
+        return "Snacks & Süßes"
+    if _INV_CHILLED_CAT_RE.search(raw):
+        return "Kühlung (Milch/Fleisch/Tofu)"
+    if _INV_BAKERY_CAT_RE.search(raw):
+        return "Backwaren & Sonstiges"
+    if _INV_FRESH_CAT_RE.search(raw):
+        return "Frisch & Gemüse"
     return "Trocken & Konserven"
 
 
@@ -92,18 +131,41 @@ OfferCategoryLiteral = Literal[
     "Technik, Freizeit & Sonstiges",
 ]
 
+_OFFER_CAT_HH_RE = re.compile(
+    r"(?:^|[^a-zäöüß0-9])(?:haushalt|reinig\w*|waschmittel|spülmittel|spuelmittel|putzmittel|toilettenpapier|küchenrolle)(?=$|[^a-zäöüß0-9])",
+    re.IGNORECASE,
+)
+_OFFER_CAT_DRUG_RE = re.compile(
+    r"(?:^|[^a-zäöüß0-9])(?:drogerie|pflege|kosmetik|shampoo|duschgel|hygiene|zahnpasta|deodorant)(?=$|[^a-zäöüß0-9])",
+    re.IGNORECASE,
+)
+_OFFER_CAT_KITCHEN_RE = re.compile(
+    r"(?:^|[^a-zäöüß0-9])(?:küche|kueche|wohnen|bratpfanne|kochtopf|geschirr|haushaltswaren|küchenhelfer|textil\w*)(?=$|[^a-zäöüß0-9])",
+    re.IGNORECASE,
+)
+_OFFER_CAT_TECH_RE = re.compile(
+    r"(?:^|[^a-zäöüß0-9])(?:technik|freizeit|garten|werkzeug|non-food|nonfood|tierbedarf|kleidung|batterie\w*)(?=$|[^a-zäöüß0-9])",
+    re.IGNORECASE,
+)
+_OFFER_CAT_SNACK_RE = re.compile(
+    r"(?:^|[^a-zäöüß0-9])(?:snacks?|süß\w*|suess\w*|getränk\w*|getraenk\w*|drinks?|chips|schoko\w*|limo|limonade|cola|bier|wein|prosecco)(?=$|[^a-zäöüß0-9])",
+    re.IGNORECASE,
+)
+
 
 def normalize_offer_category(value: Any) -> OfferCategoryLiteral:
     raw = coerce_str(value).lower()
-    if any(tok in raw for tok in ("haushalt", "reinig", "wasch", "spülmittel", "spuelmittel", "papier")):
+    if raw == "kochen":
+        return "Kochen"
+    if _OFFER_CAT_HH_RE.search(raw):
         return "Haushalt & Reinigung"
-    if any(tok in raw for tok in ("drogerie", "pflege", "kosmetik", "shampoo", "duschgel", "hygiene", "zahnpasta")):
+    if _OFFER_CAT_DRUG_RE.search(raw):
         return "Drogerie & Pflege"
-    if any(tok in raw for tok in ("küche", "kueche", "wohnen", "pfanne", "topf", "geschirr", "textil")):
+    if _OFFER_CAT_KITCHEN_RE.search(raw):
         return "Küche & Wohnen"
-    if any(tok in raw for tok in ("technik", "freizeit", "garten", "werkzeug", "non-food", "tier", "kleidung", "batterie")):
+    if _OFFER_CAT_TECH_RE.search(raw):
         return "Technik, Freizeit & Sonstiges"
-    if any(tok in raw for tok in ("snack", "süß", "suess", "getränk", "getraenk", "drink", "chips", "schoko", "limo", "cola", "bier")):
+    if _OFFER_CAT_SNACK_RE.search(raw):
         return "Snacks & Getränke"
     return "Kochen"
 
@@ -223,19 +285,12 @@ class ScannedFoodItem(BaseModel):
     def _sanitize_fields(self) -> ScannedFoodItem:
         from db.inventory_repo import sanitize_amount_label
         from services.ingredient_icons import sanitize_product_name
+        from services.offers.base import repair_inventory_category
 
         clean_name = sanitize_product_name(self.name) or self.name
         self.name = clean_name
         self.amount = sanitize_amount_label(self.amount, fallback_name=clean_name) or self.amount
-        low = clean_name.lower()
-        if re.search(r"\b(?:joghurt\s*eis|joghurteis|fruchteis|milcheis|speiseeis|eiscreme)\b", low):
-            if self.category in ("Frisch & Gemüse", "Snacks & Süßes", "Kühlung (Milch/Fleisch/Tofu)"):
-                self.category = "Tiefkühl"
-        elif self.category == "Frisch & Gemüse" and re.search(
-            r"\b(?:mozzarella|käse|gouda|bacon|schinken|speck|milch|joghurt|quark)\b",
-            low,
-        ):
-            self.category = "Kühlung (Milch/Fleisch/Tofu)"
+        self.category = repair_inventory_category(clean_name, self.category)
         return self
 
 

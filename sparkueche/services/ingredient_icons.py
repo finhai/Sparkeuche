@@ -306,20 +306,29 @@ _GRAM_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(g|ml|kg|l)\b", re.IGNORECASE)
 
 # Zusammengesetzte Begriffe strikt VOR einfachen Basiszutaten prüfen!
 _COMPOUND_ICON_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("waschmittel", "vollwaschmittel", "colorwaschmittel", "weichspüler", "spülmaschinentabs", "geschirrspültabs", "spülmittel", "allzweckreiniger", "badreiniger", "wc-reiniger", "glasreiniger", "entkalker", "scheuermilch", "toilettenpapier", "klopapier", "küchenrolle", "taschentücher", "müllbeutel", "gefrierbeutel", "alufolie", "backpapier", "putzschwamm", "mikrofasertuch"), "household"),
+    (("shampoo", "haarspülung", "duschgel", "duschbad", "handseife", "flüssigseife", "seife", "zahnpasta", "zahncreme", "zahnbürste", "mundspülung", "deodorant", "bodylotion", "handcreme", "gesichtscreme", "sonnencreme", "sonnenmilch", "rasierer", "windeln", "feuchttücher", "wattepads", "parfüm"), "drugstore"),
+    (("bratpfanne", "schmorpfanne", "grillpfanne", "wokpfanne", "kochtopf", "topfset", "auflaufform", "backform", "schneidebrett", "kochmesser", "vorratsdose", "frischhaltedose", "thermoskanne", "trinkflasche", "trinkbecher", "kaffeebecher", "thermobecher", "kaffeetasse", "teetasse", "suppenteller", "essteller", "salatschüssel", "wasserkocher", "toaster", "stabmixer", "handmixer", "standmixer", "airfryer", "heißluftfritteuse", "kaffeemaschine", "teelicht"), "kitchenware"),
+    (("batterien", "batterie", "akku", "powerbank", "ladekabel", "usb-c", "ladegerät", "steckdosenleiste", "glühbirne", "leuchtmittel", "led-lampe", "led-birne", "kopfhörer", "werkzeug", "akkuschrauber", "bohrer", "klebeband"), "electronics"),
+    (("katzenfutter", "katzenstreu", "hundefutter", "tiernahrung", "leckerli"), "pet"),
+    (("bettwäsche", "spannbettlaken", "handtuch", "duschtuch", "kopfkissen", "dekokissen", "wohndecke", "fleecedecke", "socken", "t-shirt", "pullover", "jacke", "leggings", "hausschuhe"), "textile"),
+    (("blumenerde", "zimmerpflanze", "topfpflanze", "blumentopf", "gartendünger", "gießkanne"), "garden"),
     (("tomatenmark (dose)", "tomatenmark dose", "dose tomatenmark"), "tomato_can"),
     (("tomatenmark", "tomato paste", "dreifach konzentriert", "3-fach konzentriert"), "tomato_paste"),
     (("dosentomaten", "gehackte tomaten", "stückige tomaten", "geschälte tomaten", "polpa", "pizzatomaten"), "tomato_can"),
     (("tomatensauce", "tomatensoße", "nudelsauce", "bolognese", "sugo", "passata", "passierte tomaten", "marinara", "arrabbiata"), "sauce_pot"),
-    (("chiliöl", "chilioel", "knoblauchöl", "knoblauchoel", "kräuteröl", "kraeuteroel", "sesamöl", "olivenöl", "rapsöl", "sonnenblumenöl", "bratöl"), "oil"),
+    (("chiliöl", "chilioel", "knoblauchöl", "knoblauchoel", "kräuteröl", "kraeuteroel", "sesamöl", "olivenöl", "rapsöl", "sonnenblumenöl", "pflanzenöl", "speiseöl", "bratöl"), "oil"),
     (("paprikapulver", "knoblauchpulver", "zwiebelpulver", "chilipulver", "chiliflocken", "currypulver", "kurkuma", "kreuzkümmel", "cumin", "oregano", "basilikum getrocknet", "gewürz", "salz", "pfeffer", "brühe"), "salt"),
-    (("joghurt eis", "joghurteis", "fruchteis", "milcheis", "speiseeis", "eiscreme"), "frozen"),
+    (("joghurt eis", "joghurteis", "fruchteis", "milcheis", "speiseeis", "eiscreme", "frozen yogurt", "tiefkühl", "tiefkuehl", "tk-", "pizza", "fischstäbchen", "pfannengemüse", "spinat tk"), "frozen"),
     (("frischkäse", "frischkaese", "hüttenkäse", "huettenkaese", "ricotta", "mascarpone", "schmand", "crème fraîche", "creme fraiche", "quark", "sahne", "joghurt", "skyr"), "cream_dairy"),
-    (("erdnussbutter", "erdnussmus", "mandelmus", "cashewmus", "tahini", "nüsse", "nuesse", "mandeln", "walnüsse", "erdnüsse", "cashews"), "nuts"),
+    (("nutella", "nuss-nougat", "schokocreme", "haselnusscreme", "erdnussbutter", "erdnussmus", "mandelmus", "cashewmus", "tahini", "nüsse", "nuesse", "mandeln", "walnüsse", "erdnüsse", "cashews"), "nuts"),
     (("sojasauce", "sojasoße", "teriyaki", "fischsauce", "austernsauce", "hoisin", "worcester", "essig", "reisessig", "mirin", "balsamico", "sriracha"), "sauce_bottle"),
     (("wasabi", "senf", "mayonnaise", "mayo", "remoulade", "knoblauchpaste", "ingwerpaste", "currypaste", "miso", "gochujang", "doenjang", "sambal"), "tube_condiment"),
     (("ketchup", "bbq sauce", "sweet chili"), "bottle"),
     (("nudeln", "pasta", "spaghetti", "penne", "fusilli", "rigatoni", "ramen", "ramyun", "udon", "soba", "reisnudeln", "glasnudeln", "mie-nudeln"), "pasta"),
     (("reis", "basmati", "jasminreis", "sushireis", "risotto"), "rice"),
+    (("kartoffelchips", "chips", "flips", "schokolade", "pralinen", "keks", "cookie", "riegel", "gummibärchen", "haribo", "nussmix", "popcorn", "nachos", "grand dessert", "mousse au chocolat"), "snack"),
+    (("cola", "fanta", "sprite", "limonade", "orangensaft", "apfelsaft", "schorle", "mineralwasser", "radler", "prosecco", "eistee"), "drink"),
     (("kartoffel", "süßkartoffel", "pommes", "gnocchi"), "potato"),
     (("tomate", "cherrytomate", "rispentomate"), "tomato"),
     (("zwiebel", "schalotte", "frühlingszwiebel", "lauch", "porree"), "onion"),
@@ -329,7 +338,7 @@ _COMPOUND_ICON_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
     (("gurke", "zucchini"), "cucumber"),
     (("brokkoli", "blumenkohl", "spinat", "salat", "rucola", "kohl", "pak choi", "bok choy", "kimchi", "nori", "edamame"), "greens"),
     (("pilz", "champignon", "shiitake"), "mushroom"),
-    (("apfel", "birne", "banane", "avocado", "zitrone", "limette", "orange", "mandarine", "traube", "erdbeer", "blaubeer", "himbeer", "beeren", "mango"), "fruit"),
+    (("apfel", "birne", "banane", "avocado", "zitrone", "limette", "limone", "orange", "mandarine", "weintraube", "traube", "erdbeer", "blaubeer", "himbeer", "beeren", "mango"), "fruit"),
     (("milch", "hafermilch", "haferdrink", "sojamilch", "kokosmilch", "kokosnuss-milch", "kokosnussmilch", "mandelmilch"), "milk"),
     (("käse", "kaese", "gouda", "mozzarella", "mözzarelli", "mozzarelli", "parmesan", "cheddar", "feta", "emmental", "camembert"), "cheese"),
     (("butter", "margarine", "butterschmalz"), "butter"),
@@ -340,17 +349,7 @@ _COMPOUND_ICON_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
     (("brot", "toast", "brötchen", "semmel", "baguette", "wrap", "tortilla", "croissant", "brezel"), "bread"),
     (("linse", "kichererbse", "bohne", "kidney", "mais", "erbse"), "legumes"),
     (("mehl", "haferflocken", "zucker", "backpulver", "hefe", "grieß", "müsli"), "flour"),
-    (("kaffee", "espresso", "cappuccino", "kaffeebohnen", "filterkaffee", "matcha", "tee", "teebeutel"), "coffee"),
-    (("tiefkühl", "tiefkuehl", "tk-", "pizza", "fischstäbchen", "speiseeis", "eiscreme", "joghurt eis", "joghurteis", "fruchteis", "milcheis", "spinat tk"), "frozen"),
-    (("chips", "flips", "schokolade", "pralinen", "keks", "cookie", "riegel", "gummibärchen", "haribo", "nussmix", "popcorn", "nachos"), "snack"),
-    (("cola", "fanta", "sprite", "limo", "saft", "schorle", "wasser", "sprudel", "bier", "radler", "wein", "prosecco", "sekt", "eistee", "energy"), "drink"),
-    (("waschmittel", "weichspüler", "spülmaschinentabs", "geschirrspültabs", "spülmittel", "reiniger", "entkalker", "toilettenpapier", "klopapier", "küchenrolle", "taschentücher", "müllbeutel", "gefrierbeutel", "alufolie", "backpapier", "schwamm", "mikrofasertuch"), "household"),
-    (("shampoo", "spülung", "duschgel", "duschbad", "seife", "zahnpasta", "zahnbürste", "mundspülung", "deo", "deodorant", "bodylotion", "creme", "sonnencreme", "rasierer", "windeln", "feuchttücher", "wattepads", "parfüm"), "drugstore"),
-    (("bratpfanne", "pfanne", "kochtopf", "topfset", "auflaufform", "backform", "schneidebrett", "messer", "vorratsdose", "frischhaltedose", "thermoskanne", "trinkflasche", "tasse", "teller", "schüssel", "wasserkocher", "toaster", "mixer", "airfryer", "heißluftfritteuse", "kaffeemaschine"), "kitchenware"),
-    (("batterie", "akku", "powerbank", "ladekabel", "usb-c", "ladegerät", "steckdosenleiste", "glühbirne", "leuchtmittel", "led-lampe", "kopfhörer", "werkzeug", "schrauber", "bohrer", "klebeband"), "electronics"),
-    (("katzenfutter", "katzenstreu", "hundefutter", "tiernahrung", "leckerli"), "pet"),
-    (("bettwäsche", "spannbettlaken", "handtuch", "duschtuch", "kissen", "decke", "socken", "t-shirt", "pullover", "jacke", "leggings", "hausschuhe"), "textile"),
-    (("blumenerde", "pflanze", "blume", "blumentopf", "dünger", "gießkanne", "garten", "balkon"), "garden"),
+    (("kaffee", "espresso", "cappuccino", "kaffeebohnen", "filterkaffee", "matcha", "kräutertee", "grüntee", "schwarztee", "kamillentee", "früchtetee", "pfefferminztee", "tee", "teebeutel"), "coffee"),
 )
 
 _GENERIC_STOPWORDS: frozenset[str] = frozenset(
@@ -506,8 +505,8 @@ def resolve_ingredient_icon_key(name: str) -> str:
         return "tomato_can"
     for keywords, icon_key in _COMPOUND_ICON_RULES:
         for kw in keywords:
-            if len(kw) <= 2:
-                if re.search(rf"\b{re.escape(kw)}\b", low):
+            if len(kw) <= 3:
+                if re.search(rf"(?:^|[^a-zäöüß0-9]){re.escape(kw)}(?=$|[^a-zäöüß0-9])", low):
                     return icon_key
             elif kw in low:
                 return icon_key

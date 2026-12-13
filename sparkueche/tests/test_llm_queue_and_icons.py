@@ -403,4 +403,40 @@ def test_fair_round_robin_across_users_and_overload_error(monkeypatch: pytest.Mo
     reset_queue_state_for_tests()
 
 
+def test_category_separation_guards_and_boundary_matching() -> None:
+    from schemas import normalize_inventory_category, normalize_offer_category
+    from services.offers.base import classify_offer_category, infer_inventory_category, repair_inventory_category
+
+    # Substring-Bleed-Schutz in Schemas ("Reis" darf nicht auf "ei"/"eis" matchen)
+    assert normalize_inventory_category("Basmatireis") == "Trocken & Konserven"
+    assert normalize_inventory_category("Schweinefilet") == "Kühlung (Milch/Fleisch/Tofu)"
+    assert normalize_offer_category("Für die Küche") == "Küche & Wohnen"
+    assert normalize_offer_category("Kochen") == "Kochen"
+
+    # Produkt-Klassifikation verhindert Cross-Category-Bleed
+    assert classify_offer_category("Schweinefilet", "Snacks & Getränke") == "Kochen"
+    assert classify_offer_category("Bierwurst", "Snacks & Getränke") == "Kochen"
+    assert classify_offer_category("Weintrauben hell", "Snacks & Getränke") == "Kochen"
+    assert classify_offer_category("Pflanzenöl 1 l", "Technik, Freizeit & Sonstiges") == "Kochen"
+    assert classify_offer_category("Pfannengemüse", "Küche & Wohnen") == "Kochen"
+    assert classify_offer_category("Bier-Shampoo", "Snacks & Getränke") == "Drogerie & Pflege"
+    assert classify_offer_category("Viss Scheuermilch", "Kochen") == "Haushalt & Reinigung"
+    assert classify_offer_category("Melitta Kaffeefilter", "Snacks & Getränke") == "Haushalt & Reinigung"
+    assert classify_offer_category("Nuss-Nougat-Creme", "Drogerie & Pflege") == "Snacks & Getränke"
+
+    # Inventar-Inferenz & Heilung
+    assert infer_inventory_category("Geschälte Tomaten 400g")[0] == "Trocken & Konserven"
+    assert infer_inventory_category("Backpapier Zuschnitte")[0] == "Küche & Non-Food"
+    assert infer_inventory_category("Apfelsaft 1 l")[0] == "Getränke"
+    assert repair_inventory_category("Basmatireis", "Kühlung (Milch/Fleisch/Tofu)") == "Trocken & Konserven"
+    assert repair_inventory_category("Kokosmilch", "Kühlung (Milch/Fleisch/Tofu)") == "Asia / Spezial"
+    assert repair_inventory_category("Passierte Tomaten", "Frisch & Gemüse") == "Trocken & Konserven"
+
+    # Kurze Icon-Keywords mit Wortgrenze ("tee")
+    assert resolve_ingredient_icon_key("Rote Beete") != "coffee"
+    assert resolve_ingredient_icon_key("Teelichter 50er") == "kitchenware"
+    assert resolve_ingredient_icon_key("Kamillentee") == "coffee"
+
+
+
 
