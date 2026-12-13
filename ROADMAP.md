@@ -3,7 +3,7 @@
 Lebende Projekt-Roadmap für **SparKüche** (100 % lokale Küchen-, Vorrats-, Angebots-, Wochenplan- und strikt monatsisolierte Budget-App).
 Fortschritt wird direkt per Checkbox gepflegt und bei jedem Release aktualisiert.
 
-> **Aktueller Stand:** **Phase 0–3 bereinigt & Phase 4 (Sicherer Betrieb, Dual-LLM RAM/VRAM-Offload mit zentralen Server-Defaults & Invite-Only-Zugang) abgeschlossen** — sämtliche Benutzerkontodaten liegen vollständig auf dem Server, Endgeräte arbeiten speicherarm als Thin Client, Legacy-Streamlit-Reste wurden vollständig entfernt, Backups werden per Restore-Integritätsprüfung verifiziert, LLM-/RAM-Offload-Einstellungen sind sicher serverseitig gesperrt, und neue Konten bzw. Cloud-Sync-Haushalte sind ausschließlich auf persönliche Einladung möglich. Nächster Ausbauschritt ist Phase 5 (`v3.0` Multi-Tenant-SaaS).
+> **Aktueller Stand:** **Phase 0–4 abgeschlossen & Modifizierte Phase 5 (Härtung für öffentlichen Invite-Only-Betrieb auf dem Einzelserver) umgesetzt** — optionale TOTP-2FA + Recovery-Codes, admin-erstellte Einmal-Reset-Links, DSGVO-Export & endgültige Kontolöschung inkl. Medienbereinigung, Fair-Queuing (Round-Robin pro Konto über VRAM- & RAM-Lane), Tages-Kontingente, Speicherlimit, Überlastschutz (`429`/`503` mit `Retry-After`), Sicherheits-Audit-Logs sowie strikte CSP-/HSTS-Header (inkl. öffentlicher Let's-Encrypt-Caddy-Vorlage) sind implementiert und bereit für die Migration auf den Zielserver.
 
 ---
 
@@ -180,31 +180,28 @@ Eine „vollständige“ SparKüche-Software bedeutet nicht nur einzelne Feature
 
 ---
 
-## Phase 5 — Internetfähige Multi-Tenant-SaaS-Architektur (`v3.0`)
+## Phase 5 (Modifiziert) — Härtung für sicheren öffentlichen Invite-Only-Betrieb (`v3.0`)
 
-Pfad zur sicheren, öffentlichen Bereitstellung für viele unabhängige Nutzerinnen und Nutzer mit geschützter Hardware-Auslastung:
+Abgestimmt auf den **einzelnen Heimserver (`FastAPI + SQLite + Ollama`, 100 % lokal)** und das **Invite-Only-Modell** — ohne unnötigen Multi-Host-SaaS-Overhead (kein externes SMTP, Redis/Celery, PostgreSQL oder S3):
 
-### 5.1 Zugriff, Konten & Mandantenfähigkeit
-- [ ] Öffentliche Domain mit automatischem **Let's Encrypt TLS**, HSTS und striktem CSP-Header
-- [ ] **E-Mail-Verifizierung & Passwort-Zurücksetzen** mit zeitlich begrenzten Einmal-Tokens (nur gehasht gespeichert)
+### 5.1 Zugriff, 2FA, Reset-Links & DSGVO-Kontrolle
+- [x] **Strikte Content-Security-Policy (CSP)** direkt vom Server & über Caddy inkl. `Strict-Transport-Security` (HSTS bei HTTPS) sowie kommentierter **Let's-Encrypt-Domain-Vorlage** in `deploy_configs/Caddyfile`
+- [ ] Öffentliche Domain + DNS auf dem Zielrouter freischalten und Let's-Encrypt-Block im `Caddyfile` aktivieren
+- [x] **Einmalige Passwort-Reset-Links (`/?reset=...`)** vom Admin generierbar (gehasht in `password_reset_tokens`, 24 h gültig, meldet alte Sitzungen & MFA-Challenges ab — ohne externen Mailserver)
 - [x] **Einladungscodes / Invite-Only-Modus** (Admin-gesteuert mit Ablaufdatum & Nutzungslimit, ohne öffentliche Registrierung)
-- [ ] Sauberes **Haushalts-/Workspace-Datenmodell** (`tenants` / `households`, Rollen `owner`, `admin`, `member`, Einladungslinks)
-- [ ] Optionales **2FA (TOTP / Authenticator-App)** für Konten, insbesondere Admins
-- [ ] **DSGVO-Basisfunktionen**: vollständiger Datenexport (JSON/ZIP) und sichere Kontolöschung inkl. aller Medien
+- [x] Optionales **2FA (RFC 6238 TOTP / Authenticator-App)** inkl. QR-Code, 2-stufiger Login-Prüfung (`mfa_challenges`) und 6 gehashten Einmal-Wiederherstellungscodes (`user_totp`)
+- [x] **DSGVO-Kontofunktionen**: vollständiger JSON-Server-Export mit SHA-256-Prüfsumme (`GET /api/account/export`) sowie unwiderrufliche Kontolöschung (`DELETE /api/account` inkl. Medienverzeichnis `data/user_<id>/` und Schutz des letzten aktiven Admins)
 
-### 5.2 Faire LLM-Warteschlange & Missbrauchsschutz (GPU-Stabilität)
-- [ ] **Entkoppelte Warteschlange** außerhalb des Web-Prozesses (Redis + Worker-Pool, z. B. ARQ/Celery/RQ), sodass Web-API mit mehreren Workern unabhängig von laufender Inferenz reaktionsschnell bleibt
-- [ ] **Fair-Queuing (Round-Robin / gewichtete Fairness pro Nutzer & Tarif)** statt reinem FIFO — ein einzelner Power-User kann andere Nutzer nicht dauerhaft blockieren
-- [ ] **Asynchrone Auftrags-API mit Live-Status** (WebSocket oder SSE): echte Warteposition, geschätzte Wartezeit (ETA), Abbruch-Button und automatisches Ergebnis-Speichern auch bei geschlossenem Tab
-- [ ] **Prioritätsklassen & Kontingente (Quotas)**: tägliche/monatliche Limits für Scans, Rezept-Anfragen, Wochenpläne und maximale Token-Länge pro Tarif/Rolle
-- [ ] **Mehrstufiges Rate-Limiting** pro IP und pro Benutzerkonto (Login, Registrierung, Passwort-Reset, Medienabruf, KI-Endpunkte)
-- [ ] **Upload-, Speicher- & Eingabe-Limits**: maximale Bildanzahl, Gesamtspeicher pro Konto/Haushalt, automatisches Löschen temporärer Roh-Uploads nach Verarbeitung
-- [ ] **Überlastschutz (Backpressure & Circuit Breaker)**: klare HTTP-`429`/`503`-Rückmeldung mit `Retry-After` bei voller Warteschlange, hohem RAM/VRAM-Druck oder hängendem Inferenz-Backend; harte Timeouts pro Job und automatischer Modell-Reset
+### 5.2 Fair-Queuing, Kontingente & Überlastschutz (GPU-/RAM-Stabilität)
+- [x] **Fair-Queuing (Round-Robin pro Konto)** auf VRAM- und RAM-Lane in `services/llm_queue.py` inkl. Starvation-Schutz (`60 s`), sodass kein Einzelkonto andere eingeladene Nutzer blockieren kann
+- [x] **Live-Auftragsstatus & Abbruch** via `/api/queue` & `/api/events` (SSE-Stream inkl. `fairQueuing`-Status)
+- [x] **Tägliche Nutzungs-Kontingente (Quotas)** pro Benutzerkonto in SQLite (`usage_quotas` für Scans, Rezepte, Wochenpläne, Rückfragen & Geräte-Erkennung)
+- [x] **Mehrstufiges Rate-Limiting** pro IP und pro Benutzerkonto (`_AUTH_LIMITER`, `_WRITE_LIMITER`, `_LLM_USER_LIMITER`)
+- [x] **Medien-Speicherlimit pro Konto** (`SPARKUECHE_MAX_USER_STORAGE_MB`, Standard `250 MB`) zusätzlich zu Upload-Größen-, Seiten- & Magic-Byte-Prüfungen
+- [x] **Überlastschutz (`LLMOverloadError`)**: saubere HTTP-`429`/`503`-Antwort mit `Retry-After`-Header bei voller Warteschlange oder aktivem Konto-Limit
 
-### 5.3 Datenhaltung, Betrieb & Sicherheit
-- [ ] **Migrationspfad von SQLite auf PostgreSQL** (SQLAlchemy + Alembic-Migrationen + optionale Row-Level-Security für strikte Mandantenisolation)
-- [ ] **Objektspeicher** für private Produkt- und Bon-Fotos (z. B. S3-kompatibel/MinIO mit serverseitiger Verschlüsselung und kurzlebigen Zugriffs-Tokens)
-- [ ] **Sicherheits-Audit-Logs** (Anmeldungen, Fehlversuche, Sperren, Passwortänderungen, Rollenwechsel, Admin-Aktionen — ohne Klartext-Passwörter oder persönliche Bon-Inhalte)
-- [ ] **Automatisierte, verschlüsselte Off-Host-Backups** mit regelmäßigen automatischen Restore-Tests
-- [ ] **Observability & Alarmierung**: strukturierte Logs, Prometheus/Grafana-Metriken (Warteschlangenlänge, Wartezeit p95, VRAM/RAM, GPU-Temperatur, Fehlerraten) und Alerts bei Engpässen
-- [ ] **Automatisierte Isolations- & Lasttests** in CI (Mandantentrennung auf jeder Route, Queue-Fairness unter Parallel-Last, Sicherheits-Checks)
+### 5.3 Audit-Logs, Beobachtbarkeit & Qualitätssicherung
+- [x] **Sicherheits-Audit-Logs** (`security_audit_logs`, automatisch auf max. `2.000` Einträge begrenzt, IP-Maskierung, ohne Geheimnisse oder Bon-Inhalte) inkl. Admin-Ansicht (`/api/admin/audit-logs`)
+- [x] **Erweiterter Admin-Systemstatus** (`GET /api/system/status`): zeigt Ollama, RAM-Offload, `fairQueuing`, aktuelles SQLite-Backup-Archiv (`sparkueche_backup_*.db.gz`), Medienverbrauch, Tages-Kontingente & letzte Audit-Ereignisse
+- [x] **Automatisierte Tests** für TOTP-2FA, Recovery-Codes, Reset-Tokens, DSGVO-Export/-Löschung, Kontingente, Audit-Logs und Round-Robin-Fair-Queuing (`test_auth_and_isolation.py`, `test_llm_queue_and_icons.py`)
+- [ ] Optional bei späterem Hardware-Wachstum über einen Einzel-Host hinaus: externe Datenbank / verteilte Worker / Prometheus-Export

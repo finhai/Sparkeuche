@@ -1001,6 +1001,7 @@ def sanitize_queue_status(status: dict[str, Any], *, viewer_username: str, is_ad
         "busy": bool(status.get("busy")),
         "maxQueue": int(status.get("max_queue") or 8),
         "maxPerUser": int(status.get("max_per_user") or 3),
+        "fairQueuing": bool(status.get("fair_queuing", True)),
         "jobs": jobs,
     }
     if ram_lane_dto is not None:

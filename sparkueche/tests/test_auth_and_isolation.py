@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import config
-from db import auth_repo, budget_repo, inbox_repo, inventory_repo, offers_repo, preferences_repo
+from db import auth_repo, budget_repo, governance_repo, inbox_repo, inventory_repo, offers_repo, preferences_repo
 from db.connection import get_connection, init_db, reset_schema_cache
 from scripts.backup_db import run_backup, verify_backup_restore
 from services.llm_queue import acquire_llm_slot, reset_queue_state_for_tests
@@ -381,5 +381,126 @@ def test_backup_restore_verification_and_locked_llm_defaults() -> None:
     assert config.is_loopback_url("http://127.0.0.1:11434") is True
     assert config.is_loopback_url("http://[::1]:11434") is True
     assert config.is_loopback_url("https://example.com:11434") is False
+
+
+def test_totp_2fa_and_mfa_challenge_and_recovery_codes() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        db = _fresh_db(Path(td))
+        user = auth_repo.create_initial_admin("alice", "AlicePasswort123!", db_path=db)
+        uid = int(user["id"])
+
+        setup = auth_repo.begin_totp_setup(uid, "alice", db_path=db)
+        assert setup["secret"] and setup["otpauthUri"].startswith("otpauth://totp/")
+        assert auth_repo.is_totp_enabled(uid, db_path=db) is False
+
+        # Wrong code cannot activate 2FA
+        try:
+            auth_repo.enable_totp(uid, "000000", db_path=db)
+            raise AssertionError("Ungültiger TOTP-Code hätte abgelehnt werden müssen.")
+        except ValueError:
+            pass
+
+        valid_code = auth_repo.compute_totp_code(setup["secret"])
+        recovery_codes = auth_repo.enable_totp(uid, valid_code, db_path=db)
+        assert len(recovery_codes) == 6
+        assert auth_repo.is_totp_enabled(uid, db_path=db) is True
+
+        # Challenge succeeds with TOTP code
+        ch1 = auth_repo.create_mfa_challenge(uid, db_path=db)
+        verified_user, err1 = auth_repo.verify_mfa_challenge(ch1, auth_repo.compute_totp_code(setup["secret"]), db_path=db)
+        assert verified_user is not None and err1 == ""
+
+        # Challenge succeeds with a recovery code once, then rejects reuse
+        ch2 = auth_repo.create_mfa_challenge(uid, db_path=db)
+        verified_rec, err2 = auth_repo.verify_mfa_challenge(ch2, recovery_codes[0], db_path=db)
+        assert verified_rec is not None and err2 == ""
+        assert auth_repo.get_totp_status(uid, db_path=db)["recoveryCodesRemaining"] == 5
+
+        ch3 = auth_repo.create_mfa_challenge(uid, db_path=db)
+        reused_user, _ = auth_repo.verify_mfa_challenge(ch3, recovery_codes[0], db_path=db)
+        assert reused_user is None
+
+        # Disable 2FA with current password + recovery code
+        auth_repo.disable_totp(uid, "AlicePasswort123!", recovery_codes[1], db_path=db)
+        assert auth_repo.is_totp_enabled(uid, db_path=db) is False
+
+
+def test_single_use_password_reset_token_revokes_sessions() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        db = _fresh_db(Path(td))
+        admin = auth_repo.create_initial_admin("alice", "AlicePasswort123!", db_path=db)
+        bob = auth_repo.create_user(admin["id"], "bob", "BobAltPasswort123!", role="member", db_path=db)
+        bob_session = auth_repo.create_session(bob["id"], db_path=db)
+        assert auth_repo.get_user_by_session_token(bob_session, db_path=db) is not None
+
+        issued = auth_repo.create_password_reset_token(admin["id"], bob["id"], expires_hours=24, db_path=db)
+        info = auth_repo.validate_password_reset_token(issued["token"], db_path=db)
+        assert info is not None and info["username"] == "bob"
+
+        updated = auth_repo.redeem_password_reset_token(issued["token"], "BobNeuPasswort456!", db_path=db)
+        assert updated["username"] == "bob"
+        # Existing sessions revoked and token cannot be reused
+        assert auth_repo.get_user_by_session_token(bob_session, db_path=db) is None
+        assert auth_repo.validate_password_reset_token(issued["token"], db_path=db) is None
+        auth_ok, _, _ = auth_repo.authenticate_user("bob", "BobNeuPasswort456!", db_path=db)
+        assert auth_ok is not None
+
+
+def test_gdpr_export_delete_quotas_and_audit_logs(monkeypatch) -> None:
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        db = _fresh_db(tmp)
+        monkeypatch.setattr(config, "DATA_DIR", tmp / "data")
+        monkeypatch.setenv("SPARKUECHE_QUOTA_SCAN_DAILY", "2")
+        monkeypatch.setenv("SPARKUECHE_MAX_USER_STORAGE_MB", "10")
+
+        admin = auth_repo.create_initial_admin("alice", "AlicePasswort123!", db_path=db)
+        bob = auth_repo.create_user(admin["id"], "bob", "BobPasswort123!", role="member", db_path=db)
+        inventory_repo.add_inventory_item("Linsen", user_id=bob["id"], db_path=db)
+
+        # Daily quota enforcement
+        q1 = governance_repo.check_and_consume_quota(bob["id"], "scan", day_iso="2026-12-13", db_path=db)
+        q2 = governance_repo.check_and_consume_quota(bob["id"], "scan", day_iso="2026-12-13", db_path=db)
+        assert q1["remaining"] == 1 and q2["remaining"] == 0
+        try:
+            governance_repo.check_and_consume_quota(bob["id"], "scan", day_iso="2026-12-13", db_path=db)
+            raise AssertionError("Überschrittenes Kontingent hätte abgelehnt werden müssen.")
+        except governance_repo.QuotaExceededError as exc:
+            assert exc.limit == 2
+
+        # Export includes user's items without password hashes
+        exported = auth_repo.export_user_account_data(bob["id"], db_path=db)
+        assert exported["account"]["username"] == "bob"
+        assert "password_hash" not in exported["account"]
+        assert len(exported["tables"]["inventory"]) == 1
+
+        # Audit logs mask client IPs
+        governance_repo.record_audit_event(
+            "login_success",
+            actor_user_id=bob["id"],
+            actor_label="bob",
+            client_ip="192.168.2.99",
+            db_path=db,
+        )
+        logs = governance_repo.list_audit_logs(limit=10, db_path=db)
+        assert logs[0]["eventType"] == "login_success"
+        assert logs[0]["clientIp"] == "192.168.2.x"
+
+        # Last active admin cannot delete their own account
+        try:
+            auth_repo.delete_user_account(admin["id"], "AlicePasswort123!", db_path=db)
+            raise AssertionError("Letzter aktiver Admin darf nicht gelöscht werden.")
+        except ValueError:
+            pass
+
+        # Member deletion removes DB records and user media folder
+        media_dir = config.DATA_DIR / f"user_{bob['id']}" / "images"
+        media_dir.mkdir(parents=True, exist_ok=True)
+        (media_dir / "photo.webp").write_bytes(b"imgdata")
+        auth_repo.delete_user_account(bob["id"], "BobPasswort123!", db_path=db)
+        governance_repo.purge_user_media_dir(bob["id"])
+        assert not (config.DATA_DIR / f"user_{bob['id']}").exists()
+        assert inventory_repo.list_inventory(user_id=bob["id"], db_path=db) == []
+
 
 

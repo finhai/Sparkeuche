@@ -37,6 +37,52 @@ export interface AuthUser {
   role: 'admin' | 'member';
   isActive: boolean;
   createdAt: string;
+  totpEnabled?: boolean;
+}
+
+export interface LoginResult {
+  user?: AuthUser;
+  requiresTotp?: boolean;
+  mfaToken?: string;
+  username?: string;
+}
+
+export interface TotpStatus {
+  enabled: boolean;
+  pendingSetup: boolean;
+  recoveryCodesRemaining: number;
+  enabledAt: string;
+}
+
+export interface TotpSetupResponse {
+  secret: string;
+  otpauthUri: string;
+}
+
+export interface ResetTokenInfo {
+  valid: boolean;
+  username: string;
+  displayName?: string;
+  expiresAt: string;
+}
+
+export interface PasswordResetLinkResponse {
+  token: string;
+  resetPath: string;
+  codeHint: string;
+  expiresAt: string;
+  username: string;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  createdAt: string;
+  eventType: string;
+  actorUserId: number | null;
+  targetUserId: number | null;
+  actorLabel: string;
+  clientIp: string;
+  detail: string;
 }
 
 export interface AuthMeResponse {
@@ -73,6 +119,7 @@ export interface QueueResponse {
   busy: boolean;
   maxQueue: number;
   maxPerUser: number;
+  fairQueuing?: boolean;
   jobs: QueueJobNotice[];
   ramLane?: {
     busy: boolean;
@@ -90,6 +137,12 @@ export interface DualLlmStatus {
   ramAvailableMb: number | null;
 }
 
+export interface QuotaMetricSummary {
+  used: number;
+  limit: number;
+  remaining: number;
+}
+
 export interface SystemStatusResponse {
   ollamaReachable: boolean;
   models: string[];
@@ -97,8 +150,21 @@ export interface SystemStatusResponse {
   ramAvailableMb: number | null;
   ramTotalMb?: number | null;
   diskFreeGb: number;
+  fairQueuing?: boolean;
   queue: QueueResponse;
   dualLlm?: DualLlmStatus;
+  quotas?: Record<string, QuotaMetricSummary>;
+  storage?: {
+    usedMb: number;
+    limitMb: number;
+  };
+  backup?: {
+    latestFile: string;
+    latestSizeBytes: number;
+    latestMtime: string;
+    archiveCount: number;
+  };
+  auditRecent?: AuditLogEntry[];
 }
 
 export interface RescueResponse {
@@ -207,15 +273,45 @@ export const api = {
       body: JSON.stringify({ username, password, displayName }),
     }),
   login: (username: string, password: string) =>
-    requestJson<{ user: AuthUser }>('/api/auth/login', {
+    requestJson<LoginResult>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ username, password }),
+    }),
+  verifyTotpLogin: (mfaToken: string, code: string) =>
+    requestJson<{ user: AuthUser }>('/api/auth/login/verify-totp', {
+      method: 'POST',
+      body: JSON.stringify({ mfaToken, code }),
+    }),
+  getTotpStatus: () => requestJson<TotpStatus>('/api/auth/totp'),
+  setupTotp: () => requestJson<TotpSetupResponse>('/api/auth/totp/setup', { method: 'POST' }),
+  enableTotp: (code: string) =>
+    requestJson<{ ok: boolean; recoveryCodes: string[] }>('/api/auth/totp/enable', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    }),
+  disableTotp: (password: string, code: string) =>
+    requestJson<{ ok: boolean }>('/api/auth/totp/disable', {
+      method: 'POST',
+      body: JSON.stringify({ password, code }),
+    }),
+  checkResetToken: (resetToken: string) =>
+    requestJson<ResetTokenInfo>(`/api/auth/reset/${encodeURIComponent(resetToken.trim())}`),
+  redeemResetToken: (resetToken: string, newPassword: string) =>
+    requestJson<{ ok: boolean; username: string }>('/api/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify({ resetToken: resetToken.trim(), newPassword }),
     }),
   logout: () => requestJson<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
   changePassword: (currentPassword: string, newPassword: string) =>
     requestJson<{ ok: boolean }>('/api/auth/change-password', {
       method: 'POST',
       body: JSON.stringify({ currentPassword, newPassword }),
+    }),
+  exportAccountData: () => requestJson<Record<string, unknown>>('/api/account/export'),
+  deleteAccount: (password: string) =>
+    requestJson<{ ok: boolean }>('/api/account', {
+      method: 'DELETE',
+      body: JSON.stringify({ password }),
     }),
 
   // Admin
@@ -235,6 +331,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ newPassword }),
     }),
+  createUserResetLink: (userId: number) =>
+    requestJson<PasswordResetLinkResponse>(`/api/admin/users/${userId}/reset-link`, {
+      method: 'POST',
+    }),
+  getAuditLogs: (limit = 50) =>
+    requestJson<{ logs: AuditLogEntry[] }>(`/api/admin/audit-logs?limit=${encodeURIComponent(String(limit))}`),
   checkInvite: (inviteToken: string) =>
     requestJson<InvitationInfo>(`/api/auth/invite/${encodeURIComponent(inviteToken.trim())}`),
   acceptInvite: (payload: {

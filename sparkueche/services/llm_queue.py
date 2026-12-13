@@ -29,16 +29,29 @@ _LANES: dict[str, dict[str, Any]] = {
         "active": None,
         "last_finished_at": 0.0,
         "previous_model": "",
+        "serve_seq": 0,
+        "last_served_seq": {},
     },
     "ram": {
         "queue": deque(),
         "active": None,
         "last_finished_at": 0.0,
         "previous_model": "",
+        "serve_seq": 0,
+        "last_served_seq": {},
     },
 }
 _DURATIONS: dict[str, deque[float]] = {k: deque(maxlen=12) for k in _COLD_START_DEFAULTS}
 _NEXT_ID = 1
+
+
+class LLMOverloadError(RuntimeError):
+    """Strukturierter Backpressure-Fehler für volle Warteschlange, Kontolimits oder RAM-Druck."""
+
+    def __init__(self, message: str, *, status_code: int = 429, retry_after: int = 15) -> None:
+        self.status_code = int(status_code)
+        self.retry_after = max(1, int(retry_after))
+        super().__init__(message)
 
 
 @dataclass
@@ -252,6 +265,7 @@ def get_llm_queue_status() -> dict[str, Any]:
         total_wait = _estimate_wait_for_index_unlocked(len(vram_lane["queue"]), now, lane="vram") if (vram_active or vram_lane["queue"]) else 0.0
         return {
             "busy": vram_active is not None,
+            "fair_queuing": True,
             "active": active_info,
             "waiting_count": len(vram_lane["queue"]),
             "max_queue": max_queue,
@@ -278,9 +292,11 @@ def _check_ram_guard(min_ram_mb: float, cancel_check: Callable[[], bool] | None,
         if cancel_check and cancel_check():
             raise JobCancelledError("Anfrage während der RAM-Prüfung abgebrochen.")
         if time.monotonic() >= deadline:
-            raise RuntimeError(
+            raise LLMOverloadError(
                 f"Serverschutz aktiv: Nur {avail:.0f} MB freier RAM verfügbar (benötigt: mindestens {min_ram_mb:.0f} MB). "
-                "Bitte kurz warten, bis laufende Modelle entladen sind."
+                "Bitte kurz warten, bis laufende Modelle entladen sind.",
+                status_code=503,
+                retry_after=20,
             )
         emit_progress(progress_cb, f"Warte auf freien Arbeitsspeicher ({avail:.0f} / {min_ram_mb:.0f} MB) …", phase="ram_wait")
         time.sleep(0.35)
@@ -319,12 +335,33 @@ def acquire_llm_slot(
         prev_model = lane_state["previous_model"]
         if not q:
             return None
-        head = q[0]
-        if batch_same_model and prev_model and head.model_name != prev_model:
-            if (now_ts - head.enqueued_at) < starvation_cap_s:
-                for candidate in q:
+
+        # Starvation-Schutz: lang wartende Tickets sofort vorziehen
+        for candidate in q:
+            if (now_ts - candidate.enqueued_at) >= starvation_cap_s:
+                return candidate
+
+        # Faire Round-Robin-Auswahl pro Benutzerkonto (niedrigster last_served_seq zuerst)
+        last_served: dict[str, int] = lane_state.setdefault("last_served_seq", {})
+        first_per_user: dict[str, _QueueTicket] = {}
+        for ticket_entry in q:
+            if ticket_entry.user_label not in first_per_user:
+                first_per_user[ticket_entry.user_label] = ticket_entry
+
+        if len(first_per_user) > 1:
+            min_seq = min(last_served.get(u, 0) for u in first_per_user)
+            fair_candidates = [t for u, t in first_per_user.items() if last_served.get(u, 0) == min_seq]
+            if batch_same_model and prev_model:
+                for candidate in fair_candidates:
                     if candidate.model_name == prev_model:
                         return candidate
+            return min(fair_candidates, key=lambda t: (t.enqueued_at, t.ticket_id))
+
+        head = q[0]
+        if batch_same_model and prev_model and head.model_name != prev_model:
+            for candidate in q:
+                if candidate.model_name == prev_model:
+                    return candidate
         return head
 
     with _CONDITION:
@@ -336,15 +373,19 @@ def acquire_llm_slot(
         if lane_state["active"] is not None and lane_state["active"].user_label == norm_user:
             user_in_flight += 1
         if user_in_flight >= max_per_user:
-            raise RuntimeError(
+            raise LLMOverloadError(
                 f"Für dein Konto laufen bereits {user_in_flight} von maximal {max_per_user} gleichzeitigen KI-Aufträgen. "
-                "Bitte warte kurz, bis eine Anfrage abgeschlossen ist."
+                "Bitte warte kurz, bis eine Anfrage abgeschlossen ist.",
+                status_code=429,
+                retry_after=15,
             )
         if lane_state["active"] is not None and len(lane_queue) >= max_queue:
             est = _estimate_wait_for_index_unlocked(len(lane_queue), time.monotonic(), lane=resolved_lane)
-            raise RuntimeError(
+            raise LLMOverloadError(
                 f"Die lokale KI-Warteschlange ist voll ({len(lane_queue)}/{max_queue}, ca. {est:.0f} s Wartezeit). "
-                "Bitte in einem Moment erneut versuchen."
+                "Bitte in einem Moment erneut versuchen.",
+                status_code=429,
+                retry_after=max(10, min(60, int(round(est or 15)))),
             )
         ticket = _QueueTicket(
             ticket_id=_NEXT_ID,
@@ -379,6 +420,8 @@ def acquire_llm_slot(
                     lane_queue.remove(ticket)
                     ticket.started_at = now
                     lane_state["active"] = ticket
+                    lane_state["serve_seq"] = int(lane_state.get("serve_seq") or 0) + 1
+                    lane_state.setdefault("last_served_seq", {})[ticket.user_label] = lane_state["serve_seq"]
                     previous_model = str(lane_state["previous_model"] or "")
                     break
 
@@ -444,6 +487,8 @@ def reset_queue_state_for_tests() -> None:
             lane_state["active"] = None
             lane_state["last_finished_at"] = 0.0
             lane_state["previous_model"] = ""
+            lane_state["serve_seq"] = 0
+            lane_state["last_served_seq"].clear()
         _NEXT_ID = 1
         for dq in _DURATIONS.values():
             dq.clear()

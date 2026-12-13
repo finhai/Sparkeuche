@@ -346,3 +346,61 @@ def test_dual_llm_ram_offload_routing_and_parallel_lanes(monkeypatch: pytest.Mon
     reset_queue_state_for_tests()
 
 
+def test_fair_round_robin_across_users_and_overload_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from services.llm_queue import LLMOverloadError
+
+    reset_queue_state_for_tests()
+    monkeypatch.setenv("SPARKUECHE_LLM_COOLDOWN_S", "0.0")
+    monkeypatch.setenv("SPARKUECHE_MAX_LLM_QUEUE", "4")
+    monkeypatch.setenv("SPARKUECHE_MAX_LLM_PER_USER", "3")
+
+    order: list[str] = []
+    alice_running = threading.Event()
+    release_alice1 = threading.Event()
+
+    def run_job(label: str, user_label: str, hold: bool = False) -> None:
+        with acquire_llm_slot(f"Plan {label}", "ollama/sparkueche-koch", user_label=user_label, min_ram_mb=0):
+            order.append(label)
+            if hold:
+                alice_running.set()
+                release_alice1.wait(timeout=3.0)
+
+    t_a1 = threading.Thread(target=run_job, args=("A1", "alice", True), daemon=True)
+    t_a1.start()
+    assert alice_running.wait(timeout=2.0)
+
+    # Queue A2 and A3 for alice, then B1 for bob -> B1 must run right after A1 (round-robin fairness)
+    t_a2 = threading.Thread(target=run_job, args=("A2", "alice", False), daemon=True)
+    t_a2.start()
+    time.sleep(0.05)
+    t_a3 = threading.Thread(target=run_job, args=("A3", "alice", False), daemon=True)
+    t_a3.start()
+    time.sleep(0.05)
+    t_b1 = threading.Thread(target=run_job, args=("B1", "bob", False), daemon=True)
+    t_b1.start()
+    time.sleep(0.08)
+
+    status = get_llm_queue_status()
+    assert status["fair_queuing"] is True
+
+    # Overload error exposes HTTP 429 & Retry-After when per-user cap is exceeded
+    try:
+        with acquire_llm_slot("Plan A4", "ollama/sparkueche-koch", user_label="alice", min_ram_mb=0):
+            pass
+        raise AssertionError("Limit für Alice hätte LLMOverloadError auslösen müssen.")
+    except LLMOverloadError as exc:
+        assert exc.status_code == 429
+        assert exc.retry_after >= 1
+
+    release_alice1.set()
+    for t in (t_a1, t_a2, t_a3, t_b1):
+        t.join(timeout=3.0)
+
+    # A1 started first, then B1 ran before A2/A3 because Alice was most recently served
+    assert order[0] == "A1"
+    assert order.index("B1") < order.index("A2")
+    assert order.index("B1") < order.index("A3")
+    reset_queue_state_for_tests()
+
+
+

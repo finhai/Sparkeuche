@@ -201,6 +201,7 @@ import { SettingsTab } from './views/SettingsTab';
 const STORAGE_KEY = 'sparkueche_state_v1';
 const PENDING_PAIR_STORAGE_KEY = 'sparkueche_pending_pair_v1';
 const PENDING_INVITE_STORAGE_KEY = 'sparkueche_pending_invite_v1';
+const PENDING_RESET_STORAGE_KEY = 'sparkueche_pending_reset_v1';
 const UI_SESSION_STORAGE_KEY = 'sparkueche_ui_session_v1';
 const SERVER_SNAPSHOT_STORAGE_KEY = 'sparkueche_server_snapshot_v1';
 
@@ -292,6 +293,7 @@ function readInitialQuery(): {
   explicitView: boolean;
   pairCode: string;
   inviteToken: string;
+  resetToken: string;
   quickCal: CalendarSyncScope | null;
   setup: '1' | '0' | null;
 } {
@@ -321,6 +323,7 @@ function readInitialQuery(): {
   }
   const pairCode = (params.get('pair') || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
   const inviteToken = (params.get('invite') || '').trim();
+  const resetToken = (params.get('reset') || '').trim();
   const rawQuickCal = params.get('quickcal');
   const quickCal: CalendarSyncScope | null =
     rawQuickCal === 'all' || rawQuickCal === 'shopping_thaw' || rawQuickCal === 'cooking_only'
@@ -328,7 +331,7 @@ function readInitialQuery(): {
       : null;
   const rawSetup = params.get('setup');
   const setup: '1' | '0' | null = rawSetup === '1' || rawSetup === '0' ? rawSetup : null;
-  return { tab, view, explicitTab, explicitView, pairCode, inviteToken, quickCal, setup };
+  return { tab, view, explicitTab, explicitView, pairCode, inviteToken, resetToken, quickCal, setup };
 }
 
 function validatePreviewStoreUrl(raw: string): string {
@@ -622,6 +625,21 @@ export default function App() {
       return '';
     }
   }, [initialQuery.inviteToken]);
+  const persistedResetToken = useMemo(() => {
+    if (initialQuery.resetToken) {
+      try {
+        window.sessionStorage.setItem(PENDING_RESET_STORAGE_KEY, initialQuery.resetToken);
+      } catch {
+        // Ignore sessionStorage restriction
+      }
+      return initialQuery.resetToken;
+    }
+    try {
+      return (window.sessionStorage.getItem(PENDING_RESET_STORAGE_KEY) || '').trim();
+    } catch {
+      return '';
+    }
+  }, [initialQuery.resetToken]);
   const [activeTab, setActiveTab] = useState<TabKey>(initialQuery.tab);
   const [viewMode, setViewMode] = useState<ViewMode>(initialQuery.view);
   const activeTabRef = useRef(activeTab);
@@ -2694,9 +2712,18 @@ export default function App() {
       <AuthScreen
         needsSetup={needsSetup}
         initialInviteToken={persistedInviteToken}
+        initialResetToken={persistedResetToken}
+        onResetComplete={() => {
+          try {
+            window.sessionStorage.removeItem(PENDING_RESET_STORAGE_KEY);
+          } catch {
+            // Ignore
+          }
+        }}
         onAuthenticated={(user) => {
           try {
             window.sessionStorage.removeItem(PENDING_INVITE_STORAGE_KEY);
+            window.sessionStorage.removeItem(PENDING_RESET_STORAGE_KEY);
           } catch {
             // Ignore
           }
@@ -4277,6 +4304,19 @@ export default function App() {
       linkedDeviceCount={linkedDevices.length}
       onOpenLinkedDevices={() => setDevicesModalOpen(true)}
       onOpenIntroSetup={handleOpenIntroSetup}
+      onAccountDeleted={() => {
+        clearDeviceCaches();
+        setCurrentUser(null);
+        setOfflineFallbackMode(false);
+        setLastSnapshotAt('');
+        setPendingShopping({});
+        setQueueJobs([]);
+        try {
+          window.localStorage.removeItem(SERVER_SNAPSHOT_STORAGE_KEY);
+        } catch {
+          // Ignore storage restriction
+        }
+      }}
     />
   );
 

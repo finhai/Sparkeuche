@@ -31,9 +31,19 @@ import {
   X,
 } from 'lucide-react';
 import { PWAInstallButton } from '../components/PWAInstallButton';
+import { QrCodeBox } from '../components/QrCodeBox';
 import { SortControl, type SortOption } from '../components/SortControl';
 import { SubTabBar, type SubTabItem } from '../components/SubTabBar';
-import { api, type AuthUser, type InvitationRecord, type ReweMarketOption, type SystemStatusResponse } from '../lib/api';
+import {
+  api,
+  type AuthUser,
+  type InvitationRecord,
+  type PasswordResetLinkResponse,
+  type ReweMarketOption,
+  type SystemStatusResponse,
+  type TotpSetupResponse,
+  type TotpStatus,
+} from '../lib/api';
 import {
   DEFAULT_PRIVACY_PREFERENCES,
   buildExpensesCsv,
@@ -185,6 +195,7 @@ interface SettingsTabProps {
   linkedDeviceCount?: number;
   onOpenLinkedDevices?: () => void;
   onOpenIntroSetup?: () => void;
+  onAccountDeleted?: () => void;
 }
 
 export const SettingsTab: React.FC<SettingsTabProps> = ({
@@ -215,6 +226,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   linkedDeviceCount = 0,
   onOpenLinkedDevices,
   onOpenIntroSetup,
+  onAccountDeleted,
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<SettingsSubTab>('display');
   const [term, setTerm] = useState('');
@@ -317,6 +329,26 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [createdInvite, setCreatedInvite] = useState<{ url: string; token: string; label: string } | null>(null);
   const [inviteCopied, setInviteCopied] = useState(false);
   const [inviteMsg, setInviteMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Two-Factor Auth (2FA / TOTP)
+  const [totpStatus, setTotpStatus] = useState<TotpStatus | null>(null);
+  const [totpSetup, setTotpSetup] = useState<TotpSetupResponse | null>(null);
+  const [totpVerifyCode, setTotpVerifyCode] = useState('');
+  const [totpRecoveryCodes, setTotpRecoveryCodes] = useState<string[] | null>(null);
+  const [recoveryCopied, setRecoveryCopied] = useState(false);
+  const [totpDisablePw, setTotpDisablePw] = useState('');
+  const [totpDisableCode, setTotpDisableCode] = useState('');
+  const [totpBusy, setTotpBusy] = useState(false);
+  const [totpMsg, setTotpMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Admin password reset link & GDPR account deletion
+  const [createdResetLink, setCreatedResetLink] = useState<{ url: string; username: string; expiresAt: string } | null>(null);
+  const [resetLinkCopied, setResetLinkCopied] = useState(false);
+  const [accountExportBusy, setAccountExportBusy] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [deleteAccountPw, setDeleteAccountPw] = useState('');
+  const [deleteAccountBusy, setDeleteAccountBusy] = useState(false);
+  const [deleteAccountMsg, setDeleteAccountMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Local server status (admin only) & local device storage summary
   const [sysStatus, setSysStatus] = useState<SystemStatusResponse | null>(null);
@@ -443,6 +475,25 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     };
   }, [serverMode, currentUser]);
 
+  useEffect(() => {
+    if (!serverMode || !currentUser) {
+      setTotpStatus(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getTotpStatus()
+      .then((st) => {
+        if (!cancelled) setTotpStatus(st);
+      })
+      .catch(() => {
+        // Ignore
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [serverMode, currentUser]);
+
   async function refreshUsers() {
     const res = await api.listUsers();
     setUsers(res.users);
@@ -556,6 +607,137 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       setAdminMsg({ ok: true, text: `Passwort für @${u.username} zurückgesetzt (Sitzungen abgemeldet).` });
     } catch (err) {
       setAdminMsg({ ok: false, text: err instanceof Error ? err.message : 'Zurücksetzen fehlgeschlagen.' });
+    }
+  }
+
+  async function handleCreateResetLink(u: AuthUser) {
+    setAdminMsg(null);
+    setResetLinkCopied(false);
+    try {
+      const res: PasswordResetLinkResponse = await api.createUserResetLink(u.id);
+      const origin = typeof window !== 'undefined' ? window.location.origin : '';
+      setCreatedResetLink({
+        url: `${origin}${res.resetPath}`,
+        username: res.username,
+        expiresAt: res.expiresAt,
+      });
+      setAdminMsg({
+        ok: true,
+        text: `Einmaliger Reset-Link für @${res.username} erstellt (24 h gültig, bitte jetzt kopieren).`,
+      });
+    } catch (err) {
+      setAdminMsg({ ok: false, text: err instanceof Error ? err.message : 'Reset-Link konnte nicht erstellt werden.' });
+    }
+  }
+
+  async function handleStartTotpSetup() {
+    setTotpMsg(null);
+    setTotpBusy(true);
+    setTotpRecoveryCodes(null);
+    try {
+      const res = await api.setupTotp();
+      setTotpSetup(res);
+      setTotpVerifyCode('');
+      setTotpStatus((prev) => ({
+        enabled: prev?.enabled ?? false,
+        pendingSetup: true,
+        recoveryCodesRemaining: prev?.recoveryCodesRemaining ?? 0,
+        enabledAt: prev?.enabledAt ?? '',
+      }));
+    } catch (err) {
+      setTotpMsg({ ok: false, text: err instanceof Error ? err.message : '2FA-Einrichtung fehlgeschlagen.' });
+    } finally {
+      setTotpBusy(false);
+    }
+  }
+
+  async function handleEnableTotp(e: React.FormEvent) {
+    e.preventDefault();
+    setTotpMsg(null);
+    setTotpBusy(true);
+    try {
+      const res = await api.enableTotp(totpVerifyCode.trim());
+      setTotpRecoveryCodes(res.recoveryCodes);
+      setTotpSetup(null);
+      setTotpVerifyCode('');
+      const st = await api.getTotpStatus();
+      setTotpStatus(st);
+      setTotpMsg({
+        ok: true,
+        text: 'Zwei-Faktor-Schutz aktiviert. Bitte speichere die Wiederherstellungscodes sicher ab.',
+      });
+    } catch (err) {
+      setTotpMsg({ ok: false, text: err instanceof Error ? err.message : 'Bestätigung fehlgeschlagen.' });
+    } finally {
+      setTotpBusy(false);
+    }
+  }
+
+  async function handleDisableTotp(e: React.FormEvent) {
+    e.preventDefault();
+    setTotpMsg(null);
+    setTotpBusy(true);
+    try {
+      await api.disableTotp(totpDisablePw, totpDisableCode.trim());
+      setTotpDisablePw('');
+      setTotpDisableCode('');
+      setTotpRecoveryCodes(null);
+      const st = await api.getTotpStatus();
+      setTotpStatus(st);
+      setTotpMsg({ ok: true, text: 'Zwei-Faktor-Schutz wurde deaktiviert.' });
+    } catch (err) {
+      setTotpMsg({ ok: false, text: err instanceof Error ? err.message : 'Deaktivierung fehlgeschlagen.' });
+    } finally {
+      setTotpBusy(false);
+    }
+  }
+
+  async function handleServerAccountExport() {
+    setDataMsg(null);
+    setAccountExportBusy(true);
+    try {
+      const data = await api.exportAccountData();
+      const stamp = new Date().toISOString().slice(0, 10);
+      const userSlug = currentUser?.username || 'konto';
+      downloadTextFile(
+        `sparkueche-konto-${userSlug}-${stamp}.json`,
+        JSON.stringify(data, null, 2),
+        'application/json;charset=utf-8'
+      );
+      setDataMsg({
+        ok: true,
+        text: 'DSGVO-Kontoexport heruntergeladen (mit SHA-256 Prüfsumme, ohne Passwort-Hashes).',
+      });
+    } catch (err) {
+      setDataMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Server-Export fehlgeschlagen.',
+      });
+    } finally {
+      setAccountExportBusy(false);
+    }
+  }
+
+  async function handleDeleteServerAccount(e: React.FormEvent) {
+    e.preventDefault();
+    setDeleteAccountMsg(null);
+    if (!deleteAccountPw) {
+      setDeleteAccountMsg({ ok: false, text: 'Bitte aktuelles Passwort eingeben.' });
+      return;
+    }
+    setDeleteAccountBusy(true);
+    try {
+      await api.deleteAccount(deleteAccountPw);
+      setDeleteAccountPw('');
+      setDeleteConfirmOpen(false);
+      onAccountDeleted?.();
+    } catch (err) {
+      setDeleteAccountMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Kontolöschung fehlgeschlagen.',
+      });
+    } finally {
+      setDeleteAccountBusy(false);
     }
   }
 
@@ -1203,6 +1385,162 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               {pwMsg.text}
             </p>
           )}
+
+          {/* Two-Factor Authentication (TOTP) */}
+          <div className="pt-4 border-t border-[#F5EFF3]/[0.08] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                  Zwei-Faktor-Schutz (Authenticator-App / TOTP)
+                </h3>
+                <p className="text-[11px] text-[#A896A3] mt-0.5">
+                  {totpStatus?.enabled
+                    ? `Aktiviert${totpStatus.recoveryCodesRemaining ? ` · noch ${totpStatus.recoveryCodesRemaining} Wiederherstellungscode(s)` : ''}`
+                    : 'Schützt dein Konto bei Anmeldung aus dem Internet zusätzlich per 6-stelligem Code.'}
+                </p>
+              </div>
+              {!totpStatus?.enabled && !totpSetup && (
+                <button
+                  type="button"
+                  disabled={totpBusy}
+                  onClick={() => void handleStartTotpSetup()}
+                  className="h-9 px-3.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] disabled:opacity-60 text-xs font-semibold text-[#F5EFF3] cursor-pointer"
+                >
+                  2FA einrichten
+                </button>
+              )}
+            </div>
+
+            {totpMsg && (
+              <p role="status" className={`text-xs ${totpMsg.ok ? 'text-[#6EC494]' : 'text-[#E66A6A]'}`}>
+                {totpMsg.text}
+              </p>
+            )}
+
+            {totpSetup && !totpStatus?.enabled && (
+              <div className="rounded-lg bg-[#161119] border border-[#C94B82]/35 p-4 flex flex-col sm:flex-row gap-4 items-start">
+                <QrCodeBox value={totpSetup.otpauthUri} size={140} label="In Authenticator scannen" />
+                <form onSubmit={handleEnableTotp} className="flex-1 space-y-3 min-w-0">
+                  <div className="space-y-1">
+                    <p className="text-xs font-medium text-[#F5EFF3]">
+                      Manueller Schlüssel (falls kein Scanner verfügbar):
+                    </p>
+                    <code className="block rounded bg-[#120F14] border border-[#F5EFF3]/10 px-2.5 py-1.5 text-[11px] font-mono text-[#CFC1CB] break-all">
+                      {totpSetup.secret}
+                    </code>
+                  </div>
+                  <div className="flex flex-wrap items-end gap-2">
+                    <div className="flex-1 min-w-[160px]">
+                      <label htmlFor="totp-verify-code" className="block text-xs text-[#CFC1CB] mb-1">
+                        6-stelliger Bestätigungscode
+                      </label>
+                      <input
+                        id="totp-verify-code"
+                        type="text"
+                        required
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        value={totpVerifyCode}
+                        onChange={(e) => setTotpVerifyCode(e.target.value)}
+                        placeholder="123456"
+                        className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-3 text-xs font-mono text-[#F5EFF3]"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={totpBusy}
+                      className="h-9 px-3.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-60 text-xs font-semibold text-[#F5EFF3] cursor-pointer"
+                    >
+                      Aktivieren
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTotpSetup(null);
+                        setTotpVerifyCode('');
+                      }}
+                      className="h-9 px-3 rounded-lg border border-[#F5EFF3]/12 text-xs text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                    >
+                      Abbrechen
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
+
+            {totpRecoveryCodes && totpRecoveryCodes.length > 0 && (
+              <div className="rounded-lg bg-[#161119] border border-[#6EC494]/40 p-3.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#8CE0B0]">
+                    Einmalige Wiederherstellungscodes (nur jetzt sichtbar)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (navigator.clipboard?.writeText) {
+                        await navigator.clipboard.writeText(totpRecoveryCodes.join('\n')).catch(() => {});
+                        setRecoveryCopied(true);
+                        window.setTimeout(() => setRecoveryCopied(false), 2200);
+                      }
+                    }}
+                    className="h-7 px-2.5 rounded-md bg-[#241B28] border border-[#6EC494]/45 text-[11px] font-medium text-[#F5EFF3] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {recoveryCopied ? <Check className="w-3 h-3 text-[#6EC494]" /> : <Copy className="w-3 h-3" />}
+                    {recoveryCopied ? 'Kopiert' : 'Alle kopieren'}
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 font-mono text-xs text-[#F5EFF3]">
+                  {totpRecoveryCodes.map((c) => (
+                    <span key={c} className="rounded bg-[#120F14] border border-[#F5EFF3]/10 px-2 py-1 text-center">
+                      {c}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {totpStatus?.enabled && (
+              <form onSubmit={handleDisableTotp} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                <div className="sm:col-span-5">
+                  <label htmlFor="totp-disable-pw" className="block text-xs text-[#CFC1CB] mb-1">
+                    Passwort (zum Deaktivieren von 2FA)
+                  </label>
+                  <input
+                    id="totp-disable-pw"
+                    type="password"
+                    required
+                    autoComplete="current-password"
+                    value={totpDisablePw}
+                    onChange={(e) => setTotpDisablePw(e.target.value)}
+                    className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+                  />
+                </div>
+                <div className="sm:col-span-4">
+                  <label htmlFor="totp-disable-code" className="block text-xs text-[#CFC1CB] mb-1">
+                    Aktueller Code oder Recovery-Code
+                  </label>
+                  <input
+                    id="totp-disable-code"
+                    type="text"
+                    required
+                    autoComplete="one-time-code"
+                    value={totpDisableCode}
+                    onChange={(e) => setTotpDisableCode(e.target.value)}
+                    placeholder="123456"
+                    className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs font-mono text-[#F5EFF3]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={totpBusy}
+                  className="sm:col-span-3 h-9 rounded-lg border border-[#E66A6A]/45 hover:bg-[#E66A6A]/15 text-xs font-medium text-[#F5B5B5] cursor-pointer"
+                >
+                  2FA deaktivieren
+                </button>
+              </form>
+            )}
+          </div>
         </section>
       )}
 
@@ -1301,6 +1639,38 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </p>
           )}
 
+          {createdResetLink && (
+            <div className="rounded-lg bg-[#161119] border border-[#6EC494]/40 p-3.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#8CE0B0]">
+                  Einmal-Reset-Link für @{createdResetLink.username} (gültig bis{' '}
+                  {createdResetLink.expiresAt.slice(0, 16).replace('T', ' ')} UTC)
+                </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (navigator.clipboard?.writeText) {
+                      await navigator.clipboard.writeText(createdResetLink.url).catch(() => {});
+                      setResetLinkCopied(true);
+                      window.setTimeout(() => setResetLinkCopied(false), 2200);
+                    }
+                  }}
+                  className="h-8 px-3 rounded-lg bg-[#241B28] border border-[#6EC494]/45 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {resetLinkCopied ? <Check className="w-3.5 h-3.5 text-[#6EC494]" /> : <Copy className="w-3.5 h-3.5" />}
+                  {resetLinkCopied ? 'Kopiert' : 'Link kopieren'}
+                </button>
+              </div>
+              <input
+                type="text"
+                readOnly
+                value={createdResetLink.url}
+                onFocus={(e) => e.currentTarget.select()}
+                className="w-full h-9 rounded bg-[#120F14] border border-[#F5EFF3]/12 px-2.5 text-[11px] font-mono text-[#CFC1CB]"
+              />
+            </div>
+          )}
+
           <ul className="divide-y divide-[#F5EFF3]/[0.07] text-xs">
             {sortedUsers.map((u) => (
               <li key={u.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -1327,6 +1697,15 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   >
                     Passwort setzen
                   </button>
+                  {u.isActive && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCreateResetLink(u)}
+                      className="h-8 px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#6EC494]/50 text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                    >
+                      Reset-Link
+                    </button>
+                  )}
                   {u.id !== currentUser?.id && (
                     <button
                       type="button"
@@ -1517,14 +1896,14 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         </section>
       )}
 
-      {/* Server Mode (Admin only): Local Ollama & Hardware Snapshot */}
+      {/* Server Mode (Admin only): Local Ollama, Quotas, Backup & Security Audit */}
       {activeSubTab === 'system' && isAdmin && sysStatus && (
-        <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-2">
+        <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-4">
           <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
             <Server className="w-4 h-4 text-[#DE6B9C]" />
             Lokaler Heimserver (Admin-Diagnose)
           </h2>
-          <div className="flex flex-wrap gap-x-6 gap-y-1 text-xs text-[#CFC1CB] tabular-nums">
+          <div className="flex flex-wrap gap-x-6 gap-y-1.5 text-xs text-[#CFC1CB] tabular-nums">
             <span>
               Ollama:{' '}
               <span className={sysStatus.ollamaReachable ? 'text-[#6EC494]' : 'text-[#E66A6A]'}>
@@ -1553,7 +1932,65 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 </span>
               </span>
             )}
+            <span>
+              Queue-Steuerung:{' '}
+              <span className="text-[#6EC494]">
+                {sysStatus.fairQueuing !== false ? 'Fair-Queuing aktiv' : 'FIFO'}
+              </span>
+            </span>
+            {sysStatus.storage && (
+              <span>
+                Medien-Budget: {sysStatus.storage.usedMb.toFixed(1)} / {sysStatus.storage.limitMb} MB
+              </span>
+            )}
+            {sysStatus.backup && (
+              <span>
+                Backup-Archiv:{' '}
+                {sysStatus.backup.latestFile
+                  ? `${sysStatus.backup.latestFile} (${sysStatus.backup.archiveCount} gesamt)`
+                  : 'noch kein Server-Archiv'}
+              </span>
+            )}
           </div>
+
+          {sysStatus.quotas && Object.keys(sysStatus.quotas).length > 0 && (
+            <div className="pt-2 border-t border-[#F5EFF3]/[0.07] space-y-1.5">
+              <p className="text-[11px] font-medium text-[#CFC1CB]">Heutige KI-Kontingente (Admin-Konto):</p>
+              <div className="flex flex-wrap gap-2 text-[11px] text-[#A896A3] tabular-nums">
+                {Object.entries(sysStatus.quotas).map(([k, q]) => (
+                  <span
+                    key={k}
+                    className="rounded-md bg-[#161119] border border-[#F5EFF3]/[0.08] px-2.5 py-1 text-[#CFC1CB]"
+                  >
+                    {k}: {q.used} / {q.limit}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {sysStatus.auditRecent && sysStatus.auditRecent.length > 0 && (
+            <details className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.08] px-3.5 py-2.5">
+              <summary className="text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer">
+                Sicherheits-Audit-Log (letzte {sysStatus.auditRecent.length} Ereignisse)
+              </summary>
+              <ul className="mt-2.5 divide-y divide-[#F5EFF3]/[0.06] text-[11px] tabular-nums">
+                {sysStatus.auditRecent.map((entry) => (
+                  <li key={entry.id} className="py-1.5 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[#F5EFF3] font-mono">
+                      {entry.eventType}
+                      {entry.actorLabel ? ` · @${entry.actorLabel}` : ''}
+                      {entry.detail ? ` (${entry.detail})` : ''}
+                    </span>
+                    <span className="text-[#A896A3]">
+                      {entry.clientIp ? `${entry.clientIp} · ` : ''}
+                      {entry.createdAt.slice(0, 19).replace('T', ' ')} UTC
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
         </section>
       )}
 
@@ -3757,6 +4194,17 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             )}
 
             <div className="flex flex-wrap gap-2">
+              {serverMode && (
+                <button
+                  type="button"
+                  disabled={accountExportBusy}
+                  onClick={() => void handleServerAccountExport()}
+                  className="h-9 px-3.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] disabled:opacity-60 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  {accountExportBusy ? 'Exportiere …' : 'DSGVO Server-Export (.json)'}
+                </button>
+              )}
               {fullState && (
                 <button
                   type="button"
@@ -3934,6 +4382,81 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               </div>
             )}
           </section>
+
+          {serverMode && currentUser && (
+            <section className="rounded-xl bg-[#1D1620] border border-[#E66A6A]/30 p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
+                    <Trash2 className="w-4 h-4 text-[#E66A6A]" />
+                    Konto &amp; Serverdaten unwiderruflich löschen
+                  </h2>
+                  <p className="text-xs text-[#A896A3] mt-0.5">
+                    Entfernt dein Benutzerkonto, Sitzungen, Vorrat, Pläne und alle hochgeladenen Produktfotos dauerhaft vom Server.
+                  </p>
+                </div>
+                {!deleteConfirmOpen && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeleteConfirmOpen(true);
+                      setDeleteAccountMsg(null);
+                    }}
+                    className="h-9 px-3.5 rounded-lg border border-[#E66A6A]/45 hover:bg-[#E66A6A]/15 text-xs font-semibold text-[#F5B5B5] shrink-0 cursor-pointer"
+                  >
+                    Konto löschen …
+                  </button>
+                )}
+              </div>
+
+              {deleteConfirmOpen && (
+                <form onSubmit={handleDeleteServerAccount} className="rounded-lg bg-[#161119] border border-[#E66A6A]/35 p-4 space-y-3">
+                  <p className="text-xs text-[#F5B5B5]">
+                    Diese Aktion kann nicht rückgängig gemacht werden. Bitte bestätige die Löschung von @{currentUser.username} mit deinem Passwort:
+                  </p>
+                  {deleteAccountMsg && (
+                    <p role="alert" className="text-xs text-[#E66A6A]">
+                      {deleteAccountMsg.text}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-end gap-2">
+                    <div className="flex-1 min-w-[200px]">
+                      <label htmlFor="delete-account-pw" className="block text-xs text-[#CFC1CB] mb-1">
+                        Aktuelles Passwort
+                      </label>
+                      <input
+                        id="delete-account-pw"
+                        type="password"
+                        required
+                        autoComplete="current-password"
+                        value={deleteAccountPw}
+                        onChange={(e) => setDeleteAccountPw(e.target.value)}
+                        className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={deleteAccountBusy}
+                      className="h-9 px-3.5 rounded-lg bg-[#E66A6A] hover:bg-[#dc5757] disabled:opacity-60 text-xs font-semibold text-[#120F14] cursor-pointer"
+                    >
+                      {deleteAccountBusy ? 'Lösche …' : 'Endgültig löschen'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDeleteConfirmOpen(false);
+                        setDeleteAccountPw('');
+                        setDeleteAccountMsg(null);
+                      }}
+                      className="h-9 px-3 rounded-lg border border-[#F5EFF3]/12 text-xs text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                    >
+                      Abbrechen
+                    </button>
+                  </div>
+                </form>
+              )}
+            </section>
+          )}
         </div>
       )}
 

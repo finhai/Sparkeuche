@@ -7,6 +7,7 @@ Start (zwingend mit --workers 1, damit die In-Process-FIFO-Queue GPU-Aufträge s
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -29,6 +30,7 @@ from db import (
     budget_repo,
     calendar_repo,
     catalog_repo,
+    governance_repo,
     inbox_repo,
     inventory_repo,
     offers_repo,
@@ -37,6 +39,7 @@ from db import (
     taste_repo,
 )
 from db.connection import init_db
+from db.governance_repo import QuotaExceededError, StorageLimitError
 from schemas import UserPreferences
 from server_helpers import (
     MAX_UPLOAD_BYTES,
@@ -90,7 +93,7 @@ from services.ingredient_icons import (
     sanitize_product_name,
     save_photo_meta,
 )
-from services.llm_queue import get_available_ram_mb, get_llm_queue_status, get_total_ram_mb
+from services.llm_queue import LLMOverloadError, get_available_ram_mb, get_llm_queue_status, get_total_ram_mb
 from services.local_llm import (
     LocalKitchenClient,
     fetch_ollama_health,
@@ -144,6 +147,22 @@ FRONTEND_DIST = (config.BASE_DIR / "frontend_dist").resolve()
 PWA_FALLBACK_DIR = (config.BASE_DIR / "deploy_configs" / "pwa").resolve()
 _AUTH_LIMITER = SlidingWindowRateLimiter(max_requests=20, window_seconds=300.0)
 _ICAL_LIMITER = SlidingWindowRateLimiter(max_requests=60, window_seconds=300.0)
+_WRITE_LIMITER = SlidingWindowRateLimiter(max_requests=240, window_seconds=60.0)
+_LLM_USER_LIMITER = SlidingWindowRateLimiter(max_requests=30, window_seconds=300.0)
+_CSP_HEADER = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "media-src 'self' blob:; "
+    "worker-src 'self' blob:; "
+    "font-src 'self' data:; "
+    "connect-src 'self' https://world.openfoodfacts.org https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com; "
+    "object-src 'none'; "
+    "frame-ancestors 'self'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
 
 _SSE_LOCK = threading.Lock()
 _OFFER_FETCH_LOCK = threading.Lock()
@@ -208,12 +227,26 @@ async def security_and_csrf_middleware(request: Request, call_next):
     if not ok:
         return JSONResponse(status_code=status.HTTP_403_FORBIDDEN, content={"detail": reason})
 
+    if request.method.upper() not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith("/api/"):
+        ip = _client_ip(request)
+        allowed, retry_after = _WRITE_LIMITER.allow(ip)
+        if not allowed:
+            return JSONResponse(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                content={"detail": f"Zu viele Schreibanfragen. Bitte in {retry_after} Sekunden erneut versuchen."},
+                headers={"Retry-After": str(retry_after)},
+            )
+
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    if request.headers.get("x-forwarded-proto", "").lower() == "https":
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     if request.url.path.startswith("/api/"):
         response.headers.setdefault("Cache-Control", "no-store")
+    else:
+        response.headers.setdefault("Content-Security-Policy", _CSP_HEADER)
     return response
 
 
@@ -245,9 +278,13 @@ def _clear_session_cookie(response: Response, request: Request) -> None:
     )
 
 
-def _enforce_auth_rate_limit(request: Request) -> None:
+def _client_ip(request: Request) -> str:
     peer = request.client.host if request.client else ""
-    ip = resolve_client_ip(peer, request.headers.get("x-forwarded-for", ""))
+    return resolve_client_ip(peer, request.headers.get("x-forwarded-for", ""))
+
+
+def _enforce_auth_rate_limit(request: Request) -> None:
+    ip = _client_ip(request)
     allowed, retry_after = _AUTH_LIMITER.allow(ip)
     if not allowed:
         raise HTTPException(
@@ -257,13 +294,59 @@ def _enforce_auth_rate_limit(request: Request) -> None:
         )
 
 
+def _enforce_llm_quota(user: dict[str, Any], action_kind: str, request: Request | None = None) -> None:
+    uid = int(user["id"])
+    allowed, retry_after = _LLM_USER_LIMITER.allow(f"llm-user:{uid}")
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Zu viele KI-Anfragen in kurzer Zeit. Bitte in ca. {retry_after} Sekunden erneut versuchen.",
+            headers={"Retry-After": str(retry_after)},
+        )
+    try:
+        governance_repo.check_and_consume_quota(uid, action_kind)
+    except QuotaExceededError as exc:
+        governance_repo.record_audit_event(
+            "quota_exceeded",
+            actor_user_id=uid,
+            actor_label=str(user.get("username") or ""),
+            client_ip=_client_ip(request) if request else "",
+            detail=f"{action_kind}:{exc.used}/{exc.limit}",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+            headers={"Retry-After": str(exc.retry_after)},
+        ) from exc
+
+
+def _raise_for_llm_or_overload(exc: Exception, default_detail: str) -> None:
+    if isinstance(exc, LLMOverloadError):
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=str(exc),
+            headers={"Retry-After": str(exc.retry_after)},
+        ) from exc
+    if isinstance(exc, TimeoutError):
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail=str(exc),
+        ) from exc
+    raise HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail=default_detail or str(exc),
+    ) from exc
+
+
 def _public_user_dto(user: dict[str, Any]) -> dict[str, Any]:
+    uid = int(user["id"])
     return {
-        "id": int(user["id"]),
+        "id": uid,
         "username": str(user["username"]),
         "displayName": str(user.get("display_name") or user["username"]),
         "role": str(user["role"]),
         "isActive": bool(user.get("is_active", True)),
+        "totpEnabled": auth_repo.is_totp_enabled(uid),
         "createdAt": str(user.get("created_at") or ""),
     }
 
@@ -873,6 +956,29 @@ class AcceptInviteBody(BaseModel):
     displayName: str = ""
 
 
+class VerifyTotpLoginBody(BaseModel):
+    mfaToken: str
+    code: str
+
+
+class TotpCodeBody(BaseModel):
+    code: str
+
+
+class TotpDisableBody(BaseModel):
+    password: str
+    code: str
+
+
+class RedeemResetBody(BaseModel):
+    resetToken: str
+    newPassword: str
+
+
+class DeleteAccountBody(BaseModel):
+    password: str
+
+
 class InventoryCreateBody(BaseModel):
     name: str
     quantity: float = 1.0
@@ -1228,6 +1334,7 @@ def api_auth_check_invite(invite_token: str, request: Request) -> dict[str, Any]
 @app.post("/api/auth/accept-invite")
 def api_auth_accept_invite(body: AcceptInviteBody, request: Request, response: Response) -> dict[str, Any]:
     _enforce_auth_rate_limit(request)
+    ip = _client_ip(request)
     try:
         user = auth_repo.accept_invitation(
             body.inviteToken,
@@ -1239,38 +1346,194 @@ def api_auth_accept_invite(body: AcceptInviteBody, request: Request, response: R
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     token = auth_repo.create_session(int(user["id"]))
     _set_session_cookie(response, request, token)
+    governance_repo.record_audit_event(
+        "invite_accepted",
+        actor_user_id=int(user["id"]),
+        actor_label=str(user["username"]),
+        client_ip=ip,
+        detail=f"role={user['role']}",
+    )
     return {"user": _public_user_dto(user)}
 
 
 @app.post("/api/auth/setup")
 def api_auth_setup(body: SetupBody, request: Request, response: Response) -> dict[str, Any]:
     _enforce_auth_rate_limit(request)
+    ip = _client_ip(request)
     try:
         user = auth_repo.create_initial_admin(body.username, body.password, display_name=body.displayName)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     token = auth_repo.create_session(int(user["id"]))
     _set_session_cookie(response, request, token)
+    governance_repo.record_audit_event(
+        "setup_admin",
+        actor_user_id=int(user["id"]),
+        actor_label=str(user["username"]),
+        client_ip=ip,
+    )
     return {"user": _public_user_dto(user)}
 
 
 @app.post("/api/auth/login")
 def api_auth_login(body: LoginBody, request: Request, response: Response) -> dict[str, Any]:
     _enforce_auth_rate_limit(request)
+    ip = _client_ip(request)
     user, err = auth_repo.authenticate_user(body.username, body.password)
     if not user:
-        code = status.HTTP_429_TOO_MANY_REQUESTS if "gesperrt" in err or "Minute" in err else status.HTTP_401_UNAUTHORIZED
+        is_locked = "gesperrt" in err or "Minute" in err
+        governance_repo.record_audit_event(
+            "login_locked" if is_locked else "login_failed",
+            actor_label=body.username.strip().lower()[:64],
+            client_ip=ip,
+            detail="lockout" if is_locked else "invalid_credentials",
+        )
+        code = status.HTTP_429_TOO_MANY_REQUESTS if is_locked else status.HTTP_401_UNAUTHORIZED
         raise HTTPException(status_code=code, detail=err)
-    token = auth_repo.create_session(int(user["id"]))
+    uid = int(user["id"])
+    if auth_repo.is_totp_enabled(uid):
+        challenge = auth_repo.create_mfa_challenge(uid)
+        governance_repo.record_audit_event(
+            "login_totp_required",
+            actor_user_id=uid,
+            actor_label=str(user["username"]),
+            client_ip=ip,
+        )
+        return {
+            "requiresTotp": True,
+            "mfaToken": challenge,
+            "username": str(user["username"]),
+        }
+    token = auth_repo.create_session(uid)
     _set_session_cookie(response, request, token)
+    governance_repo.record_audit_event(
+        "login_success",
+        actor_user_id=uid,
+        actor_label=str(user["username"]),
+        client_ip=ip,
+    )
     return {"user": _public_user_dto(user)}
+
+
+@app.post("/api/auth/login/verify-totp")
+def api_auth_login_verify_totp(body: VerifyTotpLoginBody, request: Request, response: Response) -> dict[str, Any]:
+    _enforce_auth_rate_limit(request)
+    ip = _client_ip(request)
+    user, err = auth_repo.verify_mfa_challenge(body.mfaToken, body.code)
+    if not user:
+        governance_repo.record_audit_event(
+            "login_totp_failed",
+            client_ip=ip,
+            detail=err[:120],
+        )
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=err)
+    uid = int(user["id"])
+    token = auth_repo.create_session(uid)
+    _set_session_cookie(response, request, token)
+    governance_repo.record_audit_event(
+        "login_totp_verified",
+        actor_user_id=uid,
+        actor_label=str(user["username"]),
+        client_ip=ip,
+    )
+    return {"user": _public_user_dto(user)}
+
+
+@app.get("/api/auth/totp")
+def api_auth_totp_status(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    return auth_repo.get_totp_status(int(user["id"]))
+
+
+@app.post("/api/auth/totp/setup")
+def api_auth_totp_setup(user: dict[str, Any] = Depends(require_user)) -> dict[str, str]:
+    try:
+        return auth_repo.begin_totp_setup(int(user["id"]), str(user["username"]))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@app.post("/api/auth/totp/enable")
+def api_auth_totp_enable(
+    body: TotpCodeBody,
+    request: Request,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    uid = int(user["id"])
+    try:
+        recovery_codes = auth_repo.enable_totp(uid, body.code)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    governance_repo.record_audit_event(
+        "totp_enabled",
+        actor_user_id=uid,
+        actor_label=str(user["username"]),
+        client_ip=_client_ip(request),
+    )
+    return {"ok": True, "recoveryCodes": recovery_codes}
+
+
+@app.post("/api/auth/totp/disable")
+def api_auth_totp_disable(
+    body: TotpDisableBody,
+    request: Request,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, bool]:
+    uid = int(user["id"])
+    try:
+        auth_repo.disable_totp(uid, body.password, body.code)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    governance_repo.record_audit_event(
+        "totp_disabled",
+        actor_user_id=uid,
+        actor_label=str(user["username"]),
+        client_ip=_client_ip(request),
+    )
+    return {"ok": True}
+
+
+@app.get("/api/auth/reset/{reset_token}")
+def api_auth_check_reset(reset_token: str, request: Request) -> dict[str, Any]:
+    _enforce_auth_rate_limit(request)
+    info = auth_repo.validate_password_reset_token(reset_token)
+    if not info:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Reset-Link ungültig, abgelaufen oder bereits eingelöst.",
+        )
+    return info
+
+
+@app.post("/api/auth/reset-password")
+def api_auth_redeem_reset(body: RedeemResetBody, request: Request) -> dict[str, Any]:
+    _enforce_auth_rate_limit(request)
+    try:
+        user = auth_repo.redeem_password_reset_token(body.resetToken, body.newPassword)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    governance_repo.record_audit_event(
+        "password_reset_used",
+        actor_user_id=int(user["id"]),
+        target_user_id=int(user["id"]),
+        actor_label=str(user["username"]),
+        client_ip=_client_ip(request),
+    )
+    return {"ok": True, "username": str(user["username"])}
 
 
 @app.post("/api/auth/logout")
 def api_auth_logout(request: Request, response: Response) -> dict[str, bool]:
     token = request.cookies.get(SESSION_COOKIE_NAME, "")
+    user = auth_repo.get_user_by_session_token(token) if token else None
     if token:
         auth_repo.revoke_session(token)
+    if user:
+        governance_repo.record_audit_event(
+            "logout",
+            actor_user_id=int(user["id"]),
+            actor_label=str(user["username"]),
+            client_ip=_client_ip(request),
+        )
     _clear_session_cookie(response, request)
     return {"ok": True}
 
@@ -1282,10 +1545,63 @@ def api_change_password(
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, bool]:
     token = request.cookies.get(SESSION_COOKIE_NAME, "")
+    uid = int(user["id"])
     try:
-        auth_repo.change_own_password(int(user["id"]), body.currentPassword, body.newPassword, keep_token=token)
+        auth_repo.change_own_password(uid, body.currentPassword, body.newPassword, keep_token=token)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    governance_repo.record_audit_event(
+        "password_changed",
+        actor_user_id=uid,
+        actor_label=str(user["username"]),
+        client_ip=_client_ip(request),
+    )
+    return {"ok": True}
+
+
+@app.get("/api/account/export")
+def api_account_export(request: Request, user: dict[str, Any] = Depends(require_user)) -> JSONResponse:
+    uid = int(user["id"])
+    payload = auth_repo.export_user_account_data(uid)
+    canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    envelope = {**payload, "sha256": digest}
+    governance_repo.record_audit_event(
+        "account_exported",
+        actor_user_id=uid,
+        actor_label=str(user["username"]),
+        client_ip=_client_ip(request),
+    )
+    filename = f"sparkueche-konto-{user['username']}-{date.today().isoformat()}.json"
+    return JSONResponse(
+        content=envelope,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.delete("/api/account")
+def api_account_delete(
+    body: DeleteAccountBody,
+    request: Request,
+    response: Response,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, bool]:
+    uid = int(user["id"])
+    try:
+        res = auth_repo.delete_user_account(uid, body.password)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    governance_repo.purge_user_media_dir(uid)
+    _clear_session_cookie(response, request)
+    governance_repo.record_audit_event(
+        "account_deleted",
+        target_user_id=uid,
+        actor_label=str(res.get("username") or ""),
+        client_ip=_client_ip(request),
+    )
     return {"ok": True}
 
 
@@ -1301,7 +1617,11 @@ def api_admin_list_users(admin: dict[str, Any] = Depends(require_admin)) -> dict
 
 
 @app.post("/api/admin/users")
-def api_admin_create_user(body: CreateUserBody, admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+def api_admin_create_user(
+    body: CreateUserBody,
+    request: Request,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
     try:
         created = auth_repo.create_user(
             int(admin["id"]),
@@ -1312,6 +1632,14 @@ def api_admin_create_user(body: CreateUserBody, admin: dict[str, Any] = Depends(
         )
     except (ValueError, PermissionError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    governance_repo.record_audit_event(
+        "user_created",
+        actor_user_id=int(admin["id"]),
+        target_user_id=int(created["id"]),
+        actor_label=str(admin["username"]),
+        client_ip=_client_ip(request),
+        detail=f"target={created['username']},role={created['role']}",
+    )
     return {"user": _public_user_dto(created)}
 
 
@@ -1319,6 +1647,7 @@ def api_admin_create_user(body: CreateUserBody, admin: dict[str, Any] = Depends(
 def api_admin_toggle_active(
     target_id: str,
     body: ToggleActiveBody,
+    request: Request,
     admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, bool]:
     uid = _parse_id_or_400(target_id)
@@ -1326,6 +1655,14 @@ def api_admin_toggle_active(
         auth_repo.set_user_active(int(admin["id"]), uid, body.isActive)
     except (ValueError, PermissionError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    governance_repo.record_audit_event(
+        "user_status_changed",
+        actor_user_id=int(admin["id"]),
+        target_user_id=uid,
+        actor_label=str(admin["username"]),
+        client_ip=_client_ip(request),
+        detail=f"active={bool(body.isActive)}",
+    )
     return {"ok": True}
 
 
@@ -1333,6 +1670,7 @@ def api_admin_toggle_active(
 def api_admin_reset_password(
     target_id: str,
     body: ResetPasswordBody,
+    request: Request,
     admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, bool]:
     uid = _parse_id_or_400(target_id)
@@ -1340,7 +1678,43 @@ def api_admin_reset_password(
         auth_repo.reset_password(int(admin["id"]), uid, body.newPassword)
     except (ValueError, PermissionError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    governance_repo.record_audit_event(
+        "admin_password_reset",
+        actor_user_id=int(admin["id"]),
+        target_user_id=uid,
+        actor_label=str(admin["username"]),
+        client_ip=_client_ip(request),
+    )
     return {"ok": True}
+
+
+@app.post("/api/admin/users/{target_id}/reset-link")
+def api_admin_create_reset_link(
+    target_id: str,
+    request: Request,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    uid = _parse_id_or_400(target_id)
+    try:
+        res = auth_repo.create_password_reset_token(int(admin["id"]), uid, expires_hours=24)
+    except (ValueError, PermissionError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    token = str(res["token"])
+    governance_repo.record_audit_event(
+        "reset_link_created",
+        actor_user_id=int(admin["id"]),
+        target_user_id=uid,
+        actor_label=str(admin["username"]),
+        client_ip=_client_ip(request),
+        detail=f"target={res['username']}",
+    )
+    return {
+        "token": token,
+        "resetPath": f"/?reset={quote(token, safe='')}",
+        "codeHint": res["codeHint"],
+        "expiresAt": res["expiresAt"],
+        "username": res["username"],
+    }
 
 
 @app.get("/api/admin/invitations")
@@ -1351,6 +1725,7 @@ def api_admin_list_invitations(admin: dict[str, Any] = Depends(require_admin)) -
 @app.post("/api/admin/invitations")
 def api_admin_create_invitation(
     body: InvitationCreateBody,
+    request: Request,
     admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
     try:
@@ -1364,6 +1739,13 @@ def api_admin_create_invitation(
     except (ValueError, PermissionError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     token = str(res["token"])
+    governance_repo.record_audit_event(
+        "invite_created",
+        actor_user_id=int(admin["id"]),
+        actor_label=str(admin["username"]),
+        client_ip=_client_ip(request),
+        detail=f"role={body.role},uses={body.maxUses}",
+    )
     return {
         "invitation": res["invitation"],
         "token": token,
@@ -1374,6 +1756,7 @@ def api_admin_create_invitation(
 @app.delete("/api/admin/invitations/{invite_id}")
 def api_admin_revoke_invitation(
     invite_id: str,
+    request: Request,
     admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, bool]:
     iid = _parse_id_or_400(invite_id)
@@ -1381,7 +1764,22 @@ def api_admin_revoke_invitation(
         auth_repo.revoke_invitation(int(admin["id"]), iid)
     except (ValueError, PermissionError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    governance_repo.record_audit_event(
+        "invite_revoked",
+        actor_user_id=int(admin["id"]),
+        actor_label=str(admin["username"]),
+        client_ip=_client_ip(request),
+        detail=f"invite_id={iid}",
+    )
     return {"ok": True}
+
+
+@app.get("/api/admin/audit-logs")
+def api_admin_audit_logs(
+    limit: int = Query(50, ge=1, le=200),
+    _admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    return {"logs": governance_repo.list_audit_logs(limit=limit)}
 
 
 # ---------------------------------------------------------------------------
@@ -1478,6 +1876,8 @@ async def api_system_status(admin: dict[str, Any] = Depends(require_admin)) -> d
     dual_enabled = bool(llm_cfg["dualLlmEnabled"])
     ram_min_mb = int(llm_cfg["ramMinFreeMb"])
     ram_model = str(llm_cfg["ramModel"])
+    uid = int(admin["id"])
+    used_mb = round(governance_repo.measure_user_media_bytes(uid) / (1024 * 1024), 2)
     return {
         "ollamaReachable": bool(ollama.get("reachable")),
         "models": list(ollama.get("models") or []),
@@ -1485,6 +1885,7 @@ async def api_system_status(admin: dict[str, Any] = Depends(require_admin)) -> d
         "ramAvailableMb": ram_avail,
         "ramTotalMb": ram_total,
         "diskFreeGb": round(usage.free / (1024**3), 1),
+        "fairQueuing": True,
         "dualLlm": {
             "enabled": dual_enabled,
             "ramModel": ram_model,
@@ -1492,6 +1893,13 @@ async def api_system_status(admin: dict[str, Any] = Depends(require_admin)) -> d
             "canOffloadNow": bool(dual_enabled and (ram_avail is None or ram_avail >= ram_min_mb)),
             "ramAvailableMb": ram_avail,
         },
+        "quotas": governance_repo.get_user_quota_summary(uid),
+        "storage": {
+            "usedMb": used_mb,
+            "limitMb": governance_repo.get_max_user_storage_mb(),
+        },
+        "backup": governance_repo.get_latest_backup_summary(),
+        "auditRecent": governance_repo.list_audit_logs(limit=12),
         "queue": sanitize_queue_status(
             get_llm_queue_status(),
             viewer_username=str(admin["username"]),
@@ -1772,6 +2180,10 @@ async def api_inventory_photo_upload(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Artikel nicht gefunden.")
     loaded = await _read_validated_images([file])
     _, raw_bytes = loaded[0]
+    try:
+        governance_repo.assert_user_storage_budget(uid, len(raw_bytes))
+    except StorageLimitError as exc:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(exc)) from exc
     rel_path = await run_in_threadpool(save_uploaded_product_icon, str(target["name"]), raw_bytes, user_id=uid)
     inventory_repo.update_inventory_item(iid, {"image_url": rel_path}, user_id=uid)
     img_dir = user_image_dir(uid)
@@ -1798,6 +2210,10 @@ async def api_inventory_photo_pick(
     if local_rel:
         rel_path: str | None = local_rel
     else:
+        try:
+            governance_repo.assert_user_storage_budget(uid, 512 * 1024)
+        except StorageLimitError as exc:
+            raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(exc)) from exc
         rel_path = await run_in_threadpool(download_and_cache_product_image, str(target["name"]), chosen, user_id=uid)
     if not rel_path:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Bild konnte nicht sicher geladen werden.")
@@ -2000,6 +2416,7 @@ def api_scan_receipt_text(
 @app.post("/api/scans/{scan_type}")
 async def api_run_scan(
     scan_type: str,
+    request: Request,
     files: list[UploadFile] = File(...),
     store: str = Form(""),
     rotation: int = Form(0),
@@ -2009,6 +2426,7 @@ async def api_run_scan(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Ungültiger Scan-Typ.")
     if rotation < -360 or rotation > 360:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Ungültiger Drehwinkel.")
+    _enforce_llm_quota(user, "scan", request)
     rotate_deg = normalize_quarter_turn(rotation)
     loaded = await _read_validated_images(files)
     raw_images = [blob for _, blob in loaded]
@@ -2119,10 +2537,9 @@ async def api_run_scan(
         raise
     except Exception as exc:
         logger.warning("Scan %s fehlgeschlagen: %s", scan_type, exc)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Scan konnte vom lokalen Vision-Modell nicht ausgewertet werden.",
-        ) from exc
+        _raise_for_llm_or_overload(exc, "Scan konnte vom lokalen Vision-Modell nicht ausgewertet werden.")
+    finally:
+        raw_images.clear()
     return {
         "id": str(entry_id),
         "detectedType": resolved_type,
@@ -2249,7 +2666,8 @@ def api_inbox_delete(entry_id: str, user: dict[str, Any] = Depends(require_user)
 
 
 @app.post("/api/recipes/rescue")
-async def api_recipes_rescue(body: RescueBody, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+async def api_recipes_rescue(body: RescueBody, request: Request, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    _enforce_llm_quota(user, "recipe", request)
     uid = int(user["id"])
     prompt = build_rescue_prompt(
         inventory_repo.list_inventory(user_id=uid),
@@ -2262,7 +2680,7 @@ async def api_recipes_rescue(body: RescueBody, user: dict[str, Any] = Depends(re
     try:
         result = await run_in_threadpool(client.generate_rescue_recipes, prompt)
     except Exception as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        _raise_for_llm_or_overload(exc, str(exc))
     dumped = result.model_dump()
     recipes = [
         serialize_recipe_card(r, fallback_id=f"llm-{idx}")
@@ -2291,14 +2709,15 @@ async def api_recipes_rescue(body: RescueBody, user: dict[str, Any] = Depends(re
 
 
 @app.post("/api/recipes/followup")
-async def api_recipes_followup(body: FollowupBody, user: dict[str, Any] = Depends(require_user)) -> dict[str, str]:
+async def api_recipes_followup(body: FollowupBody, request: Request, user: dict[str, Any] = Depends(require_user)) -> dict[str, str]:
     if not body.question.strip():
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Bitte eine Frage eingeben.")
+    _enforce_llm_quota(user, "followup", request)
     client = _make_llm_client(user)
     try:
         answer = await run_in_threadpool(client.ask_cooking_followup, body.recipeContext[:4000], body.question[:500])
     except Exception as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        _raise_for_llm_or_overload(exc, str(exc))
     return {"answer": answer}
 
 
@@ -2749,7 +3168,12 @@ def api_offers_clear(store: str = Query("Alle"), _user: dict[str, Any] = Depends
 
 
 @app.post("/api/meal-plan/generate")
-async def api_meal_plan_generate(body: MealPlanGenerateBody, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+async def api_meal_plan_generate(
+    body: MealPlanGenerateBody,
+    request: Request,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    _enforce_llm_quota(user, "plan", request)
     uid = int(user["id"])
     today = date.today()
     ym = f"{today.year:04d}-{today.month:02d}"
@@ -2778,7 +3202,7 @@ async def api_meal_plan_generate(body: MealPlanGenerateBody, user: dict[str, Any
     try:
         result = await run_in_threadpool(client.generate_meal_plan, prompt, single_day=bool(body.dayToReplace.strip()))
     except Exception as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        _raise_for_llm_or_overload(exc, str(exc))
     dumped = result.model_dump()
     dumped["week_key"] = offers_repo.current_week_key(today)
 
@@ -3301,10 +3725,12 @@ def api_calendar_feed_ics(token: str, request: Request) -> Response:
 
 @app.post("/api/appliances/identify")
 async def api_appliance_identify(
+    request: Request,
     file: UploadFile = File(...),
     rotateDeg: int = Form(0),
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
+    _enforce_llm_quota(user, "appliance", request)
     loaded = await _read_validated_images([file])
     raw_bytes = loaded[0][1]
     deg = normalize_quarter_turn(rotateDeg)
@@ -3318,12 +3744,12 @@ async def api_appliance_identify(
     client = _make_llm_client(user)
     try:
         identified = await run_in_threadpool(client.identify_appliance, [raw_bytes], equipment_keys=eq_keys)
-    except Exception:
+    except Exception as exc:
         logger.warning("Geräteerkennung lokal fehlgeschlagen für Benutzer %s", uid)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Gerät konnte lokal nicht erkannt werden. Bitte Ollama prüfen oder kurz erneut versuchen.",
-        ) from None
+        _raise_for_llm_or_overload(
+            exc,
+            "Gerät konnte lokal nicht erkannt werden. Bitte Ollama prüfen oder kurz erneut versuchen.",
+        )
     return {
         "name": identified.name or "Küchengerät",
         "category": identified.category or "Küchengerät",
