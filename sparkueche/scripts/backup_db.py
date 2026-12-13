@@ -1,7 +1,8 @@
-"""Sicheres Online-Backup der SQLite-WAL-Datenbank mit gzip und Aufbewahrungsfrist."""
+"""Sicheres Online-Backup der SQLite-WAL-Datenbank mit gzip, Aufbewahrungsfrist & Restore-Verifikation."""
 
 from __future__ import annotations
 
+import argparse
 import gzip
 import os
 import shutil
@@ -9,8 +10,71 @@ import sqlite3
 import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import config
+
+_REQUIRED_TABLES: tuple[str, ...] = (
+    "users",
+    "sessions",
+    "invitations",
+    "inventory",
+    "offers",
+    "expenses",
+    "budget_limits",
+    "user_preferences",
+)
+
+
+def verify_backup_restore(
+    backup_gz_path: Path,
+    *,
+    restore_target: Path | None = None,
+) -> dict[str, Any]:
+    """Entpackt eine .db.gz-Sicherung testweise, prüft PRAGMA integrity_check und Kerntabellen."""
+    src_gz = Path(backup_gz_path).expanduser().resolve()
+    if not src_gz.is_file():
+        raise FileNotFoundError(f"Backup-Archiv nicht gefunden: {src_gz}")
+
+    with tempfile.TemporaryDirectory(prefix="sparkueche_verify_") as td:
+        tmp_db = Path(td) / "restored.db"
+        with gzip.open(src_gz, "rb") as f_in, tmp_db.open("wb") as f_out:
+            shutil.copyfileobj(f_in, f_out)
+
+        with sqlite3.connect(str(tmp_db), timeout=15.0) as conn:
+            check_row = conn.execute("PRAGMA integrity_check").fetchone()
+            integrity = str(check_row[0] if check_row else "").strip().lower()
+            if integrity != "ok":
+                raise RuntimeError(f"SQLite-Integritätsprüfung fehlgeschlagen: {integrity or 'unbekannt'}")
+
+            tables = {
+                str(r[0])
+                for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            missing = [t for t in _REQUIRED_TABLES if t not in tables]
+            if missing:
+                raise RuntimeError(f"Fehlende Kerntabellen im Backup: {', '.join(missing)}")
+
+            users_count = int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+            inventory_count = int(conn.execute("SELECT COUNT(*) FROM inventory").fetchone()[0])
+
+        if restore_target is not None:
+            dest = Path(restore_target).expanduser().resolve()
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(tmp_db, dest)
+            try:
+                os.chmod(dest, 0o600)
+            except OSError:
+                pass
+
+    return {
+        "ok": True,
+        "integrity": "ok",
+        "tableCount": len(tables),
+        "users": users_count,
+        "inventory": inventory_count,
+        "sizeBytes": src_gz.stat().st_size,
+    }
 
 
 def run_backup(
@@ -18,6 +82,7 @@ def run_backup(
     db_path: Path | None = None,
     backup_dir: Path | None = None,
     keep_days: int | None = None,
+    verify: bool = True,
 ) -> Path:
     src = (db_path or config.DB_PATH).expanduser().resolve()
     if not src.exists():
@@ -54,6 +119,9 @@ def run_backup(
         tmp_db.unlink(missing_ok=True)
         tmp_gz.unlink(missing_ok=True)
 
+    if verify:
+        verify_backup_restore(final_gz)
+
     cutoff = datetime.now(UTC) - timedelta(days=max(1, days))
     for old_file in dest_root.glob("spar_kueche_*.db.gz"):
         try:
@@ -68,6 +136,23 @@ def run_backup(
 if __name__ == "__main__":
     from db.connection import load_dotenv_file
 
+    parser = argparse.ArgumentParser(description="SparKüche SQLite-WAL-Backup & Restore-Verifikation")
+    parser.add_argument("--verify", type=Path, default=None, help="Vorhandenes .db.gz-Backup entpacken und prüfen")
+    parser.add_argument("--restore-to", type=Path, default=None, help="Zielpfad für Test-Wiederherstellung")
+    args = parser.parse_args()
+
     load_dotenv_file()
-    out = run_backup()
-    print(f"Backup erstellt: {out} ({out.stat().st_size} Bytes)")
+    if args.verify is not None:
+        res = verify_backup_restore(args.verify, restore_target=args.restore_to)
+        print(
+            f"Restore-Verifikation OK: {res['tableCount']} Tabellen, "
+            f"{res['users']} Konten, {res['inventory']} Vorratsartikel ({res['sizeBytes']} Bytes)"
+        )
+    else:
+        out = run_backup(verify=True)
+        res = verify_backup_restore(out)
+        print(
+            f"Backup erstellt & verifiziert: {out} "
+            f"({res['sizeBytes']} Bytes, {res['tableCount']} Tabellen, {res['users']} Konten)"
+        )
+

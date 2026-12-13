@@ -90,7 +90,7 @@ from services.ingredient_icons import (
     sanitize_product_name,
     save_photo_meta,
 )
-from services.llm_queue import get_available_ram_mb, get_llm_queue_status
+from services.llm_queue import get_available_ram_mb, get_llm_queue_status, get_total_ram_mb
 from services.local_llm import (
     LocalKitchenClient,
     fetch_ollama_health,
@@ -111,7 +111,6 @@ from services.planner_engine import (
     build_compact_rolling_meal_prompt,
     load_planning_profiles,
     sanitize_containers,
-    sanitize_llm_power_profile,
     sanitize_stock_up_strategy,
     sanitize_storage_profile,
 )
@@ -325,12 +324,13 @@ async def _read_validated_images(files: list[UploadFile]) -> list[tuple[str, byt
 
 
 def _make_llm_client(user: dict[str, Any]) -> LocalKitchenClient:
-    uid = int(user["id"])
-    recipe_model = preferences_repo.get_pref("recipe_model", config.get_default_recipe_model(), user_id=uid)
-    vision_model = preferences_repo.get_pref("vision_model", config.get_default_vision_model(), user_id=uid)
+    llm_cfg = config.get_server_llm_profile()
     return LocalKitchenClient(
-        recipe_model=recipe_model,
-        vision_model=vision_model,
+        recipe_model=str(llm_cfg["recipeModel"]),
+        vision_model=str(llm_cfg["visionModel"]),
+        dual_enabled=bool(llm_cfg["dualLlmEnabled"]),
+        ram_model=str(llm_cfg["ramModel"]),
+        ram_min_free_mb=int(llm_cfg["ramMinFreeMb"]),
         user_label=str(user["username"]),
         num_thread=0,
         cooldown_s=1.5,
@@ -374,8 +374,6 @@ def _build_app_state(uid: int) -> dict[str, Any]:
         )
 
     prefs = preferences_repo.load_user_preferences(user_id=uid)
-    recipe_model = preferences_repo.get_pref("recipe_model", config.get_default_recipe_model(), user_id=uid)
-    vision_model = preferences_repo.get_pref("vision_model", config.get_default_vision_model(), user_id=uid)
     inv_view = inventory_view_to_ui(preferences_repo.get_pref("inventory_view", "photos", user_id=uid))
 
     raw_limits = budget_repo.get_budget_limits(user_id=uid)
@@ -462,8 +460,6 @@ def _build_app_state(uid: int) -> dict[str, Any]:
         "selectedStores": selected_stores,
         "includeSnacksInOffers": prefs.include_snacks_in_offers,
         "includeNonFoodInOffers": include_non_food,
-        "recipeModel": config.ensure_ollama_prefix(recipe_model),
-        "visionModel": config.ensure_ollama_prefix(vision_model),
     }
     for pref_key, ui_key, limit in (
         ("cooking_styles", "cookingStyles", 40),
@@ -641,23 +637,71 @@ def _build_app_state(uid: int) -> dict[str, Any]:
         except ValueError:
             pass
 
-    savings_log: list[dict[str, Any]] | None = None
+    for pref_key, ui_key, lo, hi in (
+        ("offers_stale_after_days", "offersStaleAfterDays", 1, 30),
+        ("default_plan_days", "defaultPlanDays", 1, 14),
+    ):
+        raw_int_pref = preferences_repo.get_pref(pref_key, "", user_id=uid).strip()
+        if raw_int_pref:
+            try:
+                preferences_payload[ui_key] = max(lo, min(hi, int(raw_int_pref)))
+            except ValueError:
+                pass
+
+    raw_meal_slots = preferences_repo.get_pref("meal_slots_json", "", user_id=uid)
+    if raw_meal_slots:
+        try:
+            parsed_slots = json.loads(raw_meal_slots)
+            if isinstance(parsed_slots, list):
+                preferences_payload["mealSlots"] = [s for s in parsed_slots if isinstance(s, dict)][:12]
+        except ValueError:
+            pass
+
+    raw_work_schedule = preferences_repo.get_pref("work_schedule_json", "", user_id=uid)
+    if raw_work_schedule:
+        try:
+            parsed_ws = json.loads(raw_work_schedule)
+            if isinstance(parsed_ws, dict):
+                preferences_payload["workSchedule"] = parsed_ws
+        except ValueError:
+            pass
+
+    raw_store_places = preferences_repo.get_pref("store_places_json", "", user_id=uid)
+    if raw_store_places:
+        try:
+            parsed_sp = json.loads(raw_store_places)
+            if isinstance(parsed_sp, dict):
+                preferences_payload["storePlaces"] = parsed_sp
+        except ValueError:
+            pass
+
+    savings_log: list[dict[str, Any]] = []
     raw_savings_log = preferences_repo.get_pref("savings_log_json", "", user_id=uid)
     if raw_savings_log:
         try:
             parsed_savings = json.loads(raw_savings_log)
             if isinstance(parsed_savings, list):
-                savings_log = [e for e in parsed_savings if isinstance(e, dict)][:500]
+                savings_log = [_normalize_savings_entry(e) for e in parsed_savings[:500] if isinstance(e, dict)]
         except ValueError:
             pass
 
-    staple_rules: list[dict[str, Any]] | None = None
+    staple_rules: list[dict[str, Any]] = []
     raw_staples = preferences_repo.get_pref("staple_rules_json", "", user_id=uid)
     if raw_staples:
         try:
             parsed_staples = json.loads(raw_staples)
             if isinstance(parsed_staples, list):
-                staple_rules = [s for s in parsed_staples if isinstance(s, dict)][:120]
+                staple_rules = [_normalize_staple_rule(s) for s in parsed_staples[:120] if isinstance(s, dict)]
+        except ValueError:
+            pass
+
+    meal_plan_chat: list[dict[str, Any]] = []
+    raw_chat = preferences_repo.get_pref("meal_plan_chat_json", "", user_id=uid)
+    if raw_chat:
+        try:
+            parsed_chat = json.loads(raw_chat)
+            if isinstance(parsed_chat, list):
+                meal_plan_chat = [_normalize_chat_message(m) for m in parsed_chat[-40:] if isinstance(m, dict)]
         except ValueError:
             pass
 
@@ -676,6 +720,7 @@ def _build_app_state(uid: int) -> dict[str, Any]:
         "activeCookRecipeId": planned[0]["id"] if planned else None,
         "checkedCookSteps": {},
         "mealPlan": serialize_meal_plan_row(offers_repo.get_latest_meal_plan(user_id=uid), week_key=wk),
+        "mealPlanChat": meal_plan_chat,
         "shoppingList": shopping_list,
         "calendarDays": calendar_repo.list_calendar_days(user_id=uid),
         "cookedComponents": calendar_repo.list_cooked_components(user_id=uid),
@@ -687,13 +732,95 @@ def _build_app_state(uid: int) -> dict[str, Any]:
         "preferenceSuggestions": taste_repo.list_pending_suggestions(user_id=uid),
         "equipment": preferences_repo.get_equipment_map(user_id=uid),
         "preferences": preferences_payload,
+        "savingsLog": savings_log,
+        "stapleRules": staple_rules,
         "replanNotice": None,
     }
-    if savings_log is not None:
-        payload["savingsLog"] = savings_log
-    if staple_rules is not None:
-        payload["stapleRules"] = staple_rules
     return payload
+
+
+_VALID_SAVINGS_KINDS = ("offer_discount", "basket_swap", "rescued_food", "home_cooked", "manual_goal")
+
+
+def _normalize_savings_entry(e: dict[str, Any]) -> dict[str, Any]:
+    raw_kind = str(e.get("kind") or "").strip()
+    if raw_kind not in _VALID_SAVINGS_KINDS:
+        legacy_source = str(e.get("source") or "").strip().lower()
+        if "korb" in legacy_source or "basket" in legacy_source:
+            raw_kind = "basket_swap"
+        elif "rett" in legacy_source or "rescu" in legacy_source:
+            raw_kind = "rescued_food"
+        elif "kocht" in legacy_source or "cook" in legacy_source:
+            raw_kind = "home_cooked"
+        elif "angebot" in legacy_source or "rabatt" in legacy_source or "offer" in legacy_source:
+            raw_kind = "offer_discount"
+        else:
+            raw_kind = "manual_goal"
+    out: dict[str, Any] = {
+        "id": str(e.get("id") or "")[:64],
+        "dateIso": str(e.get("dateIso") or "")[:10],
+        "kind": raw_kind,
+        "label": str(e.get("label") or "")[:140],
+        "amountEur": round(max(0.0, min(5000.0, float(e.get("amountEur") or 0.0))), 2),
+        "scope": "private" if e.get("scope") == "private" else "household",
+    }
+    if e.get("store"):
+        out["store"] = str(e.get("store"))[:64]
+    if e.get("note"):
+        out["note"] = str(e.get("note"))[:200]
+    return out
+
+
+def _normalize_staple_rule(s: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "id": str(s.get("id") or "")[:64],
+        "name": str(s.get("name") or "")[:100],
+        "minQuantity": max(1, min(99, int(s.get("minQuantity") or 1))),
+        "defaultAmount": str(s.get("defaultAmount") or "1 Stk.")[:32],
+        "category": str(s.get("category") or "Trocken & Konserven")[:48],
+        "enabled": bool(s.get("enabled", True)),
+    }
+    if s.get("preferredStore"):
+        out["preferredStore"] = str(s.get("preferredStore"))[:64]
+    if s.get("group"):
+        out["group"] = str(s.get("group"))[:40]
+    if "liked" in s and s.get("liked") is not None:
+        out["liked"] = bool(s.get("liked"))
+    if s.get("preferredVariant"):
+        out["preferredVariant"] = str(s.get("preferredVariant"))[:80]
+    if s.get("buyStrategy"):
+        out["buyStrategy"] = str(s.get("buyStrategy"))[:40]
+    if s.get("note"):
+        out["note"] = str(s.get("note"))[:160]
+    return out
+
+
+def _normalize_chat_message(m: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "id": str(m.get("id") or "")[:64],
+        "role": "user" if m.get("role") == "user" else "assistant",
+        "text": str(m.get("text") or "")[:4000],
+        "createdAt": str(m.get("createdAt") or "")[:40],
+    }
+    if isinstance(m.get("followUpChips"), list):
+        out["followUpChips"] = sanitize_string_list(m.get("followUpChips"), max_items=8, max_len=80)
+    if isinstance(m.get("proposedDays"), list):
+        out["proposedDays"] = [d for d in m["proposedDays"][:14] if isinstance(d, dict)]
+    if m.get("proposedSummary"):
+        out["proposedSummary"] = str(m.get("proposedSummary"))[:400]
+    if isinstance(m.get("shoppingSuggestions"), list):
+        out["shoppingSuggestions"] = [
+            {
+                "item": str(it.get("item") or "")[:80],
+                "store": str(it.get("store") or "")[:48],
+                "note": str(it.get("note") or "")[:120],
+            }
+            for it in m["shoppingSuggestions"][:20]
+            if isinstance(it, dict) and it.get("item")
+        ]
+    if m.get("appliedAt"):
+        out["appliedAt"] = str(m.get("appliedAt"))[:40]
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -730,6 +857,20 @@ class ToggleActiveBody(BaseModel):
 
 class ResetPasswordBody(BaseModel):
     newPassword: str
+
+
+class InvitationCreateBody(BaseModel):
+    invitedLabel: str = ""
+    role: str = "member"
+    expiresHours: int = 72
+    maxUses: int = 1
+
+
+class AcceptInviteBody(BaseModel):
+    inviteToken: str
+    username: str
+    password: str
+    displayName: str = ""
 
 
 class InventoryCreateBody(BaseModel):
@@ -983,6 +1124,12 @@ class PreferencesPatchBody(BaseModel):
     strictBudgetEnforcement: bool | None = None
     weeklyRepeatLimit: int | None = None
     offerExclusions: dict[str, Any] | None = None
+    mealPlanChat: list[dict[str, Any]] | None = None
+    mealSlots: list[dict[str, Any]] | None = None
+    workSchedule: dict[str, Any] | None = None
+    storePlaces: dict[str, Any] | None = None
+    offersStaleAfterDays: int | None = None
+    defaultPlanDays: int | None = None
 
 
 class CalendarDayPutBody(BaseModel):
@@ -1063,7 +1210,36 @@ def api_auth_me(request: Request) -> dict[str, Any]:
     needs_setup = not auth_repo.has_any_users()
     token = request.cookies.get(SESSION_COOKIE_NAME, "")
     user = auth_repo.get_user_by_session_token(token) if (token and not needs_setup) else None
-    return {"needsSetup": needs_setup, "user": _public_user_dto(user) if user else None}
+    return {"needsSetup": needs_setup, "inviteOnly": True, "user": _public_user_dto(user) if user else None}
+
+
+@app.get("/api/auth/invite/{invite_token}")
+def api_auth_check_invite(invite_token: str, request: Request) -> dict[str, Any]:
+    _enforce_auth_rate_limit(request)
+    info = auth_repo.validate_invitation(invite_token)
+    if not info:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Einladung ungültig, abgelaufen oder bereits eingelöst.",
+        )
+    return info
+
+
+@app.post("/api/auth/accept-invite")
+def api_auth_accept_invite(body: AcceptInviteBody, request: Request, response: Response) -> dict[str, Any]:
+    _enforce_auth_rate_limit(request)
+    try:
+        user = auth_repo.accept_invitation(
+            body.inviteToken,
+            body.username,
+            body.password,
+            display_name=body.displayName,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    token = auth_repo.create_session(int(user["id"]))
+    _set_session_cookie(response, request, token)
+    return {"user": _public_user_dto(user)}
 
 
 @app.post("/api/auth/setup")
@@ -1167,6 +1343,47 @@ def api_admin_reset_password(
     return {"ok": True}
 
 
+@app.get("/api/admin/invitations")
+def api_admin_list_invitations(admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    return {"invitations": auth_repo.list_invitations(int(admin["id"]))}
+
+
+@app.post("/api/admin/invitations")
+def api_admin_create_invitation(
+    body: InvitationCreateBody,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    try:
+        res = auth_repo.create_invitation(
+            int(admin["id"]),
+            invited_label=body.invitedLabel,
+            role=body.role,
+            expires_hours=body.expiresHours,
+            max_uses=body.maxUses,
+        )
+    except (ValueError, PermissionError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    token = str(res["token"])
+    return {
+        "invitation": res["invitation"],
+        "token": token,
+        "invitePath": f"/?invite={quote(token, safe='')}",
+    }
+
+
+@app.delete("/api/admin/invitations/{invite_id}")
+def api_admin_revoke_invitation(
+    invite_id: str,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, bool]:
+    iid = _parse_id_or_400(invite_id)
+    try:
+        auth_repo.revoke_invitation(int(admin["id"]), iid)
+    except (ValueError, PermissionError) as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return {"ok": True}
+
+
 # ---------------------------------------------------------------------------
 # Bootstrap State, Queue & Authenticated Media
 # ---------------------------------------------------------------------------
@@ -1252,20 +1469,21 @@ def api_get_media(path: str = Query(..., min_length=1, max_length=300), user: di
 
 
 @app.get("/api/system/status")
-async def api_system_status(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
-    uid = int(user["id"])
+async def api_system_status(admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
     ollama = await run_in_threadpool(fetch_ollama_health)
     usage = shutil.disk_usage(config.BASE_DIR)
     ram_avail = get_available_ram_mb()
-    power = load_planning_profiles(uid)["llmPowerProfile"]
-    dual_enabled = bool(power.get("dualLlmEnabled", False))
-    ram_min_mb = int(power.get("ramMinFreeMb") or config.DEFAULT_RAM_MIN_FREE_MB)
-    ram_model = str(power.get("ramModel") or config.get_default_ram_model())
+    ram_total = get_total_ram_mb()
+    llm_cfg = config.get_server_llm_profile()
+    dual_enabled = bool(llm_cfg["dualLlmEnabled"])
+    ram_min_mb = int(llm_cfg["ramMinFreeMb"])
+    ram_model = str(llm_cfg["ramModel"])
     return {
         "ollamaReachable": bool(ollama.get("reachable")),
         "models": list(ollama.get("models") or []),
         "runningModels": list(ollama.get("running") or []),
         "ramAvailableMb": ram_avail,
+        "ramTotalMb": ram_total,
         "diskFreeGb": round(usage.free / (1024**3), 1),
         "dualLlm": {
             "enabled": dual_enabled,
@@ -1276,8 +1494,8 @@ async def api_system_status(user: dict[str, Any] = Depends(require_user)) -> dic
         },
         "queue": sanitize_queue_status(
             get_llm_queue_status(),
-            viewer_username=str(user["username"]),
-            is_admin=user.get("role") == "admin",
+            viewer_username=str(admin["username"]),
+            is_admin=True,
         ),
     }
 
@@ -2287,6 +2505,7 @@ def _resolve_offer_fetch_params(body: OfferFetchBody, uid: int) -> dict[str, Any
         "custom_store_configs": custom_map,
         "use_llm_refiner": (not is_bulk) and len(target_stores) == 1,
         "bulk_mode": is_bulk,
+        "user_id": uid,
     }
 
 
@@ -2699,12 +2918,34 @@ def api_expense_delete(expense_id: str, user: dict[str, Any] = Depends(require_u
     return {"ok": True}
 
 
+@app.delete("/api/receipts/purge")
+def api_receipts_purge(
+    older_than_days: int = Query(90, ge=1, le=3650),
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    uid = int(user["id"])
+    cutoff = (date.today() - timedelta(days=int(older_than_days))).isoformat()
+    removed = budget_repo.purge_old_receipts(cutoff, user_id=uid)
+    if removed:
+        _notify_user_state_changed(uid, "budget")
+    return {"ok": True, "removed": removed}
+
+
 @app.delete("/api/receipts/{receipt_id}")
 def api_receipt_delete(receipt_id: str, user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
     uid = int(user["id"])
     budget_repo.delete_receipt(_parse_id_or_400(receipt_id), user_id=uid)
     _notify_user_state_changed(uid, "budget")
     return {"ok": True}
+
+
+@app.delete("/api/cooked-recipes")
+def api_cooked_recipes_clear(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    uid = int(user["id"])
+    removed = budget_repo.clear_cooked_recipes(user_id=uid)
+    if removed:
+        _notify_user_state_changed(uid, "cooking")
+    return {"ok": True, "removed": removed}
 
 
 # ---------------------------------------------------------------------------
@@ -2812,10 +3053,11 @@ def api_preferences_patch(body: PreferencesPatchBody, user: dict[str, Any] = Dep
         nearby_now = preferences_repo.get_pref("nearby_areas", config.DEFAULT_NEARBY_AREAS, user_id=uid)
         aldi_now = preferences_repo.get_pref("aldi_region", detect_aldi_region(plz_now), user_id=uid)
         preferences_repo.set_pref("location_hint", format_location_hint(plz_now, city_now, nearby_now, aldi_now), user_id=uid)
-    if body.recipeModel is not None:
-        preferences_repo.set_pref("recipe_model", config.ensure_ollama_prefix(body.recipeModel), user_id=uid)
-    if body.visionModel is not None:
-        preferences_repo.set_pref("vision_model", config.ensure_ollama_prefix(body.visionModel), user_id=uid)
+    if body.recipeModel is not None or body.visionModel is not None or body.llmPowerProfile is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Lokale KI-Modelle und Systemparameter werden zentral mit sicheren Standardwerten verwaltet.",
+        )
     if body.cookingRhythm is not None and body.cookingRhythm.strip() in VALID_COOKING_RHYTHMS:
         preferences_repo.set_pref("cooking_rhythm", body.cookingRhythm.strip(), user_id=uid)
     if body.containers is not None:
@@ -2847,9 +3089,6 @@ def api_preferences_patch(body: PreferencesPatchBody, user: dict[str, Any] = Dep
     if body.customBudgetCategories is not None:
         cleaned_bud_cats = sanitize_string_list(body.customBudgetCategories, max_items=30, max_len=48)
         preferences_repo.set_pref("custom_budget_categories", json.dumps(cleaned_bud_cats, ensure_ascii=False), user_id=uid)
-    if body.llmPowerProfile is not None:
-        clean_power = sanitize_llm_power_profile(body.llmPowerProfile)
-        preferences_repo.set_pref("llm_power_profile_json", json.dumps(clean_power, ensure_ascii=False), user_id=uid)
     if body.theme is not None and body.theme.strip() in ("bordeaux", "midnight", "forest", "light"):
         preferences_repo.set_pref("ui_theme", body.theme.strip(), user_id=uid)
     if body.onboardingCompleted is not None:
@@ -2911,38 +3150,45 @@ def api_preferences_patch(body: PreferencesPatchBody, user: dict[str, Any] = Dep
         }
         preferences_repo.set_pref("expiry_notifications_json", json.dumps(clean_notif, ensure_ascii=False), user_id=uid)
     if body.savingsLog is not None:
-        clean_savings = [
-            {
-                "id": str(e.get("id") or "")[:64],
-                "dateIso": str(e.get("dateIso") or "")[:10],
-                "source": str(e.get("source") or "Manuell")[:32],
-                "label": str(e.get("label") or "")[:120],
-                "amountEur": round(max(0.0, min(5000.0, float(e.get("amountEur") or 0.0))), 2),
-                "store": str(e.get("store") or "")[:64],
-                "scope": "private" if e.get("scope") == "private" else "household",
-            }
-            for e in body.savingsLog[:500]
-            if isinstance(e, dict)
-        ]
+        clean_savings = [_normalize_savings_entry(e) for e in body.savingsLog[:500] if isinstance(e, dict)]
         encoded_savings = json.dumps(clean_savings, ensure_ascii=False)
         if len(encoded_savings.encode("utf-8")) <= 131072:
             preferences_repo.set_pref("savings_log_json", encoded_savings, user_id=uid)
     if body.stapleRules is not None:
-        clean_staples = [
-            {
-                "id": str(s.get("id") or "")[:64],
-                "name": str(s.get("name") or "")[:100],
-                "minQuantity": max(1, min(99, int(s.get("minQuantity") or 1))),
-                "preferredStore": str(s.get("preferredStore") or "")[:64],
-                "category": str(s.get("category") or "Trocken & Konserven")[:48],
-                "enabled": bool(s.get("enabled", True)),
-            }
-            for s in body.stapleRules[:120]
-            if isinstance(s, dict)
-        ]
+        clean_staples = [_normalize_staple_rule(s) for s in body.stapleRules[:120] if isinstance(s, dict)]
         encoded_staples = json.dumps(clean_staples, ensure_ascii=False)
         if len(encoded_staples.encode("utf-8")) <= 65536:
             preferences_repo.set_pref("staple_rules_json", encoded_staples, user_id=uid)
+    if body.mealPlanChat is not None:
+        clean_chat = [_normalize_chat_message(m) for m in body.mealPlanChat[-40:] if isinstance(m, dict)]
+        encoded_chat = json.dumps(clean_chat, ensure_ascii=False)
+        if len(encoded_chat.encode("utf-8")) <= 131072:
+            preferences_repo.set_pref("meal_plan_chat_json", encoded_chat, user_id=uid)
+    if body.mealSlots is not None:
+        clean_slots = [s for s in body.mealSlots[:12] if isinstance(s, dict)]
+        encoded_slots = json.dumps(clean_slots, ensure_ascii=False)
+        if len(encoded_slots.encode("utf-8")) <= 16384:
+            preferences_repo.set_pref("meal_slots_json", encoded_slots, user_id=uid)
+    if body.workSchedule is not None and isinstance(body.workSchedule, dict):
+        encoded_ws = json.dumps(body.workSchedule, ensure_ascii=False)
+        if len(encoded_ws.encode("utf-8")) <= 16384:
+            preferences_repo.set_pref("work_schedule_json", encoded_ws, user_id=uid)
+    if body.storePlaces is not None and isinstance(body.storePlaces, dict):
+        encoded_sp = json.dumps(body.storePlaces, ensure_ascii=False)
+        if len(encoded_sp.encode("utf-8")) <= 32768:
+            preferences_repo.set_pref("store_places_json", encoded_sp, user_id=uid)
+    if body.offersStaleAfterDays is not None:
+        preferences_repo.set_pref(
+            "offers_stale_after_days",
+            str(max(1, min(30, int(body.offersStaleAfterDays)))),
+            user_id=uid,
+        )
+    if body.defaultPlanDays is not None:
+        preferences_repo.set_pref(
+            "default_plan_days",
+            str(max(1, min(14, int(body.defaultPlanDays)))),
+            user_id=uid,
+        )
     if body.inventoryView is not None:
         preferences_repo.set_pref("inventory_view", inventory_view_to_db(body.inventoryView), user_id=uid)
     _notify_user_state_changed(uid, "preferences")

@@ -52,6 +52,7 @@ def _is_ambiguous_offer(item: dict[str, Any]) -> bool:
 def refine_offers(
     raw_offers: list[dict[str, Any]],
     *,
+    user_id: int = 1,
     include_snacks: bool = False,
     include_non_food: bool = True,
     use_llm: bool = True,
@@ -143,26 +144,17 @@ def refine_offers(
 
     ambiguous_indices = [idx for idx, it in enumerate(deduped) if _is_ambiguous_offer(it)][:max_refine]
     if use_llm and ambiguous_indices:
-        from config import get_default_ram_model, get_default_recipe_model
-        from db import preferences_repo
+        from config import (
+            get_default_recipe_model,
+            get_server_llm_profile,
+        )
         from services.llm_queue import resolve_dual_llm_route
         from services.local_llm import ollama_chat_json
 
-        dual_enabled = (os.getenv("SPARKUECHE_DUAL_LLM") or "").strip().lower() in ("1", "true", "yes")
-        ram_model = get_default_ram_model()
-        ram_min_free_mb = 4096
-        try:
-            raw_power = preferences_repo.get_pref("llm_power_profile_json", "", user_id=1)
-            if raw_power:
-                parsed_power = json.loads(raw_power)
-                if isinstance(parsed_power, dict):
-                    dual_enabled = bool(parsed_power.get("dualLlmEnabled", dual_enabled))
-                    if parsed_power.get("ramModel"):
-                        ram_model = str(parsed_power["ramModel"]).strip()
-                    if parsed_power.get("ramMinFreeMb"):
-                        ram_min_free_mb = int(parsed_power["ramMinFreeMb"])
-        except Exception:
-            pass
+        server_llm = get_server_llm_profile()
+        dual_enabled = bool(server_llm.get("dualLlmEnabled"))
+        ram_model = str(server_llm.get("ramModel") or "ollama/qwen3:4b")
+        ram_min_free_mb = int(server_llm.get("ramMinFreeMb") or 6144)
 
         route = resolve_dual_llm_route(
             "refine",

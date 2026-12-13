@@ -3288,11 +3288,16 @@ function stripInlineBase64Url(url: string | undefined): string | undefined {
 }
 
 /**
- * Reduziert den im Browser abgelegten Offline-Snapshot im Server-Modus auf ein Minimum:
+ * Reduziert den im Browser abgelegten Offline-Snapshot auf ein Minimum:
  * entfernt inline Base64-Fotos (Server hält Medien unter /api/media), kürzt historische Arrays
- * und verhindert unnötigen Speicherverbrauch auf Handy und Desktop.
+ * und lagert mit `serverSlim: true` reine Verlaufs-/Angebotslisten komplett auf den Server aus,
+ * während Vorrat, Einkaufsliste, aktueller Wochenplan und Präferenzen offline bereit bleiben.
  */
-export function compactStateForDeviceCache(state: AppState): AppState {
+export function compactStateForDeviceCache(
+  state: AppState,
+  options: { serverSlim?: boolean } = {}
+): AppState {
+  const serverSlim = Boolean(options.serverSlim);
   const compactRecipes = (list: AppState['cookedRecipes']) =>
     (list ?? []).slice(0, 12).map((entry) => ({
       ...entry,
@@ -3302,10 +3307,12 @@ export function compactStateForDeviceCache(state: AppState): AppState {
       },
     }));
 
-  const compactOffers = (state.offers ?? []).slice(0, 120).map((offer) => ({
-    ...offer,
-    imageUrl: stripInlineBase64Url(offer.imageUrl),
-  }));
+  const compactOffers = serverSlim
+    ? []
+    : (state.offers ?? []).slice(0, 120).map((offer) => ({
+        ...offer,
+        imageUrl: stripInlineBase64Url(offer.imageUrl),
+      }));
 
   return {
     ...state,
@@ -3313,16 +3320,51 @@ export function compactStateForDeviceCache(state: AppState): AppState {
       ...item,
       customImageDataUrl: stripInlineBase64Url(item.customImageDataUrl),
     })),
-    inbox: (state.inbox ?? []).slice(0, 15).map((entry) => ({
-      ...entry,
-      imageDataUrl: stripInlineBase64Url(entry.imageDataUrl),
-    })),
+    inbox: serverSlim
+      ? []
+      : (state.inbox ?? []).slice(0, 15).map((entry) => ({
+          ...entry,
+          previewDataUrl: stripInlineBase64Url(entry.previewDataUrl),
+        })),
     offers: compactOffers,
-    receipts: (state.receipts ?? []).slice(0, 15),
-    cookedRecipes: compactRecipes(state.cookedRecipes),
-    expenses: (state.expenses ?? []).slice(0, 120),
-    savingsLog: (state.savingsLog ?? []).slice(0, 120),
-    chatMessages: (state.chatMessages ?? []).slice(-10),
+    receipts: serverSlim ? [] : (state.receipts ?? []).slice(0, 15),
+    cookedRecipes: serverSlim ? [] : compactRecipes(state.cookedRecipes),
+    expenses: serverSlim ? [] : (state.expenses ?? []).slice(0, 120),
+    savingsLog: serverSlim ? [] : (state.savingsLog ?? []).slice(0, 120),
+    mealPlanChat: serverSlim ? [] : (state.mealPlanChat ?? []).slice(-10),
+  };
+}
+
+const PURGEABLE_CACHE_KEYS = [
+  'sparkueche_server_snapshot_v1',
+  'sparkueche_local_catalog_v1',
+  'sparkueche_lazy_photo_hits_v2',
+  'sparkueche_lazy_photo_hits_v1',
+  'sparkueche_mobile_session_v1',
+  'sparkueche_ui_session_v1',
+] as const;
+
+export function clearDeviceCaches(): { removedKeys: number; freedKb: number } {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return { removedKeys: 0, freedKb: 0 };
+  }
+  let removedKeys = 0;
+  let freedBytes = 0;
+  try {
+    for (const key of PURGEABLE_CACHE_KEYS) {
+      const val = window.localStorage.getItem(key);
+      if (val !== null) {
+        freedBytes += (key.length + val.length) * 2;
+        window.localStorage.removeItem(key);
+        removedKeys += 1;
+      }
+    }
+  } catch {
+    // Ignore storage restriction errors
+  }
+  return {
+    removedKeys,
+    freedKb: Math.round((freedBytes / 1024) * 10) / 10,
   };
 }
 
@@ -3346,7 +3388,7 @@ export function measureDeviceStorageKb(): {
       const val = window.localStorage.getItem(key) ?? '';
       const bytes = (key.length + val.length) * 2;
       totalBytes += bytes;
-      if (key.includes('snapshot') || key.includes('storage')) snapshotBytes += bytes;
+      if (key.includes('snapshot') || key.includes('state_v1') || key.includes('storage')) snapshotBytes += bytes;
       else if (key.includes('queue')) queueBytes += bytes;
       else if (key.includes('photo') || key.includes('catalog')) imageCacheBytes += bytes;
     }
@@ -3361,5 +3403,6 @@ export function measureDeviceStorageKb(): {
     imageCacheKb: toKb(imageCacheBytes),
   };
 }
+
 
 

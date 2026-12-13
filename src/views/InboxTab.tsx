@@ -95,7 +95,6 @@ interface InboxTabProps {
   todayIso?: string;
   onDiscardScan: (id: string) => void;
   onSwitchToMobile?: () => void;
-  visionModel: string;
   display?: DisplayPreferences;
   onChangeDisplay?: (next: DisplayPreferences) => void;
 }
@@ -109,7 +108,6 @@ export const InboxTab: React.FC<InboxTabProps> = ({
   todayIso = new Date().toISOString().slice(0, 10),
   onDiscardScan,
   onSwitchToMobile,
-  visionModel,
   display = DEFAULT_DISPLAY_PREFERENCES,
   onChangeDisplay,
 }) => {
@@ -237,7 +235,7 @@ export const InboxTab: React.FC<InboxTabProps> = ({
               Ob <span className="text-[#F5EFF3]">Kassenbon</span> (inkl. Kontrastverstärkung für blaue Edeka-/Netto-Bons),{' '}
               <span className="text-[#F5EFF3]">Vorrat &amp; Kühlschrank</span>,{' '}
               <span className="text-[#F5EFF3]">Prospekt</span> oder <span className="text-[#F5EFF3]">Barcode</span>:
-              SparKüche erkennt den Typ automatisch (<span className="text-[#F5EFF3]">{visionModel}</span>) und legt alles hier zur Kontrolle ab.
+              SparKüche erkennt den Typ automatisch und legt alles hier zur Kontrolle ab.
             </p>
           </div>
         </div>

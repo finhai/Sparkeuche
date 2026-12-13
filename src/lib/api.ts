@@ -12,6 +12,7 @@ import type {
   ExpenseEntry,
   InventoryItem,
   MealPlan,
+  MealPlanChatMessage,
   OfferFetchReport,
   OfferProbeResult,
   PhotoCandidateSource,
@@ -40,7 +41,32 @@ export interface AuthUser {
 
 export interface AuthMeResponse {
   needsSetup: boolean;
+  inviteOnly?: boolean;
   user: AuthUser | null;
+}
+
+export interface InvitationInfo {
+  valid: boolean;
+  invitedLabel: string;
+  role: 'admin' | 'member';
+  expiresAt: string;
+  remainingUses: number;
+}
+
+export interface InvitationRecord {
+  id: number;
+  codeHint: string;
+  invitedLabel: string;
+  role: 'admin' | 'member';
+  createdBy: string;
+  createdAt: string;
+  expiresAt: string;
+  maxUses: number;
+  usesCount: number;
+  revoked: boolean;
+  status: 'active' | 'used' | 'expired' | 'revoked';
+  usedBy: string;
+  usedAt: string;
 }
 
 export interface QueueResponse {
@@ -69,6 +95,7 @@ export interface SystemStatusResponse {
   models: string[];
   runningModels: string[];
   ramAvailableMb: number | null;
+  ramTotalMb?: number | null;
   diskFreeGb: number;
   queue: QueueResponse;
   dualLlm?: DualLlmStatus;
@@ -208,6 +235,39 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ newPassword }),
     }),
+  checkInvite: (inviteToken: string) =>
+    requestJson<InvitationInfo>(`/api/auth/invite/${encodeURIComponent(inviteToken.trim())}`),
+  acceptInvite: (payload: {
+    inviteToken: string;
+    username: string;
+    password: string;
+    displayName?: string;
+  }) =>
+    requestJson<{ user: AuthUser }>('/api/auth/accept-invite', {
+      method: 'POST',
+      body: JSON.stringify({
+        inviteToken: payload.inviteToken.trim(),
+        username: payload.username,
+        password: payload.password,
+        displayName: payload.displayName || '',
+      }),
+    }),
+  listInvitations: () => requestJson<{ invitations: InvitationRecord[] }>('/api/admin/invitations'),
+  createInvitation: (payload: {
+    invitedLabel?: string;
+    role?: 'admin' | 'member';
+    expiresHours?: number;
+    maxUses?: number;
+  }) =>
+    requestJson<{ invitation: InvitationRecord; token: string; invitePath: string }>(
+      '/api/admin/invitations',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+  revokeInvitation: (inviteId: number) =>
+    requestJson<{ ok: boolean }>(`/api/admin/invitations/${inviteId}`, { method: 'DELETE' }),
 
   // State, Queue & System
   getState: () => requestJson<AppState>('/api/state'),
@@ -778,6 +838,13 @@ export const api = {
     requestJson<{ ok: boolean }>(`/api/expenses/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   deleteReceipt: (id: string) =>
     requestJson<{ ok: boolean }>(`/api/receipts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  purgeOldReceipts: (olderThanDays: number) =>
+    requestJson<{ ok: boolean; removed: number }>(
+      `/api/receipts/purge?older_than_days=${encodeURIComponent(String(olderThanDays))}`,
+      { method: 'DELETE' }
+    ),
+  clearCookedHistory: () =>
+    requestJson<{ ok: boolean; removed: number }>('/api/cooked-recipes', { method: 'DELETE' }),
 
   // Preferences, Equipment & Exclusions
   patchPreferences: (
@@ -785,6 +852,7 @@ export const api = {
       inventoryView?: 'photos' | 'compact' | 'table';
       savingsLog?: SavingsEntry[];
       stapleRules?: StapleRule[];
+      mealPlanChat?: MealPlanChatMessage[];
     }
   ) =>
     requestJson<{ ok: boolean }>('/api/preferences', {

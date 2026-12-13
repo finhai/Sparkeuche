@@ -1046,8 +1046,8 @@ export interface UserPreferences {
   includeSnacksInOffers: boolean;
   includeNonFoodInOffers: boolean;
   offerExclusions?: OfferExclusionPreferences;
-  recipeModel: string;
-  visionModel: string;
+  recipeModel?: string;
+  visionModel?: string;
   display?: DisplayPreferences;
   mealSlots?: MealSlotConfig[];
   workSchedule?: WorkScheduleConfig;

@@ -3,7 +3,7 @@
 Lebende Projekt-Roadmap für **SparKüche** (100 % lokale Küchen-, Vorrats-, Angebots-, Wochenplan- und strikt monatsisolierte Budget-App).
 Fortschritt wird direkt per Checkbox gepflegt und bei jedem Release aktualisiert.
 
-> **Aktueller Stand:** **Phase 3.9 (`v2.8`) & Phase 3.10 (`v2.9`) 100 % abgeschlossen** (inkl. automatischer MHD-Vorschläge nach Verpackungsart, Sammel-Verbrauch für Mehrpersonen-Portionen und separaten deutschen Benutzerhandbüchern für PC & Handy) — nächster Schritt ist Phase 4 (`v2.3`: nur noch *Dual-LLM-RAM/VRAM-Betrieb* offen) sowie Phase 5 (`v3.0` Multi-Tenant-SaaS).
+> **Aktueller Stand:** **Phase 0–3 bereinigt & Phase 4 (Sicherer Betrieb, Dual-LLM RAM/VRAM-Offload mit zentralen Server-Defaults & Invite-Only-Zugang) abgeschlossen** — sämtliche Benutzerkontodaten liegen vollständig auf dem Server, Endgeräte arbeiten speicherarm als Thin Client, Legacy-Streamlit-Reste wurden vollständig entfernt, Backups werden per Restore-Integritätsprüfung verifiziert, LLM-/RAM-Offload-Einstellungen sind sicher serverseitig gesperrt, und neue Konten bzw. Cloud-Sync-Haushalte sind ausschließlich auf persönliche Einladung möglich. Nächster Ausbauschritt ist Phase 5 (`v3.0` Multi-Tenant-SaaS).
 
 ---
 
@@ -18,8 +18,8 @@ Fortschritt wird direkt per Checkbox gepflegt und bei jedem Release aktualisiert
 - [x] SearXNG lokal (`127.0.0.1:8080`) mit `512m` RAM-Limit und `html`/`json`-Format aktiv
 - [x] NVIDIA Persistence Mode für GTX 1070 Ti aktiviert
 - [x] Saubere `.env` (`0600`) ohne Cloud-Schlüssel + Pre-Commit-Hook (`.githooks/pre-commit`)
-- [ ] Automatisches Backup einmal manuell testen und Wiederherstellung verifizieren
-- [ ] Altes Verzeichnis (`/home/faule/Sparkueche_old_20261211`) & alte Rollback-Reste nach erfolgreicher Prüfung entfernen
+- [x] Automatisches Backup einmal manuell testen und Wiederherstellung verifizieren (`scripts/backup_db.py --verify` / `--restore-to` mit `PRAGMA integrity_check` & Tabellenprüfung)
+- [ ] Altes Verzeichnis (`/home/faule/Sparkueche_old_20261211`) & alte Rollback-Reste auf dem Host manuell prüfen und entfernen
 - [ ] Neues, sauberes privates GitHub-Repository anlegen und `v2.0` pushen
 
 ---
@@ -36,7 +36,7 @@ Fortschritt wird direkt per Checkbox gepflegt und bei jedem Release aktualisiert
 - [x] Kontoverwaltung direkt in **7. Einstellungen** (Passwort ändern für alle, Haushaltskonten anlegen/deaktivieren/zurücksetzen für Admins)
 - [x] Live-Status der lokalen Ollama-Warteschlange & Systemübersicht (Modelle, freier RAM, freier Speicher)
 - [x] Live-Upgrade auf `sparkueche.local` eingespielt (`ruff`: 0 Fehler, `pytest`: 25/25, `/api/health` OK)
-- [ ] Legacy-Streamlit-Datei (`app.py`) nach stabiler Testphase aus dem Hauptpfad entfernen
+- [x] Legacy-Streamlit-Datei (`app.py`, `.streamlit/`, `ui/`, `patch_streamlit_pwa.py`) vollständig entfernt
 
 ---
 
@@ -147,14 +147,36 @@ Fortschritt wird direkt per Checkbox gepflegt und bei jedem Release aktualisiert
 
 ---
 
-## Phase 4 — Sicherer Fernzugriff & Wartungskomfort (`v2.3`)
+## Phase 3.11 — Server-First Thin Client & Minimaler Gerätespeicher (Abschluss Phase 3, `v2.10`)
+
+- [x] **Vollständige Kontodaten-Auslagerung auf den Server**: `stapleRules`, `savingsLog`, `mealPlanChat`, `mealSlots`, `workSchedule`, `storePlaces`, `offersStaleAfterDays`, `defaultPlanDays` sowie Bereinigung alter Bons (`DELETE /api/receipts/purge`) und der Kochhistorie (`DELETE /api/cooked-recipes`) laufen direkt über das Benutzerkonto in SQLite/Cloud statt über wachsende lokale Browser-Speicher
+- [x] **Minimaler Gerätespeicher (`lowDeviceStorage`, Standard aktiv)**: Browser & Handys entfernen Inline-Base64-Bilder aus Offline-Snapshots (`compactStateForDeviceCache({ serverSlim: true })`), laden produktive Fotos über `/api/media` bzw. Studio-Assets und belassen bei aktiver Server-/Cloud-Verbindung Angebots-, Rezept-, Bon- und Chat-Verläufe ausschließlich auf dem Server
+- [x] **Flüchtige RAM-Caches für Katalog & Lazy-Foto-Funde**: Produktkatalog- und Bildsuch-Caches schreiben im Server-First-Modus nicht mehr in `localStorage`, sondern arbeiten rein im Arbeitsspeicher
+- [x] **Transparenz & 1-Klick-Cache-Reset**: Live-Speichermessung (`measureDeviceStorageKb`: Gesamt, Snapshot, Queue, Bildcache) sowie 1-Klick *„Geräte-Cache leeren“* direkt in **Einstellungen → Datenschutz & Historie** und in den mobilen Einstellungen (`MobileView`)
+
+---
+
+## Phase 4 — Sicherer Fernzugriff & Wartungskomfort (`v2.4`)
 
 - [x] Kurzanleitung & Setup-Vorlage für **WireGuard oder Tailscale** direkt in **7. Einstellungen** (sicherer Zugriff unterwegs im Supermarkt, ohne öffentliche Ports am Router zu öffnen)
 - [x] **Backup-Download & SHA-256-Integritätsprüfung** direkt in **7. Einstellungen** (inkl. Anzeige des letzten Backup-Laufs & Prüfsummen-Verifikation)
 - [x] **Automatisiertes Update- & Migrations-Skript** mit Vorab-WAL-Backup, automatischer Node-Installation (`--no-package-lock --legacy-peer-deps`), Frontend-Build (`npm run build:server`), Prüflauf (`ruff` + `pytest`), SQLite-Backup-Schutz (`*.db*` / `*.bak-*`) und `deploy_server.sh` (`scripts/migrate_to_local_server.sh`, `sparkueche/scripts/update_server.sh` & `MIGRATION.md`)
 - [x] Konfigurierbare **Ablauf- & Auftau-Benachrichtigungen** (lokale Browser-Push-Benachrichtigungen mit Vorlaufzeit & Test-Versand in **7. Einstellungen** & mobil unter **Mehr**)
 - [x] **Systemgesteuerte FIFO-LLM-Warteschlange & automatische Produktfoto-Zuordnung** (volle lokale LLM-Leistung ohne manuelle Budget-/Thread-Regler sowie automatische Foto-Auswahl über 78 Studio-Fotos, Katalog & OpenFoodFacts DE)
-- [ ] Optionaler **Dual-LLM-RAM/VRAM-Betrieb** (kleines RAM-Modell parallel für schnelle Kategorisierung/JSON-Bereinigung, VRAM für Vision & Rezepte — strikt konfigurierbar nach freiem Arbeitsspeicher)
+- [x] **Dual-LLM-RAM/VRAM-Betrieb (`num_gpu=0` Parallel-Lane) mit sicheren Server-Defaults**: Leichtgewichtige Aufgaben (Angebots-Kategorisierung/JSON-Refinement und Koch-Rückfragen) laufen bei ausreichend freiem Arbeitsspeicher (Mindest-RAM-Reserve ≥ `4096 MB`, Standard `6144 MB`, reine Loopback-Bindung) parallel zur GPU-FIFO-Queue — zentral vom Server gesteuert ohne Endnutzer-Zugriff auf Modell- oder Offload-Einstellungen
+- [x] **Einladungspflichtiger Zugang (Invite-Only)**: Keine öffentliche Registrierung; neue Haushaltsmitglieder erhalten zeitlich begrenzte, atomar einlösbare Einladungslinks (`/?invite=...`, Admin-Verwaltung in Einstellungen) bzw. im Cloud-Sync nur durch expliziten Kopplungscode des Host-Admins
+
+---
+
+## Redefinition: Was eine vollständige Software ausmacht (Komplett-Architektur)
+
+Eine „vollständige“ SparKüche-Software bedeutet nicht nur einzelne Features, sondern ein durchgängiges Produktionssystem über fünf verbindliche Säulen:
+
+1. **Server-First Datensouveränität & minimaler Gerätespeicher**: Jedes Endgerät (Desktop-Browser, Handy-PWA) ist ein entbehrlicher Thin Client. 100 % der Kontodaten (Vorräte, Verläufe, Bons, Chat, Präferenzen, Medien unter `/api/media`) gehören dem Backend; auf dem Gerät verbleiben nur ein schlanker Offline-Notkern und ausstehende Supermarkt-Schreibaktionen ohne Medien-Bloat.
+2. **Hybride KI-Pipeline mit Hardwareschutz (VRAM + RAM Parallelbetrieb)**: Schwere Vision-/Planungs-Prompts werden seriell per FIFO auf der GPU ausgeführt; schnelle Text-/Refiner-Aufgaben weichen automatisch in freien System-RAM (`num_gpu=0`) aus, solange definierte RAM-Reserven eingehalten werden — mit Live-Status, ETA und Abbruchmöglichkeit.
+3. **Echte Desktop-/Mobil-Parität & Offline-Resilienz**: Alle 9 Funktionsbereiche, KI-Assistenten, Grundpreis-Vergleiche, Batch-Kalender und Einstellungen sind mobil wie am Desktop vollwertig nutzbar, gekoppelt über Echtzeit-Sync (`SSE` / Cloud-Group) und eine konfliktsichere Offline-Schreibwarteschlange.
+4. **Harte Sicherheit, Isolation & Wiederherstellbarkeit**: Kryptografische Sessions (`scrypt` + `HttpOnly`-Cookies), strikte Benutzer- und Pfad-Eingrenzung auf jeder API-Route, datensparsame Maskierungs- und Bereinigungswerkzeuge sowie verifizierte Backups (SQLite-WAL + SHA-256 + Update-Rollbacks).
+5. **Automatisierte Qualitäts- & Test-Gates**: Jede Änderung an Domänenlogik, API-Verträgen oder UI muss durch TypeScript-Build (`tsc` + `vite build`), Frontend-Unit-Tests (`node --test`) sowie Python-Backend-, Queue- und Isolations-Tests (`pytest` + `ruff`) verifiziert sein.
 
 ---
 
@@ -165,7 +187,7 @@ Pfad zur sicheren, öffentlichen Bereitstellung für viele unabhängige Nutzerin
 ### 5.1 Zugriff, Konten & Mandantenfähigkeit
 - [ ] Öffentliche Domain mit automatischem **Let's Encrypt TLS**, HSTS und striktem CSP-Header
 - [ ] **E-Mail-Verifizierung & Passwort-Zurücksetzen** mit zeitlich begrenzten Einmal-Tokens (nur gehasht gespeichert)
-- [ ] **Einladungscodes / Warteliste / Registrierungs-Schalter** (Admin-gesteuert, um Wachstum an verfügbare GPU-Kapazität anzupassen)
+- [x] **Einladungscodes / Invite-Only-Modus** (Admin-gesteuert mit Ablaufdatum & Nutzungslimit, ohne öffentliche Registrierung)
 - [ ] Sauberes **Haushalts-/Workspace-Datenmodell** (`tenants` / `households`, Rollen `owner`, `admin`, `member`, Einladungslinks)
 - [ ] Optionales **2FA (TOTP / Authenticator-App)** für Konten, insbesondere Admins
 - [ ] **DSGVO-Basisfunktionen**: vollständiger Datenexport (JSON/ZIP) und sichere Kontolöschung inkl. aller Medien

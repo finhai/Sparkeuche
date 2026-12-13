@@ -202,6 +202,18 @@ def delete_receipt(receipt_id: int, *, user_id: int = 1, db_path: str | Path | N
         conn.execute("DELETE FROM receipts WHERE id = ? AND user_id = ?", (int(receipt_id), int(user_id)))
 
 
+def purge_old_receipts(cutoff_iso: str, *, user_id: int = 1, db_path: str | Path | None = None) -> int:
+    cutoff = (cutoff_iso or "").strip()[:10]
+    if not cutoff:
+        return 0
+    with get_connection(db_path) as conn:
+        cur = conn.execute(
+            "DELETE FROM receipts WHERE user_id = ? AND scanned_at < ?",
+            (int(user_id), cutoff),
+        )
+        return max(0, int(cur.rowcount or 0))
+
+
 def save_planned_recipe(
     recipe: dict[str, Any],
     *,
@@ -291,6 +303,12 @@ def list_cooked_recipes(*, user_id: int = 1, limit: int = 50, db_path: str | Pat
     return [dict(r) for r in rows]
 
 
+def clear_cooked_recipes(*, user_id: int = 1, db_path: str | Path | None = None) -> int:
+    with get_connection(db_path) as conn:
+        cur = conn.execute("DELETE FROM cooked_recipes WHERE user_id = ?", (int(user_id),))
+        return max(0, int(cur.rowcount or 0))
+
+
 def list_excluded_items(*, user_id: int = 1, db_path: str | Path | None = None) -> list[dict[str, Any]]:
     with get_connection(db_path) as conn:
         rows = conn.execute(
@@ -348,7 +366,7 @@ def reset_user_history_keep_inventory(
     if clear_taste:
         user_tables.extend(["preference_signals", "preference_suggestions"])
 
-    pref_keys = ["savings_log_json", "checked_cook_steps"]
+    pref_keys = ["savings_log_json", "checked_cook_steps", "meal_plan_chat_json"]
     if clear_taste:
         pref_keys.append("taste_dismissed_keys")
     if clear_offers:

@@ -10,9 +10,10 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import config
 from db import auth_repo, budget_repo, inbox_repo, inventory_repo, offers_repo, preferences_repo
 from db.connection import get_connection, init_db, reset_schema_cache
-from scripts.backup_db import run_backup
+from scripts.backup_db import run_backup, verify_backup_restore
 from services.llm_queue import acquire_llm_slot, reset_queue_state_for_tests
 from services.net_safety import is_confined_data_image_path
 
@@ -269,3 +270,116 @@ def test_llm_queue_per_user_cap() -> None:
         else:
             os.environ["SPARKUECHE_LLM_COOLDOWN_S"] = old_cd
         reset_queue_state_for_tests()
+
+
+def test_server_first_purge_cooked_clear_and_chat_reset() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        db = _fresh_db(Path(td))
+        u1 = auth_repo.create_initial_admin("alice", "AlicePasswort123!", db_path=db)["id"]
+        u2 = auth_repo.create_user(u1, "bob", "BobPasswort123!", db_path=db)["id"]
+
+        budget_repo.archive_receipt("Penny", [{"name": "Hafer", "price": 0.99}], user_id=u1, scanned_at="2026-01-10", db_path=db)
+        budget_repo.archive_receipt("Rewe", [{"name": "Tofu", "price": 1.49}], user_id=u1, scanned_at="2026-12-01", db_path=db)
+        budget_repo.archive_receipt("Aldi", [{"name": "Reis", "price": 1.99}], user_id=u2, scanned_at="2026-01-10", db_path=db)
+
+        removed = budget_repo.purge_old_receipts("2026-06-01", user_id=u1, db_path=db)
+        assert removed == 1
+        u1_receipts = budget_repo.list_receipts_for_month(None, user_id=u1, db_path=db)
+        assert [r["source_label"] for r in u1_receipts] == ["Rewe"]
+        assert len(budget_repo.list_receipts_for_month(None, user_id=u2, db_path=db)) == 1
+
+        budget_repo.log_cooked_recipe({"title": "Nudelsuppe"}, user_id=u1, db_path=db)
+        budget_repo.log_cooked_recipe({"title": "Linsencurry"}, user_id=u2, db_path=db)
+        assert budget_repo.clear_cooked_recipes(user_id=u1, db_path=db) == 1
+        assert budget_repo.list_cooked_recipes(user_id=u1, db_path=db) == []
+        assert len(budget_repo.list_cooked_recipes(user_id=u2, db_path=db)) == 1
+
+        inventory_repo.add_inventory_item("Basmatireis", user_id=u1, quantity=2, amount="500 g", db_path=db)
+        preferences_repo.set_pref("meal_plan_chat_json", '[{"id":"1","role":"user","text":"Hi"}]', user_id=u1, db_path=db)
+        preferences_repo.set_pref("staple_rules_json", '[{"id":"st-1","name":"Reis"}]', user_id=u1, db_path=db)
+        res = budget_repo.reset_user_history_keep_inventory(u1, db_path=db)
+        assert res["inventory_preserved"] == 1
+        assert preferences_repo.get_pref("meal_plan_chat_json", "", user_id=u1, db_path=db) == ""
+        assert preferences_repo.get_pref("staple_rules_json", "", user_id=u1, db_path=db) != ""
+
+
+def test_invite_only_lifecycle_and_constraints() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        db = _fresh_db(Path(td))
+        admin = auth_repo.create_initial_admin("alice", "AlicePasswort123!", db_path=db)
+        created = auth_repo.create_invitation(
+            admin["id"],
+            invited_label="Lisa",
+            role="member",
+            expires_hours=24,
+            max_uses=1,
+            db_path=db,
+        )
+        token = created["token"]
+        info = auth_repo.validate_invitation(token, db_path=db)
+        assert info is not None and info["valid"] is True and info["invitedLabel"] == "Lisa"
+
+        member = auth_repo.accept_invitation(
+            token,
+            "lisa",
+            "LisaPasswort123!",
+            display_name="Lisa",
+            db_path=db,
+        )
+        assert member["username"] == "lisa" and member["role"] == "member"
+
+        # Zweite Einlösung desselben Einmal-Codes muss fehlschlagen
+        assert auth_repo.validate_invitation(token, db_path=db) is None
+        try:
+            auth_repo.accept_invitation(token, "bob", "BobPasswort123!", db_path=db)
+            raise AssertionError("Erschöpfte Einladung hätte abgelehnt werden müssen.")
+        except ValueError:
+            pass
+
+        # Mitglied darf keine neuen Einladungen anlegen
+        try:
+            auth_repo.create_invitation(member["id"], invited_label="Fremd", db_path=db)
+            raise AssertionError("Mitglied darf keine Einladungen erstellen.")
+        except PermissionError:
+            pass
+
+        # Abgelaufene und widerrufene Einladungen werden abgelehnt
+        now_base = datetime(2026, 12, 12, 12, 0, tzinfo=UTC)
+        exp_inv = auth_repo.create_invitation(
+            admin["id"],
+            invited_label="Kurz",
+            expires_hours=1,
+            now=now_base,
+            db_path=db,
+        )
+        assert auth_repo.validate_invitation(exp_inv["token"], now=now_base + timedelta(hours=2), db_path=db) is None
+
+        rev_inv = auth_repo.create_invitation(admin["id"], invited_label="Widerruf", db_path=db)
+        auth_repo.revoke_invitation(admin["id"], rev_inv["invitation"]["id"], db_path=db)
+        assert auth_repo.validate_invitation(rev_inv["token"], db_path=db) is None
+
+
+def test_backup_restore_verification_and_locked_llm_defaults() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        db = _fresh_db(tmp)
+        u1 = auth_repo.create_initial_admin("alice", "AlicePasswort123!", db_path=db)["id"]
+        inventory_repo.add_inventory_item("Kichererbsen", user_id=u1, quantity=2, amount="400 g", db_path=db)
+
+        gz = run_backup(db_path=db, backup_dir=tmp / "backups", keep_days=14, verify=True)
+        restored_path = tmp / "restored" / "check.db"
+        summary = verify_backup_restore(gz, restore_target=restored_path)
+        assert summary["ok"] is True
+        assert summary["inventory_rows"] == 1
+        assert summary["users_rows"] == 1
+        assert restored_path.exists()
+
+    profile = config.get_server_llm_profile()
+    assert str(profile["recipeModel"]).startswith("ollama/")
+    assert str(profile["visionModel"]).startswith("ollama/")
+    assert int(profile["ramMinFreeMb"]) >= config.MIN_SAFE_RAM_FREE_MB
+    assert config.is_loopback_url("http://127.0.0.1:11434") is True
+    assert config.is_loopback_url("http://[::1]:11434") is True
+    assert config.is_loopback_url("https://example.com:11434") is False
+
+

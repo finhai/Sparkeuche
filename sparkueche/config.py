@@ -20,7 +20,8 @@ DEFAULT_SEARXNG_URL = "http://127.0.0.1:8080"
 DEFAULT_RECIPE_MODEL = "ollama/sparkueche-koch"
 DEFAULT_VISION_MODEL = "ollama/sparkueche-scanner"
 DEFAULT_RAM_MODEL = "ollama/qwen3:4b"
-DEFAULT_RAM_MIN_FREE_MB = 4096
+DEFAULT_RAM_MIN_FREE_MB = 6144
+MIN_SAFE_RAM_FREE_MB = 4096
 OPTIONAL_EMBED_MODEL = "ollama/nomic-embed-text"
 
 AVAILABLE_MODELS: tuple[str, ...] = (
@@ -244,12 +245,33 @@ FILL_LEVEL_TAGS: tuple[str, ...] = (
 )
 
 
+def is_loopback_url(url: str) -> bool:
+    from urllib.parse import urlparse
+
+    try:
+        parsed = urlparse((url or "").strip())
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
 def get_ollama_base_url() -> str:
-    return (os.getenv("OLLAMA_BASE_URL") or DEFAULT_OLLAMA_BASE_URL).strip().rstrip("/")
+    candidate = (os.getenv("OLLAMA_BASE_URL") or DEFAULT_OLLAMA_BASE_URL).strip().rstrip("/")
+    allow_remote = (os.getenv("SPARKUECHE_ALLOW_REMOTE_OLLAMA") or "").strip().lower() in ("1", "true", "yes")
+    if is_loopback_url(candidate) or allow_remote:
+        return candidate
+    return DEFAULT_OLLAMA_BASE_URL
 
 
 def get_searxng_url() -> str:
-    return (os.getenv("SEARXNG_URL") or DEFAULT_SEARXNG_URL).strip().rstrip("/")
+    candidate = (os.getenv("SEARXNG_URL") or DEFAULT_SEARXNG_URL).strip().rstrip("/")
+    allow_remote = (os.getenv("SPARKUECHE_ALLOW_REMOTE_SEARXNG") or "").strip().lower() in ("1", "true", "yes")
+    if is_loopback_url(candidate) or allow_remote:
+        return candidate
+    return DEFAULT_SEARXNG_URL
 
 
 def get_default_recipe_model() -> str:
@@ -265,6 +287,53 @@ def get_default_vision_model() -> str:
 def get_default_ram_model() -> str:
     raw = os.getenv("SPARKUECHE_RAM_MODEL") or os.getenv("OLLAMA_RAM_MODEL") or DEFAULT_RAM_MODEL
     return ensure_ollama_prefix(raw)
+
+
+def get_default_dual_llm_enabled() -> bool:
+    raw = (os.getenv("SPARKUECHE_DUAL_LLM") or "").strip().lower()
+    return raw in ("1", "true", "yes", "on")
+
+
+def get_default_ram_min_free_mb() -> int:
+    raw = (os.getenv("SPARKUECHE_RAM_MIN_FREE_MB") or "").strip()
+    if raw:
+        try:
+            return max(MIN_SAFE_RAM_FREE_MB, min(65536, int(raw)))
+        except ValueError:
+            pass
+    return DEFAULT_RAM_MIN_FREE_MB
+
+
+def get_ollama_num_ctx() -> int:
+    raw = (os.getenv("SPARKUECHE_OLLAMA_CTX") or "8192").strip()
+    try:
+        return max(2048, min(16384, int(raw)))
+    except ValueError:
+        return 8192
+
+
+def get_ollama_keep_alive() -> str:
+    raw = (os.getenv("SPARKUECHE_OLLAMA_KEEP_ALIVE") or "5m").strip()[:16]
+    return raw or "5m"
+
+
+def get_server_llm_profile() -> dict[str, object]:
+    """Zentral gesteuerte, sichere Server-Standardwerte für lokale Ollama-Modelle & RAM-Offload."""
+    return {
+        "mode": "full",
+        "maxThreads": 0,
+        "cooldownSeconds": 1.5,
+        "maxPromptTokens": 4800,
+        "batchSameModel": True,
+        "recipeModel": get_default_recipe_model(),
+        "visionModel": get_default_vision_model(),
+        "dualLlmEnabled": get_default_dual_llm_enabled(),
+        "ramModel": get_default_ram_model(),
+        "ramMinFreeMb": get_default_ram_min_free_mb(),
+        "numCtx": get_ollama_num_ctx(),
+        "keepAlive": get_ollama_keep_alive(),
+        "loopbackOnly": is_loopback_url(get_ollama_base_url()),
+    }
 
 
 def ensure_ollama_prefix(model_name: str) -> str:

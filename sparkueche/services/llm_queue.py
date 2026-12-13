@@ -18,6 +18,7 @@ _COLD_START_DEFAULTS: dict[str, float] = {
     "vision": 24.0,
     "recipe": 22.0,
     "refine": 10.0,
+    "followup": 8.0,
     "default": 16.0,
 }
 
@@ -67,6 +68,8 @@ def classify_task_kind(task_label: str) -> str:
     low = (task_label or "").lower()
     if any(tok in low for tok in ("scan", "bon", "foto", "prospekt", "bild", "vision")):
         return "vision"
+    if any(tok in low for tok in ("rückfrage", "rueckfrage", "followup", "frage")):
+        return "followup"
     if any(tok in low for tok in ("bereinig", "refine", "kategor", "angebot")):
         return "refine"
     if any(tok in low for tok in ("rezept", "reste", "wochenplan", "plan", "koch")):
@@ -87,6 +90,20 @@ def get_available_ram_mb() -> float | None:
         with open("/proc/meminfo", encoding="utf-8") as fh:
             for line in fh:
                 if line.startswith("MemAvailable:"):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        return round(int(parts[1]) / 1024.0, 1)
+    except OSError:
+        return None
+    return None
+
+
+def get_total_ram_mb() -> float | None:
+    """Liest MemTotal (in MB) aus /proc/meminfo unter Linux."""
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MemTotal:"):
                     parts = line.split()
                     if len(parts) >= 2:
                         return round(int(parts[1]) / 1024.0, 1)
@@ -167,7 +184,7 @@ def resolve_dual_llm_route(
     avail_mb = get_available_ram_mb()
     min_mb = max(1024.0, float(ram_min_free_mb or 4096))
     ram_ok = avail_mb is None or avail_mb >= min_mb
-    if dual_enabled and task_kind in ("refine", "default") and ram_ok and (ram_model or "").strip():
+    if dual_enabled and task_kind in ("refine", "default", "followup") and ram_ok and (ram_model or "").strip():
         return {
             "lane": "ram",
             "model": ram_model.strip(),
@@ -221,11 +238,15 @@ def get_llm_queue_status() -> dict[str, Any]:
         ]
         ram_active_info = None
         if ram_active is not None:
+            ram_elapsed = round(max(0.0, now - (ram_active.started_at or now)), 1)
             ram_active_info = {
                 "ticket_id": ram_active.ticket_id,
                 "task_label": ram_active.task_label,
+                "task_kind": ram_active.task_kind,
                 "model_name": ram_active.model_name,
                 "user_label": ram_active.user_label,
+                "lane": "ram",
+                "elapsed_s": ram_elapsed,
                 "remaining_s": _estimate_active_remaining_unlocked(now, lane="ram"),
             }
         total_wait = _estimate_wait_for_index_unlocked(len(vram_lane["queue"]), now, lane="vram") if (vram_active or vram_lane["queue"]) else 0.0

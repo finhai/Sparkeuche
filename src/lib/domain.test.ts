@@ -8,6 +8,8 @@ import {
   buildPhotoCandidatesForQuery,
   calculateBudgetPacing,
   calculateShoppingCostSummary,
+  clearDeviceCaches,
+  compactStateForDeviceCache,
   computeDiscountPercent,
   computeNormalizedUnitPrice,
   deductNumericAmount,
@@ -18,6 +20,7 @@ import {
   evaluateOfferExclusion,
   getStoreEmptyBadgeMeta,
   isNonFoodOfferCategory,
+  measureDeviceStorageKb,
   mergeShoppingItems,
   normalizeAmountWithFillTag,
   parseGermanFloat,
@@ -890,6 +893,111 @@ test('applyMultiServingConsumption scales weights, slices-to-grams, condiments, 
   assert.ok(leftoverAfter);
   assert.equal(leftoverAfter.stock?.portions, 1);
 });
+
+test('compactStateForDeviceCache strips inline base64 photos and offloads history in serverSlim mode', () => {
+  const base = createInitialState();
+  base.inventory[0] = {
+    ...base.inventory[0],
+    customImageDataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+  };
+  base.inbox = [
+    {
+      id: 'inbox-1',
+      scanType: 'receipt',
+      sourceLabel: 'Test-Bon',
+      createdAt: REFERENCE_TODAY_ISO,
+      items: [],
+      offers: [],
+      cookingTotalEur: 12.5,
+      snacksTotalEur: 0,
+      otherFoodTotalEur: 0,
+      excludedNote: '',
+      previewDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+    },
+  ];
+  base.offers[0] = {
+    ...base.offers[0],
+    imageUrl: 'data:image/webp;base64,UklGRh4=',
+  };
+  base.mealPlanChat = [
+    {
+      id: 'chat-1',
+      role: 'user',
+      text: 'Schnelles Essen heute?',
+      createdAt: REFERENCE_TODAY_ISO,
+    },
+  ];
+  base.savingsLog = [
+    {
+      id: 'sav-1',
+      dateIso: REFERENCE_TODAY_ISO,
+      kind: 'offer_discount',
+      amountEur: 2.5,
+      label: 'Angebot',
+    },
+  ];
+
+  // Offline local-only compaction keeps recent offers/history, strips inline base64
+  const offlineCompact = compactStateForDeviceCache(base, { serverSlim: false });
+  assert.equal(offlineCompact.inventory[0].customImageDataUrl, undefined);
+  assert.equal(offlineCompact.inbox[0].previewDataUrl, undefined);
+  assert.equal(offlineCompact.offers[0].imageUrl, undefined);
+  assert.equal(offlineCompact.mealPlanChat?.length, 1);
+
+  // Server-First thin client keeps inventory + mealPlan + shoppingList while dropping heavy logs/offers/chat
+  const slimCompact = compactStateForDeviceCache(base, { serverSlim: true });
+  assert.equal(slimCompact.inventory.length, base.inventory.length);
+  assert.equal(slimCompact.inventory[0].customImageDataUrl, undefined);
+  assert.equal(slimCompact.offers.length, 0);
+  assert.equal(slimCompact.inbox.length, 0);
+  assert.equal(slimCompact.receipts.length, 0);
+  assert.equal(slimCompact.cookedRecipes.length, 0);
+  assert.equal(slimCompact.expenses.length, 0);
+  assert.equal(slimCompact.savingsLog?.length, 0);
+  assert.equal(slimCompact.mealPlanChat?.length, 0);
+});
+
+test('clearDeviceCaches and measureDeviceStorageKb track and purge localStorage caches safely', () => {
+  const store = new Map<string, string>([
+    ['sparkueche_server_snapshot_v1', 'x'.repeat(512)],
+    ['sparkueche_lazy_photo_hits_v2', 'y'.repeat(256)],
+    ['sparkueche_offline_queue_v1', 'z'.repeat(128)],
+  ]);
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    localStorage: {
+      get length() {
+        return store.size;
+      },
+      key(idx: number) {
+        return Array.from(store.keys())[idx] ?? null;
+      },
+      getItem(k: string) {
+        return store.get(k) ?? null;
+      },
+      removeItem(k: string) {
+        store.delete(k);
+      },
+    },
+  };
+  try {
+    const before = measureDeviceStorageKb();
+    assert.ok(before.snapshotKb > 0);
+    assert.ok(before.imageCacheKb > 0);
+    assert.ok(before.queueKb > 0);
+    assert.ok(before.totalKb > before.snapshotKb);
+
+    const cleared = clearDeviceCaches();
+    assert.equal(cleared.removedKeys, 2);
+    assert.ok(cleared.freedKb > 0);
+    // Offline write queue must stay intact when clearing regenerable caches
+    assert.equal(store.has('sparkueche_offline_queue_v1'), true);
+    assert.equal(store.has('sparkueche_server_snapshot_v1'), false);
+  } finally {
+    (globalThis as { window?: unknown }).window = prevWindow;
+  }
+});
+
 
 
 

@@ -21,9 +21,11 @@ from services.ingredient_icons import (
 from services.job_progress import JobCancelledError
 from services.llm_queue import (
     acquire_llm_slot,
+    classify_task_kind,
     emit_progress,
     get_llm_queue_status,
     reset_queue_state_for_tests,
+    resolve_dual_llm_route,
 )
 from services.offers.refiner import _derive_offer_category
 from services.receipt_ocr import parse_german_receipt_text
@@ -253,4 +255,94 @@ def test_product_name_sanitization_lighting_rejection_and_no_dmtech_for_food(
     assert rows[0]["name"] == "Müller Mozzarella"
     assert rows[0]["amount"] == "1 Stk."
     assert rows[0]["image_url"] == ""
+
+
+def test_dual_llm_ram_offload_routing_and_parallel_lanes(monkeypatch: pytest.MonkeyPatch) -> None:
+    from services import llm_queue
+    from services.local_llm import LocalKitchenClient
+
+    reset_queue_state_for_tests()
+    monkeypatch.setenv("SPARKUECHE_LLM_COOLDOWN_S", "0.0")
+    assert classify_task_kind("Koch-Rückfrage") == "followup"
+    assert classify_task_kind("Angebots-Bereinigung") == "refine"
+    assert classify_task_kind("Kassenbon-Scan") == "vision"
+
+    # With ample RAM, followup/refine route to RAM lane (num_gpu=0); vision/recipe stay on VRAM
+    monkeypatch.setattr(llm_queue, "get_available_ram_mb", lambda: 16384.0)
+    followup_route = resolve_dual_llm_route(
+        "followup",
+        dual_enabled=True,
+        ram_model="ollama/qwen2.5:3b",
+        ram_min_free_mb=4096,
+        vram_model="ollama/sparkueche-koch",
+    )
+    assert followup_route["lane"] == "ram"
+    assert followup_route["num_gpu"] == 0
+    assert followup_route["model"] == "ollama/qwen2.5:3b"
+
+    vision_route = resolve_dual_llm_route(
+        "vision",
+        dual_enabled=True,
+        ram_model="ollama/qwen2.5:3b",
+        ram_min_free_mb=4096,
+        vram_model="ollama/sparkueche-scanner",
+    )
+    assert vision_route["lane"] == "vram"
+    assert vision_route["num_gpu"] is None
+    assert vision_route["model"] == "ollama/sparkueche-scanner"
+
+    # When available RAM drops below threshold, even refine falls back safely to VRAM
+    monkeypatch.setattr(llm_queue, "get_available_ram_mb", lambda: 2048.0)
+    low_ram_route = resolve_dual_llm_route(
+        "refine",
+        dual_enabled=True,
+        ram_model="ollama/qwen2.5:3b",
+        ram_min_free_mb=6144,
+        vram_model="ollama/sparkueche-koch",
+    )
+    assert low_ram_route["lane"] == "vram"
+
+    client = LocalKitchenClient(
+        recipe_model="ollama/sparkueche-koch",
+        dual_enabled=True,
+        ram_model="qwen2.5:3b",
+        ram_min_free_mb=4096,
+    )
+    monkeypatch.setattr(llm_queue, "get_available_ram_mb", lambda: 12288.0)
+    assert client._resolve_route("followup", client.recipe_model)["lane"] == "ram"
+
+    # RAM lane executes concurrently while VRAM lane is busy
+    vram_entered = threading.Event()
+    vram_release = threading.Event()
+    ram_finished = threading.Event()
+    ram_status_seen: dict[str, object] = {}
+
+    def hold_vram() -> None:
+        with acquire_llm_slot("Kassenbon-Scan", "ollama/sparkueche-scanner", min_ram_mb=0, lane="vram"):
+            vram_entered.set()
+            vram_release.wait(timeout=3.0)
+
+    def run_ram() -> None:
+        with acquire_llm_slot("Koch-Rückfrage", "ollama/qwen2.5:3b", min_ram_mb=0, lane="ram"):
+            ram_status_seen.update(get_llm_queue_status())
+            ram_finished.set()
+
+    t_vram = threading.Thread(target=hold_vram, daemon=True)
+    t_vram.start()
+    assert vram_entered.wait(timeout=2.0)
+
+    t_ram = threading.Thread(target=run_ram, daemon=True)
+    t_ram.start()
+    assert ram_finished.wait(timeout=2.0)
+    assert ram_status_seen.get("busy") is True
+    ram_lane = ram_status_seen.get("ram_lane")
+    assert isinstance(ram_lane, dict)
+    assert ram_lane.get("busy") is True
+    assert ram_lane["active"]["lane"] == "ram"
+
+    vram_release.set()
+    t_vram.join(timeout=2.0)
+    t_ram.join(timeout=2.0)
+    reset_queue_state_for_tests()
+
 

@@ -98,6 +98,8 @@ import {
   PACKAGING_OPTIONS,
   answerCookingQuestion,
   applyPackagingTagToName,
+  clearDeviceCaches,
+  measureDeviceStorageKb,
   calculateBudgetPacing,
   calculateShoppingCostSummary,
   computeDiscountPercent,
@@ -122,6 +124,7 @@ import {
   statusFromExpiry,
   storeMatches,
 } from '../lib/domain';
+import { clearLazyPhotoCache } from '../lib/productPhotoFinder';
 import { getOfflineQueueCount, subscribeOfflineQueue } from '../lib/offlineQueue';
 import {
   buildPortraitCameraConstraints,
@@ -6895,6 +6898,60 @@ export const MobileView: React.FC<MobileViewProps> = ({
                             </span>
                             <span>{preferences.privacy?.maskAmountsOnHome ? 'An' : 'Aus'}</span>
                           </button>
+
+                          <div className="pt-1 space-y-1.5">
+                            <button
+                              type="button"
+                              aria-pressed={preferences.privacy?.lowDeviceStorage !== false}
+                              onClick={() => {
+                                const currentPrivacy = preferences.privacy ?? DEFAULT_PRIVACY_PREFERENCES;
+                                const nextVal = currentPrivacy.lowDeviceStorage === false;
+                                if (nextVal) {
+                                  clearLazyPhotoCache(true);
+                                }
+                                onUpdatePreferences({
+                                  privacy: {
+                                    ...currentPrivacy,
+                                    lowDeviceStorage: nextVal,
+                                  },
+                                });
+                                setMobileSettingsHint(
+                                  nextVal
+                                    ? 'Server-First aktiv: Verlauf & Bildcaches bleiben nur auf dem Server.'
+                                    : 'Erweiterter lokaler Geräte-Cache aktiviert.'
+                                );
+                              }}
+                              className={`w-full min-h-[40px] px-3 rounded-lg border text-xs font-medium flex items-center justify-between ${
+                                preferences.privacy?.lowDeviceStorage !== false
+                                  ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
+                                  : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                              }`}
+                            >
+                              <span className="inline-flex items-center gap-1.5">
+                                <Package className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                                Gerätespeicher minimal (Server-First)
+                              </span>
+                              <span>{preferences.privacy?.lowDeviceStorage !== false ? 'An' : 'Aus'}</span>
+                            </button>
+                            <div className="flex items-center justify-between gap-2 px-1 text-[11px] text-[#A896A3] tabular-nums">
+                              <span>Geräte-Cache: {measureDeviceStorageKb().totalKb} KB</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  clearLazyPhotoCache(true);
+                                  const { freedKb } = clearDeviceCaches();
+                                  setMobileSettingsHint(
+                                    freedKb > 0
+                                      ? `${freedKb} KB Geräte-Cache geleert (Serverdaten sicher).`
+                                      : 'Geräte-Cache ist bereits minimal.'
+                                  );
+                                }}
+                                className="text-[#DE6B9C] hover:underline"
+                              >
+                                Cache leeren
+                              </button>
+                            </div>
+                          </div>
                         </div>
 
                         <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-2.5">

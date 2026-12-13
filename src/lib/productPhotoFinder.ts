@@ -954,6 +954,19 @@ const _lazyPhotoInflight = new Map<string, Promise<string | null>>();
 const _lazyWaitQueue: Array<() => void> = [];
 let _lazyActiveCount = 0;
 const _LAZY_MAX_CONCURRENT = 6;
+let _lazyPersistEnabled = true;
+
+export function setPhotoCachePersistEnabled(enabled: boolean): void {
+  _lazyPersistEnabled = enabled;
+  if (!enabled && typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.removeItem(_LAZY_STORAGE_KEY);
+      window.localStorage.removeItem(_LEGACY_LAZY_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+}
 
 function readPersistedLazyHit(key: string): string | null {
   try {
@@ -961,6 +974,7 @@ function readPersistedLazyHit(key: string): string | null {
     if (window.localStorage.getItem(_LEGACY_LAZY_STORAGE_KEY) !== null) {
       window.localStorage.removeItem(_LEGACY_LAZY_STORAGE_KEY);
     }
+    if (!_lazyPersistEnabled) return null;
     const raw = window.localStorage.getItem(_LAZY_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Record<string, string>;
@@ -975,6 +989,7 @@ function readPersistedLazyHit(key: string): string | null {
 }
 
 function writePersistedLazyHit(key: string, url: string): void {
+  if (!_lazyPersistEnabled) return;
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
     const raw = window.localStorage.getItem(_LAZY_STORAGE_KEY);

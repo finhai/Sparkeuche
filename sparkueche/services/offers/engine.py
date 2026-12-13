@@ -45,6 +45,7 @@ def _default_image_cache_cap() -> int:
 def fetch_weekly_offers(
     stores: list[str] | None = None,
     *,
+    user_id: int = 1,
     include_snacks: bool = True,
     include_non_food: bool = True,
     store_all_categories: bool = True,
@@ -262,6 +263,7 @@ def fetch_weekly_offers(
                 raw_count = len(collected)
                 refined = refine_offers(
                     collected,
+                    user_id=int(user_id),
                     include_snacks=True if store_all_categories else include_snacks,
                     include_non_food=True if store_all_categories else include_non_food,
                     use_llm=bool(use_llm_refiner) and (not effective_bulk),

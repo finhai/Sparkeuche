@@ -401,3 +401,249 @@ def revoke_session(token: str, *, db_path: str | Path | None = None) -> None:
 def revoke_all_user_sessions(user_id: int, *, db_path: str | Path | None = None) -> None:
     with get_connection(db_path) as conn:
         conn.execute("DELETE FROM sessions WHERE user_id = ?", (int(user_id),))
+
+
+def _serialize_invitation_row(row: sqlite3.Row, *, now: datetime | None = None) -> dict[str, Any]:
+    ref = now or _utc_now()
+    exp_dt = _parse_iso_utc(str(row["expires_at"] or ""))
+    uses_count = int(row["uses_count"] or 0)
+    max_uses = int(row["max_uses"] or 1)
+    revoked = bool(row["revoked"])
+    expired = not exp_dt or exp_dt <= ref
+    exhausted = uses_count >= max_uses
+    if revoked:
+        inv_status = "revoked"
+    elif exhausted:
+        inv_status = "used"
+    elif expired:
+        inv_status = "expired"
+    else:
+        inv_status = "active"
+    return {
+        "id": int(row["id"]),
+        "codeHint": str(row["code_hint"] or ""),
+        "invitedLabel": str(row["invited_label"] or ""),
+        "role": str(row["role"] or "member"),
+        "createdBy": str(row["created_by_name"] or ""),
+        "createdAt": str(row["created_at"] or ""),
+        "expiresAt": str(row["expires_at"] or ""),
+        "maxUses": max_uses,
+        "usesCount": uses_count,
+        "revoked": revoked,
+        "status": inv_status,
+        "usedBy": str(row["used_by_name"] or ""),
+        "usedAt": str(row["used_at"] or ""),
+    }
+
+
+def create_invitation(
+    actor_user_id: int,
+    *,
+    invited_label: str = "",
+    role: str = "member",
+    expires_hours: int = 72,
+    max_uses: int = 1,
+    now: datetime | None = None,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Erstellt einen zeitlich begrenzten Einladungslink/-code (nur Admin)."""
+    clean_role = (role or "member").strip().lower()
+    if clean_role not in _VALID_ROLES:
+        raise ValueError("Ungültige Rolle. Erlaubt sind 'admin' oder 'member'.")
+    clean_label = (invited_label or "").strip()[:80]
+    ttl_hours = max(1, min(720, int(expires_hours)))
+    uses_limit = max(1, min(25, int(max_uses)))
+
+    ref = now or _utc_now()
+    raw_token = secrets.token_urlsafe(24)
+    token_hash = hash_session_token(raw_token)
+    code_hint = f"{raw_token[:4]}…{raw_token[-4:]}"
+    created_iso = _iso_utc(ref)
+    expires_iso = _iso_utc(ref + timedelta(hours=ttl_hours))
+
+    with get_connection(db_path) as conn:
+        _require_active_admin(conn, actor_user_id)
+        cur = conn.execute(
+            """
+            INSERT INTO invitations (
+                token_hash, code_hint, invited_label, role,
+                created_by, created_at, expires_at, max_uses
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                token_hash,
+                code_hint,
+                clean_label,
+                clean_role,
+                int(actor_user_id),
+                created_iso,
+                expires_iso,
+                uses_limit,
+            ),
+        )
+        inv_id = int(cur.lastrowid)
+        row = conn.execute(
+            """
+            SELECT i.*, cu.username AS created_by_name, uu.username AS used_by_name
+            FROM invitations i
+            LEFT JOIN users cu ON cu.id = i.created_by
+            LEFT JOIN users uu ON uu.id = i.used_by_user_id
+            WHERE i.id = ?
+            """,
+            (inv_id,),
+        ).fetchone()
+    return {
+        "invitation": _serialize_invitation_row(row, now=ref),
+        "token": raw_token,
+    }
+
+
+def list_invitations(
+    actor_user_id: int,
+    *,
+    now: datetime | None = None,
+    db_path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    ref = now or _utc_now()
+    with get_connection(db_path) as conn:
+        _require_active_admin(conn, actor_user_id)
+        rows = conn.execute(
+            """
+            SELECT i.*, cu.username AS created_by_name, uu.username AS used_by_name
+            FROM invitations i
+            LEFT JOIN users cu ON cu.id = i.created_by
+            LEFT JOIN users uu ON uu.id = i.used_by_user_id
+            ORDER BY i.id DESC
+            LIMIT 100
+            """
+        ).fetchall()
+    return [_serialize_invitation_row(r, now=ref) for r in rows]
+
+
+def revoke_invitation(
+    actor_user_id: int,
+    invitation_id: int,
+    *,
+    db_path: str | Path | None = None,
+) -> None:
+    with get_connection(db_path) as conn:
+        _require_active_admin(conn, actor_user_id)
+        cur = conn.execute(
+            "UPDATE invitations SET revoked = 1 WHERE id = ?",
+            (int(invitation_id),),
+        )
+        if cur.rowcount == 0:
+            raise ValueError("Einladung wurde nicht gefunden.")
+
+
+def validate_invitation(
+    token: str,
+    *,
+    now: datetime | None = None,
+    db_path: str | Path | None = None,
+) -> dict[str, Any] | None:
+    cleaned = (token or "").strip()
+    if len(cleaned) < 16 or len(cleaned) > 128:
+        return None
+    ref = now or _utc_now()
+    token_hash = hash_session_token(cleaned)
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT id, invited_label, role, expires_at, max_uses, uses_count, revoked
+            FROM invitations
+            WHERE token_hash = ?
+            """,
+            (token_hash,),
+        ).fetchone()
+    if not row or int(row["revoked"] or 0) != 0:
+        return None
+    exp_dt = _parse_iso_utc(str(row["expires_at"] or ""))
+    if not exp_dt or exp_dt <= ref:
+        return None
+    max_uses = int(row["max_uses"] or 1)
+    uses_count = int(row["uses_count"] or 0)
+    if uses_count >= max_uses:
+        return None
+    return {
+        "valid": True,
+        "invitedLabel": str(row["invited_label"] or ""),
+        "role": str(row["role"] or "member"),
+        "expiresAt": str(row["expires_at"] or ""),
+        "remainingUses": max(0, max_uses - uses_count),
+    }
+
+
+def accept_invitation(
+    token: str,
+    username: str,
+    password: str,
+    *,
+    display_name: str = "",
+    now: datetime | None = None,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Löst einen gültigen Einladungslink atomar ein und legt das neue Konto an."""
+    cleaned = (token or "").strip()
+    if len(cleaned) < 16 or len(cleaned) > 128:
+        raise ValueError("Einladung ungültig, abgelaufen oder bereits eingelöst.")
+    clean_user = normalize_username(username)
+    pw_hash = hash_password(password)
+    clean_name = (display_name or clean_user).strip()[:60] or clean_user
+    ref = now or _utc_now()
+    now_iso = _iso_utc(ref)
+    token_hash = hash_session_token(cleaned)
+
+    with get_connection(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        inv = conn.execute(
+            """
+            SELECT id, role, expires_at, max_uses, uses_count, revoked
+            FROM invitations
+            WHERE token_hash = ?
+            """,
+            (token_hash,),
+        ).fetchone()
+        if not inv or int(inv["revoked"] or 0) != 0:
+            raise ValueError("Einladung ungültig, abgelaufen oder bereits eingelöst.")
+        exp_dt = _parse_iso_utc(str(inv["expires_at"] or ""))
+        if not exp_dt or exp_dt <= ref:
+            raise ValueError("Diese Einladung ist abgelaufen.")
+        max_uses = int(inv["max_uses"] or 1)
+        uses_count = int(inv["uses_count"] or 0)
+        if uses_count >= max_uses:
+            raise ValueError("Diese Einladung wurde bereits vollständig eingelöst.")
+        role = str(inv["role"] or "member")
+        if role not in _VALID_ROLES:
+            role = "member"
+
+        try:
+            cur = conn.execute(
+                """
+                INSERT INTO users (username, display_name, password_hash, role, is_active, created_at)
+                VALUES (?, ?, ?, ?, 1, ?)
+                """,
+                (clean_user, clean_name, pw_hash, role, now_iso),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(f"Benutzername '{clean_user}' ist bereits vergeben.") from exc
+
+        user_id = int(cur.lastrowid)
+        upd = conn.execute(
+            """
+            UPDATE invitations
+            SET uses_count = uses_count + 1,
+                used_by_user_id = ?,
+                used_at = ?
+            WHERE id = ? AND revoked = 0 AND uses_count < max_uses
+            """,
+            (user_id, now_iso, int(inv["id"])),
+        )
+        if upd.rowcount != 1:
+            raise ValueError("Einladung konnte nicht eingelöst werden.")
+
+        seed_user_defaults(user_id, conn)
+        user_row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    return _public_user(user_row)
+

@@ -15,13 +15,22 @@ from pydantic import BaseModel
 
 from config import (
     ensure_ollama_prefix,
+    get_default_dual_llm_enabled,
+    get_default_ram_min_free_mb,
+    get_default_ram_model,
     get_default_recipe_model,
     get_default_vision_model,
     get_ollama_base_url,
     strip_ollama_prefix,
 )
 from services.job_progress import JobCancelledError
-from services.llm_queue import acquire_llm_slot, emit_progress, get_available_ram_mb
+from services.llm_queue import (
+    acquire_llm_slot,
+    classify_task_kind,
+    emit_progress,
+    get_available_ram_mb,
+    resolve_dual_llm_route,
+)
 
 TModel = TypeVar("TModel", bound=BaseModel)
 
@@ -335,6 +344,9 @@ class LocalKitchenClient:
         num_thread: int | None = None,
         cooldown_s: float | None = None,
         batch_same_model: bool = True,
+        dual_enabled: bool | None = None,
+        ram_model: str | None = None,
+        ram_min_free_mb: int | None = None,
     ) -> None:
         self.base_url = (base_url or get_ollama_base_url()).rstrip("/")
         self.recipe_model = ensure_ollama_prefix(recipe_model or get_default_recipe_model())
@@ -343,7 +355,19 @@ class LocalKitchenClient:
         self.num_thread = num_thread
         self.cooldown_s = cooldown_s
         self.batch_same_model = batch_same_model
+        self.dual_enabled = get_default_dual_llm_enabled() if dual_enabled is None else bool(dual_enabled)
+        self.ram_model = ensure_ollama_prefix(ram_model or get_default_ram_model())
+        self.ram_min_free_mb = max(2048, int(ram_min_free_mb or get_default_ram_min_free_mb()))
         self.last_used_model: str = ""
+
+    def _resolve_route(self, task_kind: str, vram_model: str) -> dict[str, Any]:
+        return resolve_dual_llm_route(
+            task_kind,
+            dual_enabled=self.dual_enabled,
+            ram_model=self.ram_model,
+            ram_min_free_mb=self.ram_min_free_mb,
+            vram_model=ensure_ollama_prefix(vram_model),
+        )
 
     def _run_schema(
         self,
@@ -352,11 +376,14 @@ class LocalKitchenClient:
         *,
         model: str,
         task_label: str,
+        task_kind: str | None = None,
         user_label: str | None = None,
         progress_cb: Callable[..., Any] | None = None,
         cancel_check: Callable[[], bool] | None = None,
     ) -> TModel:
-        self.last_used_model = ensure_ollama_prefix(model)
+        resolved_kind = task_kind or classify_task_kind(task_label)
+        route = self._resolve_route(resolved_kind, model)
+        self.last_used_model = ensure_ollama_prefix(route["model"])
         data = ollama_chat_json(
             messages,
             model=self.last_used_model,
@@ -364,6 +391,9 @@ class LocalKitchenClient:
             user_label=user_label or self.user_label,
             base_url=self.base_url,
             num_thread=self.num_thread,
+            num_gpu=route["num_gpu"],
+            lane=route["lane"],
+            min_ram_mb=route["min_ram_mb"],
             cooldown_s=self.cooldown_s,
             batch_same_model=self.batch_same_model,
             progress_cb=progress_cb,
@@ -503,18 +533,22 @@ class LocalKitchenClient:
         )
 
     def ask_cooking_followup(self, recipe_context: str, question: str, **kw: Any) -> str:
-        self.last_used_model = self.recipe_model
+        route = self._resolve_route("followup", self.recipe_model)
+        self.last_used_model = ensure_ollama_prefix(route["model"])
         kw.setdefault("user_label", self.user_label)
         kw.setdefault("num_thread", self.num_thread)
         kw.setdefault("cooldown_s", self.cooldown_s)
         kw.setdefault("batch_same_model", self.batch_same_model)
+        kw.setdefault("lane", route["lane"])
+        kw.setdefault("num_gpu", route["num_gpu"])
+        kw.setdefault("min_ram_mb", route["min_ram_mb"])
         messages = [
             {"role": "system", "content": "Du bist ein praktischer, sparsamer deutscher Küchenassistent. Antworte kurz und konkret."},
             {"role": "user", "content": f"Rezeptkontext:\n{recipe_context}\n\nFrage: {question}"},
         ]
         return ollama_chat_text(
             messages,
-            model=self.recipe_model,
+            model=self.last_used_model,
             task_label="Koch-Rückfrage",
             base_url=self.base_url,
             **kw,

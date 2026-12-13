@@ -29,7 +29,7 @@
     },
     "SyncGroup": {
       "title": "SyncGroup",
-      "description": "Household synchronization group holding shared SparKüche state and member UIDs.",
+      "description": "Household synchronization group holding shared SparKüche state and member UIDs (created by host admin; members join via pairing invitation).",
       "type": "object",
       "properties": {
         "ownerUid": {

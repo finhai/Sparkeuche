@@ -158,8 +158,33 @@ const SEED_CATALOG: CatalogEntry[] = [
   },
 ];
 
+let _catalogPersistEnabled = true;
+let _memoryCatalog: CatalogEntry[] | null = null;
+
+function isServerDocumentMode(): boolean {
+  if (typeof document === 'undefined') return false;
+  return document.querySelector('meta[name="sparkueche-mode"]')?.getAttribute('content') === 'server';
+}
+
+export function setCatalogLocalPersistEnabled(enabled: boolean): void {
+  _catalogPersistEnabled = enabled;
+  if (!enabled && typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.removeItem(LOCAL_CATALOG_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+}
+
 export function loadLocalCatalog(): CatalogEntry[] {
   if (typeof window === 'undefined') return [...SEED_CATALOG];
+  if (isServerDocumentMode() || !_catalogPersistEnabled) {
+    if (!_memoryCatalog) {
+      _memoryCatalog = [...SEED_CATALOG];
+    }
+    return [..._memoryCatalog];
+  }
   try {
     const raw = window.localStorage.getItem(LOCAL_CATALOG_KEY);
     if (!raw) {
@@ -177,9 +202,11 @@ export function loadLocalCatalog(): CatalogEntry[] {
 }
 
 function saveLocalCatalog(entries: CatalogEntry[]): void {
-  if (typeof window === 'undefined') return;
+  const sliced = entries.slice(0, 400);
+  _memoryCatalog = sliced;
+  if (typeof window === 'undefined' || isServerDocumentMode() || !_catalogPersistEnabled) return;
   try {
-    window.localStorage.setItem(LOCAL_CATALOG_KEY, JSON.stringify(entries.slice(0, 400)));
+    window.localStorage.setItem(LOCAL_CATALOG_KEY, JSON.stringify(sliced));
   } catch {
     // Ignore quota errors
   }

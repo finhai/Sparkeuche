@@ -22,6 +22,7 @@ import {
   Sparkles,
   Star,
   Store,
+  Ticket,
   Trash2,
   Upload,
   UserPlus,
@@ -32,7 +33,7 @@ import {
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { SortControl, type SortOption } from '../components/SortControl';
 import { SubTabBar, type SubTabItem } from '../components/SubTabBar';
-import { api, type AuthUser, type ReweMarketOption, type SystemStatusResponse } from '../lib/api';
+import { api, type AuthUser, type InvitationRecord, type ReweMarketOption, type SystemStatusResponse } from '../lib/api';
 import {
   DEFAULT_PRIVACY_PREFERENCES,
   buildExpensesCsv,
@@ -77,12 +78,13 @@ import {
   mergeDisplayPreferences,
 } from '../lib/catalogs';
 import {
-  AVAILABLE_MODELS,
   DIET_OPTIONS,
   INVENTORY_CATEGORIES,
   STORE_CATALOG,
+  clearDeviceCaches,
   detectAldiRegion,
   formatLocationHint,
+  measureDeviceStorageKb,
 } from '../lib/domain';
 import {
   CONTAINER_PRESETS,
@@ -92,6 +94,7 @@ import {
   DEFAULT_STORAGE_PROFILE,
   STORAGE_TIER_LABELS,
 } from '../lib/plannerLogic';
+import { clearLazyPhotoCache } from '../lib/productPhotoFinder';
 import { getStorePlaceMeta } from '../lib/smartPlanner';
 import type {
   AldiRegion,
@@ -305,8 +308,19 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [resetDrafts, setResetDrafts] = useState<Record<number, string>>({});
   const [adminMsg, setAdminMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // Local server status
+  // Admin invitation management (server mode + admin role only)
+  const [invitations, setInvitations] = useState<InvitationRecord[]>([]);
+  const [inviteLabel, setInviteLabel] = useState('');
+  const [inviteRole, setInviteRole] = useState<'member' | 'admin'>('member');
+  const [inviteExpiresHours, setInviteExpiresHours] = useState(72);
+  const [inviteMaxUses, setInviteMaxUses] = useState(1);
+  const [createdInvite, setCreatedInvite] = useState<{ url: string; token: string; label: string } | null>(null);
+  const [inviteCopied, setInviteCopied] = useState(false);
+  const [inviteMsg, setInviteMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Local server status (admin only) & local device storage summary
   const [sysStatus, setSysStatus] = useState<SystemStatusResponse | null>(null);
+  const [storageSummary, setStorageSummary] = useState(() => measureDeviceStorageKb());
 
   // Location & store selection
   const [plzBusy, setPlzBusy] = useState(false);
@@ -395,7 +409,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const isAdmin = serverMode && currentUser?.role === 'admin';
 
   useEffect(() => {
-    if (!serverMode || !currentUser) return;
+    if (!serverMode || !currentUser || currentUser.role !== 'admin') {
+      setSysStatus(null);
+      return;
+    }
     let cancelled = false;
     api
       .getSystemStatus()
@@ -405,16 +422,22 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       .catch(() => {
         // Silent fallback if temporarily unavailable
       });
-    if (currentUser.role === 'admin') {
-      api
-        .listUsers()
-        .then((res) => {
-          if (!cancelled) setUsers(res.users);
-        })
-        .catch(() => {
-          // Ignore
-        });
-    }
+    api
+      .listUsers()
+      .then((res) => {
+        if (!cancelled) setUsers(res.users);
+      })
+      .catch(() => {
+        // Ignore
+      });
+    api
+      .listInvitations()
+      .then((res) => {
+        if (!cancelled) setInvitations(res.invitations);
+      })
+      .catch(() => {
+        // Ignore
+      });
     return () => {
       cancelled = true;
     };
@@ -423,6 +446,54 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   async function refreshUsers() {
     const res = await api.listUsers();
     setUsers(res.users);
+  }
+
+  async function refreshInvitations() {
+    const res = await api.listInvitations();
+    setInvitations(res.invitations);
+  }
+
+  async function handleCreateInvitation(e: React.FormEvent) {
+    e.preventDefault();
+    setInviteMsg(null);
+    setInviteCopied(false);
+    try {
+      const res = await api.createInvitation({
+        invitedLabel: inviteLabel.trim(),
+        role: inviteRole,
+        expiresHours: inviteExpiresHours,
+        maxUses: inviteMaxUses,
+      });
+      const origin = typeof window !== 'undefined' ? window.location.origin : '';
+      setCreatedInvite({
+        url: `${origin}${res.invitePath}`,
+        token: res.token,
+        label: res.invitation.invitedLabel,
+      });
+      setInviteLabel('');
+      setInviteRole('member');
+      await refreshInvitations();
+      setInviteMsg({ ok: true, text: 'Einladungslink erstellt (nur einmal sichtbar — bitte jetzt kopieren).' });
+    } catch (err) {
+      setInviteMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Einladung konnte nicht erstellt werden.',
+      });
+    }
+  }
+
+  async function handleRevokeInvitation(inv: InvitationRecord) {
+    setInviteMsg(null);
+    try {
+      await api.revokeInvitation(inv.id);
+      await refreshInvitations();
+      setInviteMsg({ ok: true, text: `Einladung (${inv.codeHint}) widerrufen.` });
+    } catch (err) {
+      setInviteMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Widerruf fehlgeschlagen.',
+      });
+    }
   }
 
   async function handleChangePassword(e: React.FormEvent) {
@@ -669,6 +740,23 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
   function updatePrivacy(patch: Partial<PrivacyPreferences>) {
     onUpdatePreferences({ privacy: { ...privacy, ...patch } });
+    if (patch.lowDeviceStorage) {
+      clearLazyPhotoCache(true);
+    }
+    window.setTimeout(() => setStorageSummary(measureDeviceStorageKb()), 50);
+  }
+
+  function handleClearLocalDeviceCaches() {
+    clearLazyPhotoCache(true);
+    const { removedKeys, freedKb } = clearDeviceCaches();
+    setStorageSummary(measureDeviceStorageKb());
+    setDataMsg({
+      ok: true,
+      text:
+        removedKeys > 0
+          ? `Geräte-Cache geleert (${removedKeys} Speicher-Einträge, ${freedKb} KB freigegeben) — Serverdaten bleiben vollständig erhalten.`
+          : 'Geräte-Cache ist bereits minimal.',
+    });
   }
 
   function handleAddStaple(e: React.FormEvent) {
@@ -740,7 +828,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         setDataMsg({ ok: false, text: 'Ungültige SparKüche-Sicherungsdatei (inventory oder preferences fehlt).' });
         return;
       }
-      onImportStateJson(parsed);
+      const { recipeModel: _rm, visionModel: _vm, llmPowerProfile: _lp, ...safePrefs } = parsed.preferences;
+      onImportStateJson({ ...parsed, preferences: safePrefs });
       setDataMsg({
         ok: true,
         text: `Sicherung wiederhergestellt (${parsed.inventory.length} Artikel) · SHA-256 ${verified.sha256.slice(0, 12)}…`,
@@ -1254,12 +1343,186 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         </section>
       )}
 
-      {/* Server Mode: Local Ollama & Hardware Snapshot */}
-      {activeSubTab === 'system' && serverMode && sysStatus && (
+      {/* Server Mode: Admin Invite-Only Access Management */}
+      {activeSubTab === 'system' && isAdmin && (
+        <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
+                <Ticket className="w-4 h-4 text-[#DE6B9C]" />
+                Einladungen (Registrierung nur auf Einladung)
+              </h2>
+              <p className="text-xs text-[#A896A3] mt-0.5">
+                Erstelle persönliche Einladungslinks mit Ablaufdatum — ohne gültige Einladung ist keine Registrierung möglich.
+              </p>
+            </div>
+            <span className="text-xs text-[#CFC1CB] tabular-nums">
+              {invitations.filter((i) => i.status === 'active').length} aktiv
+            </span>
+          </div>
+
+          <form onSubmit={handleCreateInvitation} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+            <div className="sm:col-span-4">
+              <label htmlFor="inv-label" className="block text-xs text-[#CFC1CB] mb-1">
+                Hinweis / Eingeladene Person
+              </label>
+              <input
+                id="inv-label"
+                type="text"
+                maxLength={80}
+                value={inviteLabel}
+                onChange={(e) => setInviteLabel(e.target.value)}
+                placeholder="z. B. Lisa, Mitbewohner"
+                className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label htmlFor="inv-role" className="block text-xs text-[#CFC1CB] mb-1">
+                Rolle
+              </label>
+              <select
+                id="inv-role"
+                value={inviteRole}
+                onChange={(e) => setInviteRole(e.target.value === 'admin' ? 'admin' : 'member')}
+                className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+              >
+                <option value="member">Mitglied</option>
+                <option value="admin">Admin</option>
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label htmlFor="inv-ttl" className="block text-xs text-[#CFC1CB] mb-1">
+                Gültigkeit
+              </label>
+              <select
+                id="inv-ttl"
+                value={String(inviteExpiresHours)}
+                onChange={(e) => setInviteExpiresHours(Number(e.target.value) || 72)}
+                className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+              >
+                <option value="24">24 Stunden</option>
+                <option value="72">3 Tage</option>
+                <option value="168">7 Tage</option>
+                <option value="720">30 Tage</option>
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label htmlFor="inv-uses" className="block text-xs text-[#CFC1CB] mb-1">
+                Nutzungen
+              </label>
+              <select
+                id="inv-uses"
+                value={String(inviteMaxUses)}
+                onChange={(e) => setInviteMaxUses(Number(e.target.value) || 1)}
+                className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+              >
+                <option value="1">1× (Einmalig)</option>
+                <option value="3">3×</option>
+                <option value="5">5×</option>
+              </select>
+            </div>
+            <button
+              type="submit"
+              className="sm:col-span-2 h-9 inline-flex items-center justify-center gap-1 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] cursor-pointer"
+            >
+              <Ticket className="w-3.5 h-3.5" />
+              Einladung
+            </button>
+          </form>
+
+          {inviteMsg && (
+            <p role="status" className={`text-xs ${inviteMsg.ok ? 'text-[#6EC494]' : 'text-[#E66A6A]'}`}>
+              {inviteMsg.text}
+            </p>
+          )}
+
+          {createdInvite && (
+            <div className="rounded-lg bg-[#161119] border border-[#6EC494]/40 p-3.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#8CE0B0]">
+                  Einladungslink{createdInvite.label ? ` für „${createdInvite.label}“` : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (navigator.clipboard?.writeText) {
+                      await navigator.clipboard.writeText(createdInvite.url).catch(() => {});
+                      setInviteCopied(true);
+                      window.setTimeout(() => setInviteCopied(false), 2200);
+                    }
+                  }}
+                  className="h-8 px-3 rounded-lg bg-[#241B28] border border-[#6EC494]/45 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {inviteCopied ? <Check className="w-3.5 h-3.5 text-[#6EC494]" /> : <Copy className="w-3.5 h-3.5" />}
+                  {inviteCopied ? 'Kopiert' : 'Link kopieren'}
+                </button>
+              </div>
+              <input
+                type="text"
+                readOnly
+                value={createdInvite.url}
+                onFocus={(e) => e.currentTarget.select()}
+                className="w-full h-9 rounded bg-[#120F14] border border-[#F5EFF3]/12 px-2.5 text-[11px] font-mono text-[#CFC1CB]"
+              />
+            </div>
+          )}
+
+          {invitations.length > 0 && (
+            <ul className="divide-y divide-[#F5EFF3]/[0.07] text-xs">
+              {invitations.map((inv) => {
+                const statusLabel =
+                  inv.status === 'active'
+                    ? 'Offen'
+                    : inv.status === 'used'
+                      ? 'Eingelöst'
+                      : inv.status === 'expired'
+                        ? 'Abgelaufen'
+                        : 'Widerrufen';
+                const statusColor =
+                  inv.status === 'active'
+                    ? 'text-[#6EC494]'
+                    : inv.status === 'used'
+                      ? 'text-[#CFC1CB]'
+                      : 'text-[#E66A6A]';
+                return (
+                  <li key={inv.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-[#F5EFF3]">{inv.codeHint}</span>
+                        {inv.invitedLabel && (
+                          <span className="text-[#F5EFF3] font-medium">· {inv.invitedLabel}</span>
+                        )}
+                        <span className={`font-medium ${statusColor}`}>· {statusLabel}</span>
+                      </div>
+                      <p className="text-[11px] text-[#A896A3] tabular-nums">
+                        Rolle: {inv.role === 'admin' ? 'Admin' : 'Mitglied'} · {inv.usesCount}/{inv.maxUses} genutzt · gültig bis{' '}
+                        {inv.expiresAt.slice(0, 16).replace('T', ' ')} UTC
+                        {inv.usedBy ? ` · zuletzt von @${inv.usedBy}` : ''}
+                      </p>
+                    </div>
+                    {inv.status === 'active' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRevokeInvitation(inv)}
+                        className="h-8 px-2.5 rounded-lg border border-[#F5EFF3]/12 hover:border-[#E66A6A]/50 text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                      >
+                        Widerrufen
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
+
+      {/* Server Mode (Admin only): Local Ollama & Hardware Snapshot */}
+      {activeSubTab === 'system' && isAdmin && sysStatus && (
         <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-2">
           <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
             <Server className="w-4 h-4 text-[#DE6B9C]" />
-            Lokaler Heimserver
+            Lokaler Heimserver (Admin-Diagnose)
           </h2>
           <div className="flex flex-wrap gap-x-6 gap-y-1 text-xs text-[#CFC1CB] tabular-nums">
             <span>
@@ -1269,12 +1532,27 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               </span>
             </span>
             {sysStatus.ramAvailableMb !== null && (
-              <span>Freier RAM: {(sysStatus.ramAvailableMb / 1024).toFixed(1)} GB</span>
+              <span>
+                Freier RAM: {(sysStatus.ramAvailableMb / 1024).toFixed(1)} GB
+                {sysStatus.ramTotalMb ? ` / ${(sysStatus.ramTotalMb / 1024).toFixed(0)} GB` : ''}
+              </span>
             )}
             <span>Freier Speicher: {sysStatus.diskFreeGb.toFixed(1)} GB</span>
             <span>
               Geladene Modelle: {sysStatus.runningModels.length > 0 ? sysStatus.runningModels.join(', ') : 'im Ruhezustand'}
             </span>
+            {sysStatus.dualLlm && (
+              <span>
+                RAM-Offload:{' '}
+                <span className={sysStatus.dualLlm.canOffloadNow ? 'text-[#6EC494]' : 'text-[#A896A3]'}>
+                  {sysStatus.dualLlm.enabled
+                    ? sysStatus.dualLlm.canOffloadNow
+                      ? `bereit (≥ ${(sysStatus.dualLlm.ramMinFreeMb / 1024).toFixed(0)} GB frei)`
+                      : 'pausiert (RAM-Reserve aktiv)'
+                    : 'aus'}
+                </span>
+              </span>
+            )}
           </div>
         </section>
       )}
@@ -3414,6 +3692,43 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   />
                 </div>
               </div>
+
+              <label className="md:col-span-2 rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.08] p-3.5 flex items-start justify-between gap-3 cursor-pointer">
+                <div className="space-y-1">
+                  <p className="font-semibold text-[#F5EFF3]">
+                    Gerätespeicher minimal halten (Server-First Thin Client)
+                  </p>
+                  <p className="text-[11px] text-[#A896A3]">
+                    Verlauf, Kassenbons, Angebots-Feeds, Chat &amp; Bildcaches verbleiben ausschließlich auf deinem
+                    Server bzw. Konto. Auf diesem Gerät liegt nur ein kompakter Offline-Kern (Vorrat, Einkaufsliste,
+                    aktueller Wochenplan).
+                  </p>
+                  <div className="pt-1 flex flex-wrap items-center gap-3 text-[11px] text-[#CFC1CB] tabular-nums">
+                    <span>
+                      Aktuell belegt: <strong className="text-[#F5EFF3]">{storageSummary.totalKb} KB</strong>
+                    </span>
+                    <span>Snapshot: {storageSummary.snapshotKb} KB</span>
+                    <span>Bild/Katalog-Cache: {storageSummary.imageCacheKb} KB</span>
+                    <span>Offline-Queue: {storageSummary.queueKb} KB</span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        handleClearLocalDeviceCaches();
+                      }}
+                      className="px-2.5 py-1 rounded-md border border-[#F5EFF3]/15 bg-[#241B28] hover:border-[#C94B82]/50 text-[#F5EFF3]"
+                    >
+                      Geräte-Cache leeren
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={privacy.lowDeviceStorage !== false}
+                  onChange={(e) => updatePrivacy({ lowDeviceStorage: e.target.checked })}
+                  className="mt-0.5 accent-[#C94B82] shrink-0"
+                />
+              </label>
             </div>
           </section>
 
@@ -3566,7 +3881,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   Lernverlauf leeren
                 </button>
               )}
-              {onClearCookedHistory && !serverMode && (
+              {onClearCookedHistory && (
                 <button
                   type="button"
                   onClick={() => {
@@ -3578,7 +3893,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   Kochhistorie leeren
                 </button>
               )}
-              {onClearSavingsLog && !serverMode && (
+              {onClearSavingsLog && (
                 <button
                   type="button"
                   onClick={() => {
@@ -3652,64 +3967,23 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </div>
           </section>
 
-        <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-[#F5EFF3]">Lokale Ollama-Modelle</h2>
-          <span className="text-xs text-[#A896A3]">Ausschließlich Loopback (127.0.0.1:11434)</span>
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label htmlFor="mod-recipe" className="block text-xs text-[#CFC1CB] mb-1">
-              Rezept- &amp; Planungsmodell
-            </label>
-            <select
-              id="mod-recipe"
-              value={preferences.recipeModel}
-              onChange={(e) => onUpdatePreferences({ recipeModel: e.target.value })}
-              className="w-full h-10 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-sm text-[#F5EFF3]"
-            >
-              {AVAILABLE_MODELS.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label htmlFor="mod-vision" className="block text-xs text-[#CFC1CB] mb-1">
-              Vision- &amp; Scanner-Modell
-            </label>
-            <select
-              id="mod-vision"
-              value={preferences.visionModel}
-              onChange={(e) => onUpdatePreferences({ visionModel: e.target.value })}
-              className="w-full h-10 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-sm text-[#F5EFF3]"
-            >
-              {AVAILABLE_MODELS.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        <p className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/[0.08] px-3.5 py-2.5 text-[11px] leading-relaxed text-[#A896A3]">
-          Lokale KI-Aufgaben laufen für alle Konten automatisch mit voller Modellkapazität über eine serielle
-          FIFO-Warteschlange mit Modell-Bündelung — ohne manuelle Thread- oder Token-Konfiguration.
-        </p>
-        {!serverMode && (
-          <div className="pt-2 border-t border-[#F5EFF3]/10 flex justify-end">
-            <button
-              type="button"
-              onClick={onResetDemoData}
-              className="h-9 px-3 rounded-lg border border-[#F5EFF3]/12 hover:border-[#E66A6A]/50 text-xs text-[#A896A3] hover:text-[#F5EFF3]"
-            >
-              Lokale Beispieldaten zurücksetzen
-            </button>
-          </div>
-        )}
-        </section>
+          {!serverMode && (
+            <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-[#F5EFF3]">Beispieldaten zurücksetzen</h2>
+                <p className="text-xs text-[#A896A3] mt-0.5">
+                  Stellt die lokalen Demo-Daten dieses Browsers auf den Ausgangszustand zurück.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onResetDemoData}
+                className="h-9 px-3 rounded-lg border border-[#F5EFF3]/12 hover:border-[#E66A6A]/50 text-xs text-[#A896A3] hover:text-[#F5EFF3]"
+              >
+                Lokale Beispieldaten zurücksetzen
+              </button>
+            </section>
+          )}
 
         {/* Browser Push Expiry & Thaw Notifications */}
         <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-4">

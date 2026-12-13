@@ -80,11 +80,13 @@ export function formatFirebaseSyncError(err: unknown, fallback = 'Synchronisatio
   const raw = err instanceof Error ? err.message : String(err || '');
   let inner = raw;
   let path = '';
+  let opType = '';
   if (raw.trim().startsWith('{')) {
     try {
-      const parsed = JSON.parse(raw) as { error?: string; path?: string };
+      const parsed = JSON.parse(raw) as { error?: string; path?: string; operationType?: string };
       if (parsed.error) inner = parsed.error;
       if (parsed.path) path = parsed.path;
+      if (parsed.operationType) opType = parsed.operationType;
     } catch {
       // Keep raw string
     }
@@ -109,7 +111,10 @@ export function formatFirebaseSyncError(err: unknown, fallback = 'Synchronisatio
     if (path.includes('pairingCodes')) {
       return 'Kopplungscode ist abgelaufen, ungültig oder gehört zu einer anderen Gruppe.';
     }
-    return 'Cloud-Berechtigung abgewiesen. Bitte kurz trennen und erneut mit Google anmelden.';
+    if ((path.includes('syncGroups') && opType === 'create') || path.includes('userProfiles')) {
+      return 'Zugang nur auf Einladung: Bitte öffne zuerst einen gültigen Einladungs- / Kopplungslink (?pair=...) vom Haushalts-Admin.';
+    }
+    return 'Cloud-Berechtigung abgewiesen. Bitte kurz trennen und mit gültiger Einladung erneut anmelden.';
   }
   return inner || fallback;
 }
@@ -707,7 +712,7 @@ export async function leaveHouseholdGroup(
   user: User,
   currentState: AppState,
   deviceMeta: LocalDeviceMeta
-): Promise<EnsureHouseholdResult> {
+): Promise<EnsureHouseholdResult | null> {
   try {
     await deleteDoc(doc(db, 'syncGroups', groupId, 'devices', deviceMeta.deviceId)).catch(() => {});
     await updateDoc(doc(db, 'syncGroups', groupId), {
@@ -715,7 +720,7 @@ export async function leaveHouseholdGroup(
       updatedAt: serverTimestamp(),
     });
   } catch {
-    // Even if user is owner or group was cleaned up, reset pointer to personal group
+    // Even if user is owner or group was cleaned up, reset pointer cleanly
   }
   const cleanUid = user.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 'user';
   const personalGroupId = `hh_${cleanUid}`;
@@ -752,8 +757,9 @@ export async function leaveHouseholdGroup(
       displayName: displayName.slice(0, 80),
       updatedAt: serverTimestamp(),
     });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `syncGroups/${personalGroupId}`);
+  } catch {
+    await deleteDoc(doc(db, 'userProfiles', user.uid)).catch(() => {});
+    return null;
   }
   return {
     groupId: personalGroupId,

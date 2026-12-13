@@ -7,6 +7,13 @@ import re
 from datetime import date, timedelta
 from typing import Any
 
+from config import (
+    MIN_SAFE_RAM_FREE_MB,
+    get_default_dual_llm_enabled,
+    get_default_ram_min_free_mb,
+    get_default_ram_model,
+    get_server_llm_profile,
+)
 from db import preferences_repo
 
 DEFAULT_CONTAINERS: list[dict[str, Any]] = [
@@ -45,7 +52,7 @@ DEFAULT_LLM_POWER_PROFILE: dict[str, Any] = {
     "batchSameModel": True,
     "dualLlmEnabled": False,
     "ramModel": "ollama/qwen3:4b",
-    "ramMinFreeMb": 4096,
+    "ramMinFreeMb": 6144,
 }
 
 VALID_COOKING_RHYTHMS = ("batch", "fresh", "mixed", "quick")
@@ -124,8 +131,11 @@ def sanitize_stock_up_strategy(raw: Any) -> dict[str, Any]:
 
 
 def sanitize_llm_power_profile(raw: Any) -> dict[str, Any]:
-    """Systemweites LLM-Profil plus optionaler Dual-LLM RAM-Offload (strikt RAM-geschützt)."""
+    """Systemweites LLM-Profil mit erzwungenen, RAM-geschützten Server-Standardwerten."""
     out = dict(DEFAULT_LLM_POWER_PROFILE)
+    out["dualLlmEnabled"] = get_default_dual_llm_enabled()
+    out["ramModel"] = get_default_ram_model()
+    out["ramMinFreeMb"] = get_default_ram_min_free_mb()
     if not isinstance(raw, dict):
         return out
     if "dualLlmEnabled" in raw:
@@ -135,14 +145,14 @@ def sanitize_llm_power_profile(raw: Any) -> dict[str, Any]:
         out["ramModel"] = raw_model if raw_model.startswith("ollama/") else f"ollama/{raw_model}"
     if "ramMinFreeMb" in raw:
         try:
-            out["ramMinFreeMb"] = max(2048, min(65536, int(raw.get("ramMinFreeMb") or 4096)))
+            out["ramMinFreeMb"] = max(MIN_SAFE_RAM_FREE_MB, min(65536, int(raw.get("ramMinFreeMb") or out["ramMinFreeMb"])))
         except (TypeError, ValueError):
             pass
     return out
 
 
 def load_planning_profiles(user_id: int) -> dict[str, Any]:
-    """Lädt Dosen-, Speicher-, Vorratskauf- und Dual-LLM-Profile für ein Konto."""
+    """Lädt Dosen-, Speicher- & Vorratskauf-Profile pro Konto sowie das gesperrte Server-KI-Profil."""
     def _load_json(key: str, default: Any) -> Any:
         raw = preferences_repo.get_pref(key, "", user_id=user_id)
         if not raw:
@@ -158,7 +168,7 @@ def load_planning_profiles(user_id: int) -> dict[str, Any]:
         "containers": sanitize_containers(_load_json("containers_json", DEFAULT_CONTAINERS)),
         "storageProfile": sanitize_storage_profile(_load_json("storage_profile_json", DEFAULT_STORAGE_PROFILE)),
         "stockUpStrategy": sanitize_stock_up_strategy(_load_json("stock_up_strategy_json", DEFAULT_STOCK_UP_STRATEGY)),
-        "llmPowerProfile": sanitize_llm_power_profile(_load_json("llm_power_profile_json", DEFAULT_LLM_POWER_PROFILE)),
+        "llmPowerProfile": get_server_llm_profile(),
     }
 
 

@@ -11,7 +11,7 @@ import { ArrowRightLeft, Link2, LogOut, Monitor, RefreshCw, Smartphone, WifiOff,
 import { IntroSetupModal, type IntroSetupSavePayload } from './components/IntroSetupModal';
 import { LinkedDevicesModal } from './components/LinkedDevicesModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
-import { ApiError, api, getLocalTodayIso, isServerMode, type AuthUser } from './lib/api';
+import { ApiError, api, getLocalTodayIso, isServerMode, type AuthUser, type QueueResponse } from './lib/api';
 import {
   enqueueOfflineMutation,
   flushOfflineQueue,
@@ -48,6 +48,8 @@ import {
   DEFAULT_OFFER_EXCLUSIONS,
   STORE_CATALOG,
   calculateBudgetPacing,
+  clearDeviceCaches,
+  compactStateForDeviceCache,
   computeExpiresAt,
   detectKnownBrands,
   formatLocationHint,
@@ -95,6 +97,7 @@ import {
   deleteLocalCatalogEntry,
   readFileAsDataUrl,
   searchLocalCatalog,
+  setCatalogLocalPersistEnabled,
   upsertLocalCatalogEntry,
 } from './lib/localCatalog';
 import {
@@ -122,6 +125,7 @@ import {
   enrichOffersPhotosClient,
   reloadSingleOfferPhotoClient,
   searchClientPhotoCandidates,
+  setPhotoCachePersistEnabled,
 } from './lib/productPhotoFinder';
 import {
   EMPTY_TASTE_MEMORY,
@@ -196,6 +200,7 @@ import { SettingsTab } from './views/SettingsTab';
 
 const STORAGE_KEY = 'sparkueche_state_v1';
 const PENDING_PAIR_STORAGE_KEY = 'sparkueche_pending_pair_v1';
+const PENDING_INVITE_STORAGE_KEY = 'sparkueche_pending_invite_v1';
 const UI_SESSION_STORAGE_KEY = 'sparkueche_ui_session_v1';
 const SERVER_SNAPSHOT_STORAGE_KEY = 'sparkueche_server_snapshot_v1';
 
@@ -259,13 +264,19 @@ function loadServerSnapshot(): ServerSnapshotRecord | null {
   }
 }
 
-function saveServerSnapshot(username: string, snapshotState: AppState): string {
+function saveServerSnapshot(
+  username: string,
+  snapshotState: AppState,
+  opts: { lowDeviceStorage?: boolean } = {}
+): string {
   const savedAt = new Date().toISOString();
   try {
     const payload: ServerSnapshotRecord = {
       savedAt,
       username: username || 'Haushalt',
-      state: snapshotState,
+      state: compactStateForDeviceCache(snapshotState, {
+        serverSlim: opts.lowDeviceStorage !== false,
+      }),
     };
     window.localStorage.setItem(SERVER_SNAPSHOT_STORAGE_KEY, JSON.stringify(payload));
   } catch {
@@ -280,6 +291,7 @@ function readInitialQuery(): {
   explicitTab: boolean;
   explicitView: boolean;
   pairCode: string;
+  inviteToken: string;
   quickCal: CalendarSyncScope | null;
   setup: '1' | '0' | null;
 } {
@@ -308,6 +320,7 @@ function readInitialQuery(): {
     view = 'mobile';
   }
   const pairCode = (params.get('pair') || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+  const inviteToken = (params.get('invite') || '').trim();
   const rawQuickCal = params.get('quickcal');
   const quickCal: CalendarSyncScope | null =
     rawQuickCal === 'all' || rawQuickCal === 'shopping_thaw' || rawQuickCal === 'cooking_only'
@@ -315,7 +328,7 @@ function readInitialQuery(): {
       : null;
   const rawSetup = params.get('setup');
   const setup: '1' | '0' | null = rawSetup === '1' || rawSetup === '0' ? rawSetup : null;
-  return { tab, view, explicitTab, explicitView, pairCode, quickCal, setup };
+  return { tab, view, explicitTab, explicitView, pairCode, inviteToken, quickCal, setup };
 }
 
 function validatePreviewStoreUrl(raw: string): string {
@@ -594,6 +607,21 @@ export default function App() {
       return '';
     }
   }, [initialQuery.pairCode]);
+  const persistedInviteToken = useMemo(() => {
+    if (initialQuery.inviteToken) {
+      try {
+        window.sessionStorage.setItem(PENDING_INVITE_STORAGE_KEY, initialQuery.inviteToken);
+      } catch {
+        // Ignore sessionStorage restriction
+      }
+      return initialQuery.inviteToken;
+    }
+    try {
+      return (window.sessionStorage.getItem(PENDING_INVITE_STORAGE_KEY) || '').trim();
+    } catch {
+      return '';
+    }
+  }, [initialQuery.inviteToken]);
   const [activeTab, setActiveTab] = useState<TabKey>(initialQuery.tab);
   const [viewMode, setViewMode] = useState<ViewMode>(initialQuery.view);
   const activeTabRef = useRef(activeTab);
@@ -647,6 +675,7 @@ export default function App() {
   const [pendingShopping, setPendingShopping] = useState<Record<string, ShoppingAction>>({});
   const [queueJobs, setQueueJobs] = useState<QueueJobNotice[]>([]);
   const [queueMax, setQueueMax] = useState(8);
+  const [ramLaneStatus, setRamLaneStatus] = useState<QueueResponse['ramLane'] | null>(null);
   const [mobileJumpTarget, setMobileJumpTarget] = useState<{
     tab: MobileTab;
     section: MobileParitySection | null;
@@ -706,8 +735,9 @@ export default function App() {
         setState((prev) => ({
           ...hydrateState(remote, {
             ...createInitialState(),
-            savingsLog: prev.savingsLog ?? [],
-            stapleRules: prev.stapleRules ?? [],
+            savingsLog: [],
+            stapleRules: [],
+            mealPlanChat: [],
           }),
           checkedCookSteps: prev.checkedCookSteps,
           replanNotice: prev.replanNotice,
@@ -948,7 +978,7 @@ export default function App() {
     };
   }, [serverMode, currentUser, serverBusy, syncing, refreshServerState, replayOfflineQueue]);
 
-  // Poll FIFO Ollama queue while active in server mode
+  // Poll FIFO Ollama queue (+ parallel RAM lane) while active in server mode
   useEffect(() => {
     if (!serverMode || !currentUser) return;
     let cancelled = false;
@@ -959,25 +989,41 @@ export default function App() {
           if (cancelled) return;
           setQueueJobs(q.jobs);
           setQueueMax(q.maxQueue || 8);
+          setRamLaneStatus(q.ramLane ?? null);
         })
         .catch(() => {
           // Ignore transient poll errors
         });
     };
     poll();
-    if (serverBusy === 0 && queueJobs.length === 0) return;
+    if (serverBusy === 0 && queueJobs.length === 0 && !ramLaneStatus?.busy) return;
     const timer = window.setInterval(poll, 2500);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [serverMode, currentUser, serverBusy, queueJobs.length]);
+  }, [serverMode, currentUser, serverBusy, queueJobs.length, ramLaneStatus?.busy]);
 
-  // Persist local demo state in preview mode, and keep recent cached snapshot in server mode
+  // Keep heavy local caches disabled when running Server-First / Cloud-Sync with lowDeviceStorage
+  const lowDeviceStorage = state.preferences.privacy?.lowDeviceStorage !== false;
+  const hasRemoteBackend = serverMode || Boolean(firebaseUser && syncGroupId);
+  useEffect(() => {
+    const allowHeavyLocalCaches = !(hasRemoteBackend && lowDeviceStorage);
+    setPhotoCachePersistEnabled(allowHeavyLocalCaches);
+    setCatalogLocalPersistEnabled(allowHeavyLocalCaches);
+  }, [hasRemoteBackend, lowDeviceStorage]);
+
+  // Persist local demo state in preview mode, and keep slim offline snapshot in server mode
   useEffect(() => {
     if (!serverMode) {
       try {
-        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        const toStore =
+          firebaseUser && syncGroupId && lowDeviceStorage
+            ? compactStateForDeviceCache(state, { serverSlim: true })
+            : lowDeviceStorage
+              ? compactStateForDeviceCache(state, { serverSlim: false })
+              : state;
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(toStore));
       } catch {
         // Ignore storage quota errors
       }
@@ -987,12 +1033,22 @@ export default function App() {
     const timer = window.setTimeout(() => {
       const savedAt = saveServerSnapshot(
         currentUser?.username || initialServerSnapshot?.username || 'Haushalt',
-        state
+        state,
+        { lowDeviceStorage }
       );
       setLastSnapshotAt(savedAt);
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [serverMode, currentUser, offlineFallbackMode, initialServerSnapshot, state]);
+  }, [
+    serverMode,
+    currentUser,
+    offlineFallbackMode,
+    initialServerSnapshot,
+    firebaseUser,
+    syncGroupId,
+    lowDeviceStorage,
+    state,
+  ]);
 
   const applyRemoteHouseholdInit = useCallback(
     (res: EnsureHouseholdResult) => {
@@ -1475,7 +1531,7 @@ export default function App() {
   }
 
   function handleStageScan(entry: StagedScanEntry, taskLabel: string) {
-    pushQueueNotice(taskLabel, state.preferences.visionModel, 1300);
+    pushQueueNotice(taskLabel, 'Lokale KI', 1300);
     setState((prev) => ({ ...prev, inbox: [entry, ...prev.inbox] }));
   }
 
@@ -2637,7 +2693,13 @@ export default function App() {
     return (
       <AuthScreen
         needsSetup={needsSetup}
+        initialInviteToken={persistedInviteToken}
         onAuthenticated={(user) => {
+          try {
+            window.sessionStorage.removeItem(PENDING_INVITE_STORAGE_KEY);
+          } catch {
+            // Ignore
+          }
           setNeedsSetup(false);
           setOfflineFallbackMode(false);
           setCurrentUser(user);
@@ -2789,7 +2851,7 @@ export default function App() {
       return;
     }
 
-    pushQueueNotice('Tag neu planen', state.preferences.recipeModel, 700);
+    pushQueueNotice('Tag neu planen', 'Lokale KI', 700);
     setState((prev) => {
       const low = cleaned.toLowerCase();
       const nextRules: ExcludedRule[] = [
@@ -3063,10 +3125,16 @@ export default function App() {
 
   function handleAppendWeekPlanChat(nextMsgs: MealPlanChatMessage[]) {
     if (nextMsgs.length === 0) return;
+    const nextChat = [...(stateRef.current.mealPlanChat ?? []), ...nextMsgs].slice(-40);
     setState((prev) => ({
       ...prev,
-      mealPlanChat: [...(prev.mealPlanChat ?? []), ...nextMsgs].slice(-40),
+      mealPlanChat: nextChat,
     }));
+    if (serverMode && currentUser && !offlineFallbackMode) {
+      void runServerMutation(() => api.patchPreferences({ mealPlanChat: nextChat }), {
+        refresh: false,
+      }).catch(() => {});
+    }
   }
 
   function handleResetWeekPlanChat() {
@@ -3074,6 +3142,11 @@ export default function App() {
       ...prev,
       mealPlanChat: [],
     }));
+    if (serverMode && currentUser && !offlineFallbackMode) {
+      void runServerMutation(() => api.patchPreferences({ mealPlanChat: [] }), {
+        refresh: false,
+      }).catch(() => {});
+    }
   }
 
   function handleApplyProposedWeekPlanDays(
@@ -3105,11 +3178,12 @@ export default function App() {
       }
     }
 
+    const nextMealPlan = mergeProposedDaysIntoMealPlan(stateRef.current.mealPlan, days, summary);
+    const nextChat = (stateRef.current.mealPlanChat ?? []).map((m) =>
+      m.id === msgId ? { ...m, appliedAt: todayIso } : m
+    );
+
     setState((prev) => {
-      const nextMealPlan = mergeProposedDaysIntoMealPlan(prev.mealPlan, days, summary);
-      const nextChat = (prev.mealPlanChat ?? []).map((m) =>
-        m.id === msgId ? { ...m, appliedAt: todayIso } : m
-      );
       const nextShopping =
         newBuyItems.length > 0
           ? mergeShoppingItems(prev.shoppingList, newBuyItems, [])
@@ -3126,12 +3200,17 @@ export default function App() {
       };
     });
 
-    if (serverMode && newBuyItems.length > 0) {
-      void runServerMutation(async () => {
-        for (const buy of newBuyItems) {
-          await api.createShoppingItem(buy);
-        }
-      }).catch(() => {});
+    if (serverMode) {
+      void runServerMutation(
+        async () => {
+          await api.saveMealPlan(nextMealPlan);
+          await api.patchPreferences({ mealPlanChat: nextChat });
+          for (const buy of newBuyItems) {
+            await api.createShoppingItem(buy);
+          }
+        },
+        { refresh: newBuyItems.length > 0 }
+      ).catch(() => {});
     }
   }
 
@@ -3377,7 +3456,7 @@ export default function App() {
       void runServerMutation(() => api.generateMealPlan(''), { trackBusy: true }).catch(() => {});
       return;
     }
-    pushQueueNotice('Smart-Wochenplan', state.preferences.recipeModel, 800);
+    pushQueueNotice('Smart-Wochenplan', 'Lokale KI', 800);
     setState((prev) => {
       const nextPlan = generateGuidedMealPlan({
         todayIso,
@@ -3419,7 +3498,7 @@ export default function App() {
       }).catch(() => {});
       return;
     }
-    pushQueueNotice('Tag neu planen', state.preferences.recipeModel, 800);
+    pushQueueNotice('Tag neu planen', 'Lokale KI', 800);
     setState((prev) => {
       const res = replanSingleDay({
         mealPlan: prev.mealPlan,
@@ -3471,17 +3550,24 @@ export default function App() {
   }
 
   function handleUpdatePreferences(patch: Partial<UserPreferences>) {
+    const {
+      recipeModel: _rm,
+      visionModel: _vm,
+      llmPowerProfile: _lp,
+      ...sanitizedPatch
+    } = patch;
+    if (Object.keys(sanitizedPatch).length === 0) return;
     const cur = stateRef.current.preferences;
-    const next = { ...cur, ...patch };
+    const next = { ...cur, ...sanitizedPatch };
     const locationFieldChanged =
-      patch.postalCode !== undefined ||
-      patch.city !== undefined ||
-      patch.nearbyAreas !== undefined ||
-      patch.aldiRegion !== undefined;
+      sanitizedPatch.postalCode !== undefined ||
+      sanitizedPatch.city !== undefined ||
+      sanitizedPatch.nearbyAreas !== undefined ||
+      sanitizedPatch.aldiRegion !== undefined;
     const effectivePatch =
-      locationFieldChanged && patch.locationHint === undefined
+      locationFieldChanged && sanitizedPatch.locationHint === undefined
         ? {
-            ...patch,
+            ...sanitizedPatch,
             locationHint: formatLocationHint(
               next.postalCode,
               next.city,
@@ -3489,7 +3575,7 @@ export default function App() {
               next.aldiRegion
             ),
           }
-        : patch;
+        : sanitizedPatch;
     setState((prev) => ({
       ...prev,
       preferences: { ...prev.preferences, ...effectivePatch },
@@ -3605,7 +3691,6 @@ export default function App() {
   const renderInboxTab = () => (
     <InboxTab
       entries={state.inbox}
-      visionModel={state.preferences.visionModel}
       todayIso={todayIso}
       display={effectiveDisplay}
       onChangeDisplay={handleChangeDisplay}
@@ -3663,7 +3748,7 @@ export default function App() {
       }
       onMarkCooked={handleMarkCooked}
       onRunRescueNotice={() =>
-        pushQueueNotice('Reste-Retter Rezepte', state.preferences.recipeModel, 900)
+        pushQueueNotice('Reste-Retter Rezepte', 'Lokale KI', 900)
       }
       onGenerateRescueLive={
         serverMode
@@ -4157,9 +4242,21 @@ export default function App() {
         const before = stateRef.current.receipts.length;
         const kept = stateRef.current.receipts.filter((r) => r.scannedAt >= cutoff);
         setState((prev) => ({ ...prev, receipts: kept }));
+        if (serverMode) {
+          void runServerMutation(() => api.purgeOldReceipts(olderThanDays), {
+            refresh: false,
+          }).catch(() => {});
+        }
         return before - kept.length;
       }}
-      onClearCookedHistory={() => setState((prev) => ({ ...prev, cookedRecipes: [] }))}
+      onClearCookedHistory={() => {
+        setState((prev) => ({ ...prev, cookedRecipes: [] }));
+        if (serverMode) {
+          void runServerMutation(() => api.clearCookedHistory(), {
+            refresh: false,
+          }).catch(() => {});
+        }
+      }}
       onClearSavingsLog={() => {
         setState((prev) => ({ ...prev, savingsLog: [] }));
         if (serverMode) {
@@ -4172,6 +4269,7 @@ export default function App() {
       onResetHistoryKeepInventory={handleResetHistoryKeepInventory}
       onResetDemoData={() => {
         window.localStorage.removeItem(STORAGE_KEY);
+        clearDeviceCaches();
         setState(wipeHistoryKeepInventoryState(createInitialState(), { todayIso }));
         setPendingShopping({});
       }}
@@ -4421,16 +4519,29 @@ export default function App() {
         </div>
       )}
 
-      {queueJobs.length > 0 && (
-        <div className="max-w-[1320px] mx-auto px-4 sm:px-6 pt-3">
-          <div
-            role="status"
-            className="rounded-lg bg-[#6D214F]/25 border border-[#C94B82]/45 px-4 py-2 text-xs text-[#F5EFF3]"
-          >
-            <span className="font-semibold">Warteschlange:</span> {queueJobs[0].label} (
-            {queueJobs[0].model}) · {queueJobs.length}/{queueMax} aktiv
-            {queueJobs[0].remainingS > 0 ? ` · ca. ${queueJobs[0].remainingS} s` : ''}
-          </div>
+      {(queueJobs.length > 0 || ramLaneStatus?.busy) && (
+        <div className="max-w-[1320px] mx-auto px-4 sm:px-6 pt-3 space-y-2">
+          {queueJobs.length > 0 && (
+            <div
+              role="status"
+              className="rounded-lg bg-[#6D214F]/25 border border-[#C94B82]/45 px-4 py-2 text-xs text-[#F5EFF3]"
+            >
+              <span className="font-semibold">Warteschlange:</span> {queueJobs[0].label} (
+              {queueJobs[0].model}) · {queueJobs.length}/{queueMax} aktiv
+              {queueJobs[0].remainingS > 0 ? ` · ca. ${queueJobs[0].remainingS} s` : ''}
+            </div>
+          )}
+          {ramLaneStatus?.busy && (
+            <div
+              role="status"
+              className="rounded-lg bg-[#6EC494]/15 border border-[#6EC494]/40 px-4 py-2 text-xs text-[#E7F8EE]"
+            >
+              <span className="font-semibold">RAM-Offload parallel aktiv:</span>{' '}
+              {ramLaneStatus.activeLabel || 'Leichte KI-Aufgabe'}
+              {ramLaneStatus.activeModel ? ` (${ramLaneStatus.activeModel})` : ''}
+              {ramLaneStatus.waitingCount > 0 ? ` · +${ramLaneStatus.waitingCount} wartend` : ''}
+            </div>
+          )}
         </div>
       )}
 
@@ -4852,7 +4963,15 @@ export default function App() {
             stateRef.current,
             localDevice
           );
-          applyRemoteHouseholdInit(nextGroup);
+          if (nextGroup) {
+            applyRemoteHouseholdInit(nextGroup);
+          } else {
+            setSyncGroupId('');
+            setSyncGroupName('Mein Haushalt');
+            setSyncGroupOwnerUid('');
+            setSyncMemberCount(1);
+            setLinkedDevices([]);
+          }
           setPairingCode(null);
         }}
       />

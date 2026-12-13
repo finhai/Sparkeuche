@@ -26,6 +26,10 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'someone.faule@gmail.com';
+    }
+
     function isGroupMember(groupId) {
       return isSignedIn()
         && exists(/databases/$(database)/documents/syncGroups/$(groupId))
@@ -185,20 +189,22 @@ service cloud.firestore {
       allow create: if isVerifiedUser()
         && isValidId(userId)
         && userId == request.auth.uid
-        && isValidUserProfile(incoming(), userId);
+        && isValidUserProfile(incoming(), userId)
+        && (isAdmin() || isGroupMember(incoming().activeGroupId));
       allow update: if isVerifiedUser()
         && isValidId(userId)
         && userId == request.auth.uid
         && isValidUserProfile(incoming(), userId)
         && incoming().uid == existing().uid
-        && incoming().diff(existing()).affectedKeys().hasOnly(['activeGroupId', 'displayName', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['activeGroupId', 'displayName', 'updatedAt'])
+        && (isAdmin() || isGroupMember(incoming().activeGroupId));
       allow delete: if isVerifiedUser() && isValidId(userId) && userId == request.auth.uid;
     }
 
     match /syncGroups/{groupId} {
       allow get: if isSignedIn() && isValidId(groupId) && request.auth.uid in existing().memberUids;
       allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
-      allow create: if isVerifiedUser()
+      allow create: if isAdmin()
         && isValidId(groupId)
         && isValidSyncGroup(incoming())
         && incoming().ownerUid == request.auth.uid
