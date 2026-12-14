@@ -112,7 +112,6 @@ from services.offers.base import classify_offer_category, repair_inventory_categ
 from services.offers.engine import fetch_weekly_offers
 from services.planner_engine import (
     VALID_COOKING_RHYTHMS,
-    build_compact_rolling_meal_prompt,
     generate_deterministic_meal_plan,
     load_planning_profiles,
     sanitize_containers,
