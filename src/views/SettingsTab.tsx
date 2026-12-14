@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   Box,
@@ -201,7 +201,7 @@ interface SettingsTabProps {
   onAccountDeleted?: () => void;
 }
 
-export const SettingsTab: React.FC<SettingsTabProps> = ({
+export const SettingsTab: React.FC<SettingsTabProps> = memo(({
   preferences,
   equipment,
   appliances = [],
@@ -4829,4 +4829,4 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       )}
     </div>
   );
-};
+});

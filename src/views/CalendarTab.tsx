@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { memo, useEffect, useMemo, useState } from 'react';
 import {
   Box,
   CalendarDays,
@@ -137,7 +137,7 @@ function makeDefaultEntry(dateIso: string, defaultServings: number): CalendarDay
   };
 }
 
-export const CalendarTab: React.FC<CalendarTabProps> = ({
+export const CalendarTab: React.FC<CalendarTabProps> = memo(({
   todayIso,
   serverMode,
   calendarDays,
@@ -1858,4 +1858,4 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
       )}
     </div>
   );
-};
+});

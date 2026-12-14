@@ -69,16 +69,29 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = memo(({
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | HTMLButtonElement | null>(null);
 
+  const prevCustomKeyRef = useRef<string>(`${customImageDataUrl ?? ''}::${reloadNonce}`);
+  const prevStudioKeyRef = useRef<string>(`${studioUrl ?? ''}::${reloadNonce}`);
+  const prevLazyKeyRef = useRef<string>(`${label}::${amount}::${packaging ?? ''}::${reloadNonce}`);
+
   useEffect(() => {
+    const nextKey = `${customImageDataUrl ?? ''}::${reloadNonce}`;
+    if (prevCustomKeyRef.current === nextKey) return;
+    prevCustomKeyRef.current = nextKey;
     setCustomFailed(false);
     setUserCleared(false);
   }, [customImageDataUrl, reloadNonce]);
 
   useEffect(() => {
+    const nextKey = `${studioUrl ?? ''}::${reloadNonce}`;
+    if (prevStudioKeyRef.current === nextKey) return;
+    prevStudioKeyRef.current = nextKey;
     setStudioFailed(false);
   }, [studioUrl, reloadNonce]);
 
   useEffect(() => {
+    const nextKey = `${label}::${amount}::${packaging ?? ''}::${reloadNonce}`;
+    if (prevLazyKeyRef.current === nextKey) return;
+    prevLazyKeyRef.current = nextKey;
     setLazyRealUrl(null);
     setLazyFailed(false);
   }, [label, amount, packaging, reloadNonce]);
@@ -143,6 +156,7 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = memo(({
     if (!el) return;
     let cancelled = false;
     let started = false;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
     const triggerLookup = () => {
       if (started || cancelled) return;
@@ -162,16 +176,29 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = memo(({
 
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          observer.disconnect();
-          triggerLookup();
+        const isVisible = entries.some((e) => e.isIntersecting);
+        if (isVisible) {
+          if (debounceTimer === null && !started) {
+            debounceTimer = setTimeout(() => {
+              debounceTimer = null;
+              observer.disconnect();
+              triggerLookup();
+            }, 120);
+          }
+        } else if (debounceTimer !== null) {
+          clearTimeout(debounceTimer);
+          debounceTimer = null;
         }
       },
-      { rootMargin: '250px' }
+      { rootMargin: '40px' }
     );
     observer.observe(el);
     return () => {
       cancelled = true;
+      if (debounceTimer !== null) {
+        clearTimeout(debounceTimer);
+        debounceTimer = null;
+      }
       observer.disconnect();
     };
   }, [mode, hasRealCustom, userCleared, cleanLabel, label, amount, packaging, allowExternalAutoLookup, reloadNonce]);

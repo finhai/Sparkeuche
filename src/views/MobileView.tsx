@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -820,7 +820,7 @@ const MobileKitchenTimer: React.FC<MobileKitchenTimerProps> = React.memo(
   }
 );
 
-export const MobileView: React.FC<MobileViewProps> = ({
+export const MobileView: React.FC<MobileViewProps> = memo(({
   initialTab = 'shopping',
   explicitInitialTab = false,
   inboxCount,
@@ -980,6 +980,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
     initialSession.offerStoreFilter || 'Alle'
   );
   const [offerSearch, setOfferSearch] = useState('');
+  const deferredOfferSearch = useDeferredValue(offerSearch);
   const [showMobileOfferFilters, setShowMobileOfferFilters] = useState(false);
   const [offerSortBy, setOfferSortBy] = useState<'price' | 'unit_price' | 'discount' | 'store'>('price');
   const [offerMatchOnly, setOfferMatchOnly] = useState(false);
@@ -994,7 +995,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
     setMobileOffersLimit(MOBILE_OFFERS_PAGE_SIZE);
   }, [
     offerStoreFilter,
-    offerSearch,
+    deferredOfferSearch,
     offerSortBy,
     offerMatchOnly,
     offerMaxPriceInput,
@@ -1046,6 +1047,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
 
   // Mobile Vorrat, Einkauf, Kochen, Bon-Prüfung & Standalone Mehr-Subpages
   const [invSearch, setInvSearch] = useState('');
+  const deferredInvSearch = useDeferredValue(invSearch);
   const [invFilter, setInvFilter] = useState<'all' | 'urgent' | 'open'>('all');
   const [invLocFilter, setInvLocFilter] = useState<string>('Alle');
   const [invCatFilter, setInvCatFilter] = useState<string>('Alle');
@@ -1054,7 +1056,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
   const [mobileInvLimit, setMobileInvLimit] = useState(MOBILE_INV_PAGE_SIZE);
   useEffect(() => {
     setMobileInvLimit(MOBILE_INV_PAGE_SIZE);
-  }, [invSearch, invFilter, invLocFilter, invCatFilter, invScopeFilter, invSort]);
+  }, [deferredInvSearch, invFilter, invLocFilter, invCatFilter, invScopeFilter, invSort]);
   const [invFeedback, setInvFeedback] = useState('');
   const [invEnrichBusy, setInvEnrichBusy] = useState(false);
   const [showMobileAddInv, setShowMobileAddInv] = useState(false);
@@ -1358,7 +1360,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
 
   const sortedInventory = useMemo(() => {
     if (tab !== 'inventory') return [];
-    const q = invSearch.trim().toLowerCase();
+    const q = deferredInvSearch.trim().toLowerCase();
     const filtered = inventory.filter((it) => {
       if (q && !`${it.name} ${it.category} ${it.store ?? ''} ${it.storageLocation ?? ''}`.toLowerCase().includes(q)) {
         return false;
@@ -1383,6 +1385,12 @@ export const MobileView: React.FC<MobileViewProps> = ({
     });
     const rank = (s: InventoryItem['status']) =>
       s === 'Kritisch (1-2 Tage)' ? 0 : s === 'Bald (diese Woche)' ? 1 : 2;
+    const rankById = new Map<string, number>();
+    if (invSort === 'urgency') {
+      for (const it of filtered) {
+        rankById.set(it.id, rank(getEffectiveUrgencyStatus(it)));
+      }
+    }
     return [...filtered].sort((a, b) => {
       if (invSort === 'name') {
         return a.name.localeCompare(b.name, 'de');
@@ -1391,11 +1399,11 @@ export const MobileView: React.FC<MobileViewProps> = ({
         return b.quantity - a.quantity || a.name.localeCompare(b.name, 'de');
       }
       return (
-        rank(getEffectiveUrgencyStatus(a)) - rank(getEffectiveUrgencyStatus(b)) ||
+        (rankById.get(a.id) ?? 2) - (rankById.get(b.id) ?? 2) ||
         (a.expiresAt || '9999').localeCompare(b.expiresAt || '9999')
       );
     });
-  }, [tab, inventory, invSearch, invFilter, invLocFilter, invCatFilter, invScopeFilter, invSort]);
+  }, [tab, inventory, deferredInvSearch, invFilter, invLocFilter, invCatFilter, invScopeFilter, invSort]);
 
   const urgentCount = useMemo(
     () => inventory.filter((it) => isItemCriticalFood(it)).length,
@@ -1516,11 +1524,33 @@ export const MobileView: React.FC<MobileViewProps> = ({
     return map;
   }, [tab, shoppingSubTab, offers, matchedStoresByRawStore]);
 
+  const excludedMobileOfferSet = useMemo(() => {
+    const set = new Set<string>();
+    if (tab !== 'shopping') return set;
+    for (const o of offers) {
+      if (evaluateOfferExclusion(o, activeOfferExclusions).excluded) set.add(o.id);
+    }
+    return set;
+  }, [tab, offers, activeOfferExclusions]);
+
+  const mobileOfferMetricsById = useMemo(() => {
+    const map = new Map<string, { discountPct: number; unitPriceValue: number }>();
+    if (tab !== 'shopping') return map;
+    for (const o of offers) {
+      map.set(o.id, {
+        discountPct: computeDiscountPercent(o.price, o.originalPrice),
+        unitPriceValue:
+          computeNormalizedUnitPrice(o.price, o.unit, o.product, o.basePrice)?.value ?? Number.MAX_VALUE,
+      });
+    }
+    return map;
+  }, [tab, offers]);
+
   const visibleOfferCountsByStore = useMemo(() => {
     const map = new Map<string, number>();
     if (tab !== 'shopping' || shoppingSubTab !== 'offers') return map;
     for (const o of offers) {
-      if (evaluateOfferExclusion(o, activeOfferExclusions).excluded) continue;
+      if (excludedMobileOfferSet.has(o.id)) continue;
       const hits = matchedStoresByRawStore.get(o.store);
       if (!hits) continue;
       for (const s of hits) {
@@ -1528,7 +1558,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
       }
     }
     return map;
-  }, [tab, shoppingSubTab, offers, matchedStoresByRawStore, activeOfferExclusions]);
+  }, [tab, shoppingSubTab, offers, matchedStoresByRawStore, excludedMobileOfferSet]);
 
   const stapleRuleByInvId = useMemo(() => {
     const map = new Map<string, StapleRule>();
@@ -1562,7 +1592,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
 
   const filteredMobileOffers = useMemo(() => {
     if (tab !== 'shopping') return [];
-    const q = offerSearch.trim().toLowerCase();
+    const q = deferredOfferSearch.trim().toLowerCase();
     const maxPrice = Number.parseFloat(offerMaxPriceInput.replace(',', '.'));
     const minDiscount = Number.parseFloat(offerMinDiscountInput.replace(',', '.'));
     const includeSnacks = preferences?.includeSnacksInOffers ?? true;
@@ -1571,11 +1601,11 @@ export const MobileView: React.FC<MobileViewProps> = ({
       .filter((o) => {
         if (!includeNonFood && isNonFoodOfferCategory(o.offerCategory)) return false;
         if (!includeSnacks && o.offerCategory === 'Snacks & Getränke') return false;
-        if (evaluateOfferExclusion(o, activeOfferExclusions).excluded) return false;
+        if (excludedMobileOfferSet.has(o.id)) return false;
         if (offerStoreFilter !== 'Alle' && !storeMatches(o.store, offerStoreFilter)) return false;
         if (Number.isFinite(maxPrice) && maxPrice > 0 && o.price > maxPrice) return false;
         if (Number.isFinite(minDiscount) && minDiscount > 0) {
-          if (computeDiscountPercent(o.price, o.originalPrice) < minDiscount) return false;
+          if ((mobileOfferMetricsById.get(o.id)?.discountPct ?? 0) < minDiscount) return false;
         }
         if (offerMatchOnly) {
           const pLow = o.product.toLowerCase();
@@ -1594,13 +1624,13 @@ export const MobileView: React.FC<MobileViewProps> = ({
       .sort((a, b) => {
         if (offerSortBy === 'discount') {
           return (
-            computeDiscountPercent(b.price, b.originalPrice) -
-              computeDiscountPercent(a.price, a.originalPrice) || a.price - b.price
+            (mobileOfferMetricsById.get(b.id)?.discountPct ?? 0) -
+              (mobileOfferMetricsById.get(a.id)?.discountPct ?? 0) || a.price - b.price
           );
         }
         if (offerSortBy === 'unit_price') {
-          const ua = computeNormalizedUnitPrice(a.price, a.unit, a.product, a.basePrice)?.value ?? Number.MAX_VALUE;
-          const ub = computeNormalizedUnitPrice(b.price, b.unit, b.product, b.basePrice)?.value ?? Number.MAX_VALUE;
+          const ua = mobileOfferMetricsById.get(a.id)?.unitPriceValue ?? Number.MAX_VALUE;
+          const ub = mobileOfferMetricsById.get(b.id)?.unitPriceValue ?? Number.MAX_VALUE;
           return ua - ub || a.price - b.price;
         }
         if (offerSortBy === 'store') {
@@ -1611,9 +1641,10 @@ export const MobileView: React.FC<MobileViewProps> = ({
   }, [
     tab,
     offers,
+    excludedMobileOfferSet,
+    mobileOfferMetricsById,
     offerStoreFilter,
-    offerSearch,
-    activeOfferExclusions,
+    deferredOfferSearch,
     offerSortBy,
     offerMatchOnly,
     offerMaxPriceInput,
@@ -9286,4 +9317,4 @@ export const MobileView: React.FC<MobileViewProps> = ({
       )}
     </div>
   );
-};
+});

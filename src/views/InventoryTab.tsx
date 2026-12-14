@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -187,7 +187,7 @@ const URGENCY_ORDER: Record<UrgencyStatus, number> = {
   'Vorrat (haltbar)': 2,
 };
 
-export const InventoryTab: React.FC<InventoryTabProps> = ({
+export const InventoryTab: React.FC<InventoryTabProps> = memo(({
   items,
   viewStyle,
   receipts,
@@ -282,6 +282,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
 
   // Filters & sorting
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [statusFilter, setStatusFilter] = useState<ExtendedStatusFilter>('Alle');
   const [catFilter, setCatFilter] = useState<'Alle' | InventoryCategory>('Alle');
   const [showExtraFilters, setShowExtraFilters] = useState(false);
@@ -373,6 +374,15 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
     const map = new Map<string, ReturnType<typeof computeStockMetrics>>();
     for (const it of items) {
       map.set(it.id, computeStockMetrics(it));
+    }
+    return map;
+  }, [items]);
+
+  const urgencyById = useMemo(() => {
+    const map = new Map<string, { status: UrgencyStatus; rank: number }>();
+    for (const it of items) {
+      const status = getEffectiveUrgencyStatus(it);
+      map.set(it.id, { status, rank: URGENCY_ORDER[status] });
     }
     return map;
   }, [items]);
@@ -546,7 +556,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
   const lowStaplesCount = stapleChecks.filter((s) => s.isLow).length;
 
   const filteredItems = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     const list = items.filter((it) => {
       const m = metricsById.get(it.id) ?? computeStockMetrics(it);
       if (scopeFilter !== 'all' && (it.scope ?? 'household') !== scopeFilter) return false;
@@ -560,7 +570,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
         if (!m.isLeftover) return false;
       } else if (statusFilter === 'multi_pack') {
         if (m.totalUnits < 2) return false;
-      } else if (statusFilter !== 'Alle' && getEffectiveUrgencyStatus(it) !== statusFilter) {
+      } else if (statusFilter !== 'Alle' && (urgencyById.get(it.id)?.status ?? getEffectiveUrgencyStatus(it)) !== statusFilter) {
         return false;
       }
       if (catFilter !== 'Alle' && it.category !== catFilter) return false;
@@ -578,7 +588,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
       switch (sortBy) {
         case 'urgency':
           cmp =
-            URGENCY_ORDER[getEffectiveUrgencyStatus(a)] - URGENCY_ORDER[getEffectiveUrgencyStatus(b)] ||
+            (urgencyById.get(a.id)?.rank ?? 2) - (urgencyById.get(b.id)?.rank ?? 2) ||
             (ma.effectiveExpiry || '9999-12-31').localeCompare(mb.effectiveExpiry || '9999-12-31');
           break;
         case 'expiry':
@@ -618,11 +628,11 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
       }
       return cmp * factor || a.name.localeCompare(b.name, 'de');
     });
-  }, [items, metricsById, scopeFilter, search, statusFilter, catFilter, locationFilter, storeFilter, tagFilter, sortBy, sortDir]);
+  }, [items, metricsById, urgencyById, scopeFilter, deferredSearch, statusFilter, catFilter, locationFilter, storeFilter, tagFilter, sortBy, sortDir]);
 
   useEffect(() => {
     setVisibleLimit(INVENTORY_PAGE_SIZE);
-  }, [scopeFilter, search, statusFilter, catFilter, locationFilter, storeFilter, tagFilter, sortBy, sortDir, viewStyle]);
+  }, [scopeFilter, deferredSearch, statusFilter, catFilter, locationFilter, storeFilter, tagFilter, sortBy, sortDir, viewStyle]);
 
   const visibleItems = useMemo(
     () => filteredItems.slice(0, visibleLimit),
@@ -3202,4 +3212,4 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
       )}
     </div>
   );
-};
+});

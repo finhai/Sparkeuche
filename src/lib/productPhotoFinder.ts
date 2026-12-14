@@ -820,12 +820,14 @@ export async function searchClientPhotoCandidates(
           category: opts.category ?? '',
         });
         if (cleanEan) params.set('ean', cleanEan);
-        const srvRes = await fetchJsonWithTimeout(`/api/photos/search?${params.toString()}`, fetchFn, 7500);
-        if (srvRes && srvRes.ok === true && Array.isArray(srvRes.candidates)) {
+        const srvRes = await fetchJsonWithTimeout(`/api/photos/search?${params.toString()}`, fetchFn, 4500);
+        if (srvRes && typeof srvRes === 'object') {
           handledByServer = true;
-          for (const rawCand of srvRes.candidates as PhotoCandidate[]) {
-            if (!rawCand || !isSafeHttpImageUrl(rawCand.imageUrl)) continue;
-            candidates.push(rawCand);
+          if (srvRes.ok === true && Array.isArray(srvRes.candidates)) {
+            for (const rawCand of srvRes.candidates as PhotoCandidate[]) {
+              if (!rawCand || !isSafeHttpImageUrl(rawCand.imageUrl)) continue;
+              candidates.push(rawCand);
+            }
           }
         }
       } catch {
@@ -1298,7 +1300,9 @@ async function withLazySlot<T>(fn: () => Promise<T>): Promise<T> {
   } finally {
     _lazyActiveCount = Math.max(0, _lazyActiveCount - 1);
     const next = _lazyWaitQueue.shift();
-    if (next) next();
+    if (next) {
+      setTimeout(next, 60);
+    }
   }
 }
 

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { memo, useMemo, useState } from 'react';
 import {
   Ban,
   CalendarPlus,
@@ -136,7 +136,7 @@ interface CookingTabProps {
   onRespondSuggestion?: (id: string, action: 'accept' | 'snooze' | 'dismiss') => void;
 }
 
-export const CookingTab: React.FC<CookingTabProps> = ({
+export const CookingTab: React.FC<CookingTabProps> = memo(({
   inventory,
   diet,
   hasScale,
@@ -1432,4 +1432,4 @@ export const CookingTab: React.FC<CookingTabProps> = ({
       )}
     </div>
   );
-};
+});

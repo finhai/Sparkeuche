@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookmarkPlus,
   Camera,
@@ -176,7 +176,7 @@ interface OffersTabProps {
   onEnrichImages?: () => Promise<string>;
 }
 
-const OFFERS_PAGE_SIZE = 120;
+const OFFERS_PAGE_SIZE = 60;
 
 const SORT_OPTIONS: Array<SortOption<OfferSortKey>> = [
   { value: 'price', label: 'Preis' },
@@ -200,7 +200,7 @@ const DEFAULT_SORT_DIR: Record<OfferSortKey, SortDirection> = {
   valid_until: 'asc',
 };
 
-export const OffersTab: React.FC<OffersTabProps> = ({
+export const OffersTab: React.FC<OffersTabProps> = memo(({
   offers,
   customStores = [],
   lastFetchReport = null,
@@ -272,6 +272,7 @@ export const OffersTab: React.FC<OffersTabProps> = ({
   const [customStoreError, setCustomStoreError] = useState('');
   const [catFilter, setCatFilter] = useState<'Alle' | OfferCategory>('Alle');
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [showFilters, setShowFilters] = useState(false);
   const [onlyDiscount, setOnlyDiscount] = useState(false);
   const [onlyWithBasePrice, setOnlyWithBasePrice] = useState(false);
@@ -379,7 +380,7 @@ export const OffersTab: React.FC<OffersTabProps> = ({
     onlyRelevantToKitchen,
     showExcludedTemporarily,
     activeExclusions,
-    search,
+    deferredSearch,
     sortBy,
     sortDir,
   ]);
@@ -453,6 +454,29 @@ export const OffersTab: React.FC<OffersTabProps> = ({
 
   const excludedByRulesCount = excludedOfferSet.size;
 
+  const offerMetricsById = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        discountPct: number;
+        unitPrice: ReturnType<typeof computeNormalizedUnitPrice>;
+        comparableSize: number;
+        comparableKey: string;
+        searchHay: string;
+      }
+    >();
+    for (const o of offers) {
+      map.set(o.id, {
+        discountPct: computeDiscountPercent(o.price, o.originalPrice),
+        unitPrice: computeNormalizedUnitPrice(o.price, o.unit, o.product, o.basePrice),
+        comparableSize: parseUnitComparableSize(o.unit, o.product),
+        comparableKey: parseComparableOfferKey(o.product),
+        searchHay: `${o.product} ${o.store} ${o.offerCategory} ${o.saleLabel || ''} ${o.note || ''}`.toLowerCase(),
+      });
+    }
+    return map;
+  }, [offers]);
+
   const visibleStoreCounts = useMemo(() => {
     const map = new Map<string, number>();
     for (const o of offers) {
@@ -465,7 +489,7 @@ export const OffersTab: React.FC<OffersTabProps> = ({
         if (!includeNonFood && isNonFoodOfferCategory(o.offerCategory) && catFilter !== o.offerCategory) continue;
       }
       if (maxPriceEur > 0 && o.price > maxPriceEur) continue;
-      if (minDiscountPct > 0 && computeDiscountPercent(o.price, o.originalPrice) < minDiscountPct) continue;
+      if (minDiscountPct > 0 && (offerMetricsById.get(o.id)?.discountPct ?? 0) < minDiscountPct) continue;
       const hits = matchedStoresByRawStore.get(o.store);
       if (!hits) continue;
       for (const s of hits) {
@@ -475,6 +499,7 @@ export const OffersTab: React.FC<OffersTabProps> = ({
     return map;
   }, [
     offers,
+    offerMetricsById,
     matchedStoresByRawStore,
     activeSubTab,
     includeSnacks,
@@ -503,18 +528,18 @@ export const OffersTab: React.FC<OffersTabProps> = ({
     let snacks = 0;
     let nonfood = 0;
     for (const o of offers) {
-      if (!showExcludedTemporarily && evaluateOfferExclusion(o, activeExclusions).excluded) continue;
+      if (!showExcludedTemporarily && excludedOfferSet.has(o.id)) continue;
       if (o.offerCategory === 'Kochen') cooking += 1;
       else if (o.offerCategory === 'Snacks & Getränke') snacks += 1;
       else nonfood += 1;
     }
     return { cooking, snacks, nonfood };
-  }, [offers, showExcludedTemporarily, activeExclusions]);
+  }, [offers, showExcludedTemporarily, excludedOfferSet]);
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     const list = offers.filter((o) => {
-      if (!showExcludedTemporarily && evaluateOfferExclusion(o, activeExclusions).excluded) return false;
+      if (!showExcludedTemporarily && excludedOfferSet.has(o.id)) return false;
       if (activeSubTab === 'cooking' && o.offerCategory !== 'Kochen') return false;
       if (activeSubTab === 'snacks' && o.offerCategory !== 'Snacks & Getränke') return false;
       if (activeSubTab === 'nonfood' && !isNonFoodOfferCategory(o.offerCategory)) return false;
@@ -529,14 +554,11 @@ export const OffersTab: React.FC<OffersTabProps> = ({
       if (storeFilter !== 'Alle' && !storeMatches(o.store, storeFilter)) return false;
       if (catFilter !== 'Alle' && o.offerCategory !== catFilter) return false;
       if (maxPriceEur > 0 && o.price > maxPriceEur) return false;
-      const disc = computeDiscountPercent(o.price, o.originalPrice);
+      const metrics = offerMetricsById.get(o.id);
+      const disc = metrics?.discountPct ?? 0;
       if (onlyDiscount && disc <= 0) return false;
       if (minDiscountPct > 0 && disc < minDiscountPct) return false;
-      if (
-        onlyWithBasePrice &&
-        !o.basePrice &&
-        !computeNormalizedUnitPrice(o.price, o.unit, o.product, o.basePrice)
-      ) {
+      if (onlyWithBasePrice && !o.basePrice && !metrics?.unitPrice) {
         return false;
       }
       if (onlyActive && o.validUntil && o.validUntil < todayIso) return false;
@@ -544,14 +566,7 @@ export const OffersTab: React.FC<OffersTabProps> = ({
         const prodLow = o.product.toLowerCase();
         if (!kitchenNeedTokens.some((tok) => prodLow.includes(tok))) return false;
       }
-      if (
-        q &&
-        !o.product.toLowerCase().includes(q) &&
-        !o.store.toLowerCase().includes(q) &&
-        !o.offerCategory.toLowerCase().includes(q) &&
-        !(o.saleLabel || '').toLowerCase().includes(q) &&
-        !(o.note || '').toLowerCase().includes(q)
-      ) {
+      if (q && !(metrics?.searchHay.includes(q))) {
         return false;
       }
       return true;
@@ -562,8 +577,8 @@ export const OffersTab: React.FC<OffersTabProps> = ({
       let cmp = 0;
       switch (sortBy) {
         case 'unit_price': {
-          const ua = computeNormalizedUnitPrice(a.price, a.unit, a.product, a.basePrice)?.value;
-          const ub = computeNormalizedUnitPrice(b.price, b.unit, b.product, b.basePrice)?.value;
+          const ua = offerMetricsById.get(a.id)?.unitPrice?.value;
+          const ub = offerMetricsById.get(b.id)?.unitPrice?.value;
           if (ua === undefined && ub === undefined) cmp = 0;
           else if (ua === undefined) return 1;
           else if (ub === undefined) return -1;
@@ -571,8 +586,8 @@ export const OffersTab: React.FC<OffersTabProps> = ({
           break;
         }
         case 'discount': {
-          const da = computeDiscountPercent(a.price, a.originalPrice);
-          const db = computeDiscountPercent(b.price, b.originalPrice);
+          const da = offerMetricsById.get(a.id)?.discountPct ?? 0;
+          const db = offerMetricsById.get(b.id)?.discountPct ?? 0;
           cmp = da - db;
           break;
         }
@@ -586,8 +601,8 @@ export const OffersTab: React.FC<OffersTabProps> = ({
           cmp = a.product.localeCompare(b.product, 'de');
           break;
         case 'size': {
-          const sa = parseUnitComparableSize(a.unit, a.product);
-          const sb = parseUnitComparableSize(b.unit, b.product);
+          const sa = offerMetricsById.get(a.id)?.comparableSize ?? 0;
+          const sb = offerMetricsById.get(b.id)?.comparableSize ?? 0;
           if (sa <= 0 && sb <= 0) cmp = 0;
           else if (sa <= 0) return 1;
           else if (sb <= 0) return -1;
@@ -609,6 +624,8 @@ export const OffersTab: React.FC<OffersTabProps> = ({
     });
   }, [
     offers,
+    offerMetricsById,
+    excludedOfferSet,
     activeSubTab,
     storeFilter,
     catFilter,
@@ -622,9 +639,8 @@ export const OffersTab: React.FC<OffersTabProps> = ({
     onlyRelevantToKitchen,
     kitchenNeedTokens,
     showExcludedTemporarily,
-    activeExclusions,
     todayIso,
-    search,
+    deferredSearch,
     sortBy,
     sortDir,
   ]);
@@ -632,8 +648,9 @@ export const OffersTab: React.FC<OffersTabProps> = ({
   const bestUnitPriceIds = useMemo(() => {
     const groups = new Map<string, Array<{ id: string; value: number }>>();
     for (const o of filtered) {
-      const norm = computeNormalizedUnitPrice(o.price, o.unit, o.product, o.basePrice);
-      const baseKey = parseComparableOfferKey(o.product);
+      const metrics = offerMetricsById.get(o.id);
+      const norm = metrics?.unitPrice;
+      const baseKey = metrics?.comparableKey;
       if (!norm || !baseKey) continue;
       const key = `${baseKey}::${norm.kind}`;
       const bucket = groups.get(key) ?? [];
@@ -651,7 +668,7 @@ export const OffersTab: React.FC<OffersTabProps> = ({
       }
     }
     return winners;
-  }, [filtered]);
+  }, [filtered, offerMetricsById]);
 
   function handleAdd(e: React.FormEvent) {
     e.preventDefault();
@@ -2174,4 +2191,4 @@ export const OffersTab: React.FC<OffersTabProps> = ({
       )}
     </div>
   );
-};
+});

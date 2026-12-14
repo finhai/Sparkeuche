@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useMemo, useState } from 'react';
+import React, { Suspense, lazy, memo, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -274,7 +274,7 @@ const ACTION_LABELS: Record<ShoppingAction, string> = {
   exclude: 'Ausschließen',
 };
 
-export const PlannerTab: React.FC<PlannerTabProps> = ({
+export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   mealPlan,
   weeklyTargetEur,
   shoppingList,
@@ -3566,4 +3566,4 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
       )}
     </div>
   );
-};
+});

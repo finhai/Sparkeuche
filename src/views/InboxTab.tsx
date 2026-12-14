@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { memo, useMemo, useState } from 'react';
 import { AlertTriangle, Check, Copy, FileText, Pencil, Plus, Smartphone, Trash2, Upload, X } from 'lucide-react';
 import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
 import { ProductGlyph } from '../components/ProductGlyph';
@@ -99,7 +99,7 @@ interface InboxTabProps {
   onChangeDisplay?: (next: DisplayPreferences) => void;
 }
 
-export const InboxTab: React.FC<InboxTabProps> = ({
+export const InboxTab: React.FC<InboxTabProps> = memo(({
   entries,
   onCommitScan,
   onUpdateEntry,
@@ -888,4 +888,4 @@ export const InboxTab: React.FC<InboxTabProps> = ({
       </section>
     </div>
   );
-};
+});

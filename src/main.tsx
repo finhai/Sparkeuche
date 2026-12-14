@@ -5,7 +5,14 @@ import { AppErrorBoundary } from './components/AppErrorBoundary.tsx';
 import './index.css';
 
 if (typeof window !== 'undefined') {
-  registerSW({ immediate: true });
+  if (import.meta.env.PROD) {
+    registerSW({ immediate: true });
+  } else if ('serviceWorker' in navigator) {
+    void navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+      .catch(() => {});
+  }
 }
 
 createRoot(document.getElementById('root')!).render(

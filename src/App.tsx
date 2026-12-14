@@ -686,6 +686,23 @@ function loadState(): AppState {
   return wipeHistoryKeepInventoryState(hydrateState(base, base), { todayIso: today });
 }
 
+function applyThemeToDom(themeId: ThemeId) {
+  if (typeof document === 'undefined') return;
+  document.documentElement.dataset.theme = themeId;
+  const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+  if (themeColorMeta) {
+    const hex =
+      themeId === 'light'
+        ? '#f8f4f7'
+        : themeId === 'midnight'
+          ? '#0c1322'
+          : themeId === 'forest'
+            ? '#0b1410'
+            : '#6d214f';
+    themeColorMeta.setAttribute('content', hex);
+  }
+}
+
 export default function App() {
   const serverMode = useMemo(() => isServerMode(), []);
   const todayIso = serverMode ? getLocalTodayIso() : REFERENCE_TODAY_ISO;
@@ -757,7 +774,7 @@ export default function App() {
   const stateRef = useRef(state);
   stateRef.current = state;
 
-  const [previewTheme, setPreviewTheme] = useState<ThemeId | null>(null);
+  const previewThemeRef = useRef<ThemeId | null>(null);
   const [setupModalNonce, setSetupModalNonce] = useState(0);
   const [photoReloadNonce, setPhotoReloadNonce] = useState(0);
   const [setupModalOpen, setSetupModalOpen] = useState<boolean>(() => {
@@ -769,23 +786,9 @@ export default function App() {
     return false;
   });
 
-  const activeTheme: ThemeId = previewTheme ?? state.preferences.theme ?? 'bordeaux';
   useEffect(() => {
-    if (typeof document === 'undefined') return;
-    document.documentElement.dataset.theme = activeTheme;
-    const themeColorMeta = document.querySelector('meta[name="theme-color"]');
-    if (themeColorMeta) {
-      const hex =
-        activeTheme === 'light'
-          ? '#f8f4f7'
-          : activeTheme === 'midnight'
-            ? '#0c1322'
-            : activeTheme === 'forest'
-              ? '#0b1410'
-              : '#6d214f';
-      themeColorMeta.setAttribute('content', hex);
-    }
-  }, [activeTheme]);
+    applyThemeToDom(previewThemeRef.current ?? state.preferences.theme ?? 'bordeaux');
+  }, [state.preferences.theme]);
 
   const [pendingShopping, setPendingShopping] = useState<Record<string, ShoppingAction>>({});
   const [queueJobs, setQueueJobs] = useState<QueueJobNotice[]>([]);
@@ -1178,9 +1181,67 @@ export default function App() {
 
   // Persist local demo state in preview mode (debounced + idle-scheduled to keep UI responsive)
   const localPersistDirtyRef = useRef(false);
+  const lastPersistedSlicesRef = useRef<Partial<AppState> | null>(null);
   const lastSyncSlicesRef = useRef<Partial<AppState> | null>(null);
 
   useEffect(() => {
+    const prevPersist = lastPersistedSlicesRef.current;
+    const persistChanged =
+      !prevPersist ||
+      prevPersist.inventoryView !== state.inventoryView ||
+      prevPersist.inventory !== state.inventory ||
+      prevPersist.inbox !== state.inbox ||
+      prevPersist.offers !== state.offers ||
+      prevPersist.mealPlan !== state.mealPlan ||
+      prevPersist.plannedRecipes !== state.plannedRecipes ||
+      prevPersist.shoppingList !== state.shoppingList ||
+      prevPersist.expenses !== state.expenses ||
+      prevPersist.budgetLimits !== state.budgetLimits ||
+      prevPersist.receipts !== state.receipts ||
+      prevPersist.excludedRules !== state.excludedRules ||
+      prevPersist.preferences !== state.preferences ||
+      prevPersist.equipment !== state.equipment ||
+      prevPersist.tasteMemory !== state.tasteMemory ||
+      prevPersist.preferenceSuggestions !== state.preferenceSuggestions ||
+      prevPersist.calendarDays !== state.calendarDays ||
+      prevPersist.cookedComponents !== state.cookedComponents ||
+      prevPersist.appliances !== state.appliances ||
+      prevPersist.customStores !== state.customStores ||
+      prevPersist.savingsLog !== state.savingsLog ||
+      prevPersist.stapleRules !== state.stapleRules ||
+      prevPersist.mealPlanChat !== state.mealPlanChat ||
+      prevPersist.checkedCookSteps !== state.checkedCookSteps ||
+      prevPersist.lastOfferFetchReport !== state.lastOfferFetchReport;
+
+    if (!persistChanged) return;
+
+    lastPersistedSlicesRef.current = {
+      inventoryView: state.inventoryView,
+      inventory: state.inventory,
+      inbox: state.inbox,
+      offers: state.offers,
+      mealPlan: state.mealPlan,
+      plannedRecipes: state.plannedRecipes,
+      shoppingList: state.shoppingList,
+      expenses: state.expenses,
+      budgetLimits: state.budgetLimits,
+      receipts: state.receipts,
+      excludedRules: state.excludedRules,
+      preferences: state.preferences,
+      equipment: state.equipment,
+      tasteMemory: state.tasteMemory,
+      preferenceSuggestions: state.preferenceSuggestions,
+      calendarDays: state.calendarDays,
+      cookedComponents: state.cookedComponents,
+      appliances: state.appliances,
+      customStores: state.customStores,
+      savingsLog: state.savingsLog,
+      stapleRules: state.stapleRules,
+      mealPlanChat: state.mealPlanChat,
+      checkedCookSteps: state.checkedCookSteps,
+      lastOfferFetchReport: state.lastOfferFetchReport,
+    };
+
     if (!serverMode) {
       localPersistDirtyRef.current = true;
       let cancelled = false;
@@ -3229,6 +3290,15 @@ export default function App() {
     ]
   );
 
+  const allowExternalAutoLookup =
+    !state.preferences.privacy?.localOnlyStrict &&
+    !state.preferences.privacy?.excludeExternalImageEnrichment;
+
+  const photoEnrichmentValue = useMemo(
+    () => ({ allowExternalAutoLookup, reloadNonce: photoReloadNonce }),
+    [allowExternalAutoLookup, photoReloadNonce]
+  );
+
   const activePlanned =
     state.plannedRecipes.find((p) => p.id === state.activeCookRecipeId) ??
     state.plannedRecipes[0] ??
@@ -3684,15 +3754,6 @@ export default function App() {
 
   const visibleSuggestions =
     state.preferences.adaptivePromptsEnabled === false ? [] : (state.preferenceSuggestions ?? []);
-
-  const allowExternalAutoLookup =
-    !state.preferences.privacy?.localOnlyStrict &&
-    !state.preferences.privacy?.excludeExternalImageEnrichment;
-
-  const photoEnrichmentValue = useMemo(
-    () => ({ allowExternalAutoLookup, reloadNonce: photoReloadNonce }),
-    [allowExternalAutoLookup, photoReloadNonce]
-  );
 
   function handleAppendWeekPlanChat(nextMsgs: MealPlanChatMessage[]) {
     if (nextMsgs.length === 0) return;
@@ -4995,54 +5056,75 @@ export default function App() {
     }
   }
 
-  function handleOpenIntroSetup() {
+  const handlePreviewTheme = useCallback((t: ThemeId) => {
+    previewThemeRef.current = t;
+    applyThemeToDom(t);
+  }, []);
+
+  const handleOpenIntroSetup = useCallback(() => {
     setSetupModalNonce((n) => n + 1);
     setSetupModalOpen(true);
-  }
+  }, []);
 
-  function handleCompleteIntroSetup(payload: IntroSetupSavePayload) {
-    setPreviewTheme(null);
+  const handleCompleteIntroSetup = useCallback(
+    (payload: IntroSetupSavePayload) => {
+      previewThemeRef.current = null;
+      applyThemeToDom(
+        payload.preferencesPatch.theme ?? stateRef.current.preferences.theme ?? 'bordeaux'
+      );
+      setSetupModalOpen(false);
+      clearSetupQueryParam();
+      setState((prev) => ({
+        ...prev,
+        preferences: {
+          ...prev.preferences,
+          ...payload.preferencesPatch,
+        },
+        equipment: {
+          ...prev.equipment,
+          ...payload.equipmentPatch,
+        },
+        budgetLimits: {
+          ...prev.budgetLimits,
+          ...payload.budgetLimits,
+        },
+      }));
+      if (serverMode) {
+        const eqEntries = Object.entries(payload.equipmentPatch);
+        const budgetEntries = Object.entries(payload.budgetLimits);
+        void runServerMutation(
+          async () => {
+            await api.patchPreferences(payload.preferencesPatch);
+            await runBounded(eqEntries, 6, async ([k, v]) => {
+              await api.setEquipment(k, v);
+            });
+            await runBounded(budgetEntries, 6, async ([cat, val]) => {
+              await api.setBudgetLimit(cat as BudgetCategory, val);
+            });
+          },
+          { refresh: false }
+        ).catch(() => {});
+      }
+    },
+    [serverMode, runServerMutation]
+  );
+
+  const handleSkipIntroSetup = useCallback(() => {
+    previewThemeRef.current = null;
+    applyThemeToDom(stateRef.current.preferences.theme ?? 'bordeaux');
     setSetupModalOpen(false);
     clearSetupQueryParam();
+    const cur = stateRef.current.preferences;
     setState((prev) => ({
       ...prev,
-      preferences: {
-        ...prev.preferences,
-        ...payload.preferencesPatch,
-      },
-      equipment: {
-        ...prev.equipment,
-        ...payload.equipmentPatch,
-      },
-      budgetLimits: {
-        ...prev.budgetLimits,
-        ...payload.budgetLimits,
-      },
+      preferences: { ...prev.preferences, onboardingCompleted: true },
     }));
-    if (serverMode) {
-      const eqEntries = Object.entries(payload.equipmentPatch);
-      const budgetEntries = Object.entries(payload.budgetLimits);
-      void runServerMutation(
-        async () => {
-          await api.patchPreferences(payload.preferencesPatch);
-          await runBounded(eqEntries, 6, async ([k, v]) => {
-            await api.setEquipment(k, v);
-          });
-          await runBounded(budgetEntries, 6, async ([cat, val]) => {
-            await api.setBudgetLimit(cat as BudgetCategory, val);
-          });
-        },
-        { refresh: false }
-      ).catch(() => {});
+    if (serverMode && !cur.onboardingCompleted) {
+      void runServerMutation(() => api.patchPreferences({ onboardingCompleted: true }), {
+        refresh: false,
+      }).catch(() => {});
     }
-  }
-
-  function handleSkipIntroSetup() {
-    setPreviewTheme(null);
-    setSetupModalOpen(false);
-    clearSetupQueryParam();
-    handleUpdatePreferences({ onboardingCompleted: true });
-  }
+  }, [serverMode, runServerMutation]);
 
   const renderInboxTab = () => (
     <InboxTab
@@ -6395,7 +6477,7 @@ export default function App() {
             preferences={state.preferences}
             equipment={state.equipment}
             budgetLimits={state.budgetLimits}
-            onPreviewTheme={(t) => setPreviewTheme(t)}
+            onPreviewTheme={handlePreviewTheme}
             onComplete={handleCompleteIntroSetup}
             onSkip={handleSkipIntroSetup}
           />

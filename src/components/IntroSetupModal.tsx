@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { memo, useEffect, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -106,7 +106,7 @@ const QUICK_EXCLUSION_GROUPS: OfferExclusionGroupKey[] = [
   'soft_drinks_energy',
 ];
 
-export const IntroSetupModal: React.FC<IntroSetupModalProps> = ({
+export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
   open,
   preferences,
   equipment,
@@ -296,7 +296,7 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="intro-setup-title"
-      className="fixed inset-0 z-50 bg-[#120F14]/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-[#120F14]/92 flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
     >
       <div className="w-full max-w-3xl rounded-2xl bg-[#1D1620] border border-[#C94B82]/40 shadow-2xl overflow-hidden my-auto max-h-[92vh] flex flex-col">
         {/* Header */}
@@ -1075,4 +1075,4 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = ({
       </div>
     </div>
   );
-};
+});

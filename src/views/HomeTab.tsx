@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { memo, useMemo, useState } from 'react';
 import {
   ArrowRight,
   CalendarDays,
@@ -129,7 +129,7 @@ function discountPercent(offer: WeeklyOffer): number {
   return Math.round(((offer.originalPrice - offer.price) / offer.originalPrice) * 100);
 }
 
-export const HomeTab: React.FC<HomeTabProps> = ({
+export const HomeTab: React.FC<HomeTabProps> = memo(({
   inventory,
   inbox,
   shoppingList,
@@ -927,4 +927,4 @@ export const HomeTab: React.FC<HomeTabProps> = ({
       </div>
     </div>
   );
-};
+});

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { memo, useMemo, useState } from 'react';
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -119,7 +119,7 @@ function receiptTotal(rcpt: ArchivedReceipt): number {
   return rcpt.cookingTotalEur + rcpt.snacksTotalEur + rcpt.otherFoodTotalEur;
 }
 
-export const BudgetTab: React.FC<BudgetTabProps> = ({
+export const BudgetTab: React.FC<BudgetTabProps> = memo(({
   limits,
   expenses,
   receipts,
@@ -1607,4 +1607,4 @@ export const BudgetTab: React.FC<BudgetTabProps> = ({
       )}
     </div>
   );
-};
+});
