@@ -887,20 +887,37 @@ def serialize_meal_plan_row(row: dict[str, Any] | None, *, week_key: str, today:
     for idx, raw_day in enumerate(raw_days[:14]):
         if not isinstance(raw_day, dict):
             continue
+        raw_slots = raw_day.get("slots") if isinstance(raw_day.get("slots"), list) else None
+        has_explicit_empty_slots = raw_slots is not None and len(raw_slots) == 0
+        raw_title = raw_day.get("meal_title") if "meal_title" in raw_day else raw_day.get("mealTitle")
+        raw_prep = raw_day.get("prep_time") if "prep_time" in raw_day else raw_day.get("prepTime")
+        raw_store = raw_day.get("store_hint") if "store_hint" in raw_day else raw_day.get("storeHint")
         fallback_date = (monday + timedelta(days=idx)).isoformat()
         day_obj: dict[str, Any] = {
             "day": str(raw_day.get("day") or _DAY_NAMES[idx % 7]),
             "dateIso": str(raw_day.get("date_iso") or raw_day.get("dateIso") or fallback_date)[:10],
-            "mealTitle": str(raw_day.get("meal_title") or raw_day.get("mealTitle") or "Noch offen"),
-            "prepTime": str(raw_day.get("prep_time") or raw_day.get("prepTime") or "25 Min."),
+            "mealTitle": (
+                str(raw_title or "")
+                if (raw_title is not None and (has_explicit_empty_slots or str(raw_title).strip()))
+                else "Noch offen"
+            ),
+            "prepTime": (
+                str(raw_prep or "")
+                if (raw_prep is not None and (has_explicit_empty_slots or str(raw_prep).strip()))
+                else "25 Min."
+            ),
             "servings": max(1, int(raw_day.get("servings") or 2)),
             "estimatedCostEur": round(float(raw_day.get("estimated_cost_eur") or raw_day.get("estimatedCostEur") or 0.0), 2),
-            "storeHint": str(raw_day.get("store_hint") or raw_day.get("storeHint") or "Vorrat"),
+            "storeHint": (
+                str(raw_store or "")
+                if (raw_store is not None and (has_explicit_empty_slots or str(raw_store).strip()))
+                else "Vorrat"
+            ),
             "usedFromPantry": _split_csv(raw_day.get("used_from_pantry") or raw_day.get("usedFromPantry")),
             "buyItems": _split_csv(raw_day.get("buy_items") or raw_day.get("buyItems")),
         }
-        if isinstance(raw_day.get("slots"), list):
-            day_obj["slots"] = raw_day["slots"]
+        if raw_slots is not None:
+            day_obj["slots"] = raw_slots
         if raw_day.get("totalCostEur") is not None:
             day_obj["totalCostEur"] = round(float(raw_day.get("totalCostEur") or 0.0), 2)
         if raw_day.get("locked"):
@@ -909,6 +926,16 @@ def serialize_meal_plan_row(row: dict[str, Any] | None, *, week_key: str, today:
             day_obj["lockNote"] = str(raw_day.get("lockNote"))
         if raw_day.get("dayMode"):
             day_obj["dayMode"] = str(raw_day.get("dayMode"))
+        if raw_day.get("scheduleType"):
+            day_obj["scheduleType"] = str(raw_day.get("scheduleType"))
+        if isinstance(raw_day.get("dailyNutrientSummary"), dict):
+            day_obj["dailyNutrientSummary"] = raw_day["dailyNutrientSummary"]
+        if isinstance(raw_day.get("disabledSlotIds"), list):
+            day_obj["disabledSlotIds"] = [
+                str(s).strip() for s in raw_day["disabledSlotIds"] if str(s or "").strip()
+            ]
+        if raw_day.get("note"):
+            day_obj["note"] = str(raw_day.get("note"))
         days.append(day_obj)
     out: dict[str, Any] = {
         "weekKey": str(structured.get("week_key") or structured.get("weekKey") or week_key),
@@ -917,7 +944,25 @@ def serialize_meal_plan_row(row: dict[str, Any] | None, *, week_key: str, today:
         "estimatedTotalEur": round(float(structured.get("estimated_total_eur") or structured.get("estimatedTotalEur") or 0.0), 2),
         "days": days,
     }
-    for opt_key in ("scenario", "budgetCapEur", "constraintReport", "recipeOverrides", "stapleAdvisories", "generatedAt"):
+    for opt_key in (
+        "plannedShoppingList",
+        "planDaysCount",
+        "planBudgetEur",
+        "slotConfigs",
+        "usedOfferCount",
+        "strictCheapOffersOnly",
+        "lifePreset",
+        "focusBatchMode",
+        "tightBudgetMode",
+        "pantrySnapshotSignature",
+        "appliedOccasionRules",
+        "scenario",
+        "budgetCapEur",
+        "constraintReport",
+        "recipeOverrides",
+        "stapleAdvisories",
+        "generatedAt",
+    ):
         if opt_key in structured and structured[opt_key] is not None:
             out[opt_key] = structured[opt_key]
     return out

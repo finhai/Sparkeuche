@@ -23,6 +23,7 @@ import {
   isOfferStale,
   MEAL_SLOT_ICON_OPTIONS,
   SHIFT_PRESET_META,
+  toggleWeekdayDisabledSlot,
 } from '../lib/plannerLogic';
 import {
   evaluatePlanStapleAdvisories,
@@ -156,6 +157,9 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
       ...DEFAULT_WORK_SCHEDULE.weekdayTypes,
       ...(preferences.workSchedule?.weekdayTypes ?? {}),
     },
+    ...(preferences.workSchedule?.weekdayDisabledSlots
+      ? { weekdayDisabledSlots: { ...preferences.workSchedule.weekdayDisabledSlots } }
+      : {}),
   }));
 
   const [localStorePlaces, setLocalStorePlaces] = useState<Record<string, StorePlaceMeta>>(() => {
@@ -182,6 +186,9 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
           ...DEFAULT_WORK_SCHEDULE.weekdayTypes,
           ...(preferences.workSchedule.weekdayTypes ?? {}),
         },
+        ...(preferences.workSchedule.weekdayDisabledSlots
+          ? { weekdayDisabledSlots: { ...preferences.workSchedule.weekdayDisabledSlots } }
+          : {}),
       });
     }
   }, [preferences.workSchedule]);
@@ -268,7 +275,11 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   }
 
   function handlePresetChange(preset: ShiftPreset) {
-    setWorkSchedule(buildWorkScheduleForPreset(preset));
+    const built = buildWorkScheduleForPreset(preset);
+    setWorkSchedule((prev) => ({
+      ...built,
+      ...(prev.weekdayDisabledSlots ? { weekdayDisabledSlots: prev.weekdayDisabledSlots } : {}),
+    }));
     if (preset === 'flexible_focus') {
       setGoals((prev) => ({ ...prev, tightBudgetMode: true }));
     }
@@ -497,7 +508,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
 
                 <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 p-3 space-y-2">
                   <label className="text-xs font-medium text-[#CFC1CB] block">
-                    Budget für diesen Plan ({formatEur(planBudgetEur)})
+                    Einkaufs-Budget ohne Vorrat ({formatEur(planBudgetEur)})
                   </label>
                   <div className="flex flex-wrap gap-1.5">
                     {[25, 40, 60, 85, 110].map((b) => (
@@ -652,6 +663,79 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                     );
                   })}
                 </div>
+
+                {/* Per-weekday meal slot toggles (e.g. skip Dinner on specific weekdays) */}
+                {mealSlots.some((s) => s.enabled) && (
+                  <div className="pt-2.5 border-t border-[#F5EFF3]/10 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-[#F5EFF3]">
+                        Essenszeiten pro Wochentag (z. B. kein Abendessen an einzelnen Tagen)
+                      </span>
+                      {workSchedule.weekdayDisabledSlots &&
+                        Object.keys(workSchedule.weekdayDisabledSlots).length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setWorkSchedule((prev) => ({
+                                ...prev,
+                                weekdayDisabledSlots: undefined,
+                              }))
+                            }
+                            className="text-[11px] text-[#DE6B9C] hover:underline cursor-pointer"
+                          >
+                            Alle Wochentage zurücksetzen
+                          </button>
+                        )}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-7 gap-1.5">
+                      {WEEKDAY_BUTTONS.map((wb) => {
+                        const disabledIds = new Set(workSchedule.weekdayDisabledSlots?.[wb.key] ?? []);
+                        const enabledSlots = mealSlots.filter((s) => s.enabled);
+                        return (
+                          <div
+                            key={`slots-${wb.key}`}
+                            className="rounded-lg bg-[#140F17] border border-[#F5EFF3]/10 p-1.5 space-y-1"
+                          >
+                            <span className="block text-[10px] font-semibold text-[#CFC1CB] text-center">
+                              {wb.label}
+                            </span>
+                            <div className="flex sm:flex-col flex-wrap gap-1">
+                              {enabledSlots.map((sl) => {
+                                const active = !disabledIds.has(sl.id);
+                                return (
+                                  <button
+                                    key={`${wb.key}-${sl.id}`}
+                                    type="button"
+                                    aria-pressed={active}
+                                    aria-label={`${wb.label}: ${sl.label} ${active ? 'aktiv' : 'ausgesetzt'}`}
+                                    onClick={() =>
+                                      setWorkSchedule((prev) =>
+                                        toggleWeekdayDisabledSlot(prev, wb.key, sl.id)
+                                      )
+                                    }
+                                    title={
+                                      active
+                                        ? `${wb.label}: ${sl.label} aktiv (klicken zum Aussetzen)`
+                                        : `${wb.label}: ${sl.label} ausgesetzt (klicken zum Einplanen)`
+                                    }
+                                    className={`flex-1 sm:flex-none px-1.5 py-1 rounded border text-[10px] font-medium flex items-center justify-between gap-1 cursor-pointer transition-colors ${
+                                      active
+                                        ? 'bg-[#241B28] border-[#6EC494]/35 text-[#F5EFF3] hover:border-[#6EC494]/70'
+                                        : 'bg-[#18121B] border-[#F5EFF3]/8 text-[#A896A3] line-through opacity-65 hover:opacity-100'
+                                    }`}
+                                  >
+                                    <span className="truncate">{sl.label}</span>
+                                    {active && <Check className="w-2.5 h-2.5 text-[#6EC494] shrink-0" />}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Meal slots with distinct icons */}

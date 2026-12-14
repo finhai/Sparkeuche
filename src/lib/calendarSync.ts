@@ -116,7 +116,13 @@ export function buildUpcomingCalendarEvents(
       }
 
       const comp = entry?.componentId ? compById.get(entry.componentId) : undefined;
-      const daySlots = entry?.mealSlots?.length ? entry.mealSlots : (planDay?.slots ?? []);
+      const rawSlots = entry?.mealSlots?.length ? entry.mealSlots : (planDay?.slots ?? []);
+      const disabledSet = new Set(
+        entry?.disabledSlotIds ?? planDay?.disabledSlotIds ?? []
+      );
+      const daySlots = disabledSet.size > 0
+        ? rawSlots.filter((s) => !disabledSet.has(s.slotId))
+        : rawSlots;
       const hasEntrySlots = Boolean(entry?.mealSlots && entry.mealSlots.length > 0);
       if (daySlots.length > 0 && !comp && (hasEntrySlots || !entry?.plannedTitle)) {
         for (const slot of daySlots) {

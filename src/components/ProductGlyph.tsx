@@ -8,7 +8,7 @@ import {
   sanitizeProductName,
 } from '../lib/domain';
 import { usePhotoEnrichmentConfig, usePhotoMode } from '../lib/photoModeContext';
-import { resolveLazyRealPhotoUrl } from '../lib/productPhotoFinder';
+import { resolveBrowserImageSrc, resolveLazyRealPhotoUrl } from '../lib/productPhotoFinder';
 import type { PackagingKind, PhotoMode } from '../lib/types';
 
 interface ProductGlyphProps {
@@ -120,6 +120,7 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
           ? studioUrl
           : null;
   const isBundledStudio = Boolean(activeSrc && activeSrc.startsWith('/product-photos/'));
+  const displaySrc = activeSrc ? resolveBrowserImageSrc(activeSrc) : null;
   const isRealPhoto = Boolean(hasRealCustom || allowLazyReal);
 
   useEffect(() => {
@@ -195,17 +196,22 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
         : ''
     }`;
 
+    const markLoadError = () => {
+      if (allowCustom) setCustomFailed(true);
+      else if (allowLazyReal) setLazyFailed(true);
+      else setStudioFailed(true);
+    };
+
     const imgEl = (
       <img
-        src={activeSrc}
+        src={displaySrc ?? activeSrc}
         alt={pkgLabel ? `${label} (${pkgLabel})` : label}
         loading="lazy"
         referrerPolicy="no-referrer"
-        onError={() => {
-          if (allowCustom) setCustomFailed(true);
-          else if (allowLazyReal) setLazyFailed(true);
-          else setStudioFailed(true);
+        onLoad={(e) => {
+          if (e.currentTarget.naturalWidth === 0) markLoadError();
         }}
+        onError={markLoadError}
         className={isBundledStudio ? 'w-full h-full object-cover' : 'w-full h-full object-contain'}
       />
     );
@@ -264,7 +270,7 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
                 </button>
                 <div className="aspect-square w-full rounded-xl overflow-hidden bg-[#1F1823] border border-[#F5EFF3]/10 flex items-center justify-center">
                   <img
-                    src={activeSrc}
+                    src={displaySrc ?? activeSrc}
                     alt={label}
                     referrerPolicy="no-referrer"
                     className={isBundledStudio ? 'w-full h-full object-cover' : 'w-full h-full object-contain p-3'}

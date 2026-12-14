@@ -323,6 +323,9 @@ CREATE TABLE IF NOT EXISTS calendar_days (
     shopping_time TEXT NOT NULL DEFAULT '',
     needs_thaw_reminder INTEGER NOT NULL DEFAULT 1,
     note TEXT NOT NULL DEFAULT '',
+    day_schedule_type TEXT NOT NULL DEFAULT '',
+    disabled_slots_json TEXT NOT NULL DEFAULT '',
+    meal_slots_json TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
     PRIMARY KEY (user_id, date_iso),
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -609,6 +612,9 @@ def _migrate_legacy_tables(conn: sqlite3.Connection) -> None:
         ("shopping_list", "priority", "TEXT NOT NULL DEFAULT ''"),
         ("shopping_list", "note", "TEXT NOT NULL DEFAULT ''"),
         ("inventory", "barcode", "TEXT NOT NULL DEFAULT ''"),
+        ("calendar_days", "day_schedule_type", "TEXT NOT NULL DEFAULT ''"),
+        ("calendar_days", "disabled_slots_json", "TEXT NOT NULL DEFAULT ''"),
+        ("calendar_days", "meal_slots_json", "TEXT NOT NULL DEFAULT ''"),
     )
     cached_cols: dict[str, set[str]] = {}
     for table, col_name, col_def in v23_columns:

@@ -267,6 +267,13 @@ const KNOWN_BRANDS = [
   'enerbio',
   'rewe bio',
   'edeka bio',
+  'edeka',
+  'rewe',
+  'lidl',
+  'aldi',
+  'kaufland',
+  'dm',
+  'rossmann',
   'naturgut',
   'food for future',
   'penny',
@@ -331,10 +338,48 @@ const KNOWN_BRANDS = [
   'beck\'s',
   'erdinger',
   'franziskaner',
+  'ruffles',
   'ruf',
   'mondamin',
   'go-tan',
   'bamboo garden',
+  'tuc',
+  'la vie',
+  'herta',
+  'rana',
+  'giovanni rana',
+  'sodebo',
+  'tulip',
+  'reinert',
+  'gutfried',
+  'gutfleisch',
+  'rügenwalder',
+  'ruegenwalder',
+  'rügenwalder mühle',
+  'billie green',
+  'wiesenhof',
+  'zimbo',
+  'meica',
+  'abraham',
+  'steinhaus',
+  'nutella',
+  'milka',
+  'lindt',
+  'ritter sport',
+  'wagner',
+  'like meat',
+  'beyond meat',
+  'garden gourmet',
+  'greenforce',
+  'velmondo',
+  'mcdonald\'s',
+  'mcdonalds',
+  'sainsbury\'s',
+  'tesco',
+  'carrefour',
+  'auchan',
+  'leclerc',
+  'intermarché',
   'edeka',
   'rewe',
   'aldi',
@@ -882,8 +927,16 @@ function normalizeBrandSearchText(text: string): string {
     .replace(/\s*&\s*/g, ' & ');
 }
 
+export function cleanOffBrandLabel(rawBrand: string): string {
+  return (rawBrand || '')
+    .split(',')
+    .map((part) => part.trim().replace(/^[a-z]{2,3}:/i, '').trim())
+    .filter(Boolean)[0] || '';
+}
+
 export function detectKnownBrands(text: string): string[] {
-  const low = normalizeBrandSearchText(text);
+  const withoutPrefix = (text || '').replace(/\b[a-z]{2,3}:(?=[a-zäöüß0-9])/gi, ' ');
+  const low = normalizeBrandSearchText(withoutPrefix);
   const found: string[] = [];
   for (const brand of KNOWN_BRANDS) {
     const brandNorm = normalizeBrandSearchText(brand);
@@ -1077,7 +1130,7 @@ export function resolveProductPhotoUrl(
   amount = '',
   explicitPackaging?: PackagingKind
 ): string {
-  const cleanName = sanitizeProductName(name || '');
+  const cleanName = sanitizeProductName(name || '').replace(/[\u2010-\u2015\u2212]/g, '-');
   const combined = `${cleanName} ${amount || ''}`.trim().toLowerCase();
   const explicitKind =
     explicitPackaging && explicitPackaging !== 'auto' ? explicitPackaging : '';
@@ -1655,26 +1708,47 @@ function meaningfulTokens(text: string): string[] {
   return Array.from(new Set(matches.filter((t) => !STOPWORDS.has(t))));
 }
 
+const ANIMAL_PROTEIN_OR_DAIRY_QUERY_RE =
+  /\b(?:bacon|speck|schinken|salami|wurst|fleisch|hähnchen|huhn|pute|rind|schwein|hackfleisch|lachs|thunfisch|fisch|garnele|käse|mozzarella|gouda|butter|milch|joghurt|sahne|eier|freilandeier)\b/i;
+
+const PLANT_SUBSTITUTE_CAND_RE =
+  /\b(?:vegetal|végétal|vegan(?:e|er|es|en)?|plant[-\s]?based|pflanzlich(?:e|er|es|en)?|fleischersatz|veggie|ohne\s+fleisch|genuss\s+wie|like\s+meat|beyond\s+meat|la\s+vie|billie\s+green|rügenwalder.*vegan|greenforce)\b/i;
+
+const SNACK_CRACKER_CAND_RE =
+  /\b(?:cracker|crackers|biscuit|biscuits|keks|kekse|cookies?|chips|flips|nachos|popcorn|pretzel|brezel|knabber|tuc|pringles|snack)\b/i;
+
+const PASTA_OR_BAKED_DISH_CAND_RE =
+  /\b(?:giovanni\s+rana|rana|ravioli|tortellini|tortelloni|cappelletti|gnocchi|lasagne|cannelloni|pizza|flammkuchen|nudeln\s+mit|pasta\s+mit|nudelgericht)\b/i;
+
+const READY_MEAL_SALAD_CAND_RE =
+  /\b(?:salade|salat|sandwich|baguette\s+mit|wrap|burger|big\s+tasty|fertiggericht|eintopf|risotto)\b/i;
+
+const SAUCE_SEASONING_CAND_RE =
+  /\b(?:gewürzmischung|gewürzsalz|würzsalz|würzmischung|seasoning|fix\s+für|soße|sauce|dip|dressing|marinade)\b/i;
+
+const FLAT_TRAY_BLOCK_ITEMS_RE =
+  /\b(?:bacon|speck|schinken|salami|wurst|aufschnitt|fleisch|hähnchen|pute|hackfleisch|käse|mozzarella|gouda|tofu|tempeh|lachs)\b/i;
+
+const TRAY_ONLY_KEYWORDS_RE = /\b(?:schale|wanne|tray|barquette)\b/i;
+const STRICT_CUP_KEYWORDS_RE = /\b(?:becher|cup|tub|yoghurt|joghurt|quark|skyr|pudding)\b/i;
+
 export function scorePhotoCandidate(
   query: string,
   cand: Omit<PhotoCandidate, 'score' | 'brandConflict' | 'containerConflict' | 'autoVerify' | 'reasons'>
 ): PhotoCandidate {
   const cleanedQuery = sanitizeProductName(query) || query;
+  const queryNoBrackets = cleanedQuery.replace(/[\[\(][^\]\)]*[\]\)]/g, ' ').trim();
   const qLow = normalizeFoodTextTokens(cleanedQuery);
   const full = `${cand.brand} ${cand.title} ${cand.packaging} ${cand.quantity}`.trim();
   const fullLow = full.toLowerCase();
-  const qTok = meaningfulTokens(cleanedQuery);
+  const qTok = meaningfulTokens(queryNoBrackets || cleanedQuery);
   const cTokList = meaningfulTokens(full);
   const cTok = new Set(cTokList);
-  const overlap = qTok.length ? qTok.filter((t) => cTok.has(t)).length / qTok.length : 0;
-
-  let score = 0.25 + 0.55 * overlap;
-  let brandConflict = false;
-  let containerConflict = false;
-  const reasons: string[] = [];
 
   const qBrands = detectKnownBrands(cleanedQuery);
   const cBrands = detectKnownBrands(`${cand.brand} ${cand.title}`);
+  const brandFamilyMatched =
+    qBrands.length > 0 && qBrands.some((b) => cBrands.some((cb) => brandsShareFamily(b, cb)));
 
   // Produktbegriff-Prüfung (Markenwörter zählen allein NICHT als Produkt-Treffer!)
   const qBrandTokens = new Set(qBrands.flatMap((b) => meaningfulTokens(b)));
@@ -1684,6 +1758,18 @@ export function scorePhotoCandidate(
   );
   const zeroProductOverlap = qProductTokens.length > 0 && productMatches.length === 0;
 
+  const overlapBase = brandFamilyMatched && qProductTokens.length > 0 ? qProductTokens : qTok;
+  const overlap = overlapBase.length
+    ? overlapBase.filter(
+        (t) => cTok.has(t) || (t.length >= 4 && cTokList.some((ct) => ct.includes(t) || t.includes(ct)))
+      ).length / overlapBase.length
+    : 0;
+
+  let score = 0.25 + 0.55 * overlap;
+  let brandConflict = false;
+  let containerConflict = false;
+  const reasons: string[] = [];
+
   // Strikte Nicht-Lebensmittel- / Beleuchtungs-Schutzregel (z. B. Müller-Licht LED vs. Müller Bacon/Mozzarella)
   const qIsHardware = isNonFoodLightingOrHardwareText(cleanedQuery);
   const cIsHardware = isNonFoodLightingOrHardwareText(`${cand.brand} ${cand.title} ${cand.imageUrl || ''}`);
@@ -1691,18 +1777,53 @@ export function scorePhotoCandidate(
   const cIsDrugstoreOrPet = isNonFoodDrugstoreOrPetText(`${cand.brand} ${cand.title}`);
   const nonFoodMismatch = (!qIsHardware && cIsHardware) || (!qIsHardware && !qIsDrugstoreOrPet && cIsDrugstoreOrPet);
 
+  // Vegane/Pflanzliche Ersatzprodukte vs. Fleisch/Milch-Original
+  const qWantsPlant =
+    PLANT_SUBSTITUTE_CAND_RE.test(cleanedQuery) ||
+    /\b(?:tofu|tempeh|seitan|hafermilch|haferdrink|sojadrink|sojamilch|mandelmilch|alsan|margarine)\b/i.test(
+      cleanedQuery
+    );
+  const veganSubstituteMismatch =
+    !nonFoodMismatch &&
+    !qWantsPlant &&
+    ANIMAL_PROTEIN_OR_DAIRY_QUERY_RE.test(cleanedQuery) &&
+    PLANT_SUBSTITUTE_CAND_RE.test(`${cand.brand} ${cand.title}`);
+
+  // Produktkategorie-Mismatch (z. B. Tuc Bacon Cracker, Rana Ravioli Bacon, Sodebo Salat, Burger für reinen Bacon)
+  const candTextNoBrand = `${cand.title}`;
+  const culinaryCategoryMismatch =
+    !nonFoodMismatch &&
+    !veganSubstituteMismatch &&
+    qProductTokens.length > 0 &&
+    ((SNACK_CRACKER_CAND_RE.test(`${cand.brand} ${candTextNoBrand}`) &&
+      !SNACK_CRACKER_CAND_RE.test(cleanedQuery)) ||
+      (PASTA_OR_BAKED_DISH_CAND_RE.test(`${cand.brand} ${candTextNoBrand}`) &&
+        !PASTA_OR_BAKED_DISH_CAND_RE.test(cleanedQuery)) ||
+      (READY_MEAL_SALAD_CAND_RE.test(`${cand.brand} ${candTextNoBrand}`) &&
+        !READY_MEAL_SALAD_CAND_RE.test(cleanedQuery)) ||
+      (SAUCE_SEASONING_CAND_RE.test(candTextNoBrand) && !SAUCE_SEASONING_CAND_RE.test(cleanedQuery)));
+
   if (nonFoodMismatch) {
     score = Math.min(score, cIsHardware ? 0.04 : 0.08);
     brandConflict = true;
     containerConflict = true;
     reasons.push(cIsHardware ? 'Nicht-Lebensmittel (Beleuchtung/Technik)' : 'Nicht-Lebensmittel (Drogerie/Tierbedarf)');
+  } else if (veganSubstituteMismatch) {
+    score = Math.min(score, 0.16);
+    brandConflict = true;
+    containerConflict = true;
+    reasons.push('Pflanzliche Alternative statt Originalprodukt');
+  } else if (culinaryCategoryMismatch) {
+    score = Math.min(score, 0.2);
+    containerConflict = true;
+    reasons.push('Anderer Produkttyp (Snack/Pasta/Fertiggericht)');
   } else if (zeroProductOverlap) {
     score = Math.min(score, 0.22);
     brandConflict = true;
     reasons.push('Produktbegriff stimmt nicht überein');
   }
 
-  if (!nonFoodMismatch && qBrands.length > 0) {
+  if (!nonFoodMismatch && !veganSubstituteMismatch && qBrands.length > 0) {
     if (qBrands.some((b) => cBrands.some((cb) => brandsShareFamily(b, cb)))) {
       if (!zeroProductOverlap) {
         score += 0.22;
@@ -1726,9 +1847,16 @@ export function scorePhotoCandidate(
   const coconutCanCartonToleration =
     isCoconutMilk &&
     ((expected === 'can' && actual === 'carton') || (expected === 'carton' && actual === 'can'));
+  const candPkgText = `${cand.title} ${cand.packaging}`;
+  const flatMeatOrCheeseTrayToleration =
+    expected === 'block' &&
+    actual === 'cup' &&
+    FLAT_TRAY_BLOCK_ITEMS_RE.test(cleanedQuery) &&
+    TRAY_ONLY_KEYWORDS_RE.test(candPkgText) &&
+    !STRICT_CUP_KEYWORDS_RE.test(candPkgText);
 
-  if (!nonFoodMismatch && expected) {
-    if (actual === expected) {
+  if (!nonFoodMismatch && !veganSubstituteMismatch && expected) {
+    if (actual === expected || flatMeatOrCheeseTrayToleration) {
       score += 0.16;
     } else if (actual && actual !== expected) {
       if (coconutCanCartonToleration) {
@@ -1757,15 +1885,29 @@ export function scorePhotoCandidate(
     }
   }
 
+  if (
+    brandConflict &&
+    !nonFoodMismatch &&
+    !veganSubstituteMismatch &&
+    !culinaryCategoryMismatch &&
+    !zeroProductOverlap &&
+    !containerConflict
+  ) {
+    // Passendes Konkurrenzmarken-Produkt bleibt im Auswahlmenü auswählbar (mit Markenkonflikt, nie autoVerify)
+    score = Math.max(0.36, score);
+  }
+
   const clamped = Math.round(Math.max(0, Math.min(1, score)) * 1000) / 1000;
   return {
     ...cand,
     score: clamped,
     brandConflict,
     containerConflict,
-    nonFoodMismatch,
+    nonFoodMismatch: nonFoodMismatch || veganSubstituteMismatch || culinaryCategoryMismatch,
     autoVerify:
       !nonFoodMismatch &&
+      !veganSubstituteMismatch &&
+      !culinaryCategoryMismatch &&
       !zeroProductOverlap &&
       cand.source !== 'searxng' &&
       clamped >= 0.78 &&

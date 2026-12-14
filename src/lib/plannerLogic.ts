@@ -298,6 +298,63 @@ export function resolveDayScheduleType(
   return key === '6' || key === '7' ? 'free' : 'workday';
 }
 
+export function resolveDayDisabledSlotIds(
+  dateIso: string,
+  schedule?: WorkScheduleConfig,
+  calendarEntry?: Pick<CalendarDayEntry, 'disabledSlotIds'> | null,
+  explicitDisabledSlotIds?: string[]
+): string[] {
+  if (explicitDisabledSlotIds !== undefined) {
+    return Array.from(new Set(explicitDisabledSlotIds.map((s) => s.trim()).filter(Boolean)));
+  }
+  if (calendarEntry && calendarEntry.disabledSlotIds !== undefined) {
+    return Array.from(new Set(calendarEntry.disabledSlotIds.map((s) => s.trim()).filter(Boolean)));
+  }
+  const key = getIsoWeekdayKey(dateIso);
+  const fromSchedule = schedule?.weekdayDisabledSlots?.[key];
+  return Array.isArray(fromSchedule)
+    ? Array.from(new Set(fromSchedule.map((s) => s.trim()).filter(Boolean)))
+    : [];
+}
+
+export function resolveDayActiveSlotConfigs(
+  slotConfigs: MealSlotConfig[],
+  dateIso: string,
+  schedule?: WorkScheduleConfig,
+  calendarEntry?: Pick<CalendarDayEntry, 'disabledSlotIds'> | null,
+  explicitDisabledSlotIds?: string[]
+): MealSlotConfig[] {
+  const disabledSet = new Set(
+    resolveDayDisabledSlotIds(dateIso, schedule, calendarEntry, explicitDisabledSlotIds)
+  );
+  return slotConfigs.filter((s) => s.enabled && !disabledSet.has(s.id));
+}
+
+export function toggleWeekdayDisabledSlot(
+  schedule: WorkScheduleConfig,
+  weekdayKey: string,
+  slotId: string
+): WorkScheduleConfig {
+  const prevMap = schedule.weekdayDisabledSlots ?? {};
+  const cur = new Set(prevMap[weekdayKey] ?? []);
+  if (cur.has(slotId)) {
+    cur.delete(slotId);
+  } else {
+    cur.add(slotId);
+  }
+  const nextList = Array.from(cur);
+  const nextMap: Record<string, string[]> = { ...prevMap };
+  if (nextList.length > 0) {
+    nextMap[weekdayKey] = nextList;
+  } else {
+    delete nextMap[weekdayKey];
+  }
+  return {
+    ...schedule,
+    weekdayDisabledSlots: Object.keys(nextMap).length > 0 ? nextMap : undefined,
+  };
+}
+
 export function buildDefaultStorePlaces(stores: string[]): Record<string, StorePlaceMeta> {
   const presets: Record<string, { km: number; fav: boolean }> = {
     Penny: { km: 0.9, fav: true },
@@ -859,7 +916,13 @@ export function buildIcsCalendar(
     }
 
     const comp = entry?.componentId ? compById.get(entry.componentId) : undefined;
-    const daySlots = entry?.mealSlots?.length ? entry.mealSlots : (planDay?.slots ?? []);
+    const rawSlots = entry?.mealSlots?.length ? entry.mealSlots : (planDay?.slots ?? []);
+    const disabledSet = new Set(
+      entry?.disabledSlotIds ?? planDay?.disabledSlotIds ?? []
+    );
+    const daySlots = disabledSet.size > 0
+      ? rawSlots.filter((s) => !disabledSet.has(s.slotId))
+      : rawSlots;
     const hasEntrySlots = Boolean(entry?.mealSlots && entry.mealSlots.length > 0);
     if (daySlots.length > 0 && !comp && (hasEntrySlots || !entry?.plannedTitle)) {
       for (const slot of daySlots) {

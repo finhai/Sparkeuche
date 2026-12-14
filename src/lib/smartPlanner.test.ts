@@ -12,11 +12,14 @@ import {
   recomputeDayFromSlots,
   refreshMealPlanWithLiveData,
   replanSingleDay,
+  toggleMealSlotOnDay,
 } from './smartPlanner';
 import {
   buildWorkScheduleForPreset,
   DEFAULT_MEAL_SLOTS,
   evaluateCheapOffer,
+  resolveDayDisabledSlotIds,
+  toggleWeekdayDisabledSlot,
 } from './plannerLogic';
 import { buildScopedIcsContent, buildUpcomingCalendarEvents } from './calendarSync';
 import {
@@ -843,4 +846,384 @@ test('occasionRules (Parmesan -> Nudelgerichte), dietaryTags, equipment and max_
   assert.ok(singleRes.replacedDay);
   assert.equal(singleRes.mealPlan.days.length, 4);
 });
+
+test('deterministic planner obeys 20, 28, 35, and 45 EUR 7-day strict budgets via package reuse, avoids same-day duplicates, and stays consistent with live refresh', () => {
+  const initial = createInitialState();
+
+  for (const budget of [20, 28, 35, 45]) {
+    const plan = generateGuidedMealPlan({
+      startDateIso: '2026-12-14',
+      planDaysCount: 7,
+      planBudgetEur: budget,
+      calendarDays: [],
+      inventory: initial.inventory,
+      offers: initial.offers,
+      preferences: {
+        ...initial.preferences,
+        strictBudgetEnforcement: true,
+        planLeftovers: true,
+      },
+      excludedRules: [],
+      cookedComponents: [],
+      todayIso: TODAY_ISO,
+    });
+
+    assert.equal(plan.days.length, 7);
+    assert.ok(
+      plan.estimatedTotalEur <= budget + 0.01,
+      `Expected 7-day strict plan <= ${budget} EUR, got ${plan.estimatedTotalEur} EUR`
+    );
+
+    // Every day must avoid identical meal titles across slots on the same day
+    for (const day of plan.days) {
+      const slotTitles = (day.slots ?? []).map((s) => s.title.trim().toLowerCase());
+      assert.equal(
+        new Set(slotTitles).size,
+        slotTitles.length,
+        `Duplicate meal slot detected on ${day.day}: ${slotTitles.join(' | ')}`
+      );
+    }
+
+    // Live refresh must compute the exact same estimatedTotalEur using the shared package ledger
+    const refreshed = refreshMealPlanWithLiveData(plan, {
+      inventory: initial.inventory,
+      offers: initial.offers,
+      preferences: {
+        ...initial.preferences,
+        strictBudgetEnforcement: true,
+        planLeftovers: true,
+      },
+      todayIso: TODAY_ISO,
+    });
+    assert.equal(refreshed.estimatedTotalEur, plan.estimatedTotalEur);
+  }
+
+  // Next-day fridge carryover works even when freezer='tiny' as long as fridge !== 'tiny'
+  const fridgeBatchPlan = generateGuidedMealPlan({
+    startDateIso: '2026-12-14',
+    planDaysCount: 5,
+    planBudgetEur: 25,
+    calendarDays: [],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: {
+      ...initial.preferences,
+      planLeftovers: true,
+      strictBudgetEnforcement: true,
+      storageProfile: {
+        dry: 'medium',
+        fridge: 'medium',
+        freezer: 'tiny',
+        fridgeMaxBoxes: 3,
+        freezerMaxBoxes: 1,
+      },
+    },
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+  const hasBatchRest = fridgeBatchPlan.days.some((d) =>
+    (d.slots ?? []).some((s) => s.storeHint === 'Vorrat (Batch-Rest)')
+  );
+  assert.equal(hasBatchRest, true, 'Expected refrigerated next-day batch leftovers even with tiny freezer');
+});
+
+test('plannedShoppingList excludes existing inventory items, avoids double-charging multi-use pantry goods, and matches estimatedTotalEur', () => {
+  const initial = createInitialState();
+
+  const plan = generateGuidedMealPlan({
+    startDateIso: '2026-12-14',
+    planDaysCount: 7,
+    planBudgetEur: 25,
+    calendarDays: [],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: {
+      ...initial.preferences,
+      strictBudgetEnforcement: true,
+      planLeftovers: true,
+    },
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+
+  assert.ok(Array.isArray(plan.plannedShoppingList), 'Expected consolidated plannedShoppingList on MealPlan');
+  assert.ok(plan.estimatedTotalEur <= 25 + 0.01, `Expected <= 25 EUR, got ${plan.estimatedTotalEur}`);
+
+  // Exact financial reconciliation: sum of net shopping list === plan.estimatedTotalEur
+  const shoppingSum =
+    Math.round((plan.plannedShoppingList ?? []).reduce((s, item) => s + item.priceEur, 0) * 100) / 100;
+  assert.equal(
+    shoppingSum,
+    plan.estimatedTotalEur,
+    `Expected plannedShoppingList sum (${shoppingSum}) === estimatedTotalEur (${plan.estimatedTotalEur})`
+  );
+
+  // Zero items already amply stocked in seed inventory may appear on the shopping list (0 EUR pantry cost!)
+  const stockedKeys = new Set(['knoblauch', 'linsen', 'erdnussbutter', 'tomatenmark']);
+  for (const item of plan.plannedShoppingList ?? []) {
+    assert.ok(
+      !stockedKeys.has(item.key),
+      `Stocked pantry item "${item.name}" (key=${item.key}) should cost 0 EUR and not appear on plannedShoppingList`
+    );
+  }
+
+  // Verify Exquisa Frischkäse Natur (200 g, 3/4 voll) covers at least 2 uses across the week without false re-buy
+  const frischkaeseReqs = plan.days
+    .flatMap((d) => d.slots ?? [])
+    .flatMap((s) => s.ingredientDetails ?? [])
+    .filter((det) => /frischkäse/i.test(det.name));
+  assert.ok(
+    frischkaeseReqs.slice(0, 3).every((det) => det.status === 'vorrat' && !det.alreadyInWeekShopping),
+    'Expected up to 3 Frischkäse uses to be covered by Exquisa Frischkäse Natur in inventory at 0 EUR'
+  );
+
+  // Verify consolidated plannedShoppingList has unique canonical keys and its pack count matches slot buyItems
+  const plannedList = plan.plannedShoppingList ?? [];
+  assert.equal(
+    new Set(plannedList.map((i) => i.key)).size,
+    plannedList.length,
+    'Expected plannedShoppingList to consolidate each canonical product into one line item'
+  );
+  const totalBuyOpsAcrossSlots = plan.days.flatMap((d) => d.slots ?? []).flatMap((s) => s.buyItems).length;
+  const totalPacksInShoppingList = plannedList.reduce((sum, i) => sum + (i.quantity ?? 1), 0);
+  assert.equal(
+    totalPacksInShoppingList,
+    totalBuyOpsAcrossSlots,
+    'Expected plannedShoppingList pack count to match non-reused buyItems across slots'
+  );
+
+  // Quick meal slot must charge 0 EUR when its ingredients are in inventory
+  const nutellaPreset = QUICK_SNACK_PRESETS.find((p) => p.id === 'quick-toast-nutella')!;
+  const morningConfig = DEFAULT_MEAL_SLOTS.find((s) => s.slotType === 'breakfast')!;
+  const stockedQuickInv: InventoryItem[] = [
+    ...initial.inventory,
+    {
+      id: 'inv-toast',
+      name: 'Vollkorntoast',
+      quantity: 1,
+      amount: '500 g',
+      category: 'Backwaren & Sonstiges',
+      status: 'Vorrat (haltbar)',
+      shelfLifeDays: 7,
+      expiresAt: '2026-12-20',
+      iconKey: 'bread',
+      photoVerified: true,
+      addedAt: TODAY_ISO,
+    },
+    {
+      id: 'inv-nutella',
+      name: 'Nutella',
+      quantity: 1,
+      amount: '450 g',
+      category: 'Trocken & Konserven',
+      status: 'Vorrat (haltbar)',
+      shelfLifeDays: 180,
+      expiresAt: '2027-06-01',
+      iconKey: 'jar',
+      photoVerified: true,
+      addedAt: TODAY_ISO,
+    },
+  ];
+  const zeroCostQuick = createQuickMealSlot({
+    preset: nutellaPreset,
+    slotConfig: morningConfig,
+    scheduleType: 'workday',
+    inventory: stockedQuickInv,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    todayIso: TODAY_ISO,
+  });
+  assert.equal(zeroCostQuick.estimatedCostEur, 0);
+  assert.deepEqual(zeroCostQuick.buyItems, []);
+});
+
+test('per-weekday and per-date meal slot skipping omits skipped slots, reconciles budget/shopping list, and filters ICS/calendar events', () => {
+  const initial = createInitialState();
+  // 2026-12-14 is Monday (1), 2026-12-16 is Wednesday (3), 2026-12-17 is Thursday (4)
+  let customSchedule = buildWorkScheduleForPreset('standard');
+  customSchedule = toggleWeekdayDisabledSlot(customSchedule, '3', 'dinner');
+  assert.deepEqual(customSchedule.weekdayDisabledSlots?.['3'], ['dinner']);
+
+  const calendarDays: CalendarDayEntry[] = [
+    // Skip lunch on Tuesday 2026-12-15
+    {
+      dateIso: '2026-12-15',
+      dayMode: 'normal',
+      servings: 1,
+      servingsMode: 'cook_fresh_for_n',
+      skipStorageConsumption: false,
+      disabledSlotIds: ['lunch'],
+    },
+    // Skip all 3 slots on Friday 2026-12-18
+    {
+      dateIso: '2026-12-18',
+      dayMode: 'normal',
+      servings: 1,
+      servingsMode: 'cook_fresh_for_n',
+      skipStorageConsumption: false,
+      disabledSlotIds: ['breakfast', 'lunch', 'dinner'],
+    },
+  ];
+
+  const plan = generateGuidedMealPlan({
+    startDateIso: '2026-12-14',
+    planDaysCount: 5,
+    planBudgetEur: 30,
+    workSchedule: customSchedule,
+    calendarDays,
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: { ...initial.preferences, workSchedule: customSchedule },
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+
+  const mon = plan.days.find((d) => d.dateIso === '2026-12-14')!;
+  const tue = plan.days.find((d) => d.dateIso === '2026-12-15')!;
+  const wed = plan.days.find((d) => d.dateIso === '2026-12-16')!;
+  const fri = plan.days.find((d) => d.dateIso === '2026-12-18')!;
+
+  assert.equal((mon.slots ?? []).length, 3, 'Monday should have all 3 slots');
+  assert.equal(
+    (tue.slots ?? []).some((s) => s.slotId === 'lunch'),
+    false,
+    'Tuesday should omit skipped lunch slot'
+  );
+  assert.equal(
+    (wed.slots ?? []).some((s) => s.slotId === 'dinner'),
+    false,
+    'Wednesday should omit dinner from weekdayDisabledSlots'
+  );
+  assert.deepEqual(wed.disabledSlotIds, ['dinner']);
+  assert.equal((fri.slots ?? []).length, 0, 'Friday with all slots disabled should have 0 slots');
+  assert.equal(fri.estimatedCostEur, 0, '0-slot day should have 0 EUR cost');
+  assert.equal(fri.mealTitle, '', '0-slot day should have empty mealTitle');
+
+  // Reconcile shopping list sum === estimatedTotalEur
+  const initialSum =
+    Math.round((plan.plannedShoppingList ?? []).reduce((s, x) => s + x.priceEur, 0) * 100) / 100;
+  assert.equal(initialSum, plan.estimatedTotalEur);
+
+  // Explicit per-date override with empty disabledSlotIds overrides weekday rule on Wednesday
+  const overridePlan = generateGuidedMealPlan({
+    startDateIso: '2026-12-16',
+    planDaysCount: 1,
+    planBudgetEur: 12,
+    workSchedule: customSchedule,
+    calendarDays: [
+      {
+        dateIso: '2026-12-16',
+        dayMode: 'normal',
+        servings: 1,
+        servingsMode: 'cook_fresh_for_n',
+        skipStorageConsumption: false,
+        disabledSlotIds: [],
+      },
+    ],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: { ...initial.preferences, workSchedule: customSchedule },
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+  assert.equal(
+    (overridePlan.days[0].slots ?? []).some((s) => s.slotId === 'dinner'),
+    true,
+    'Explicit empty disabledSlotIds should re-enable Wednesday dinner'
+  );
+
+  // toggleMealSlotOnDay: disable dinner on Monday and verify cost & shopping list update
+  const dinnerConfig = DEFAULT_MEAL_SLOTS.find((s) => s.id === 'dinner')!;
+  const afterDisableMonDinner = toggleMealSlotOnDay({
+    mealPlan: plan,
+    dayIndex: 0,
+    slotConfig: dinnerConfig,
+    enable: false,
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: { ...initial.preferences, workSchedule: customSchedule },
+    excludedRules: [],
+    calendarDays,
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+  assert.equal(
+    (afterDisableMonDinner.days[0].slots ?? []).some((s) => s.slotId === 'dinner'),
+    false
+  );
+  assert.ok((afterDisableMonDinner.days[0].disabledSlotIds ?? []).includes('dinner'));
+  const afterDisableSum =
+    Math.round(
+      (afterDisableMonDinner.plannedShoppingList ?? []).reduce((s, x) => s + x.priceEur, 0) * 100
+    ) / 100;
+  assert.equal(afterDisableSum, afterDisableMonDinner.estimatedTotalEur);
+
+  // Re-enable dinner on Wednesday (overrides weekday rule -> disabledSlotIds: [])
+  const afterEnableWedDinner = toggleMealSlotOnDay({
+    mealPlan: afterDisableMonDinner,
+    dayIndex: 2,
+    slotConfig: dinnerConfig,
+    enable: true,
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: { ...initial.preferences, workSchedule: customSchedule },
+    excludedRules: [],
+    calendarDays,
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+  assert.equal(
+    (afterEnableWedDinner.days[2].slots ?? []).some((s) => s.slotId === 'dinner'),
+    true,
+    'Re-enabling Wednesday dinner should plan a dinner slot'
+  );
+  assert.deepEqual(
+    afterEnableWedDinner.days[2].disabledSlotIds,
+    [],
+    'Explicit empty disabledSlotIds preserves override against weekday schedule'
+  );
+  assert.deepEqual(
+    resolveDayDisabledSlotIds('2026-12-16', customSchedule, undefined, afterEnableWedDinner.days[2].disabledSlotIds),
+    []
+  );
+
+  // replanSingleDay keeps Tuesday lunch skipped
+  const replanned = replanSingleDay({
+    mealPlan: afterEnableWedDinner,
+    dayIndex: 1,
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: { ...initial.preferences, workSchedule: customSchedule },
+    excludedRules: [],
+    calendarDays,
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+  assert.equal(
+    (replanned.replacedDay?.slots ?? []).some((s) => s.slotId === 'lunch'),
+    false,
+    'replanSingleDay should preserve skipped lunch slot'
+  );
+
+  // Calendar sync & ICS export omit skipped slots and 0-slot days cleanly
+  const syncedCalendar = applyMealPlanToCalendarDays(afterDisableMonDinner, calendarDays);
+  const monCal = syncedCalendar.find((c) => c.dateIso === '2026-12-14')!;
+  assert.ok((monCal.disabledSlotIds ?? []).includes('dinner'));
+  const ics = buildScopedIcsContent(syncedCalendar, [], afterDisableMonDinner, 'all');
+  assert.equal(ics.includes('sparkueche-meal-20261214-dinner'), false, 'ICS must omit skipped dinner event');
+  assert.equal(ics.includes('sparkueche-meal-20261218'), false, 'ICS must omit 0-slot day');
+  const upcoming = buildUpcomingCalendarEvents(syncedCalendar, [], afterDisableMonDinner, '2026-12-14', 'all', 20);
+  assert.equal(
+    upcoming.some((ev) => ev.dateIso === '2026-12-14' && ev.id.endsWith('-dinner')),
+    false,
+    'Upcoming calendar events must exclude skipped dinner slot'
+  );
+});
+
+
+
 

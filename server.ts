@@ -11,6 +11,21 @@ import {
   type CustomStoreInput,
 } from './src/server/offerFetcher';
 import { parseGermanReceiptText } from './src/lib/receiptParser';
+import {
+  applyPackagingTagToName,
+  resolveIngredientIconKey,
+  sanitizeProductName,
+} from './src/lib/domain';
+import { normalizeEan } from './src/lib/localCatalog';
+import {
+  fetchOpenFactsCandidates,
+  fetchWikipediaFoodPhotoCandidates,
+} from './src/lib/productPhotoFinder';
+import {
+  fetchProxiedPhoto,
+  probeImageReachable,
+} from './src/server/photoProxy';
+import type { PackagingKind, PhotoCandidate } from './src/lib/types';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -274,6 +289,74 @@ async function createServer() {
   app.get('/api/health', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({ ok: true, mode: 'preview', port: PORT });
+  });
+
+  app.get('/api/photo-proxy', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    const result = await fetchProxiedPhoto(rawUrl);
+    if (!result.ok || !result.body || !result.contentType) {
+      res.status(result.status).json({ error: result.error || 'photo_proxy_failed' });
+      return;
+    }
+    res.setHeader('Content-Type', result.contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.status(200).send(Buffer.from(result.body));
+  });
+
+  app.get('/api/photos/search', async (req, res) => {
+    const rawQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const rawEan = typeof req.query.ean === 'string' ? req.query.ean.trim() : '';
+    const packagingRaw = typeof req.query.packaging === 'string' ? req.query.packaging.trim() : 'auto';
+    const category = typeof req.query.category === 'string' ? req.query.category.trim() : '';
+    const cleanEan = normalizeEan(rawEan);
+    const query = sanitizeProductName(rawQuery) || rawQuery;
+    if (!query && !cleanEan) {
+      res.status(400).json({ ok: false, error: 'missing_query', candidates: [] });
+      return;
+    }
+    const packaging = (packagingRaw || 'auto') as PackagingKind;
+    const effectiveQuery =
+      packaging !== 'auto' ? applyPackagingTagToName(query || cleanEan, packaging) : (query || cleanEan);
+    const iconKey = resolveIngredientIconKey(effectiveQuery);
+
+    try {
+      const offCands = await fetchOpenFactsCandidates(
+        query || cleanEan,
+        cleanEan,
+        effectiveQuery,
+        iconKey,
+        category,
+        globalThis.fetch,
+        true
+      );
+      const hasStrong = offCands.some((r) => !r.brandConflict && !r.containerConflict && r.score >= 0.7);
+      const wikiCands = hasStrong
+        ? []
+        : await fetchWikipediaFoodPhotoCandidates(query || cleanEan, iconKey, globalThis.fetch);
+
+      const dedupByUrl = new Map<string, PhotoCandidate>();
+      for (const c of [...offCands, ...wikiCands]) {
+        if (!c.imageUrl || c.nonFoodMismatch || c.score < 0.28) continue;
+        const prev = dedupByUrl.get(c.imageUrl);
+        if (!prev || c.score > prev.score) dedupByUrl.set(c.imageUrl, c);
+      }
+      const sorted = Array.from(dedupByUrl.values())
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 8);
+
+      const checks = await Promise.all(
+        sorted.map(async (cand) => ({
+          cand,
+          reachable: await probeImageReachable(cand.imageUrl || ''),
+        }))
+      );
+      const reachable = checks.filter((x) => x.reachable).map((x) => x.cand);
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.json({ ok: true, candidates: reachable });
+    } catch {
+      res.json({ ok: false, candidates: [] });
+    }
   });
 
   app.post('/api/receipts/parse-text', (req, res) => {

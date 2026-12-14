@@ -163,12 +163,16 @@ def load_planning_profiles(user_id: int) -> dict[str, Any]:
             return default
 
     rhythm = preferences_repo.get_pref("cooking_rhythm", "batch", user_id=user_id).strip()
+    raw_slots = _load_json("meal_slots_json", [])
+    raw_schedule = _load_json("work_schedule_json", {})
     return {
         "cookingRhythm": rhythm if rhythm in VALID_COOKING_RHYTHMS else "batch",
         "containers": sanitize_containers(_load_json("containers_json", DEFAULT_CONTAINERS)),
         "storageProfile": sanitize_storage_profile(_load_json("storage_profile_json", DEFAULT_STORAGE_PROFILE)),
         "stockUpStrategy": sanitize_stock_up_strategy(_load_json("stock_up_strategy_json", DEFAULT_STOCK_UP_STRATEGY)),
         "llmPowerProfile": get_server_llm_profile(),
+        "mealSlots": [s for s in raw_slots[:12] if isinstance(s, dict)] if isinstance(raw_slots, list) else [],
+        "workSchedule": raw_schedule if isinstance(raw_schedule, dict) else {},
     }
 
 
@@ -212,6 +216,14 @@ def build_compact_rolling_meal_prompt(
     freezer_used = sum(int(c.get("containerCount") or 0) for c in components if c.get("storage") == "freezer")
     box_desc = ", ".join(f"{c['count']}×{c['volumeMl']}ml" for c in containers[:4])
 
+    slot_labels = {
+        str(s.get("id")): str(s.get("label") or s.get("id"))
+        for s in (profiles.get("mealSlots") or [])
+        if isinstance(s, dict) and s.get("id")
+    }
+    work_schedule = profiles.get("workSchedule") if isinstance(profiles.get("workSchedule"), dict) else {}
+    weekday_disabled = work_schedule.get("weekdayDisabledSlots") if isinstance(work_schedule.get("weekdayDisabledSlots"), dict) else {}
+
     day_map = {str(d["dateIso"]): d for d in calendar_days}
     week_lines: list[str] = []
     carry_lines: list[str] = []
@@ -221,6 +233,12 @@ def build_compact_rolling_meal_prompt(
         iso = dt.isoformat()
         entry = day_map.get(iso)
         wd = weekday_de[dt.weekday()]
+        wd_key = str(dt.weekday() + 1)
+        if entry and entry.get("disabledSlotIds") is not None:
+            day_disabled = [str(x).strip() for x in (entry.get("disabledSlotIds") or []) if str(x or "").strip()]
+        else:
+            raw_wd = weekday_disabled.get(wd_key)
+            day_disabled = [str(x).strip() for x in raw_wd if str(x or "").strip()] if isinstance(raw_wd, list) else []
         if offset < 7:
             mode = entry["dayMode"] if entry else "normal"
             serv = entry["servings"] if entry else prefs.servings
@@ -228,6 +246,9 @@ def build_compact_rolling_meal_prompt(
                 week_lines.append(f"- {wd} {iso} | KEIN KOCHEN ({mode}) | 0P | keinen Vorrat einplanen")
             else:
                 extras: list[str] = []
+                if day_disabled:
+                    skipped_labels = ", ".join(slot_labels.get(sid, sid) for sid in day_disabled[:6])
+                    extras.append(f"ausgesetzt:{skipped_labels}")
                 if entry and entry.get("hasShopping"):
                     extras.append(f"Einkauf:{entry.get('shoppingStore') or 'frei'}")
                 if entry and entry.get("servingsMode") == "use_prepped_for_n" and serv > 1:

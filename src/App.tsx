@@ -85,6 +85,7 @@ import {
   recomputeDayFromSlots,
   refreshMealPlanWithLiveData,
   replanSingleDay,
+  toggleMealSlotOnDay,
 } from './lib/smartPlanner';
 import {
   applyMultiServingConsumption,
@@ -112,6 +113,7 @@ import {
   DEFAULT_STORAGE_PROFILE,
   DEFAULT_WORK_SCHEDULE,
   previewIdentifyAppliance,
+  resolveDayDisabledSlotIds,
   resolveDayScheduleType,
 } from './lib/plannerLogic';
 import { PhotoEnrichmentContext, PhotoModeContext } from './lib/photoModeContext';
@@ -2396,7 +2398,7 @@ export default function App() {
         packaging,
         ean: ean || item?.barcode,
         category: item?.category,
-        localOnlyStrict: Boolean(privacy?.localOnlyStrict),
+        localOnlyStrict: false,
         excludeExternalImageEnrichment: Boolean(privacy?.excludeExternalImageEnrichment),
         existingOffers: stateRef.current.offers,
       });
@@ -2677,14 +2679,83 @@ export default function App() {
   }
 
   async function handleSaveCalendarDay(entry: CalendarDayEntry) {
-    setState((prev) => ({
-      ...prev,
-      calendarDays: [...prev.calendarDays.filter((d) => d.dateIso !== entry.dateIso), entry].sort((a, b) =>
-        a.dateIso.localeCompare(b.dateIso)
-      ),
+    const prev = stateRef.current;
+    const nextCalendarDays = [
+      ...prev.calendarDays.filter((d) => d.dateIso !== entry.dateIso),
+      entry,
+    ].sort((a, b) => a.dateIso.localeCompare(b.dateIso));
+
+    let nextMealPlan: MealPlan | null = null;
+    const planDayIdx = prev.mealPlan.days.findIndex((d) => d.dateIso === entry.dateIso);
+    if (planDayIdx >= 0) {
+      const planDay = prev.mealPlan.days[planDayIdx];
+      const disabledSet = new Set(
+        resolveDayDisabledSlotIds(entry.dateIso, prev.preferences.workSchedule, entry)
+      );
+      if (entry.skipStorageConsumption || entry.dayMode === 'away' || entry.dayMode === 'eating_out') {
+        const clearedDay = recomputeDayFromSlots({
+          ...planDay,
+          slots: [],
+          disabledSlotIds: entry.disabledSlotIds,
+        });
+        const updatedDays = prev.mealPlan.days.map((d, idx) =>
+          idx === planDayIdx
+            ? {
+                ...clearedDay,
+                note:
+                  entry.note ||
+                  (entry.dayMode === 'eating_out' ? 'Auswärts geplant' : 'Kein Kochen geplant'),
+              }
+            : d
+        );
+        nextMealPlan = refreshMealPlanWithLiveData(
+          { ...prev.mealPlan, days: updatedDays },
+          {
+            inventory: prev.inventory,
+            offers: prev.offers,
+            preferences: prev.preferences,
+            todayIso,
+          }
+        );
+      } else if (entry.disabledSlotIds !== undefined && Array.isArray(planDay.slots)) {
+        const filteredSlots = planDay.slots.filter((s) => !disabledSet.has(s.slotId));
+        if (
+          filteredSlots.length !== planDay.slots.length ||
+          JSON.stringify(planDay.disabledSlotIds ?? []) !== JSON.stringify(entry.disabledSlotIds)
+        ) {
+          const updatedDay = recomputeDayFromSlots({
+            ...planDay,
+            slots: filteredSlots,
+            disabledSlotIds: entry.disabledSlotIds,
+          });
+          const updatedDays = prev.mealPlan.days.map((d, idx) =>
+            idx === planDayIdx ? updatedDay : d
+          );
+          nextMealPlan = refreshMealPlanWithLiveData(
+            { ...prev.mealPlan, days: updatedDays },
+            {
+              inventory: prev.inventory,
+              offers: prev.offers,
+              preferences: prev.preferences,
+              todayIso,
+            }
+          );
+        }
+      }
+    }
+
+    setState((cur) => ({
+      ...cur,
+      calendarDays: nextCalendarDays,
+      ...(nextMealPlan ? { mealPlan: nextMealPlan } : {}),
     }));
     if (serverMode) {
-      await runServerMutation(() => api.upsertCalendarDay(entry.dateIso, entry));
+      await runServerMutation(async () => {
+        await api.upsertCalendarDay(entry.dateIso, entry);
+        if (nextMealPlan) {
+          await api.saveMealPlan(nextMealPlan);
+        }
+      });
     }
   }
 
@@ -3518,6 +3589,7 @@ export default function App() {
         workSchedule: options.workSchedule,
         defaultPlanDays: options.defaultPlanDays,
         storePlaces: options.storePlaces,
+        strictBudgetEnforcement: Boolean(nextPlan.constraintReport?.strictBudgetEnforced),
       },
       replanNotice: `${nextPlan.days.length}-Tage-Plan (${nextPlan.estimatedTotalEur.toFixed(2).replace('.', ',')} €)${options.syncToCalendar ? ' erstellt & in Kalender eingetragen.' : ' erstellt.'}`,
     }));
@@ -3534,6 +3606,7 @@ export default function App() {
             workSchedule: options.workSchedule,
             defaultPlanDays: options.defaultPlanDays,
             storePlaces: options.storePlaces,
+            strictBudgetEnforcement: Boolean(nextPlan.constraintReport?.strictBudgetEnforced),
           });
           await runBounded(daysToSync, 6, async (calDay) => {
             await api.upsertCalendarDay(calDay.dateIso, calDay);
@@ -3599,27 +3672,41 @@ export default function App() {
             newSlot,
           ];
     nextSlots.sort((a, b) => a.time.localeCompare(b.time));
-    const updatedDay = recomputeDayFromSlots({ ...targetDay, slots: nextSlots });
+    const nextDisabled = (targetDay.disabledSlotIds ?? []).filter((id) => id !== slotCfg.id);
+    const weekdayDefaults = resolveDayDisabledSlotIds(targetDay.dateIso, prev.preferences.workSchedule);
+    const updatedDay = recomputeDayFromSlots({
+      ...targetDay,
+      slots: nextSlots,
+      disabledSlotIds:
+        nextDisabled.length > 0 ? nextDisabled : weekdayDefaults.length > 0 ? [] : undefined,
+    });
     const nextDays = prev.mealPlan.days.map((d, idx) => (idx === dayIndex ? updatedDay : d));
-    const nextTotal = Math.round(nextDays.reduce((s, d) => s + d.estimatedCostEur, 0) * 100) / 100;
-    const nextPlan: MealPlan = {
-      ...prev.mealPlan,
-      days: nextDays,
-      estimatedTotalEur: nextTotal,
-    };
-    const hasCalEntry = prev.calendarDays.some((c) => c.dateIso === updatedDay.dateIso);
+    const nextPlan = refreshMealPlanWithLiveData(
+      {
+        ...prev.mealPlan,
+        days: nextDays,
+      },
+      {
+        inventory: prev.inventory,
+        offers: prev.offers,
+        preferences: prev.preferences,
+        todayIso,
+      }
+    );
+    const syncedUpdatedDay = nextPlan.days[dayIndex] ?? updatedDay;
+    const hasCalEntry = prev.calendarDays.some((c) => c.dateIso === syncedUpdatedDay.dateIso);
     const nextCalendarDays = hasCalEntry
-      ? applyMealPlanToCalendarDays({ ...nextPlan, days: [updatedDay] }, prev.calendarDays)
+      ? applyMealPlanToCalendarDays({ ...nextPlan, days: [syncedUpdatedDay] }, prev.calendarDays)
       : prev.calendarDays;
     const updatedCalDay = hasCalEntry
-      ? nextCalendarDays.find((c) => c.dateIso === updatedDay.dateIso)
+      ? nextCalendarDays.find((c) => c.dateIso === syncedUpdatedDay.dateIso)
       : undefined;
 
     setState((cur) => ({
       ...cur,
       mealPlan: nextPlan,
       calendarDays: nextCalendarDays,
-      replanNotice: `„${newSlot.title}“ zu ${updatedDay.day} (${slotCfg.label}) hinzugefügt.`,
+      replanNotice: `„${newSlot.title}“ zu ${syncedUpdatedDay.day} (${slotCfg.label}) hinzugefügt.`,
     }));
 
     if (serverMode) {
@@ -3639,19 +3726,116 @@ export default function App() {
     const prev = stateRef.current;
     const targetDay = prev.mealPlan.days[dayIndex];
     if (!targetDay || !targetDay.slots) return;
+    const removedSlot = targetDay.slots.find((s) => s.id === slotEntryId);
     const nextSlots = targetDay.slots.filter((s) => s.id !== slotEntryId);
-    const updatedDay = recomputeDayFromSlots({ ...targetDay, slots: nextSlots });
+    const stillHasSlotType = removedSlot
+      ? nextSlots.some((s) => s.slotId === removedSlot.slotId)
+      : true;
+    const existingCal = prev.calendarDays.find((c) => c.dateIso === targetDay.dateIso);
+    const curDisabled = resolveDayDisabledSlotIds(
+      targetDay.dateIso,
+      prev.preferences.workSchedule,
+      existingCal,
+      targetDay.disabledSlotIds
+    );
+    const nextDisabled =
+      removedSlot && !stillHasSlotType
+        ? Array.from(new Set([...curDisabled, removedSlot.slotId]))
+        : curDisabled;
+    const updatedDay = recomputeDayFromSlots({
+      ...targetDay,
+      slots: nextSlots,
+      ...(nextDisabled.length > 0 ? { disabledSlotIds: nextDisabled } : {}),
+    });
     const nextDays = prev.mealPlan.days.map((d, idx) => (idx === dayIndex ? updatedDay : d));
-    const nextTotal = Math.round(nextDays.reduce((s, d) => s + d.estimatedCostEur, 0) * 100) / 100;
-    const nextPlan: MealPlan = { ...prev.mealPlan, days: nextDays, estimatedTotalEur: nextTotal };
+    const nextPlan = refreshMealPlanWithLiveData(
+      { ...prev.mealPlan, days: nextDays },
+      {
+        inventory: prev.inventory,
+        offers: prev.offers,
+        preferences: prev.preferences,
+        todayIso,
+      }
+    );
+    const syncedDay = nextPlan.days[dayIndex] ?? updatedDay;
+    const shouldSyncCal = Boolean(existingCal) || (syncedDay.disabledSlotIds?.length ?? 0) > 0;
+    const nextCalendarDays = shouldSyncCal
+      ? applyMealPlanToCalendarDays({ ...nextPlan, days: [syncedDay] }, prev.calendarDays)
+      : prev.calendarDays;
+    const updatedCalDay = shouldSyncCal
+      ? nextCalendarDays.find((c) => c.dateIso === syncedDay.dateIso)
+      : undefined;
 
     setState((cur) => ({
       ...cur,
       mealPlan: nextPlan,
+      calendarDays: nextCalendarDays,
+      ...(removedSlot
+        ? { replanNotice: `${removedSlot.label} für ${syncedDay.day} entfernt — Einkaufsliste angepasst.` }
+        : {}),
     }));
 
     if (serverMode) {
-      void runServerMutation(() => api.saveMealPlan(nextPlan), { refresh: false }).catch(() => {});
+      void runServerMutation(
+        async () => {
+          await api.saveMealPlan(nextPlan);
+          if (updatedCalDay) {
+            await api.upsertCalendarDay(updatedCalDay.dateIso, updatedCalDay);
+          }
+        },
+        { refresh: false }
+      ).catch(() => {});
+    }
+  }
+
+  function handleToggleMealSlotOnDay(dayIndex: number, slotConfig: MealSlotConfig, enable: boolean) {
+    const prev = stateRef.current;
+    const targetDay = prev.mealPlan.days[dayIndex];
+    if (!targetDay) return;
+    const nextPlan = toggleMealSlotOnDay({
+      mealPlan: prev.mealPlan,
+      dayIndex,
+      slotConfig,
+      enable,
+      inventory: prev.inventory,
+      offers: prev.offers,
+      preferences: prev.preferences,
+      equipment: prev.equipment,
+      excludedRules: prev.excludedRules,
+      calendarDays: prev.calendarDays,
+      cookedComponents: prev.cookedComponents,
+      stapleRules: prev.stapleRules,
+      todayIso,
+    });
+    const updatedDay = nextPlan.days[dayIndex] ?? targetDay;
+    const existingCal = prev.calendarDays.find((c) => c.dateIso === updatedDay.dateIso);
+    const shouldSyncCal = Boolean(existingCal) || updatedDay.disabledSlotIds !== undefined;
+    const nextCalendarDays = shouldSyncCal
+      ? applyMealPlanToCalendarDays({ ...nextPlan, days: [updatedDay] }, prev.calendarDays)
+      : prev.calendarDays;
+    const updatedCalDay = shouldSyncCal
+      ? nextCalendarDays.find((c) => c.dateIso === updatedDay.dateIso)
+      : undefined;
+
+    setState((cur) => ({
+      ...cur,
+      mealPlan: nextPlan,
+      calendarDays: nextCalendarDays,
+      replanNotice: enable
+        ? `${slotConfig.label} für ${updatedDay.day} wieder eingeplant.`
+        : `${slotConfig.label} für ${updatedDay.day} ausgesetzt — Einkaufsliste angepasst.`,
+    }));
+
+    if (serverMode) {
+      void runServerMutation(
+        async () => {
+          await api.saveMealPlan(nextPlan);
+          if (updatedCalDay) {
+            await api.upsertCalendarDay(updatedCalDay.dateIso, updatedCalDay);
+          }
+        },
+        { refresh: false }
+      ).catch(() => {});
     }
   }
 
@@ -3660,7 +3844,7 @@ export default function App() {
       void runServerMutation(() => api.generateMealPlan(''), { trackBusy: true }).catch(() => {});
       return;
     }
-    pushQueueNotice('Smart-Wochenplan', 'Lokale KI', 800);
+    pushQueueNotice('Smart-Wochenplan', 'Smart-Planer', 800);
     setState((prev) => {
       const nextPlan = generateGuidedMealPlan({
         todayIso,
@@ -3702,7 +3886,7 @@ export default function App() {
       }).catch(() => {});
       return;
     }
-    pushQueueNotice('Tag neu planen', 'Lokale KI', 800);
+    pushQueueNotice('Tag neu planen', 'Smart-Planer', 800);
     setState((prev) => {
       const res = replanSingleDay({
         mealPlan: prev.mealPlan,
@@ -4223,6 +4407,7 @@ export default function App() {
       onSyncPlanToCalendar={handleSyncPlanToCalendar}
       onAddQuickMealToDay={handleAddQuickMealToDay}
       onRemoveSlotFromDay={handleRemoveSlotFromDay}
+      onToggleSlotForDay={handleToggleMealSlotOnDay}
       onMarkSlotCooked={handleMarkPlannedSlotCooked}
       onUpdateStorePlace={handleUpdateStorePlace}
       excludedRules={state.excludedRules}
@@ -4244,6 +4429,7 @@ export default function App() {
                 category: extra?.category,
                 priority: extra?.priority,
                 note: extra?.note,
+                offerStore: extra?.offerStore,
                 offerPrice: extra?.offerPrice,
               },
             ],
@@ -4256,6 +4442,7 @@ export default function App() {
               item,
               store,
               category: extra?.category,
+              offerStore: extra?.offerStore,
               offerPrice: extra?.offerPrice,
               priority: extra?.priority,
               note: extra?.note,
@@ -4985,6 +5172,7 @@ export default function App() {
             onSyncPlanToCalendar={handleSyncPlanToCalendar}
             onAddQuickMealToDay={handleAddQuickMealToDay}
             onRemoveSlotFromDay={handleRemoveSlotFromDay}
+            onToggleSlotForDay={handleToggleMealSlotOnDay}
             onMarkSlotCooked={handleMarkPlannedSlotCooked}
             onUpdateStorePlace={handleUpdateStorePlace}
             onPlanRecipe={handlePlanRecipe}

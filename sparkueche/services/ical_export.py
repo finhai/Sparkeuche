@@ -122,45 +122,89 @@ def render_ics_feed(
 
         comp = comp_by_id.get(str(entry.get("componentId") or "")) if entry else None
         fresh_base = str(entry.get("freshBase") or "") if entry else ""
-        plan_title = str((plan_day or {}).get("mealTitle") or (plan_day or {}).get("meal_title") or "")
-        title = str(entry.get("plannedTitle") or "") if entry else ""
-        if not title and comp:
-            title = f"{comp['name']} + {fresh_base}" if fresh_base else str(comp["name"])
-        if not title:
-            title = plan_title
+        disabled_slots: set[str] = set()
+        raw_disabled = entry.get("disabledSlotIds") if (entry and entry.get("disabledSlotIds") is not None) else (plan_day or {}).get("disabledSlotIds")
+        if isinstance(raw_disabled, list):
+            disabled_slots = {str(s).strip() for s in raw_disabled if str(s or "").strip()}
 
-        if title:
-            mode = str(entry.get("dayMode") or "normal") if entry else "normal"
-            servings = max(1, int(entry.get("servings") or 1)) if entry else 1
-            if mode == "batch":
-                prefix, duration = "Batch kochen: ", 60
-            elif mode == "quick_reheat":
-                prefix, duration = "Aufwärmen: ", 15
-            elif mode == "guests":
-                prefix, duration = f"Kochen ({servings} P.): ", 40
-            else:
-                prefix, duration = "Kochen: ", 30
-            hh, mm = _parse_clock(str(entry.get("cookTime") or "") if entry else "", 18)
-            parts = [f"{servings} {'Person' if servings == 1 else 'Personen'}"]
-            if comp:
-                loc = "Gefrierfach" if comp.get("storage") == "freezer" else "Kühlschrank"
-                parts.append(f"Aus {loc} ({comp.get('containerVolumeMl', 500)} ml Dose)")
-            if fresh_base:
-                parts.append(f"Frisch dazu: {fresh_base}")
-            if entry and entry.get("note"):
-                parts.append(str(entry["note"]))
-            lines.extend(
-                [
-                    "BEGIN:VEVENT",
-                    f"UID:sparkueche-meal-{compact}@local",
-                    f"DTSTAMP:{stamp}",
-                    f"DTSTART:{_local_dt(date_iso, hh, mm)}",
-                    f"DTEND:{_local_dt(date_iso, hh, mm, duration)}",
-                    fold_ics_line(f"SUMMARY:{escape_ics_text(f'{prefix}{title}')}"),
-                    fold_ics_line(f"DESCRIPTION:{escape_ics_text(' · '.join(parts))}"),
-                    "END:VEVENT",
-                ]
-            )
+        raw_slots = (
+            entry.get("mealSlots")
+            if (entry and isinstance(entry.get("mealSlots"), list) and len(entry["mealSlots"]) > 0)
+            else ((plan_day or {}).get("slots") if isinstance((plan_day or {}).get("slots"), list) else [])
+        )
+        day_slots = [
+            sl for sl in raw_slots
+            if isinstance(sl, dict) and str(sl.get("slotId") or "") not in disabled_slots
+        ]
+
+        if day_slots:
+            servings = max(1, int((entry or {}).get("servings") or (plan_day or {}).get("servings") or 1))
+            for slot_idx, sl in enumerate(day_slots):
+                sl_title = str(sl.get("title") or "").strip()
+                if not sl_title:
+                    continue
+                sl_label = str(sl.get("label") or "Kochen").strip()
+                sl_id = str(sl.get("slotId") or f"s{slot_idx}")
+                default_hr = 8 if sl.get("slotType") == "breakfast" else (12 if sl.get("slotType") == "lunch" else 18)
+                hh, mm = _parse_clock(str(sl.get("time") or ""), default_hr)
+                duration = max(10, min(120, int(sl.get("prepMinutes") or 20)))
+                desc_parts = [f"{servings} {'Person' if servings == 1 else 'Personen'}"]
+                if sl.get("whyGoodForSlot"):
+                    desc_parts.append(str(sl["whyGoodForSlot"]))
+                if sl.get("sourceUrl"):
+                    desc_parts.append(str(sl["sourceUrl"]))
+                lines.extend(
+                    [
+                        "BEGIN:VEVENT",
+                        f"UID:sparkueche-slot-{compact}-{sl_id}-{slot_idx}@local",
+                        f"DTSTAMP:{stamp}",
+                        f"DTSTART:{_local_dt(date_iso, hh, mm)}",
+                        f"DTEND:{_local_dt(date_iso, hh, mm, duration)}",
+                        fold_ics_line(f"SUMMARY:{escape_ics_text(f'{sl_label}: {sl_title}')}"),
+                        fold_ics_line(f"DESCRIPTION:{escape_ics_text(' · '.join(desc_parts))}"),
+                        "END:VEVENT",
+                    ]
+                )
+        else:
+            plan_title = str((plan_day or {}).get("mealTitle") or (plan_day or {}).get("meal_title") or "")
+            title = str(entry.get("plannedTitle") or "") if entry else ""
+            if not title and comp:
+                title = f"{comp['name']} + {fresh_base}" if fresh_base else str(comp["name"])
+            if not title and not (isinstance(raw_slots, list) and len(raw_slots) == 0 and (plan_day or {}).get("disabledSlotIds")):
+                title = plan_title
+
+            if title:
+                mode = str(entry.get("dayMode") or "normal") if entry else "normal"
+                servings = max(1, int(entry.get("servings") or 1)) if entry else 1
+                if mode == "batch":
+                    prefix, duration = "Batch kochen: ", 60
+                elif mode == "quick_reheat":
+                    prefix, duration = "Aufwärmen: ", 15
+                elif mode == "guests":
+                    prefix, duration = f"Kochen ({servings} P.): ", 40
+                else:
+                    prefix, duration = "Kochen: ", 30
+                hh, mm = _parse_clock(str(entry.get("cookTime") or "") if entry else "", 18)
+                parts = [f"{servings} {'Person' if servings == 1 else 'Personen'}"]
+                if comp:
+                    loc = "Gefrierfach" if comp.get("storage") == "freezer" else "Kühlschrank"
+                    parts.append(f"Aus {loc} ({comp.get('containerVolumeMl', 500)} ml Dose)")
+                if fresh_base:
+                    parts.append(f"Frisch dazu: {fresh_base}")
+                if entry and entry.get("note"):
+                    parts.append(str(entry["note"]))
+                lines.extend(
+                    [
+                        "BEGIN:VEVENT",
+                        f"UID:sparkueche-meal-{compact}@local",
+                        f"DTSTAMP:{stamp}",
+                        f"DTSTART:{_local_dt(date_iso, hh, mm)}",
+                        f"DTEND:{_local_dt(date_iso, hh, mm, duration)}",
+                        fold_ics_line(f"SUMMARY:{escape_ics_text(f'{prefix}{title}')}"),
+                        fold_ics_line(f"DESCRIPTION:{escape_ics_text(' · '.join(parts))}"),
+                        "END:VEVENT",
+                    ]
+                )
 
         if comp and comp.get("storage") == "freezer" and (entry is None or entry.get("needsThawReminder", True)):
             thaw_iso = _add_days(date_iso, -1)

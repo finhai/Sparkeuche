@@ -1,6 +1,7 @@
 import {
   applyPackagingTagToName,
   brandsShareFamily,
+  cleanOffBrandLabel,
   detectContainerKind,
   detectKnownBrands,
   findMatchingStudioPhotos,
@@ -51,11 +52,48 @@ interface OffProductRaw {
   product_name?: string;
   product_name_de?: string;
   brands?: string | string[];
+  brands_tags?: string[];
+  countries_tags?: string[];
+  categories_tags?: string[];
   packaging?: string;
   quantity?: string;
   image_front_small_url?: string;
   image_front_url?: string;
   image_url?: string;
+}
+
+const PROXYABLE_REMOTE_HOSTS = new Set<string>([
+  'images.openfoodfacts.org',
+  'static.openfoodfacts.org',
+  'images.openbeautyfacts.org',
+  'static.openbeautyfacts.org',
+  'upload.wikimedia.org',
+  'de.wikipedia.org',
+  'en.wikipedia.org',
+  'products.dm-static.com',
+]);
+
+export function resolveBrowserImageSrc(url?: string | null): string {
+  const trimmed = (url || '').trim();
+  if (!trimmed) return '';
+  if (
+    trimmed.startsWith('/product-photos/') ||
+    trimmed.startsWith('/api/photo-proxy') ||
+    trimmed.startsWith('data:image/') ||
+    trimmed.startsWith('blob:')
+  ) {
+    return trimmed;
+  }
+  if (typeof window === 'undefined') return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' && PROXYABLE_REMOTE_HOSTS.has(parsed.hostname.toLowerCase())) {
+      return `/api/photo-proxy?url=${encodeURIComponent(parsed.toString())}`;
+    }
+  } catch {
+    // Keep original string
+  }
+  return trimmed;
 }
 
 const _STOCK_OR_ABSTRACT_TOKENS = [
@@ -116,11 +154,22 @@ function tokenMatchScore(a: string, b: string): number {
   return hits / toksA.length;
 }
 
+const _hostCooldownUntil = new Map<string, number>();
+
 async function fetchJsonWithTimeout(
   url: string,
   fetchImpl: typeof fetch,
   timeoutMs = 6500
 ): Promise<Record<string, unknown> | null> {
+  let hostKey = '';
+  try {
+    hostKey = new URL(url).hostname.toLowerCase();
+  } catch {
+    hostKey = '';
+  }
+  if (hostKey && (_hostCooldownUntil.get(hostKey) ?? 0) > Date.now()) {
+    return null;
+  }
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer =
     controller !== null ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
@@ -130,7 +179,20 @@ async function fetchJsonWithTimeout(
       headers: { Accept: 'application/json' },
       ...(controller ? { signal: controller.signal } : {}),
     });
+    if (res.status === 429 || res.status === 503 || res.status === 401 || res.status === 403) {
+      if (hostKey && url.includes('/cgi/search.pl')) {
+        _hostCooldownUntil.set(hostKey, Date.now() + 120_000);
+      }
+      return null;
+    }
     if (!res.ok) return null;
+    const contentType = (res.headers?.get?.('content-type') || '').toLowerCase();
+    if (contentType && (contentType.includes('text/html') || contentType.includes('application/xhtml'))) {
+      if (hostKey && url.includes('/cgi/search.pl')) {
+        _hostCooldownUntil.set(hostKey, Date.now() + 120_000);
+      }
+      return null;
+    }
     const data = (await res.json()) as unknown;
     return data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
   } catch {
@@ -216,13 +278,17 @@ function buildFoodSearchFallbacks(rawQuery: string): {
   };
 }
 
-async function fetchOpenFactsCandidates(
+const GENERIC_PANTRY_STAPLE_FALLBACK_RE =
+  /\b(?:gelatine|blattgelatine|speisestärke|maisstärke|kartoffelstärke|natron|backpulver|vanillezucker|trockenhefe|frischhefe|kokosmilch|kokosnussmilch|passata|passierte\s+tomaten|dosentomaten|tomatenmark|olivenöl|rapsöl|sonnenblumenöl|weizenmehl|dinkelmehl|zucker|salz|haferflocken|spargelspitzen)\b/i;
+
+export async function fetchOpenFactsCandidates(
   query: string,
   ean: string,
   effectiveQuery: string,
   iconKey: string,
   category: string,
-  fetchImpl: typeof fetch
+  fetchImpl: typeof fetch,
+  preferSearchApi = false
 ): Promise<PhotoCandidate[]> {
   const results: PhotoCandidate[] = [];
   const seenUrls = new Set<string>();
@@ -259,6 +325,7 @@ async function fetchOpenFactsCandidates(
       : [{ host: 'https://world.openfoodfacts.org', source: 'openfoodfacts' }];
 
   const queryBrands = detectKnownBrands(query);
+  const queryIsGenericPantryStaple = GENERIC_PANTRY_STAPLE_FALLBACK_RE.test(query);
 
   const mapOffProduct = (
     raw: OffProductRaw,
@@ -276,8 +343,10 @@ async function fetchOpenFactsCandidates(
       ? raw.brands.join(',')
       : typeof raw.brands === 'string'
         ? raw.brands
-        : '';
-    const brandStr = rawBrandsValue.split(',')[0]?.trim() || '';
+        : Array.isArray(raw.brands_tags)
+          ? raw.brands_tags.join(',')
+          : '';
+    const brandStr = cleanOffBrandLabel(rawBrandsValue);
     const qIsHardware = isNonFoodLightingOrHardwareText(scoringTarget);
     const qIsDrugstore = isNonFoodDrugstoreOrPetText(scoringTarget);
     if (!qIsHardware && isNonFoodLightingOrHardwareText(`${brandStr} ${title} ${imgUrl}`)) {
@@ -286,19 +355,48 @@ async function fetchOpenFactsCandidates(
     if (!qIsHardware && !qIsDrugstore && !isDrugstoreOrHousehold && isNonFoodDrugstoreOrPetText(`${brandStr} ${title}`)) {
       return null;
     }
+    const offCategories = Array.isArray(raw.categories_tags)
+      ? raw.categories_tags.map((c) => String(c).toLowerCase())
+      : [];
+    const qLowClean = scoringTarget.toLowerCase();
+    const qExpectsPlant = /\b(?:vegan|vegetal|veggie|tofu|tempeh|seitan|hafermilch|haferdrink|sojadrink|sojamilch|mandelmilch|margarine)\b/i.test(qLowClean);
+    const qExpectsSnack = /\b(?:cracker|chips|keks|biscuit|flips|nachos|popcorn|pretzel|snack)\b/i.test(qLowClean);
+    const qExpectsPastaMeal = /\b(?:ravioli|tortellini|tortelloni|gnocchi|lasagne|pizza|pasta|nudeln|salat|sandwich|burger)\b/i.test(qLowClean);
+    const hasMismatchCategoryTag =
+      (!qExpectsPlant &&
+        offCategories.some((c) =>
+          /(?:meat-analogues|plant-based-meat|vegan-bacon|plant-based-foods-and-beverages)/.test(c) &&
+          /\b(?:bacon|speck|schinken|salami|wurst|fleisch|hähnchen|käse|mozzarella|butter|milch|joghurt|sahne)\b/i.test(qLowClean)
+        )) ||
+      (!qExpectsSnack &&
+        offCategories.some((c) => /(?:crackers|salty-snacks|chips-and-fries|biscuits-and-cakes)/.test(c))) ||
+      (!qExpectsPastaMeal &&
+        offCategories.some((c) => /(?:pasta-dishes|ravioli|stuffed-pastas|prepared-salads|sandwiches|burgers|pizzas)/.test(c)));
+    if (hasMismatchCategoryTag) {
+      return null;
+    }
     seenUrls.add(imgUrl);
     const pkgRaw = `${raw.packaging || ''} ${title}`.trim();
     const detectedPkg = detectContainerKind(pkgRaw, false);
-    const pkgLabel = getPackagingLabel(detectedPkg);
-    const targetBrands = allowGenericBrandFallback ? [] : detectKnownBrands(scoringTarget);
+    const pkgLabel =
+      detectedPkg === 'cup' &&
+      /\b(?:bacon|speck|schinken|salami|wurst|aufschnitt|fleisch|käse|tofu)\b/i.test(`${scoringTarget} ${title}`) &&
+      /\b(?:schale|wanne|tray|barquette)\b/i.test(pkgRaw) &&
+      !/\b(?:becher|cup|tub)\b/i.test(pkgRaw)
+        ? 'Schale'
+        : getPackagingLabel(detectedPkg);
+
+    const canDropBrandPenalty = allowGenericBrandFallback && queryIsGenericPantryStaple;
+    const targetForScoring = canDropBrandPenalty ? scoringTarget : effectiveQuery;
+    const targetBrands = canDropBrandPenalty ? [] : queryBrands;
     const candBrands = detectKnownBrands(`${brandStr} ${title}`);
     const competingBrand =
-      !allowGenericBrandFallback &&
+      !canDropBrandPenalty &&
       targetBrands.length > 0 &&
       candBrands.length > 0 &&
       !targetBrands.some((b) => candBrands.some((cb) => brandsShareFamily(b, cb)));
 
-    const scored = scorePhotoCandidate(scoringTarget, {
+    const scored = scorePhotoCandidate(targetForScoring, {
       id: `${source}-${raw.code || idx}`,
       title,
       brand: brandStr,
@@ -310,20 +408,41 @@ async function fetchOpenFactsCandidates(
       source,
       ean: normalizeEan(raw.code) || undefined,
     });
-    if (scored.score <= 0.12) {
+    if (
+      scored.nonFoodMismatch ||
+      scored.score <= 0.25 ||
+      scored.reasons.includes('Produktbegriff stimmt nicht überein')
+    ) {
       return null;
     }
-    const finalBrandConflict = allowGenericBrandFallback ? false : scored.brandConflict || competingBrand;
+
+    const countries = Array.isArray(raw.countries_tags)
+      ? raw.countries_tags.map((c) => String(c).toLowerCase())
+      : [];
+    const hasDeCountry = countries.includes('en:germany') || countries.includes('de');
+    const foreignPenalty =
+      countries.length > 0 && !hasDeCountry && !countries.includes('en:austria') && !countries.includes('en:switzerland')
+        ? -0.06
+        : hasDeCountry
+          ? 0.04
+          : 0;
+
+    const finalBrandConflict = canDropBrandPenalty ? false : scored.brandConflict || competingBrand;
+    const baseScore = scored.score + foreignPenalty;
     const cappedScore =
-      maxScoreCap !== undefined ? Math.min(maxScoreCap, scored.score) : scored.score;
+      maxScoreCap !== undefined ? Math.min(maxScoreCap, baseScore) : baseScore;
+    const finalScore = Math.round(
+      Math.max(0, Math.min(1, competingBrand ? Math.min(0.54, cappedScore) : cappedScore)) * 1000
+    ) / 1000;
+
     return {
       ...scored,
-      score: competingBrand ? Math.min(0.25, cappedScore) : cappedScore,
+      score: finalScore,
       brandConflict: finalBrandConflict,
-      autoVerify: scored.autoVerify && !finalBrandConflict,
+      autoVerify: scored.autoVerify && !finalBrandConflict && !competingBrand,
       reasons:
         competingBrand && !scored.brandConflict
-          ? [...scored.reasons, `Markenkonflikt (${candBrands.join(', ')})`]
+          ? [...scored.reasons, `Andere Marke (${candBrands.join(', ')})`]
           : scored.reasons,
     };
   };
@@ -350,6 +469,38 @@ async function fetchOpenFactsCandidates(
   }
 
   const { cleanTerm, brandedVariants, coreTerms } = buildFoodSearchFallbacks(query);
+
+  const runSearchALicious = async (
+    term: string,
+    scoringTarget: string,
+    maxScoreCap?: number,
+    allowGenericBrandFallback = false,
+    langs = 'de'
+  ) => {
+    if (term.length < 2 || isDrugstoreOrHousehold) return;
+    const langParam = langs ? `&langs=${encodeURIComponent(langs)}` : '';
+    const searchApiUrl =
+      `https://search.openfoodfacts.org/search?q=${encodeURIComponent(term)}${langParam}` +
+      '&page_size=12&fields=code,product_name,product_name_de,brands,brands_tags,countries_tags,categories_tags,packaging,quantity,image_front_small_url,image_front_url,image_url';
+    const data = await fetchJsonWithTimeout(searchApiUrl, fetchImpl, 5500);
+    const hits = Array.isArray(data?.hits)
+      ? (data.hits as OffProductRaw[])
+      : Array.isArray(data?.products)
+        ? (data.products as OffProductRaw[])
+        : [];
+    for (let idx = 0; idx < hits.length; idx += 1) {
+      const mapped = mapOffProduct(
+        hits[idx],
+        'openfoodfacts',
+        idx,
+        scoringTarget,
+        maxScoreCap,
+        allowGenericBrandFallback
+      );
+      if (mapped) results.push(mapped);
+    }
+  };
+
   const runSearchTerm = async (
     term: string,
     hostsToQuery: Array<{ host: string; source: 'openfoodfacts' | 'openbeautyfacts' }>,
@@ -384,6 +535,29 @@ async function fetchOpenFactsCandidates(
     }
   };
 
+  if (preferSearchApi && !isDrugstoreOrHousehold) {
+    for (const term of brandedVariants.slice(0, 2)) {
+      const strippedToGeneric = queryBrands.length > 0 && detectKnownBrands(term).length === 0;
+      await runSearchALicious(
+        term,
+        term === cleanTerm ? effectiveQuery : term,
+        strippedToGeneric ? 0.72 : undefined,
+        strippedToGeneric,
+        'de'
+      );
+      if (results.some((r) => !r.brandConflict && !r.containerConflict && r.score >= 0.68)) {
+        return results;
+      }
+    }
+    if (results.length === 0 && coreTerms[0]) {
+      await runSearchALicious(coreTerms[0], coreTerms[0], 0.72, true, 'de');
+      if (results.length === 0) {
+        await runSearchALicious(coreTerms[0], coreTerms[0], 0.68, true, '');
+      }
+      if (results.length > 0) return results;
+    }
+  }
+
   for (const term of brandedVariants) {
     const scoringTarget = term === cleanTerm ? effectiveQuery : term;
     const strippedToGeneric = queryBrands.length > 0 && detectKnownBrands(term).length === 0;
@@ -412,26 +586,13 @@ async function fetchOpenFactsCandidates(
   if (!isDrugstoreOrHousehold && !results.some((r) => !r.brandConflict && !r.containerConflict && r.score >= 0.68)) {
     for (const term of [brandedVariants[0], coreTerms[0]].filter((s): s is string => Boolean(s && s.length >= 3))) {
       const isGeneric = term === coreTerms[0] && term !== brandedVariants[0];
-      const searchApiUrl =
-        `https://search.openfoodfacts.org/search?q=${encodeURIComponent(term)}` +
-        '&page_size=8&fields=code,product_name,product_name_de,brands,packaging,quantity,image_front_small_url,image_front_url,image_url';
-      const data = await fetchJsonWithTimeout(searchApiUrl, fetchImpl, 5000);
-      const hits = Array.isArray(data?.hits)
-        ? (data.hits as OffProductRaw[])
-        : Array.isArray(data?.products)
-          ? (data.products as OffProductRaw[])
-          : [];
-      for (let idx = 0; idx < hits.length; idx += 1) {
-        const mapped = mapOffProduct(
-          hits[idx],
-          'openfoodfacts',
-          idx,
-          isGeneric ? term : effectiveQuery,
-          isGeneric ? 0.73 : undefined,
-          isGeneric
-        );
-        if (mapped) results.push(mapped);
-      }
+      await runSearchALicious(
+        term,
+        isGeneric ? term : effectiveQuery,
+        isGeneric ? 0.73 : undefined,
+        isGeneric,
+        'de'
+      );
       if (results.some((r) => !r.brandConflict && !r.containerConflict && r.score >= 0.66)) {
         return results;
       }
@@ -462,7 +623,7 @@ const _DE_TO_EN_FOOD_FALLBACK: ReadonlyArray<[RegExp, string]> = [
   [/\bkichererbsen\b/i, 'Chickpeas'],
 ];
 
-async function fetchWikipediaFoodPhotoCandidates(
+export async function fetchWikipediaFoodPhotoCandidates(
   query: string,
   iconKey: string,
   fetchImpl: typeof fetch
@@ -617,27 +778,53 @@ export async function searchClientPhotoCandidates(
     }
   }
 
-  // 3. Open*Facts DE & ggf. Wikipedia-Echtfoto (nur wenn nicht lokal-strikt / nicht ausgeschlossen)
+  // 3. Server-verifizierte Suche (/api/photos/search) oder direkt Open*Facts / Wikipedia (nur wenn nicht lokal-strikt)
   const allowExternal =
     !opts.localOnlyStrict &&
     !opts.excludeExternalImageEnrichment &&
     typeof (opts.fetchImpl ?? globalThis.fetch) === 'function';
   if (allowExternal) {
     const fetchFn = opts.fetchImpl ?? globalThis.fetch;
-    const remote = await fetchOpenFactsCandidates(
-      query,
-      cleanEan,
-      effectiveQuery,
-      iconKey,
-      opts.category ?? '',
-      fetchFn
-    );
-    candidates.push(...remote);
+    let handledByServer = false;
 
-    const hasStrongRemote = remote.some((r) => !r.brandConflict && !r.containerConflict && r.score >= 0.7);
-    if (!hasStrongRemote) {
-      const wikiHits = await fetchWikipediaFoodPhotoCandidates(query, iconKey, fetchFn);
-      candidates.push(...wikiHits);
+    if (!opts.fetchImpl && typeof window !== 'undefined') {
+      try {
+        const params = new URLSearchParams({
+          q: query,
+          packaging,
+          category: opts.category ?? '',
+        });
+        if (cleanEan) params.set('ean', cleanEan);
+        const srvRes = await fetchJsonWithTimeout(`/api/photos/search?${params.toString()}`, fetchFn, 7500);
+        if (srvRes && srvRes.ok === true && Array.isArray(srvRes.candidates)) {
+          handledByServer = true;
+          for (const rawCand of srvRes.candidates as PhotoCandidate[]) {
+            if (!rawCand || !isSafeHttpImageUrl(rawCand.imageUrl)) continue;
+            candidates.push(rawCand);
+          }
+        }
+      } catch {
+        handledByServer = false;
+      }
+    }
+
+    if (!handledByServer) {
+      const remote = await fetchOpenFactsCandidates(
+        query,
+        cleanEan,
+        effectiveQuery,
+        iconKey,
+        opts.category ?? '',
+        fetchFn,
+        !opts.fetchImpl
+      );
+      candidates.push(...remote);
+
+      const hasStrongRemote = remote.some((r) => !r.brandConflict && !r.containerConflict && r.score >= 0.7);
+      if (!hasStrongRemote) {
+        const wikiHits = await fetchWikipediaFoodPhotoCandidates(query, iconKey, fetchFn);
+        candidates.push(...wikiHits);
+      }
     }
   }
 
@@ -666,6 +853,11 @@ export async function searchClientPhotoCandidates(
     });
     candidates.push({
       ...scored,
+      brandConflict: false,
+      nonFoodMismatch: false,
+      reasons: scored.containerConflict
+        ? scored.reasons.filter((r) => r.startsWith('Verpackung'))
+        : [],
       score:
         st.imageUrl === primaryStudioUrl
           ? Math.max(scored.score, 0.72)
@@ -673,10 +865,14 @@ export async function searchClientPhotoCandidates(
     });
   }
 
-  // Deduplizieren nach imageUrl und absteigend sortieren
+  // Deduplizieren nach imageUrl und unpassende/Fehltyp-Treffer aus Remote-Quellen herausfiltern
   const byUrl = new Map<string, PhotoCandidate>();
   for (const cand of candidates) {
     if (!cand.imageUrl) continue;
+    const isRemote = cand.source !== 'studio' && cand.source !== 'catalog';
+    if (isRemote && (cand.nonFoodMismatch || cand.score < 0.28)) {
+      continue;
+    }
     const prev = byUrl.get(cand.imageUrl);
     if (!prev || cand.score > prev.score) {
       byUrl.set(cand.imageUrl, cand);
@@ -946,14 +1142,14 @@ interface LazyCacheEntry {
   ts: number;
 }
 
-const _LAZY_MISS_TTL_MS = 35_000;
+const _LAZY_MISS_TTL_MS = 120_000;
 const _LAZY_STORAGE_KEY = 'sparkueche_lazy_photo_hits_v2';
 const _LEGACY_LAZY_STORAGE_KEY = 'sparkueche_lazy_photo_hits_v1';
 const _lazyPhotoCache = new Map<string, LazyCacheEntry>();
 const _lazyPhotoInflight = new Map<string, Promise<string | null>>();
 const _lazyWaitQueue: Array<() => void> = [];
 let _lazyActiveCount = 0;
-const _LAZY_MAX_CONCURRENT = 6;
+const _LAZY_MAX_CONCURRENT = 2;
 let _lazyPersistEnabled = true;
 
 export function setPhotoCachePersistEnabled(enabled: boolean): void {

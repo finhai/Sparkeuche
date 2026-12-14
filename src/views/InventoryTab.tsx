@@ -1665,6 +1665,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                           <ProductGlyph
                             iconKey={cand.iconKey}
                             customImageDataUrl={cand.imageUrl}
+                            photoMode={cand.source === 'studio' ? 'all' : undefined}
                             size="md"
                             label={cand.title}
                             amount={cand.quantity}

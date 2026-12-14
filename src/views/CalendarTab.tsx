@@ -44,10 +44,12 @@ import {
   COMPONENT_KIND_DEFAULTS,
   DAY_SCHEDULE_LABELS,
   DEFAULT_CONTAINERS,
+  DEFAULT_MEAL_SLOTS,
   DEFAULT_STOCK_UP_STRATEGY,
   DEFAULT_STORAGE_PROFILE,
   DEFAULT_WORK_SCHEDULE,
   getDayModeMeta,
+  resolveDayDisabledSlotIds,
   resolveDayScheduleType,
   startOfWeekIso,
   STORAGE_TIER_LABELS,
@@ -583,8 +585,12 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                   const isOff = Boolean(entry?.skipStorageConsumption);
                   const hasShop = Boolean(entry?.hasShopping || entry?.dayMode === 'shopping');
                   const hasThaw = thawDates.has(iso);
+                  const disabledForIso = resolveDayDisabledSlotIds(iso, preferences.workSchedule, entry);
+                  const disabledIsoSet = new Set(disabledForIso);
                   const daySlots: PlannedMealSlot[] = !isOff
-                    ? (entry?.mealSlots?.length ? entry.mealSlots : (plan?.slots ?? []))
+                    ? (entry?.mealSlots?.length ? entry.mealSlots : (plan?.slots ?? [])).filter(
+                        (s) => !disabledIsoSet.has(s.slotId)
+                      )
                     : [];
                   const mainSlot =
                     daySlots.find((s) => s.slotId === 'dinner') ?? daySlots[daySlots.length - 1];
@@ -735,65 +741,120 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
               </div>
             )}
 
-            {!draft.skipStorageConsumption &&
-              ((draft.mealSlots && draft.mealSlots.length > 0) || (selectedPlanDay?.slots && selectedPlanDay.slots.length > 0)) && (
-                <div className="space-y-1.5 rounded-lg border border-[#F5EFF3]/10 bg-[#161119] p-2.5">
+            {!draft.skipStorageConsumption && (() => {
+              const configuredSlots = (
+                preferences.mealSlots && preferences.mealSlots.length > 0
+                  ? preferences.mealSlots
+                  : DEFAULT_MEAL_SLOTS
+              ).filter((s) => s.enabled);
+              const effectiveDisabledIds = resolveDayDisabledSlotIds(
+                selectedDate,
+                preferences.workSchedule,
+                draft
+              );
+              const disabledSet = new Set(effectiveDisabledIds);
+              const visiblePlannedSlots = (
+                draft.mealSlots?.length ? draft.mealSlots : selectedPlanDay?.slots ?? []
+              ).filter((s) => !disabledSet.has(s.slotId));
+
+              return (
+                <div className="space-y-2 rounded-lg border border-[#F5EFF3]/10 bg-[#161119] p-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-semibold text-[#F5EFF3]">
                       Essenszeiten für diesen Tag
                     </span>
                     <span className="text-[10px] text-[#A896A3]">
-                      {(draft.mealSlots?.length ? draft.mealSlots : selectedPlanDay?.slots ?? []).length} Slots
+                      {configuredSlots.length - disabledSet.size}/{configuredSlots.length} aktiv
                     </span>
                   </div>
-                  <div className="space-y-1.5">
-                    {(draft.mealSlots?.length ? draft.mealSlots : selectedPlanDay?.slots ?? []).map((slot) => (
-                      <div
-                        key={slot.id}
-                        className="flex items-start justify-between gap-2 rounded-md border border-[#F5EFF3]/8 bg-[#120F14] px-2.5 py-2"
-                      >
-                        <div className="flex items-start gap-2 min-w-0">
-                          <MealSlotIconBadge iconKey={slot.iconKey} size="sm" />
-                          <div className="min-w-0">
-                            <p className="text-[11px] font-medium text-[#F5EFF3] truncate">
-                              {slot.label} · {slot.time} — {slot.title}
-                            </p>
-                            {slot.whyGoodForSlot && (
-                              <p className="text-[10px] text-[#A896A3] line-clamp-2">{slot.whyGoodForSlot}</p>
-                            )}
-                            {slot.sourceUrl && (
-                              <a
-                                href={slot.sourceUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 text-[10px] text-[#DE6B9C] hover:underline mt-0.5"
-                              >
-                                <ExternalLink className="h-2.5 w-2.5" />
-                                {slot.sourceTitle || 'Originalrezept'}
-                              </a>
-                            )}
-                          </div>
-                        </div>
-                        {draft.mealSlots?.length ? (
+
+                  {configuredSlots.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {configuredSlots.map((slotCfg) => {
+                        const isActive = !disabledSet.has(slotCfg.id);
+                        return (
                           <button
+                            key={`cal-slot-toggle-${slotCfg.id}`}
                             type="button"
-                            onClick={() =>
+                            aria-pressed={isActive}
+                            aria-label={`${selectedDate}: ${slotCfg.label} ${isActive ? 'aktiv' : 'ausgesetzt'}`}
+                            onClick={() => {
+                              const nextDisabled = isActive
+                                ? Array.from(new Set([...effectiveDisabledIds, slotCfg.id]))
+                                : effectiveDisabledIds.filter((id) => id !== slotCfg.id);
                               setDraft((p) => ({
                                 ...p,
-                                mealSlots: (p.mealSlots ?? []).filter((s) => s.id !== slot.id),
-                              }))
-                            }
-                            aria-label={`${slot.title} entfernen`}
-                            className="p-1 text-[#A896A3] hover:text-[#E66A6A] shrink-0"
+                                disabledSlotIds: nextDisabled,
+                                ...(isActive && p.mealSlots
+                                  ? { mealSlots: p.mealSlots.filter((s) => s.slotId !== slotCfg.id) }
+                                  : {}),
+                              }));
+                            }}
+                            className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                              isActive
+                                ? 'border-[#6EC494]/50 bg-[#6EC494]/12 text-[#F5EFF3]'
+                                : 'border-[#F5EFF3]/10 bg-[#120F14] text-[#A896A3] line-through'
+                            }`}
                           >
-                            <X className="h-3 w-3" />
+                            {isActive ? <Check className="h-3 w-3 text-[#6EC494]" /> : <Plus className="h-3 w-3" />}
+                            <span>{slotCfg.label}</span>
                           </button>
-                        ) : null}
-                      </div>
-                    ))}
-                  </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {visiblePlannedSlots.length > 0 && (
+                    <div className="space-y-1.5 pt-1 border-t border-[#F5EFF3]/8">
+                      {visiblePlannedSlots.map((slot) => (
+                        <div
+                          key={slot.id}
+                          className="flex items-start justify-between gap-2 rounded-md border border-[#F5EFF3]/8 bg-[#120F14] px-2.5 py-2"
+                        >
+                          <div className="flex items-start gap-2 min-w-0">
+                            <MealSlotIconBadge iconKey={slot.iconKey} size="sm" />
+                            <div className="min-w-0">
+                              <p className="text-[11px] font-medium text-[#F5EFF3] truncate">
+                                {slot.label} · {slot.time} — {slot.title}
+                              </p>
+                              {slot.whyGoodForSlot && (
+                                <p className="text-[10px] text-[#A896A3] line-clamp-2">{slot.whyGoodForSlot}</p>
+                              )}
+                              {slot.sourceUrl && (
+                                <a
+                                  href={slot.sourceUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-[10px] text-[#DE6B9C] hover:underline mt-0.5"
+                                >
+                                  <ExternalLink className="h-2.5 w-2.5" />
+                                  {slot.sourceTitle || 'Originalrezept'}
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                          {draft.mealSlots?.length ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDraft((p) => ({
+                                  ...p,
+                                  mealSlots: (p.mealSlots ?? []).filter((s) => s.id !== slot.id),
+                                }))
+                              }
+                              aria-label={`${slot.title} entfernen`}
+                              className="p-1 text-[#A896A3] hover:text-[#E66A6A] shrink-0"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              )}
+              );
+            })()}
 
             <label className="flex cursor-pointer items-center gap-2.5 text-xs text-[#F5EFF3]">
               <input

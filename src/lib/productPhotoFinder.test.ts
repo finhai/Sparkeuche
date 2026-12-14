@@ -258,4 +258,84 @@ test('autoAssociatePhotoForProduct and searchClientPhotoCandidates reject Mülle
   assert.equal(associated.source, 'studio');
 });
 
+test('searchClientPhotoCandidates filters Tuc crackers, La Vie vegan bacon, Rana ravioli, Sodebo salads, and tolerates Herta Schale packaging for Müller Bacon', async () => {
+  const mockFetch = (async (input: string | URL) => {
+    const url = String(input);
+    if (url.includes('openfoodfacts.org/cgi/search.pl')) {
+      return new Response(
+        JSON.stringify({
+          products: [
+            {
+              code: '3770019110011',
+              product_name: 'Bacon Vegetal Fumé',
+              brands: 'xx:la-vie',
+              categories_tags: ['en:plant-based-foods', 'en:meat-analogues', 'en:vegan-bacon'],
+              packaging: 'barquette',
+              quantity: '120 g',
+              image_front_small_url: 'https://images.openfoodfacts.org/lavie_vegan_bacon.jpg',
+            },
+            {
+              code: '5410041010800',
+              product_name: 'Tuc Bacon',
+              brands: 'Tuc',
+              categories_tags: ['en:snacks', 'en:salty-snacks', 'en:crackers-biscuits'],
+              packaging: 'Kunststoff',
+              quantity: '100 g',
+              image_front_small_url: 'https://images.openfoodfacts.org/tuc_cracker_bacon.jpg',
+            },
+            {
+              code: '8001665702214',
+              product_name: 'Rana Bacon, mozzarella & speck',
+              brands: 'Rana',
+              categories_tags: ['en:meals', 'en:pasta-dishes', 'en:ravioli'],
+              packaging: 'Schale',
+              quantity: '250 g',
+              image_front_small_url: 'https://images.openfoodfacts.org/rana_ravioli_bacon.jpg',
+            },
+            {
+              code: '3242272000011',
+              product_name: 'Sodebo salade&cie 320g brooklyn poulet roti',
+              brands: 'Sodebo',
+              categories_tags: ['en:prepared-salads'],
+              packaging: 'Schale',
+              quantity: '320 g',
+              image_front_small_url: 'https://images.openfoodfacts.org/sodebo_salade.jpg',
+            },
+            {
+              code: '3095757900111',
+              product_name: 'Bacon 15T',
+              brands: 'Herta',
+              categories_tags: ['en:meats', 'en:pork-and-its-products', 'en:bacon'],
+              countries_tags: ['en:germany'],
+              packaging: 'Schale',
+              quantity: '150 g',
+              image_front_small_url: 'https://images.openfoodfacts.org/herta_bacon_15t.jpg',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ products: [] }), { status: 200 });
+  }) as unknown as typeof fetch;
+
+  const cands = await searchClientPhotoCandidates('Müller Bacon', {
+    localOnlyStrict: false,
+    fetchImpl: mockFetch,
+  });
+
+  const titles = cands.map((c) => `${c.brand || ''} ${c.title}`.toLowerCase());
+  assert.ok(!titles.some((t) => t.includes('la vie')), `Should reject vegan substitute: ${titles.join(', ')}`);
+  assert.ok(!titles.some((t) => t.includes('tuc')), `Should reject cracker snack: ${titles.join(', ')}`);
+  assert.ok(!titles.some((t) => t.includes('rana')), `Should reject pasta ravioli: ${titles.join(', ')}`);
+  assert.ok(!titles.some((t) => t.includes('sodebo')), `Should reject prepared salad: ${titles.join(', ')}`);
+
+  const herta = cands.find((c) => (c.brand || '').toLowerCase().includes('herta'));
+  assert.ok(herta, 'Should retain Herta cured bacon candidate');
+  assert.equal(herta.containerConflict, false);
+  assert.ok(!herta.reasons.some((r) => /Verpackung/i.test(r)));
+  assert.ok(cands.some((c) => c.source === 'studio' && c.imageUrl === '/product-photos/meat_pack.jpg'));
+});
+
+
 

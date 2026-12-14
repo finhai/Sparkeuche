@@ -144,7 +144,13 @@ import {
   requestNotificationPermission,
   sendBrowserNotification,
 } from '../lib/notifications';
-import { addDaysIso, DAY_SCHEDULE_LABELS, previewIdentifyAppliance } from '../lib/plannerLogic';
+import {
+  addDaysIso,
+  DAY_SCHEDULE_LABELS,
+  DEFAULT_MEAL_SLOTS,
+  previewIdentifyAppliance,
+  resolveDayDisabledSlotIds,
+} from '../lib/plannerLogic';
 import { buildStagedEntryFromParsedReceipt, parseGermanReceiptText } from '../lib/receiptParser';
 import { recognizeReceiptSmart } from '../lib/receiptOcrClient';
 import {
@@ -188,6 +194,7 @@ import type {
   MealPlan,
   MealPlanChatMessage,
   MealPlanDay,
+  MealSlotConfig,
   MobileStartTab,
   OfferCategory,
   OfferExclusionGroupKey,
@@ -394,6 +401,7 @@ interface MobileViewProps {
     payload: { preset?: QuickSnackPreset; customTitle?: string; slotId: string }
   ) => void;
   onRemoveSlotFromDay?: (dayIndex: number, slotEntryId: string) => void;
+  onToggleSlotForDay?: (dayIndex: number, slotConfig: MealSlotConfig, enable: boolean) => void;
   onMarkSlotCooked?: (slot: PlannedMealSlot, servings: number) => void;
   onUpdateStorePlace?: (store: string, patch: Partial<import('../lib/types').StorePlaceMeta>) => void;
   onPlanRecipe?: (recipe: RecipeCard) => void;
@@ -730,6 +738,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
   onSyncPlanToCalendar,
   onAddQuickMealToDay,
   onRemoveSlotFromDay,
+  onToggleSlotForDay,
   onMarkSlotCooked,
   onUpdateStorePlace,
   onPlanRecipe,
@@ -3454,8 +3463,12 @@ export const MobileView: React.FC<MobileViewProps> = ({
                       <div className="min-w-0">
                         <h1 className="font-serif text-2xl font-medium text-[#F5EFF3]">Wochenplan</h1>
                         <p className="text-xs text-[#A896A3] tabular-nums">
-                          {mealPlan.days.length} Tage · ca.{' '}
-                          <span className="whitespace-nowrap">{formatEur(mealPlan.estimatedTotalEur)}</span>
+                          {mealPlan.days.length} Tage · Einkauf{' '}
+                          <span className="whitespace-nowrap text-[#6EC494] font-medium">
+                            {formatEur(mealPlan.estimatedTotalEur)}
+                          </span>
+                          {mealPlan.planBudgetEur ? ` / ${formatEur(mealPlan.planBudgetEur)}` : ''}
+                          {' · Vorrat 0 €'}
                           {excludedRules.length > 0 ? ` · ${excludedRules.length} Ausschlüsse` : ''}
                         </p>
                       </div>
@@ -3551,6 +3564,69 @@ export const MobileView: React.FC<MobileViewProps> = ({
                         onUpdateStorePlace={onUpdateStorePlace}
                       />
                     )}
+
+                    {(() => {
+                      const plannedItems = mealPlan.plannedShoppingList ?? [];
+                      return (
+                        <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3 space-y-2 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <span className="font-semibold text-[#F5EFF3]">
+                                Plan-Einkaufsliste ({plannedItems.length})
+                              </span>
+                              <span className="ml-2 text-[#6EC494] font-semibold tabular-nums">
+                                {formatEur(mealPlan.estimatedTotalEur)}
+                              </span>
+                            </div>
+                            {onAddShoppingItem && plannedItems.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  for (const entry of plannedItems) {
+                                    onAddShoppingItem(
+                                      entry.productLabel || entry.name,
+                                      entry.store,
+                                      {
+                                        offerStore: entry.isOffer ? entry.store : undefined,
+                                        offerPrice: entry.priceEur,
+                                        note: `Wochenplan (${entry.usedInMeals.join(', ')})`,
+                                      }
+                                    );
+                                  }
+                                  setFeedback({
+                                    tone: 'ok',
+                                    text: `${plannedItems.length} Artikel auf Einkaufsliste übernommen.`,
+                                  });
+                                }}
+                                className="min-h-[30px] px-2.5 rounded-lg bg-[#241B28] border border-[#6EC494]/40 text-[11px] font-semibold text-[#6EC494]"
+                              >
+                                + Alle übernehmen
+                              </button>
+                            )}
+                          </div>
+                          {plannedItems.length === 0 ? (
+                            <p className="text-[11px] text-[#6EC494]">
+                              ✓ Komplette Woche aus dem Vorrat gedeckt (0,00 €).
+                            </p>
+                          ) : (
+                            <ul className="space-y-1 text-[11px] text-[#CFC1CB] tabular-nums">
+                              {plannedItems.map((entry) => (
+                                <li key={entry.key} className="flex items-center justify-between gap-2">
+                                  <span className="truncate">
+                                    {(entry.quantity ?? 1) > 1 ? `${entry.quantity}× ` : ''}
+                                    {entry.productLabel || entry.name}{' '}
+                                    <span className="text-[#A896A3]">({entry.store})</span>
+                                  </span>
+                                  <span className="text-[#F5EFF3] font-medium shrink-0">
+                                    {formatEur(entry.priceEur)}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {(stapleRules.length > 0 || onUpsertStapleRule) && preferences && (() => {
                       const mobileStaples = evaluatePlanStapleAdvisories({
@@ -3832,7 +3908,24 @@ export const MobileView: React.FC<MobileViewProps> = ({
                   </div>
 
                   <div className="space-y-2.5">
-                    {mealPlan.days.map((d, idx) => (
+                    {mealPlan.days.map((d, idx) => {
+                      const calEntry = calendarDays?.find((c) => c.dateIso === d.dateIso);
+                      const disabledSlotIds = resolveDayDisabledSlotIds(
+                        d.dateIso,
+                        preferences?.workSchedule,
+                        calEntry,
+                        d.disabledSlotIds
+                      );
+                      const disabledSet = new Set(disabledSlotIds);
+                      const slotConfigPool = (
+                        mealPlan.slotConfigs && mealPlan.slotConfigs.length > 0
+                          ? mealPlan.slotConfigs
+                          : preferences?.mealSlots && preferences.mealSlots.length > 0
+                            ? preferences.mealSlots
+                            : DEFAULT_MEAL_SLOTS
+                      ).filter((s) => s.enabled);
+
+                      return (
                       <article
                         key={`${d.dateIso}-${idx}`}
                         className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3.5 space-y-2.5"
@@ -3841,7 +3934,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <p className="text-[11px] font-medium text-[#DE6B9C] uppercase tracking-wide">
-                                {d.day} · {d.prepTime}
+                                {d.day} · {d.prepTime || '—'}
                               </p>
                               {d.scheduleType && (
                                 <span className="rounded bg-[#241B28] border border-[#F5EFF3]/10 px-1.5 py-0.5 text-[10px] text-[#6EC494]">
@@ -3849,7 +3942,9 @@ export const MobileView: React.FC<MobileViewProps> = ({
                                 </span>
                               )}
                             </div>
-                            <h2 className="text-sm font-semibold text-[#F5EFF3]">{d.mealTitle}</h2>
+                            <h2 className="text-sm font-semibold text-[#F5EFF3]">
+                              {d.mealTitle || d.note || 'Keine Mahlzeiten geplant'}
+                            </h2>
                           </div>
                           <div className="text-right shrink-0 tabular-nums">
                             <span className="text-xs font-semibold text-[#6EC494] whitespace-nowrap">
@@ -3861,7 +3956,37 @@ export const MobileView: React.FC<MobileViewProps> = ({
                           </div>
                         </div>
 
-                        {d.dailyNutrientSummary && (
+                        {onToggleSlotForDay && !calEntry?.skipStorageConsumption && slotConfigPool.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1">
+                            {slotConfigPool.map((slotCfg) => {
+                              const isPresent = (d.slots ?? []).some((s) => s.slotId === slotCfg.id);
+                              const toggleActive = isPresent || !disabledSet.has(slotCfg.id);
+                              return (
+                                <button
+                                  key={`${d.dateIso}-mob-toggle-${slotCfg.id}`}
+                                  type="button"
+                                  aria-pressed={toggleActive}
+                                  aria-label={`${d.day}: ${slotCfg.label} ${toggleActive ? 'aussetzen' : 'einplanen'}`}
+                                  onClick={() => onToggleSlotForDay(idx, slotCfg, !toggleActive)}
+                                  className={`px-2 py-1 rounded-md border text-[10px] font-medium inline-flex items-center gap-1 ${
+                                    toggleActive
+                                      ? 'bg-[#241B28] border-[#6EC494]/35 text-[#F5EFF3]'
+                                      : 'bg-[#161119] border-[#F5EFF3]/10 text-[#A896A3] line-through'
+                                  }`}
+                                >
+                                  {toggleActive ? (
+                                    <Check className="w-2.5 h-2.5 text-[#6EC494]" />
+                                  ) : (
+                                    <Plus className="w-2.5 h-2.5" />
+                                  )}
+                                  <span>{slotCfg.label}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {d.dailyNutrientSummary && (d.slots?.length ?? 0) > 0 && (
                           <div className="rounded-lg bg-[#161119] border border-[#F5EFF3]/8 px-2.5 py-1.5 text-[10px] text-[#CFC1CB] tabular-nums">
                             <span>
                               Tagesbilanz: Protein <strong className="text-[#F5EFF3]">{d.dailyNutrientSummary.proteinScore}/10</strong> ·{' '}
@@ -3897,11 +4022,18 @@ export const MobileView: React.FC<MobileViewProps> = ({
                                         <p className="text-xs font-semibold text-[#F5EFF3] truncate">{slot.title}</p>
                                       </div>
                                     </div>
-                                    {onRemoveSlotFromDay && slot.isQuickAdd && (
+                                    {(onToggleSlotForDay || onRemoveSlotFromDay) && (
                                       <button
                                         type="button"
-                                        onClick={() => onRemoveSlotFromDay(idx, slot.id)}
-                                        aria-label={`${slot.title} entfernen`}
+                                        onClick={() => {
+                                          const matchedCfg = slotConfigPool.find((sc) => sc.id === slot.slotId);
+                                          if (onToggleSlotForDay && matchedCfg && !slot.isQuickAdd) {
+                                            onToggleSlotForDay(idx, matchedCfg, false);
+                                          } else if (onRemoveSlotFromDay) {
+                                            onRemoveSlotFromDay(idx, slot.id);
+                                          }
+                                        }}
+                                        aria-label={`${slot.label} (${slot.title}) an ${d.day} entfernen`}
                                         className="p-1 text-[#A896A3] hover:text-[#E66A6A]"
                                       >
                                         <X className="w-3.5 h-3.5" />
@@ -4057,7 +4189,8 @@ export const MobileView: React.FC<MobileViewProps> = ({
                           )}
                         </div>
                       </article>
-                    ))}
+                      );
+                    })}
                   </div>
 
                   {weekPlanContext && onAppendChatMessages && onResetChat && onApplyProposedDays && (
@@ -7642,14 +7775,14 @@ export const MobileView: React.FC<MobileViewProps> = ({
                       }}
                       className="rounded-xl bg-[#241B28] border border-[#F5EFF3]/10 hover:border-[#C94B82] p-2 text-left space-y-1.5"
                     >
-                      {c.imageUrl && (
-                        <img
-                          src={c.imageUrl}
-                          alt={c.title}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-24 object-contain rounded-lg bg-[#161119]"
-                        />
-                      )}
+                      <ProductGlyph
+                        iconKey={c.iconKey}
+                        customImageDataUrl={c.imageUrl}
+                        photoMode={c.source === 'studio' ? 'all' : undefined}
+                        size="md"
+                        label={c.title}
+                        amount={c.quantity}
+                      />
                       <p className="text-xs font-medium text-[#F5EFF3] line-clamp-2">{c.title}</p>
                       <p className="text-[10px] text-[#A896A3] truncate">{c.brand || c.source}</p>
                     </button>

@@ -840,3 +840,172 @@ def test_receipt_sanitization_and_enhance_helpers() -> None:
     assert edeka_bon.cooking_total_eur == 1.29
     assert edeka_bon.snacks_total_eur == 1.99
 
+
+def test_per_day_meal_slots_serialization_migration_and_ics(tmp_path) -> None:
+    import sqlite3
+    from db import calendar_repo, connection
+    from services.ical_export import render_ics_feed
+
+    # 1. Legacy DB without day_schedule_type, disabled_slots_json, meal_slots_json migrates cleanly
+    db_file = tmp_path / "legacy_cal.db"
+    conn = sqlite3.connect(str(db_file))
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        """
+        CREATE TABLE calendar_days (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL DEFAULT 1,
+            date_iso TEXT NOT NULL,
+            day_mode TEXT NOT NULL DEFAULT 'normal',
+            servings INTEGER NOT NULL DEFAULT 1,
+            servings_mode TEXT NOT NULL DEFAULT 'cook_fresh_for_n',
+            skip_storage_consumption INTEGER NOT NULL DEFAULT 0,
+            planned_title TEXT NOT NULL DEFAULT '',
+            component_id TEXT NOT NULL DEFAULT '',
+            fresh_base TEXT NOT NULL DEFAULT '',
+            cook_time TEXT NOT NULL DEFAULT '',
+            has_shopping INTEGER NOT NULL DEFAULT 0,
+            shopping_store TEXT NOT NULL DEFAULT '',
+            shopping_time TEXT NOT NULL DEFAULT '',
+            needs_thaw_reminder INTEGER NOT NULL DEFAULT 1,
+            note TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT '',
+            UNIQUE(user_id, date_iso)
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO calendar_days (user_id, date_iso, planned_title) VALUES (1, '2026-12-13', 'Altes Gericht')"
+    )
+    conn.commit()
+    connection._migrate_legacy_tables(conn)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(calendar_days)").fetchall()}
+    assert {"day_schedule_type", "disabled_slots_json", "meal_slots_json"}.issubset(cols)
+    conn.close()
+
+    # 2. Upsert & distinguish omitted disabledSlotIds vs [] vs ["dinner"]
+    calendar_repo.upsert_calendar_day(
+        "2026-12-14",
+        {"dayMode": "normal", "dayScheduleType": "workday", "disabledSlotIds": ["dinner"]},
+        db_path=db_file,
+    )
+    calendar_repo.upsert_calendar_day(
+        "2026-12-15",
+        {
+            "dayMode": "normal",
+            "disabledSlotIds": [],
+            "mealSlots": [
+                {
+                    "id": "pslot-1",
+                    "slotId": "lunch",
+                    "slotType": "lunch",
+                    "label": "Mittagessen",
+                    "time": "12:30",
+                    "title": "Linsensuppe",
+                    "prepMinutes": 20,
+                },
+                {
+                    "id": "pslot-2",
+                    "slotId": "dinner",
+                    "slotType": "dinner",
+                    "label": "Abendessen",
+                    "time": "18:30",
+                    "title": "Pasta Pesto",
+                    "prepMinutes": 15,
+                },
+            ],
+        },
+        db_path=db_file,
+    )
+    days = {d["dateIso"]: d for d in calendar_repo.list_calendar_days(db_path=db_file)}
+    assert days["2026-12-13"].get("disabledSlotIds") is None
+    assert days["2026-12-13"]["plannedTitle"] == "Altes Gericht"
+    assert days["2026-12-14"]["dayScheduleType"] == "workday"
+    assert days["2026-12-14"]["disabledSlotIds"] == ["dinner"]
+    assert days["2026-12-15"]["disabledSlotIds"] == []
+    assert len(days["2026-12-15"]["mealSlots"]) == 2
+
+    # 3. serialize_meal_plan_row preserves 0-slot skipped day & plan-level metadata
+    serialized = serialize_meal_plan_row(
+        {
+            "plan_text": "Testwoche",
+            "structured": {
+                "weekKey": "2026-12-14",
+                "weekSummary": "7-Tage-Plan",
+                "estimatedTotalEur": 14.5,
+                "planDaysCount": 2,
+                "planBudgetEur": 30,
+                "plannedShoppingList": [
+                    {
+                        "key": "linsen",
+                        "name": "Linsen",
+                        "store": "Aldi Süd",
+                        "priceEur": 1.49,
+                        "quantity": 1,
+                        "isOffer": True,
+                        "usedInMeals": ["Mo · Abendessen"],
+                    }
+                ],
+                "days": [
+                    {
+                        "day": "Montag",
+                        "dateIso": "2026-12-14",
+                        "scheduleType": "workday",
+                        "mealTitle": "Pasta",
+                        "prepTime": "20 Min.",
+                        "estimatedCostEur": 2.5,
+                        "disabledSlotIds": ["dinner"],
+                        "slots": [
+                            {
+                                "id": "s1",
+                                "slotId": "lunch",
+                                "slotType": "lunch",
+                                "label": "Mittagessen",
+                                "time": "12:30",
+                                "title": "Bratreis",
+                                "prepMinutes": 15,
+                            },
+                            {
+                                "id": "s2",
+                                "slotId": "dinner",
+                                "slotType": "dinner",
+                                "label": "Abendessen",
+                                "time": "18:30",
+                                "title": "Pasta",
+                                "prepMinutes": 20,
+                            },
+                        ],
+                    },
+                    {
+                        "day": "Dienstag",
+                        "dateIso": "2026-12-15",
+                        "mealTitle": "",
+                        "prepTime": "",
+                        "storeHint": "",
+                        "estimatedCostEur": 0.0,
+                        "disabledSlotIds": ["breakfast", "lunch", "dinner"],
+                        "slots": [],
+                    },
+                ],
+            },
+        },
+        week_key="2026-12-14",
+        today=date(2026, 12, 14),
+    )
+    assert serialized["planBudgetEur"] == 30
+    assert serialized["plannedShoppingList"][0]["key"] == "linsen"
+    assert serialized["days"][0]["disabledSlotIds"] == ["dinner"]
+    assert serialized["days"][1]["mealTitle"] == ""
+    assert serialized["days"][1]["slots"] == []
+
+    # 4. render_ics_feed omits disabledSlotIds (Montag dinner skipped, Dienstag 0 slots skipped)
+    ics = render_ics_feed(
+        [{"dateIso": "2026-12-14", "disabledSlotIds": ["dinner"], "servings": 1}],
+        [],
+        meal_plan_days=serialized["days"],
+    )
+    assert "Mittagessen: Bratreis" in ics
+    assert "Abendessen: Pasta" not in ics
+    assert "Noch offen" not in ics
+
+

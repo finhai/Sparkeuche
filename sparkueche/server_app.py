@@ -1132,6 +1132,17 @@ class MealPlanSaveBody(BaseModel):
     detourRecommendation: str = ""
     estimatedTotalEur: float = 0.0
     days: list[dict[str, Any]] = Field(default_factory=list)
+    plannedShoppingList: list[dict[str, Any]] | None = None
+    planDaysCount: int | None = None
+    planBudgetEur: float | None = None
+    slotConfigs: list[dict[str, Any]] | None = None
+    usedOfferCount: int | None = None
+    strictCheapOffersOnly: bool | None = None
+    lifePreset: str | None = None
+    focusBatchMode: bool | None = None
+    tightBudgetMode: bool | None = None
+    pantrySnapshotSignature: str | None = None
+    appliedOccasionRules: list[str] | None = None
     scenario: str | None = None
     budgetCapEur: float | None = None
     constraintReport: dict[str, Any] | None = None
@@ -1257,6 +1268,9 @@ class CalendarDayPutBody(BaseModel):
     shoppingTime: str = ""
     needsThawReminder: bool = True
     note: str = ""
+    dayScheduleType: str | None = None
+    disabledSlotIds: list[str] | None = None
+    mealSlots: list[dict[str, Any]] | None = None
 
 
 class CookedComponentCreateBody(BaseModel):

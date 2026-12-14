@@ -6,6 +6,7 @@ import {
   BookOpen,
   CalendarCheck2,
   CalendarDays,
+  Check,
   CheckCircle2,
   ChevronDown,
   ExternalLink,
@@ -53,6 +54,7 @@ import {
   computeInventorySignature,
   getDayModeMeta,
   isOfferStale,
+  resolveDayDisabledSlotIds,
   resolveDayScheduleType,
 } from '../lib/plannerLogic';
 import { QUICK_SNACK_PRESETS, type QuickSnackPreset } from '../lib/seedData';
@@ -158,6 +160,7 @@ export interface AddShoppingExtras {
   category?: InventoryCategory;
   priority?: ShoppingPriority;
   note?: string;
+  offerStore?: string;
   offerPrice?: number;
 }
 
@@ -200,6 +203,7 @@ interface PlannerTabProps {
     payload: { preset?: QuickSnackPreset; customTitle?: string; slotId: string }
   ) => void;
   onRemoveSlotFromDay?: (dayIndex: number, slotEntryId: string) => void;
+  onToggleSlotForDay?: (dayIndex: number, slotConfig: MealSlotConfig, enable: boolean) => void;
   onMarkSlotCooked?: (slot: PlannedMealSlot, servings: number) => void;
   onUpdateStorePlace?: (store: string, patch: Partial<StorePlaceMeta>) => void;
   excludedRules?: ExcludedRule[];
@@ -260,6 +264,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
   onSyncPlanToCalendar,
   onAddQuickMealToDay,
   onRemoveSlotFromDay,
+  onToggleSlotForDay,
   onMarkSlotCooked,
   onUpdateStorePlace,
   excludedRules = [],
@@ -939,7 +944,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                     {displayMealPlan.planBudgetEur ? ` · Budgetziel ${formatEur(displayMealPlan.planBudgetEur)}` : ''}
                   </h2>
                   <span className="text-xs text-[#CFC1CB] tabular-nums">
-                    ({formatEur(displayMealPlan.estimatedTotalEur)} geschätzt)
+                    ({formatEur(displayMealPlan.estimatedTotalEur)} Einkaufskosten · Vorrat 0,00 €)
                   </span>
                   {displayMealPlan.scenario && (
                     <span className="text-[11px] px-2 py-0.5 rounded bg-[#6D214F]/55 border border-[#C94B82]/40 text-[#F5EFF3]">
@@ -1008,6 +1013,127 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
               </div>
             ) : null}
           </div>
+
+          {(() => {
+            const plannedItems = displayMealPlan.plannedShoppingList ?? [];
+            const isItemListed = (name: string, productLabel?: string) =>
+              shoppingList.some(
+                (s) =>
+                  !s.checked &&
+                  (matchesWithSynonyms(name, s.item) ||
+                    matchesWithSynonyms(name, s.baseItem) ||
+                    (productLabel ? matchesWithSynonyms(productLabel, s.item) : false))
+              );
+            const fallbackStore = storeOptions[0] ?? 'Beliebig';
+            return (
+              <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-sm font-semibold text-[#F5EFF3]">
+                        Geplante Einkaufsliste ({plannedItems.length}{' '}
+                        {plannedItems.length === 1 ? 'Artikel' : 'Artikel'})
+                      </h2>
+                      <span className="text-xs font-semibold text-[#6EC494] tabular-nums">
+                        {formatEur(displayMealPlan.estimatedTotalEur)}
+                        {displayMealPlan.planBudgetEur
+                          ? ` / ${formatEur(displayMealPlan.planBudgetEur)} Budget`
+                          : ''}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#A896A3] mt-0.5">
+                      Enthält nur fehlende Einkäufe — vorhandene Artikel aus deinem Vorrat zählen mit 0,00 € nicht ins Budget.
+                    </p>
+                  </div>
+                  {plannedItems.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        for (const entry of plannedItems) {
+                          onAddShoppingItem(entry.productLabel || entry.name, entry.store || fallbackStore, {
+                            offerStore: entry.isOffer ? entry.store : undefined,
+                            offerPrice: entry.priceEur,
+                            note: `Wochenplan (${entry.usedInMeals.join(', ')})`,
+                          });
+                        }
+                        markDayAdded('all-week');
+                      }}
+                      className="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#241B28] border border-[#6EC494]/40 hover:bg-[#6EC494]/15 text-xs font-semibold text-[#6EC494] cursor-pointer"
+                    >
+                      <ShoppingCart className="w-3.5 h-3.5" />
+                      {addedDayKeys['all-week'] ? 'Auf Einkaufsliste ✓' : 'Plan-Einkaufsliste übernehmen'}
+                    </button>
+                  )}
+                </div>
+
+                {plannedItems.length === 0 ? (
+                  <p className="text-xs text-[#6EC494] bg-[#6EC494]/10 border border-[#6EC494]/25 rounded-lg px-3 py-2">
+                    ✓ Alle eingeplanten Gerichte sind komplett durch deinen aktuellen Vorrat abgedeckt (0,00 € Einkauf).
+                  </p>
+                ) : (
+                  <ul className="divide-y divide-[#F5EFF3]/[0.07] border-t border-[#F5EFF3]/[0.08]">
+                    {plannedItems.map((entry) => {
+                      const alreadyListed = isItemListed(entry.name, entry.productLabel);
+                      return (
+                        <li
+                          key={entry.key}
+                          className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums"
+                        >
+                          <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span className="font-medium text-[#F5EFF3]">
+                              {(entry.quantity ?? 1) > 1 ? `${entry.quantity}× ` : ''}
+                              {entry.productLabel || entry.name}
+                            </span>
+                            {entry.productLabel &&
+                              !entry.productLabel.toLowerCase().includes(entry.name.toLowerCase()) && (
+                                <span className="text-[#A896A3]">({entry.name})</span>
+                              )}
+                            <span className="text-[#CFC1CB]">· {entry.store}</span>
+                            {entry.isOffer && (
+                              <span className="text-[11px] text-[#6EC494] font-medium">Angebot</span>
+                            )}
+                            <span className="text-[11px] text-[#A896A3]">
+                              · für {entry.usedInMeals.join(', ')}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="font-semibold text-[#F5EFF3]">
+                              {formatEur(entry.priceEur)}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={alreadyListed}
+                              onClick={() => {
+                                onAddShoppingItem(
+                                  entry.productLabel || entry.name,
+                                  entry.store || fallbackStore,
+                                  {
+                                    offerStore: entry.isOffer ? entry.store : undefined,
+                                    offerPrice: entry.priceEur,
+                                    note: `Wochenplan (${entry.usedInMeals.join(', ')})`,
+                                  }
+                                );
+                                markDayAdded(`plan-item-${entry.key}`);
+                              }}
+                              className={`h-7 px-2 rounded-md border text-[11px] font-medium ${
+                                alreadyListed || addedDayKeys[`plan-item-${entry.key}`]
+                                  ? 'bg-[#18121B] border-[#6EC494]/35 text-[#6EC494]'
+                                  : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#6EC494]/60 text-[#CFC1CB] hover:text-[#6EC494] cursor-pointer'
+                              }`}
+                            >
+                              {alreadyListed || addedDayKeys[`plan-item-${entry.key}`]
+                                ? 'Auf Liste ✓'
+                                : '+ Liste'}
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            );
+          })()}
 
           {(liveStapleAdvisories.length > 0 || onAddStapleRule) && (() => {
             const matchesWatchFilter = (adv: (typeof liveStapleAdvisories)[number]) => {
@@ -1434,18 +1560,29 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                   {calendarSyncedFeedback ? 'Im Kalender ✓' : 'In Kalender eintragen'}
                 </button>
               )}
-              {displayMealPlan.days.some((d) => d.buyItems.length > 0) && (
+              {((displayMealPlan.plannedShoppingList?.length ?? 0) > 0 ||
+                displayMealPlan.days.some((d) => d.buyItems.length > 0)) && (
                 <button
                   type="button"
                   onClick={() => {
                     const fallbackStore = storeOptions[0] ?? 'Beliebig';
-                    for (const day of displayMealPlan.days) {
-                      const targetStore =
-                        day.storeHint && day.storeHint !== 'Vorrat' ? day.storeHint.split(' / ')[0] : fallbackStore;
-                      for (const buyItem of day.buyItems) {
-                        onAddShoppingItem(buyItem, targetStore, {
-                          note: `${day.day}: ${day.mealTitle}`,
+                    if (displayMealPlan.plannedShoppingList && displayMealPlan.plannedShoppingList.length > 0) {
+                      for (const entry of displayMealPlan.plannedShoppingList) {
+                        onAddShoppingItem(entry.productLabel || entry.name, entry.store || fallbackStore, {
+                          offerStore: entry.isOffer ? entry.store : undefined,
+                          offerPrice: entry.priceEur,
+                          note: `Wochenplan (${entry.usedInMeals.join(', ')})`,
                         });
+                      }
+                    } else {
+                      for (const day of displayMealPlan.days) {
+                        const targetStore =
+                          day.storeHint && day.storeHint !== 'Vorrat' ? day.storeHint.split(' / ')[0] : fallbackStore;
+                        for (const buyItem of day.buyItems) {
+                          onAddShoppingItem(buyItem, targetStore, {
+                            note: `${day.day}: ${day.mealTitle}`,
+                          });
+                        }
                       }
                     }
                     markDayAdded('all-week');
@@ -1575,6 +1712,18 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
               );
 
               const hasSlots = Array.isArray(day.slots) && day.slots.length > 0;
+              const resolvedDisabledSlotIds = resolveDayDisabledSlotIds(
+                day.dateIso,
+                preferences?.workSchedule,
+                cal,
+                day.disabledSlotIds
+              );
+              const disabledSlotSet = new Set(resolvedDisabledSlotIds);
+              const slotConfigPool = (
+                displayMealPlan.slotConfigs && displayMealPlan.slotConfigs.length > 0
+                  ? displayMealPlan.slotConfigs
+                  : activeMealSlots
+              ).filter((s) => s.enabled);
 
               return (
                 <div
@@ -1686,6 +1835,50 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                     </p>
                   )}
 
+                  {onToggleSlotForDay && !cal?.skipStorageConsumption && slotConfigPool.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      <span className="text-[11px] text-[#A896A3] mr-0.5">Mahlzeiten:</span>
+                      {slotConfigPool.map((slotCfg) => {
+                        const isPresentInDay = (day.slots ?? []).some((s) => s.slotId === slotCfg.id);
+                        const isEnabledForDay =
+                          !disabledSlotSet.has(slotCfg.id) && (isPresentInDay || hasSlots);
+                        const isSkipped = disabledSlotSet.has(slotCfg.id);
+                        const toggleActive = isPresentInDay || !isSkipped;
+                        return (
+                          <button
+                            key={`${day.dateIso}-toggle-${slotCfg.id}`}
+                            type="button"
+                            aria-pressed={toggleActive}
+                            aria-label={`${day.day} ${day.dateIso}: ${slotCfg.label} ${toggleActive ? 'aussetzen' : 'wieder einplanen'}`}
+                            onClick={() => onToggleSlotForDay(origIdx, slotCfg, !toggleActive)}
+                            title={
+                              toggleActive
+                                ? `${slotCfg.label} für ${day.day} aussetzen`
+                                : `${slotCfg.label} für ${day.day} einplanen`
+                            }
+                            className={`h-6 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                              toggleActive
+                                ? isEnabledForDay
+                                  ? 'bg-[#241B28] border-[#6EC494]/35 text-[#F5EFF3] hover:border-[#E66A6A]/60'
+                                  : 'bg-[#241B28] border-[#F5EFF3]/15 text-[#CFC1CB] hover:border-[#E66A6A]/60'
+                                : 'bg-[#140F17] border-[#F5EFF3]/10 text-[#A896A3] hover:border-[#6EC494]/50 hover:text-[#6EC494]'
+                            }`}
+                          >
+                            {toggleActive ? (
+                              <Check className="w-3 h-3 text-[#6EC494]" />
+                            ) : (
+                              <Plus className="w-3 h-3" />
+                            )}
+                            <span className={!toggleActive ? 'line-through' : ''}>{slotCfg.label}</span>
+                            {!toggleActive && (
+                              <span className="text-[10px] text-[#A896A3] no-underline">(aus)</span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   {/* Multi-slot rendering with clean hairline dividers */}
                   {hasSlots ? (
                     <div className="divide-y divide-[#F5EFF3]/[0.08] border-t border-[#F5EFF3]/[0.08]">
@@ -1771,11 +1964,19 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                                     {stepsOpen ? 'Ausblenden' : 'Zubereitung'}
                                   </button>
                                 )}
-                                {onRemoveSlotFromDay && (day.slots?.length ?? 0) > 1 && (
+                                {(onToggleSlotForDay || onRemoveSlotFromDay) && (
                                   <button
                                     type="button"
-                                    onClick={() => onRemoveSlotFromDay(origIdx, slot.id)}
-                                    title="Diesen Eintrag entfernen"
+                                    onClick={() => {
+                                      const matchedCfg = slotConfigPool.find((sc) => sc.id === slot.slotId);
+                                      if (onToggleSlotForDay && matchedCfg && !slot.isQuickAdd) {
+                                        onToggleSlotForDay(origIdx, matchedCfg, false);
+                                      } else if (onRemoveSlotFromDay) {
+                                        onRemoveSlotFromDay(origIdx, slot.id);
+                                      }
+                                    }}
+                                    title={`${slot.label} für diesen Tag aussetzen`}
+                                    aria-label={`${slot.label} (${slot.title}) an ${day.day} aussetzen`}
                                     className="p-1 text-[#A896A3] hover:text-[#E66A6A] cursor-pointer"
                                   >
                                     <X className="w-3.5 h-3.5" />
@@ -1794,6 +1995,17 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                             {slot.ingredientDetails && slot.ingredientDetails.length > 0 ? (
                               <div className="flex flex-wrap gap-1.5 text-[11px]">
                                 {slot.ingredientDetails.map((ing, idx) => {
+                                  if (ing.alreadyInWeekShopping) {
+                                    return (
+                                      <span
+                                        key={`${ing.name}-${idx}`}
+                                        title={ing.substituteNote}
+                                        className="px-2 py-0.5 rounded bg-[#38BDF8]/10 border border-[#38BDF8]/30 text-[#7DD3FC]"
+                                      >
+                                        🛒 {ing.name}{ing.amount ? ` (${ing.amount})` : ''} · bereits im Wocheneinkauf
+                                      </span>
+                                    );
+                                  }
                                   if (ing.status === 'vorrat') {
                                     return (
                                       <span
@@ -1862,13 +2074,17 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                       })}
                     </div>
                   ) : (
-                    <div className="pt-1 border-t border-[#F5EFF3]/[0.07]">
+                    <div className="pt-2 border-t border-[#F5EFF3]/[0.07] space-y-2">
                       <h3
                         className={`text-sm font-semibold mt-1 ${
                           day.mealTitle ? 'text-[#F5EFF3]' : 'text-[#A896A3] font-normal'
                         }`}
                       >
-                        {day.mealTitle || day.note || 'Noch kein Gericht geplant — klicke oben auf „Vorschlag“ oder „Smart-Plan erzeugen“.'}
+                        {day.mealTitle ||
+                          day.note ||
+                          (disabledSlotSet.size > 0
+                            ? 'Alle Essenszeiten für diesen Tag ausgesetzt — klicke oben auf eine Mahlzeit zum Wieder-Einplanen.'
+                            : 'Noch kein Gericht geplant — klicke oben auf „Vorschlag“ oder „Smart-Plan erzeugen“.')}
                       </h3>
                       {vis.showPantryItems &&
                         day.usedFromPantry.length > 0 &&

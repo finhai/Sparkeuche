@@ -331,6 +331,7 @@ export interface MealIngredientDetail {
   amount: string;
   status: 'vorrat' | 'ersetzt' | 'fehlt' | 'optional';
   necessary: boolean;
+  alreadyInWeekShopping?: boolean;
   substituteWith?: string;
   substituteNote?: string;
   offerMatch?: {
@@ -361,6 +362,8 @@ export interface WorkScheduleConfig {
   preset: ShiftPreset;
   /** Keys '1' (Montag) bis '7' (Sonntag). */
   weekdayTypes: Record<string, DayScheduleType>;
+  /** Optionale deaktivierte Essenszeiten pro Wochentag ('1'..'7' -> Liste von MealSlotConfig.id). */
+  weekdayDisabledSlots?: Record<string, string[]>;
 }
 
 export interface StorePlaceMeta {
@@ -475,6 +478,8 @@ export interface MealPlanDay {
   note?: string;
   scheduleType?: DayScheduleType;
   slots?: PlannedMealSlot[];
+  /** Slot-IDs (aus MealSlotConfig.id), die an diesem konkreten Tag bewusst ausgesetzt sind. */
+  disabledSlotIds?: string[];
   dailyNutrientSummary?: DailyNutrientSummary;
 }
 
@@ -535,12 +540,24 @@ export interface PlanConstraintReport {
   notes: string[];
 }
 
+export interface PlannedShoppingItem {
+  key: string;
+  name: string;
+  productLabel?: string;
+  store: string;
+  priceEur: number;
+  quantity?: number;
+  isOffer: boolean;
+  usedInMeals: string[];
+}
+
 export interface MealPlan {
   weekKey: string;
   weekSummary: string;
   detourRecommendation: string;
   estimatedTotalEur: number;
   days: MealPlanDay[];
+  plannedShoppingList?: PlannedShoppingItem[];
   planDaysCount?: number;
   planBudgetEur?: number;
   slotConfigs?: MealSlotConfig[];
@@ -744,6 +761,8 @@ export interface CalendarDayEntry {
   freshBase?: string;
   cookTime?: string;
   mealSlots?: PlannedMealSlot[];
+  /** Überschreibt an diesem Datum die aktiven Essenszeiten (Slot-IDs, die ausgesetzt werden). */
+  disabledSlotIds?: string[];
   hasShopping?: boolean;
   shoppingStore?: string;
   shoppingTime?: string;

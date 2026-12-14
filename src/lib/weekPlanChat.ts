@@ -1,11 +1,8 @@
-import { rankRescueRecipes } from './domain';
 import { prepareOptimizedPlanContext, validateProposedPlanDays } from './plannerContext';
 import { DEFAULT_MEAL_SLOTS, DEFAULT_WORK_SCHEDULE } from './plannerLogic';
-import { RECIPE_CATALOG } from './seedData';
 import {
   generateGuidedMealPlan,
-  recipeMatchesDietaryTags,
-  recipeMatchesEquipment,
+  replanSingleDay,
 } from './smartPlanner';
 import type {
   CalendarDayEntry,
@@ -80,31 +77,6 @@ function buildSmartLocalPlanFallback(
   }
 
   const maxMinutesHint = /schnell|20|25|wenig zeit|unter der woche/i.test(low) ? 25 : ctx.preferences.maxPrepMinutes || 35;
-  const wish = [userMessage, urgentNames.slice(0, 3).join(' ')].filter(Boolean).join(' ');
-  const hardRules = ctx.excludedRules.filter((r) => r.mode !== 'max_per_week');
-  const filteredCatalog = RECIPE_CATALOG.filter(
-    (rec) =>
-      recipeMatchesDietaryTags(rec, ctx.preferences.dietaryTags) &&
-      recipeMatchesEquipment(rec, ctx.equipment)
-  );
-  const ranked = rankRescueRecipes(
-    filteredCatalog.length > 0 ? filteredCatalog : RECIPE_CATALOG,
-    ctx.inventory,
-    ctx.preferences.diet,
-    hardRules,
-    wish,
-    ctx.todayIso,
-    {
-      preferredFoods: ctx.preferences.preferredFoods,
-      cuisines: ctx.preferences.cuisines,
-      cookingStyles: ctx.preferences.cookingStyles,
-      preferredSpice: ctx.preferences.spiceLevel,
-      prioritizeOpened: true,
-    }
-  );
-
-  const quickPool = ranked.filter((r) => r.recipe.prepMinutes <= maxMinutesHint);
-  const pool = quickPool.length >= 4 ? quickPool : ranked;
   const calByDate = new Map(ctx.calendarDays.map((d) => [d.dateIso, d]));
 
   const weekdayMentions: Array<[number, RegExp]> = [
@@ -124,6 +96,14 @@ function buildSmartLocalPlanFallback(
         ? mentionedIndices
         : ctx.mealPlan.days.map((_, idx) => idx);
 
+  const effectivePreferences: UserPreferences = {
+    ...ctx.preferences,
+    maxPrepMinutes: Math.min(ctx.preferences.maxPrepMinutes || 35, maxMinutesHint),
+    strictBudgetEnforcement: /budget|günstig|sparen|eng/i.test(low)
+      ? true
+      : ctx.preferences.strictBudgetEnforcement,
+  };
+
   if (targetIndices.length === ctx.mealPlan.days.length && ctx.mealPlan.days.length >= 3) {
     const startIso = ctx.mealPlan.days[0]?.dateIso || ctx.todayIso;
     const generated = generateGuidedMealPlan({
@@ -135,7 +115,7 @@ function buildSmartLocalPlanFallback(
       calendarDays: ctx.calendarDays,
       inventory: ctx.inventory,
       offers: ctx.offers,
-      preferences: ctx.preferences,
+      preferences: effectivePreferences,
       excludedRules: ctx.excludedRules,
       cookedComponents: ctx.cookedComponents,
       stapleRules: ctx.stapleRules,
@@ -156,10 +136,10 @@ function buildSmartLocalPlanFallback(
     };
   }
 
+  let workingPlan = ctx.mealPlan;
   const proposedDays: MealPlanDay[] = [];
-  let pickCursor = 0;
   for (const idx of targetIndices) {
-    const baseDay = ctx.mealPlan.days[idx];
+    const baseDay = workingPlan.days[idx];
     if (!baseDay) continue;
     const cal = calByDate.get(baseDay.dateIso);
     if (cal?.skipStorageConsumption || cal?.dayMode === 'away' || cal?.dayMode === 'eating_out') {
@@ -177,30 +157,24 @@ function buildSmartLocalPlanFallback(
       continue;
     }
 
-    const candidate = pool[pickCursor % Math.max(1, pool.length)]?.recipe;
-    pickCursor += 1;
-    if (!candidate) continue;
-    const storeOffer = ctx.offers.find((o) =>
-      candidate.missingIngredients.some((m) => o.product.toLowerCase().includes(m.toLowerCase().split(' ')[0] || ''))
-    );
-    proposedDays.push({
-      day: baseDay.day,
-      dateIso: baseDay.dateIso,
-      scheduleType: baseDay.scheduleType,
-      mealTitle: candidate.title,
-      prepTime: candidate.prepTime,
-      servings: cal?.servings || ctx.preferences.servings || 1,
-      estimatedCostEur: candidate.estimatedExtraCostEur,
-      storeHint:
-        candidate.missingIngredients.length === 0
-          ? 'Vorrat'
-          : storeOffer?.store || ctx.preferences.selectedStores[0] || 'Rewe',
-      usedFromPantry: candidate.usedIngredients.slice(0, 5),
-      buyItems: candidate.missingIngredients.slice(0, 4),
-      note: candidate.prepMinutes <= 20 ? 'Schnelle Feierabendküche' : undefined,
-      slots: baseDay.slots,
-      dailyNutrientSummary: baseDay.dailyNutrientSummary,
+    const res = replanSingleDay({
+      mealPlan: workingPlan,
+      dayIndex: idx,
+      extraAvoidTitle: baseDay.mealTitle,
+      inventory: ctx.inventory,
+      offers: ctx.offers,
+      preferences: effectivePreferences,
+      equipment: ctx.equipment,
+      excludedRules: ctx.excludedRules,
+      calendarDays: ctx.calendarDays,
+      cookedComponents: ctx.cookedComponents,
+      stapleRules: ctx.stapleRules,
+      todayIso: ctx.todayIso,
     });
+    workingPlan = res.mealPlan;
+    if (res.replacedDay) {
+      proposedDays.push(res.replacedDay);
+    }
   }
 
   return {

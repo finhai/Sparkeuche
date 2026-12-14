@@ -52,8 +52,31 @@ def _hash_feed_token(token: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+VALID_SCHEDULE_TYPES = ("workday", "homeoffice", "flexible_focus", "shift_busy", "free")
+
+
+def _row_str(row: Any, key: str, default: str = "") -> str:
+    try:
+        return str(row[key] if row[key] is not None else default)
+    except (KeyError, IndexError, TypeError):
+        return default
+
+
+def _sanitize_disabled_slots(raw: Any) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw[:24]:
+        clean = str(item or "").strip()[:64]
+        if clean and clean not in seen:
+            seen.add(clean)
+            out.append(clean)
+    return out
+
+
 def _serialize_day_row(row: Any) -> dict[str, Any]:
-    return {
+    out: dict[str, Any] = {
         "dateIso": str(row["date_iso"]),
         "dayMode": str(row["day_mode"] or "normal"),
         "servings": max(1, int(row["servings"] or 1)),
@@ -69,6 +92,26 @@ def _serialize_day_row(row: Any) -> dict[str, Any]:
         "needsThawReminder": bool(row["needs_thaw_reminder"]),
         "note": str(row["note"] or ""),
     }
+    day_sched = _row_str(row, "day_schedule_type").strip()
+    if day_sched in VALID_SCHEDULE_TYPES:
+        out["dayScheduleType"] = day_sched
+    raw_disabled = _row_str(row, "disabled_slots_json").strip()
+    if raw_disabled != "":
+        try:
+            parsed_disabled = json.loads(raw_disabled)
+            if isinstance(parsed_disabled, list):
+                out["disabledSlotIds"] = _sanitize_disabled_slots(parsed_disabled)
+        except ValueError:
+            pass
+    raw_slots = _row_str(row, "meal_slots_json").strip()
+    if raw_slots:
+        try:
+            parsed_slots = json.loads(raw_slots)
+            if isinstance(parsed_slots, list) and parsed_slots:
+                out["mealSlots"] = [s for s in parsed_slots[:12] if isinstance(s, dict)]
+        except ValueError:
+            pass
+    return out
 
 
 def list_calendar_days(
@@ -113,6 +156,23 @@ def upsert_calendar_day(
     comp_id = str(payload.get("componentId") or "").strip()[:64]
     has_shop = 1 if (payload.get("hasShopping") or day_mode == "shopping") else 0
     thaw = 1 if payload.get("needsThawReminder", True) else 0
+    raw_sched = str(payload.get("dayScheduleType") or "").strip()
+    day_sched = raw_sched if raw_sched in VALID_SCHEDULE_TYPES else ""
+    raw_disabled = payload.get("disabledSlotIds")
+    disabled_json = (
+        json.dumps(_sanitize_disabled_slots(raw_disabled), ensure_ascii=False)
+        if raw_disabled is not None
+        else ""
+    )
+    raw_meal_slots = payload.get("mealSlots")
+    meal_slots_clean = (
+        [s for s in raw_meal_slots[:12] if isinstance(s, dict)]
+        if isinstance(raw_meal_slots, list)
+        else []
+    )
+    meal_slots_json = json.dumps(meal_slots_clean, ensure_ascii=False) if meal_slots_clean else ""
+    if len(meal_slots_json.encode("utf-8")) > 65536:
+        meal_slots_json = ""
 
     with get_connection(db_path) as conn:
         conn.execute(
@@ -121,9 +181,10 @@ def upsert_calendar_day(
                 user_id, date_iso, day_mode, servings, servings_mode,
                 skip_storage_consumption, planned_title, component_id, fresh_base,
                 cook_time, has_shopping, shopping_store, shopping_time,
-                needs_thaw_reminder, note, updated_at
+                needs_thaw_reminder, note, day_schedule_type, disabled_slots_json,
+                meal_slots_json, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
             ON CONFLICT(user_id, date_iso) DO UPDATE SET
                 day_mode = excluded.day_mode,
                 servings = excluded.servings,
@@ -138,6 +199,9 @@ def upsert_calendar_day(
                 shopping_time = excluded.shopping_time,
                 needs_thaw_reminder = excluded.needs_thaw_reminder,
                 note = excluded.note,
+                day_schedule_type = excluded.day_schedule_type,
+                disabled_slots_json = excluded.disabled_slots_json,
+                meal_slots_json = excluded.meal_slots_json,
                 updated_at = datetime('now', 'localtime')
             """,
             (
@@ -156,6 +220,9 @@ def upsert_calendar_day(
                 _clean_clock(str(payload.get("shoppingTime") or "")),
                 thaw,
                 str(payload.get("note") or "").strip()[:300],
+                day_sched,
+                disabled_json,
+                meal_slots_json,
             ),
         )
         row = conn.execute(
