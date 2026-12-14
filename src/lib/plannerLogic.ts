@@ -292,6 +292,8 @@ export function resolveDayScheduleType(
   calendarOverride?: DayScheduleType
 ): DayScheduleType {
   if (calendarOverride) return calendarOverride;
+  const fromDate = schedule?.dateScheduleTypes?.[dateIso];
+  if (fromDate) return fromDate;
   const key = getIsoWeekdayKey(dateIso);
   const fromSchedule = schedule?.weekdayTypes?.[key];
   if (fromSchedule) return fromSchedule;
@@ -309,6 +311,10 @@ export function resolveDayDisabledSlotIds(
   }
   if (calendarEntry && calendarEntry.disabledSlotIds !== undefined) {
     return Array.from(new Set(calendarEntry.disabledSlotIds.map((s) => s.trim()).filter(Boolean)));
+  }
+  const fromDate = schedule?.dateDisabledSlots?.[dateIso];
+  if (Array.isArray(fromDate)) {
+    return Array.from(new Set(fromDate.map((s) => s.trim()).filter(Boolean)));
   }
   const key = getIsoWeekdayKey(dateIso);
   const fromSchedule = schedule?.weekdayDisabledSlots?.[key];
@@ -353,6 +359,171 @@ export function toggleWeekdayDisabledSlot(
     ...schedule,
     weekdayDisabledSlots: Object.keys(nextMap).length > 0 ? nextMap : undefined,
   };
+}
+
+export function setDateScheduleOverride(
+  schedule: WorkScheduleConfig,
+  dateIso: string,
+  nextType: DayScheduleType | null
+): WorkScheduleConfig {
+  const prev = schedule.dateScheduleTypes ?? {};
+  const nextMap = { ...prev };
+  if (nextType === null) {
+    delete nextMap[dateIso];
+  } else {
+    nextMap[dateIso] = nextType;
+  }
+  return {
+    ...schedule,
+    dateScheduleTypes: Object.keys(nextMap).length > 0 ? nextMap : undefined,
+  };
+}
+
+export function toggleDateDisabledSlot(
+  schedule: WorkScheduleConfig,
+  dateIso: string,
+  slotId: string
+): WorkScheduleConfig {
+  const current = resolveDayDisabledSlotIds(dateIso, schedule);
+  const curSet = new Set(current);
+  if (curSet.has(slotId)) {
+    curSet.delete(slotId);
+  } else {
+    curSet.add(slotId);
+  }
+  const nextList = Array.from(curSet);
+  const weekdayKey = getIsoWeekdayKey(dateIso);
+  const weekdayDefaults = schedule.weekdayDisabledSlots?.[weekdayKey] ?? [];
+  const matchesWeekdayDefault =
+    nextList.length === weekdayDefaults.length &&
+    nextList.every((id) => weekdayDefaults.includes(id));
+
+  const nextMap: Record<string, string[]> = { ...(schedule.dateDisabledSlots ?? {}) };
+  if (matchesWeekdayDefault) {
+    delete nextMap[dateIso];
+  } else {
+    nextMap[dateIso] = nextList;
+  }
+  return {
+    ...schedule,
+    dateDisabledSlots: Object.keys(nextMap).length > 0 ? nextMap : undefined,
+  };
+}
+
+export function setDateAwayOverride(
+  schedule: WorkScheduleConfig,
+  dateIso: string,
+  awayMode: 'away' | 'eating_out' | null
+): WorkScheduleConfig {
+  const nextMap = { ...(schedule.dateAwayModes ?? {}) };
+  if (awayMode === null) {
+    delete nextMap[dateIso];
+  } else {
+    nextMap[dateIso] = awayMode;
+  }
+  return {
+    ...schedule,
+    dateAwayModes: Object.keys(nextMap).length > 0 ? nextMap : undefined,
+  };
+}
+
+export function setDateServingsOverride(
+  schedule: WorkScheduleConfig,
+  dateIso: string,
+  servings: number | null
+): WorkScheduleConfig {
+  const nextMap = { ...(schedule.dateServings ?? {}) };
+  if (servings === null || servings <= 0) {
+    delete nextMap[dateIso];
+  } else {
+    nextMap[dateIso] = Math.max(1, Math.min(12, Math.round(servings)));
+  }
+  return {
+    ...schedule,
+    dateServings: Object.keys(nextMap).length > 0 ? nextMap : undefined,
+  };
+}
+
+export function copyWeek1OverridesToWeek2(
+  schedule: WorkScheduleConfig,
+  startDateIso: string,
+  totalDays: number
+): WorkScheduleConfig {
+  if (totalDays <= 7) return schedule;
+  let next = { ...schedule };
+  const secondWeekDays = Math.min(7, totalDays - 7);
+  for (let i = 0; i < secondWeekDays; i += 1) {
+    const srcDate = addDaysIso(startDateIso, i);
+    const dstDate = addDaysIso(startDateIso, i + 7);
+    const srcScheduleType = resolveDayScheduleType(srcDate, schedule);
+    next = setDateScheduleOverride(next, dstDate, srcScheduleType);
+
+    const srcDisabled = resolveDayDisabledSlotIds(srcDate, schedule);
+    const nextDisabledMap = { ...(next.dateDisabledSlots ?? {}) };
+    nextDisabledMap[dstDate] = [...srcDisabled];
+    next = {
+      ...next,
+      dateDisabledSlots: nextDisabledMap,
+    };
+
+    const srcAway = schedule.dateAwayModes?.[srcDate] ?? null;
+    next = setDateAwayOverride(next, dstDate, srcAway);
+
+    const srcServings = schedule.dateServings?.[srcDate] ?? null;
+    next = setDateServingsOverride(next, dstDate, srcServings);
+  }
+  return next;
+}
+
+export interface PlanDateDescriptor {
+  dateIso: string;
+  dayIndex: number;
+  weekIndex: 1 | 2;
+  weekdayKey: string;
+  weekdayShort: string;
+  weekdayLong: string;
+  dateShort: string;
+}
+
+const WEEKDAY_SHORT_BY_KEY: Record<string, string> = {
+  '1': 'Mo',
+  '2': 'Di',
+  '3': 'Mi',
+  '4': 'Do',
+  '5': 'Fr',
+  '6': 'Sa',
+  '7': 'So',
+};
+
+const WEEKDAY_LONG_BY_KEY: Record<string, string> = {
+  '1': 'Montag',
+  '2': 'Dienstag',
+  '3': 'Mittwoch',
+  '4': 'Donnerstag',
+  '5': 'Freitag',
+  '6': 'Samstag',
+  '7': 'Sonntag',
+};
+
+export function buildPlanDateDescriptors(startDateIso: string, totalDays: number): PlanDateDescriptor[] {
+  const safeCount = Math.max(1, Math.min(14, Math.round(totalDays || 7)));
+  const out: PlanDateDescriptor[] = [];
+  for (let i = 0; i < safeCount; i += 1) {
+    const dateIso = addDaysIso(startDateIso, i);
+    const weekdayKey = getIsoWeekdayKey(dateIso);
+    const parts = dateIso.split('-');
+    const dateShort = parts.length === 3 ? `${parts[2]}.${parts[1]}.` : dateIso;
+    out.push({
+      dateIso,
+      dayIndex: i,
+      weekIndex: i < 7 ? 1 : 2,
+      weekdayKey,
+      weekdayShort: WEEKDAY_SHORT_BY_KEY[weekdayKey] ?? 'Mo',
+      weekdayLong: WEEKDAY_LONG_BY_KEY[weekdayKey] ?? 'Tag',
+      dateShort,
+    });
+  }
+  return out;
 }
 
 export function buildDefaultStorePlaces(stores: string[]): Record<string, StorePlaceMeta> {

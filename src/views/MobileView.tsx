@@ -14,6 +14,7 @@ import {
   ChevronDown,
   ClipboardList,
   Clock,
+  Copy,
   Download,
   ExternalLink,
   Eye,
@@ -46,6 +47,7 @@ import {
   RotateCcw,
   RotateCw,
   ScanBarcode,
+  Search,
   Send,
   Settings,
   ShieldCheck,
@@ -161,10 +163,10 @@ import {
 } from '../lib/notifications';
 import {
   addDaysIso,
-  DAY_SCHEDULE_LABELS,
   DEFAULT_MEAL_SLOTS,
   previewIdentifyAppliance,
   resolveDayDisabledSlotIds,
+  resolveDayScheduleType,
 } from '../lib/plannerLogic';
 import { buildStagedEntryFromParsedReceipt, parseGermanReceiptText } from '../lib/receiptParser';
 import { recognizeReceiptSmart } from '../lib/receiptOcrClient';
@@ -176,7 +178,11 @@ import {
   SAMPLE_SCANS,
   type QuickSnackPreset,
 } from '../lib/seedData';
-import { evaluatePlanStapleAdvisories, matchesWithSynonyms } from '../lib/smartPlanner';
+import {
+  evaluatePlanStapleAdvisories,
+  getSlotRecipeAlternatives,
+  matchesWithSynonyms,
+} from '../lib/smartPlanner';
 import {
   addSealedPacks,
   computeStockMetrics,
@@ -198,6 +204,7 @@ import type {
   CatalogEntry,
   CookedComponent,
   CustomStoreSource,
+  DayScheduleType,
   DetectedScanType,
   DisplayDensity,
   DisplayPreferences,
@@ -417,6 +424,14 @@ interface MobileViewProps {
   ) => void;
   onRemoveSlotFromDay?: (dayIndex: number, slotEntryId: string) => void;
   onToggleSlotForDay?: (dayIndex: number, slotConfig: MealSlotConfig, enable: boolean) => void;
+  onReplaceSlotRecipe?: (dayIndex: number, slotEntryId: string, recipe: RecipeCard) => void;
+  onUpdateDaySchedule?: (dayIndex: number, mode: DayScheduleType | 'away' | 'eating_out', replanSlots?: boolean) => void;
+  onUpdateDayServings?: (dayIndex: number, servings: number) => void;
+  onCopyDayOrSlot?: (
+    sourceDayIndex: number,
+    targetDayIndex: number,
+    opts?: { sourceSlotId?: string; asBatchLeftover?: boolean }
+  ) => void;
   onMarkSlotCooked?: (slot: PlannedMealSlot, servings: number) => void;
   onUpdateStorePlace?: (store: string, patch: Partial<import('../lib/types').StorePlaceMeta>) => void;
   onPlanRecipe?: (recipe: RecipeCard) => void;
@@ -754,6 +769,10 @@ export const MobileView: React.FC<MobileViewProps> = ({
   onAddQuickMealToDay,
   onRemoveSlotFromDay,
   onToggleSlotForDay,
+  onReplaceSlotRecipe,
+  onUpdateDaySchedule,
+  onUpdateDayServings,
+  onCopyDayOrSlot,
   onMarkSlotCooked,
   onUpdateStorePlace,
   onPlanRecipe,
@@ -953,6 +972,11 @@ export const MobileView: React.FC<MobileViewProps> = ({
   const [mobileQuickDayDate, setMobileQuickDayDate] = useState<string | null>(null);
   const [mobileQuickSlotByDay, setMobileQuickSlotByDay] = useState<Record<string, string>>({});
   const [mobileQuickCustom, setMobileQuickCustom] = useState('');
+  const [mobileWeekFilter, setMobileWeekFilter] = useState<'all' | 'w1' | 'w2'>('all');
+  const [mobileSlotPicker, setMobileSlotPicker] = useState<{ dayIndex: number; slotId: string } | null>(null);
+  const [mobileSlotQuery, setMobileSlotQuery] = useState('');
+  const [mobileCopyTarget, setMobileCopyTarget] = useState<{ dayIndex: number; slotId?: string; label: string } | null>(null);
+  const [mobileCopyBatch, setMobileCopyBatch] = useState(true);
   const [liveRescueRecipes, setLiveRescueRecipes] = useState<RecipeCard[] | null>(null);
   const [liveRescueBusy, setLiveRescueBusy] = useState(false);
   const [recipeServingsById, setRecipeServingsById] = useState<Record<string, number>>({});
@@ -3986,320 +4010,634 @@ export const MobileView: React.FC<MobileViewProps> = ({
                     )}
                   </div>
 
-                  <div className="space-y-2.5">
-                    {mealPlan.days.map((d, idx) => {
-                      const calEntry = calendarDays?.find((c) => c.dateIso === d.dateIso);
-                      const disabledSlotIds = resolveDayDisabledSlotIds(
-                        d.dateIso,
-                        preferences?.workSchedule,
-                        calEntry,
-                        d.disabledSlotIds
+                  {mealPlan.days.length > 0 && (() => {
+                    const isMobMultiWeek = mealPlan.days.length > 7;
+                    const effMobWeek: 'all' | 'w1' | 'w2' = isMobMultiWeek ? mobileWeekFilter : 'all';
+                    const mobW1Eur = Math.round(mealPlan.days.slice(0, 7).reduce((s, d) => s + d.estimatedCostEur, 0) * 100) / 100;
+                    const mobW2Eur = Math.round(mealPlan.days.slice(7).reduce((s, d) => s + d.estimatedCostEur, 0) * 100) / 100;
+                    const visibleDays = mealPlan.days
+                      .map((d, origIdx) => ({ d, origIdx }))
+                      .filter(({ origIdx }) =>
+                        effMobWeek === 'all' ? true : effMobWeek === 'w1' ? origIdx < 7 : origIdx >= 7
                       );
-                      const disabledSet = new Set(disabledSlotIds);
-                      const slotConfigPool = (
-                        mealPlan.slotConfigs && mealPlan.slotConfigs.length > 0
-                          ? mealPlan.slotConfigs
-                          : preferences?.mealSlots && preferences.mealSlots.length > 0
-                            ? preferences.mealSlots
-                            : DEFAULT_MEAL_SLOTS
-                      ).filter((s) => s.enabled);
 
-                      return (
-                      <article
-                        key={`${d.dateIso}-${idx}`}
-                        className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3.5 space-y-2.5"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <p className="text-[11px] font-medium text-[#DE6B9C] uppercase tracking-wide">
-                                {d.day} · {d.prepTime || '—'}
-                              </p>
-                              {d.scheduleType && (
-                                <span className="rounded bg-[#241B28] border border-[#F5EFF3]/10 px-1.5 py-0.5 text-[10px] text-[#6EC494]">
-                                  {DAY_SCHEDULE_LABELS[d.scheduleType].short}
-                                </span>
-                              )}
-                            </div>
-                            <h2 className="text-sm font-semibold text-[#F5EFF3]">
-                              {d.mealTitle || d.note || 'Keine Mahlzeiten geplant'}
-                            </h2>
+                    return (
+                      <div className="space-y-2.5">
+                        {isMobMultiWeek && (
+                          <div className="flex items-center gap-1 rounded-xl bg-[#161119] border border-[#F5EFF3]/10 p-1 text-[11px] tabular-nums overflow-x-auto">
+                            {(
+                              [
+                                ['all', `Alle (${mealPlan.days.length} T.)`, mealPlan.estimatedTotalEur],
+                                ['w1', 'Woche 1 (1–7)', mobW1Eur],
+                                ['w2', `Woche 2 (8–${mealPlan.days.length})`, mobW2Eur],
+                              ] as const
+                            ).map(([k, lbl, cost]) => (
+                              <button
+                                key={k}
+                                type="button"
+                                onClick={() => setMobileWeekFilter(k)}
+                                className={`min-h-[34px] px-2.5 rounded-lg font-medium whitespace-nowrap ${
+                                  effMobWeek === k
+                                    ? 'bg-[#6D214F] text-[#F5EFF3]'
+                                    : 'text-[#CFC1CB]'
+                                }`}
+                              >
+                                {lbl} · {formatEur(cost)}
+                              </button>
+                            ))}
                           </div>
-                          <div className="text-right shrink-0 tabular-nums">
-                            <span className="text-xs font-semibold text-[#6EC494] whitespace-nowrap">
-                              {formatEur(d.estimatedCostEur)}
-                            </span>
-                            {d.storeHint && (
-                              <span className="block text-[10px] text-[#A896A3]">{d.storeHint}</span>
-                            )}
-                          </div>
+                        )}
+
+                        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                          {visibleDays.map(({ d, origIdx }) => (
+                            <button
+                              key={`mob-jump-${d.dateIso}-${origIdx}`}
+                              type="button"
+                              onClick={() => {
+                                const el = document.getElementById(`mob-plan-day-${d.dateIso}`);
+                                if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                              }}
+                              className="min-h-[40px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 text-left shrink-0 tabular-nums"
+                            >
+                              <span className="block text-[10px] font-semibold text-[#F5EFF3] whitespace-nowrap">
+                                {d.day.slice(0, 2)} {d.dateIso.slice(8, 10)}.{d.dateIso.slice(5, 7)}.
+                              </span>
+                              <span className="block text-[10px] text-[#6EC494] whitespace-nowrap">
+                                {d.estimatedCostEur > 0 ? formatEur(d.estimatedCostEur) : '0 €'}
+                              </span>
+                            </button>
+                          ))}
                         </div>
 
-                        {onToggleSlotForDay && !calEntry?.skipStorageConsumption && slotConfigPool.length > 0 && (
-                          <div className="flex flex-wrap items-center gap-1">
-                            {slotConfigPool.map((slotCfg) => {
-                              const isPresent = (d.slots ?? []).some((s) => s.slotId === slotCfg.id);
-                              const toggleActive = isPresent || !disabledSet.has(slotCfg.id);
-                              return (
-                                <button
-                                  key={`${d.dateIso}-mob-toggle-${slotCfg.id}`}
-                                  type="button"
-                                  aria-pressed={toggleActive}
-                                  aria-label={`${d.day}: ${slotCfg.label} ${toggleActive ? 'aussetzen' : 'einplanen'}`}
-                                  onClick={() => onToggleSlotForDay(idx, slotCfg, !toggleActive)}
-                                  className={`px-2 py-1 rounded-md border text-[10px] font-medium inline-flex items-center gap-1 ${
-                                    toggleActive
-                                      ? 'bg-[#241B28] border-[#6EC494]/35 text-[#F5EFF3]'
-                                      : 'bg-[#161119] border-[#F5EFF3]/10 text-[#A896A3] line-through'
-                                  }`}
-                                >
-                                  {toggleActive ? (
-                                    <Check className="w-2.5 h-2.5 text-[#6EC494]" />
-                                  ) : (
-                                    <Plus className="w-2.5 h-2.5" />
-                                  )}
-                                  <span>{slotCfg.label}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
+                        <div className="space-y-2.5">
+                          {visibleDays.map(({ d, origIdx }) => {
+                            const calEntry = calendarDays?.find((c) => c.dateIso === d.dateIso);
+                            const disabledSlotIds = resolveDayDisabledSlotIds(
+                              d.dateIso,
+                              preferences?.workSchedule,
+                              calEntry,
+                              d.disabledSlotIds
+                            );
+                            const disabledSet = new Set(disabledSlotIds);
+                            const slotConfigPool = (
+                              mealPlan.slotConfigs && mealPlan.slotConfigs.length > 0
+                                ? mealPlan.slotConfigs
+                                : preferences?.mealSlots && preferences.mealSlots.length > 0
+                                  ? preferences.mealSlots
+                                  : DEFAULT_MEAL_SLOTS
+                            ).filter((s) => s.enabled);
+                            const awayMode =
+                              preferences?.workSchedule?.dateAwayModes?.[d.dateIso] ??
+                              (calEntry?.dayMode === 'eating_out'
+                                ? 'eating_out'
+                                : calEntry?.skipStorageConsumption || calEntry?.dayMode === 'away'
+                                  ? 'away'
+                                  : null);
+                            const isNoCookDay = Boolean(awayMode || calEntry?.skipStorageConsumption);
+                            const resolvedSched =
+                              d.scheduleType ??
+                              resolveDayScheduleType(d.dateIso, preferences?.workSchedule, calEntry?.dayScheduleType);
+                            const effectiveMode: DayScheduleType | 'away' | 'eating_out' = awayMode ?? resolvedSched;
+                            const effectiveServings = Math.max(
+                              1,
+                              d.servings || calEntry?.servings || preferences?.servings || 1
+                            );
 
-                        {d.dailyNutrientSummary && (d.slots?.length ?? 0) > 0 && (
-                          <div className="rounded-lg bg-[#161119] border border-[#F5EFF3]/8 px-2.5 py-1.5 text-[10px] text-[#CFC1CB] tabular-nums">
-                            <span>
-                              Tagesbilanz: Protein <strong className="text-[#F5EFF3]">{d.dailyNutrientSummary.proteinScore}/10</strong> ·{' '}
-                              Gemüse <strong className="text-[#F5EFF3]">{d.dailyNutrientSummary.veggieScore}/10</strong> ·{' '}
-                              Energie {d.dailyNutrientSummary.energyScore}/10
-                            </span>
-                            {d.dailyNutrientSummary.missingCoveredByDinner.length > 0 && (
-                              <span className="block text-[#6EC494] mt-0.5">
-                                ✓ {d.dailyNutrientSummary.summaryText}
-                              </span>
-                            )}
-                          </div>
-                        )}
-
-                        {d.slots && d.slots.length > 0 ? (
-                          <div className="space-y-1.5">
-                            {d.slots.map((slot) => {
-                              const subs = (slot.ingredientDetails ?? [])
-                                .filter((det) => det.status === 'ersetzt' && det.substituteWith)
-                                .map((det) => `${det.substituteWith} statt ${det.name}`);
-                              return (
-                                <div
-                                  key={slot.id}
-                                  className="rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 p-2.5 space-y-1"
-                                >
-                                  <div className="flex items-start justify-between gap-2">
-                                    <div className="flex items-center gap-2 min-w-0">
-                                      <MealSlotIconBadge iconKey={slot.iconKey} size="sm" />
-                                      <div className="min-w-0">
-                                        <p className="text-[10px] text-[#A896A3]">
-                                          {slot.label} · {slot.time} · {slot.prepMinutes} Min.
-                                        </p>
-                                        <p className="text-xs font-semibold text-[#F5EFF3] truncate">{slot.title}</p>
-                                      </div>
+                            return (
+                              <article
+                                key={`${d.dateIso}-${origIdx}`}
+                                id={`mob-plan-day-${d.dateIso}`}
+                                className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3.5 space-y-2.5"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <p className="text-[11px] font-medium text-[#DE6B9C] uppercase tracking-wide">
+                                        {d.day} · {d.dateIso.slice(8, 10)}.{d.dateIso.slice(5, 7)}. · {d.prepTime || '—'}
+                                      </p>
+                                      {isMobMultiWeek && (
+                                        <span className="text-[10px] text-[#A896A3]">
+                                          W{origIdx < 7 ? 1 : 2}
+                                        </span>
+                                      )}
                                     </div>
-                                    {(onToggleSlotForDay || onRemoveSlotFromDay) && (
+                                    <h2 className="text-sm font-semibold text-[#F5EFF3]">
+                                      {d.mealTitle || d.note || 'Keine Mahlzeiten geplant'}
+                                    </h2>
+                                  </div>
+                                  <div className="text-right shrink-0 tabular-nums">
+                                    <span className="text-xs font-semibold text-[#6EC494] whitespace-nowrap">
+                                      {formatEur(d.estimatedCostEur)}
+                                    </span>
+                                    {d.storeHint && (
+                                      <span className="block text-[10px] text-[#A896A3]">{d.storeHint}</span>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {(onUpdateDaySchedule || onUpdateDayServings || onCopyDayOrSlot) && (
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {onUpdateDaySchedule && (
+                                      <select
+                                        aria-label={`Tagesrhythmus für ${d.day}`}
+                                        value={effectiveMode}
+                                        onChange={(e) =>
+                                          onUpdateDaySchedule(
+                                            origIdx,
+                                            e.target.value as DayScheduleType | 'away' | 'eating_out',
+                                            true
+                                          )
+                                        }
+                                        className={`h-8 rounded-lg border px-2 text-[11px] font-medium ${
+                                          isNoCookDay
+                                            ? 'bg-[#2A1922] border-amber-400/40 text-amber-200'
+                                            : 'bg-[#161119] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                                        }`}
+                                      >
+                                        <option value="workday">Arbeitstag</option>
+                                        <option value="homeoffice">Homeoffice</option>
+                                        <option value="flexible_focus">Viel Zeit / Fokus</option>
+                                        <option value="shift_busy">Schicht</option>
+                                        <option value="free">Frei / WE</option>
+                                        <option value="eating_out">Auswärts</option>
+                                        <option value="away">Kein Kochen</option>
+                                      </select>
+                                    )}
+                                    {onUpdateDayServings && !isNoCookDay && (
+                                      <div className="inline-flex items-center rounded-lg bg-[#161119] border border-[#F5EFF3]/12 h-8">
+                                        <button
+                                          type="button"
+                                          aria-label={`Portionen für ${d.day} verringern`}
+                                          onClick={() =>
+                                            onUpdateDayServings(origIdx, Math.max(1, effectiveServings - 1))
+                                          }
+                                          className="h-full px-2 text-[#CFC1CB]"
+                                        >
+                                          <Minus className="w-3 h-3" />
+                                        </button>
+                                        <span className="px-1.5 text-[11px] font-medium text-[#F5EFF3] tabular-nums whitespace-nowrap">
+                                          {effectiveServings} P.
+                                        </span>
+                                        <button
+                                          type="button"
+                                          aria-label={`Portionen für ${d.day} erhöhen`}
+                                          onClick={() =>
+                                            onUpdateDayServings(origIdx, Math.min(12, effectiveServings + 1))
+                                          }
+                                          className="h-full px-2 text-[#CFC1CB]"
+                                        >
+                                          <Plus className="w-3 h-3" />
+                                        </button>
+                                      </div>
+                                    )}
+                                    {onCopyDayOrSlot && (d.slots?.length ?? 0) > 0 && mealPlan.days.length > 1 && (
                                       <button
                                         type="button"
-                                        onClick={() => {
-                                          const matchedCfg = slotConfigPool.find((sc) => sc.id === slot.slotId);
-                                          if (onToggleSlotForDay && matchedCfg && !slot.isQuickAdd) {
-                                            onToggleSlotForDay(idx, matchedCfg, false);
-                                          } else if (onRemoveSlotFromDay) {
-                                            onRemoveSlotFromDay(idx, slot.id);
-                                          }
-                                        }}
-                                        aria-label={`${slot.label} (${slot.title}) an ${d.day} entfernen`}
-                                        className="p-1 text-[#A896A3] hover:text-[#E66A6A]"
+                                        onClick={() =>
+                                          setMobileCopyTarget((cur) =>
+                                            cur?.dayIndex === origIdx && !cur.slotId
+                                              ? null
+                                              : { dayIndex: origIdx, label: d.day }
+                                          )
+                                        }
+                                        className="h-8 px-2.5 rounded-lg bg-[#161119] border border-[#F5EFF3]/12 text-[11px] text-[#CFC1CB] inline-flex items-center gap-1 whitespace-nowrap"
                                       >
-                                        <X className="w-3.5 h-3.5" />
+                                        <Copy className="w-3 h-3" />
+                                        Kopieren
                                       </button>
                                     )}
                                   </div>
-                                  {slot.whyGoodForSlot && (
-                                    <p className="text-[11px] text-[#CFC1CB] leading-snug">{slot.whyGoodForSlot}</p>
-                                  )}
-                                  {subs.length > 0 && (
-                                    <p className="text-[10px] text-[#6EC494]">
-                                      Ersetzt: {subs.join('; ')}
-                                    </p>
-                                  )}
-                                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                                    {slot.sourceUrl && (
-                                      <a
-                                        href={slot.sourceUrl}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="inline-flex items-center gap-1 text-[10px] text-[#DE6B9C] hover:underline"
+                                )}
+
+                                {mobileCopyTarget && mobileCopyTarget.dayIndex === origIdx && onCopyDayOrSlot && (
+                                  <div className="rounded-lg bg-[#161119] border border-[#C94B82]/40 p-2.5 space-y-2 text-[11px]">
+                                    <div className="flex flex-wrap items-center justify-between gap-1">
+                                      <span className="font-semibold text-[#F5EFF3]">
+                                        {mobileCopyTarget.label} übertragen:
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => setMobileCopyTarget(null)}
+                                        className="text-[#A896A3]"
                                       >
-                                        <ExternalLink className="w-3 h-3" />
-                                        {slot.sourceTitle || 'Originalrezept ansehen'}
-                                      </a>
+                                        Zu
+                                      </button>
+                                    </div>
+                                    <label className="inline-flex items-center gap-1.5 text-[#CFC1CB]">
+                                      <input
+                                        type="checkbox"
+                                        checked={mobileCopyBatch}
+                                        onChange={(e) => setMobileCopyBatch(e.target.checked)}
+                                        className="accent-[#6EC494]"
+                                      />
+                                      <span>Als 0-€-Batch-Rest (ohne Neukauf)</span>
+                                    </label>
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {mealPlan.days.map((dst, dstIdx) => {
+                                        if (dstIdx === origIdx) return null;
+                                        return (
+                                          <button
+                                            key={`mob-cp-${dst.dateIso}-${dstIdx}`}
+                                            type="button"
+                                            onClick={() => {
+                                              onCopyDayOrSlot(origIdx, dstIdx, {
+                                                sourceSlotId: mobileCopyTarget.slotId,
+                                                asBatchLeftover: mobileCopyBatch,
+                                              });
+                                              setMobileCopyTarget(null);
+                                              setFeedback({
+                                                tone: 'ok',
+                                                text: mobileCopyBatch
+                                                  ? `Als Batch-Rest auf ${dst.day} eingeplant.`
+                                                  : `Auf ${dst.day} kopiert.`,
+                                              });
+                                            }}
+                                            className="min-h-[32px] px-2 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 text-[#F5EFF3] tabular-nums whitespace-nowrap"
+                                          >
+                                            → {dst.day.slice(0, 2)} {dst.dateIso.slice(8, 10)}.{dst.dateIso.slice(5, 7)}.
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                )}
+
+                                {onToggleSlotForDay && !isNoCookDay && slotConfigPool.length > 0 && (
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    {slotConfigPool.map((slotCfg) => {
+                                      const isPresent = (d.slots ?? []).some((s) => s.slotId === slotCfg.id);
+                                      const toggleActive = isPresent || !disabledSet.has(slotCfg.id);
+                                      return (
+                                        <button
+                                          key={`${d.dateIso}-mob-toggle-${slotCfg.id}`}
+                                          type="button"
+                                          aria-pressed={toggleActive}
+                                          aria-label={`${d.day}: ${slotCfg.label} ${toggleActive ? 'aussetzen' : 'einplanen'}`}
+                                          onClick={() => onToggleSlotForDay(origIdx, slotCfg, !toggleActive)}
+                                          className={`px-2 py-1 rounded-md border text-[10px] font-medium inline-flex items-center gap-1 ${
+                                            toggleActive
+                                              ? 'bg-[#241B28] border-[#6EC494]/35 text-[#F5EFF3]'
+                                              : 'bg-[#161119] border-[#F5EFF3]/10 text-[#A896A3] line-through'
+                                          }`}
+                                        >
+                                          {toggleActive ? (
+                                            <Check className="w-2.5 h-2.5 text-[#6EC494]" />
+                                          ) : (
+                                            <Plus className="w-2.5 h-2.5" />
+                                          )}
+                                          <span>{slotCfg.label}</span>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+
+                                {d.dailyNutrientSummary && (d.slots?.length ?? 0) > 0 && (
+                                  <div className="rounded-lg bg-[#161119] border border-[#F5EFF3]/8 px-2.5 py-1.5 text-[10px] text-[#CFC1CB] tabular-nums">
+                                    <span>
+                                      Tagesbilanz: Protein <strong className="text-[#F5EFF3]">{d.dailyNutrientSummary.proteinScore}/10</strong> ·{' '}
+                                      Gemüse <strong className="text-[#F5EFF3]">{d.dailyNutrientSummary.veggieScore}/10</strong> ·{' '}
+                                      Energie {d.dailyNutrientSummary.energyScore}/10
+                                    </span>
+                                    {d.dailyNutrientSummary.missingCoveredByDinner.length > 0 && (
+                                      <span className="block text-[#6EC494] mt-0.5">
+                                        ✓ {d.dailyNutrientSummary.summaryText}
+                                      </span>
                                     )}
-                                    {onMarkSlotCooked &&
-                                      (slot.usedFromPantry.length > 0 || (slot.ingredientDetails?.length ?? 0) > 0) && (
+                                  </div>
+                                )}
+
+                                {d.slots && d.slots.length > 0 ? (
+                                  <div className="space-y-1.5">
+                                    {d.slots.map((slot) => {
+                                      const subs = (slot.ingredientDetails ?? [])
+                                        .filter((det) => det.status === 'ersetzt' && det.substituteWith)
+                                        .map((det) => `${det.substituteWith} statt ${det.name}`);
+                                      const pickerOpen =
+                                        mobileSlotPicker?.dayIndex === origIdx && mobileSlotPicker?.slotId === slot.id;
+                                      const slotAlts =
+                                        pickerOpen && preferences
+                                          ? getSlotRecipeAlternatives({
+                                              mealPlan,
+                                              dayIndex: origIdx,
+                                              slotEntryId: slot.id,
+                                              inventory,
+                                              offers,
+                                              preferences,
+                                              excludedRules,
+                                              equipment,
+                                              todayIso,
+                                              searchQuery: mobileSlotQuery,
+                                              limit: 6,
+                                            })
+                                          : [];
+
+                                      return (
+                                        <div
+                                          key={slot.id}
+                                          className="rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 p-2.5 space-y-1.5"
+                                        >
+                                          <div className="flex items-start justify-between gap-2">
+                                            <div className="flex items-center gap-2 min-w-0">
+                                              <MealSlotIconBadge iconKey={slot.iconKey} size="sm" />
+                                              <div className="min-w-0">
+                                                <p className="text-[10px] text-[#A896A3]">
+                                                  {slot.label} · {slot.time} · {slot.prepMinutes} Min.
+                                                </p>
+                                                <p className="text-xs font-semibold text-[#F5EFF3] truncate">{slot.title}</p>
+                                              </div>
+                                            </div>
+                                            {(onToggleSlotForDay || onRemoveSlotFromDay) && (
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  const matchedCfg = slotConfigPool.find((sc) => sc.id === slot.slotId);
+                                                  if (onToggleSlotForDay && matchedCfg && !slot.isQuickAdd) {
+                                                    onToggleSlotForDay(origIdx, matchedCfg, false);
+                                                  } else if (onRemoveSlotFromDay) {
+                                                    onRemoveSlotFromDay(origIdx, slot.id);
+                                                  }
+                                                }}
+                                                aria-label={`${slot.label} (${slot.title}) an ${d.day} entfernen`}
+                                                className="p-1 text-[#A896A3] hover:text-[#E66A6A]"
+                                              >
+                                                <X className="w-3.5 h-3.5" />
+                                              </button>
+                                            )}
+                                          </div>
+                                          {slot.whyGoodForSlot && (
+                                            <p className="text-[11px] text-[#CFC1CB] leading-snug">{slot.whyGoodForSlot}</p>
+                                          )}
+                                          {subs.length > 0 && (
+                                            <p className="text-[10px] text-[#6EC494]">
+                                              Ersetzt: {subs.join('; ')}
+                                            </p>
+                                          )}
+                                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                            {onReplaceSlotRecipe && (
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  if (pickerOpen) {
+                                                    setMobileSlotPicker(null);
+                                                  } else {
+                                                    setMobileSlotPicker({ dayIndex: origIdx, slotId: slot.id });
+                                                    setMobileSlotQuery('');
+                                                  }
+                                                }}
+                                                className={`min-h-[30px] px-2 rounded-md border text-[10px] font-medium inline-flex items-center gap-1 whitespace-nowrap ${
+                                                  pickerOpen
+                                                    ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                                                    : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                                                }`}
+                                              >
+                                                <ArrowRightLeft className="w-3 h-3 text-[#DE6B9C]" />
+                                                Wählen
+                                              </button>
+                                            )}
+                                            {onCopyDayOrSlot && mealPlan.days.length > 1 && (
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  setMobileCopyTarget((cur) =>
+                                                    cur?.dayIndex === origIdx && cur.slotId === slot.id
+                                                      ? null
+                                                      : {
+                                                          dayIndex: origIdx,
+                                                          slotId: slot.id,
+                                                          label: `${slot.label} („${slot.title}“)`,
+                                                        }
+                                                  )
+                                                }
+                                                className="min-h-[30px] px-2 rounded-md bg-[#1D1620] border border-[#F5EFF3]/12 text-[10px] text-[#CFC1CB] inline-flex items-center gap-1 whitespace-nowrap"
+                                              >
+                                                <Copy className="w-3 h-3" />
+                                                Als Rest
+                                              </button>
+                                            )}
+                                            {slot.sourceUrl && (
+                                              <a
+                                                href={slot.sourceUrl}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="inline-flex items-center gap-1 text-[10px] text-[#DE6B9C] hover:underline"
+                                              >
+                                                <ExternalLink className="w-3 h-3" />
+                                                {slot.sourceTitle || 'Rezept'}
+                                              </a>
+                                            )}
+                                            {onMarkSlotCooked &&
+                                              (slot.usedFromPantry.length > 0 || (slot.ingredientDetails?.length ?? 0) > 0) && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    const srv = d.servings || slot.servings || 1;
+                                                    onMarkSlotCooked(slot, srv);
+                                                    setFeedback({
+                                                      tone: 'ok',
+                                                      text: `„${slot.title}“ (${srv} P.) aus Vorrat abgebucht.`,
+                                                    });
+                                                  }}
+                                                  className="min-h-[30px] px-2 rounded-md bg-[#1D1620] border border-[#6EC494]/40 text-[10px] font-medium text-[#6EC494] ml-auto tabular-nums whitespace-nowrap"
+                                                >
+                                                  Gekocht ({d.servings || slot.servings || 1} P.)
+                                                </button>
+                                              )}
+                                          </div>
+
+                                          {pickerOpen && onReplaceSlotRecipe && (
+                                            <div className="rounded-lg bg-[#161119] border border-[#C94B82]/40 p-2 space-y-2 text-[11px]">
+                                              <div className="relative">
+                                                <Search className="w-3 h-3 text-[#A896A3] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                                                <input
+                                                  type="text"
+                                                  value={mobileSlotQuery}
+                                                  onChange={(e) => setMobileSlotQuery(e.target.value)}
+                                                  placeholder="Rezept suchen (z. B. Pasta, Reis) …"
+                                                  className="w-full h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 pl-7 pr-2 text-xs text-[#F5EFF3]"
+                                                />
+                                              </div>
+                                              <div className="divide-y divide-[#F5EFF3]/[0.08] max-h-48 overflow-y-auto">
+                                                {slotAlts.map((alt) => (
+                                                  <div
+                                                    key={alt.recipe.id}
+                                                    className="py-1.5 flex items-center justify-between gap-2"
+                                                  >
+                                                    <div className="min-w-0">
+                                                      <p className="font-medium text-[#F5EFF3] truncate">
+                                                        {alt.recipe.title}
+                                                      </p>
+                                                      <p className="text-[10px] text-[#A896A3] tabular-nums">
+                                                        {alt.recipe.prepTime}
+                                                        {alt.pantryMatchCount > 0 ? ` · ✓ ${alt.pantryMatchCount} Vorrat` : ''}
+                                                        {` · ${formatEur(alt.estimatedExtraCostEur)}`}
+                                                      </p>
+                                                    </div>
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => {
+                                                        onReplaceSlotRecipe(origIdx, slot.id, alt.recipe);
+                                                        setMobileSlotPicker(null);
+                                                        setFeedback({
+                                                          tone: 'ok',
+                                                          text: `${slot.label} auf „${alt.recipe.title}“ geändert.`,
+                                                        });
+                                                      }}
+                                                      className="min-h-[30px] px-2 rounded-md bg-[#6D214F] text-[10px] font-semibold text-white shrink-0"
+                                                    >
+                                                      Wählen
+                                                    </button>
+                                                  </div>
+                                                ))}
+                                              </div>
+                                            </div>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                ) : (
+                                  <>
+                                    {d.usedFromPantry.length > 0 && (
+                                      <p className="text-[11px] text-[#CFC1CB]">
+                                        Aus Vorrat: {d.usedFromPantry.join(', ')}
+                                      </p>
+                                    )}
+                                  </>
+                                )}
+
+                                {d.buyItems.length > 0 && (
+                                  <p className="text-[11px] text-[#E4B45C]">
+                                    Einkaufen: {d.buyItems.join(', ')}
+                                  </p>
+                                )}
+
+                                {onAddQuickMealToDay && !isNoCookDay && (() => {
+                                  const selectedCustomSlotId =
+                                    slotConfigPool.find((sc) => sc.id === mobileQuickSlotByDay[d.dateIso])?.id ??
+                                    slotConfigPool[0]?.id ??
+                                    'breakfast';
+                                  return (
+                                    <div className="pt-0.5 space-y-1.5">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        {QUICK_SNACK_PRESETS.slice(0, 3).map((preset) => (
+                                          <button
+                                            key={preset.id}
+                                            type="button"
+                                            onClick={() => {
+                                              const matchedSlot =
+                                                slotConfigPool.find((sc) => sc.slotType === preset.slotType) ||
+                                                slotConfigPool[0];
+                                              const targetSlotId =
+                                                matchedSlot?.id ??
+                                                (preset.slotType === 'breakfast'
+                                                  ? 'breakfast'
+                                                  : preset.slotType === 'lunch'
+                                                    ? 'lunch'
+                                                    : 'breakfast');
+                                              onAddQuickMealToDay(origIdx, { preset, slotId: targetSlotId });
+                                              setFeedback({ tone: 'ok', text: `„${preset.title}“ zu ${d.day} hinzugefügt.` });
+                                            }}
+                                            className="px-2 py-1 rounded-md bg-[#161119] border border-[#F5EFF3]/10 text-[10px] text-[#CFC1CB] hover:text-[#F5EFF3]"
+                                          >
+                                            + {preset.title}
+                                          </button>
+                                        ))}
                                         <button
                                           type="button"
-                                          onClick={() => {
-                                            const srv = d.servings || slot.servings || 1;
-                                            onMarkSlotCooked(slot, srv);
-                                            setFeedback({
-                                              tone: 'ok',
-                                              text: `„${slot.title}“ (${srv} P.) aus Vorrat abgebucht.`,
-                                            });
-                                          }}
-                                          className="min-h-[30px] px-2 rounded-md bg-[#1D1620] border border-[#6EC494]/40 text-[10px] font-medium text-[#6EC494] ml-auto tabular-nums"
+                                          onClick={() =>
+                                            setMobileQuickDayDate((cur) => (cur === d.dateIso ? null : d.dateIso))
+                                          }
+                                          className="px-2 py-1 rounded-md bg-[#161119] border border-[#C94B82]/35 text-[10px] text-[#DE6B9C]"
                                         >
-                                          Gekocht ({d.servings || slot.servings || 1} P.)
+                                          + Kleinigkeit
                                         </button>
+                                      </div>
+                                      {mobileQuickDayDate === d.dateIso && (
+                                        <form
+                                          onSubmit={(e) => {
+                                            e.preventDefault();
+                                            const clean = mobileQuickCustom.trim();
+                                            if (!clean) return;
+                                            onAddQuickMealToDay(origIdx, { customTitle: clean, slotId: selectedCustomSlotId });
+                                            setMobileQuickCustom('');
+                                            setMobileQuickDayDate(null);
+                                            setFeedback({ tone: 'ok', text: `„${clean}“ zu ${d.day} hinzugefügt.` });
+                                          }}
+                                          className="flex flex-wrap gap-1.5"
+                                        >
+                                          {slotConfigPool.length > 0 && (
+                                            <select
+                                              aria-label="Mahlzeit-Slot"
+                                              value={selectedCustomSlotId}
+                                              onChange={(e) =>
+                                                setMobileQuickSlotByDay((prev) => ({
+                                                  ...prev,
+                                                  [d.dateIso]: e.target.value,
+                                                }))
+                                              }
+                                              className="h-8 rounded-lg bg-[#161119] border border-[#F5EFF3]/15 px-2 text-xs text-[#CFC1CB]"
+                                            >
+                                              {slotConfigPool.map((sc) => (
+                                                <option key={sc.id} value={sc.id}>
+                                                  {sc.label}
+                                                </option>
+                                              ))}
+                                            </select>
+                                          )}
+                                          <input
+                                            type="text"
+                                            value={mobileQuickCustom}
+                                            onChange={(e) => setMobileQuickCustom(e.target.value)}
+                                            placeholder="z. B. Toast mit Nutella, 2 Scheiben Bacon"
+                                            className="flex-1 min-w-[160px] h-8 rounded-lg bg-[#161119] border border-[#F5EFF3]/15 px-2.5 text-xs text-[#F5EFF3]"
+                                          />
+                                          <button
+                                            type="submit"
+                                            className="h-8 px-3 rounded-lg bg-[#C94B82] text-xs font-semibold text-white"
+                                          >
+                                            +
+                                          </button>
+                                        </form>
                                       )}
-                                  </div>
+                                    </div>
+                                  );
+                                })()}
+
+                                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                                  {onAddShoppingItem && d.buyItems.length > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        for (const b of d.buyItems) {
+                                          onAddShoppingItem(b, d.storeHint && d.storeHint !== 'Vorrat' ? d.storeHint : undefined);
+                                        }
+                                        setFeedback({ tone: 'ok', text: `${d.buyItems.length} Zutat(en) auf die Liste gesetzt.` });
+                                      }}
+                                      className="min-h-[36px] px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#6EC494] inline-flex items-center gap-1"
+                                    >
+                                      <ShoppingBasket className="w-3.5 h-3.5" />
+                                      + Einkauf
+                                    </button>
+                                  )}
+                                  {onReplanDay && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onReplanDay(origIdx, d.mealTitle)}
+                                      className="min-h-[36px] px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#CFC1CB] inline-flex items-center gap-1"
+                                    >
+                                      <RefreshCw className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                                      Tauschen
+                                    </button>
+                                  )}
                                 </div>
-                              );
-                            })}
-                          </div>
-                        ) : (
-                          <>
-                            {d.usedFromPantry.length > 0 && (
-                              <p className="text-[11px] text-[#CFC1CB]">
-                                Aus Vorrat: {d.usedFromPantry.join(', ')}
-                              </p>
-                            )}
-                          </>
-                        )}
-
-                        {d.buyItems.length > 0 && (
-                          <p className="text-[11px] text-[#E4B45C]">
-                            Einkaufen: {d.buyItems.join(', ')}
-                          </p>
-                        )}
-
-                        {onAddQuickMealToDay && (() => {
-                          const selectedCustomSlotId =
-                            slotConfigPool.find((sc) => sc.id === mobileQuickSlotByDay[d.dateIso])?.id ??
-                            slotConfigPool[0]?.id ??
-                            'breakfast';
-                          return (
-                          <div className="pt-0.5 space-y-1.5">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {QUICK_SNACK_PRESETS.slice(0, 3).map((preset) => (
-                                <button
-                                  key={preset.id}
-                                  type="button"
-                                  onClick={() => {
-                                    const matchedSlot =
-                                      slotConfigPool.find((sc) => sc.slotType === preset.slotType) ||
-                                      slotConfigPool[0];
-                                    const targetSlotId =
-                                      matchedSlot?.id ??
-                                      (preset.slotType === 'breakfast'
-                                        ? 'breakfast'
-                                        : preset.slotType === 'lunch'
-                                          ? 'lunch'
-                                          : 'breakfast');
-                                    onAddQuickMealToDay(idx, { preset, slotId: targetSlotId });
-                                    setFeedback({ tone: 'ok', text: `„${preset.title}“ zu ${d.day} hinzugefügt.` });
-                                  }}
-                                  className="px-2 py-1 rounded-md bg-[#161119] border border-[#F5EFF3]/10 text-[10px] text-[#CFC1CB] hover:text-[#F5EFF3]"
-                                >
-                                  + {preset.title}
-                                </button>
-                              ))}
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setMobileQuickDayDate((cur) => (cur === d.dateIso ? null : d.dateIso))
-                                }
-                                className="px-2 py-1 rounded-md bg-[#161119] border border-[#C94B82]/35 text-[10px] text-[#DE6B9C]"
-                              >
-                                + Kleinigkeit
-                              </button>
-                            </div>
-                            {mobileQuickDayDate === d.dateIso && (
-                              <form
-                                onSubmit={(e) => {
-                                  e.preventDefault();
-                                  const clean = mobileQuickCustom.trim();
-                                  if (!clean) return;
-                                  onAddQuickMealToDay(idx, { customTitle: clean, slotId: selectedCustomSlotId });
-                                  setMobileQuickCustom('');
-                                  setMobileQuickDayDate(null);
-                                  setFeedback({ tone: 'ok', text: `„${clean}“ zu ${d.day} hinzugefügt.` });
-                                }}
-                                className="flex flex-wrap gap-1.5"
-                              >
-                                {slotConfigPool.length > 0 && (
-                                  <select
-                                    aria-label="Mahlzeit-Slot"
-                                    value={selectedCustomSlotId}
-                                    onChange={(e) =>
-                                      setMobileQuickSlotByDay((prev) => ({
-                                        ...prev,
-                                        [d.dateIso]: e.target.value,
-                                      }))
-                                    }
-                                    className="h-8 rounded-lg bg-[#161119] border border-[#F5EFF3]/15 px-2 text-xs text-[#CFC1CB]"
-                                  >
-                                    {slotConfigPool.map((sc) => (
-                                      <option key={sc.id} value={sc.id}>
-                                        {sc.label}
-                                      </option>
-                                    ))}
-                                  </select>
-                                )}
-                                <input
-                                  type="text"
-                                  value={mobileQuickCustom}
-                                  onChange={(e) => setMobileQuickCustom(e.target.value)}
-                                  placeholder="z. B. Toast mit Nutella, 2 Scheiben Bacon"
-                                  className="flex-1 min-w-[160px] h-8 rounded-lg bg-[#161119] border border-[#F5EFF3]/15 px-2.5 text-xs text-[#F5EFF3]"
-                                />
-                                <button
-                                  type="submit"
-                                  className="h-8 px-3 rounded-lg bg-[#C94B82] text-xs font-semibold text-white"
-                                >
-                                  +
-                                </button>
-                              </form>
-                            )}
-                          </div>
-                          );
-                        })()}
-
-                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                          {onAddShoppingItem && d.buyItems.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                for (const b of d.buyItems) {
-                                  onAddShoppingItem(b, d.storeHint && d.storeHint !== 'Vorrat' ? d.storeHint : undefined);
-                                }
-                                setFeedback({ tone: 'ok', text: `${d.buyItems.length} Zutat(en) auf die Liste gesetzt.` });
-                              }}
-                              className="min-h-[36px] px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#6EC494] inline-flex items-center gap-1"
-                            >
-                              <ShoppingBasket className="w-3.5 h-3.5" />
-                              + Einkauf
-                            </button>
-                          )}
-                          {onReplanDay && (
-                            <button
-                              type="button"
-                              onClick={() => onReplanDay(idx, d.mealTitle)}
-                              className="min-h-[36px] px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#CFC1CB] inline-flex items-center gap-1"
-                            >
-                              <RefreshCw className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                              Tauschen
-                            </button>
-                          )}
+                              </article>
+                            );
+                          })}
                         </div>
-                      </article>
-                      );
-                    })}
-                  </div>
+                      </div>
+                    );
+                  })()}
 
                   {weekPlanContext && onAppendChatMessages && onResetChat && onApplyProposedDays && (
                     <Suspense

@@ -5,8 +5,11 @@ import {
   ChevronRight,
   Clock,
   Compass,
+  Copy,
   MapPin,
+  Minus,
   Plus,
+  RotateCcw,
   Sparkles,
   Star,
   Trash2,
@@ -16,13 +19,21 @@ import { MealSlotIconBadge } from './MealSlotIcon';
 import { PLAN_SCENARIO_META } from '../lib/catalogs';
 import { formatEur } from '../lib/domain';
 import {
+  buildPlanDateDescriptors,
   buildWorkScheduleForPreset,
+  copyWeek1OverridesToWeek2,
   DAY_SCHEDULE_LABELS,
   DEFAULT_MEAL_SLOTS,
   DEFAULT_WORK_SCHEDULE,
   isOfferStale,
   MEAL_SLOT_ICON_OPTIONS,
+  resolveDayDisabledSlotIds,
+  resolveDayScheduleType,
+  setDateAwayOverride,
+  setDateScheduleOverride,
+  setDateServingsOverride,
   SHIFT_PRESET_META,
+  toggleDateDisabledSlot,
   toggleWeekdayDisabledSlot,
 } from '../lib/plannerLogic';
 import {
@@ -160,7 +171,21 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
     ...(preferences.workSchedule?.weekdayDisabledSlots
       ? { weekdayDisabledSlots: { ...preferences.workSchedule.weekdayDisabledSlots } }
       : {}),
+    ...(preferences.workSchedule?.dateScheduleTypes
+      ? { dateScheduleTypes: { ...preferences.workSchedule.dateScheduleTypes } }
+      : {}),
+    ...(preferences.workSchedule?.dateDisabledSlots
+      ? { dateDisabledSlots: { ...preferences.workSchedule.dateDisabledSlots } }
+      : {}),
+    ...(preferences.workSchedule?.dateAwayModes
+      ? { dateAwayModes: { ...preferences.workSchedule.dateAwayModes } }
+      : {}),
+    ...(preferences.workSchedule?.dateServings
+      ? { dateServings: { ...preferences.workSchedule.dateServings } }
+      : {}),
   }));
+
+  const [wizardWeekTab, setWizardWeekTab] = useState<'all' | 'w1' | 'w2'>('all');
 
   const [localStorePlaces, setLocalStorePlaces] = useState<Record<string, StorePlaceMeta>>(() => {
     const out: Record<string, StorePlaceMeta> = {};
@@ -210,6 +235,22 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                 Object.entries(preferences.workSchedule.weekdayDisabledSlots).map(([k, v]) => [k, [...v]])
               ),
             }
+          : {}),
+        ...(preferences.workSchedule.dateScheduleTypes
+          ? { dateScheduleTypes: { ...preferences.workSchedule.dateScheduleTypes } }
+          : {}),
+        ...(preferences.workSchedule.dateDisabledSlots
+          ? {
+              dateDisabledSlots: Object.fromEntries(
+                Object.entries(preferences.workSchedule.dateDisabledSlots).map(([k, v]) => [k, [...v]])
+              ),
+            }
+          : {}),
+        ...(preferences.workSchedule.dateAwayModes
+          ? { dateAwayModes: { ...preferences.workSchedule.dateAwayModes } }
+          : {}),
+        ...(preferences.workSchedule.dateServings
+          ? { dateServings: { ...preferences.workSchedule.dateServings } }
           : {}),
       });
     }
@@ -324,6 +365,10 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
     setWorkSchedule((prev) => ({
       ...built,
       ...(prev.weekdayDisabledSlots ? { weekdayDisabledSlots: prev.weekdayDisabledSlots } : {}),
+      ...(prev.dateScheduleTypes ? { dateScheduleTypes: prev.dateScheduleTypes } : {}),
+      ...(prev.dateDisabledSlots ? { dateDisabledSlots: prev.dateDisabledSlots } : {}),
+      ...(prev.dateAwayModes ? { dateAwayModes: prev.dateAwayModes } : {}),
+      ...(prev.dateServings ? { dateServings: prev.dateServings } : {}),
     }));
     if (preset === 'flexible_focus') {
       setGoals((prev) => ({ ...prev, tightBudgetMode: true }));
@@ -339,6 +384,45 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
       preset: 'custom',
       weekdayTypes: { ...prev.weekdayTypes, [dayKey]: next },
     }));
+  }
+
+  function handleDateModeChange(dateIso: string, value: DayScheduleType | 'away' | 'eating_out') {
+    dirtyWorkScheduleRef.current = true;
+    setWorkSchedule((prev) => {
+      if (value === 'away' || value === 'eating_out') {
+        return setDateAwayOverride(prev, dateIso, value);
+      }
+      const clearedAway = setDateAwayOverride(prev, dateIso, null);
+      return setDateScheduleOverride(clearedAway, dateIso, value);
+    });
+  }
+
+  function handleDateSlotToggle(dateIso: string, slotId: string) {
+    dirtyWorkScheduleRef.current = true;
+    setWorkSchedule((prev) => toggleDateDisabledSlot(prev, dateIso, slotId));
+  }
+
+  function handleDateServingsChange(dateIso: string, servings: number | null) {
+    dirtyWorkScheduleRef.current = true;
+    setWorkSchedule((prev) => setDateServingsOverride(prev, dateIso, servings));
+  }
+
+  function handleCopyWeek1ToWeek2() {
+    dirtyWorkScheduleRef.current = true;
+    setWorkSchedule((prev) => copyWeek1OverridesToWeek2(prev, startDateIso, planDaysCount));
+    setWizardWeekTab('w2');
+  }
+
+  function handleClearDateOverrides() {
+    dirtyWorkScheduleRef.current = true;
+    setWorkSchedule((prev) => {
+      const next: WorkScheduleConfig = {
+        preset: prev.preset,
+        weekdayTypes: { ...prev.weekdayTypes },
+        ...(prev.weekdayDisabledSlots ? { weekdayDisabledSlots: prev.weekdayDisabledSlots } : {}),
+      };
+      return next;
+    });
   }
 
   function toggleFavoritePlace(store: string) {
@@ -423,6 +507,30 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   const favCount = Object.values(localStorePlaces).filter((p) => p.isFavorite).length;
   const staleDistanceCount = Object.values(localStorePlaces).filter((p) => p.distanceIsStale).length;
   const activePresetMeta = SHIFT_PRESET_META.find((p) => p.preset === workSchedule.preset);
+  const planDateDescriptors = useMemo(
+    () => buildPlanDateDescriptors(startDateIso, planDaysCount),
+    [startDateIso, planDaysCount]
+  );
+  const hasAnyDateOverride = useMemo(() => {
+    const planDates = new Set(planDateDescriptors.map((d) => d.dateIso));
+    return (
+      Object.keys(workSchedule.dateScheduleTypes ?? {}).some((k) => planDates.has(k)) ||
+      Object.keys(workSchedule.dateDisabledSlots ?? {}).some((k) => planDates.has(k)) ||
+      Object.keys(workSchedule.dateAwayModes ?? {}).some((k) => planDates.has(k)) ||
+      Object.keys(workSchedule.dateServings ?? {}).some((k) => planDates.has(k))
+    );
+  }, [planDateDescriptors, workSchedule]);
+  const week2CustomCount = useMemo(() => {
+    return planDateDescriptors.filter((d) => {
+      if (d.weekIndex !== 2) return false;
+      return Boolean(
+        workSchedule.dateScheduleTypes?.[d.dateIso] ||
+          workSchedule.dateDisabledSlots?.[d.dateIso] ||
+          workSchedule.dateAwayModes?.[d.dateIso] ||
+          workSchedule.dateServings?.[d.dateIso]
+      );
+    }).length;
+  }, [planDateDescriptors, workSchedule]);
   const staplePreview = useMemo(
     () =>
       expanded && step === 3 && stapleRules.length > 0
@@ -747,12 +855,13 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                         Object.keys(workSchedule.weekdayDisabledSlots).length > 0 && (
                           <button
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
+                              dirtyWorkScheduleRef.current = true;
                               setWorkSchedule((prev) => ({
                                 ...prev,
                                 weekdayDisabledSlots: undefined,
-                              }))
-                            }
+                              }));
+                            }}
                             className="text-[11px] text-[#DE6B9C] hover:underline cursor-pointer"
                           >
                             Alle Wochentage zurücksetzen
@@ -780,11 +889,12 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                                     type="button"
                                     aria-pressed={active}
                                     aria-label={`${wb.label}: ${sl.label} ${active ? 'aktiv' : 'ausgesetzt'}`}
-                                    onClick={() =>
+                                    onClick={() => {
+                                      dirtyWorkScheduleRef.current = true;
                                       setWorkSchedule((prev) =>
                                         toggleWeekdayDisabledSlot(prev, wb.key, sl.id)
-                                      )
-                                    }
+                                      );
+                                    }}
                                     title={
                                       active
                                         ? `${wb.label}: ${sl.label} aktiv (klicken zum Aussetzen)`
@@ -808,6 +918,225 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                     </div>
                   </div>
                 )}
+              </div>
+
+              {/* Concrete per-date editor covering Week 1 & Week 2 independently */}
+              <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 p-3 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-semibold text-[#F5EFF3] block">
+                      Konkrete Plantage einzeln anpassen ({planDaysCount} Tage)
+                    </span>
+                    <span className="text-[11px] text-[#A896A3]">
+                      Abweichungen (z. B. Woche 2 anders als Woche 1, Auswärts oder andere Portionen) gelten exakt für das jeweilige Datum.
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {planDaysCount > 7 && (
+                      <button
+                        type="button"
+                        onClick={handleCopyWeek1ToWeek2}
+                        className="h-7 px-2.5 inline-flex items-center gap-1.5 rounded-md bg-[#241B28] border border-[#C94B82]/40 hover:border-[#C94B82] text-[11px] font-medium text-[#F5EFF3] whitespace-nowrap cursor-pointer"
+                      >
+                        <Copy className="w-3 h-3 text-[#DE6B9C]" />
+                        Woche 1 → Woche 2 kopieren
+                      </button>
+                    )}
+                    {hasAnyDateOverride && (
+                      <button
+                        type="button"
+                        onClick={handleClearDateOverrides}
+                        className="h-7 px-2 inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] whitespace-nowrap cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        Standard-Muster
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {planDaysCount > 7 && (
+                  <div className="flex flex-wrap items-center gap-1 border-b border-[#F5EFF3]/10 pb-2">
+                    {(
+                      [
+                        ['all', `Alle (${planDaysCount} T.)`],
+                        ['w1', 'Woche 1 (Tage 1–7)'],
+                        [
+                          'w2',
+                          `Woche 2 (Tage 8–${planDaysCount})${week2CustomCount > 0 ? ` · ${week2CustomCount} angepasst` : ''}`,
+                        ],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setWizardWeekTab(key)}
+                        className={`h-7 px-2.5 rounded-md text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                          wizardWeekTab === key
+                            ? 'bg-[#6D214F] text-[#F5EFF3]'
+                            : 'bg-[#241B28] text-[#CFC1CB] hover:text-[#F5EFF3]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="divide-y divide-[#F5EFF3]/[0.08] max-h-[340px] overflow-y-auto pr-1">
+                  {planDateDescriptors
+                    .filter((desc) =>
+                      planDaysCount <= 7 ||
+                      wizardWeekTab === 'all' ||
+                      (wizardWeekTab === 'w1' ? desc.weekIndex === 1 : desc.weekIndex === 2)
+                    )
+                    .map((desc) => {
+                      const calEntry = calendarDays.find((c) => c.dateIso === desc.dateIso);
+                      const awayMode =
+                        workSchedule.dateAwayModes?.[desc.dateIso] ??
+                        (calEntry?.dayMode === 'eating_out'
+                          ? 'eating_out'
+                          : calEntry?.skipStorageConsumption || calEntry?.dayMode === 'away'
+                            ? 'away'
+                            : null);
+                      const resolvedSched = resolveDayScheduleType(
+                        desc.dateIso,
+                        workSchedule,
+                        calEntry?.dayScheduleType
+                      );
+                      const effectiveMode: DayScheduleType | 'away' | 'eating_out' =
+                        awayMode ?? resolvedSched;
+                      const isNoCook = awayMode === 'away' || awayMode === 'eating_out';
+                      const defaultServings = Math.max(1, preferences.servings || 1);
+                      const effectiveServings =
+                        workSchedule.dateServings?.[desc.dateIso] ??
+                        calEntry?.servings ??
+                        defaultServings;
+                      const disabledIds = new Set(
+                        resolveDayDisabledSlotIds(desc.dateIso, workSchedule, calEntry)
+                      );
+                      const enabledSlots = mealSlots.filter((s) => s.enabled);
+                      const hasDateOverride = Boolean(
+                        workSchedule.dateScheduleTypes?.[desc.dateIso] ||
+                          workSchedule.dateDisabledSlots?.[desc.dateIso] ||
+                          workSchedule.dateAwayModes?.[desc.dateIso] ||
+                          workSchedule.dateServings?.[desc.dateIso]
+                      );
+
+                      return (
+                        <div
+                          key={desc.dateIso}
+                          className="py-2 flex flex-col lg:flex-row lg:items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="flex items-center gap-2 min-w-[165px]">
+                            <span className="font-semibold text-[#F5EFF3] tabular-nums whitespace-nowrap">
+                              {desc.weekdayShort} {desc.dateShort}
+                            </span>
+                            {planDaysCount > 7 && (
+                              <span className="text-[10px] text-[#A896A3] whitespace-nowrap">
+                                W{desc.weekIndex}
+                              </span>
+                            )}
+                            {hasDateOverride && (
+                              <span className="text-[10px] font-medium text-[#DE6B9C] whitespace-nowrap">
+                                · Angepasst
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 flex-1">
+                            <select
+                              aria-label={`Tagesstatus für ${desc.weekdayShort} ${desc.dateShort}`}
+                              value={effectiveMode}
+                              onChange={(e) =>
+                                handleDateModeChange(
+                                  desc.dateIso,
+                                  e.target.value as DayScheduleType | 'away' | 'eating_out'
+                                )
+                              }
+                              className={`h-7 rounded-md border px-2 text-[11px] font-medium cursor-pointer ${
+                                isNoCook
+                                  ? 'bg-[#2A1922] border-amber-400/40 text-amber-200'
+                                  : 'bg-[#241B28] border-[#F5EFF3]/15 text-[#F5EFF3]'
+                              }`}
+                            >
+                              <option value="workday">Arbeitstag</option>
+                              <option value="homeoffice">Homeoffice</option>
+                              <option value="flexible_focus">Viel Zeit / Fokus</option>
+                              <option value="shift_busy">Schicht / Wenig Zeit</option>
+                              <option value="free">Frei / Wochenende</option>
+                              <option value="eating_out">Auswärts essen (kein Kochen)</option>
+                              <option value="away">Abwesend / Kein Kochen</option>
+                            </select>
+
+                            {!isNoCook && (
+                              <div className="inline-flex items-center rounded-md bg-[#241B28] border border-[#F5EFF3]/12 h-7">
+                                <button
+                                  type="button"
+                                  aria-label={`Portionen an ${desc.weekdayShort} ${desc.dateShort} verringern`}
+                                  onClick={() =>
+                                    handleDateServingsChange(
+                                      desc.dateIso,
+                                      Math.max(1, effectiveServings - 1)
+                                    )
+                                  }
+                                  className="h-full px-1.5 text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                                >
+                                  <Minus className="w-3 h-3" />
+                                </button>
+                                <span className="px-1.5 text-[11px] font-medium text-[#F5EFF3] tabular-nums whitespace-nowrap">
+                                  {effectiveServings} P.
+                                </span>
+                                <button
+                                  type="button"
+                                  aria-label={`Portionen an ${desc.weekdayShort} ${desc.dateShort} erhöhen`}
+                                  onClick={() =>
+                                    handleDateServingsChange(
+                                      desc.dateIso,
+                                      Math.min(12, effectiveServings + 1)
+                                    )
+                                  }
+                                  className="h-full px-1.5 text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                                >
+                                  <Plus className="w-3 h-3" />
+                                </button>
+                              </div>
+                            )}
+
+                            {!isNoCook ? (
+                              <div className="flex flex-wrap items-center gap-1">
+                                {enabledSlots.map((sl) => {
+                                  const active = !disabledIds.has(sl.id);
+                                  return (
+                                    <button
+                                      key={`${desc.dateIso}-${sl.id}`}
+                                      type="button"
+                                      aria-pressed={active}
+                                      onClick={() => handleDateSlotToggle(desc.dateIso, sl.id)}
+                                      className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
+                                        active
+                                          ? 'bg-[#241B28] border-[#6EC494]/40 text-[#F5EFF3]'
+                                          : 'bg-[#140F17] border-[#F5EFF3]/10 text-[#A896A3] line-through opacity-65 hover:opacity-100'
+                                      }`}
+                                    >
+                                      {active && <Check className="w-3 h-3 text-[#6EC494]" />}
+                                      {sl.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-amber-200/90">
+                                {awayMode === 'eating_out'
+                                  ? 'Keine Einkäufe · Auswärts eingeplant'
+                                  : 'Kein Kochen · Vorrat wird geschont'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
               </div>
 
               {/* Meal slots with distinct icons */}

@@ -76,6 +76,7 @@ import {
 } from './lib/seedData';
 import {
   applyMealPlanToCalendarDays,
+  copyDayOrSlotToTargetDate,
   createQuickMealSlot,
   generateGuidedMealPlan,
   getStorePlaceMeta,
@@ -83,8 +84,11 @@ import {
   normalizeLegacyMealPlan,
   recomputeDayFromSlots,
   refreshMealPlanWithLiveData,
+  replaceSingleSlotWithRecipe,
   replanSingleDay,
   toggleMealSlotOnDay,
+  updateDayScheduleAndReplan,
+  updateDayServingsAndRecalculate,
 } from './lib/smartPlanner';
 import {
   applyMultiServingConsumption,
@@ -148,6 +152,7 @@ import type {
   CalendarDayEntry,
   CatalogEntry,
   CookedComponent,
+  DayScheduleType,
   DisplayPreferences,
   ExcludedRule,
   ExpenseEntry,
@@ -3145,9 +3150,10 @@ export default function App() {
     const targetDayObj = stateRef.current.mealPlan.days[dayIndex];
     const targetDay = targetDayObj?.day || '';
     const avoidTitles = targetDayObj?.mealTitle ? [targetDayObj.mealTitle] : [];
+    const snoozeDays = Math.max(7, stateRef.current.mealPlan.days.length || 7);
     const newRule: Omit<ExcludedRule, 'id'> =
       mode === 'snooze'
-        ? { itemName: cleaned, mode: 'snooze', snoozeUntil: addDaysIso(7, new Date(`${todayIso}T12:00:00Z`)) }
+        ? { itemName: cleaned, mode: 'snooze', snoozeUntil: addDaysIso(snoozeDays, new Date(`${todayIso}T12:00:00Z`)) }
         : { itemName: cleaned, mode: 'never' };
 
     if (serverMode) {
@@ -3173,7 +3179,7 @@ export default function App() {
       let nextPlan = prev.mealPlan;
       let replanNotice: string | null =
         mode === 'snooze'
-          ? `„${cleaned}“ für 7 Tage pausiert.`
+          ? `„${cleaned}“ für ${snoozeDays} Tage pausiert.`
           : `„${cleaned}“ dauerhaft ausgeschlossen.`;
       if (prev.mealPlan.days[dayIndex]) {
         const res = replanSingleDay({
@@ -3636,7 +3642,7 @@ export default function App() {
     }
   ) {
     const syncedCalendar = options.syncToCalendar
-      ? applyMealPlanToCalendarDays(nextPlan, stateRef.current.calendarDays)
+      ? applyMealPlanToCalendarDays(nextPlan, stateRef.current.calendarDays, options.workSchedule)
       : stateRef.current.calendarDays;
     setState((prev) => ({
       ...prev,
@@ -3677,7 +3683,11 @@ export default function App() {
   }
 
   function handleSyncPlanToCalendar() {
-    const synced = applyMealPlanToCalendarDays(stateRef.current.mealPlan, stateRef.current.calendarDays);
+    const synced = applyMealPlanToCalendarDays(
+      stateRef.current.mealPlan,
+      stateRef.current.calendarDays,
+      stateRef.current.preferences.workSchedule
+    );
     setState((prev) => ({
       ...prev,
       calendarDays: synced,
@@ -3880,6 +3890,252 @@ export default function App() {
       replanNotice: enable
         ? `${slotConfig.label} für ${updatedDay.day} wieder eingeplant.`
         : `${slotConfig.label} für ${updatedDay.day} ausgesetzt — Einkaufsliste angepasst.`,
+    }));
+
+    if (serverMode) {
+      void runServerMutation(
+        async () => {
+          await api.saveMealPlan(nextPlan);
+          if (updatedCalDay) {
+            await api.upsertCalendarDay(updatedCalDay.dateIso, updatedCalDay);
+          }
+        },
+        { refresh: false }
+      ).catch(() => {});
+    }
+  }
+
+  function handleReplaceSlotRecipe(dayIndex: number, slotEntryId: string, recipe: RecipeCard) {
+    const prev = stateRef.current;
+    const targetDay = prev.mealPlan.days[dayIndex];
+    if (!targetDay) return;
+    const nextPlan = replaceSingleSlotWithRecipe({
+      mealPlan: prev.mealPlan,
+      dayIndex,
+      slotEntryId,
+      recipe,
+      inventory: prev.inventory,
+      offers: prev.offers,
+      preferences: prev.preferences,
+      todayIso,
+    });
+    const updatedDay = nextPlan.days[dayIndex] ?? targetDay;
+    const hasCalEntry = prev.calendarDays.some((c) => c.dateIso === updatedDay.dateIso);
+    const nextCalendarDays = hasCalEntry
+      ? applyMealPlanToCalendarDays({ ...nextPlan, days: [updatedDay] }, prev.calendarDays, prev.preferences.workSchedule)
+      : prev.calendarDays;
+    const updatedCalDay = hasCalEntry
+      ? nextCalendarDays.find((c) => c.dateIso === updatedDay.dateIso)
+      : undefined;
+
+    emitTasteSignal({ signalType: 'dish_swapped', targetLabel: recipe.title });
+    setState((cur) => ({
+      ...cur,
+      mealPlan: nextPlan,
+      calendarDays: nextCalendarDays,
+      replanNotice: `${updatedDay.day}: „${recipe.title}“ übernommen — Einkaufsliste angepasst.`,
+    }));
+
+    if (serverMode) {
+      void runServerMutation(
+        async () => {
+          await api.saveMealPlan(nextPlan);
+          if (updatedCalDay) {
+            await api.upsertCalendarDay(updatedCalDay.dateIso, updatedCalDay);
+          }
+        },
+        { refresh: false }
+      ).catch(() => {});
+    }
+  }
+
+  function handleUpdateDaySchedule(
+    dayIndex: number,
+    mode: DayScheduleType | 'away' | 'eating_out',
+    replanSlots = true
+  ) {
+    const prev = stateRef.current;
+    const targetDay = prev.mealPlan.days[dayIndex];
+    if (!targetDay) return;
+
+    const baseSchedule = prev.preferences.workSchedule ?? DEFAULT_WORK_SCHEDULE;
+    const nextSchedule: WorkScheduleConfig = {
+      ...baseSchedule,
+      weekdayTypes: { ...baseSchedule.weekdayTypes },
+    };
+    if (mode === 'away' || mode === 'eating_out') {
+      nextSchedule.dateAwayModes = {
+        ...(baseSchedule.dateAwayModes ?? {}),
+        [targetDay.dateIso]: mode,
+      };
+    } else {
+      nextSchedule.dateScheduleTypes = {
+        ...(baseSchedule.dateScheduleTypes ?? {}),
+        [targetDay.dateIso]: mode,
+      };
+      if (baseSchedule.dateAwayModes?.[targetDay.dateIso]) {
+        const restAway = { ...baseSchedule.dateAwayModes };
+        delete restAway[targetDay.dateIso];
+        if (Object.keys(restAway).length > 0) {
+          nextSchedule.dateAwayModes = restAway;
+        } else {
+          delete nextSchedule.dateAwayModes;
+        }
+      }
+    }
+
+    const nextPlan = updateDayScheduleAndReplan({
+      mealPlan: prev.mealPlan,
+      dayIndex,
+      mode,
+      replanActiveSlots: replanSlots,
+      inventory: prev.inventory,
+      offers: prev.offers,
+      preferences: { ...prev.preferences, workSchedule: nextSchedule },
+      equipment: prev.equipment,
+      excludedRules: prev.excludedRules,
+      calendarDays: prev.calendarDays,
+      cookedComponents: prev.cookedComponents,
+      stapleRules: prev.stapleRules,
+      todayIso,
+    });
+
+    const updatedDay = nextPlan.days[dayIndex] ?? targetDay;
+    const existingCal = prev.calendarDays.find((c) => c.dateIso === updatedDay.dateIso);
+    const shouldSyncCal = Boolean(existingCal) || mode === 'away' || mode === 'eating_out';
+    const nextCalendarDays = shouldSyncCal
+      ? applyMealPlanToCalendarDays({ ...nextPlan, days: [updatedDay] }, prev.calendarDays, nextSchedule)
+      : prev.calendarDays;
+    const updatedCalDay = shouldSyncCal
+      ? nextCalendarDays.find((c) => c.dateIso === updatedDay.dateIso)
+      : undefined;
+
+    const modeNotice =
+      mode === 'eating_out'
+        ? 'als „Auswärts“ markiert'
+        : mode === 'away'
+          ? 'als „Kein Kochen“ markiert'
+          : 'Tagesrhythmus aktualisiert';
+
+    setState((cur) => ({
+      ...cur,
+      mealPlan: nextPlan,
+      calendarDays: nextCalendarDays,
+      preferences: {
+        ...cur.preferences,
+        workSchedule: nextSchedule,
+      },
+      replanNotice: `${updatedDay.day}: ${modeNotice}.`,
+    }));
+
+    if (serverMode) {
+      void runServerMutation(
+        async () => {
+          await api.saveMealPlan(nextPlan);
+          await api.patchPreferences({ workSchedule: nextSchedule });
+          if (updatedCalDay) {
+            await api.upsertCalendarDay(updatedCalDay.dateIso, updatedCalDay);
+          }
+        },
+        { refresh: false }
+      ).catch(() => {});
+    }
+  }
+
+  function handleUpdateDayServings(dayIndex: number, servings: number) {
+    const prev = stateRef.current;
+    const targetDay = prev.mealPlan.days[dayIndex];
+    if (!targetDay) return;
+    const clamped = Math.max(1, Math.min(12, Math.round(servings)));
+    const baseSchedule = prev.preferences.workSchedule ?? DEFAULT_WORK_SCHEDULE;
+    const nextSchedule: WorkScheduleConfig = {
+      ...baseSchedule,
+      dateServings: {
+        ...(baseSchedule.dateServings ?? {}),
+        [targetDay.dateIso]: clamped,
+      },
+    };
+    const nextPlan = updateDayServingsAndRecalculate({
+      mealPlan: prev.mealPlan,
+      dayIndex,
+      servings: clamped,
+      inventory: prev.inventory,
+      offers: prev.offers,
+      preferences: { ...prev.preferences, workSchedule: nextSchedule },
+      todayIso,
+    });
+    const updatedDay = nextPlan.days[dayIndex] ?? targetDay;
+    const existingCal = prev.calendarDays.find((c) => c.dateIso === updatedDay.dateIso);
+    const nextCalendarDays = existingCal
+      ? prev.calendarDays.map((c) =>
+          c.dateIso === updatedDay.dateIso ? { ...c, servings: clamped } : c
+        )
+      : prev.calendarDays;
+    const updatedCalDay = existingCal
+      ? nextCalendarDays.find((c) => c.dateIso === updatedDay.dateIso)
+      : undefined;
+
+    setState((cur) => ({
+      ...cur,
+      mealPlan: nextPlan,
+      calendarDays: nextCalendarDays,
+      preferences: {
+        ...cur.preferences,
+        workSchedule: nextSchedule,
+      },
+      replanNotice: `${updatedDay.day}: Portionen auf ${clamped} P. angepasst.`,
+    }));
+
+    if (serverMode) {
+      void runServerMutation(
+        async () => {
+          await api.saveMealPlan(nextPlan);
+          await api.patchPreferences({ workSchedule: nextSchedule });
+          if (updatedCalDay) {
+            await api.upsertCalendarDay(updatedCalDay.dateIso, updatedCalDay);
+          }
+        },
+        { refresh: false }
+      ).catch(() => {});
+    }
+  }
+
+  function handleCopyDayOrSlot(
+    sourceDayIndex: number,
+    targetDayIndex: number,
+    opts?: { sourceSlotId?: string; asBatchLeftover?: boolean }
+  ) {
+    const prev = stateRef.current;
+    const srcDay = prev.mealPlan.days[sourceDayIndex];
+    const dstDay = prev.mealPlan.days[targetDayIndex];
+    if (!srcDay || !dstDay || sourceDayIndex === targetDayIndex) return;
+    const nextPlan = copyDayOrSlotToTargetDate({
+      mealPlan: prev.mealPlan,
+      sourceDayIndex,
+      targetDayIndex,
+      sourceSlotId: opts?.sourceSlotId,
+      asBatchLeftover: opts?.asBatchLeftover,
+      inventory: prev.inventory,
+      offers: prev.offers,
+      preferences: prev.preferences,
+      todayIso,
+    });
+    const updatedDst = nextPlan.days[targetDayIndex] ?? dstDay;
+    const hasCalEntry = prev.calendarDays.some((c) => c.dateIso === updatedDst.dateIso);
+    const nextCalendarDays = hasCalEntry
+      ? applyMealPlanToCalendarDays({ ...nextPlan, days: [updatedDst] }, prev.calendarDays, prev.preferences.workSchedule)
+      : prev.calendarDays;
+    const updatedCalDay = hasCalEntry
+      ? nextCalendarDays.find((c) => c.dateIso === updatedDst.dateIso)
+      : undefined;
+
+    setState((cur) => ({
+      ...cur,
+      mealPlan: nextPlan,
+      calendarDays: nextCalendarDays,
+      replanNotice: opts?.asBatchLeftover
+        ? `${srcDay.day} als 0-€-Batch-Rest auf ${updatedDst.day} eingeplant.`
+        : `${srcDay.day} auf ${updatedDst.day} kopiert.`,
     }));
 
     if (serverMode) {
@@ -4464,6 +4720,10 @@ export default function App() {
       onAddQuickMealToDay={handleAddQuickMealToDay}
       onRemoveSlotFromDay={handleRemoveSlotFromDay}
       onToggleSlotForDay={handleToggleMealSlotOnDay}
+      onReplaceSlotRecipe={handleReplaceSlotRecipe}
+      onUpdateDaySchedule={handleUpdateDaySchedule}
+      onUpdateDayServings={handleUpdateDayServings}
+      onCopyDayOrSlot={handleCopyDayOrSlot}
       onMarkSlotCooked={handleMarkPlannedSlotCooked}
       onUpdateStorePlace={handleUpdateStorePlace}
       excludedRules={state.excludedRules}
@@ -5233,6 +5493,10 @@ export default function App() {
             onAddQuickMealToDay={handleAddQuickMealToDay}
             onRemoveSlotFromDay={handleRemoveSlotFromDay}
             onToggleSlotForDay={handleToggleMealSlotOnDay}
+            onReplaceSlotRecipe={handleReplaceSlotRecipe}
+            onUpdateDaySchedule={handleUpdateDaySchedule}
+            onUpdateDayServings={handleUpdateDayServings}
+            onCopyDayOrSlot={handleCopyDayOrSlot}
             onMarkSlotCooked={handleMarkPlannedSlotCooked}
             onUpdateStorePlace={handleUpdateStorePlace}
             onPlanRecipe={handlePlanRecipe}

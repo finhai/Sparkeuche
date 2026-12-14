@@ -11,6 +11,7 @@ import {
   isOfferStale,
   resolveDayDisabledSlotIds,
   resolveDayScheduleType,
+  scaleAmountText,
 } from './plannerLogic';
 import { QUICK_SNACK_PRESETS, RECIPE_CATALOG, type QuickSnackPreset } from './seedData';
 import {
@@ -2190,13 +2191,22 @@ export function generateGuidedMealPlan(input: GuidedPlanInput): MealPlan {
             rescuedUrgentSeen.add(u);
           }
         }
+        const targetSlotServings = Math.max(1, slot.servings || day.servings || 1);
+        const baseRecipeServings = Math.max(1, matched?.servings || targetSlotServings);
+        const finalDetails =
+          matched && baseRecipeServings !== targetSlotServings
+            ? analysis.details.map((det) => ({
+                ...det,
+                amount: det.amount ? scaleAmountText(det.amount, baseRecipeServings, targetSlotServings) : det.amount,
+              }))
+            : analysis.details;
         return {
           ...slot,
           estimatedCostEur: analysis.estimatedExtraCostEur,
           storeHint: analysis.bestStoreHint,
           usedFromPantry: analysis.usedFromPantry,
           buyItems: analysis.buyItems,
-          ingredientDetails: analysis.details,
+          ingredientDetails: finalDetails,
         };
       });
       return recomputeDayFromSlots({ ...day, slots: updatedSlots });
@@ -2231,15 +2241,21 @@ export function generateGuidedMealPlan(input: GuidedPlanInput): MealPlan {
       const dt = new Date(`${dateIso}T12:00:00Z`);
       const dayName = GERMAN_WEEKDAYS[dt.getUTCDay()] || 'Tag';
       const cal = calByDate.get(dateIso);
+      const scheduleAwayMode = workSchedule.dateAwayModes?.[dateIso];
       const scheduleType = resolveDayScheduleType(dateIso, workSchedule, cal?.dayScheduleType);
       const isGuestDay = cal?.dayMode === 'guests' || (scenario === 'guests_weekend' && scheduleType === 'free');
       const isEmptyFridgeDay = cal?.dayMode === 'empty_fridge' || scenario === 'empty_fridge';
       const isBatchDay =
         cal?.dayMode === 'batch' ||
         (scenario === 'batch_focus' && (scheduleType === 'flexible_focus' || scheduleType === 'free'));
+      const baseServings =
+        cal?.servings ||
+        workSchedule.dateServings?.[dateIso] ||
+        input.preferences.servings ||
+        1;
       const servings = Math.max(
         1,
-        isGuestDay ? Math.max(4, cal?.servings || input.preferences.servings || 2) : (cal?.servings || input.preferences.servings || 1)
+        isGuestDay ? Math.max(4, baseServings) : baseServings
       );
 
       const dayDisabledSlotIds = resolveDayDisabledSlotIds(
@@ -2251,10 +2267,11 @@ export function generateGuidedMealPlan(input: GuidedPlanInput): MealPlan {
       const daySlotConfigs = orderedSlots.filter((s) => !dayDisabledSlotIds.includes(s.id));
       const daySelectionOrder = selectionOrder.filter((s) => !dayDisabledSlotIds.includes(s.id));
 
-      if (
-        (cal && (cal.skipStorageConsumption || cal.dayMode === 'away' || cal.dayMode === 'eating_out')) ||
-        daySlotConfigs.length === 0
-      ) {
+      const effectiveAway =
+        Boolean(cal && (cal.skipStorageConsumption || cal.dayMode === 'away' || cal.dayMode === 'eating_out')) ||
+        Boolean(scheduleAwayMode);
+
+      if (effectiveAway || daySlotConfigs.length === 0) {
         days.push({
           day: dayName,
           dateIso,
@@ -2268,9 +2285,9 @@ export function generateGuidedMealPlan(input: GuidedPlanInput): MealPlan {
           buyItems: [],
           note:
             cal?.note ||
-            (cal?.dayMode === 'eating_out'
+            (cal?.dayMode === 'eating_out' || scheduleAwayMode === 'eating_out'
               ? 'Auswärts geplant'
-              : daySlotConfigs.length === 0
+              : daySlotConfigs.length === 0 && !effectiveAway
                 ? 'Alle Essenszeiten für diesen Tag ausgesetzt'
                 : 'Kein Kochen geplant'),
           slots: [],
@@ -3083,13 +3100,23 @@ export function refreshMealPlanWithLiveData(
         totalOffersUsed += analysis.matchedOffers.length;
         analysis.appliedOccasionRules.forEach((o) => appliedOccasions.add(o));
 
+        const targetSlotServings = Math.max(1, slot.servings || day.servings || 1);
+        const baseRecipeServings = Math.max(1, matchedRecipe?.servings || targetSlotServings);
+        const finalDetails =
+          matchedRecipe && baseRecipeServings !== targetSlotServings
+            ? analysis.details.map((det) => ({
+                ...det,
+                amount: det.amount ? scaleAmountText(det.amount, baseRecipeServings, targetSlotServings) : det.amount,
+              }))
+            : analysis.details;
+
         return {
           ...slot,
           estimatedCostEur: analysis.estimatedExtraCostEur,
           storeHint: analysis.bestStoreHint,
           usedFromPantry: analysis.usedFromPantry,
           buyItems: analysis.buyItems,
-          ingredientDetails: analysis.details,
+          ingredientDetails: finalDetails,
         };
       });
 
@@ -3587,7 +3614,8 @@ export function recomputeDayFromSlots(day: MealPlanDay): MealPlanDay {
 
 export function applyMealPlanToCalendarDays(
   mealPlan: MealPlan,
-  existingCalendarDays: CalendarDayEntry[]
+  existingCalendarDays: CalendarDayEntry[],
+  workSchedule?: WorkScheduleConfig
 ): CalendarDayEntry[] {
   const map = new Map<string, CalendarDayEntry>(
     existingCalendarDays.map((c) => [c.dateIso, { ...c }])
@@ -3595,6 +3623,24 @@ export function applyMealPlanToCalendarDays(
   for (const day of mealPlan.days) {
     if (!day.dateIso) continue;
     const prev = map.get(day.dateIso);
+    const scheduleAway = workSchedule?.dateAwayModes?.[day.dateIso];
+    if (scheduleAway) {
+      map.set(day.dateIso, {
+        dateIso: day.dateIso,
+        dayMode: scheduleAway,
+        dayScheduleType: day.scheduleType ?? prev?.dayScheduleType,
+        servings: day.servings || prev?.servings || 1,
+        servingsMode: prev?.servingsMode ?? 'cook_fresh_for_n',
+        skipStorageConsumption: true,
+        plannedTitle: '',
+        mealSlots: [],
+        disabledSlotIds: day.disabledSlotIds ?? prev?.disabledSlotIds,
+        hasShopping: prev?.hasShopping ?? false,
+        note: day.note || (scheduleAway === 'eating_out' ? 'Auswärts geplant' : 'Kein Kochen geplant'),
+      });
+      continue;
+    }
+
     const isLocked =
       prev && (prev.skipStorageConsumption || prev.dayMode === 'away' || prev.dayMode === 'eating_out');
     if (isLocked) continue;
@@ -3860,4 +3906,528 @@ export function normalizeLegacyMealPlan(mealPlan: MealPlan | undefined | null): 
     estimatedTotalEur: effectiveTotalEur,
     days: updatedDays,
   };
+}
+
+export interface SlotRecipeAlternative {
+  recipe: RecipeCard;
+  score: number;
+  estimatedExtraCostEur: number;
+  storeHint: string;
+  usedFromPantry: string[];
+  buyItems: string[];
+  pantryMatchCount: number;
+  matchedOfferCount: number;
+  prepMinutes: number;
+  isTimeFit: boolean;
+}
+
+/**
+ * Finds ranked recipe alternatives for a single meal slot on a given day,
+ * honoring dietary restrictions, exclusions, equipment, search query, and live pantry/offers.
+ */
+export function getSlotRecipeAlternatives(params: {
+  mealPlan: MealPlan;
+  dayIndex: number;
+  slotEntryId: string;
+  inventory: InventoryItem[];
+  offers: WeeklyOffer[];
+  preferences: UserPreferences;
+  excludedRules: ExcludedRule[];
+  equipment?: Record<string, boolean>;
+  todayIso: string;
+  searchQuery?: string;
+  limit?: number;
+}): SlotRecipeAlternative[] {
+  const {
+    mealPlan,
+    dayIndex,
+    slotEntryId,
+    inventory,
+    offers,
+    preferences,
+    excludedRules,
+    equipment,
+    todayIso,
+    searchQuery = '',
+    limit = 10,
+  } = params;
+
+  const targetDay = mealPlan.days[dayIndex];
+  const targetSlot = targetDay?.slots?.find((s) => s.id === slotEntryId);
+  if (!targetDay || !targetSlot) return [];
+
+  const slotConfigs =
+    mealPlan.slotConfigs && mealPlan.slotConfigs.length > 0
+      ? mealPlan.slotConfigs
+      : preferences.mealSlots && preferences.mealSlots.length > 0
+        ? preferences.mealSlots
+        : DEFAULT_MEAL_SLOTS;
+  const slotCfg =
+    slotConfigs.find((sc) => sc.id === targetSlot.slotId) ?? {
+      id: targetSlot.slotId,
+      slotType: targetSlot.slotType,
+      label: targetSlot.label,
+      time: targetSlot.time,
+      iconKey: targetSlot.iconKey,
+      enabled: true,
+      workdayRule: 'normal' as const,
+      freeDayRule: 'normal' as const,
+      maxWorkdayMinutes: 30,
+      maxFreeDayMinutes: 55,
+    };
+
+  const scheduleType =
+    targetDay.scheduleType ?? resolveDayScheduleType(targetDay.dateIso, preferences.workSchedule);
+  const maxMin = slotMaxMinutes(slotCfg, scheduleType, preferences);
+
+  const hardExclusionRules = excludedRules.filter(
+    (r) => r.mode !== 'max_per_week' && isExclusionActiveOn(r, todayIso)
+  );
+  const dislikeTerms = (preferences.dislikes || '')
+    .split(/[,;\n]+/)
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => s.length >= 2);
+
+  const dynamicCandidates = buildDynamicPantryRescueCandidates(
+    inventory,
+    preferences,
+    equipment,
+    hardExclusionRules,
+    dislikeTerms,
+    todayIso
+  );
+  const fullCatalog: RecipeCard[] = [...dynamicCandidates, ...RECIPE_CATALOG];
+
+  const safePool = fullCatalog.filter((rec) => {
+    if (!recipeMatchesDiet(rec, preferences.diet)) return false;
+    if (!recipeMatchesDietaryTags(rec, preferences.dietaryTags)) return false;
+    if (!recipeMatchesEquipment(rec, equipment)) return false;
+    const text = [rec.title, rec.summary, ...rec.ingredients.map((i) => i.name)];
+    if (findMatchingExclusions(text, hardExclusionRules, todayIso).length > 0) return false;
+    if (dislikeTerms.some((term) => text.some((t) => t.toLowerCase().includes(term)))) return false;
+    return true;
+  });
+  const basePool = safePool.length > 0 ? safePool : RECIPE_CATALOG;
+
+  const trimmedQuery = searchQuery.trim().toLowerCase();
+  const queryMatches = trimmedQuery
+    ? basePool.filter((rec) => {
+        const hay = [rec.title, rec.cuisine, rec.summary, ...rec.ingredients.map((i) => i.name)]
+          .join(' ')
+          .toLowerCase();
+        return hay.includes(trimmedQuery);
+      })
+    : basePool.filter((rec) => recipeMatchesSlot(rec, slotCfg));
+
+  const candidates =
+    queryMatches.length > 0
+      ? queryMatches
+      : trimmedQuery
+        ? []
+        : basePool;
+
+  const lookupCache = createPlannerLookupCache(inventory, offers, preferences, todayIso);
+  const currentTitleLow = targetSlot.title.trim().toLowerCase();
+  const sameDayOtherTitles = new Set(
+    (targetDay.slots ?? [])
+      .filter((s) => s.id !== slotEntryId)
+      .map((s) => s.title.trim().toLowerCase())
+  );
+  const weekUseCount = new Map<string, number>();
+  for (const d of mealPlan.days) {
+    for (const sl of d.slots ?? []) {
+      const key = sl.title.trim().toLowerCase();
+      weekUseCount.set(key, (weekUseCount.get(key) ?? 0) + 1);
+    }
+  }
+
+  const nutritionFocus: NutritionFocus = preferences.nutritionFocus ?? 'balanced';
+  const dishwashing = preferences.dishwashingTolerance ?? 'balanced';
+  const morningHabit = preferences.morningHabit ?? 'quick_sweet';
+
+  const ranked: SlotRecipeAlternative[] = [];
+  for (const rec of candidates) {
+    const lowTitle = rec.title.trim().toLowerCase();
+    if (lowTitle === currentTitleLow) continue;
+
+    const analysis = analyzeRecipeIngredients(rec, inventory, offers, preferences, todayIso, {
+      consumeLedger: false,
+      lookupCache,
+    });
+    let score = 20;
+    const isTimeFit = rec.prepMinutes <= maxMin;
+    if (isTimeFit) score += 16;
+    else score -= (rec.prepMinutes - maxMin) * 1.2;
+
+    if (recipeMatchesSlot(rec, slotCfg)) score += 12;
+    score += scorePreferenceFit(rec, slotCfg, preferences, nutritionFocus, dishwashing, morningHabit);
+    score += analysis.usedFromPantry.length * 8;
+    score += analysis.matchedOffers.length * 8;
+    if (analysis.estimatedExtraCostEur === 0) score += 22;
+    else score -= analysis.estimatedExtraCostEur * 4;
+
+    if (sameDayOtherTitles.has(lowTitle)) score -= 80;
+    const usedElsewhere = weekUseCount.get(lowTitle) ?? 0;
+    if (usedElsewhere > 0) score -= usedElsewhere * 14;
+
+    ranked.push({
+      recipe: rec,
+      score,
+      estimatedExtraCostEur: analysis.estimatedExtraCostEur,
+      storeHint: analysis.bestStoreHint,
+      usedFromPantry: analysis.usedFromPantry,
+      buyItems: analysis.buyItems,
+      pantryMatchCount: analysis.usedFromPantry.length,
+      matchedOfferCount: analysis.matchedOffers.length,
+      prepMinutes: rec.prepMinutes,
+      isTimeFit,
+    });
+  }
+
+  ranked.sort((a, b) => b.score - a.score || a.estimatedExtraCostEur - b.estimatedExtraCostEur);
+  return ranked.slice(0, Math.max(1, limit));
+}
+
+/**
+ * Replaces a single slot inside a planned day with a chosen RecipeCard, preserving all other slots on that day.
+ */
+export function replaceSingleSlotWithRecipe(params: {
+  mealPlan: MealPlan;
+  dayIndex: number;
+  slotEntryId: string;
+  recipe: RecipeCard;
+  inventory: InventoryItem[];
+  offers: WeeklyOffer[];
+  preferences: UserPreferences;
+  todayIso: string;
+}): MealPlan {
+  const { mealPlan, dayIndex, slotEntryId, recipe, inventory, offers, preferences, todayIso } = params;
+  const targetDay = mealPlan.days[dayIndex];
+  if (!targetDay || !targetDay.slots) return mealPlan;
+  const existingSlot = targetDay.slots.find((s) => s.id === slotEntryId);
+  if (!existingSlot) return mealPlan;
+
+  const targetServings = Math.max(1, targetDay.servings || existingSlot.servings || preferences.servings || 1);
+  const analysis = analyzeRecipeIngredients(recipe, inventory, offers, preferences, todayIso, {
+    consumeLedger: false,
+  });
+  const scaledDetails = analysis.details.map((det) => ({
+    ...det,
+    amount: scaleAmountText(det.amount, recipe.servings || 1, targetServings),
+  }));
+
+  const replacedSlot: PlannedMealSlot = {
+    ...existingSlot,
+    title: recipe.title,
+    prepTime: recipe.prepTime,
+    prepMinutes: recipe.prepMinutes,
+    servings: targetServings,
+    estimatedCostEur: analysis.estimatedExtraCostEur,
+    storeHint: analysis.bestStoreHint,
+    whyGoodForSlot:
+      recipe.whyGoodHint ||
+      `Gezielt für ${existingSlot.label} gewählt (${recipe.prepTime}${analysis.usedFromPantry.length > 0 ? ` · nutzt ${analysis.usedFromPantry.slice(0, 2).join(', ')}` : ''}).`,
+    usedFromPantry: analysis.usedFromPantry,
+    buyItems: analysis.buyItems,
+    ingredientDetails: scaledDetails,
+    steps: recipe.steps,
+    sourceTitle: recipe.sourceTitle,
+    sourceUrl: recipe.sourceUrl,
+    nutrients: recipe.nutrients,
+    isQuickAdd: Boolean(recipe.isQuickSnack),
+  };
+
+  const nextSlots = targetDay.slots.map((s) => (s.id === slotEntryId ? replacedSlot : s));
+  const updatedDay = recomputeDayFromSlots({ ...targetDay, slots: nextSlots });
+  const nextDays = mealPlan.days.map((d, idx) => (idx === dayIndex ? updatedDay : d));
+
+  return refreshMealPlanWithLiveData(
+    {
+      ...mealPlan,
+      days: nextDays,
+      pantrySnapshotSignature: computeInventorySignature(inventory),
+    },
+    { inventory, offers, preferences, todayIso }
+  );
+}
+
+/**
+ * Updates a single planned day's schedule mode (or marks it as away / eating out) and keeps slots + shopping consistent.
+ */
+export function updateDayScheduleAndReplan(params: {
+  mealPlan: MealPlan;
+  dayIndex: number;
+  mode: DayScheduleType | 'away' | 'eating_out';
+  replanActiveSlots?: boolean;
+  inventory: InventoryItem[];
+  offers: WeeklyOffer[];
+  preferences: UserPreferences;
+  equipment?: Record<string, boolean>;
+  excludedRules: ExcludedRule[];
+  calendarDays: CalendarDayEntry[];
+  cookedComponents: CookedComponent[];
+  stapleRules?: StapleRule[];
+  todayIso: string;
+}): MealPlan {
+  const {
+    mealPlan,
+    dayIndex,
+    mode,
+    replanActiveSlots = false,
+    inventory,
+    offers,
+    preferences,
+    equipment,
+    excludedRules,
+    calendarDays,
+    cookedComponents,
+    stapleRules,
+    todayIso,
+  } = params;
+
+  const targetDay = mealPlan.days[dayIndex];
+  if (!targetDay) return mealPlan;
+
+  if (mode === 'away' || mode === 'eating_out') {
+    const clearedDay = recomputeDayFromSlots({
+      ...targetDay,
+      slots: [],
+      note: mode === 'eating_out' ? 'Auswärts geplant' : 'Kein Kochen geplant',
+    });
+    const nextDays = mealPlan.days.map((d, idx) =>
+      idx === dayIndex
+        ? {
+            ...clearedDay,
+            note: mode === 'eating_out' ? 'Auswärts geplant' : 'Kein Kochen geplant',
+          }
+        : d
+    );
+    return refreshMealPlanWithLiveData(
+      {
+        ...mealPlan,
+        days: nextDays,
+        pantrySnapshotSignature: computeInventorySignature(inventory),
+      },
+      { inventory, offers, preferences, todayIso }
+    );
+  }
+
+  const nextSchedule: WorkScheduleConfig = {
+    ...(preferences.workSchedule ?? DEFAULT_WORK_SCHEDULE),
+    dateScheduleTypes: {
+      ...(preferences.workSchedule?.dateScheduleTypes ?? {}),
+      [targetDay.dateIso]: mode,
+    },
+  };
+  if (nextSchedule.dateAwayModes?.[targetDay.dateIso]) {
+    const restAway = { ...nextSchedule.dateAwayModes };
+    delete restAway[targetDay.dateIso];
+    nextSchedule.dateAwayModes = Object.keys(restAway).length > 0 ? restAway : undefined;
+  }
+
+  const wasEmpty = !targetDay.slots || targetDay.slots.length === 0;
+  if (wasEmpty || replanActiveSlots) {
+    const updatedCalendar = calendarDays.map((c) =>
+      c.dateIso === targetDay.dateIso
+        ? {
+            ...c,
+            dayMode: 'normal' as const,
+            skipStorageConsumption: false,
+            dayScheduleType: mode,
+          }
+        : c
+    );
+    const updatedPrefs: UserPreferences = { ...preferences, workSchedule: nextSchedule };
+    const otherTitles = mealPlan.days
+      .filter((_, idx) => idx !== dayIndex)
+      .flatMap((d) => [d.mealTitle, ...(d.slots ?? []).map((s) => s.title)])
+      .filter(Boolean);
+
+    const singlePlan = generateGuidedMealPlan({
+      startDateIso: targetDay.dateIso,
+      planDaysCount: 1,
+      planBudgetEur: Math.max(3, (mealPlan.planBudgetEur ?? 45) / Math.max(1, mealPlan.days.length)),
+      slotConfigs: mealPlan.slotConfigs ?? preferences.mealSlots,
+      workSchedule: nextSchedule,
+      calendarDays: updatedCalendar,
+      inventory,
+      offers,
+      preferences: updatedPrefs,
+      excludedRules,
+      cookedComponents,
+      stapleRules,
+      equipment,
+      scenario: mealPlan.scenario,
+      todayIso,
+      avoidTitles: Array.from(new Set(otherTitles.slice(0, 8))),
+      ...(targetDay.disabledSlotIds !== undefined
+        ? { perDateDisabledSlotIds: { [targetDay.dateIso]: targetDay.disabledSlotIds } }
+        : {}),
+    });
+    const replacement = singlePlan.days[0];
+    if (replacement) {
+      const nextDays = mealPlan.days.map((d, idx) =>
+        idx === dayIndex
+          ? {
+              ...replacement,
+              day: targetDay.day || replacement.day,
+              dateIso: targetDay.dateIso || replacement.dateIso,
+              scheduleType: mode,
+            }
+          : d
+      );
+      return refreshMealPlanWithLiveData(
+        {
+          ...mealPlan,
+          days: nextDays,
+          pantrySnapshotSignature: computeInventorySignature(inventory),
+        },
+        { inventory, offers, preferences: updatedPrefs, todayIso }
+      );
+    }
+  }
+
+  const nextDays = mealPlan.days.map((d, idx) =>
+    idx === dayIndex ? { ...d, scheduleType: mode } : d
+  );
+  return {
+    ...mealPlan,
+    days: nextDays,
+  };
+}
+
+/**
+ * Updates servings on a single planned day, scales slot ingredient amounts, and recalculates plan totals.
+ */
+export function updateDayServingsAndRecalculate(params: {
+  mealPlan: MealPlan;
+  dayIndex: number;
+  servings: number;
+  inventory: InventoryItem[];
+  offers: WeeklyOffer[];
+  preferences: UserPreferences;
+  todayIso: string;
+}): MealPlan {
+  const { mealPlan, dayIndex, servings, inventory, offers, preferences, todayIso } = params;
+  const targetDay = mealPlan.days[dayIndex];
+  if (!targetDay) return mealPlan;
+  const clampedServings = Math.max(1, Math.min(12, Math.round(servings)));
+  const scaledSlots = (targetDay.slots ?? []).map((slot) => {
+    const prevSlotServings = Math.max(1, slot.servings || targetDay.servings || 1);
+    return {
+      ...slot,
+      servings: clampedServings,
+      ingredientDetails: (slot.ingredientDetails ?? []).map((det) => ({
+        ...det,
+        amount: det.amount ? scaleAmountText(det.amount, prevSlotServings, clampedServings) : det.amount,
+      })),
+    };
+  });
+  const updatedDay = recomputeDayFromSlots({
+    ...targetDay,
+    servings: clampedServings,
+    slots: scaledSlots,
+  });
+  const nextDays = mealPlan.days.map((d, idx) => (idx === dayIndex ? updatedDay : d));
+  return refreshMealPlanWithLiveData(
+    {
+      ...mealPlan,
+      days: nextDays,
+      pantrySnapshotSignature: computeInventorySignature(inventory),
+    },
+    { inventory, offers, preferences, todayIso }
+  );
+}
+
+/**
+ * Copies a single meal slot or an entire day's meals onto another date in the plan,
+ * optionally as a 0-EUR Batch-Rest (reheated leftover) that avoids double-buying groceries.
+ */
+export function copyDayOrSlotToTargetDate(params: {
+  mealPlan: MealPlan;
+  sourceDayIndex: number;
+  targetDayIndex: number;
+  sourceSlotId?: string;
+  asBatchLeftover?: boolean;
+  inventory: InventoryItem[];
+  offers: WeeklyOffer[];
+  preferences: UserPreferences;
+  todayIso: string;
+}): MealPlan {
+  const {
+    mealPlan,
+    sourceDayIndex,
+    targetDayIndex,
+    sourceSlotId,
+    asBatchLeftover = false,
+    inventory,
+    offers,
+    preferences,
+    todayIso,
+  } = params;
+  if (sourceDayIndex === targetDayIndex) return mealPlan;
+  const srcDay = mealPlan.days[sourceDayIndex];
+  const dstDay = mealPlan.days[targetDayIndex];
+  if (!srcDay || !dstDay) return mealPlan;
+
+  const transformSlot = (srcSlot: PlannedMealSlot): PlannedMealSlot => {
+    const cleanTitle = srcSlot.title.replace(/\s*\((?:Batch-Rest|Rest(?:e)?(?: von .*)?)\)\s*$/i, '').trim();
+    if (asBatchLeftover) {
+      return {
+        ...srcSlot,
+        id: `pslot-${dstDay.dateIso}-${srcSlot.slotId}-batch-${Date.now().toString(36).slice(-3)}`,
+        title: `${cleanTitle} (Batch-Rest von ${srcDay.day.slice(0, 2)})`,
+        prepTime: '8 Min.',
+        prepMinutes: 8,
+        servings: dstDay.servings || srcSlot.servings || 1,
+        estimatedCostEur: 0,
+        storeHint: 'Vorrat (Batch-Rest)',
+        whyGoodForSlot: `Aufwärmen aus Vorgekochtem von ${srcDay.day} — 0,00 € Zusatzkauf & spart Zeit.`,
+        buyItems: [],
+        ingredientDetails: (srcSlot.usedFromPantry.length > 0 ? srcSlot.usedFromPantry : [cleanTitle]).map((n) => ({
+          name: n,
+          amount: 'bereits vorgekocht',
+          status: 'vorrat' as const,
+          necessary: true,
+        })),
+        steps: [`Portion „${cleanTitle}“ schonend in Pfanne oder Topf erwärmen.`],
+        isQuickAdd: false,
+      };
+    }
+    return {
+      ...srcSlot,
+      id: `pslot-${dstDay.dateIso}-${srcSlot.slotId}`,
+      servings: dstDay.servings || srcSlot.servings || 1,
+    };
+  };
+
+  let nextTargetSlots: PlannedMealSlot[] = [];
+  if (sourceSlotId) {
+    const srcSlot = (srcDay.slots ?? []).find((s) => s.id === sourceSlotId);
+    if (!srcSlot) return mealPlan;
+    const copied = transformSlot(srcSlot);
+    const existingWithoutTarget = (dstDay.slots ?? []).filter((s) => s.slotId !== copied.slotId);
+    nextTargetSlots = [...existingWithoutTarget, copied].sort((a, b) => a.time.localeCompare(b.time));
+  } else {
+    nextTargetSlots = (srcDay.slots ?? []).map(transformSlot);
+  }
+
+  const nextDisabled = (dstDay.disabledSlotIds ?? []).filter(
+    (id) => !nextTargetSlots.some((s) => s.slotId === id)
+  );
+  const updatedTargetDay = recomputeDayFromSlots({
+    ...dstDay,
+    slots: nextTargetSlots,
+    ...(nextDisabled.length > 0 ? { disabledSlotIds: nextDisabled } : { disabledSlotIds: undefined }),
+  });
+
+  const nextDays = mealPlan.days.map((d, idx) => (idx === targetDayIndex ? updatedTargetDay : d));
+  return refreshMealPlanWithLiveData(
+    {
+      ...mealPlan,
+      days: nextDays,
+      pantrySnapshotSignature: computeInventorySignature(inventory),
+    },
+    { inventory, offers, preferences, todayIso }
+  );
 }

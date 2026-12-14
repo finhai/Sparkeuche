@@ -4,21 +4,32 @@ import {
   analyzeRecipeIngredients,
   applyMealPlanToCalendarDays,
   computeDailyNutrientSummary,
+  copyDayOrSlotToTargetDate,
   createQuickMealSlot,
   evaluatePlanStapleAdvisories,
   generateGuidedMealPlan,
+  getSlotRecipeAlternatives,
   normalizeLegacyMealPlan,
   rankOfferCandidatesForIngredient,
   recomputeDayFromSlots,
   refreshMealPlanWithLiveData,
+  replaceSingleSlotWithRecipe,
   replanSingleDay,
   toggleMealSlotOnDay,
+  updateDayScheduleAndReplan,
+  updateDayServingsAndRecalculate,
 } from './smartPlanner';
 import {
+  buildPlanDateDescriptors,
   buildWorkScheduleForPreset,
+  copyWeek1OverridesToWeek2,
   DEFAULT_MEAL_SLOTS,
   evaluateCheapOffer,
   resolveDayDisabledSlotIds,
+  setDateAwayOverride,
+  setDateScheduleOverride,
+  setDateServingsOverride,
+  toggleDateDisabledSlot,
   toggleWeekdayDisabledSlot,
 } from './plannerLogic';
 import { buildScopedIcsContent, buildUpcomingCalendarEvents } from './calendarSync';
@@ -1296,3 +1307,189 @@ test('weekdayDisabledSlots toggles preserve other weekdays and quick-add removal
     'Removing a quick-add slot must not add its slotId to disabledSlotIds'
   );
 });
+
+test('14-day multi-week plan honors Week 2 per-date overrides independently from Week 1 and supports Week 1 -> Week 2 copy', () => {
+  const initial = createInitialState();
+  // 2026-12-14 is Monday (Week 1), 2026-12-16 is Week 1 Wed, 2026-12-23 is Week 2 Wed, 2026-12-25 is Week 2 Fri
+  const descriptors = buildPlanDateDescriptors('2026-12-14', 14);
+  assert.equal(descriptors.length, 14);
+  assert.equal(descriptors.filter((d) => d.weekIndex === 1).length, 7);
+  assert.equal(descriptors.filter((d) => d.weekIndex === 2).length, 7);
+  assert.equal(descriptors[9].dateIso, '2026-12-23');
+
+  let schedule = buildWorkScheduleForPreset('standard');
+  schedule = setDateScheduleOverride(schedule, '2026-12-23', 'flexible_focus');
+  schedule = toggleDateDisabledSlot(schedule, '2026-12-23', 'lunch');
+  schedule = setDateServingsOverride(schedule, '2026-12-23', 4);
+  schedule = setDateAwayOverride(schedule, '2026-12-25', 'eating_out');
+
+  const plan = generateGuidedMealPlan({
+    startDateIso: '2026-12-14',
+    planDaysCount: 14,
+    planBudgetEur: 80,
+    workSchedule: schedule,
+    calendarDays: [],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: { ...initial.preferences, workSchedule: schedule },
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+
+  assert.equal(plan.days.length, 14);
+  const wedWeek1 = plan.days.find((d) => d.dateIso === '2026-12-16')!;
+  const wedWeek2 = plan.days.find((d) => d.dateIso === '2026-12-23')!;
+  const friWeek1 = plan.days.find((d) => d.dateIso === '2026-12-18')!;
+  const friWeek2 = plan.days.find((d) => d.dateIso === '2026-12-25')!;
+
+  // Week 1 Wednesday stays standard workday with 3 slots and 1 serving
+  assert.equal(wedWeek1.scheduleType, 'workday');
+  assert.equal(wedWeek1.servings, 1);
+  assert.equal((wedWeek1.slots ?? []).length, 3);
+
+  // Week 2 Wednesday uses flexible_focus, skips lunch, and scales to 4 servings
+  assert.equal(wedWeek2.scheduleType, 'flexible_focus');
+  assert.equal(wedWeek2.servings, 4);
+  assert.equal((wedWeek2.slots ?? []).some((s) => s.slotId === 'lunch'), false);
+  assert.equal((wedWeek2.slots ?? []).length, 2);
+
+  // Week 2 Friday is eating_out while Week 1 Friday remains normal
+  assert.equal((friWeek1.slots ?? []).length, 3);
+  assert.equal((friWeek2.slots ?? []).length, 0);
+  assert.equal(friWeek2.estimatedCostEur, 0);
+  assert.match(friWeek2.note ?? '', /Auswärts/i);
+
+  // copyWeek1OverridesToWeek2 mirrors Week 1 per-date settings onto Week 2
+  let week1Custom = buildWorkScheduleForPreset('standard');
+  week1Custom = setDateScheduleOverride(week1Custom, '2026-12-14', 'homeoffice');
+  week1Custom = setDateServingsOverride(week1Custom, '2026-12-14', 3);
+  week1Custom = toggleDateDisabledSlot(week1Custom, '2026-12-15', 'breakfast');
+  week1Custom = setDateAwayOverride(week1Custom, '2026-12-17', 'away');
+  const copied = copyWeek1OverridesToWeek2(week1Custom, '2026-12-14', 14);
+
+  assert.equal(copied.dateScheduleTypes?.['2026-12-21'], 'homeoffice');
+  assert.equal(copied.dateServings?.['2026-12-21'], 3);
+  assert.deepEqual(copied.dateDisabledSlots?.['2026-12-22'], ['breakfast']);
+  assert.equal(copied.dateAwayModes?.['2026-12-24'], 'away');
+});
+
+test('per-slot alternatives, recipe swap, schedule/servings update, and 0-EUR Batch-Rest copy work cleanly', () => {
+  const initial = createInitialState();
+  const basePlan = generateGuidedMealPlan({
+    startDateIso: '2026-12-14',
+    planDaysCount: 7,
+    planBudgetEur: 45,
+    calendarDays: [],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+
+  const targetDayIdx = 0;
+  const targetSlot = basePlan.days[targetDayIdx].slots?.find((s) => s.slotId === 'dinner') ?? basePlan.days[targetDayIdx].slots?.[0]!;
+  assert.ok(targetSlot);
+
+  // Single-slot recipe alternatives + swap
+  const alternatives = getSlotRecipeAlternatives({
+    mealPlan: basePlan,
+    dayIndex: targetDayIdx,
+    slotEntryId: targetSlot.id,
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    excludedRules: [],
+    equipment: initial.equipment,
+    todayIso: TODAY_ISO,
+    searchQuery: 'Pasta',
+    limit: 6,
+  });
+  assert.ok(alternatives.length >= 1, 'Expected at least 1 pasta recipe alternative');
+  const chosenAlt = alternatives[0];
+  const swappedPlan = replaceSingleSlotWithRecipe({
+    mealPlan: basePlan,
+    dayIndex: targetDayIdx,
+    slotEntryId: targetSlot.id,
+    recipe: chosenAlt.recipe,
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    todayIso: TODAY_ISO,
+  });
+  const updatedSlot = swappedPlan.days[targetDayIdx].slots?.find((s) => s.id === targetSlot.id);
+  assert.equal(updatedSlot?.title, chosenAlt.recipe.title);
+
+  // Per-day servings update scales slot servings & ingredient quantities
+  const scaledPlan = updateDayServingsAndRecalculate({
+    mealPlan: swappedPlan,
+    dayIndex: targetDayIdx,
+    servings: 3,
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    todayIso: TODAY_ISO,
+  });
+  assert.equal(scaledPlan.days[targetDayIdx].servings, 3);
+  const scaledDinner = scaledPlan.days[targetDayIdx].slots?.find((s) => s.id === targetSlot.id);
+  assert.equal(scaledDinner?.servings, 3);
+
+  // Schedule mode toggle to eating_out clears slots & cost, and switching back to free replans slots
+  const awayPlan = updateDayScheduleAndReplan({
+    mealPlan: scaledPlan,
+    dayIndex: 1,
+    mode: 'eating_out',
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    equipment: initial.equipment,
+    excludedRules: [],
+    calendarDays: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+  assert.equal((awayPlan.days[1].slots ?? []).length, 0);
+  assert.equal(awayPlan.days[1].estimatedCostEur, 0);
+
+  const restoredPlan = updateDayScheduleAndReplan({
+    mealPlan: awayPlan,
+    dayIndex: 1,
+    mode: 'free',
+    replanActiveSlots: true,
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    equipment: initial.equipment,
+    excludedRules: [],
+    calendarDays: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+  assert.equal(restoredPlan.days[1].scheduleType, 'free');
+  assert.ok((restoredPlan.days[1].slots ?? []).length > 0);
+
+  // Copy single slot as 0-EUR Batch-Rest onto another day
+  const srcDinner = restoredPlan.days[0].slots?.find((s) => s.slotId === 'dinner') ?? restoredPlan.days[0].slots?.[0]!;
+  const batchPlan = copyDayOrSlotToTargetDate({
+    mealPlan: restoredPlan,
+    sourceDayIndex: 0,
+    targetDayIndex: 2,
+    sourceSlotId: srcDinner.id,
+    asBatchLeftover: true,
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    todayIso: TODAY_ISO,
+  });
+  const copiedSlot = batchPlan.days[2].slots?.find((s) => s.slotId === srcDinner.slotId);
+  assert.ok(copiedSlot);
+  assert.equal(copiedSlot.storeHint, 'Vorrat (Batch-Rest)');
+  assert.equal(copiedSlot.estimatedCostEur, 0);
+  assert.deepEqual(copiedSlot.buyItems, []);
+  const reconciledSum =
+    Math.round((batchPlan.plannedShoppingList ?? []).reduce((s, item) => s + item.priceEur, 0) * 100) / 100;
+  assert.equal(reconciledSum, batchPlan.estimatedTotalEur);
+});
+

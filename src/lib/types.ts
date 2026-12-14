@@ -364,6 +364,14 @@ export interface WorkScheduleConfig {
   weekdayTypes: Record<string, DayScheduleType>;
   /** Optionale deaktivierte Essenszeiten pro Wochentag ('1'..'7' -> Liste von MealSlotConfig.id). */
   weekdayDisabledSlots?: Record<string, string[]>;
+  /** Datums-spezifische Tagesrhythmus-Überschreibungen ('YYYY-MM-DD' -> DayScheduleType) für Woche 2 / konkrete Tage. */
+  dateScheduleTypes?: Record<string, DayScheduleType>;
+  /** Datums-spezifische deaktivierte Essenszeiten ('YYYY-MM-DD' -> Slot-IDs); leeres Array bedeutet explizit alle aktiv. */
+  dateDisabledSlots?: Record<string, string[]>;
+  /** Datums-spezifische Abwesenheits- / Auswärts-Markierung ('YYYY-MM-DD'). */
+  dateAwayModes?: Record<string, 'away' | 'eating_out'>;
+  /** Datums-spezifische Personenzahl ('YYYY-MM-DD' -> Portionen). */
+  dateServings?: Record<string, number>;
 }
 
 export interface StorePlaceMeta {
