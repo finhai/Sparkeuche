@@ -569,7 +569,7 @@ export function matchesPreferredVariant(variant: string, candidateText: string):
 }
 
 const LONG_LIFE_CONDIMENT_RE =
-  /\b(sriracha|mayo|mayonnaise|currypaste|wasabi|senf|ketchup|sojasauce|sojasoße|chiliöl|misopaste|gochujang|fischsauce|essig|olivenöl|rapsöl|sesamöl|honig|marmelade|konfitüre|gewürz|salz|pfeffer|chilisauce|chili-sauce|sweet chili|teriyaki|worcester|tabasco|pesto|würzpaste|sambal|tahini|balsamico)\b/i;
+  /(?:^|[\s(/\-]|(?:bio|asia|wok|chili|soja|kräuter|balsamico|apfel|weißwein|rotwein|reis|oliven|raps|sesam|curry|miso|würz|brüh|knoblauch|grill|steak|bbq)[-\s]?)(?:sriracha|mayo|mayonnaise|currypaste|wasabi|senf|ketchup|sojasauce|sojasoße|chiliöl|misopaste|gochujang|fischsauce|fischsoße|essig|olivenöl|rapsöl|sesamöl|honig|marmelade|konfitüre|gewürz(?:mischung|salz|pulver)?|salz|pfeffer|chilisauce|chilisoße|chili-sauce|sweet chili|teriyaki(?:sauce|soße)?|worcester|tabasco|pesto|würzpaste|sambal|tahini|balsamico|oyster\s*sauce|austernsauce|austernsoße|hoisin(?:sauce|soße)?|gemüsefond|soßenbinder|saucenbinder|speisestärke|aioli|chutney|kapern)\b/i;
 
 const PANTRY_MATCH_GENERIC_WORDS = new Set([
   'scharfe',
@@ -675,7 +675,7 @@ export function matchesWithSynonyms(targetName: string, candidateText: string): 
   if (cached !== undefined) return cached;
 
   const res = computeMatchesWithSynonyms(targetName, candidateText);
-  if (MATCH_SYNONYMS_CACHE.size >= 25000) MATCH_SYNONYMS_CACHE.clear();
+  if (MATCH_SYNONYMS_CACHE.size >= 100000) MATCH_SYNONYMS_CACHE.clear();
   MATCH_SYNONYMS_CACHE.set(key, res);
   return res;
 }
@@ -966,7 +966,9 @@ function findPantryItemMatch(
     let ordered = cache.pantryMatchCache.get(key);
     if (!ordered) {
       ordered = [];
-      for (const entry of cache.sortedActiveInventory) {
+      const candidateIndices = queryCandidateTokenIndex(cache.inventoryIndex, ingredientName);
+      for (let i = 0; i < candidateIndices.length; i += 1) {
+        const entry = cache.sortedActiveInventory[candidateIndices[i]];
         if (matchesWithSynonyms(ingredientName, entry.item.name)) {
           ordered.push(entry.item);
         }
@@ -1103,9 +1105,105 @@ export function estimateDefaultBuyPriceEur(ingredientName: string): number {
   return 1.25;
 }
 
+interface CandidateTokenIndex {
+  sub3: Map<string, number[]>;
+  prefix3: Map<string, number[]>;
+  shortWords: Map<string, number[]>;
+}
+
+function buildCandidateTokenIndex(texts: string[]): CandidateTokenIndex {
+  const sub3 = new Map<string, number[]>();
+  const prefix3 = new Map<string, number[]>();
+  const shortWords = new Map<string, number[]>();
+
+  const pushUnique = (map: Map<string, number[]>, key: string, idx: number) => {
+    let arr = map.get(key);
+    if (!arr) {
+      arr = [idx];
+      map.set(key, arr);
+    } else if (arr[arr.length - 1] !== idx) {
+      arr.push(idx);
+    }
+  };
+
+  for (let idx = 0; idx < texts.length; idx += 1) {
+    const words = tokenizeFoodWords(texts[idx].toLowerCase());
+    for (let w = 0; w < words.length; w += 1) {
+      const cw = words[w];
+      const stem = stemGermanFoodToken(cw);
+      if (cw.length <= 3) {
+        pushUnique(shortWords, cw, idx);
+      }
+      if (stem.length <= 3 && stem !== cw) {
+        pushUnique(shortWords, stem, idx);
+      }
+      if (cw.length >= 3) {
+        pushUnique(prefix3, cw.slice(0, 3), idx);
+        for (let p = 0; p <= cw.length - 3; p += 1) {
+          pushUnique(sub3, cw.slice(p, p + 3), idx);
+        }
+      }
+      if (stem.length >= 3 && stem !== cw) {
+        pushUnique(prefix3, stem.slice(0, 3), idx);
+      }
+    }
+  }
+
+  return { sub3, prefix3, shortWords };
+}
+
+function queryCandidateTokenIndex(index: CandidateTokenIndex, targetName: string): number[] {
+  const ingLow = (targetName || '')
+    .toLowerCase()
+    .replace(/\(.*?\)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!ingLow) return [];
+
+  const queryTokens = new Set<string>([
+    ...tokenizeFoodWords(ingLow),
+    ...extractCoreFoodTokens(targetName),
+  ]);
+  for (const [rx, variants] of INGREDIENT_SYNONYM_GROUPS) {
+    if (rx.test(ingLow)) {
+      for (const variant of variants) {
+        for (const vt of tokenizeFoodWords(variant)) {
+          queryTokens.add(vt);
+        }
+      }
+    }
+  }
+
+  const hits = new Set<number>();
+  for (const tok of queryTokens) {
+    const stem = stemGermanFoodToken(tok);
+    if (tok.length <= 3) {
+      const list = index.shortWords.get(tok);
+      if (list) for (const idx of list) hits.add(idx);
+    }
+    if (stem.length <= 3) {
+      const list = index.shortWords.get(stem);
+      if (list) for (const idx of list) hits.add(idx);
+    }
+    if (tok.length >= 3) {
+      const subHits = index.sub3.get(tok.slice(0, 3));
+      if (subHits) for (const idx of subHits) hits.add(idx);
+      for (let p = 0; p <= tok.length - 3; p += 1) {
+        const prefHits = index.prefix3.get(tok.slice(p, p + 3));
+        if (prefHits) for (const idx of prefHits) hits.add(idx);
+      }
+    }
+  }
+
+  if (hits.size <= 1) return Array.from(hits);
+  return Array.from(hits).sort((a, b) => a - b);
+}
+
 interface PlannerLookupCache {
   sortedActiveInventory: Array<{ item: InventoryItem; lowerName: string }>;
   eligibleOffers: WeeklyOffer[];
+  inventoryIndex: CandidateTokenIndex;
+  offerIndex: CandidateTokenIndex;
   pantryMatchCache: Map<string, InventoryItem[]>;
   pantrySubCache: Map<string, Array<{ item: InventoryItem; note: string }>>;
   offerRankCache: Map<string, OfferRankResult | null>;
@@ -1125,6 +1223,7 @@ function createPlannerLookupCache(
       weight: inventoryUrgencyWeight(item, todayIso),
     }));
   weighted.sort((a, b) => b.weight - a.weight);
+  const sortedActiveInventory = weighted.map(({ item, lowerName }) => ({ item, lowerName }));
 
   const selectedStores = preferences.selectedStores;
   const eligibleOffers = offers.filter((offer) => {
@@ -1138,8 +1237,10 @@ function createPlannerLookupCache(
   });
 
   return {
-    sortedActiveInventory: weighted.map(({ item, lowerName }) => ({ item, lowerName })),
+    sortedActiveInventory,
     eligibleOffers,
+    inventoryIndex: buildCandidateTokenIndex(sortedActiveInventory.map((entry) => entry.item.name)),
+    offerIndex: buildCandidateTokenIndex(eligibleOffers.map((offer) => offer.product)),
     pantryMatchCache: new Map(),
     pantrySubCache: new Map(),
     offerRankCache: new Map(),
@@ -1636,14 +1737,22 @@ export function analyzeRecipeIngredients(
       if (lookupCache.offerRankCache.has(offerKey)) {
         rankedOffer = lookupCache.offerRankCache.get(offerKey) ?? null;
       } else {
-        rankedOffer = rankOfferCandidatesForIngredient(
-          ing.name,
-          lookupCache.eligibleOffers,
-          preferences.storePlaces,
-          preferences.selectedStores,
-          todayIso,
-          preferences.offersStaleAfterDays ?? 7
-        );
+        const candidateIndices = queryCandidateTokenIndex(lookupCache.offerIndex, ing.name);
+        const candidateOffers =
+          candidateIndices.length > 0
+            ? candidateIndices.map((idx) => lookupCache.eligibleOffers[idx])
+            : [];
+        rankedOffer =
+          candidateOffers.length > 0
+            ? rankOfferCandidatesForIngredient(
+                ing.name,
+                candidateOffers,
+                preferences.storePlaces,
+                [],
+                todayIso,
+                preferences.offersStaleAfterDays ?? 7
+              )
+            : null;
         lookupCache.offerRankCache.set(offerKey, rankedOffer);
       }
     } else {
@@ -4168,6 +4277,15 @@ export function refreshMealPlanWithLiveData(
   const { inventory, offers, preferences } = params;
   const todayIso = normalizeIsoDate(params.todayIso);
   const mealPlan = sanitizeMealPlan(rawMealPlan, todayIso);
+  const hasAnyPlannedMeals = mealPlan.days.some(
+    (day) => Boolean(day.mealTitle?.trim()) || Boolean(day.slots && day.slots.length > 0)
+  );
+  if (!hasAnyPlannedMeals) {
+    return {
+      ...mealPlan,
+      pantrySnapshotSignature: computeInventorySignature(inventory),
+    };
+  }
   const remainingUses = buildInventoryUsesLedger(inventory);
   const purchasedPackages = new Map<string, PurchasedPackageEntry>();
   const shoppingLedger = new Map<string, PlannedShoppingItem>();
@@ -4236,7 +4354,7 @@ export function refreshMealPlanWithLiveData(
             ),
           };
         }
-        const matchedRecipe = RECIPE_CATALOG_BY_TITLE.get(slot.title.trim().toLowerCase());
+        const matchedRecipe = getRecipeCatalogByTitle().get(slot.title.trim().toLowerCase());
         if (
           slot.isQuickAdd &&
           !matchedRecipe &&
@@ -4331,7 +4449,7 @@ export function refreshMealPlanWithLiveData(
     }
 
     // Legacy single-dish day without slots
-    const matchedRecipe = RECIPE_CATALOG_BY_TITLE.get(day.mealTitle.trim().toLowerCase());
+    const matchedRecipe = getRecipeCatalogByTitle().get(day.mealTitle.trim().toLowerCase());
     if (!matchedRecipe) return day;
     const analysis = analyzeRecipeIngredients(
       matchedRecipe,

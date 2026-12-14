@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Trash2, X } from 'lucide-react';
 import {
@@ -41,7 +41,7 @@ function buildProductMonogram(label: string): string {
  * - 'all': echte Fotos → eindeutig passende Studiofotos (niemals generic_jar) → ruhiges Monogramm.
  * - 'icons_only': ausschließlich ruhige Verpackungs-Symbole.
  */
-export const ProductGlyph: React.FC<ProductGlyphProps> = ({
+export const ProductGlyph: React.FC<ProductGlyphProps> = memo(({
   iconKey,
   customImageDataUrl,
   size = 'sm',
@@ -56,9 +56,11 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
   const contextMode = usePhotoMode();
   const { allowExternalAutoLookup, reloadNonce = 0 } = usePhotoEnrichmentConfig();
   const mode: PhotoMode = photoModeOverride ?? contextMode;
-  const cleanLabel = sanitizeProductName(label) || (label || '').trim();
-  const studioUrl =
-    mode === 'all' ? resolveAccurateProductPhotoUrl(cleanLabel, iconKey, amount, packaging) : null;
+  const cleanLabel = useMemo(() => sanitizeProductName(label) || (label || '').trim(), [label]);
+  const studioUrl = useMemo(
+    () => (mode === 'all' ? resolveAccurateProductPhotoUrl(cleanLabel, iconKey, amount, packaging) : null),
+    [mode, cleanLabel, iconKey, amount, packaging]
+  );
   const [customFailed, setCustomFailed] = useState(false);
   const [studioFailed, setStudioFailed] = useState(false);
   const [lazyRealUrl, setLazyRealUrl] = useState<string | null>(null);
@@ -174,11 +176,11 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
     };
   }, [mode, hasRealCustom, userCleared, cleanLabel, label, amount, packaging, allowExternalAutoLookup, reloadNonce]);
 
-  const pkgKind =
-    packaging && packaging !== 'auto'
-      ? packaging
-      : detectContainerKind(`${cleanLabel} ${amount}`, true);
-  const pkgLabel = getPackagingLabel(pkgKind);
+  const pkgKind = useMemo(
+    () => (packaging && packaging !== 'auto' ? packaging : detectContainerKind(`${cleanLabel} ${amount}`, true)),
+    [packaging, cleanLabel, amount]
+  );
+  const pkgLabel = useMemo(() => getPackagingLabel(pkgKind), [pkgKind]);
 
   const dim =
     size === 'xs'
@@ -341,7 +343,7 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
       </span>
     </div>
   );
-};
+});
 
 function renderShape(key: string): React.ReactNode {
   switch (key) {

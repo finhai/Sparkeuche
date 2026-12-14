@@ -5,10 +5,21 @@ from __future__ import annotations
 import re
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from urllib.parse import urlparse
 
 _CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _CLOCK_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+
+
+def _safe_http_url(raw: Any) -> str:
+    cleaned = str(raw or "").strip()
+    if not cleaned:
+        return ""
+    parsed = urlparse(cleaned)
+    if parsed.scheme in ("http", "https") and parsed.netloc:
+        return cleaned
+    return ""
 
 
 def escape_ics_text(value: str) -> str:
@@ -151,8 +162,9 @@ def render_ics_feed(
                 desc_parts = [f"{servings} {'Person' if servings == 1 else 'Personen'}"]
                 if sl.get("whyGoodForSlot"):
                     desc_parts.append(str(sl["whyGoodForSlot"]))
-                if sl.get("sourceUrl"):
-                    desc_parts.append(str(sl["sourceUrl"]))
+                safe_url = _safe_http_url(sl.get("sourceUrl"))
+                if safe_url:
+                    desc_parts.append(safe_url)
                 lines.extend(
                     [
                         "BEGIN:VEVENT",

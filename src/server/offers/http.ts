@@ -109,9 +109,34 @@ export async function safeFetchResponse(
       if (contentType.includes('application/pdf')) {
         return { status: res.status, contentType, text: '', finalUrl: current };
       }
-      const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.byteLength > maxBytes) {
+      const rawLength = Number.parseInt(res.headers.get('content-length') || '', 10);
+      if (Number.isFinite(rawLength) && rawLength > maxBytes) {
+        await res.body?.cancel().catch(() => {});
         throw new Error(`Antwort überschreitet Größenlimit (${Math.round(maxBytes / (1024 * 1024))} MB).`);
+      }
+      let buf: Buffer;
+      if (res.body) {
+        const reader = res.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let totalBytes = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            totalBytes += value.byteLength;
+            if (totalBytes > maxBytes) {
+              await reader.cancel().catch(() => {});
+              throw new Error(`Antwort überschreitet Größenlimit (${Math.round(maxBytes / (1024 * 1024))} MB).`);
+            }
+            chunks.push(value);
+          }
+        }
+        buf = Buffer.concat(chunks, totalBytes);
+      } else {
+        buf = Buffer.from(await res.arrayBuffer());
+        if (buf.byteLength > maxBytes) {
+          throw new Error(`Antwort überschreitet Größenlimit (${Math.round(maxBytes / (1024 * 1024))} MB).`);
+        }
       }
       return {
         status: res.status,

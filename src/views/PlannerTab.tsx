@@ -76,9 +76,10 @@ import {
   refreshMealPlanWithLiveData,
   sanitizeMealPlan,
 } from '../lib/smartPlanner';
-import { isItemCriticalFood } from '../lib/stock';
+import { isItemCriticalFood, isShelfStableNonCriticalItem } from '../lib/stock';
 import {
   addDaysIso,
+  extractSafeHttpUrl,
   isExclusionActiveOn,
   mealMatchesExclusion,
   stripQuantityPrefix,
@@ -1132,7 +1133,8 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                     {unscheduledUrgentItems.map((item) => {
                       const isSelected = !deselectedUrgentIds[item.id];
                       const isCritical = isItemCriticalFood(item);
-                      const isOpen = (item.stock?.openUnits?.length ?? 0) > 0;
+                      const isOpen =
+                        !isShelfStableNonCriticalItem(item) && (item.stock?.openUnits?.length ?? 0) > 0;
                       return (
                         <button
                           key={item.id}
@@ -2861,18 +2863,22 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                                     Als Rest
                                   </button>
                                 )}
-                                {slot.sourceUrl && (
-                                  <a
-                                    href={slot.sourceUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    title={slot.sourceTitle || 'Original-Rezept öffnen'}
-                                    className="h-7 px-2 inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] whitespace-nowrap shrink-0"
-                                  >
-                                    <ExternalLink className="w-3 h-3 text-[#DE6B9C]" />
-                                    Rezept-Link
-                                  </a>
-                                )}
+                                {(() => {
+                                  const safeSlotUrl = extractSafeHttpUrl(slot.sourceUrl);
+                                  if (!safeSlotUrl) return null;
+                                  return (
+                                    <a
+                                      href={safeSlotUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      title={slot.sourceTitle || 'Original-Rezept öffnen'}
+                                      className="h-7 px-2 inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] whitespace-nowrap shrink-0"
+                                    >
+                                      <ExternalLink className="w-3 h-3 text-[#DE6B9C]" />
+                                      Rezept-Link
+                                    </a>
+                                  );
+                                })()}
                                 {onMarkSlotCooked &&
                                   (slot.usedFromPantry.length > 0 || (slot.ingredientDetails?.length ?? 0) > 0) && (() => {
                                     const targetServings = day.servings || cal?.servings || slot.servings || 1;

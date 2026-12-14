@@ -199,6 +199,7 @@ import {
   suggestShelfLifeAfterOpen,
   suggestShelfLifeProfile,
 } from '../lib/stock';
+import { extractSafeHttpUrl } from '../lib/tasteLearning';
 import type { WeekPlanChatContextInput } from '../lib/weekPlanChat';
 import type {
   AppState,
@@ -695,6 +696,130 @@ const SwipeRow: React.FC<{
   );
 };
 
+interface MobileKitchenTimerProps {
+  durationSec: number;
+  endAtMs: number | null;
+  onSyncState: (durationSec: number, endAtMs: number | null) => void;
+}
+
+const MobileKitchenTimer: React.FC<MobileKitchenTimerProps> = React.memo(
+  ({ durationSec, endAtMs, onSyncState }) => {
+    const [nowMs, setNowMs] = useState(() => Date.now());
+    const [doneAlert, setDoneAlert] = useState(false);
+
+    useEffect(() => {
+      if (endAtMs === null) return;
+      setNowMs(Date.now());
+      const id = window.setInterval(() => {
+        const now = Date.now();
+        setNowMs(now);
+        if (now >= endAtMs) {
+          setDoneAlert(true);
+          onSyncState(0, null);
+          if (isNotificationSupported() && getNotificationPermission() === 'granted') {
+            sendBrowserNotification('SparKüche Timer abgelaufen', 'Dein Küchen-Timer ist fertig.', `timer-${now}`);
+          }
+        }
+      }, 500);
+      return () => window.clearInterval(id);
+    }, [endAtMs, onSyncState]);
+
+    const remainingSec =
+      endAtMs !== null ? Math.max(0, Math.ceil((endAtMs - nowMs) / 1000)) : durationSec;
+
+    return (
+      <div
+        className={`rounded-xl border px-3.5 py-2.5 space-y-2 text-xs ${
+          doneAlert
+            ? 'bg-[#6EC494]/18 border-[#6EC494]/50'
+            : 'bg-[#1D1620] border-[#F5EFF3]/10'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 font-medium text-[#CFC1CB]">
+            <Clock className={`w-3.5 h-3.5 ${doneAlert ? 'text-[#6EC494]' : 'text-[#DE6B9C]'}`} />
+            {doneAlert ? 'Timer abgelaufen!' : 'Küchen-Timer'}
+          </span>
+          <div className="flex items-center gap-1.5 tabular-nums">
+            <button
+              type="button"
+              onClick={() => {
+                setDoneAlert(false);
+                const next = Math.max(60, remainingSec - 60);
+                onSyncState(next, endAtMs !== null ? Date.now() + next * 1000 : null);
+              }}
+              aria-label="1 Minute weniger"
+              className="min-w-[32px] min-h-[32px] rounded-md bg-[#241B28] border border-[#F5EFF3]/10 text-[#CFC1CB] inline-flex items-center justify-center"
+            >
+              <Minus className="w-3 h-3" />
+            </button>
+            <span className="font-semibold text-base text-[#F5EFF3] min-w-[54px] text-center">
+              {formatTimerClock(remainingSec)}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setDoneAlert(false);
+                const next = Math.min(7200, remainingSec + 60);
+                onSyncState(next, endAtMs !== null ? Date.now() + next * 1000 : null);
+              }}
+              aria-label="1 Minute mehr"
+              className="min-w-[32px] min-h-[32px] rounded-md bg-[#241B28] border border-[#F5EFF3]/10 text-[#CFC1CB] inline-flex items-center justify-center"
+            >
+              <Plus className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDoneAlert(false);
+                if (endAtMs !== null) {
+                  onSyncState(remainingSec, null);
+                } else {
+                  const startSec = remainingSec > 0 ? remainingSec : 600;
+                  setNowMs(Date.now());
+                  onSyncState(startSec, Date.now() + startSec * 1000);
+                }
+              }}
+              aria-label={endAtMs !== null ? 'Timer pausieren' : 'Timer starten'}
+              className="min-w-[34px] min-h-[32px] rounded-md bg-[#6D214F] text-[#F5EFF3] inline-flex items-center justify-center"
+            >
+              {endAtMs !== null ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDoneAlert(false);
+                onSyncState(600, null);
+              }}
+              aria-label="Timer zurücksetzen"
+              className="min-w-[32px] min-h-[32px] rounded-md bg-[#241B28] border border-[#F5EFF3]/10 text-[#A896A3] inline-flex items-center justify-center"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5">
+          {[5, 10, 15, 25].map((mins) => (
+            <button
+              key={mins}
+              type="button"
+              onClick={() => {
+                const sec = mins * 60;
+                setDoneAlert(false);
+                setNowMs(Date.now());
+                onSyncState(sec, Date.now() + sec * 1000);
+              }}
+              className="flex-1 py-1 rounded-md bg-[#241B28] border border-[#F5EFF3]/10 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] tabular-nums"
+            >
+              {mins} Min
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  }
+);
+
 export const MobileView: React.FC<MobileViewProps> = ({
   initialTab = 'shopping',
   explicitInitialTab = false,
@@ -1055,8 +1180,6 @@ export const MobileView: React.FC<MobileViewProps> = ({
     const end = initialSession.timerEndAtMs;
     return typeof end === 'number' && end > Date.now() ? end : null;
   });
-  const [timerNowMs, setTimerNowMs] = useState(() => Date.now());
-  const [timerDoneAlert, setTimerDoneAlert] = useState(false);
 
   const [leftoverPortions, setLeftoverPortions] = useState(0);
   const [leftoverStorage, setLeftoverStorage] = useState<'fridge' | 'freezer'>('fridge');
@@ -1112,23 +1235,10 @@ export const MobileView: React.FC<MobileViewProps> = ({
     };
   }, []);
 
-  useEffect(() => {
-    if (timerEndAtMs === null) return;
-    setTimerNowMs(Date.now());
-    const id = window.setInterval(() => {
-      const now = Date.now();
-      setTimerNowMs(now);
-      if (now >= timerEndAtMs) {
-        setTimerEndAtMs(null);
-        setTimerDurationSec(0);
-        setTimerDoneAlert(true);
-        if (isNotificationSupported() && getNotificationPermission() === 'granted') {
-          sendBrowserNotification('SparKüche Timer abgelaufen', 'Dein Küchen-Timer ist fertig.', `timer-${now}`);
-        }
-      }
-    }, 500);
-    return () => window.clearInterval(id);
-  }, [timerEndAtMs]);
+  const handleSyncTimerState = useCallback((durationSec: number, endAtMs: number | null) => {
+    setTimerDurationSec(durationSec);
+    setTimerEndAtMs(endAtMs);
+  }, []);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -1379,32 +1489,56 @@ export const MobileView: React.FC<MobileViewProps> = ({
     );
   }, [openShopping]);
 
+  const matchedStoresByRawStore = useMemo(() => {
+    const cache = new Map<string, string[]>();
+    if (tab !== 'shopping' || shoppingSubTab !== 'offers') return cache;
+    for (const o of offers) {
+      if (cache.has(o.store)) continue;
+      const hits: string[] = [];
+      for (const s of storeOptions) {
+        if (storeMatches(o.store, s)) hits.push(s);
+      }
+      cache.set(o.store, hits);
+    }
+    return cache;
+  }, [tab, shoppingSubTab, offers, storeOptions]);
+
   const totalOfferCountsByStore = useMemo(() => {
     const map = new Map<string, number>();
     if (tab !== 'shopping' || shoppingSubTab !== 'offers') return map;
     for (const o of offers) {
-      for (const s of storeOptions) {
-        if (storeMatches(o.store, s)) {
-          map.set(s, (map.get(s) ?? 0) + 1);
-        }
+      const hits = matchedStoresByRawStore.get(o.store);
+      if (!hits) continue;
+      for (const s of hits) {
+        map.set(s, (map.get(s) ?? 0) + 1);
       }
     }
     return map;
-  }, [tab, shoppingSubTab, offers, storeOptions]);
+  }, [tab, shoppingSubTab, offers, matchedStoresByRawStore]);
 
   const visibleOfferCountsByStore = useMemo(() => {
     const map = new Map<string, number>();
     if (tab !== 'shopping' || shoppingSubTab !== 'offers') return map;
     for (const o of offers) {
       if (evaluateOfferExclusion(o, activeOfferExclusions).excluded) continue;
-      for (const s of storeOptions) {
-        if (storeMatches(o.store, s)) {
-          map.set(s, (map.get(s) ?? 0) + 1);
-        }
+      const hits = matchedStoresByRawStore.get(o.store);
+      if (!hits) continue;
+      for (const s of hits) {
+        map.set(s, (map.get(s) ?? 0) + 1);
       }
     }
     return map;
-  }, [tab, shoppingSubTab, offers, storeOptions, activeOfferExclusions]);
+  }, [tab, shoppingSubTab, offers, matchedStoresByRawStore, activeOfferExclusions]);
+
+  const stapleRuleByInvId = useMemo(() => {
+    const map = new Map<string, StapleRule>();
+    if (tab !== 'inventory' || stapleRules.length === 0 || inventory.length === 0) return map;
+    for (const item of inventory) {
+      const hit = stapleRules.find((r) => matchesWithSynonyms(r.name, item.name));
+      if (hit) map.set(item.id, hit);
+    }
+    return map;
+  }, [tab, inventory, stapleRules]);
 
   const matchNeedTokens = useMemo(() => {
     if (tab !== 'shopping') return [];
@@ -1488,9 +1622,6 @@ export const MobileView: React.FC<MobileViewProps> = ({
     preferences?.includeSnacksInOffers,
     preferences?.includeNonFoodInOffers,
   ]);
-
-  const remainingTimerSec =
-    timerEndAtMs !== null ? Math.max(0, Math.ceil((timerEndAtMs - timerNowMs) / 1000)) : timerDurationSec;
 
   const stopCamera = useCallback(() => {
     cameraTokenRef.current += 1;
@@ -3270,8 +3401,10 @@ export const MobileView: React.FC<MobileViewProps> = ({
                   <>
                   <ul className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07] overflow-hidden">
                     {sortedInventory.slice(0, mobileInvLimit).map((item) => {
-                      const expiry = formatExpiryLabel(item.expiresAt, todayIso);
+                      const shelfStable = isShelfStableNonCriticalItem(item);
                       const m = computeStockMetrics(item);
+                      const rawExpiry = formatExpiryLabel(m.effectiveExpiry, todayIso);
+                      const expiry = shelfStable ? { ...rawExpiry, tone: 'stock' as const } : rawExpiry;
                       const checked = Boolean(invSelectedIds[item.id]);
                       return (
                         <li key={item.id}>
@@ -3324,7 +3457,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
                                     )}
                                   </div>
                                   <p className="text-xs text-[#A896A3] leading-snug tabular-nums">
-                                    <span className={m.hasOpened ? 'text-[#E4B45C]' : undefined}>
+                                    <span className={m.hasOpened && !shelfStable ? 'text-[#E4B45C]' : undefined}>
                                       {effectiveDisplay.inventory.showStockBreakdown && m.compactLabel
                                         ? m.compactLabel
                                         : `${item.quantity} × ${item.amount || 'Stk.'}`}
@@ -3332,11 +3465,13 @@ export const MobileView: React.FC<MobileViewProps> = ({
                                     ·{' '}
                                     <span
                                       className={
-                                        expiry.tone === 'urgent'
-                                          ? 'text-[#E66A6A] font-medium'
-                                          : expiry.tone === 'soon'
-                                            ? 'text-[#E4B45C]'
-                                            : 'text-[#CFC1CB]'
+                                        shelfStable
+                                          ? 'text-[#A896A3]'
+                                          : expiry.tone === 'urgent'
+                                            ? 'text-[#E66A6A] font-medium'
+                                            : expiry.tone === 'soon'
+                                              ? 'text-[#E4B45C]'
+                                              : 'text-[#CFC1CB]'
                                       }
                                     >
                                       {expiry.text}
@@ -3347,7 +3482,11 @@ export const MobileView: React.FC<MobileViewProps> = ({
                                     {effectiveDisplay.inventory.showStore && item.store ? ` · ${item.store}` : ''}
                                   </p>
                                   {m.hasOpened && (
-                                    <p className="text-[11px] text-[#DE6B9C] tabular-nums">
+                                    <p
+                                      className={`text-[11px] tabular-nums ${
+                                        shelfStable ? 'text-[#A896A3]' : 'text-[#DE6B9C]'
+                                      }`}
+                                    >
                                       {m.openCount} angebrochen · {m.sealedCount} ungeöffnet
                                     </p>
                                   )}
@@ -3438,9 +3577,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
                                       aria-label={`${item.name} als Stammartikel merken`}
                                       title="Als Favorit & regelmäßigen Bedarf merken"
                                       className={`min-w-[38px] min-h-[36px] px-2 rounded-lg bg-[#241B28] border inline-flex items-center justify-center ${
-                                        stapleRules.some(
-                                          (r) => r.liked && matchesWithSynonyms(r.name, item.name)
-                                        )
+                                        stapleRuleByInvId.get(item.id)?.liked
                                           ? 'border-[#C94B82]/55 text-[#F092BA]'
                                           : 'border-[#F5EFF3]/10 text-[#CFC1CB] hover:border-[#C94B82]/50'
                                       }`}
@@ -3476,7 +3613,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
                                       aria-label={`${item.name} öffnen oder Menge abziehen`}
                                       title="Öffnen oder Menge abziehen"
                                       className={`min-w-[38px] min-h-[36px] rounded-lg border inline-flex items-center justify-center ${
-                                        quickOpenInvId === item.id || m.hasOpened
+                                        quickOpenInvId === item.id || (m.hasOpened && !shelfStable)
                                           ? 'bg-[#241B28] border-[#E4B45C]/45 text-[#E4B45C]'
                                           : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
                                       }`}
@@ -4959,17 +5096,21 @@ export const MobileView: React.FC<MobileViewProps> = ({
                                                 Als Rest
                                               </button>
                                             )}
-                                            {slot.sourceUrl && (
-                                              <a
-                                                href={slot.sourceUrl}
-                                                target="_blank"
-                                                rel="noopener noreferrer"
-                                                className="inline-flex items-center gap-1 text-[10px] text-[#DE6B9C] hover:underline"
-                                              >
-                                                <ExternalLink className="w-3 h-3" />
-                                                {slot.sourceTitle || 'Rezept'}
-                                              </a>
-                                            )}
+                                            {(() => {
+                                              const safeSlotUrl = extractSafeHttpUrl(slot.sourceUrl);
+                                              if (!safeSlotUrl) return null;
+                                              return (
+                                                <a
+                                                  href={safeSlotUrl}
+                                                  target="_blank"
+                                                  rel="noopener noreferrer"
+                                                  className="inline-flex items-center gap-1 text-[10px] text-[#DE6B9C] hover:underline"
+                                                >
+                                                  <ExternalLink className="w-3 h-3" />
+                                                  {slot.sourceTitle || 'Rezept'}
+                                                </a>
+                                              );
+                                            })()}
                                             {onMarkSlotCooked &&
                                               (slot.usedFromPantry.length > 0 || (slot.ingredientDetails?.length ?? 0) > 0) && (
                                                 <button
@@ -7061,100 +7202,11 @@ export const MobileView: React.FC<MobileViewProps> = ({
                 </div>
 
                 {/* Compact Kitchen Timer */}
-                <div
-                  className={`rounded-xl border px-3.5 py-2.5 space-y-2 text-xs ${
-                    timerDoneAlert
-                      ? 'bg-[#6EC494]/18 border-[#6EC494]/50'
-                      : 'bg-[#1D1620] border-[#F5EFF3]/10'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 font-medium text-[#CFC1CB]">
-                      <Clock className={`w-3.5 h-3.5 ${timerDoneAlert ? 'text-[#6EC494]' : 'text-[#DE6B9C]'}`} />
-                      {timerDoneAlert ? 'Timer abgelaufen!' : 'Küchen-Timer'}
-                    </span>
-                    <div className="flex items-center gap-1.5 tabular-nums">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setTimerDoneAlert(false);
-                          const next = Math.max(60, remainingTimerSec - 60);
-                          setTimerDurationSec(next);
-                          if (timerEndAtMs !== null) setTimerEndAtMs(Date.now() + next * 1000);
-                        }}
-                        aria-label="1 Minute weniger"
-                        className="min-w-[32px] min-h-[32px] rounded-md bg-[#241B28] border border-[#F5EFF3]/10 text-[#CFC1CB] inline-flex items-center justify-center"
-                      >
-                        <Minus className="w-3 h-3" />
-                      </button>
-                      <span className="font-semibold text-base text-[#F5EFF3] min-w-[54px] text-center">
-                        {formatTimerClock(remainingTimerSec)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setTimerDoneAlert(false);
-                          const next = Math.min(7200, remainingTimerSec + 60);
-                          setTimerDurationSec(next);
-                          if (timerEndAtMs !== null) setTimerEndAtMs(Date.now() + next * 1000);
-                        }}
-                        aria-label="1 Minute mehr"
-                        className="min-w-[32px] min-h-[32px] rounded-md bg-[#241B28] border border-[#F5EFF3]/10 text-[#CFC1CB] inline-flex items-center justify-center"
-                      >
-                        <Plus className="w-3 h-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setTimerDoneAlert(false);
-                          if (timerEndAtMs !== null) {
-                            setTimerDurationSec(remainingTimerSec);
-                            setTimerEndAtMs(null);
-                          } else {
-                            const startSec = remainingTimerSec > 0 ? remainingTimerSec : 600;
-                            setTimerDurationSec(startSec);
-                            setTimerNowMs(Date.now());
-                            setTimerEndAtMs(Date.now() + startSec * 1000);
-                          }
-                        }}
-                        aria-label={timerEndAtMs !== null ? 'Timer pausieren' : 'Timer starten'}
-                        className="min-w-[34px] min-h-[32px] rounded-md bg-[#6D214F] text-[#F5EFF3] inline-flex items-center justify-center"
-                      >
-                        {timerEndAtMs !== null ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setTimerEndAtMs(null);
-                          setTimerDurationSec(600);
-                          setTimerDoneAlert(false);
-                        }}
-                        aria-label="Timer zurücksetzen"
-                        className="min-w-[32px] min-h-[32px] rounded-md bg-[#241B28] border border-[#F5EFF3]/10 text-[#A896A3] inline-flex items-center justify-center"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    {[5, 10, 15, 25].map((mins) => (
-                      <button
-                        key={mins}
-                        type="button"
-                        onClick={() => {
-                          const sec = mins * 60;
-                          setTimerDoneAlert(false);
-                          setTimerDurationSec(sec);
-                          setTimerNowMs(Date.now());
-                          setTimerEndAtMs(Date.now() + sec * 1000);
-                        }}
-                        className="flex-1 py-1 rounded-md bg-[#241B28] border border-[#F5EFF3]/10 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] tabular-nums"
-                      >
-                        {mins} Min
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                <MobileKitchenTimer
+                  durationSec={timerDurationSec}
+                  endAtMs={timerEndAtMs}
+                  onSyncState={handleSyncTimerState}
+                />
 
                 <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
                   <span className="text-[#CFC1CB] font-medium">Portionen anpassen</span>

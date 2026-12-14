@@ -418,30 +418,45 @@ export const OffersTab: React.FC<OffersTabProps> = ({
     return Array.from(tokens);
   }, [shoppingList, inventoryItems]);
 
+  const matchedStoresByRawStore = useMemo(() => {
+    const cache = new Map<string, string[]>();
+    for (const o of offers) {
+      if (cache.has(o.store)) continue;
+      const hits: string[] = [];
+      for (const s of allSelectableStores) {
+        if (storeMatches(o.store, s)) hits.push(s);
+      }
+      cache.set(o.store, hits);
+    }
+    return cache;
+  }, [offers, allSelectableStores]);
+
   const totalStoreCounts = useMemo(() => {
     const map = new Map<string, number>();
     for (const o of offers) {
-      for (const s of allSelectableStores) {
-        if (storeMatches(o.store, s)) {
-          map.set(s, (map.get(s) ?? 0) + 1);
-        }
+      const hits = matchedStoresByRawStore.get(o.store);
+      if (!hits) continue;
+      for (const s of hits) {
+        map.set(s, (map.get(s) ?? 0) + 1);
       }
     }
     return map;
-  }, [offers, allSelectableStores]);
+  }, [offers, matchedStoresByRawStore]);
 
-  const excludedByRulesCount = useMemo(() => {
-    let count = 0;
+  const excludedOfferSet = useMemo(() => {
+    const set = new Set<string>();
     for (const o of offers) {
-      if (evaluateOfferExclusion(o, activeExclusions).excluded) count += 1;
+      if (evaluateOfferExclusion(o, activeExclusions).excluded) set.add(o.id);
     }
-    return count;
+    return set;
   }, [offers, activeExclusions]);
+
+  const excludedByRulesCount = excludedOfferSet.size;
 
   const visibleStoreCounts = useMemo(() => {
     const map = new Map<string, number>();
     for (const o of offers) {
-      if (!showExcludedTemporarily && evaluateOfferExclusion(o, activeExclusions).excluded) continue;
+      if (!showExcludedTemporarily && excludedOfferSet.has(o.id)) continue;
       if (activeSubTab === 'cooking' && o.offerCategory !== 'Kochen') continue;
       if (activeSubTab === 'snacks' && o.offerCategory !== 'Snacks & Getränke') continue;
       if (activeSubTab === 'nonfood' && !isNonFoodOfferCategory(o.offerCategory)) continue;
@@ -451,22 +466,22 @@ export const OffersTab: React.FC<OffersTabProps> = ({
       }
       if (maxPriceEur > 0 && o.price > maxPriceEur) continue;
       if (minDiscountPct > 0 && computeDiscountPercent(o.price, o.originalPrice) < minDiscountPct) continue;
-      for (const s of allSelectableStores) {
-        if (storeMatches(o.store, s)) {
-          map.set(s, (map.get(s) ?? 0) + 1);
-        }
+      const hits = matchedStoresByRawStore.get(o.store);
+      if (!hits) continue;
+      for (const s of hits) {
+        map.set(s, (map.get(s) ?? 0) + 1);
       }
     }
     return map;
   }, [
     offers,
-    allSelectableStores,
+    matchedStoresByRawStore,
     activeSubTab,
     includeSnacks,
     includeNonFood,
     catFilter,
     showExcludedTemporarily,
-    activeExclusions,
+    excludedOfferSet,
     maxPriceEur,
     minDiscountPct,
   ]);

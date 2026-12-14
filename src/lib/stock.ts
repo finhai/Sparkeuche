@@ -254,8 +254,13 @@ export const DISCRETE_COUNT_UNITS = new Set<StockUnit>([
   'portion',
 ]);
 
-const SMALL_DOSE_CONDIMENT_RE =
-  /\b(?:sojasauce|sojasoße|teriyaki|ketchup|senf|mayo|mayonnaise|remoulade|sriracha|tabasco|worcester(?:shire)?|fischsauce|austernsoße|austernsauce|hoisin|sweet[\s-]*chili|chilisauce|bbq[\s-]*sauce|barbecue[\s-]*sauce|dressing|salatdressing|vinaigrette|balsamico|essig|reisessig|apfelessig|weißweinessig|rotweinessig|maggi|würze|sambal|harissa|gochujang|miso(?:paste)?|currypaste|pesto|wasabi|meerrettich|olivenöl|rapsöl|sonnenblumenöl|sesamöl|chiliöl|kokosöl|erdnussöl|leinöl|trüffelöl|bratöl|speiseöl|honig|ahornsirup|agavendicksaft|marmelade|konfitüre|erdnussbutter|erdnussmus|mandelmus|tahini|tahina|nutella|paprikapulver|kurkuma|zimt|currypulver|kreuzkümmel|cumin|oregano|thymian|rosmarin|chiliflocken|cayenne|muskat|knoblauchpulver|zwiebelpulver|gemüsebrühe|brühwürfel|brühe|backpulver|natron|vanille(?:extrakt|zucker)?|gewürz(?:mischung|salz)?|pfeffer(?:körner)?|meersalz|salz)\b/i;
+const PERISHABLE_SAUCE_OR_DIP_RE =
+  /(?:^|[\s(/\-])(?:bolognese|tomatensauce|tomatensoße|nudelsauce|nudelsoße|pastasauce|pastasoße|rahmsauce|rahmsoße|sahnesauce|sahnesoße|käsesauce|käsesoße|bratensauce|bratensoße|passata|tzatziki|zaziki|hummus|guacamole|kräuterbutter|fleischsalat)\b/i;
+
+const CONDIMENT_COMPOUND_RE =
+  /(?:[a-zäöüß-]*)(?:sojasauce|sojasoße|teriyaki(?:sauce|soße)?|ketchup|senf|mayo|mayonnaise|remoulade|sriracha|tabasco|worcester(?:shire)?(?:sauce|soße)?|fischsauce|fischsoße|austern(?:sauce|soße)|oyster[\s-]*sauce|hoisin(?:sauce|soße)?|sweet[\s-]*chili(?:sauce|soße)?|chilisauce|chilisoße|bbq[\s-]*(?:sauce|soße)|barbecue[\s-]*(?:sauce|soße)|knoblauch(?:sauce|soße)|currysauce|currysoße|grillsauce|grillsoße|steaksauce|steaksoße|würzsauce|würzsoße|salatdressing|dressing|vinaigrette|balsamico|essig|maggi|flüssigwürze|speisewürze|würzpaste|brühpaste|sambal|harissa|gochujang|miso(?:paste)?|currypaste|sardellenpaste|olivenpaste|tapenade|pesto|aioli|chutney|salsa|relish|kapern|wasabi|meerrettich|olivenöl|rapsöl|sonnenblumenöl|sesamöl|chiliöl|kokosöl|erdnussöl|leinöl|trüffelöl|bratöl|speiseöl|kräuteröl|knoblauchöl|honig|ahornsirup|agavendicksaft|marmelade|konfitüre|erdnussbutter|erdnussmus|mandelmus|tahini|tahina|nutella|paprikapulver|kurkuma|zimt|currypulver|kreuzkümmel|cumin|chiliflocken|cayenne|muskat|knoblauchpulver|zwiebelpulver|gemüsebrühe|hühnerbrühe|rinderbrühe|brühwürfel|brühe|gemüsefond|soßenbinder|saucenbinder|speisestärke|maisstärke|backpulver|natron|vanille(?:extrakt|zucker)?|gewürz(?:mischung|salz|pulver)?|hefeextrakt|pfeffer(?:körner)?|meersalz|salz|zitronensaft|limettensaft)\b/i;
+
+const SMALL_DOSE_CONDIMENT_RE = CONDIMENT_COMPOUND_RE;
 
 export function isSmallDoseCondiment(
   itemOrName:
@@ -270,19 +275,20 @@ export function isSmallDoseCondiment(
   const low = name.toLowerCase();
   const storageLocation = typeof itemOrName === 'string' ? undefined : itemOrName.storageLocation;
   if (!low.trim()) return false;
+  if (PERISHABLE_SAUCE_OR_DIP_RE.test(low)) return false;
   // Tomatenmark als Tube (200 g) wird meist teelöffel-/esslöffelweise genutzt; Dose (140 g) oft ganz.
   if (/\btomatenmark\b/.test(low) && !/\bdose\b/.test(low)) return true;
   if (SMALL_DOSE_CONDIMENT_RE.test(low)) return true;
-  if (/\böl\b/.test(low) && !/\b(?:fisch|sardinen|thunfisch|oliven)\s+in\s+öl\b/.test(low)) return true;
+  if (/\böl\b/.test(low) && !/\b(?:fisch|sardinen|thunfisch|oliven|tomaten|schafskäse|feta)\s+in\s+öl\b/.test(low)) return true;
   if (storageLocation === 'Gewürzregal') return true;
   return false;
 }
 
 const DRY_SHELF_STABLE_BOX_RE =
-  /\b(?:spaghetti|penne|fusilli|rigatoni|tagliatelle|farfalle|makkaroni|lasagneplatten|pasta|nudeln?|nudelbox|ramen|udon|soba|glasnudeln|reisnudeln|mie[-\s]?nudeln|basmati|jasminreis|risottoreis|reis|linsen|kichererbsen|trockenbohnen|erbsen|couscous|bulgur|quinoa|polenta|grieß|haferflocken|porridge|müsli|cornflakes|granola|mehl|weizenmehl|dinkelmehl|roggenmehl|kartoffelmehl|speisestärke|maisstärke|paniermehl|panko|zucker|puderzucker|brauner\s*zucker|backpulver|natron|trockenhefe|vanillezucker|kakao(?:pulver)?|kaffee(?:bohnen|pulver)?|espresso|tee|kräutertee|grüntee|schwarztee|matcha|nüsse|mandeln|cashews|walnüsse|erdnüsse|kerne|sonnenblumenkerne|kürbiskerne|sesam|chiasamen|leinsamen|kartoffelchips|chips|cracker|reiswaffeln|schokolade)\b/i;
+  /(?:[a-zäöüß-]*)(?:spaghetti|penne|fusilli|rigatoni|tagliatelle|farfalle|makkaroni|lasagneplatten|tortiglioni|orecchiette|orzo|kritharaki|pasta|nudeln?|nudelbox(?:en)?|nudelschachtel(?:n)?|ramen(?:[-\s]?box)?|udon|soba|glasnudeln?|reisnudeln?|mie[-\s]?nudeln?|eiernudeln?|bandnudeln?|fadennudeln?|suppennudeln?|bratnudeln?|wok[-\s]?nudeln?|yum\s*yum|buldak|nongshim|basmati(?:reis)?|jasminreis|risottoreis|sushireis|vollkornreis|naturreis|langkornreis|wildreis|reis|linsen|kichererbsen|trockenbohnen|couscous|bulgur|quinoa|polenta|grieß|haferflocken|porridge|müsli|cornflakes|granola|weizenmehl|dinkelmehl|roggenmehl|kartoffelmehl|mandelmehl|kokosmehl|mehl|speisestärke|maisstärke|paniermehl|panko|puderzucker|zucker|backpulver|natron|trockenhefe|vanillezucker|kakao(?:pulver)?|kaffee(?:bohnen|pulver)?|espresso|kräutertee|grüntee|schwarztee|matcha|tee|nüsse|mandeln|cashews|walnüsse|erdnüsse|sonnenblumenkerne|kürbiskerne|kerne|sesam|chiasamen|leinsamen|kartoffelchips|chips|cracker|knäckebrot|zwieback|grissini|croutons|reiswaffeln|schokolade)\b/i;
 
 const PERISHABLE_WET_OR_FRESH_RE =
-  /\b(?:frisch(?:e[rsn]?)?|kühlregal|spätzle|schupfnudeln|tortellini|tortelloni|ravioli|gnocchi|milchreis|joghurt|pudding|becher|salat|fertiggericht|dose|dosen|konserve|kokosmilch|passata|dosentomaten|tomatenmark\s*\(?\s*dose)\b/i;
+  /(?:^|[\s(/\-])(?:frisch(?:e[rsn]?)?|kühlregal|gekühlt|spätzle|schupfnudeln|tortellini|tortelloni|ravioli|maultaschen|gnocchi|milchreis\s*(?:becher|frisch|fertig|sahne|apfel|zimt)|joghurt|pudding|becher|salat|fertiggericht|dose|dosen|konserve|kokosmilch|passata|dosentomaten|tomatenmark\s*\(?\s*dose|in\s+sauce|in\s+soße|zubereitet|gekocht)\b/i;
 
 const FRESH_HERB_ONLY_RE = /\b(?:basilikum|koriander|petersilie|schnittlauch|dill|minze|rosmarin|thymian|oregano)\b/i;
 
@@ -295,13 +301,30 @@ export function isDryShelfStableFoodItem(
   item: Pick<InventoryItem, 'name' | 'category' | 'storageLocation' | 'amount' | 'stock' | 'notes'>
 ): boolean {
   if (item.stock?.isLeftover) return false;
-  if (item.category === 'Frisch & Gemüse' || item.category === 'Kühlung (Milch/Fleisch/Tofu)') {
-    return false;
-  }
   const text = `${item.name || ''} ${item.amount || ''} ${item.notes || ''}`.toLowerCase();
   if (!text.trim()) return false;
   if (PERISHABLE_WET_OR_FRESH_RE.test(text)) return false;
+
+  // Trockene Karton-/Nudelbox-/Pasta-Artikel bleiben auch dann haltbar, wenn ein Scanner sie versehentlich unter Kühlung/Frisch abgelegt hat
+  if (
+    item.category === 'Kühlung (Milch/Fleisch/Tofu)' &&
+    !/(?:nudelbox|spaghetti|penne|fusilli|pasta|reis|mehl|haferflocken|müsli|trocken)/i.test(text)
+  ) {
+    return false;
+  }
+  if (
+    item.category === 'Frisch & Gemüse' &&
+    !/(?:nudelbox|spaghetti|penne|fusilli|pasta|trocken|karton|box)/i.test(text)
+  ) {
+    return false;
+  }
+  if (/\berbsen\b/i.test(text) && !/\btrocken/i.test(text) && (item.category === 'Tiefkühl' || item.storageLocation === 'Gefrierfach')) {
+    return false;
+  }
   if (DRY_SHELF_STABLE_BOX_RE.test(text)) return true;
+  if (/\berbsen\b/i.test(text) && item.category === 'Trocken & Konserven' && !/\bdose\b/i.test(text)) {
+    return true;
+  }
 
   // Trockene Karton-/Beutel-Vorräte im Vorratsschrank ohne Konserven/Dosen-Verderb
   const pkg = detectContainerKind(item.name || '', false);
@@ -321,7 +344,7 @@ export function isDryShelfStableFoodItem(
  * Erkennt Artikel, die KEINE kritischen oder dringend zu rettenden Lebensmittel sind:
  * - Non-Food (Haushalt & Drogerie, Küche & Non-Food)
  * - Würzmittel, Saucen, Öle, Essig, Pasten, Gewürze, Honig/Aufstriche
- * - Trockene Kartons/Boxen/Tüten (Nudeln, Spaghetti, Penne, Reis, Mehl, Haferflocken, Kaffee/Tee, Snacks)
+ * - Trockene Kartons/Boxen/Tüten (Nudeln, Nudelbox, Spaghetti, Penne, Reis, Mehl, Haferflocken, Kaffee/Tee, Snacks)
  */
 export function isShelfStableNonCriticalItem(
   item: Pick<InventoryItem, 'name' | 'category' | 'storageLocation' | 'amount' | 'stock' | 'notes'>
@@ -333,24 +356,23 @@ export function isShelfStableNonCriticalItem(
   if (isDryShelfStableFoodItem(item)) return true;
 
   const text = `${item.name || ''} ${item.notes || ''}`.toLowerCase();
-  if (item.category === 'Frisch & Gemüse') {
-    return false;
-  }
-  if (
-    item.category === 'Kühlung (Milch/Fleisch/Tofu)' &&
-    !isSmallDoseCondiment(item)
-  ) {
-    return false;
-  }
-  if (FRESH_HERB_ONLY_RE.test(text) && item.storageLocation === 'Kühlschrank') {
+  const driedHerbOrSpice = /\b(?:getrocknet|gerebelt|gemahlen|pulver|gewürz|glas|streuer)\b/i.test(text);
+  if (FRESH_HERB_ONLY_RE.test(text) && !driedHerbOrSpice && (item.category === 'Frisch & Gemüse' || item.storageLocation === 'Kühlschrank')) {
     return false;
   }
   if (isSmallDoseCondiment(item)) {
     return true;
   }
+  if (item.category === 'Frisch & Gemüse') {
+    return false;
+  }
+  if (item.category === 'Kühlung (Milch/Fleisch/Tofu)') {
+    return false;
+  }
   if (
     item.category === 'Asia / Spezial' &&
-    /(?:sauce|soße|paste|öl|oil|essig|tube|flasche|glas|pulver|gewürz)/i.test(text)
+    /(?:sauce|soße|paste|öl|oil|essig|tube|flasche|glas|pulver|gewürz)/i.test(text) &&
+    !PERISHABLE_WET_OR_FRESH_RE.test(text)
   ) {
     return true;
   }
@@ -418,25 +440,28 @@ export function suggestShelfLifeAfterOpen(
     return detectedPkg === 'can' ? 2 : 3;
   }
   if (/frischkäse|quark|joghurt|skyr|ricotta|mascarpone|crème fraîche|hüttenkäse/.test(low)) return 5;
-  if (/passata|passierte tomaten|dosentomaten|tomatensauce|pesto/.test(low)) {
+  if (/(?:passata|passierte tomaten|dosentomaten|tomatensauce|tomatensoße|nudelsauce|nudelsoße|bolognese)/.test(low)) {
     return detectedPkg === 'jar' ? 5 : 4;
+  }
+  if (/pesto/.test(low)) {
+    return detectedPkg === 'jar' ? 14 : 7;
   }
   if (/tomatenmark/.test(low)) {
     return detectedPkg === 'can' || /\bdose\b/.test(low) ? 5 : 28;
   }
-  if (/sojasauce|sojasoße|teriyaki|essig|reisessig|olivenöl|rapsöl|sesamöl|chiliöl|sriracha/.test(low)) {
+  if (/(?:sojasauce|sojasoße|teriyaki|essig|balsamico|öl\b|olivenöl|rapsöl|sonnenblumenöl|sesamöl|chiliöl|kokosöl|sriracha|tabasco|worcester|maggi|flüssigwürze|zitronensaft|limettensaft)/.test(low)) {
     return 180;
   }
-  if (/erdnussbutter|erdnussmus|mandelmus|tahini|honig|marmelade|misopaste|gochujang|currypaste/.test(low)) {
+  if (/(?:erdnussbutter|erdnussmus|mandelmus|tahini|honig|marmelade|konfitüre|misopaste|gochujang|currypaste|würzpaste|sambal|harissa|hoisin|austernsoße|austernsauce|fischsauce|fischsoße|sweet[\s-]*chili|chilisauce|chilisoße|bbq|aioli|chutney)/.test(low)) {
     return 90;
   }
-  if (/senf|ketchup|mayo/.test(low)) return detectedPkg === 'tube' ? 75 : 60;
+  if (/(?:senf|ketchup|mayo|mayonnaise|remoulade)/.test(low)) return detectedPkg === 'tube' ? 75 : 60;
+  if (isSmallDoseCondiment({ name, category, storageLocation })) {
+    return 90;
+  }
   if (
-    /reis|pasta|spaghetti|penne|fusilli|rigatoni|tagliatelle|farfalle|makkaroni|nudeln?|nudelbox|ramen|udon|reisnudel|glasnudel|couscous|bulgur|quinoa|linse|mehl|haferflocken|müsli|cornflakes|panko|paniermehl|stärke|zucker|salz|gewürz|pulver|kaffee|espresso|tee/.test(
-      low
-    ) &&
-    category !== 'Kühlung (Milch/Fleisch/Tofu)' &&
-    category !== 'Frisch & Gemüse' &&
+    !PERISHABLE_WET_OR_FRESH_RE.test(low) &&
+    DRY_SHELF_STABLE_BOX_RE.test(low) &&
     detectedPkg !== 'can'
   ) {
     return 180;
@@ -791,14 +816,45 @@ export function syncItemWithStock(item: InventoryItem, rawStock: ItemStock, refI
     nextAmount = packLabel || normalizeAmountWithFillTag(item.amount, '');
   }
 
-  const { effectiveExpiry } = getEarliestEffectiveExpiry(item, stock);
+  const isShelfStable = isShelfStableNonCriticalItem({ ...item, stock });
+  const suggestedAfterOpen = isShelfStable
+    ? suggestShelfLifeAfterOpen(item.name, item.category, undefined, item.storageLocation)
+    : 0;
+  const healedStock = isShelfStable
+    ? {
+        ...stock,
+        shelfLifeAfterOpenDays: Math.max(stock.shelfLifeAfterOpenDays ?? 0, suggestedAfterOpen),
+        openUnits:
+          stock.openUnits.length > 0 && (stock.shelfLifeAfterOpenDays ?? 0) < 21
+            ? stock.openUnits.map((ou) => {
+                const baseIso = ou.openedAt && ou.openedAt.length >= 10 ? ou.openedAt.slice(0, 10) : refIso.slice(0, 10);
+                const healedExp = computeExpiresAt(
+                  suggestedAfterOpen,
+                  new Date(`${baseIso}T12:00:00Z`)
+                );
+                if (!ou.expiresAt || ou.expiresAt < healedExp) {
+                  return {
+                    ...ou,
+                    expiresAt:
+                      item.expiresAt && item.expiresAt >= healedExp
+                        ? healedExp
+                        : item.expiresAt && ou.expiresAt && item.expiresAt > ou.expiresAt
+                          ? item.expiresAt
+                          : healedExp,
+                  };
+                }
+                return ou;
+              })
+            : stock.openUnits,
+      }
+    : stock;
+
+  const { effectiveExpiry } = getEarliestEffectiveExpiry(item, healedStock);
   const rawStatus = statusFromExpiry(effectiveExpiry, refIso);
-  const nextStatus = isShelfStableNonCriticalItem({ ...item, stock })
-    ? 'Vorrat (haltbar)'
-    : rawStatus;
+  const nextStatus = isShelfStable ? 'Vorrat (haltbar)' : rawStatus;
   return {
     ...item,
-    stock,
+    stock: healedStock,
     quantity: Math.round(nextQty * 100) / 100,
     amount: nextAmount,
     status: nextStatus,

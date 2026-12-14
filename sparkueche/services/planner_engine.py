@@ -15,6 +15,7 @@ from config import (
     get_server_llm_profile,
 )
 from db import preferences_repo
+from db.inventory_repo import is_shelf_stable_non_critical_item
 
 DEFAULT_CONTAINERS: list[dict[str, Any]] = [
     {
@@ -318,9 +319,17 @@ def build_compact_rolling_meal_prompt(
         "Tage mit KEIN KOCHEN erhalten estimated_cost_eur=0, used_from_pantry=[], buy_items=[]."
     )
 
-    # Sort inventory: urgent first, then soon, then earliest expiry
+    # Sort inventory: urgent first (excluding non-critical condiments & dry pasta boxes), then soon, then earliest expiry
     def _inv_rank(it: dict[str, Any]) -> tuple[int, str]:
-        st = str(it.get("status") or "")
+        non_crit = is_shelf_stable_non_critical_item(
+            str(it.get("name") or ""),
+            category=str(it.get("category") or ""),
+            storage_location=str(it.get("storage_location") or ""),
+            amount=str(it.get("amount") or ""),
+            stock=it.get("stock_json"),
+            notes=str(it.get("notes") or ""),
+        )
+        st = "" if non_crit else str(it.get("status") or "")
         urg = 0 if "Kritisch" in st else (1 if "Bald" in st else 2)
         return (urg, str(it.get("expires_at") or "9999-12-31"))
 
@@ -500,9 +509,17 @@ def _match_pantry_ingredient(ing_name: str, inv_items: list[dict[str, Any]]) -> 
         if not iname:
             continue
         if needle in iname or iname in needle:
+            non_crit = is_shelf_stable_non_critical_item(
+                str(item.get("name") or ""),
+                category=str(item.get("category") or ""),
+                storage_location=str(item.get("storage_location") or ""),
+                amount=str(item.get("amount") or ""),
+                stock=item.get("stock_json"),
+                notes=str(item.get("notes") or ""),
+            )
             if best is None:
                 best = item
-            elif "Kritisch" in str(item.get("status") or ""):
+            elif not non_crit and "Kritisch" in str(item.get("status") or ""):
                 return item
     return best
 
@@ -638,7 +655,15 @@ def generate_deterministic_meal_plan(
                 p_match = _match_pantry_ingredient(ing, inventory)
                 if p_match:
                     pantry_hits.append(str(p_match.get("name") or ing))
-                    status = str(p_match.get("status") or "")
+                    non_crit = is_shelf_stable_non_critical_item(
+                        str(p_match.get("name") or ""),
+                        category=str(p_match.get("category") or ""),
+                        storage_location=str(p_match.get("storage_location") or ""),
+                        amount=str(p_match.get("amount") or ""),
+                        stock=p_match.get("stock_json"),
+                        notes=str(p_match.get("notes") or ""),
+                    )
+                    status = "" if non_crit else str(p_match.get("status") or "")
                     if "Kritisch" in status:
                         urgent_bonus += 20.0
                     elif "Bald" in status:

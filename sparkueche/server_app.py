@@ -3410,8 +3410,14 @@ async def api_meal_plan_generate(
 
 @app.put("/api/meal-plan")
 def api_meal_plan_save(body: MealPlanSaveBody, user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
+    from server_helpers import sanitize_meal_slots
+
     uid = int(user["id"])
     structured = body.model_dump(exclude_none=True)
+    if isinstance(structured.get("days"), list):
+        for day_entry in structured["days"]:
+            if isinstance(day_entry, dict) and isinstance(day_entry.get("slots"), list):
+                day_entry["slots"] = sanitize_meal_slots(day_entry["slots"])
     encoded = json.dumps(structured, ensure_ascii=False)
     if len(encoded.encode("utf-8")) > 524288:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Wochenplan ist zu groß zum Speichern.")
@@ -3871,9 +3877,14 @@ def api_calendar_token_rotate(user: dict[str, Any] = Depends(require_user)) -> d
 
 @app.get("/api/calendar/feed/{token}.ics")
 def api_calendar_feed_ics(token: str, request: Request) -> Response:
-    client_ip = resolve_client_ip(request)
-    if not _ICAL_LIMITER.allow(client_ip):
-        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Zu viele Kalender-Abrufe.")
+    client_ip = _client_ip(request)
+    allowed, retry_after = _ICAL_LIMITER.allow(client_ip)
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Zu viele Kalender-Abrufe.",
+            headers={"Retry-After": str(retry_after)},
+        )
     uid = calendar_repo.resolve_user_id_by_feed_token(token)
     if uid is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Kalender-Link ungültig.")

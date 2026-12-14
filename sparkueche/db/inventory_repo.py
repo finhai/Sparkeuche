@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import date, timedelta
 from pathlib import Path
@@ -9,7 +10,11 @@ from typing import Any
 
 from config import FILL_LEVEL_TAGS, URGENCY_STATUSES
 from db.connection import get_connection
-from services.ingredient_icons import is_non_food_lighting_or_hardware, sanitize_product_name
+from services.ingredient_icons import (
+    detect_container_kind,
+    is_non_food_lighting_or_hardware,
+    sanitize_product_name,
+)
 from services.offers.base import repair_inventory_category
 
 _FILL_TAG_PATTERN = re.compile(
@@ -176,12 +181,282 @@ def format_expiry_badge(expires_at: str, *, today: date | None = None) -> str:
     return f"📅 {exp.isoformat()} ({diff} T.)"
 
 
+_PERISHABLE_SAUCE_OR_DIP_RE = re.compile(
+    r"(?:^|[\s(/\-])(?:bolognese|tomatensauce|tomatensoße|nudelsauce|nudelsoße|pastasauce|pastasoße|"
+    r"rahmsauce|rahmsoße|sahnesauce|sahnesoße|käsesauce|käsesoße|bratensauce|bratensoße|passata|"
+    r"tzatziki|zaziki|hummus|guacamole|kräuterbutter|fleischsalat)\b",
+    re.IGNORECASE,
+)
+
+_CONDIMENT_COMPOUND_RE = re.compile(
+    r"(?:[a-zäöüß-]*)(?:sojasauce|sojasoße|teriyaki(?:sauce|soße)?|ketchup|senf|mayo|mayonnaise|remoulade|"
+    r"sriracha|tabasco|worcester(?:shire)?(?:sauce|soße)?|fischsauce|fischsoße|austern(?:sauce|soße)|"
+    r"oyster[\s-]*sauce|hoisin(?:sauce|soße)?|sweet[\s-]*chili(?:sauce|soße)?|chilisauce|chilisoße|"
+    r"bbq[\s-]*(?:sauce|soße)|barbecue[\s-]*(?:sauce|soße)|knoblauch(?:sauce|soße)|currysauce|currysoße|"
+    r"grillsauce|grillsoße|steaksauce|steaksoße|würzsauce|würzsoße|salatdressing|dressing|vinaigrette|"
+    r"balsamico|essig|maggi|flüssigwürze|speisewürze|würzpaste|brühpaste|sambal|harissa|gochujang|"
+    r"miso(?:paste)?|currypaste|sardellenpaste|olivenpaste|tapenade|pesto|aioli|chutney|salsa|relish|"
+    r"kapern|wasabi|meerrettich|olivenöl|rapsöl|sonnenblumenöl|sesamöl|chiliöl|kokosöl|erdnussöl|leinöl|"
+    r"trüffelöl|bratöl|speiseöl|kräuteröl|knoblauchöl|honig|ahornsirup|agavendicksaft|marmelade|konfitüre|"
+    r"erdnussbutter|erdnussmus|mandelmus|tahini|tahina|nutella|paprikapulver|kurkuma|zimt|currypulver|"
+    r"kreuzkümmel|cumin|chiliflocken|cayenne|muskat|knoblauchpulver|zwiebelpulver|gemüsebrühe|"
+    r"hühnerbrühe|rinderbrühe|brühwürfel|brühe|gemüsefond|soßenbinder|saucenbinder|speisestärke|"
+    r"maisstärke|backpulver|natron|vanille(?:extrakt|zucker)?|gewürz(?:mischung|salz|pulver)?|hefeextrakt|"
+    r"pfeffer(?:körner)?|meersalz|salz|zitronensaft|limettensaft)\b",
+    re.IGNORECASE,
+)
+
+_DRY_SHELF_STABLE_BOX_RE = re.compile(
+    r"(?:[a-zäöüß-]*)(?:spaghetti|penne|fusilli|rigatoni|tagliatelle|farfalle|makkaroni|lasagneplatten|"
+    r"tortiglioni|orecchiette|orzo|kritharaki|pasta|nudeln?|nudelbox(?:en)?|nudelschachtel(?:n)?|"
+    r"ramen(?:[-\s]?box)?|udon|soba|glasnudeln?|reisnudeln?|mie[-\s]?nudeln?|eiernudeln?|bandnudeln?|"
+    r"fadennudeln?|suppennudeln?|bratnudeln?|wok[-\s]?nudeln?|yum\s*yum|buldak|nongshim|basmati(?:reis)?|"
+    r"jasminreis|risottoreis|sushireis|vollkornreis|naturreis|langkornreis|wildreis|reis|linsen|"
+    r"kichererbsen|trockenbohnen|couscous|bulgur|quinoa|polenta|grieß|haferflocken|porridge|müsli|"
+    r"cornflakes|granola|weizenmehl|dinkelmehl|roggenmehl|kartoffelmehl|mandelmehl|kokosmehl|mehl|"
+    r"speisestärke|maisstärke|paniermehl|panko|puderzucker|zucker|backpulver|natron|trockenhefe|"
+    r"vanillezucker|kakao(?:pulver)?|kaffee(?:bohnen|pulver)?|espresso|kräutertee|grüntee|schwarztee|"
+    r"matcha|tee|nüsse|mandeln|cashews|walnüsse|erdnüsse|sonnenblumenkerne|kürbiskerne|kerne|sesam|"
+    r"chiasamen|leinsamen|kartoffelchips|chips|cracker|knäckebrot|zwieback|grissini|croutons|reiswaffeln|"
+    r"schokolade)\b",
+    re.IGNORECASE,
+)
+
+_PERISHABLE_WET_OR_FRESH_RE = re.compile(
+    r"(?:^|[\s(/\-])(?:frisch(?:e[rsn]?)?|kühlregal|gekühlt|spätzle|schupfnudeln|tortellini|tortelloni|"
+    r"ravioli|maultaschen|gnocchi|milchreis\s*(?:becher|frisch|fertig|sahne|apfel|zimt)|joghurt|pudding|"
+    r"becher|salat|fertiggericht|dose|dosen|konserve|kokosmilch|passata|dosentomaten|"
+    r"tomatenmark\s*\(?\s*dose|in\s+sauce|in\s+soße|zubereitet|gekocht)\b",
+    re.IGNORECASE,
+)
+
+_FRESH_HERB_ONLY_RE = re.compile(
+    r"\b(?:basilikum|koriander|petersilie|schnittlauch|dill|minze|rosmarin|thymian|oregano)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_stock_dict(stock: dict[str, Any] | str | None) -> dict[str, Any]:
+    if isinstance(stock, dict):
+        return stock
+    if isinstance(stock, str) and stock.strip():
+        try:
+            parsed = json.loads(stock)
+            if isinstance(parsed, dict):
+                return parsed
+        except ValueError:
+            pass
+    return {}
+
+
+def is_small_dose_condiment(
+    name: str,
+    *,
+    storage_location: str = "",
+) -> bool:
+    low = (name or "").lower()
+    if not low.strip():
+        return False
+    if _PERISHABLE_SAUCE_OR_DIP_RE.search(low):
+        return False
+    if re.search(r"\btomatenmark\b", low) and not re.search(r"\bdose\b", low):
+        return True
+    if _CONDIMENT_COMPOUND_RE.search(low):
+        return True
+    if re.search(r"\böl\b", low) and not re.search(
+        r"\b(?:fisch|sardinen|thunfisch|oliven|tomaten|schafskäse|feta)\s+in\s+öl\b",
+        low,
+    ):
+        return True
+    if (storage_location or "").strip() == "Gewürzregal":
+        return True
+    return False
+
+
+def is_dry_shelf_stable_food_item(
+    name: str,
+    *,
+    category: str = "",
+    storage_location: str = "",
+    amount: str = "",
+    stock: dict[str, Any] | str | None = None,
+    notes: str = "",
+) -> bool:
+    stock_dict = _extract_stock_dict(stock)
+    if stock_dict.get("isLeftover") or stock_dict.get("is_leftover"):
+        return False
+    text = f"{name or ''} {amount or ''} {notes or ''}".lower()
+    if not text.strip():
+        return False
+    if _PERISHABLE_WET_OR_FRESH_RE.search(text):
+        return False
+    cat = (category or "").strip()
+    if cat == "Kühlung (Milch/Fleisch/Tofu)" and not re.search(
+        r"(?:nudelbox|spaghetti|penne|fusilli|pasta|reis|mehl|haferflocken|müsli|trocken)",
+        text,
+        re.IGNORECASE,
+    ):
+        return False
+    if cat == "Frisch & Gemüse" and not re.search(
+        r"(?:nudelbox|spaghetti|penne|fusilli|pasta|trocken|karton|box)",
+        text,
+        re.IGNORECASE,
+    ):
+        return False
+    if (
+        re.search(r"\berbsen\b", text, re.IGNORECASE)
+        and not re.search(r"\btrocken", text, re.IGNORECASE)
+        and (cat == "Tiefkühl" or (storage_location or "").strip() == "Gefrierfach")
+    ):
+        return False
+    if _DRY_SHELF_STABLE_BOX_RE.search(text):
+        return True
+    if (
+        re.search(r"\berbsen\b", text, re.IGNORECASE)
+        and cat == "Trocken & Konserven"
+        and not re.search(r"\bdose\b", text, re.IGNORECASE)
+    ):
+        return True
+    pkg = detect_container_kind(name or "", apply_defaults=False)
+    if (
+        cat in ("Trocken & Konserven", "Asia / Spezial", "Snacks & Süßes")
+        and pkg in ("carton", "bag")
+        and not re.search(r"\b(?:brot|toast|brötchen|wrap|milch|drink|tomaten|sauce|soße|pesto)\b", text, re.IGNORECASE)
+    ):
+        return True
+    return False
+
+
+def is_shelf_stable_non_critical_item(
+    name: str,
+    *,
+    category: str = "",
+    storage_location: str = "",
+    amount: str = "",
+    stock: dict[str, Any] | str | None = None,
+    notes: str = "",
+) -> bool:
+    cat = (category or "").strip()
+    if cat in ("Haushalt & Drogerie", "Küche & Non-Food"):
+        return True
+    stock_dict = _extract_stock_dict(stock)
+    if stock_dict.get("isLeftover") or stock_dict.get("is_leftover"):
+        return False
+    if is_dry_shelf_stable_food_item(
+        name,
+        category=cat,
+        storage_location=storage_location,
+        amount=amount,
+        stock=stock_dict,
+        notes=notes,
+    ):
+        return True
+    text = f"{name or ''} {notes or ''}".lower()
+    dried_herb = bool(re.search(r"\b(?:getrocknet|gerebelt|gemahlen|pulver|gewürz|glas|streuer)\b", text))
+    if _FRESH_HERB_ONLY_RE.search(text) and not dried_herb and (
+        cat == "Frisch & Gemüse" or (storage_location or "").strip() == "Kühlschrank"
+    ):
+        return False
+    if is_small_dose_condiment(name, storage_location=storage_location):
+        return True
+    if cat in ("Frisch & Gemüse", "Kühlung (Milch/Fleisch/Tofu)"):
+        return False
+    if (
+        cat == "Asia / Spezial"
+        and re.search(r"(?:sauce|soße|paste|öl|oil|essig|tube|flasche|glas|pulver|gewürz)", text)
+        and not _PERISHABLE_WET_OR_FRESH_RE.search(text)
+    ):
+        return True
+    return False
+
+
+def suggest_shelf_life_after_open(
+    name: str,
+    *,
+    category: str = "",
+    storage_location: str = "",
+) -> int:
+    low = (name or "").lower()
+    detected_pkg = detect_container_kind(name or "", apply_defaults=True)
+    loc = (storage_location or "").strip()
+    cat = (category or "").strip()
+
+    if loc == "Gefrierfach" or detected_pkg == "frozen" or cat == "Tiefkühl":
+        return 60
+    if re.search(r"milch|haferdrink|hafermilch|sojamilch|mandelmilch|sahne|schmand|kokosmilch", low):
+        return 3 if detected_pkg == "can" else 4
+    if re.search(r"tofu|tempeh|seitan|hackfleisch|hähnchen|pute|fisch|lachs|thunfisch", low):
+        return 2 if detected_pkg == "can" else 3
+    if re.search(r"frischkäse|quark|joghurt|skyr|ricotta|mascarpone|crème fraîche|hüttenkäse", low):
+        return 5
+    if re.search(r"(?:passata|passierte tomaten|dosentomaten|tomatensauce|tomatensoße|nudelsauce|nudelsoße|bolognese)", low):
+        return 5 if detected_pkg == "jar" else 4
+    if "pesto" in low:
+        return 14 if detected_pkg == "jar" else 7
+    if "tomatenmark" in low:
+        return 5 if (detected_pkg == "can" or re.search(r"\bdose\b", low)) else 28
+    if re.search(
+        r"(?:sojasauce|sojasoße|teriyaki|essig|balsamico|öl\b|olivenöl|rapsöl|sonnenblumenöl|"
+        r"sesamöl|chiliöl|kokosöl|sriracha|tabasco|worcester|maggi|flüssigwürze|zitronensaft|limettensaft)",
+        low,
+    ):
+        return 180
+    if re.search(
+        r"(?:erdnussbutter|erdnussmus|mandelmus|tahini|honig|marmelade|konfitüre|misopaste|gochujang|"
+        r"currypaste|würzpaste|sambal|harissa|hoisin|austernsoße|austernsauce|fischsauce|fischsoße|"
+        r"sweet[\s-]*chili|chilisauce|chilisoße|bbq|aioli|chutney)",
+        low,
+    ):
+        return 90
+    if re.search(r"(?:senf|ketchup|mayo|mayonnaise|remoulade)", low):
+        return 75 if detected_pkg == "tube" else 60
+    if is_small_dose_condiment(name, storage_location=loc):
+        return 90
+    if not _PERISHABLE_WET_OR_FRESH_RE.search(low) and _DRY_SHELF_STABLE_BOX_RE.search(low) and detected_pkg != "can":
+        return 180
+    if re.search(r"brot|toast|brötchen|wrap", low):
+        return 4
+    if detected_pkg == "tube":
+        return 45
+    if detected_pkg == "can":
+        return 4
+    if detected_pkg == "carton":
+        if cat in ("Kühlung (Milch/Fleisch/Tofu)", "Frisch & Gemüse"):
+            return 4
+        if cat == "Getränke":
+            return 5
+        return 120
+    if detected_pkg == "bag":
+        if cat in ("Frisch & Gemüse", "Backwaren & Sonstiges"):
+            return 5
+        return 90
+    if detected_pkg == "jar":
+        return 14
+    if detected_pkg == "bottle":
+        return 7 if cat in ("Kühlung (Milch/Fleisch/Tofu)", "Getränke") else 90
+    if cat in ("Trocken & Konserven", "Snacks & Süßes"):
+        return 60
+    return 5
+
+
 def refresh_freshness_statuses(*, db_path: str | Path | None = None, today: date | None = None) -> int:
     updated = 0
     with get_connection(db_path) as conn:
-        rows = conn.execute("SELECT id, status, expires_at FROM inventory WHERE expires_at != ''").fetchall()
+        rows = conn.execute(
+            "SELECT id, name, amount, category, storage_location, stock_json, notes, status, expires_at FROM inventory WHERE expires_at != ''"
+        ).fetchall()
         for row in rows:
-            next_status = status_from_expiry(row["expires_at"], today=today)
+            if is_shelf_stable_non_critical_item(
+                str(row["name"] or ""),
+                category=str(row["category"] or ""),
+                storage_location=str(row["storage_location"] or ""),
+                amount=str(row["amount"] or ""),
+                stock=row["stock_json"],
+                notes=str(row["notes"] or ""),
+            ):
+                next_status: str | None = URGENCY_STATUSES[2]
+            else:
+                next_status = status_from_expiry(row["expires_at"], today=today)
             if next_status and next_status != row["status"]:
                 conn.execute("UPDATE inventory SET status = ? WHERE id = ?", (next_status, row["id"]))
                 updated += 1
@@ -227,7 +502,17 @@ def add_inventory_item(
         else normalize_amount_with_fill_tag(amount, fallback_name=clean_name)
     )
     exp = expires_at.strip() or compute_expires_at(shelf_life_days)
-    derived_status = status or status_from_expiry(exp) or URGENCY_STATUSES[2]
+    if is_shelf_stable_non_critical_item(
+        clean_name,
+        category=category,
+        storage_location=storage_location,
+        amount=clean_amount,
+        stock=clean_stock,
+        notes=notes,
+    ):
+        derived_status = URGENCY_STATUSES[2]
+    else:
+        derived_status = status or status_from_expiry(exp) or URGENCY_STATUSES[2]
     clean_price = round(max(0.0, float(price_eur)), 2) if price_eur is not None else None
     raw_digits = re.sub(r"[^0-9]", "", str(barcode or "").strip())
     clean_barcode = raw_digits if 8 <= len(raw_digits) <= 14 else ""
@@ -352,21 +637,45 @@ def mark_item_opened(
     item_id: int,
     *,
     user_id: int = 1,
-    open_shelf_life_days: int = 4,
+    open_shelf_life_days: int | None = None,
     db_path: str | Path | None = None,
 ) -> None:
     uid = int(user_id)
     iid = int(item_id)
     with get_connection(db_path) as conn:
-        row = conn.execute("SELECT amount, expires_at FROM inventory WHERE id = ? AND user_id = ?", (iid, uid)).fetchone()
+        row = conn.execute(
+            "SELECT name, amount, category, storage_location, stock_json, notes, expires_at FROM inventory WHERE id = ? AND user_id = ?",
+            (iid, uid),
+        ).fetchone()
         if not row:
             return
         cur_tag = extract_fill_tag(row["amount"])
         next_amount = normalize_amount_with_fill_tag(row["amount"], cur_tag if cur_tag and cur_tag != "voll" else "¾ voll")
-        short_exp = compute_expires_at(open_shelf_life_days)
-        cur_exp = row["expires_at"] or short_exp
-        next_exp = min(cur_exp, short_exp)
-        next_status = status_from_expiry(next_exp) or URGENCY_STATUSES[1]
+        effective_open_days = (
+            max(1, int(open_shelf_life_days))
+            if open_shelf_life_days is not None
+            else suggest_shelf_life_after_open(
+                str(row["name"] or ""),
+                category=str(row["category"] or ""),
+                storage_location=str(row["storage_location"] or ""),
+            )
+        )
+        short_exp = compute_expires_at(effective_open_days)
+        cur_exp = str(row["expires_at"] or "").strip() or short_exp
+        non_critical = is_shelf_stable_non_critical_item(
+            str(row["name"] or ""),
+            category=str(row["category"] or ""),
+            storage_location=str(row["storage_location"] or ""),
+            amount=next_amount,
+            stock=row["stock_json"],
+            notes=str(row["notes"] or ""),
+        )
+        if non_critical:
+            next_exp = max(cur_exp, short_exp) if cur_exp < compute_expires_at(14) else min(cur_exp, short_exp)
+            next_status = URGENCY_STATUSES[2]
+        else:
+            next_exp = min(cur_exp, short_exp)
+            next_status = status_from_expiry(next_exp) or URGENCY_STATUSES[1]
         conn.execute(
             "UPDATE inventory SET amount = ?, expires_at = ?, status = ? WHERE id = ? AND user_id = ?",
             (next_amount, next_exp, next_status, iid, uid),

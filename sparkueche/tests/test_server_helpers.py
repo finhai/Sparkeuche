@@ -1065,5 +1065,135 @@ def test_wikipedia_person_filter_and_studio_photo_serialization() -> None:
     assert "customImageDataUrl" not in traversal_row
 
 
+def test_slot_source_url_sanitization_and_shelf_stable_open_items(tmp_path) -> None:
+    from db import calendar_repo, inventory_repo
+    from db.connection import init_db
+    from services.expiry_notifier import build_expiry_digest
+    from services.ical_export import render_ics_feed
 
+    db_file = tmp_path / "hardening.db"
+    init_db(db_file, force=True)
 
+    # 1. Unsafe slot sourceUrl schemes are stripped from meal plans, calendar days, and iCal output
+    plan = serialize_meal_plan_row(
+        {
+            "structured": {
+                "days": [
+                    {
+                        "day": "Montag",
+                        "dateIso": "2026-12-14",
+                        "mealTitle": "Pasta",
+                        "slots": [
+                            {
+                                "id": "s1",
+                                "slotId": "dinner",
+                                "slotType": "dinner",
+                                "label": "Abendessen",
+                                "time": "18:30",
+                                "title": "Pasta",
+                                "sourceUrl": "javascript:alert(1)",
+                            },
+                            {
+                                "id": "s2",
+                                "slotId": "lunch",
+                                "slotType": "lunch",
+                                "label": "Mittagessen",
+                                "time": "12:30",
+                                "title": "Suppe",
+                                "sourceUrl": "https://example.com/suppe",
+                            },
+                        ],
+                    }
+                ]
+            }
+        },
+        week_key="2026-W51",
+    )
+    assert "sourceUrl" not in plan["days"][0]["slots"][0]
+    assert plan["days"][0]["slots"][1]["sourceUrl"] == "https://example.com/suppe"
+
+    saved_day = calendar_repo.upsert_calendar_day(
+        "2026-12-14",
+        {
+            "dayMode": "normal",
+            "mealSlots": [
+                {
+                    "id": "c1",
+                    "slotId": "dinner",
+                    "slotType": "dinner",
+                    "label": "Abendessen",
+                    "time": "18:30",
+                    "title": "Ramen",
+                    "sourceUrl": "data:text/html,<script>alert(1)</script>",
+                }
+            ],
+        },
+        db_path=db_file,
+    )
+    assert "sourceUrl" not in saved_day["mealSlots"][0]
+
+    ics_out = render_ics_feed(
+        [],
+        [],
+        meal_plan_days=[
+            {
+                "dateIso": "2026-12-14",
+                "servings": 2,
+                "slots": [
+                    {
+                        "slotId": "dinner",
+                        "label": "Abendessen",
+                        "time": "18:30",
+                        "title": "Test",
+                        "sourceUrl": "javascript:alert(1)",
+                    }
+                ],
+            }
+        ],
+    )
+    assert "javascript:" not in ics_out
+
+    # 2. Opened soy sauce & opened dry noodle box never become Kritisch or appear in expiry digest
+    soy_id = inventory_repo.add_inventory_item(
+        "Kikkoman Sojasauce",
+        amount="250 ml",
+        category="Asia / Spezial",
+        shelf_life_days=365,
+        db_path=db_file,
+    )
+    pasta_id = inventory_repo.add_inventory_item(
+        "Barilla Spaghetti Nudelbox",
+        amount="500 g",
+        category="Trocken & Konserven",
+        shelf_life_days=365,
+        db_path=db_file,
+    )
+    spinach_id = inventory_repo.add_inventory_item(
+        "Babyspinat",
+        amount="125 g",
+        category="Frisch & Gemüse",
+        shelf_life_days=1,
+        db_path=db_file,
+    )
+    inventory_repo.mark_item_opened(soy_id, db_path=db_file)
+    inventory_repo.mark_item_opened(pasta_id, db_path=db_file)
+    inventory_repo.refresh_freshness_statuses(db_path=db_file)
+
+    rows = {int(r["id"]): r for r in inventory_repo.list_inventory(db_path=db_file)}
+    assert "Vorrat" in rows[soy_id]["status"]
+    assert "Vorrat" in rows[pasta_id]["status"]
+    assert "Kritisch" in rows[spinach_id]["status"]
+
+    soy_ui = serialize_inventory_row(
+        {**rows[soy_id], "status": "🔴 Kritisch (1-2 Tage)"},
+        icon_key="sauce_bottle",
+        confined_image=False,
+        photo_verified=False,
+    )
+    assert soy_ui["status"] == "Vorrat (haltbar)"
+
+    digest = build_expiry_digest(db_path=db_file)
+    joined_digest = digest["message"]
+    assert "Babyspinat" in joined_digest
+    assert "Sojasauce" not in joined_digest
+    assert "Spaghetti" not in joined_digest

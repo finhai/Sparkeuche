@@ -2003,6 +2003,113 @@ test('skippedBuyKeys, offerOverrides, and reworkMealPlanAfterShoppingUpdate keep
   assert.equal(reworked.estimatedTotalEur, reworkedSum);
 });
 
+test('smartPlanner ignores open condiments and dry noodle boxes in urgent pantry rescue alerts', () => {
+  const todayIso = REFERENCE_TODAY_ISO;
+  const condimentItem: InventoryItem = {
+    id: 'sp-cond-1',
+    name: 'Kräuteressig',
+    category: 'Trocken & Konserven',
+    storageLocation: 'Vorratsschrank',
+    quantity: 1,
+    amount: '500 ml (½ voll)',
+    status: 'Kritisch (1-2 Tage)',
+    expiresAt: todayIso,
+    shelfLifeDays: 365,
+    iconKey: 'oil',
+    photoVerified: false,
+    addedAt: todayIso,
+  };
+  const openNoodleBox: InventoryItem = {
+    id: 'sp-noodle-1',
+    name: 'Asia-Nudelbox',
+    category: 'Trocken & Konserven',
+    storageLocation: 'Vorratsschrank',
+    quantity: 1,
+    amount: '250 g (½ voll)',
+    status: 'Kritisch (1-2 Tage)',
+    expiresAt: todayIso,
+    shelfLifeDays: 4,
+    iconKey: 'pasta',
+    photoVerified: false,
+    stock: {
+      packSize: 250,
+      packUnit: 'g',
+      sealedCount: 0,
+      openUnits: [
+        {
+          id: 'open-noodle-box',
+          fillPercent: 50,
+          remainingAmount: 125,
+          unit: 'g',
+          openedAt: todayIso,
+          expiresAt: todayIso,
+        },
+      ],
+      shelfLifeAfterOpenDays: 4,
+    },
+    addedAt: todayIso,
+  };
+  const urgentMushrooms: InventoryItem = {
+    id: 'sp-mushrooms',
+    name: 'Frische Champignons',
+    category: 'Frisch & Gemüse',
+    storageLocation: 'Kühlschrank',
+    quantity: 1,
+    amount: '250 g',
+    status: 'Kritisch (1-2 Tage)',
+    expiresAt: todayIso,
+    shelfLifeDays: 4,
+    iconKey: 'vegetable',
+    photoVerified: false,
+    addedAt: todayIso,
+  };
+
+  assert.equal(isLongLifeCondimentItem(condimentItem), true);
+  assert.equal(
+    isLongLifeCondimentItem({
+      ...condimentItem,
+      id: 'sp-oyster',
+      name: 'Austernsauce',
+      category: 'Asia / Spezial',
+    }),
+    true
+  );
+  assert.equal(
+    isLongLifeCondimentItem({
+      ...condimentItem,
+      id: 'sp-binder',
+      name: 'Soßenbinder',
+    }),
+    true
+  );
+  assert.equal(isLongLifeCondimentItem(urgentMushrooms), false);
+
+  const unscheduled = findUnscheduledUrgentPantryItems(
+    [condimentItem, openNoodleBox, urgentMushrooms],
+    []
+  );
+  assert.equal(unscheduled.some((i) => i.id === 'sp-mushrooms'), true);
+  assert.equal(unscheduled.some((i) => i.id === 'sp-cond-1'), false);
+  assert.equal(unscheduled.some((i) => i.id === 'sp-noodle-1'), false);
+
+  const initial = createInitialState();
+  const plan = generateGuidedMealPlan({
+    startDateIso: todayIso,
+    planDaysCount: 3,
+    planBudgetEur: 25,
+    calendarDays: [],
+    inventory: [condimentItem, openNoodleBox, urgentMushrooms],
+    offers: initial.offers,
+    preferences: initial.preferences,
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso,
+  });
+  const allDaysHaveMeals = plan.days.every((d) => d.mealTitle.length > 0);
+  assert.equal(allDaysHaveMeals, true);
+});
+
+
 
 
 

@@ -100,9 +100,12 @@ import {
   applyMultiServingConsumption,
   computeStockMetrics,
   consumeOneUnit,
+  isItemCriticalFood,
+  isShelfStableNonCriticalItem,
   openSealedPack,
   parsePackSpec,
   suggestShelfLifeAfterOpen,
+  suggestShelfLifeProfile,
   syncItemWithStock,
 } from './lib/stock';
 import {
@@ -1173,10 +1176,18 @@ export default function App() {
     setCatalogLocalPersistEnabled(allowHeavyLocalCaches);
   }, [hasRemoteBackend, lowDeviceStorage]);
 
-  // Persist local demo state in preview mode (debounced to keep typing/swiping responsive), and slim offline snapshot in server mode
+  // Persist local demo state in preview mode (debounced + idle-scheduled to keep UI responsive)
+  const localPersistDirtyRef = useRef(false);
+  const lastSyncSlicesRef = useRef<Partial<AppState> | null>(null);
+
   useEffect(() => {
     if (!serverMode) {
-      const writeLocal = () => {
+      localPersistDirtyRef.current = true;
+      let cancelled = false;
+      let idleHandle: number | null = null;
+      const flushLocal = () => {
+        if (cancelled || !localPersistDirtyRef.current) return;
+        localPersistDirtyRef.current = false;
         try {
           const latest = stateRef.current;
           const toStore =
@@ -1190,11 +1201,25 @@ export default function App() {
           // Ignore storage quota errors
         }
       };
-      const timer = window.setTimeout(writeLocal, 280);
-      window.addEventListener('pagehide', writeLocal);
+      const timer = window.setTimeout(() => {
+        if (cancelled) return;
+        const win = window as Window & {
+          requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+          cancelIdleCallback?: (id: number) => void;
+        };
+        if (typeof win.requestIdleCallback === 'function') {
+          idleHandle = win.requestIdleCallback(flushLocal, { timeout: 1200 });
+        } else {
+          flushLocal();
+        }
+      }, 650);
       return () => {
+        cancelled = true;
         window.clearTimeout(timer);
-        window.removeEventListener('pagehide', writeLocal);
+        if (idleHandle !== null) {
+          const win = window as Window & { cancelIdleCallback?: (id: number) => void };
+          win.cancelIdleCallback?.(idleHandle);
+        }
       };
     }
     if (!currentUser && !offlineFallbackMode) return;
@@ -1205,7 +1230,7 @@ export default function App() {
         { lowDeviceStorage }
       );
       setLastSnapshotAt(savedAt);
-    }, 350);
+    }, 650);
     return () => window.clearTimeout(timer);
   }, [
     serverMode,
@@ -1217,6 +1242,28 @@ export default function App() {
     lowDeviceStorage,
     state,
   ]);
+
+  useEffect(() => {
+    if (serverMode) return;
+    const handlePageHide = () => {
+      if (!localPersistDirtyRef.current) return;
+      localPersistDirtyRef.current = false;
+      try {
+        const latest = stateRef.current;
+        const toStore =
+          firebaseUser && syncGroupId && lowDeviceStorage
+            ? compactStateForDeviceCache(latest, { serverSlim: true })
+            : lowDeviceStorage
+              ? compactStateForDeviceCache(latest, { serverSlim: false })
+              : latest;
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(toStore));
+      } catch {
+        // Ignore storage quota errors
+      }
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    return () => window.removeEventListener('pagehide', handlePageHide);
+  }, [serverMode, firebaseUser, syncGroupId, lowDeviceStorage]);
 
   const applyRemoteHouseholdInit = useCallback(
     (res: EnsureHouseholdResult) => {
@@ -1398,12 +1445,61 @@ export default function App() {
     [localDevice]
   );
 
-  // Debounced push of state changes to linked household devices
+  // Debounced push of state changes to linked household devices (with O(1) slice-reference precheck)
   useEffect(() => {
     if (serverMode || !firebaseUser || !syncGroupId || applyingRemoteRef.current) return;
+    const prevSlices = lastSyncSlicesRef.current;
+    const hasSliceChange =
+      !prevSlices ||
+      prevSlices.inventoryView !== state.inventoryView ||
+      prevSlices.inventory !== state.inventory ||
+      prevSlices.inbox !== state.inbox ||
+      prevSlices.offers !== state.offers ||
+      prevSlices.mealPlan !== state.mealPlan ||
+      prevSlices.plannedRecipes !== state.plannedRecipes ||
+      prevSlices.shoppingList !== state.shoppingList ||
+      prevSlices.expenses !== state.expenses ||
+      prevSlices.budgetLimits !== state.budgetLimits ||
+      prevSlices.receipts !== state.receipts ||
+      prevSlices.excludedRules !== state.excludedRules ||
+      prevSlices.preferences !== state.preferences ||
+      prevSlices.equipment !== state.equipment ||
+      prevSlices.tasteMemory !== state.tasteMemory ||
+      prevSlices.preferenceSuggestions !== state.preferenceSuggestions ||
+      prevSlices.calendarDays !== state.calendarDays ||
+      prevSlices.cookedComponents !== state.cookedComponents ||
+      prevSlices.appliances !== state.appliances ||
+      prevSlices.customStores !== state.customStores ||
+      prevSlices.savingsLog !== state.savingsLog ||
+      prevSlices.stapleRules !== state.stapleRules;
+    if (!hasSliceChange) return;
+
     const timer = window.setTimeout(() => {
       if (applyingRemoteRef.current) return;
       const latest = stateRef.current;
+      lastSyncSlicesRef.current = {
+        inventoryView: latest.inventoryView,
+        inventory: latest.inventory,
+        inbox: latest.inbox,
+        offers: latest.offers,
+        mealPlan: latest.mealPlan,
+        plannedRecipes: latest.plannedRecipes,
+        shoppingList: latest.shoppingList,
+        expenses: latest.expenses,
+        budgetLimits: latest.budgetLimits,
+        receipts: latest.receipts,
+        excludedRules: latest.excludedRules,
+        preferences: latest.preferences,
+        equipment: latest.equipment,
+        tasteMemory: latest.tasteMemory,
+        preferenceSuggestions: latest.preferenceSuggestions,
+        calendarDays: latest.calendarDays,
+        cookedComponents: latest.cookedComponents,
+        appliances: latest.appliances,
+        customStores: latest.customStores,
+        savingsLog: latest.savingsLog,
+        stapleRules: latest.stapleRules,
+      };
       const latestJson = JSON.stringify(sanitizeStateForFirestore(latest));
       if (latestJson === lastPushedJsonRef.current) return;
       lastPushedJsonRef.current = latestJson;
@@ -1415,7 +1511,7 @@ export default function App() {
         .finally(() => {
           setCloudSyncing(false);
         });
-    }, 1400);
+    }, 1600);
     return () => window.clearTimeout(timer);
   }, [state, serverMode, firebaseUser, syncGroupId, syncGroupName, tryPushGroupState]);
 
@@ -1747,20 +1843,23 @@ export default function App() {
         if (!target) continue;
         removedIds.add(id);
         if (action === 'have') {
-          const expiresAt = computeExpiresAt(14, new Date(`${todayIso}T12:00:00Z`));
-          addedInventory.push({
-            id: `inv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            name: target.item,
-            quantity: 1,
-            amount: '',
-            category: target.category,
-            status: statusFromExpiry(expiresAt, todayIso),
-            shelfLifeDays: 14,
-            expiresAt,
-            iconKey: resolveIngredientIconKey(target.item),
-            photoVerified: detectKnownBrands(target.item).length === 0,
-            addedAt: todayIso,
-          });
+          const profile = suggestShelfLifeProfile(target.item, target.category);
+          const expiresAt = computeExpiresAt(profile.shelfLifeDays, new Date(`${todayIso}T12:00:00Z`));
+          addedInventory.push(
+            repairInventoryItem({
+              id: `inv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              name: target.item,
+              quantity: 1,
+              amount: '',
+              category: target.category,
+              status: statusFromExpiry(expiresAt, todayIso),
+              shelfLifeDays: profile.shelfLifeDays,
+              expiresAt,
+              iconKey: resolveIngredientIconKey(target.item),
+              photoVerified: detectKnownBrands(target.item).length === 0,
+              addedAt: todayIso,
+            })
+          );
         } else if (action === 'exclude') {
           const exclName = (target.baseItem || target.item).trim();
           if (exclName) {
@@ -1933,8 +2032,15 @@ export default function App() {
           addedAt: todayIso,
         });
         if (it.isOpened) {
-          const afterOpenDays =
-            prev.preferences.defaultOpenShelfLifeDays ?? suggestShelfLifeAfterOpen(baseItem.name, baseItem.category);
+          const suggestedAfterOpen = suggestShelfLifeAfterOpen(
+            baseItem.name,
+            baseItem.category,
+            undefined,
+            baseItem.storageLocation
+          );
+          const afterOpenDays = isShelfStableNonCriticalItem(baseItem)
+            ? suggestedAfterOpen
+            : (prev.preferences.defaultOpenShelfLifeDays ?? suggestedAfterOpen);
           const openExpCandidate = computeExpiresAt(afterOpenDays, new Date(`${todayIso}T12:00:00Z`));
           const openExp = openExpCandidate < exp ? openExpCandidate : exp;
           const sealedCount = Math.max(0, Math.floor(qty) - 1);
@@ -2767,10 +2873,13 @@ export default function App() {
       prev.map((it) => {
         if (it.id !== targetId) return it;
         const m = computeStockMetrics(it);
+        const suggestedOpen = suggestShelfLifeAfterOpen(it.name, it.category, undefined, it.storageLocation);
+        const afterOpenDays = isShelfStableNonCriticalItem(it)
+          ? Math.max(m.stock.shelfLifeAfterOpenDays ?? 0, suggestedOpen)
+          : (m.stock.shelfLifeAfterOpenDays ?? (suggestedOpen || 4));
         return openSealedPack(it, todayIso, {
           initialFillPercent: m.sealedCount > 0 ? 100 : undefined,
-          shelfLifeAfterOpenDays:
-            m.stock.shelfLifeAfterOpenDays ?? (suggestShelfLifeAfterOpen(it.name, it.category) || 4),
+          shelfLifeAfterOpenDays: afterOpenDays,
         });
       })
     );
@@ -3725,7 +3834,7 @@ export default function App() {
           item: item.name,
           store: item.store,
           category: item.category,
-          priority: item.status === 'Kritisch (1-2 Tage)' ? 'hoch' : 'normal',
+          priority: isItemCriticalFood(item) ? 'hoch' : 'normal',
           note: 'Aus Vorrat nachkaufen',
         });
       }}
@@ -4610,21 +4719,22 @@ export default function App() {
         needsPlanRework = true;
         haveCount += 1;
         nextSkippedSet.delete(key);
-        const expiresAt = computeExpiresAt(14, new Date(`${todayIso}T12:00:00Z`));
         const itemLabel = entry.productLabel || entry.name;
-        const newInv: InventoryItem = {
+        const profile = suggestShelfLifeProfile(itemLabel, 'Trocken & Konserven');
+        const expiresAt = computeExpiresAt(profile.shelfLifeDays, new Date(`${todayIso}T12:00:00Z`));
+        const newInv: InventoryItem = repairInventoryItem({
           id: `inv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           name: itemLabel,
           quantity: 1,
           amount: '',
           category: 'Trocken & Konserven',
           status: statusFromExpiry(expiresAt, todayIso),
-          shelfLifeDays: 14,
+          shelfLifeDays: profile.shelfLifeDays,
           expiresAt,
           iconKey: resolveIngredientIconKey(itemLabel),
           photoVerified: detectKnownBrands(itemLabel).length === 0,
           addedAt: todayIso,
-        };
+        });
         addedInventoryItems.push(newInv);
         nextInventory = [newInv, ...nextInventory];
         nextShoppingList = nextShoppingList.filter(
@@ -5622,7 +5732,7 @@ export default function App() {
           item: item.name,
           store: item.store,
           category: item.category,
-          priority: item.status === 'Kritisch (1-2 Tage)' ? 'hoch' : 'normal',
+          priority: isItemCriticalFood(item) ? 'hoch' : 'normal',
           note: 'Nachkaufen',
         });
       }}

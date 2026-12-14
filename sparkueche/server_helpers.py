@@ -280,6 +280,24 @@ def _safe_http_url(raw: str) -> str:
     return ""
 
 
+def sanitize_meal_slots(raw_slots: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_slots, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for slot in raw_slots[:12]:
+        if not isinstance(slot, dict):
+            continue
+        cleaned = dict(slot)
+        if "sourceUrl" in cleaned:
+            safe_url = _safe_http_url(str(cleaned.get("sourceUrl") or ""))
+            if safe_url:
+                cleaned["sourceUrl"] = safe_url
+            else:
+                cleaned.pop("sourceUrl", None)
+        out.append(cleaned)
+    return out
+
+
 STORAGE_LOCATIONS: frozenset[str] = frozenset(
     {
         "Kühlschrank",
@@ -452,14 +470,32 @@ def serialize_inventory_row(
     confined_image: bool,
     photo_verified: bool,
 ) -> dict[str, Any]:
+    from db.inventory_repo import is_shelf_stable_non_critical_item
+
     raw_img = str(row.get("image_url") or "").strip()
+    stock = sanitize_item_stock(_safe_json_loads(row.get("stock_json"), {})) if row.get("stock_json") else None
+    location = sanitize_storage_location(row.get("storage_location"))
+    notes = str(row.get("notes") or "").strip()
+    name = str(row.get("name") or "")
+    amount = str(row.get("amount") or "")
+    category = inventory_category_safe(str(row.get("category") or ""))
+    status_ui = urgency_to_ui(str(row.get("status") or ""))
+    if is_shelf_stable_non_critical_item(
+        name,
+        category=category,
+        storage_location=location,
+        amount=amount,
+        stock=stock,
+        notes=notes,
+    ):
+        status_ui = "Vorrat (haltbar)"
     payload: dict[str, Any] = {
         "id": str(row["id"]),
-        "name": str(row.get("name") or ""),
+        "name": name,
         "quantity": round(float(row.get("quantity") or 1.0), 2),
-        "amount": str(row.get("amount") or ""),
-        "category": inventory_category_safe(str(row.get("category") or "")),
-        "status": urgency_to_ui(str(row.get("status") or "")),
+        "amount": amount,
+        "category": category,
+        "status": status_ui,
         "shelfLifeDays": int(row.get("shelf_life_days") or 14),
         "expiresAt": str(row.get("expires_at") or "")[:10],
         "iconKey": icon_key,
@@ -470,10 +506,8 @@ def serialize_inventory_row(
         payload["customImageDataUrl"] = f"/api/media?path={quote(raw_img, safe='/')}"
     elif raw_img.startswith("/product-photos/") and ".." not in raw_img and "?" not in raw_img:
         payload["customImageDataUrl"] = raw_img
-    stock = sanitize_item_stock(_safe_json_loads(row.get("stock_json"), {})) if row.get("stock_json") else None
     if stock is not None:
         payload["stock"] = stock
-    location = sanitize_storage_location(row.get("storage_location"))
     if location:
         payload["storageLocation"] = location
     store = str(row.get("store") or "").strip()
@@ -919,7 +953,7 @@ def serialize_meal_plan_row(row: dict[str, Any] | None, *, week_key: str, today:
             "buyItems": _split_csv(raw_day.get("buy_items") or raw_day.get("buyItems")),
         }
         if raw_slots is not None:
-            day_obj["slots"] = raw_slots
+            day_obj["slots"] = sanitize_meal_slots(raw_slots)
         if raw_day.get("totalCostEur") is not None:
             day_obj["totalCostEur"] = round(float(raw_day.get("totalCostEur") or 0.0), 2)
         if raw_day.get("locked"):

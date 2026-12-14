@@ -321,6 +321,20 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
         (r.preferredVariant ? matchesWithSynonyms(r.preferredVariant, itemName) : false)
     );
 
+  const stapleRuleByItemId = useMemo(() => {
+    const map = new Map<string, StapleRule>();
+    if (stapleRules.length === 0 || items.length === 0) return map;
+    for (const item of items) {
+      const hit = stapleRules.find(
+        (r) =>
+          matchesWithSynonyms(r.name, item.name) ||
+          (r.preferredVariant ? matchesWithSynonyms(r.preferredVariant, item.name) : false)
+      );
+      if (hit) map.set(item.id, hit);
+    }
+    return map;
+  }, [items, stapleRules]);
+
   const handleSaveItemAsFavoriteStaple = (item: InventoryItem) => {
     const existing = findMatchingStapleRule(item.name);
     if (existing && onUpdateStapleRules) {
@@ -2721,7 +2735,9 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                       </td>
                       <td className="py-2 px-3 text-xs tabular-nums">
                         {m.hasOpened && m.sealedCount > 0 ? (
-                          <span className="text-[#E4B45C]">{m.compactLabel}</span>
+                          <span className={isShelfStableNonCriticalItem(it) ? 'text-[#CFC1CB]' : 'text-[#E4B45C]'}>
+                            {m.compactLabel}
+                          </span>
                         ) : (
                           <input
                             type="text"
@@ -2770,7 +2786,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                             title="Als Stammartikel / Favorit regelmäßig vorrätig halten"
                             onClick={() => handleSaveItemAsFavoriteStaple(it)}
                             className={`p-1.5 ${
-                              findMatchingStapleRule(it.name)?.liked
+                              stapleRuleByItemId.get(it.id)?.liked
                                 ? 'text-[#F092BA]'
                                 : 'text-[#A896A3] hover:text-[#DE6B9C]'
                             }`}
@@ -2866,7 +2882,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
             const effStatus = getEffectiveUrgencyStatus(item);
             const shelfStable = isShelfStableNonCriticalItem(item);
             const exp = formatExpiryLabel(m.effectiveExpiry, todayIso);
-            const isOpenEarlier = Boolean(m.earliestOpenExpiry && m.earliestOpenExpiry < item.expiresAt);
+            const isOpenEarlier = Boolean(!shelfStable && m.earliestOpenExpiry && m.earliestOpenExpiry < item.expiresAt);
             const isEditing = editingId === item.id;
             const expColor = shelfStable
               ? 'text-[#A896A3]'
@@ -2916,7 +2932,15 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                         )}
                       </div>
                       <p className="mt-0.5 text-xs text-[#CFC1CB] tabular-nums truncate">
-                        <span className={m.hasOpened && vis.showStockBreakdown ? 'text-[#E4B45C]' : undefined}>
+                        <span
+                          className={
+                            m.hasOpened && vis.showStockBreakdown
+                              ? shelfStable
+                                ? 'text-[#CFC1CB]'
+                                : 'text-[#E4B45C]'
+                              : undefined
+                          }
+                        >
                           {vis.showStockBreakdown
                             ? m.compactLabel
                             : item.amount
@@ -3010,7 +3034,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                         aria-label={`${item.name} als regelmäßigen Vorrat merken`}
                         title="Als Stammartikel / Favorit regelmäßig vorrätig halten"
                         className={`w-8 h-8 rounded-lg border bg-[#241B28] inline-flex items-center justify-center ${
-                          findMatchingStapleRule(item.name)?.liked
+                          stapleRuleByItemId.get(item.id)?.liked
                             ? 'border-[#C94B82]/55 text-[#F092BA]'
                             : 'border-[#F5EFF3]/10 text-[#CFC1CB] hover:border-[#C94B82]/50 hover:text-[#DE6B9C]'
                         }`}

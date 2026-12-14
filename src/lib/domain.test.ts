@@ -50,14 +50,22 @@ import {
   consumeOpenUnit,
   deductFromStock,
   getEffectiveStock,
+  getEffectiveUrgencyStatus,
   getFillChipsForItem,
   getQuickDeductPresets,
   isDiscreteCountPack,
+  isDryShelfStableFoodItem,
+  isItemCriticalFood,
+  isItemUrgentOrCriticalFood,
+  isShelfStableNonCriticalItem,
   isSmallDoseCondiment,
   openPackAndDeduct,
   openSealedPack,
+  suggestShelfLifeAfterOpen,
   suggestShelfLifeProfile,
+  syncItemWithStock,
 } from './stock';
+import { buildExpiryAlertSummary } from './notifications';
 import type { InventoryItem } from './types';
 
 test('parseGermanFloat parses Euro amounts with commas and thousand separators', () => {
@@ -1441,4 +1449,222 @@ test('normalizeCanonicalOfferName and deduplicateOffersCheapestAcrossStores keep
   const colaOffers = deduped.filter((o) => o.product.toLowerCase().includes('coca-cola'));
   assert.equal(colaOffers.length, 2);
 });
+
+test('condiments and open dry noodle boxes are never classified as critical/urgent food and heal short open expiries', () => {
+  const todayIso = REFERENCE_TODAY_ISO;
+
+  // 1. German compound condiments stay shelf-stable even when stored in fridge or opened
+  const teriyaki: InventoryItem = {
+    id: 'cond-teriyaki',
+    name: 'Teriyakisauce',
+    category: 'Asia / Spezial',
+    storageLocation: 'Kühlschrank',
+    quantity: 1,
+    amount: '250 ml',
+    status: 'Kritisch (1-2 Tage)',
+    expiresAt: '2026-01-01',
+    shelfLifeDays: 180,
+    iconKey: 'sauce',
+    photoVerified: false,
+    addedAt: todayIso,
+  };
+  const chiliOil: InventoryItem = {
+    id: 'cond-chilioil',
+    name: 'Chiliöl',
+    category: 'Trocken & Konserven',
+    storageLocation: 'Vorratsschrank',
+    quantity: 1,
+    amount: '150 ml',
+    status: 'Bald (diese Woche)',
+    expiresAt: '2026-01-02',
+    shelfLifeDays: 180,
+    iconKey: 'oil',
+    photoVerified: false,
+    addedAt: todayIso,
+  };
+  const herbVinegar: InventoryItem = {
+    id: 'cond-vinegar',
+    name: 'Kräuteressig',
+    category: 'Trocken & Konserven',
+    storageLocation: 'Vorratsschrank',
+    quantity: 1,
+    amount: '500 ml (½ voll)',
+    status: 'Kritisch (1-2 Tage)',
+    expiresAt: '2026-01-01',
+    shelfLifeDays: 365,
+    iconKey: 'oil',
+    photoVerified: false,
+    addedAt: todayIso,
+  };
+  const sauceThickener: InventoryItem = {
+    id: 'cond-binder',
+    name: 'Soßenbinder dunkel',
+    category: 'Trocken & Konserven',
+    storageLocation: 'Gewürzregal',
+    quantity: 1,
+    amount: '250 g (offen)',
+    status: 'Kritisch (1-2 Tage)',
+    expiresAt: '2026-01-01',
+    shelfLifeDays: 365,
+    iconKey: 'flour',
+    photoVerified: false,
+    addedAt: todayIso,
+  };
+
+  for (const cond of [teriyaki, chiliOil, herbVinegar, sauceThickener]) {
+    assert.equal(isSmallDoseCondiment(cond), true, `${cond.name} should be small-dose condiment`);
+    assert.equal(isShelfStableNonCriticalItem(cond), true, `${cond.name} should be non-critical`);
+    assert.equal(getEffectiveUrgencyStatus(cond), 'Vorrat (haltbar)');
+    assert.equal(isItemCriticalFood(cond), false);
+    assert.equal(isItemUrgentOrCriticalFood(cond), false);
+    assert.ok(
+      suggestShelfLifeAfterOpen(cond.name, cond.category, undefined, cond.storageLocation) >= 60,
+      `${cond.name} open shelf life should be >= 60 days`
+    );
+  }
+
+  // Opening a condiment does not create a short critical status
+  const openedTeriyaki = openPackAndDeduct(teriyaki, todayIso, { initialFillPercent: 75 });
+  assert.ok(openedTeriyaki);
+  assert.equal(openedTeriyaki.status, 'Vorrat (haltbar)');
+  assert.equal(isItemCriticalFood(openedTeriyaki), false);
+  assert.ok((openedTeriyaki.stock?.shelfLifeAfterOpenDays ?? 0) >= 90);
+
+  // 2. Open dry noodle boxes / dry pasta stay non-critical even if accidentally placed in fridge/fresh
+  const noodleBox: InventoryItem = {
+    id: 'dry-noodle-box',
+    name: 'Asia-Nudelbox',
+    category: 'Frisch & Gemüse',
+    storageLocation: 'Vorratsschrank',
+    quantity: 1,
+    amount: '250 g (½ voll)',
+    status: 'Kritisch (1-2 Tage)',
+    expiresAt: '2026-01-01',
+    shelfLifeDays: 4,
+    iconKey: 'pasta',
+    photoVerified: false,
+    stock: {
+      packSize: 250,
+      packUnit: 'g',
+      sealedCount: 0,
+      openUnits: [
+        {
+          id: 'open-nb-1',
+          fillPercent: 50,
+          remainingAmount: 125,
+          unit: 'g',
+          openedAt: '2026-01-01',
+          expiresAt: '2026-01-03',
+        },
+      ],
+      shelfLifeAfterOpenDays: 4,
+    },
+    addedAt: todayIso,
+  };
+  const spaghetti: InventoryItem = {
+    id: 'dry-spaghetti',
+    name: 'Vollkornspaghetti',
+    category: 'Trocken & Konserven',
+    storageLocation: 'Vorratsschrank',
+    quantity: 1,
+    amount: '500 g (¾ voll)',
+    status: 'Bald (diese Woche)',
+    expiresAt: '2026-01-05',
+    shelfLifeDays: 270,
+    iconKey: 'pasta',
+    photoVerified: false,
+    addedAt: todayIso,
+  };
+  const eggNoodles: InventoryItem = {
+    id: 'dry-eiernudeln',
+    name: 'Eiernudeln',
+    category: 'Trocken & Konserven',
+    storageLocation: 'Vorratsschrank',
+    quantity: 1,
+    amount: '500 g',
+    status: 'Vorrat (haltbar)',
+    expiresAt: '2026-12-31',
+    shelfLifeDays: 270,
+    iconKey: 'pasta',
+    photoVerified: false,
+    addedAt: todayIso,
+  };
+
+  for (const dryItem of [noodleBox, spaghetti, eggNoodles]) {
+    assert.equal(isDryShelfStableFoodItem(dryItem), true, `${dryItem.name} should be dry shelf-stable`);
+    assert.equal(isShelfStableNonCriticalItem(dryItem), true, `${dryItem.name} should be non-critical`);
+    assert.equal(getEffectiveUrgencyStatus(dryItem), 'Vorrat (haltbar)');
+    assert.equal(isItemCriticalFood(dryItem), false);
+    assert.equal(isItemUrgentOrCriticalFood(dryItem), false);
+  }
+
+  // Repair & sync heal poisoned short open expiries and stale Kritisch status
+  const repairedBox = repairInventoryItem(noodleBox);
+  assert.equal(repairedBox.status, 'Vorrat (haltbar)');
+  assert.ok((repairedBox.stock?.shelfLifeAfterOpenDays ?? 0) >= 90);
+  assert.ok((repairedBox.stock?.openUnits[0]?.expiresAt ?? '') > '2026-02-01');
+
+  const syncedBox = syncItemWithStock(noodleBox, noodleBox.stock!, todayIso);
+  assert.equal(syncedBox.status, 'Vorrat (haltbar)');
+  assert.ok((syncedBox.stock?.shelfLifeAfterOpenDays ?? 0) >= 90);
+
+  // 3. Truly perishable fresh items stay critical/perishable
+  const freshTortellini: InventoryItem = {
+    id: 'fresh-tortellini',
+    name: 'Frische Tortellini',
+    category: 'Kühlung (Milch/Fleisch/Tofu)',
+    storageLocation: 'Kühlschrank',
+    quantity: 1,
+    amount: '250 g (½ voll)',
+    status: 'Kritisch (1-2 Tage)',
+    expiresAt: todayIso,
+    shelfLifeDays: 7,
+    iconKey: 'pasta',
+    photoVerified: false,
+    addedAt: todayIso,
+  };
+  const passata: InventoryItem = {
+    id: 'wet-passata',
+    name: 'Passata',
+    category: 'Trocken & Konserven',
+    storageLocation: 'Kühlschrank',
+    quantity: 1,
+    amount: '500 ml (½ voll)',
+    status: 'Kritisch (1-2 Tage)',
+    expiresAt: todayIso,
+    shelfLifeDays: 5,
+    iconKey: 'tomato_can',
+    photoVerified: false,
+    addedAt: todayIso,
+  };
+  const herbButter: InventoryItem = {
+    id: 'fresh-herb-butter',
+    name: 'Kräuterbutter',
+    category: 'Kühlung (Milch/Fleisch/Tofu)',
+    storageLocation: 'Kühlschrank',
+    quantity: 1,
+    amount: '125 g',
+    status: 'Kritisch (1-2 Tage)',
+    expiresAt: todayIso,
+    shelfLifeDays: 14,
+    iconKey: 'butter',
+    photoVerified: false,
+    addedAt: todayIso,
+  };
+
+  for (const freshItem of [freshTortellini, passata, herbButter]) {
+    assert.equal(isShelfStableNonCriticalItem(freshItem), false, `${freshItem.name} must stay perishable`);
+    assert.equal(isItemCriticalFood(freshItem), true, `${freshItem.name} must stay critical`);
+  }
+
+  // Expiry alert summary excludes condiments & dry open noodle boxes while alerting on perishables
+  const alertSummary = buildExpiryAlertSummary(
+    [teriyaki, chiliOil, repairedBox, freshTortellini],
+    [],
+    [],
+    todayIso
+  );
+  assert.deepEqual(alertSummary.criticalNames, ['Frische Tortellini']);
+});
+
 

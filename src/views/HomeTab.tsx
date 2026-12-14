@@ -225,7 +225,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
       const shelfStable = isShelfStableNonCriticalItem(item);
       if (effStatus === 'Kritisch (1-2 Tage)') critical += 1;
       else if (effStatus === 'Bald (diese Woche)') soon += 1;
-      if (metrics.hasOpened) opened += 1;
+      if (metrics.hasOpened && !shelfStable) opened += 1;
       return { item, metrics, effStatus, shelfStable };
     });
 
@@ -696,7 +696,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                     <div className="text-right shrink-0">
                       <p className={`text-xs font-medium tabular-nums ${statusTone}`}>{expiryText}</p>
                       <p className="text-[11px] text-[#A896A3]">
-                        {metrics.hasOpened ? `${statusWord} · geöffnet` : statusWord}
+                        {metrics.hasOpened && !shelfStable ? `${statusWord} · geöffnet` : statusWord}
                       </p>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">

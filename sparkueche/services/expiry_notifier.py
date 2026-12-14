@@ -6,7 +6,7 @@ import os
 from datetime import date
 from pathlib import Path
 
-from db.inventory_repo import list_inventory
+from db.inventory_repo import is_shelf_stable_non_critical_item, list_inventory
 from services.net_safety import validate_public_http_url
 
 
@@ -21,6 +21,15 @@ def build_expiry_digest(
     urgent: list[str] = []
     soon: list[str] = []
     for item in list_inventory(user_id=user_id, db_path=db_path):
+        if is_shelf_stable_non_critical_item(
+            str(item.get("name") or ""),
+            category=str(item.get("category") or ""),
+            storage_location=str(item.get("storage_location") or ""),
+            amount=str(item.get("amount") or ""),
+            stock=item.get("stock_json"),
+            notes=str(item.get("notes") or ""),
+        ):
+            continue
         raw_exp = (item.get("expires_at") or "")[:10]
         if not raw_exp:
             continue

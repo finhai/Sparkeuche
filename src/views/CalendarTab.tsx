@@ -56,6 +56,7 @@ import {
   summarizeContainerUsage,
   triageStockUpOffers,
 } from '../lib/plannerLogic';
+import { extractSafeHttpUrl } from '../lib/tasteLearning';
 import type {
   CalendarDayEntry,
   CalendarDayMode,
@@ -401,8 +402,9 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
     }
   };
 
+  const safeFeedPath = feedPath && feedPath.startsWith('/') ? feedPath : '';
   const fullFeedUrl =
-    feedPath && typeof window !== 'undefined' ? `${window.location.origin}${feedPath}` : '';
+    safeFeedPath && typeof window !== 'undefined' ? `${window.location.origin}${safeFeedPath}` : '';
   const webcalUrl = fullFeedUrl ? fullFeedUrl.replace(/^https?:\/\//i, 'webcal://') : '';
   const qrTargetUrl =
     serverMode && (webcalUrl || fullFeedUrl)
@@ -985,17 +987,21 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
                               {slot.whyGoodForSlot && (
                                 <p className="text-[10px] text-[#A896A3] line-clamp-2">{slot.whyGoodForSlot}</p>
                               )}
-                              {slot.sourceUrl && (
-                                <a
-                                  href={slot.sourceUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 text-[10px] text-[#DE6B9C] hover:underline mt-0.5"
-                                >
-                                  <ExternalLink className="h-2.5 w-2.5" />
-                                  {slot.sourceTitle || 'Originalrezept'}
-                                </a>
-                              )}
+                              {(() => {
+                                const safeSlotUrl = extractSafeHttpUrl(slot.sourceUrl);
+                                if (!safeSlotUrl) return null;
+                                return (
+                                  <a
+                                    href={safeSlotUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 text-[10px] text-[#DE6B9C] hover:underline mt-0.5"
+                                  >
+                                    <ExternalLink className="h-2.5 w-2.5" />
+                                    {slot.sourceTitle || 'Originalrezept'}
+                                  </a>
+                                );
+                              })()}
                             </div>
                           </div>
                           {draft.mealSlots?.length ? (

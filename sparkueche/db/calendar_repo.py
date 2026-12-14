@@ -9,12 +9,41 @@ import re
 import secrets
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from db.connection import get_connection
 
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _CLOCK_RE = re.compile(r"^([01]?\d|2[0-3]):[0-5]\d$")
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{24,80}$")
+
+
+def _safe_http_url(raw: Any) -> str:
+    cleaned = str(raw or "").strip()
+    if not cleaned:
+        return ""
+    parsed = urlparse(cleaned)
+    if parsed.scheme in ("http", "https") and parsed.netloc:
+        return cleaned
+    return ""
+
+
+def _sanitize_meal_slots(raw_slots: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_slots, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for slot in raw_slots[:12]:
+        if not isinstance(slot, dict):
+            continue
+        cleaned = dict(slot)
+        if "sourceUrl" in cleaned:
+            safe_url = _safe_http_url(cleaned.get("sourceUrl"))
+            if safe_url:
+                cleaned["sourceUrl"] = safe_url
+            else:
+                cleaned.pop("sourceUrl", None)
+        out.append(cleaned)
+    return out
 
 VALID_DAY_MODES = (
     "normal",
@@ -108,7 +137,9 @@ def _serialize_day_row(row: Any) -> dict[str, Any]:
         try:
             parsed_slots = json.loads(raw_slots)
             if isinstance(parsed_slots, list) and parsed_slots:
-                out["mealSlots"] = [s for s in parsed_slots[:12] if isinstance(s, dict)]
+                cleaned_slots = _sanitize_meal_slots(parsed_slots)
+                if cleaned_slots:
+                    out["mealSlots"] = cleaned_slots
         except ValueError:
             pass
     return out
@@ -165,11 +196,7 @@ def upsert_calendar_day(
         else ""
     )
     raw_meal_slots = payload.get("mealSlots")
-    meal_slots_clean = (
-        [s for s in raw_meal_slots[:12] if isinstance(s, dict)]
-        if isinstance(raw_meal_slots, list)
-        else []
-    )
+    meal_slots_clean = _sanitize_meal_slots(raw_meal_slots)
     meal_slots_json = json.dumps(meal_slots_clean, ensure_ascii=False) if meal_slots_clean else ""
     if len(meal_slots_json.encode("utf-8")) > 65536:
         meal_slots_json = ""

@@ -26,6 +26,7 @@ import {
   fetchProxiedPhoto,
   probeImageReachable,
 } from './src/server/photoProxy';
+import { extractSafeHttpUrl } from './src/lib/tasteLearning';
 import type { PackagingKind, PhotoCandidate } from './src/lib/types';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -119,11 +120,24 @@ interface PlanChatRequestBody {
   };
 }
 
+const ALLOWED_OCR_IMAGE_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'image/heic',
+  'image/heif',
+  'image/bmp',
+]);
+
 function decodeImageDataUrl(dataUrl: string): { mime: string; buffer: Buffer } | null {
   const m = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
   if (!m) return null;
+  const mime = m[1].toLowerCase();
+  if (!ALLOWED_OCR_IMAGE_MIMES.has(mime)) return null;
   try {
-    return { mime: m[1], buffer: Buffer.from(m[2], 'base64') };
+    return { mime: mime === 'image/jpg' ? 'image/jpeg' : mime, buffer: Buffer.from(m[2], 'base64') };
   } catch {
     return null;
   }
@@ -221,9 +235,19 @@ async function runExternalReceiptOcrApi(
       if (!submitRes.ok) throw new Error(`Azure Document Intelligence HTTP ${submitRes.status}`);
       const opLoc = submitRes.headers.get('operation-location');
       if (!opLoc) continue;
+      let validatedOpUrl: URL;
+      try {
+        const expectedEndpoint = new URL(azureEndpoint);
+        validatedOpUrl = new URL(opLoc);
+        if (validatedOpUrl.protocol !== 'https:' || validatedOpUrl.origin !== expectedEndpoint.origin) {
+          throw new Error('Ungültige Azure-Antwortadresse.');
+        }
+      } catch {
+        continue;
+      }
       for (let poll = 0; poll < 15; poll += 1) {
         await new Promise((r) => setTimeout(r, 900));
-        const pollRes = await fetch(opLoc, {
+        const pollRes = await fetch(validatedOpUrl.toString(), {
           headers: { 'Ocp-Apim-Subscription-Key': azureKey },
           signal: AbortSignal.timeout(10000),
         });
@@ -287,6 +311,15 @@ async function createServer() {
   const app = express();
   const httpServer = http.createServer(app);
   app.use(express.json({ limit: '12mb' }));
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    if (req.path.startsWith('/api/')) {
+      res.setHeader('Cache-Control', 'no-store');
+    }
+    next();
+  });
 
   app.get('/api/health', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -306,6 +339,10 @@ async function createServer() {
     res.status(200).send(Buffer.from(result.body));
   });
 
+  const photoSearchCache = new Map<string, { ts: number; candidates: PhotoCandidate[] }>();
+  const photoSearchInflight = new Map<string, Promise<PhotoCandidate[]>>();
+  const PHOTO_SEARCH_CACHE_TTL_MS = 30 * 60_000;
+
   app.get('/api/photos/search', async (req, res) => {
     const rawQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     const rawEan = typeof req.query.ean === 'string' ? req.query.ean.trim() : '';
@@ -318,42 +355,64 @@ async function createServer() {
       return;
     }
     const packaging = (packagingRaw || 'auto') as PackagingKind;
-    const effectiveQuery =
-      packaging !== 'auto' ? applyPackagingTagToName(query || cleanEan, packaging) : (query || cleanEan);
-    const iconKey = resolveIngredientIconKey(effectiveQuery);
+    const cacheKey = `${query.toLowerCase()}|${cleanEan}|${packaging}|${category}`;
+    const cached = photoSearchCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < PHOTO_SEARCH_CACHE_TTL_MS) {
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.json({ ok: true, candidates: cached.candidates });
+      return;
+    }
 
     try {
-      const offCands = await fetchOpenFactsCandidates(
-        query || cleanEan,
-        cleanEan,
-        effectiveQuery,
-        iconKey,
-        category,
-        globalThis.fetch,
-        true
-      );
-      const hasStrong = offCands.some((r) => !r.brandConflict && !r.containerConflict && r.score >= 0.7);
-      const wikiCands = hasStrong
-        ? []
-        : await fetchWikipediaFoodPhotoCandidates(query || cleanEan, iconKey, globalThis.fetch);
+      let task = photoSearchInflight.get(cacheKey);
+      if (!task) {
+        const effectiveQuery =
+          packaging !== 'auto' ? applyPackagingTagToName(query || cleanEan, packaging) : (query || cleanEan);
+        const iconKey = resolveIngredientIconKey(effectiveQuery);
+        task = (async () => {
+          const offCands = await fetchOpenFactsCandidates(
+            query || cleanEan,
+            cleanEan,
+            effectiveQuery,
+            iconKey,
+            category,
+            globalThis.fetch,
+            true
+          );
+          const hasStrong = offCands.some((r) => !r.brandConflict && !r.containerConflict && r.score >= 0.7);
+          const wikiCands = hasStrong
+            ? []
+            : await fetchWikipediaFoodPhotoCandidates(query || cleanEan, iconKey, globalThis.fetch);
 
-      const dedupByUrl = new Map<string, PhotoCandidate>();
-      for (const c of [...offCands, ...wikiCands]) {
-        if (!c.imageUrl || c.nonFoodMismatch || c.score < 0.28) continue;
-        const prev = dedupByUrl.get(c.imageUrl);
-        if (!prev || c.score > prev.score) dedupByUrl.set(c.imageUrl, c);
+          const dedupByUrl = new Map<string, PhotoCandidate>();
+          for (const c of [...offCands, ...wikiCands]) {
+            if (!c.imageUrl || c.nonFoodMismatch || c.score < 0.28) continue;
+            const prev = dedupByUrl.get(c.imageUrl);
+            if (!prev || c.score > prev.score) dedupByUrl.set(c.imageUrl, c);
+          }
+          const sorted = Array.from(dedupByUrl.values())
+            .sort((a, b) => b.score - a.score)
+            .slice(0, 8);
+
+          const checks = await Promise.all(
+            sorted.map(async (cand) => ({
+              cand,
+              reachable: await probeImageReachable(cand.imageUrl || ''),
+            }))
+          );
+          const reachable = checks.filter((x) => x.reachable).map((x) => x.cand);
+          if (photoSearchCache.size >= 500) {
+            const firstKey = photoSearchCache.keys().next().value;
+            if (firstKey !== undefined) photoSearchCache.delete(firstKey);
+          }
+          photoSearchCache.set(cacheKey, { ts: Date.now(), candidates: reachable });
+          return reachable;
+        })().finally(() => {
+          photoSearchInflight.delete(cacheKey);
+        });
+        photoSearchInflight.set(cacheKey, task);
       }
-      const sorted = Array.from(dedupByUrl.values())
-        .sort((a, b) => b.score - a.score)
-        .slice(0, 8);
-
-      const checks = await Promise.all(
-        sorted.map(async (cand) => ({
-          cand,
-          reachable: await probeImageReachable(cand.imageUrl || ''),
-        }))
-      );
-      const reachable = checks.filter((x) => x.reachable).map((x) => x.cand);
+      const reachable = await task;
       res.setHeader('Cache-Control', 'public, max-age=300');
       res.json({ ok: true, candidates: reachable });
     } catch {
@@ -363,11 +422,16 @@ async function createServer() {
 
   app.post('/api/receipts/parse-text', (req, res) => {
     const body = (req.body || {}) as { text?: unknown; store?: unknown };
-    const text = typeof body.text === 'string' ? body.text.trim() : '';
-    if (text.length < 4) {
+    const rawText = typeof body.text === 'string' ? body.text.trim() : '';
+    if (rawText.length < 4) {
       res.status(400).json({ error: 'empty_text', detail: 'Bitte den Kassenbon- oder eBon-Text einfügen.' });
       return;
     }
+    if (rawText.length > 120_000) {
+      res.status(400).json({ error: 'text_too_large', detail: 'Der eingefügte Kassenbon-Text ist zu lang.' });
+      return;
+    }
+    const text = rawText;
     const hintStore = typeof body.store === 'string' ? body.store.trim().slice(0, 40) : '';
     const parsed = parseGermanReceiptText(text, {
       hintStore,
@@ -539,8 +603,29 @@ async function createServer() {
         .replace(/^```(?:json)?\s*/i, '')
         .replace(/\s*```$/i, '')
         .trim();
-      const parsed = JSON.parse(rawText) as Record<string, unknown>;
-      res.json(parsed);
+      const parsed = JSON.parse(rawText) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Ungültige Antwortstruktur des lokalen Modells.');
+      }
+      const safeOut = { ...(parsed as Record<string, unknown>) };
+      if (Array.isArray(safeOut.proposedDays)) {
+        safeOut.proposedDays = safeOut.proposedDays.map((dayItem) => {
+          if (!dayItem || typeof dayItem !== 'object' || Array.isArray(dayItem)) return dayItem;
+          const dayCopy = { ...(dayItem as Record<string, unknown>) };
+          if (Array.isArray(dayCopy.slots)) {
+            dayCopy.slots = dayCopy.slots.map((slotItem) => {
+              if (!slotItem || typeof slotItem !== 'object' || Array.isArray(slotItem)) return slotItem;
+              const slotCopy = { ...(slotItem as Record<string, unknown>) };
+              if (typeof slotCopy.sourceUrl === 'string') {
+                slotCopy.sourceUrl = extractSafeHttpUrl(slotCopy.sourceUrl) ?? '';
+              }
+              return slotCopy;
+            });
+          }
+          return dayCopy;
+        });
+      }
+      res.json(safeOut);
     } catch (err) {
       const detail = err instanceof Error ? err.message : 'Unbekannter Fehler';
       console.error('Local Ollama meal-plan chat error:', detail);

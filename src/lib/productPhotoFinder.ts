@@ -1167,7 +1167,7 @@ interface LazyCacheEntry {
   ts: number;
 }
 
-const _LAZY_MISS_TTL_MS = 120_000;
+const _LAZY_MISS_TTL_MS = 1_800_000;
 const _LAZY_STORAGE_KEY = 'sparkueche_lazy_photo_hits_v2';
 const _LEGACY_LAZY_STORAGE_KEY = 'sparkueche_lazy_photo_hits_v1';
 const _lazyPhotoCache = new Map<string, LazyCacheEntry>();
@@ -1176,31 +1176,77 @@ const _lazyWaitQueue: Array<() => void> = [];
 let _lazyActiveCount = 0;
 const _LAZY_MAX_CONCURRENT = 2;
 let _lazyPersistEnabled = true;
+let _persistedLazyMap: Record<string, string> | null = null;
+let _persistedLazyFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+function ensurePersistedLazyMapLoaded(): Record<string, string> {
+  if (_persistedLazyMap !== null) return _persistedLazyMap;
+  if (typeof window === 'undefined' || !window.localStorage) {
+    _persistedLazyMap = {};
+    return _persistedLazyMap;
+  }
+  try {
+    if (window.localStorage.getItem(_LEGACY_LAZY_STORAGE_KEY) !== null) {
+      window.localStorage.removeItem(_LEGACY_LAZY_STORAGE_KEY);
+    }
+    if (!_lazyPersistEnabled) {
+      _persistedLazyMap = {};
+      return _persistedLazyMap;
+    }
+    const raw = window.localStorage.getItem(_LAZY_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    _persistedLazyMap = parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    _persistedLazyMap = {};
+  }
+  return _persistedLazyMap;
+}
+
+function schedulePersistedLazyFlush(): void {
+  if (!_lazyPersistEnabled || _persistedLazyFlushTimer !== null) return;
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  _persistedLazyFlushTimer = setTimeout(() => {
+    _persistedLazyFlushTimer = null;
+    if (!_lazyPersistEnabled || !_persistedLazyMap) return;
+    try {
+      const keys = Object.keys(_persistedLazyMap);
+      if (keys.length > 220) {
+        for (const oldKey of keys.slice(0, keys.length - 200)) {
+          delete _persistedLazyMap[oldKey];
+        }
+      }
+      window.localStorage.setItem(_LAZY_STORAGE_KEY, JSON.stringify(_persistedLazyMap));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, 800);
+}
 
 export function setPhotoCachePersistEnabled(enabled: boolean): void {
   _lazyPersistEnabled = enabled;
-  if (!enabled && typeof window !== 'undefined' && window.localStorage) {
-    try {
-      window.localStorage.removeItem(_LAZY_STORAGE_KEY);
-      window.localStorage.removeItem(_LEGACY_LAZY_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors
+  if (!enabled) {
+    _persistedLazyMap = {};
+    if (_persistedLazyFlushTimer !== null) {
+      clearTimeout(_persistedLazyFlushTimer);
+      _persistedLazyFlushTimer = null;
+    }
+    if (typeof window !== 'undefined' && window.localStorage) {
+      try {
+        window.localStorage.removeItem(_LAZY_STORAGE_KEY);
+        window.localStorage.removeItem(_LEGACY_LAZY_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
     }
   }
 }
 
 function readPersistedLazyHit(key: string): string | null {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return null;
-    if (window.localStorage.getItem(_LEGACY_LAZY_STORAGE_KEY) !== null) {
-      window.localStorage.removeItem(_LEGACY_LAZY_STORAGE_KEY);
-    }
-    if (!_lazyPersistEnabled) return null;
-    const raw = window.localStorage.getItem(_LAZY_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Record<string, string>;
-    const val = parsed[key];
-    if (!isSafeHttpImageUrl(val) || val.startsWith('/product-photos/') || isNonFoodLightingOrHardwareText(val)) {
+    if (!_lazyPersistEnabled || typeof window === 'undefined' || !window.localStorage) return null;
+    const map = ensurePersistedLazyMapLoaded();
+    const val = map[key];
+    if (!val || !isSafeHttpImageUrl(val) || val.startsWith('/product-photos/') || isNonFoodLightingOrHardwareText(val)) {
       return null;
     }
     return val;
@@ -1213,16 +1259,9 @@ function writePersistedLazyHit(key: string, url: string): void {
   if (!_lazyPersistEnabled) return;
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
-    const raw = window.localStorage.getItem(_LAZY_STORAGE_KEY);
-    const parsed = raw ? (JSON.parse(raw) as Record<string, string>) : {};
-    parsed[key] = url;
-    const keys = Object.keys(parsed);
-    if (keys.length > 220) {
-      for (const oldKey of keys.slice(0, keys.length - 200)) {
-        delete parsed[oldKey];
-      }
-    }
-    window.localStorage.setItem(_LAZY_STORAGE_KEY, JSON.stringify(parsed));
+    const map = ensurePersistedLazyMapLoaded();
+    map[key] = url;
+    schedulePersistedLazyFlush();
   } catch {
     // Ignore storage quota errors
   }
@@ -1231,11 +1270,18 @@ function writePersistedLazyHit(key: string, url: string): void {
 export function clearLazyPhotoCache(clearPersisted = false): void {
   _lazyPhotoCache.clear();
   _lazyPhotoInflight.clear();
-  if (clearPersisted && typeof window !== 'undefined' && window.localStorage) {
-    try {
-      window.localStorage.removeItem(_LAZY_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors
+  if (clearPersisted) {
+    _persistedLazyMap = {};
+    if (_persistedLazyFlushTimer !== null) {
+      clearTimeout(_persistedLazyFlushTimer);
+      _persistedLazyFlushTimer = null;
+    }
+    if (typeof window !== 'undefined' && window.localStorage) {
+      try {
+        window.localStorage.removeItem(_LAZY_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
     }
   }
 }

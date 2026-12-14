@@ -53,7 +53,12 @@ import {
   parseOfferComparableRange,
   scoreOfferImageUrl,
 } from './offerDedup';
-import { isShelfStableNonCriticalItem, mergeItemStocks } from './stock';
+import {
+  isShelfStableNonCriticalItem,
+  mergeItemStocks,
+  suggestShelfLifeAfterOpen,
+  suggestShelfLifeProfile,
+} from './stock';
 
 export {
   areOfferSizesCompatible,
@@ -2339,11 +2344,83 @@ export function repairInventoryItem(item: InventoryItem): InventoryItem {
       isDmPhotoForNonDrugstore ||
       (!isNonFoodLightingOrHardwareText(cleanName) && isNonFoodLightingOrHardwareText(rawImg)));
 
+  const candidateForStability = {
+    ...item,
+    name: cleanName,
+    amount: normAmt,
+    category: nextCategory,
+  };
+  let nextStatus = item.status;
+  let nextStock = item.stock;
+  let nextExpiresAt = item.expiresAt;
+  let nextShelfLifeDays = item.shelfLifeDays;
+
+  if (isShelfStableNonCriticalItem(candidateForStability)) {
+    nextStatus = 'Vorrat (haltbar)';
+    const suggestedAfterOpen = suggestShelfLifeAfterOpen(
+      cleanName,
+      nextCategory,
+      undefined,
+      item.storageLocation
+    );
+    const suggestedProfile = suggestShelfLifeProfile(
+      cleanName,
+      nextCategory,
+      'auto',
+      item.storageLocation
+    );
+    if (typeof item.shelfLifeDays === 'number' && item.shelfLifeDays < 21 && suggestedProfile.shelfLifeDays >= 60) {
+      nextShelfLifeDays = suggestedProfile.shelfLifeDays;
+      if (item.addedAt && item.expiresAt) {
+        const expectedFromAdd = computeExpiresAt(
+          suggestedProfile.shelfLifeDays,
+          new Date(`${item.addedAt.slice(0, 10)}T12:00:00Z`)
+        );
+        if (item.expiresAt < expectedFromAdd) {
+          nextExpiresAt = expectedFromAdd;
+        }
+      }
+    }
+    if (nextStock) {
+      const prevOpenDays = nextStock.shelfLifeAfterOpenDays;
+      const healedOpenDays = Math.max(prevOpenDays ?? 0, suggestedAfterOpen);
+      const shouldHealUnits =
+        Array.isArray(nextStock.openUnits) &&
+        nextStock.openUnits.length > 0 &&
+        (prevOpenDays === undefined || prevOpenDays < 21);
+      const nextOpenUnits = shouldHealUnits
+        ? nextStock.openUnits.map((ou) => {
+            const baseIso =
+              ou.openedAt && ou.openedAt.length >= 10
+                ? ou.openedAt.slice(0, 10)
+                : (item.addedAt || new Date().toISOString()).slice(0, 10);
+            const expectedOpenExp = computeExpiresAt(
+              healedOpenDays,
+              new Date(`${baseIso}T12:00:00Z`)
+            );
+            if (!ou.expiresAt || ou.expiresAt < expectedOpenExp) {
+              return { ...ou, expiresAt: expectedOpenExp };
+            }
+            return ou;
+          })
+        : nextStock.openUnits;
+      nextStock = {
+        ...nextStock,
+        shelfLifeAfterOpenDays: healedOpenDays,
+        openUnits: nextOpenUnits,
+      };
+    }
+  }
+
   return {
     ...item,
     name: cleanName,
     amount: normAmt,
     category: nextCategory,
+    status: nextStatus,
+    expiresAt: nextExpiresAt,
+    ...(nextShelfLifeDays !== undefined ? { shelfLifeDays: nextShelfLifeDays } : {}),
+    ...(nextStock ? { stock: nextStock } : {}),
     iconKey: resolveIngredientIconKey(cleanName),
     ...(clearStalePhoto ? { customImageDataUrl: undefined, photoVerified: false } : {}),
   };
@@ -2732,6 +2809,17 @@ export function calculateShoppingCostSummary(
   const prepOfferRe =
     /\b(?:terrine|5\s*minuten|tütensuppe|fertiggericht|tk-pizza|tiefkühlpizza|lasagne|ravioli|tortellini|brotaufstrich|aufstrich|kartoffelbrei|kartoffelchips|chips|cracker|kekse|pudding|dessert)\b/i;
   const skipTokens = new Set(['rot', 'rote', 'roter', 'grün', 'grüne', 'gelb', 'gelbe', 'bio', 'frisch', 'frische', 'natur', 'dose', 'glas']);
+  const preppedOffers = eligibleOffers
+    .filter((o) => Number.isFinite(o.price) && o.price > 0)
+    .map((offer) => {
+      const prodLow = offer.product.toLowerCase();
+      return {
+        offer,
+        prodLow,
+        isPrep: prepOfferRe.test(prodLow),
+      };
+    });
+
   for (const entry of openItems) {
     const base = (entry.baseItem || normalizeBaseShoppingItem(entry.item)).toLowerCase();
     const allTokens = base.split(/[^a-z0-9äöüß]+/).filter((t) => t.length >= 3);
@@ -2739,19 +2827,29 @@ export function calculateShoppingCostSummary(
     const effectiveTokens = tokens.length > 0 ? tokens : allTokens;
     if (effectiveTokens.length === 0) continue;
 
-    const matching = eligibleOffers
-      .filter((o) => {
-        if (!Number.isFinite(o.price) || o.price <= 0) return false;
-        const prodLow = o.product.toLowerCase();
-        if (!prepOfferRe.test(base) && prepOfferRe.test(prodLow)) return false;
-        return effectiveTokens.every((t) => {
-          const esc = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          return new RegExp(`(?:^|[^a-z0-9äöüß])${esc}`, 'i').test(prodLow);
-        });
-      })
-      .sort((a, b) => a.price - b.price);
+    const isBasePrep = prepOfferRe.test(base);
+    const tokenMatchers = effectiveTokens.map((t) => ({
+      tok: t,
+      rx: new RegExp(`(?:^|[^a-z0-9äöüß])${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i'),
+    }));
 
-    const best = matching[0];
+    let best: WeeklyOffer | null = null;
+    for (let i = 0; i < preppedOffers.length; i += 1) {
+      const cand = preppedOffers[i];
+      if (best && cand.offer.price >= best.price) continue;
+      if (!isBasePrep && cand.isPrep) continue;
+      let allHit = true;
+      for (let t = 0; t < tokenMatchers.length; t += 1) {
+        const tm = tokenMatchers[t];
+        if (!cand.prodLow.includes(tm.tok) || !tm.rx.test(cand.prodLow)) {
+          allHit = false;
+          break;
+        }
+      }
+      if (allHit) {
+        best = cand.offer;
+      }
+    }
     if (!best) continue;
 
     const currentPrice = typeof entry.offerPrice === 'number' && entry.offerPrice > 0 ? entry.offerPrice : null;

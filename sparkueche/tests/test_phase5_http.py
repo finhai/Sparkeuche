@@ -309,3 +309,28 @@ def test_photo_proxy_allowlist_and_meal_plan_auto_add_default() -> None:
     body = server_app.MealPlanGenerateBody(startDateIso="2026-12-14")
     assert body.autoAddShopping is False
 
+
+def test_calendar_ics_feed_and_rate_limit(phase5_client, monkeypatch: pytest.MonkeyPatch) -> None:
+    import server_app
+
+    client, _, _, _, _ = phase5_client
+    hdr = {"X-Requested-With": "SparKueche"}
+    client.post(
+        "/api/auth/setup",
+        json={"username": "alice", "password": "AlicePasswort123!", "displayName": "Alice"},
+        headers=hdr,
+    )
+    tok_res = client.get("/api/calendar/token")
+    assert tok_res.status_code == 200
+    feed_path = tok_res.json()["path"]
+
+    monkeypatch.setattr(server_app._ICAL_LIMITER, "max_requests", 1)
+    monkeypatch.setattr(server_app._ICAL_LIMITER, "_buckets", {})
+
+    ok_feed = client.get(feed_path)
+    assert ok_feed.status_code == 200
+    assert "BEGIN:VCALENDAR" in ok_feed.text
+
+    limited_feed = client.get(feed_path)
+    assert limited_feed.status_code == 429
+    assert int(limited_feed.headers.get("Retry-After", "0")) >= 1
