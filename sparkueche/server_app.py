@@ -2255,7 +2255,7 @@ async def api_inventory_photo_pick(
     if re.fullmatch(r"/product-photos/[a-z0-9_]+\.jpg", chosen):
         inventory_repo.update_inventory_item(iid, {"image_url": chosen}, user_id=uid)
         return {"customImageDataUrl": chosen}
-    local_rel = _extract_local_media_path(chosen, user_id=user_id)
+    local_rel = _extract_local_media_path(chosen, user_id=uid)
     if local_rel:
         rel_path: str | None = local_rel
     else:
