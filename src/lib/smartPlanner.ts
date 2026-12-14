@@ -1152,51 +1152,102 @@ function buildCandidateTokenIndex(texts: string[]): CandidateTokenIndex {
   return { sub3, prefix3, shortWords };
 }
 
-function queryCandidateTokenIndex(index: CandidateTokenIndex, targetName: string): number[] {
-  const ingLow = (targetName || '')
+const QUERY_TOKENS_CACHE = new Map<string, string[]>();
+
+function getExpandedQueryTokens(targetName: string): string[] {
+  const key = targetName || '';
+  const cached = QUERY_TOKENS_CACHE.get(key);
+  if (cached !== undefined) return cached;
+
+  const ingLow = key
     .toLowerCase()
     .replace(/\(.*?\)/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  if (!ingLow) return [];
+  if (!ingLow) {
+    if (QUERY_TOKENS_CACHE.size >= 4000) QUERY_TOKENS_CACHE.clear();
+    QUERY_TOKENS_CACHE.set(key, []);
+    return [];
+  }
 
   const queryTokens = new Set<string>([
     ...tokenizeFoodWords(ingLow),
-    ...extractCoreFoodTokens(targetName),
+    ...extractCoreFoodTokens(key),
   ]);
-  for (const [rx, variants] of INGREDIENT_SYNONYM_GROUPS) {
+  for (let i = 0; i < INGREDIENT_SYNONYM_GROUPS.length; i += 1) {
+    const [rx, variants] = INGREDIENT_SYNONYM_GROUPS[i];
     if (rx.test(ingLow)) {
-      for (const variant of variants) {
-        for (const vt of tokenizeFoodWords(variant)) {
-          queryTokens.add(vt);
+      for (let v = 0; v < variants.length; v += 1) {
+        const vtList = tokenizeFoodWords(variants[v]);
+        for (let k = 0; k < vtList.length; k += 1) {
+          queryTokens.add(vtList[k]);
         }
       }
     }
   }
 
+  const res = Array.from(queryTokens);
+  if (QUERY_TOKENS_CACHE.size >= 4000) QUERY_TOKENS_CACHE.clear();
+  QUERY_TOKENS_CACHE.set(key, res);
+  return res;
+}
+
+function queryCandidateTokenIndex(index: CandidateTokenIndex, targetName: string): number[] {
+  const queryTokens = getExpandedQueryTokens(targetName);
+  if (queryTokens.length === 0) return [];
+
   const hits = new Set<number>();
-  for (const tok of queryTokens) {
+  for (let i = 0; i < queryTokens.length; i += 1) {
+    const tok = queryTokens[i];
     const stem = stemGermanFoodToken(tok);
     if (tok.length <= 3) {
       const list = index.shortWords.get(tok);
-      if (list) for (const idx of list) hits.add(idx);
+      if (list) for (let k = 0; k < list.length; k += 1) hits.add(list[k]);
     }
     if (stem.length <= 3) {
       const list = index.shortWords.get(stem);
-      if (list) for (const idx of list) hits.add(idx);
+      if (list) for (let k = 0; k < list.length; k += 1) hits.add(list[k]);
     }
     if (tok.length >= 3) {
       const subHits = index.sub3.get(tok.slice(0, 3));
-      if (subHits) for (const idx of subHits) hits.add(idx);
+      if (subHits) for (let k = 0; k < subHits.length; k += 1) hits.add(subHits[k]);
       for (let p = 0; p <= tok.length - 3; p += 1) {
         const prefHits = index.prefix3.get(tok.slice(p, p + 3));
-        if (prefHits) for (const idx of prefHits) hits.add(idx);
+        if (prefHits) for (let k = 0; k < prefHits.length; k += 1) hits.add(prefHits[k]);
       }
     }
   }
 
   if (hits.size <= 1) return Array.from(hits);
   return Array.from(hits).sort((a, b) => a - b);
+}
+
+function queryPreferredVariantIndex(index: CandidateTokenIndex, variant: string): number[] | null {
+  const varLow = variant.toLowerCase().replace(/\(.*?\)/g, '').trim();
+  if (!varLow) return [];
+  const rawTokens = varLow
+    .split(/[\s,/+-]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 3);
+  if (rawTokens.length === 0) return [];
+
+  const subPieces: string[] = [];
+  for (let i = 0; i < rawTokens.length; i += 1) {
+    const parts = rawTokens[i].split(/[^a-z0-9äöüß]+/);
+    for (let p = 0; p < parts.length; p += 1) {
+      if (parts[p].length >= 3) subPieces.push(parts[p]);
+    }
+  }
+  if (subPieces.length === 0) return null;
+
+  const hits = new Set<number>();
+  for (let i = 0; i < subPieces.length; i += 1) {
+    const subHits = index.sub3.get(subPieces[i].slice(0, 3));
+    if (subHits) {
+      for (let k = 0; k < subHits.length; k += 1) hits.add(subHits[k]);
+    }
+  }
+  return Array.from(hits);
 }
 
 interface PlannerLookupCache {
@@ -1264,20 +1315,75 @@ export function evaluatePlanStapleAdvisories(params: {
     strictCheapOffersOnly = true,
   } = params;
 
-  const staleAfterDays = preferences.offersStaleAfterDays ?? 7;
   const activeRules = stapleRules.filter((r) => r.enabled);
+  if (activeRules.length === 0) return [];
+
+  const staleAfterDays = preferences.offersStaleAfterDays ?? 7;
+  const activeInventory = inventory.filter((item) => item.quantity > 0);
+  const invIndex =
+    activeInventory.length > 0
+      ? buildCandidateTokenIndex(activeInventory.map((item) => item.name))
+      : null;
+
+  let offerIndex: CandidateTokenIndex | null = null;
+  const storePlaceCache = new Map<string, StorePlaceMeta>();
+  const storeSelectedCache = new Map<string, boolean>();
+  const offerEvalCache = new Map<string, ReturnType<typeof evaluateCheapOffer>>();
+
+  const getCachedPlace = (storeName: string): StorePlaceMeta => {
+    let place = storePlaceCache.get(storeName);
+    if (!place) {
+      place = getStorePlaceMeta(storeName, preferences.storePlaces);
+      storePlaceCache.set(storeName, place);
+    }
+    return place;
+  };
+
+  const isStoreAllowedBySelected = (storeName: string): boolean => {
+    if (preferences.selectedStores.length === 0) return true;
+    let allowed = storeSelectedCache.get(storeName);
+    if (allowed === undefined) {
+      allowed = preferences.selectedStores.some((s) => storeMatches(storeName, s));
+      storeSelectedCache.set(storeName, allowed);
+    }
+    return allowed;
+  };
+
   const advisories: PlanStapleAdvisory[] = [];
 
   for (const rule of activeRules) {
     const group = inferStapleGroup(rule.name, rule.category, rule.group);
     const buyStrategy = rule.buyStrategy ?? (strictCheapOffersOnly ? 'only_offer' : 'always_when_low');
-    const matchingInv = inventory.filter((item) => {
-      if (item.quantity <= 0) return false;
-      if (matchesWithSynonyms(rule.name, item.name)) return true;
-      if (rule.preferredVariant && matchesPreferredVariant(rule.preferredVariant, item.name)) return true;
-      return false;
-    });
-    const currentQuantity = matchingInv.reduce((sum, item) => sum + item.quantity, 0);
+
+    let currentQuantity = 0;
+    if (invIndex && activeInventory.length > 0) {
+      const nameIndices = queryCandidateTokenIndex(invIndex, rule.name);
+      const variantIndices = rule.preferredVariant
+        ? queryPreferredVariantIndex(invIndex, rule.preferredVariant)
+        : [];
+      if (variantIndices === null) {
+        for (let i = 0; i < activeInventory.length; i += 1) {
+          const item = activeInventory[i];
+          if (
+            matchesWithSynonyms(rule.name, item.name) ||
+            (rule.preferredVariant && matchesPreferredVariant(rule.preferredVariant, item.name))
+          ) {
+            currentQuantity += item.quantity;
+          }
+        }
+      } else {
+        const candSet = variantIndices.length > 0 ? new Set([...nameIndices, ...variantIndices]) : nameIndices;
+        for (const idx of candSet) {
+          const item = activeInventory[idx];
+          if (
+            matchesWithSynonyms(rule.name, item.name) ||
+            (rule.preferredVariant && matchesPreferredVariant(rule.preferredVariant, item.name))
+          ) {
+            currentQuantity += item.quantity;
+          }
+        }
+      }
+    }
     const missingQuantity = Math.max(0, rule.minQuantity - currentQuantity);
 
     if (missingQuantity === 0) {
@@ -1300,37 +1406,61 @@ export function evaluatePlanStapleAdvisories(params: {
       continue;
     }
 
-    const matchingOffers = offers.filter((offer) => {
-      if (group === 'kueche') {
-        if (offer.offerCategory !== 'Kochen' && offer.offerCategory !== 'Snacks & Getränke') {
-          return false;
+    if (!offerIndex && offers.length > 0) {
+      offerIndex = buildCandidateTokenIndex(offers.map((offer) => offer.product));
+    }
+
+    const matchingOffers: WeeklyOffer[] = [];
+    if (offerIndex && offers.length > 0) {
+      const nameIndices = queryCandidateTokenIndex(offerIndex, rule.name);
+      const variantIndices = rule.preferredVariant
+        ? queryPreferredVariantIndex(offerIndex, rule.preferredVariant)
+        : [];
+      const iterateOfferIndices: Iterable<number> =
+        variantIndices === null
+          ? Array.from({ length: offers.length }, (_, i) => i)
+          : variantIndices.length > 0
+            ? new Set([...nameIndices, ...variantIndices])
+            : nameIndices;
+
+      for (const idx of iterateOfferIndices) {
+        const offer = offers[idx];
+        if (group === 'kueche') {
+          if (offer.offerCategory !== 'Kochen' && offer.offerCategory !== 'Snacks & Getränke') {
+            continue;
+          }
+        } else if (offer.offerCategory === 'Technik, Freizeit & Sonstiges' && group !== 'sonstiges') {
+          continue;
         }
-      } else if (offer.offerCategory === 'Technik, Freizeit & Sonstiges' && group !== 'sonstiges') {
-        return false;
+        const allowedBySelected = isStoreAllowedBySelected(offer.store);
+        const allowedByRuleStore = Boolean(
+          rule.preferredStore && storeMatches(offer.store, rule.preferredStore)
+        );
+        if (!allowedBySelected && !allowedByRuleStore) {
+          continue;
+        }
+        if (
+          matchesWithSynonyms(rule.name, offer.product) ||
+          (rule.preferredVariant && matchesPreferredVariant(rule.preferredVariant, offer.product))
+        ) {
+          matchingOffers.push(offer);
+        }
       }
-      const allowedBySelected =
-        preferences.selectedStores.length === 0 ||
-        preferences.selectedStores.some((s) => storeMatches(offer.store, s));
-      const allowedByRuleStore = Boolean(
-        rule.preferredStore && storeMatches(offer.store, rule.preferredStore)
-      );
-      if (!allowedBySelected && !allowedByRuleStore) {
-        return false;
-      }
-      if (matchesWithSynonyms(rule.name, offer.product)) return true;
-      if (rule.preferredVariant && matchesPreferredVariant(rule.preferredVariant, offer.product)) return true;
-      return false;
-    });
+    }
 
     const rankedCandidates = matchingOffers
       .map((offer) => {
-        const place = getStorePlaceMeta(offer.store, preferences.storePlaces);
-        const evalRes = evaluateCheapOffer(
-          offer,
-          todayIso,
-          preferences.stockUpStrategy,
-          staleAfterDays
-        );
+        const place = getCachedPlace(offer.store);
+        let evalRes = offerEvalCache.get(offer.id);
+        if (!evalRes) {
+          evalRes = evaluateCheapOffer(
+            offer,
+            todayIso,
+            preferences.stockUpStrategy,
+            staleAfterDays
+          );
+          offerEvalCache.set(offer.id, evalRes);
+        }
         let score = evalRes.isCheap ? 50 : 10;
         if (evalRes.isStale) score -= 45;
         score += Math.min(25, evalRes.discountPct * 0.6);

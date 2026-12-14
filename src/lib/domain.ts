@@ -2495,47 +2495,81 @@ export function formatLocationHint(
   return `${nearby ? `${head} / ${nearby}` : head} (${region})`;
 }
 
+const STORE_NORM_CACHE = new Map<string, string>();
+const STORE_COMPACT_CACHE = new Map<string, string>();
+const STORE_MATCH_CACHE = new Map<string, boolean>();
+
+function normalizeStoreString(s: string): string {
+  const cached = STORE_NORM_CACHE.get(s);
+  if (cached !== undefined) return cached;
+  const res = (s || '')
+    .trim()
+    .toLowerCase()
+    .replace(/ä/g, 'ae')
+    .replace(/ö/g, 'oe')
+    .replace(/ü/g, 'ue')
+    .replace(/ß/g, 'ss');
+  if (STORE_NORM_CACHE.size >= 2000) STORE_NORM_CACHE.clear();
+  STORE_NORM_CACHE.set(s, res);
+  return res;
+}
+
+function compactStoreString(raw: string, normalized: string): string {
+  const cached = STORE_COMPACT_CACHE.get(raw);
+  if (cached !== undefined) return cached;
+  const res = normalized.replace(/[\s\-_'’./]+/g, '');
+  if (STORE_COMPACT_CACHE.size >= 2000) STORE_COMPACT_CACHE.clear();
+  STORE_COMPACT_CACHE.set(raw, res);
+  return res;
+}
+
 export function storeMatches(offerStore: string, filterStore: string): boolean {
-  const norm = (s: string) =>
-    (s || '')
-      .trim()
-      .toLowerCase()
-      .replace(/ä/g, 'ae')
-      .replace(/ö/g, 'oe')
-      .replace(/ü/g, 'ue')
-      .replace(/ß/g, 'ss');
-  const compact = (s: string) => norm(s).replace(/[\s\-_'’./]+/g, '');
-  const a = norm(offerStore);
-  const b = norm(filterStore);
-  if (!b || b === 'alle') return true;
-  if (a === b || compact(offerStore) === compact(filterStore)) return true;
-  if (
-    (a === 'aldi' && (b === 'aldi sued' || b === 'aldi nord')) ||
-    (b === 'aldi' && (a === 'aldi sued' || a === 'aldi nord'))
-  ) {
-    return true;
+  const cacheKey = `${offerStore}\u0000${filterStore}`;
+  const cached = STORE_MATCH_CACHE.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  const a = normalizeStoreString(offerStore);
+  const b = normalizeStoreString(filterStore);
+  let res = false;
+  if (!b || b === 'alle') {
+    res = true;
+  } else {
+    const ca = compactStoreString(offerStore, a);
+    const cb = compactStoreString(filterStore, b);
+    if (a === b || ca === cb) {
+      res = true;
+    } else if (
+      (a === 'aldi' && (b === 'aldi sued' || b === 'aldi nord')) ||
+      (b === 'aldi' && (a === 'aldi sued' || a === 'aldi nord'))
+    ) {
+      res = true;
+    } else if (
+      (ca.includes('goasia') && cb.includes('goasia')) ||
+      (ca.includes('vinhloi') && cb.includes('vinhloi')) ||
+      (ca.includes('henglong') && cb.includes('henglong')) ||
+      (ca.includes('mixmarkt') && cb.includes('mixmarkt')) ||
+      (ca.includes('denns') && cb.includes('denns')) ||
+      (ca.includes('biocompany') && cb.includes('biocompany')) ||
+      (ca.includes('vollcorner') && cb.includes('vollcorner'))
+    ) {
+      res = true;
+    } else if (ca.includes('netto') && cb.includes('netto')) {
+      const aScottie = a.includes('scottie') || a.includes('schwarz');
+      const bScottie = b.includes('scottie') || b.includes('schwarz');
+      const aMarken = a.includes('marken');
+      const bMarken = b.includes('marken');
+      res = !((aScottie && bMarken) || (bScottie && aMarken));
+    } else if (
+      (a === 'dm' || a.includes('dm-drogerie') || a.includes('dm drogerie')) &&
+      (b === 'dm' || b.includes('dm-drogerie') || b.includes('dm drogerie'))
+    ) {
+      res = true;
+    }
   }
-  const ca = compact(offerStore);
-  const cb = compact(filterStore);
-  if (ca.includes('goasia') && cb.includes('goasia')) return true;
-  if (ca.includes('vinhloi') && cb.includes('vinhloi')) return true;
-  if (ca.includes('henglong') && cb.includes('henglong')) return true;
-  if (ca.includes('mixmarkt') && cb.includes('mixmarkt')) return true;
-  if (ca.includes('denns') && cb.includes('denns')) return true;
-  if (ca.includes('biocompany') && cb.includes('biocompany')) return true;
-  if (ca.includes('vollcorner') && cb.includes('vollcorner')) return true;
-  if (ca.includes('netto') && cb.includes('netto')) {
-    const aScottie = a.includes('scottie') || a.includes('schwarz');
-    const bScottie = b.includes('scottie') || b.includes('schwarz');
-    const aMarken = a.includes('marken');
-    const bMarken = b.includes('marken');
-    if ((aScottie && bMarken) || (bScottie && aMarken)) return false;
-    return true;
-  }
-  if ((a === 'dm' || a.includes('dm-drogerie') || a.includes('dm drogerie')) && (b === 'dm' || b.includes('dm-drogerie') || b.includes('dm drogerie'))) {
-    return true;
-  }
-  return false;
+
+  if (STORE_MATCH_CACHE.size >= 8000) STORE_MATCH_CACHE.clear();
+  STORE_MATCH_CACHE.set(cacheKey, res);
+  return res;
 }
 
 export function computeDiscountPercent(price: number, originalPrice?: number): number {
@@ -3529,9 +3563,17 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+const WORD_TOKEN_RE_CACHE = new Map<string, RegExp>();
+const EXCLUSION_PRESET_BY_KEY = new Map(OFFER_EXCLUSION_PRESETS.map((p) => [p.key, p]));
+
 function matchesWordToken(text: string, token: string): boolean {
   if (!token) return false;
-  const re = new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRegex(token)}([^\\p{L}\\p{N}]|$)`, 'iu');
+  let re = WORD_TOKEN_RE_CACHE.get(token);
+  if (!re) {
+    re = new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRegex(token)}([^\\p{L}\\p{N}]|$)`, 'iu');
+    if (WORD_TOKEN_RE_CACHE.size >= 1000) WORD_TOKEN_RE_CACHE.clear();
+    WORD_TOKEN_RE_CACHE.set(token, re);
+  }
   return re.test(text);
 }
 
@@ -3549,7 +3591,8 @@ export function evaluateOfferExclusion(
   const text = `${offer.product} ${offer.unit || ''} ${offer.saleLabel || ''} ${offer.note || ''}`.toLowerCase();
   const isPlantBased = PLANT_BASED_MARKER_RE.test(text);
 
-  for (const rawKw of customKeywords) {
+  for (let i = 0; i < customKeywords.length; i += 1) {
+    const rawKw = customKeywords[i];
     const kw = rawKw.trim().toLowerCase();
     if (!kw || kw.length < 2) continue;
     if (kw.length <= 4 ? matchesWordToken(text, kw) : text.includes(kw)) {
@@ -3557,8 +3600,8 @@ export function evaluateOfferExclusion(
     }
   }
 
-  for (const key of groups) {
-    const preset = OFFER_EXCLUSION_PRESETS.find((p) => p.key === key);
+  for (let i = 0; i < groups.length; i += 1) {
+    const preset = EXCLUSION_PRESET_BY_KEY.get(groups[i]);
     if (!preset) continue;
     if (preset.skipIfPlantBased && isPlantBased) continue;
     if (preset.keywords.some((kw) => text.includes(kw))) {

@@ -64,8 +64,15 @@ const CANONICAL_FILLER_WORDS = new Set([
   'original',
 ]);
 
+const CANONICAL_OFFER_NAME_CACHE = new Map<string, string>();
+const OFFER_RANGE_CACHE = new Map<string, OfferComparableRange | null>();
+
 export function normalizeCanonicalOfferName(product: string): string {
-  let text = (product || '')
+  const rawKey = product || '';
+  const cached = CANONICAL_OFFER_NAME_CACHE.get(rawKey);
+  if (cached !== undefined) return cached;
+
+  let text = rawKey
     .replace(/\u00ad/g, '')
     .replace(/[\u00a0\u2007\u202f]/g, ' ')
     .replace(/[\u2010-\u2015\u2212]/g, '-')
@@ -73,7 +80,11 @@ export function normalizeCanonicalOfferName(product: string): string {
     .trim()
     .toLowerCase();
 
-  if (!text) return '';
+  if (!text) {
+    if (CANONICAL_OFFER_NAME_CACHE.size >= 4000) CANONICAL_OFFER_NAME_CACHE.clear();
+    CANONICAL_OFFER_NAME_CACHE.set(rawKey, '');
+    return '';
+  }
 
   text = text
     .replace(/\bmueller\b/g, 'müller')
@@ -93,13 +104,20 @@ export function normalizeCanonicalOfferName(product: string): string {
     .map((t) => t.trim())
     .filter((t) => t.length > 0 && !CANONICAL_FILLER_WORDS.has(t));
 
-  return tokens.join(' ').trim();
+  const res = tokens.join(' ').trim();
+  if (CANONICAL_OFFER_NAME_CACHE.size >= 4000) CANONICAL_OFFER_NAME_CACHE.clear();
+  CANONICAL_OFFER_NAME_CACHE.set(rawKey, res);
+  return res;
 }
 
 const RANGE_OR_SINGLE_QTY_RE =
   /(?:(\d+)\s*[x×*]\s*)?(\d+(?:[.,]\d+)?)(?:\s*-\s*(\d+(?:[.,]\d+)?))?\s*-?\s*(kg|g|gr|gramm|ml|cl|l|liter|wl|waschladungen|tabs?|rollen?|stück|stk\.?)\b/i;
 
 export function parseOfferComparableRange(unit = '', product = ''): OfferComparableRange | null {
+  const cacheKey = `${unit}\u0000${product}`;
+  const cached = OFFER_RANGE_CACHE.get(cacheKey);
+  if (cached !== undefined) return cached;
+
   const source = `${unit} ${product}`
     .replace(/\u00ad/g, '')
     .replace(/[\u00a0\u2007\u202f]/g, ' ')
@@ -107,7 +125,11 @@ export function parseOfferComparableRange(unit = '', product = ''): OfferCompara
     .trim();
 
   const match = source.match(RANGE_OR_SINGLE_QTY_RE);
-  if (!match) return null;
+  if (!match) {
+    if (OFFER_RANGE_CACHE.size >= 4000) OFFER_RANGE_CACHE.clear();
+    OFFER_RANGE_CACHE.set(cacheKey, null);
+    return null;
+  }
 
   const mult = match[1] ? Math.max(1, Number.parseInt(match[1], 10)) : 1;
   const lowRaw = Number.parseFloat(match[2].replace(',', '.'));
@@ -121,37 +143,29 @@ export function parseOfferComparableRange(unit = '', product = ''): OfferCompara
   const u = match[4].toLowerCase().replace(/\.$/, '');
   const multipack = mult > 1;
 
+  let parsedRange: OfferComparableRange | null = null;
   if (u === 'g' || u === 'gr' || u === 'gramm') {
-    return { kind: 'weight_g', min: low, max: high, multipack };
+    parsedRange = { kind: 'weight_g', min: low, max: high, multipack };
+  } else if (u === 'kg') {
+    parsedRange = { kind: 'weight_g', min: low * 1000, max: high * 1000, multipack };
+  } else if (u === 'ml') {
+    parsedRange = { kind: 'volume_ml', min: low, max: high, multipack };
+  } else if (u === 'cl') {
+    parsedRange = { kind: 'volume_ml', min: low * 10, max: high * 10, multipack };
+  } else if (u === 'l' || u === 'liter') {
+    parsedRange = { kind: 'volume_ml', min: low * 1000, max: high * 1000, multipack };
+  } else if (u === 'wl' || u === 'waschladungen') {
+    parsedRange = { kind: 'count_wl', min: low, max: high, multipack };
+  } else if (u === 'tab' || u === 'tabs') {
+    parsedRange = { kind: 'count_tab', min: low, max: high, multipack };
+  } else if (u === 'rolle' || u === 'rollen') {
+    parsedRange = { kind: 'count_rolle', min: low, max: high, multipack };
+  } else if (u === 'stück' || u === 'stk') {
+    parsedRange = !multipack && high <= 1 ? null : { kind: 'count_stk', min: low, max: high, multipack };
   }
-  if (u === 'kg') {
-    return { kind: 'weight_g', min: low * 1000, max: high * 1000, multipack };
-  }
-  if (u === 'ml') {
-    return { kind: 'volume_ml', min: low, max: high, multipack };
-  }
-  if (u === 'cl') {
-    return { kind: 'volume_ml', min: low * 10, max: high * 10, multipack };
-  }
-  if (u === 'l' || u === 'liter') {
-    return { kind: 'volume_ml', min: low * 1000, max: high * 1000, multipack };
-  }
-  if (u === 'wl' || u === 'waschladungen') {
-    return { kind: 'count_wl', min: low, max: high, multipack };
-  }
-  if (u === 'tab' || u === 'tabs') {
-    return { kind: 'count_tab', min: low, max: high, multipack };
-  }
-  if (u === 'rolle' || u === 'rollen') {
-    return { kind: 'count_rolle', min: low, max: high, multipack };
-  }
-  if (u === 'stück' || u === 'stk') {
-    if (!multipack && high <= 1) {
-      return null;
-    }
-    return { kind: 'count_stk', min: low, max: high, multipack };
-  }
-  return null;
+  if (OFFER_RANGE_CACHE.size >= 4000) OFFER_RANGE_CACHE.clear();
+  OFFER_RANGE_CACHE.set(cacheKey, parsedRange);
+  return parsedRange;
 }
 
 export function areOfferSizesCompatible(
@@ -285,8 +299,10 @@ function mergeCompatibleOfferMetadata<T extends Omit<WeeklyOffer, 'id'> & { id?:
   }
 
   // Fill missing unit when winner lacked one
+  let unitChanged = false;
   if (!next.unit.trim() && loser.unit.trim()) {
     next.unit = loser.unit;
+    unitChanged = true;
   }
 
   // Only inherit price-dependent metadata when prices match (or same store equal price)
@@ -307,13 +323,15 @@ function mergeCompatibleOfferMetadata<T extends Omit<WeeklyOffer, 'id'> & { id?:
     if (!next.validUntil && loser.validUntil) next.validUntil = loser.validUntil;
   }
 
-  // Guarantee single deterministic category on the merged offer
-  next.offerCategory = repairOfferCategory({
-    product: next.product,
-    offerCategory: next.offerCategory as OfferCategory,
-    unit: next.unit,
-    note: next.note,
-  });
+  // Re-run repairOfferCategory only when unit changed (otherwise prepared already repaired it)
+  if (unitChanged) {
+    next.offerCategory = repairOfferCategory({
+      product: next.product,
+      offerCategory: next.offerCategory as OfferCategory,
+      unit: next.unit,
+      note: next.note,
+    });
+  }
 
   return next;
 }
