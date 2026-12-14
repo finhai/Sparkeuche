@@ -522,6 +522,7 @@ async function createServer() {
       const ollamaRes = await fetch(`${localOllama.baseUrl}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(25000),
         body: JSON.stringify({
           model: localOllama.model,
           stream: false,
@@ -533,7 +534,11 @@ async function createServer() {
         throw new Error(`Ollama HTTP ${ollamaRes.status}`);
       }
       const data = (await ollamaRes.json()) as { message?: { content?: string } };
-      const rawText = (data.message?.content || '').trim();
+      const rawText = (data.message?.content || '')
+        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
       const parsed = JSON.parse(rawText) as Record<string, unknown>;
       res.json(parsed);
     } catch (err) {

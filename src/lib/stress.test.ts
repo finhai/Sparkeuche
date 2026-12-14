@@ -308,3 +308,35 @@ test('receipt parser and API backpressure error handling stay stable under repea
     assert.match(err.message, new RegExp(`${i} Sekunden`));
   }
 });
+
+test('14-day strict-budget planner stays fast and non-blocking under tight budget with heavy fixtures', () => {
+  const baseState = createInitialState();
+  const { inventory, offers } = buildHeavyStressFixtures();
+
+  const t0 = performance.now();
+  const strictPlan = generateGuidedMealPlan({
+    startDateIso: REFERENCE_TODAY_ISO,
+    planDaysCount: 14,
+    planBudgetEur: 22,
+    calendarDays: baseState.calendarDays,
+    inventory,
+    offers,
+    preferences: {
+      ...baseState.preferences,
+      strictBudgetEnforcement: true,
+      planLeftovers: true,
+    },
+    excludedRules: [],
+    cookedComponents: baseState.cookedComponents,
+    todayIso: REFERENCE_TODAY_ISO,
+  });
+  const elapsedMs = performance.now() - t0;
+
+  assert.equal(strictPlan.days.length, 14);
+  assert.ok(Number.isFinite(strictPlan.estimatedTotalEur));
+  assert.ok(
+    elapsedMs < 2500,
+    `Strict 14-day optimization exceeded time guard: ${elapsedMs.toFixed(1)} ms`
+  );
+});
+

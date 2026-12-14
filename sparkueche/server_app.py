@@ -113,6 +113,7 @@ from services.offers.engine import fetch_weekly_offers
 from services.planner_engine import (
     VALID_COOKING_RHYTHMS,
     build_compact_rolling_meal_prompt,
+    generate_deterministic_meal_plan,
     load_planning_profiles,
     sanitize_containers,
     sanitize_stock_up_strategy,
@@ -2958,7 +2959,7 @@ def _resolve_offer_fetch_params(body: OfferFetchBody, uid: int) -> dict[str, Any
         "city": city,
         "rewe_market_id": rewe_market_id or config.DEFAULT_REWE_MARKET_ID,
         "custom_store_configs": custom_map,
-        "use_llm_refiner": (not is_bulk) and len(target_stores) == 1,
+        "use_llm_refiner": False,
         "bulk_mode": is_bulk,
         "user_id": uid,
     }
@@ -3209,7 +3210,6 @@ async def api_meal_plan_generate(
     request: Request,
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
-    _enforce_llm_quota(user, "plan", request)
     uid = int(user["id"])
     today = date.today()
     ym = f"{today.year:04d}-{today.month:02d}"
@@ -3218,8 +3218,9 @@ async def api_meal_plan_generate(
     spent = sum(float(e["amount_eur"]) for e in budget_repo.list_expenses_for_month(ym, user_id=uid) if e["budget_category"] == cooking_cat)
     pacing = budget_repo.calculate_budget_pacing(limits.get(cooking_cat, 220.0), spent, today=today, year_month=ym)
     prefs = preferences_repo.load_user_preferences(user_id=uid)
-    profiles = load_planning_profiles(uid)
-    prompt = build_compact_rolling_meal_prompt(
+    week_key = offers_repo.current_week_key(today)
+
+    dumped = generate_deterministic_meal_plan(
         inventory=inventory_repo.list_inventory(user_id=uid),
         offers=offers_repo.list_offers(),
         pacing=pacing,
@@ -3227,20 +3228,11 @@ async def api_meal_plan_generate(
         equipment=preferences_repo.get_equipment_map(user_id=uid),
         excluded_rules=budget_repo.list_excluded_items(user_id=uid),
         calendar_days=calendar_repo.list_calendar_days(user_id=uid),
-        components=calendar_repo.list_cooked_components(user_id=uid),
-        appliances=calendar_repo.list_appliances(user_id=uid),
-        profiles=profiles,
+        week_key=week_key,
         today=today,
         day_to_replace=body.dayToReplace.strip()[:30],
         avoid_titles=sanitize_string_list(body.avoidTitles, max_items=8, max_len=80),
     )
-    client = _make_llm_client(user)
-    try:
-        result = await run_in_threadpool(client.generate_meal_plan, prompt, single_day=bool(body.dayToReplace.strip()))
-    except Exception as exc:
-        _raise_for_llm_or_overload(exc, str(exc))
-    dumped = result.model_dump()
-    dumped["week_key"] = offers_repo.current_week_key(today)
 
     if body.dayToReplace.strip() and dumped.get("days"):
         existing = offers_repo.get_latest_meal_plan(user_id=uid)

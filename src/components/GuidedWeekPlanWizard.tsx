@@ -27,6 +27,7 @@ import {
   DEFAULT_WORK_SCHEDULE,
   isOfferStale,
   MEAL_SLOT_ICON_OPTIONS,
+  normalizeIsoDate,
   resolveDayDisabledSlotIds,
   resolveDayScheduleType,
   setDateAwayOverride,
@@ -121,9 +122,10 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
 }) => {
   const [expanded, setExpanded] = useState(false);
   const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [genError, setGenError] = useState<string | null>(null);
 
   const [startDateIso, setStartDateIso] = useState<string>(
-    currentPlan.days[0]?.dateIso || todayIso
+    normalizeIsoDate(currentPlan?.days?.[0]?.dateIso, todayIso)
   );
   const [planDaysCount, setPlanDaysCount] = useState<number>(
     currentPlan.planDaysCount ?? preferences.defaultPlanDays ?? 7
@@ -445,6 +447,11 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   }
 
   function runGuidedGeneration() {
+    setGenError(null);
+    const safeStartIso = normalizeIsoDate(startDateIso, todayIso);
+    if (safeStartIso !== startDateIso) {
+      setStartDateIso(safeStartIso);
+    }
     const committedPlaces: Record<string, StorePlaceMeta> = {
       ...(preferences.storePlaces ?? {}),
       ...localStorePlaces,
@@ -469,47 +476,56 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
       defaultPlanDays: planDaysCount,
       strictBudgetEnforcement,
     };
-    const generated = generateGuidedMealPlan({
-      startDateIso,
-      planDaysCount,
-      planBudgetEur,
-      slotConfigs: mealSlots,
-      workSchedule,
-      calendarDays,
-      inventory,
-      offers,
-      preferences: mergedPrefs,
-      excludedRules,
-      cookedComponents,
-      stapleRules,
-      equipment,
-      scenario,
-      todayIso,
-      goals: {
-        ...goals,
-        includeBatchLeftovers: goals.includeBatchLeftovers || goals.focusBatchMode,
-      },
-    });
-    dirtyMealSlotsRef.current = false;
-    dirtyWorkScheduleRef.current = false;
-    dirtyStrictBudgetRef.current = false;
-    onGenerateAndApply(generated, {
-      syncToCalendar,
-      mealSlots,
-      workSchedule,
-      defaultPlanDays: planDaysCount,
-      storePlaces: committedPlaces,
-    });
-    setExpanded(false);
+    try {
+      const generated = generateGuidedMealPlan({
+        startDateIso: safeStartIso,
+        planDaysCount,
+        planBudgetEur,
+        slotConfigs: mealSlots,
+        workSchedule,
+        calendarDays,
+        inventory,
+        offers,
+        preferences: mergedPrefs,
+        excludedRules,
+        cookedComponents,
+        stapleRules,
+        equipment,
+        scenario,
+        todayIso: normalizeIsoDate(todayIso),
+        goals: {
+          ...goals,
+          includeBatchLeftovers: goals.includeBatchLeftovers || goals.focusBatchMode,
+        },
+      });
+      dirtyMealSlotsRef.current = false;
+      dirtyWorkScheduleRef.current = false;
+      dirtyStrictBudgetRef.current = false;
+      onGenerateAndApply(generated, {
+        syncToCalendar,
+        mealSlots,
+        workSchedule,
+        defaultPlanDays: planDaysCount,
+        storePlaces: committedPlaces,
+      });
+      setExpanded(false);
+    } catch (err) {
+      setGenError(
+        err instanceof Error && err.message
+          ? `Planung fehlgeschlagen: ${err.message}`
+          : 'Plan konnte nicht erzeugt werden. Bitte Datum und Eingaben prüfen.'
+      );
+    }
   }
 
   const enabledSlotCount = mealSlots.filter((s) => s.enabled).length;
   const favCount = Object.values(localStorePlaces).filter((p) => p.isFavorite).length;
   const staleDistanceCount = Object.values(localStorePlaces).filter((p) => p.distanceIsStale).length;
   const activePresetMeta = SHIFT_PRESET_META.find((p) => p.preset === workSchedule.preset);
+  const safeStartDateIso = normalizeIsoDate(startDateIso, todayIso);
   const planDateDescriptors = useMemo(
-    () => buildPlanDateDescriptors(startDateIso, planDaysCount),
-    [startDateIso, planDaysCount]
+    () => buildPlanDateDescriptors(safeStartDateIso, planDaysCount),
+    [safeStartDateIso, planDaysCount]
   );
   const hasAnyDateOverride = useMemo(() => {
     const planDates = new Set(planDateDescriptors.map((d) => d.dateIso));
@@ -586,6 +602,19 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
           </button>
         </div>
       </div>
+
+      {genError && (
+        <div role="alert" className="px-4 py-2 bg-[#E66A6A]/15 border-t border-[#E66A6A]/35 text-xs text-[#F5C2C2] flex items-center justify-between gap-2">
+          <span>{genError}</span>
+          <button
+            type="button"
+            onClick={() => setGenError(null)}
+            className="text-[11px] underline cursor-pointer shrink-0"
+          >
+            Schließen
+          </button>
+        </div>
+      )}
 
       {expanded && (
         <div className="p-4 border-t border-[#F5EFF3]/10 space-y-4">
@@ -736,6 +765,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                     type="date"
                     value={startDateIso}
                     onChange={(e) => setStartDateIso(e.target.value)}
+                    onBlur={(e) => setStartDateIso(normalizeIsoDate(e.target.value, todayIso))}
                     className="w-full h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/15 px-2.5 text-xs text-[#F5EFF3]"
                   />
                   <p className="text-[11px] text-[#A896A3]">

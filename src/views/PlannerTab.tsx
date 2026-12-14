@@ -72,6 +72,7 @@ import {
   getStorePlaceMeta,
   matchesWithSynonyms,
   refreshMealPlanWithLiveData,
+  sanitizeMealPlan,
 } from '../lib/smartPlanner';
 import {
   addDaysIso,
@@ -336,7 +337,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
             preferences: livePlanningPrefs,
             todayIso,
           })
-        : mealPlan,
+        : sanitizeMealPlan(mealPlan, todayIso),
     [mealPlan, inventory, offers, livePlanningPrefs, todayIso]
   );
   const liveInventorySig = useMemo(() => computeInventorySignature(inventory), [inventory]);

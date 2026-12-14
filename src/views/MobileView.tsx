@@ -66,6 +66,7 @@ import {
   X,
 } from 'lucide-react';
 import type { BarcodeConfirmPayload } from '../components/BarcodeScannerModal';
+import { AppErrorBoundary } from '../components/AppErrorBoundary';
 import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
 import { InventoryStockEditor } from '../components/InventoryStockEditor';
 import { MealSlotIconBadge } from '../components/MealSlotIcon';
@@ -3559,7 +3560,8 @@ export const MobileView: React.FC<MobileViewProps> = ({
             </div>
 
             {shoppingSubTab === 'planner' ? (
-              mealPlan ? (
+              <AppErrorBoundary sectionTitle="Wochenplan">
+              {mealPlan ? (
                 <div className="space-y-3">
                   <div className="space-y-2">
                     <div className="flex items-start justify-between gap-2 flex-wrap">
@@ -4660,7 +4662,8 @@ export const MobileView: React.FC<MobileViewProps> = ({
                 </div>
               ) : renderParitySection ? (
                 <div>{renderParitySection('planner')}</div>
-              ) : null
+              ) : null}
+              </AppErrorBoundary>
             ) : shoppingSubTab === 'offers' ? (
               <div className="space-y-3">
                 <div className="space-y-2">

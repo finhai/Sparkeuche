@@ -8,6 +8,7 @@ import {
   type User as FirebaseUser,
 } from 'firebase/auth';
 import { ArrowRightLeft, Link2, LogOut, Monitor, RefreshCw, Smartphone, WifiOff, X } from 'lucide-react';
+import { AppErrorBoundary } from './components/AppErrorBoundary';
 import type { IntroSetupSavePayload } from './components/IntroSetupModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { ApiError, api, getLocalTodayIso, isServerMode, type AuthUser, type QueueResponse } from './lib/api';
@@ -3147,63 +3148,49 @@ export default function App() {
   function handleExcludeAndReplanDay(itemName: string, mode: 'snooze' | 'never', dayIndex: number) {
     const cleaned = itemName.trim();
     if (!cleaned) return;
-    const targetDayObj = stateRef.current.mealPlan.days[dayIndex];
-    const targetDay = targetDayObj?.day || '';
-    const avoidTitles = targetDayObj?.mealTitle ? [targetDayObj.mealTitle] : [];
     const snoozeDays = Math.max(7, stateRef.current.mealPlan.days.length || 7);
     const newRule: Omit<ExcludedRule, 'id'> =
       mode === 'snooze'
         ? { itemName: cleaned, mode: 'snooze', snoozeUntil: addDaysIso(snoozeDays, new Date(`${todayIso}T12:00:00Z`)) }
         : { itemName: cleaned, mode: 'never' };
 
-    if (serverMode) {
-      void runServerMutation(
-        async () => {
-          await api.createExclusion(newRule);
-          if (targetDay) {
-            await api.generateMealPlan(targetDay, avoidTitles);
-          }
-        },
-        { trackBusy: true }
-      ).catch(() => {});
-      return;
-    }
-
-    pushQueueNotice('Tag neu planen', 'Lokale KI', 700);
-    setState((prev) => {
-      const low = cleaned.toLowerCase();
-      const nextRules: ExcludedRule[] = [
-        { ...newRule, id: `excl-${Date.now()}` },
-        ...prev.excludedRules.filter((r) => r.itemName.trim().toLowerCase() !== low),
-      ];
-      let nextPlan = prev.mealPlan;
-      let replanNotice: string | null =
-        mode === 'snooze'
-          ? `„${cleaned}“ für ${snoozeDays} Tage pausiert.`
-          : `„${cleaned}“ dauerhaft ausgeschlossen.`;
-      if (prev.mealPlan.days[dayIndex]) {
-        const res = replanSingleDay({
-          mealPlan: prev.mealPlan,
-          dayIndex,
-          inventory: prev.inventory,
-          offers: prev.offers,
-          preferences: prev.preferences,
-          excludedRules: nextRules,
-          calendarDays: prev.calendarDays,
-          cookedComponents: prev.cookedComponents,
-          equipment: prev.equipment,
-          todayIso,
-          extraAvoidTitle: prev.mealPlan.days[dayIndex].mealTitle,
-        });
-        nextPlan = res.mealPlan;
-        if (res.replacedDay?.mealTitle) {
-          replanNotice = `${replanNotice} ${res.replacedDay.day} wurde auf „${res.replacedDay.mealTitle}“ umgeplant.`;
-        } else {
-          replanNotice = `${replanNotice} Keine passende Alternative ohne ausgeschlossene Zutaten gefunden.`;
-        }
+    pushQueueNotice('Tag neu planen', 'Smart-Planer', 700);
+    const prev = stateRef.current;
+    const low = cleaned.toLowerCase();
+    const nextRules: ExcludedRule[] = [
+      { ...newRule, id: `excl-${Date.now()}` },
+      ...prev.excludedRules.filter((r) => r.itemName.trim().toLowerCase() !== low),
+    ];
+    let nextPlan = prev.mealPlan;
+    let replanNotice: string | null =
+      mode === 'snooze'
+        ? `„${cleaned}“ für ${snoozeDays} Tage pausiert.`
+        : `„${cleaned}“ dauerhaft ausgeschlossen.`;
+    if (prev.mealPlan.days[dayIndex]) {
+      const res = replanSingleDay({
+        mealPlan: prev.mealPlan,
+        dayIndex,
+        inventory: prev.inventory,
+        offers: prev.offers,
+        preferences: prev.preferences,
+        excludedRules: nextRules,
+        calendarDays: prev.calendarDays,
+        cookedComponents: prev.cookedComponents,
+        stapleRules: prev.stapleRules ?? [],
+        equipment: prev.equipment,
+        todayIso,
+        extraAvoidTitle: prev.mealPlan.days[dayIndex].mealTitle,
+      });
+      nextPlan = res.mealPlan;
+      if (res.replacedDay?.mealTitle) {
+        replanNotice = `${replanNotice} ${res.replacedDay.day} wurde auf „${res.replacedDay.mealTitle}“ umgeplant.`;
+      } else {
+        replanNotice = `${replanNotice} Keine passende Alternative ohne ausgeschlossene Zutaten gefunden.`;
       }
+    }
+    setState((cur) => {
       const nextBase: AppState = {
-        ...prev,
+        ...cur,
         excludedRules: nextRules,
         mealPlan: nextPlan,
         replanNotice,
@@ -3218,6 +3205,15 @@ export default function App() {
       }
       return nextBase;
     });
+    if (serverMode) {
+      void runServerMutation(
+        async () => {
+          await api.createExclusion(newRule);
+          await api.saveMealPlan(nextPlan);
+        },
+        { refresh: false }
+      ).catch(() => {});
+    }
   }
 
   async function handleAddCustomStore(payload: {
@@ -4152,80 +4148,72 @@ export default function App() {
   }
 
   function handleReplanWeek() {
-    if (serverMode) {
-      void runServerMutation(() => api.generateMealPlan(''), { trackBusy: true }).catch(() => {});
-      return;
-    }
     pushQueueNotice('Smart-Wochenplan', 'Smart-Planer', 800);
-    setState((prev) => {
-      const nextPlan = generateGuidedMealPlan({
-        todayIso,
-        startDateIso: prev.mealPlan.days[0]?.dateIso ?? todayIso,
-        planDaysCount: prev.mealPlan.days.length || prev.preferences.defaultPlanDays || 7,
-        planBudgetEur: prev.mealPlan.planBudgetEur ?? cookingPacing.weeklyTarget,
-        inventory: prev.inventory,
-        offers: prev.offers,
-        preferences: prev.preferences,
-        excludedRules: prev.excludedRules,
-        calendarDays: prev.calendarDays,
-        cookedComponents: prev.cookedComponents,
-        stapleRules: prev.stapleRules ?? [],
-        equipment: prev.equipment,
-        scenario: prev.mealPlan.scenario,
-        avoidTitles: prev.mealPlan.days.map((d) => d.mealTitle),
-      });
-      return {
-        ...prev,
-        mealPlan: nextPlan,
-        replanNotice: `Wochenplan mit aktuellem Vorrat (${prev.inventory.filter((i) => i.quantity > 0).length} Artikel) & Präferenzen neu optimiert.`,
-      };
+    const prev = stateRef.current;
+    const nextPlan = generateGuidedMealPlan({
+      todayIso,
+      startDateIso: prev.mealPlan.days[0]?.dateIso ?? todayIso,
+      planDaysCount: prev.mealPlan.days.length || prev.preferences.defaultPlanDays || 7,
+      planBudgetEur: prev.mealPlan.planBudgetEur ?? cookingPacing.weeklyTarget,
+      inventory: prev.inventory,
+      offers: prev.offers,
+      preferences: prev.preferences,
+      excludedRules: prev.excludedRules,
+      calendarDays: prev.calendarDays,
+      cookedComponents: prev.cookedComponents,
+      stapleRules: prev.stapleRules ?? [],
+      equipment: prev.equipment,
+      scenario: prev.mealPlan.scenario,
+      avoidTitles: prev.mealPlan.days.map((d) => d.mealTitle),
     });
+    setState((cur) => ({
+      ...cur,
+      mealPlan: nextPlan,
+      replanNotice: `Wochenplan mit aktuellem Vorrat (${cur.inventory.filter((i) => i.quantity > 0).length} Artikel) & Präferenzen neu optimiert.`,
+    }));
+    if (serverMode) {
+      void runServerMutation(() => api.saveMealPlan(nextPlan), { refresh: false }).catch(() => {});
+    }
   }
 
   function handleReplanDay(dayIdx: number, extraAvoidTitle?: string) {
-    const targetDayObj = stateRef.current.mealPlan.days[dayIdx];
-    const targetDay = targetDayObj?.day || '';
+    const prev = stateRef.current;
+    const targetDayObj = prev.mealPlan.days[dayIdx];
     const swappedTitle = extraAvoidTitle || targetDayObj?.mealTitle || '';
-    const avoidTitles = Array.from(
-      new Set([targetDayObj?.mealTitle || '', extraAvoidTitle || ''].filter(Boolean))
-    );
     if (swappedTitle) {
       emitTasteSignal({ signalType: 'dish_swapped', targetLabel: swappedTitle });
     }
-    if (serverMode) {
-      void runServerMutation(() => api.generateMealPlan(targetDay, avoidTitles), {
-        trackBusy: true,
-      }).catch(() => {});
+    pushQueueNotice('Tag neu planen', 'Smart-Planer', 800);
+    const res = replanSingleDay({
+      mealPlan: prev.mealPlan,
+      dayIndex: dayIdx,
+      inventory: prev.inventory,
+      offers: prev.offers,
+      preferences: prev.preferences,
+      excludedRules: prev.excludedRules,
+      calendarDays: prev.calendarDays,
+      cookedComponents: prev.cookedComponents,
+      stapleRules: prev.stapleRules ?? [],
+      equipment: prev.equipment,
+      todayIso,
+      extraAvoidTitle,
+    });
+    if (!res.replacedDay) {
+      setState((cur) => ({
+        ...cur,
+        replanNotice:
+          'Für diesen Tag konnte keine alternative Mahlzeit innerhalb der aktiven Einschränkungen gefunden werden.',
+      }));
       return;
     }
-    pushQueueNotice('Tag neu planen', 'Smart-Planer', 800);
-    setState((prev) => {
-      const res = replanSingleDay({
-        mealPlan: prev.mealPlan,
-        dayIndex: dayIdx,
-        inventory: prev.inventory,
-        offers: prev.offers,
-        preferences: prev.preferences,
-        excludedRules: prev.excludedRules,
-        calendarDays: prev.calendarDays,
-        cookedComponents: prev.cookedComponents,
-        equipment: prev.equipment,
-        todayIso,
-        extraAvoidTitle,
-      });
-      if (!res.replacedDay) {
-        return {
-          ...prev,
-          replanNotice:
-            'Für diesen Tag konnte keine alternative Mahlzeit innerhalb der aktiven Einschränkungen gefunden werden.',
-        };
-      }
-      return {
-        ...prev,
-        mealPlan: res.mealPlan,
-        replanNotice: `${res.replacedDay.day} auf „${res.replacedDay.mealTitle || 'Neu geplant'}“ mit aktuellem Vorrat umgestellt.`,
-      };
-    });
+    setState((cur) => ({
+      ...cur,
+      mealPlan: res.mealPlan,
+      replanNotice: `${res.replacedDay?.day || 'Tag'} auf „${res.replacedDay?.mealTitle || 'Neu geplant'}“ mit aktuellem Vorrat umgestellt.`,
+    }));
+    if (serverMode) {
+      void runServerMutation(() => api.saveMealPlan(res.mealPlan), { refresh: false }).catch(() => {});
+    }
   }
 
   function handleAddExpense(entry: Omit<ExpenseEntry, 'id'>) {
@@ -4692,6 +4680,7 @@ export default function App() {
   );
 
   const renderPlannerTab = () => (
+    <AppErrorBoundary sectionTitle="Wochenplan">
     <PlannerTab
       mealPlan={state.mealPlan}
       weeklyTargetEur={cookingPacing.weeklyTarget}
@@ -4778,6 +4767,7 @@ export default function App() {
       onResetChat={handleResetWeekPlanChat}
       onApplyProposedDays={handleApplyProposedWeekPlanDays}
     />
+    </AppErrorBoundary>
   );
 
   const renderCalendarTab = () => (

@@ -347,7 +347,7 @@ def fetch_custom_url(
     store: str,
     flyer_url: str,
     *,
-    use_llm_fallback: bool = True,
+    use_llm_fallback: bool = False,
     progress_cb: Callable[..., Any] | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> tuple[list[dict[str, Any]], str]:

@@ -9,6 +9,7 @@ import {
   DEFAULT_WORK_SCHEDULE,
   evaluateCheapOffer,
   isOfferStale,
+  normalizeIsoDate,
   resolveDayDisabledSlotIds,
   resolveDayScheduleType,
   scaleAmountText,
@@ -1947,8 +1948,96 @@ export interface GuidedPlanInput {
   perDateDisabledSlotIds?: Record<string, string[]>;
 }
 
-export function generateGuidedMealPlan(input: GuidedPlanInput): MealPlan {
-  const daysCount = Math.max(1, Math.min(14, Math.round(input.planDaysCount || 7)));
+export function sanitizeMealPlan(
+  plan: MealPlan | undefined | null,
+  fallbackTodayIso?: string
+): MealPlan {
+  const safeToday = normalizeIsoDate(fallbackTodayIso);
+  if (!plan || typeof plan !== 'object') {
+    return {
+      weekKey: safeToday,
+      weekSummary: 'Noch kein Wochenplan aktiv.',
+      detourRecommendation: '',
+      estimatedTotalEur: 0,
+      days: [],
+      plannedShoppingList: [],
+    };
+  }
+  const rawDays = Array.isArray(plan.days) ? plan.days : [];
+  const days: MealPlanDay[] = rawDays
+    .filter((d): d is MealPlanDay => Boolean(d && typeof d === 'object'))
+    .map((d, idx) => {
+      const safeDateIso = normalizeIsoDate(d.dateIso, addDaysIso(safeToday, idx));
+      const dt = new Date(`${safeDateIso}T12:00:00Z`);
+      const fallbackDayName = GERMAN_WEEKDAYS[dt.getUTCDay()] || 'Tag';
+      const safeSlots: PlannedMealSlot[] | undefined = Array.isArray(d.slots)
+        ? d.slots
+            .filter((sl): sl is PlannedMealSlot => Boolean(sl && typeof sl === 'object'))
+            .map((sl, slIdx) => ({
+              ...sl,
+              id: typeof sl.id === 'string' && sl.id ? sl.id : `pslot-${safeDateIso}-${slIdx}`,
+              slotId: typeof sl.slotId === 'string' && sl.slotId ? sl.slotId : 'dinner',
+              slotType: sl.slotType || 'dinner',
+              label: typeof sl.label === 'string' && sl.label ? sl.label : 'Mahlzeit',
+              time: typeof sl.time === 'string' && sl.time ? sl.time : '18:30',
+              iconKey: sl.iconKey || 'utensils',
+              title: typeof sl.title === 'string' ? sl.title : '',
+              prepTime: typeof sl.prepTime === 'string' ? sl.prepTime : '',
+              prepMinutes: Number.isFinite(Number(sl.prepMinutes)) ? Math.max(0, Number(sl.prepMinutes)) : 20,
+              servings: Number.isFinite(Number(sl.servings)) ? Math.max(1, Number(sl.servings)) : 1,
+              estimatedCostEur: Number.isFinite(Number(sl.estimatedCostEur))
+                ? Math.max(0, Number(sl.estimatedCostEur))
+                : 0,
+              storeHint: typeof sl.storeHint === 'string' ? sl.storeHint : 'Vorrat',
+              whyGoodForSlot: typeof sl.whyGoodForSlot === 'string' ? sl.whyGoodForSlot : '',
+              usedFromPantry: Array.isArray(sl.usedFromPantry) ? sl.usedFromPantry.filter(Boolean) : [],
+              buyItems: Array.isArray(sl.buyItems) ? sl.buyItems.filter(Boolean) : [],
+              ingredientDetails: Array.isArray(sl.ingredientDetails) ? sl.ingredientDetails : [],
+              steps: Array.isArray(sl.steps) ? sl.steps.filter(Boolean) : [],
+            }))
+        : undefined;
+      return {
+        ...d,
+        day: typeof d.day === 'string' && d.day.trim() ? d.day : fallbackDayName,
+        dateIso: safeDateIso,
+        mealTitle: typeof d.mealTitle === 'string' ? d.mealTitle : '',
+        prepTime: typeof d.prepTime === 'string' ? d.prepTime : '',
+        servings: Number.isFinite(Number(d.servings)) ? Math.max(1, Number(d.servings)) : 1,
+        estimatedCostEur: Number.isFinite(Number(d.estimatedCostEur))
+          ? Math.max(0, Number(d.estimatedCostEur))
+          : 0,
+        storeHint: typeof d.storeHint === 'string' ? d.storeHint : 'Vorrat',
+        usedFromPantry: Array.isArray(d.usedFromPantry) ? d.usedFromPantry.filter(Boolean) : [],
+        buyItems: Array.isArray(d.buyItems) ? d.buyItems.filter(Boolean) : [],
+        ...(safeSlots !== undefined ? { slots: safeSlots } : {}),
+      };
+    });
+  const totalEur = Number.isFinite(Number(plan.estimatedTotalEur))
+    ? Math.max(0, Number(plan.estimatedTotalEur))
+    : Math.round(days.reduce((s, d) => s + d.estimatedCostEur, 0) * 100) / 100;
+  return {
+    ...plan,
+    weekKey:
+      typeof plan.weekKey === 'string' && plan.weekKey.trim()
+        ? plan.weekKey.trim().slice(0, 10)
+        : days[0]?.dateIso || safeToday,
+    weekSummary: typeof plan.weekSummary === 'string' ? plan.weekSummary : '',
+    detourRecommendation: typeof plan.detourRecommendation === 'string' ? plan.detourRecommendation : '',
+    estimatedTotalEur: totalEur,
+    days,
+    plannedShoppingList: Array.isArray(plan.plannedShoppingList) ? plan.plannedShoppingList : [],
+  };
+}
+
+export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
+  const safeTodayIso = normalizeIsoDate(rawInput.todayIso);
+  const safeStartDateIso = normalizeIsoDate(rawInput.startDateIso, safeTodayIso);
+  const input: GuidedPlanInput = {
+    ...rawInput,
+    startDateIso: safeStartDateIso,
+    todayIso: safeTodayIso,
+  };
+  const daysCount = Math.max(1, Math.min(14, Math.round(Number(input.planDaysCount) || 7)));
   const planBudgetEur = Math.max(5, Number(input.planBudgetEur) || 45);
   const slotConfigs = (input.slotConfigs && input.slotConfigs.length > 0
     ? input.slotConfigs
@@ -2506,16 +2595,10 @@ export function generateGuidedMealPlan(input: GuidedPlanInput): MealPlan {
         scored.sort((a, b) => b.score - a.score);
         const winner = scored[0];
         const slotKey = `${dateIso}::${slot.id}`;
-        // Retain all sorted candidates for global marginal-cost optimization
+        // Retain already-sorted candidates for global marginal-cost optimization without O(N^2) re-sorting
         daySlotAlternates.set(
           slotKey,
-          weekCandidates
-            .slice()
-            .sort((a, b) => {
-              const sa = scored.find((x) => x.rec.id === a.id)?.score ?? -999;
-              const sb = scored.find((x) => x.rec.id === b.id)?.score ?? -999;
-              return sb - sa;
-            })
+          scored.map((s) => s.rec)
         );
 
         // Check whether this lunch slot turns into a 0 € Meal-Prep / Fridge Batch-Rest BEFORE committing fresh ingredients
@@ -2731,8 +2814,11 @@ export function generateGuidedMealPlan(input: GuidedPlanInput): MealPlan {
       return { reconciled: bestRec, adjustedCount };
     }
 
-    for (let iter = 0; iter < 28; iter += 1) {
-      if (bestRec.totalCost <= planBudgetEur) break;
+    const deadlineMs = Date.now() + 180;
+    const maxIterations = Math.min(18, Math.max(8, daysCount + 4));
+
+    for (let iter = 0; iter < maxIterations; iter += 1) {
+      if (bestRec.totalCost <= planBudgetEur || Date.now() >= deadlineMs) break;
 
       const costlyRefs: Array<{ dayIdx: number; slotIdx: number; cost: number; key: string }> = [];
       workingDays.forEach((d, dayIdx) => {
@@ -2755,8 +2841,9 @@ export function generateGuidedMealPlan(input: GuidedPlanInput): MealPlan {
       costlyRefs.sort((a, b) => b.cost - a.cost);
 
       let improved = false;
-      // Inspect top 4 costliest slots to find best true week-ledger marginal cost reduction
-      for (const ref of costlyRefs.slice(0, 4)) {
+      // Inspect top 3 costliest slots with strictly cheaper pre-filtered candidates
+      for (const ref of costlyRefs.slice(0, 3)) {
+        if (Date.now() >= deadlineMs) break;
         const day = workingDays[ref.dayIdx];
         const curSlot = day?.slots?.[ref.slotIdx];
         if (!day || !curSlot) continue;
@@ -2773,14 +2860,15 @@ export function generateGuidedMealPlan(input: GuidedPlanInput): MealPlan {
             const lowTitle = rec.title.trim().toLowerCase();
             if (lowTitle === curSlot.title.trim().toLowerCase()) return false;
             if (sameDayOtherTitles.has(lowTitle)) return false;
-            return true;
+            return rec.estimatedExtraCostEur < curSlot.estimatedCostEur + 0.01;
           })
           .sort((a, b) => a.estimatedExtraCostEur - b.estimatedExtraCostEur)
-          .slice(0, 6);
+          .slice(0, 4);
 
         let bestCandidateSwap: { nextDays: MealPlanDay[]; recResult: ReturnType<typeof buildReconciledWeek> } | null = null;
 
         for (const cand of sortedAlts) {
+          if (Date.now() >= deadlineMs) break;
           const testSlot: PlannedMealSlot = {
             ...curSlot,
             title: cand.title,
@@ -2958,7 +3046,7 @@ export function generateGuidedMealPlan(input: GuidedPlanInput): MealPlan {
  * and LIVE offers so Vorrat/Einkauf badges, costs, and store hints are never stale after inventory edits.
  */
 export function refreshMealPlanWithLiveData(
-  mealPlan: MealPlan,
+  rawMealPlan: MealPlan,
   params: {
     inventory: InventoryItem[];
     offers: WeeklyOffer[];
@@ -2966,7 +3054,9 @@ export function refreshMealPlanWithLiveData(
     todayIso: string;
   }
 ): MealPlan {
-  const { inventory, offers, preferences, todayIso } = params;
+  const { inventory, offers, preferences } = params;
+  const todayIso = normalizeIsoDate(params.todayIso);
+  const mealPlan = sanitizeMealPlan(rawMealPlan, todayIso);
   const remainingUses = buildInventoryUsesLedger(inventory);
   const purchasedPackages = new Map<string, PurchasedPackageEntry>();
   const shoppingLedger = new Map<string, PlannedShoppingItem>();
@@ -3581,15 +3671,15 @@ export function createQuickMealSlot(params: {
 }
 
 export function recomputeDayFromSlots(day: MealPlanDay): MealPlanDay {
-  const slots = [...(day.slots ?? [])].sort((a, b) => a.time.localeCompare(b.time));
+  const slots = [...(day.slots ?? [])].sort((a, b) => (a.time || '').localeCompare(b.time || ''));
   const summary = computeDailyNutrientSummary(slots);
   const cost = Math.round(slots.reduce((s, sl) => s + (sl.estimatedCostEur || 0), 0) * 100) / 100;
   const main =
     slots.find((s) => s.slotType === 'dinner') ??
     slots.find((s) => s.slotType === 'lunch') ??
     slots[0];
-  const allPantry = Array.from(new Set(slots.flatMap((s) => s.usedFromPantry)));
-  const allBuy = Array.from(new Set(slots.flatMap((s) => s.buyItems)));
+  const allPantry = Array.from(new Set(slots.flatMap((s) => s.usedFromPantry ?? [])));
+  const allBuy = Array.from(new Set(slots.flatMap((s) => s.buyItems ?? [])));
   const stores = Array.from(
     new Set(slots.map((s) => s.storeHint).filter((st) => st && !st.startsWith('Vorrat')))
   );
@@ -3684,8 +3774,9 @@ function stripMarkdownMarkup(raw: string): string {
     .trim();
 }
 
-export function normalizeLegacyMealPlan(mealPlan: MealPlan | undefined | null): MealPlan | undefined {
-  if (!mealPlan) return undefined;
+export function normalizeLegacyMealPlan(rawMealPlan: MealPlan | undefined | null): MealPlan | undefined {
+  if (!rawMealPlan) return undefined;
+  const mealPlan = sanitizeMealPlan(rawMealPlan);
   const rawSummary = (mealPlan.weekSummary || '').trim();
   const hasRawMarkdown =
     /###\s+\S+:|\*\*Zutaten:\*\*|\*\*Zubereitung:\*\*|^#{1,3}\s+/m.test(rawSummary);

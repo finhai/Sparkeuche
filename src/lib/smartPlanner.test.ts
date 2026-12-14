@@ -15,6 +15,7 @@ import {
   refreshMealPlanWithLiveData,
   replaceSingleSlotWithRecipe,
   replanSingleDay,
+  sanitizeMealPlan,
   toggleMealSlotOnDay,
   updateDayScheduleAndReplan,
   updateDayServingsAndRecalculate,
@@ -25,6 +26,7 @@ import {
   copyWeek1OverridesToWeek2,
   DEFAULT_MEAL_SLOTS,
   evaluateCheapOffer,
+  normalizeIsoDate,
   resolveDayDisabledSlotIds,
   setDateAwayOverride,
   setDateScheduleOverride,
@@ -32,6 +34,10 @@ import {
   toggleDateDisabledSlot,
   toggleWeekdayDisabledSlot,
 } from './plannerLogic';
+import {
+  sendWeekPlanChatMessage,
+  shouldUseConversationalLlm,
+} from './weekPlanChat';
 import { buildScopedIcsContent, buildUpcomingCalendarEvents } from './calendarSync';
 import {
   createInitialState,
@@ -1492,4 +1498,116 @@ test('per-slot alternatives, recipe swap, schedule/servings update, and 0-EUR Ba
     Math.round((batchPlan.plannedShoppingList ?? []).reduce((s, item) => s + item.priceEur, 0) * 100) / 100;
   assert.equal(reconciledSum, batchPlan.estimatedTotalEur);
 });
+
+test('normalizeIsoDate, buildPlanDateDescriptors, generateGuidedMealPlan, and sanitizeMealPlan survive malformed or empty inputs', () => {
+  const initial = createInitialState();
+
+  assert.equal(normalizeIsoDate('2026-02-31', TODAY_ISO), TODAY_ISO);
+  assert.equal(normalizeIsoDate('2026-12-14T15:30:00Z', TODAY_ISO), '2026-12-14');
+  assert.equal(normalizeIsoDate('kaputt', TODAY_ISO), TODAY_ISO);
+  assert.equal(normalizeIsoDate('', TODAY_ISO), TODAY_ISO);
+
+  const descriptors = buildPlanDateDescriptors('', Number.NaN);
+  assert.equal(descriptors.length, 7);
+  assert.match(descriptors[0].dateIso, /^\d{4}-\d{2}-\d{2}$/);
+
+  const recoveredPlan = generateGuidedMealPlan({
+    startDateIso: '',
+    planDaysCount: 0,
+    planBudgetEur: Number.NaN,
+    calendarDays: [],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: 'not-a-date',
+  });
+  assert.ok(recoveredPlan.days.length >= 1);
+  assert.ok(Number.isFinite(recoveredPlan.estimatedTotalEur));
+
+  const malformed = {
+    weekKey: null,
+    days: [
+      null,
+      {
+        day: 42,
+        dateIso: 'invalid-date',
+        mealTitle: undefined,
+        servings: 'two',
+        estimatedCostEur: 'free',
+        usedFromPantry: 'Nudeln',
+        buyItems: null,
+        slots: [
+          null,
+          {
+            slotId: 'dinner',
+            title: undefined,
+            estimatedCostEur: Number.NaN,
+            usedFromPantry: null,
+            buyItems: null,
+            steps: null,
+          },
+        ],
+      },
+    ],
+  } as unknown as Parameters<typeof sanitizeMealPlan>[0];
+
+  const emptySanitized = sanitizeMealPlan(null, TODAY_ISO);
+  assert.equal(emptySanitized.days.length, 0);
+  assert.equal(emptySanitized.estimatedTotalEur, 0);
+
+  const sanitized = sanitizeMealPlan(malformed, TODAY_ISO);
+  assert.equal(sanitized.days.length, 1);
+  assert.equal(sanitized.days[0].dateIso, TODAY_ISO);
+  assert.equal(sanitized.days[0].servings, 1);
+  assert.equal(sanitized.days[0].estimatedCostEur, 0);
+  assert.deepEqual(sanitized.days[0].usedFromPantry, []);
+  assert.deepEqual(sanitized.days[0].buyItems, []);
+  assert.equal(sanitized.days[0].slots?.length, 1);
+  assert.equal(sanitized.days[0].slots?.[0].title, '');
+  assert.equal(sanitized.days[0].slots?.[0].estimatedCostEur, 0);
+});
+
+test('weekPlanChat handles structured planning commands deterministically without probing or calling an LLM', async () => {
+  const initial = createInitialState();
+
+  assert.equal(shouldUseConversationalLlm('Kompletten Entwurf für alle 7 Tage zeigen', 0), false);
+  assert.equal(shouldUseConversationalLlm('Montag & Dienstag noch schneller (< 20 Min)', 1), false);
+  assert.equal(shouldUseConversationalLlm('Budget enger halten', 1), false);
+  assert.equal(shouldUseConversationalLlm('Warum passt Ingwer gut zu Möhren?', 1), true);
+
+  const originalFetch = globalThis.fetch;
+  let fetchCalled = false;
+  globalThis.fetch = (async () => {
+    fetchCalled = true;
+    throw new Error('fetch should not be called for deterministic planning commands');
+  }) as typeof fetch;
+
+  try {
+    const reply = await sendWeekPlanChatMessage(
+      'Kompletten Entwurf für alle 7 Tage zeigen',
+      [],
+      {
+        todayIso: TODAY_ISO,
+        mealPlan: initial.mealPlan,
+        inventory: initial.inventory,
+        offers: initial.offers,
+        preferences: initial.preferences,
+        excludedRules: initial.excludedRules,
+        calendarDays: initial.calendarDays,
+        cookedComponents: initial.cookedComponents,
+        stapleRules: initial.stapleRules,
+        equipment: initial.equipment,
+      }
+    );
+
+    assert.equal(fetchCalled, false);
+    assert.equal(reply.usedLocalFallback, true);
+    assert.ok(Array.isArray(reply.proposedDays) && reply.proposedDays.length >= 3);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 

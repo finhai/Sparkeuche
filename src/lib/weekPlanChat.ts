@@ -196,12 +196,37 @@ function buildSmartLocalPlanFallback(
 
 let cachedLocalLlmAvailable: boolean | null = null;
 
+function createTimeoutSignal(ms: number): AbortSignal | undefined {
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return AbortSignal.timeout(ms);
+  }
+  return undefined;
+}
+
+export function shouldUseConversationalLlm(message: string, historyLength: number): boolean {
+  const low = message.trim().toLowerCase();
+  if (!low) return false;
+  // Clear structured week/day replan commands are handled faster & deterministically without an LLM
+  const structuredCommand =
+    /(entwurf|plan|vorschlag|wochenplan|woche|übernehm|uebernehm|mach mal|erstell|generier|montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|schneller|wenig zeit|<\s*\d+\s*min|budget|günstig|sparen|eng|vorrat|rest|tausche|ersetz|änder|aender|vorkoch|meal-?prep)/i;
+  if (structuredCommand.test(low)) return false;
+  // First short non-question turns can also be answered deterministically without spinning up an LLM
+  if (historyLength === 0 && !low.includes('?')) return false;
+  // Open-ended conversational cooking/planning questions may optionally consult local Ollama if running
+  return /(\?|warum|wieso|wie könnte|wie kann|idee|tipp|empfehl|kombinier|was passt|alternative)/i.test(
+    low
+  );
+}
+
 async function isLocalOllamaChatAvailable(): Promise<boolean> {
   if (cachedLocalLlmAvailable !== null) {
     return cachedLocalLlmAvailable;
   }
   try {
-    const res = await fetch('/api/llm/status', { cache: 'no-store' });
+    const res = await fetch('/api/llm/status', {
+      cache: 'no-store',
+      signal: createTimeoutSignal(4500),
+    });
     if (!res.ok) {
       cachedLocalLlmAvailable = false;
       return false;
@@ -221,6 +246,10 @@ export async function sendWeekPlanChatMessage(
   history: MealPlanChatMessage[],
   ctx: WeekPlanChatContextInput
 ): Promise<WeekPlanChatReply> {
+  if (!shouldUseConversationalLlm(message, history.length)) {
+    return buildSmartLocalPlanFallback(message, history, ctx);
+  }
+
   const localLlmReady = await isLocalOllamaChatAvailable();
   if (!localLlmReady) {
     return buildSmartLocalPlanFallback(message, history, ctx);
@@ -232,6 +261,7 @@ export async function sendWeekPlanChatMessage(
     const res = await fetch('/api/meal-plan/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: createTimeoutSignal(25000),
       body: JSON.stringify({
         message,
         history: history.slice(-10).map((m) => ({ role: m.role, text: m.text })),

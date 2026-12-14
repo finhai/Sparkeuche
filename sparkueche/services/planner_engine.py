@@ -375,3 +375,339 @@ def build_compact_rolling_meal_prompt(
         + ("\n".join(offer_lines) or "- keine")
         + footer
     )
+
+
+_DAY_NAMES_DE: tuple[str, ...] = (
+    "Montag",
+    "Dienstag",
+    "Mittwoch",
+    "Donnerstag",
+    "Freitag",
+    "Samstag",
+    "Sonntag",
+)
+
+_BUILTIN_PLAN_RECIPES: tuple[dict[str, Any], ...] = (
+    {
+        "title": "Schnelle Knoblauch-Tomaten-Spaghetti",
+        "prep_minutes": 18,
+        "diet_tags": ("Vegan", "Vegetarisch", "Alles"),
+        "ingredients": ("Spaghetti", "Tomaten passiert", "Knoblauch", "Olivenöl", "Basilikum"),
+        "equipment": (),
+        "note": "Schneller Vorrats-Klassiker mit wenig Aufwand.",
+    },
+    {
+        "title": "Rotes Kokos-Linsen-Curry mit Reis",
+        "prep_minutes": 25,
+        "diet_tags": ("Vegan", "Vegetarisch", "Alles"),
+        "ingredients": ("Rote Linsen", "Kokosmilch", "Reis", "Zwiebeln", "Currypaste"),
+        "equipment": (),
+        "note": "Eiweißreich aus Trockenvorrat & Konserven.",
+    },
+    {
+        "title": "Asiatische Gemüsenudelpfanne mit Ei",
+        "prep_minutes": 15,
+        "diet_tags": ("Vegetarisch", "Alles"),
+        "ingredients": ("Nudeln", "Eier", "Karotten", "Frühlingszwiebeln", "Sojasauce"),
+        "equipment": (),
+        "note": "Ideal zum Verwerten von frischem Gemüse.",
+    },
+    {
+        "title": "Bratkartoffeln mit Spiegelei & Gurkensalat",
+        "prep_minutes": 25,
+        "diet_tags": ("Vegetarisch", "Alles"),
+        "ingredients": ("Kartoffeln", "Eier", "Zwiebeln", "Gurke", "Öl"),
+        "equipment": (),
+        "note": "Sättigend und extrem budgetfreundlich.",
+    },
+    {
+        "title": "Teriyaki-Tofu-Reisbowl mit Brokkoli",
+        "prep_minutes": 20,
+        "diet_tags": ("Vegan", "Vegetarisch", "Alles"),
+        "ingredients": ("Tofu", "Reis", "Brokkoli", "Sojasauce", "Sesamöl"),
+        "equipment": (),
+        "note": "Ausgewogene Bowl mit hohem Protein-Anteil.",
+    },
+    {
+        "title": "Tomaten-Mozzarella-Gnocchi aus der Pfanne",
+        "prep_minutes": 15,
+        "diet_tags": ("Vegetarisch", "Alles"),
+        "ingredients": ("Gnocchi", "Kirschtomaten", "Mozzarella", "Knoblauch", "Spinat"),
+        "equipment": (),
+        "note": "In 15 Minuten fertig mit wenig Abwasch.",
+    },
+    {
+        "title": "Kichererbsen-Spinat-Pfanne mit Fladenbrot",
+        "prep_minutes": 20,
+        "diet_tags": ("Vegan", "Vegetarisch", "Alles"),
+        "ingredients": ("Kichererbsen", "Spinat", "Tomatenmark", "Knoblauch", "Brot"),
+        "equipment": (),
+        "note": "Pflanzliches Eiweiß & schnell aus der Konserve.",
+    },
+    {
+        "title": "Ofengemüse-Blech mit Kräuterquark",
+        "prep_minutes": 30,
+        "diet_tags": ("Vegetarisch", "Alles"),
+        "ingredients": ("Kartoffeln", "Paprika", "Karotten", "Quark", "Zwiebeln"),
+        "equipment": ("Backofen",),
+        "note": "Geringer Aufwand beim Vorkochen und ideal für Reste.",
+    },
+    {
+        "title": "Shoyu-Ramen mit Ei & Frühlingszwiebeln",
+        "prep_minutes": 12,
+        "diet_tags": ("Vegetarisch", "Alles"),
+        "ingredients": ("Ramen", "Eier", "Frühlingszwiebeln", "Sojasauce", "Spinat"),
+        "equipment": (),
+        "note": "Wärmende 12-Minuten-Mahlzeit.",
+    },
+    {
+        "title": "Bunter Gemüse-Reis mit Hähnchen & Paprika",
+        "prep_minutes": 25,
+        "diet_tags": ("Alles",),
+        "ingredients": ("Hähnchen", "Reis", "Paprika", "Zwiebeln", "Brühe"),
+        "equipment": (),
+        "note": "Klassische Alltags-Pfanne für 2+ Portionen.",
+    },
+    {
+        "title": "Cremige Champignon-Pasta mit Petersilie",
+        "prep_minutes": 20,
+        "diet_tags": ("Vegetarisch", "Alles"),
+        "ingredients": ("Pasta", "Champignons", "Sahne", "Knoblauch", "Zwiebeln"),
+        "equipment": (),
+        "note": "Sättigendes Abendessen aus wenigen Zutaten.",
+    },
+    {
+        "title": "Thunfisch-Mais-Wraps mit frischem Salat",
+        "prep_minutes": 10,
+        "diet_tags": ("Alles",),
+        "ingredients": ("Wraps", "Thunfisch", "Mais", "Salat", "Joghurt"),
+        "equipment": (),
+        "note": "Ohne langes Kochen direkt servierbereit.",
+    },
+)
+
+
+def _match_pantry_ingredient(ing_name: str, inv_items: list[dict[str, Any]]) -> dict[str, Any] | None:
+    needle = ing_name.strip().lower()
+    if not needle:
+        return None
+    best: dict[str, Any] | None = None
+    for item in inv_items:
+        qty = float(item.get("quantity") or 0.0)
+        if qty <= 0:
+            continue
+        iname = str(item.get("name") or "").strip().lower()
+        if not iname:
+            continue
+        if needle in iname or iname in needle:
+            if best is None:
+                best = item
+            elif "Kritisch" in str(item.get("status") or ""):
+                return item
+    return best
+
+
+def _match_offer_ingredient(ing_name: str, food_offers: list[dict[str, Any]]) -> dict[str, Any] | None:
+    needle = ing_name.strip().lower()
+    if not needle:
+        return None
+    matches = [
+        off
+        for off in food_offers
+        if needle in str(off.get("product") or "").lower()
+    ]
+    if not matches:
+        return None
+    matches.sort(key=lambda o: float(o.get("price") or 99.0))
+    return matches[0]
+
+
+def generate_deterministic_meal_plan(
+    *,
+    inventory: list[dict[str, Any]],
+    offers: list[dict[str, Any]],
+    pacing: dict[str, Any],
+    prefs: Any,
+    equipment: dict[str, bool],
+    excluded_rules: list[dict[str, Any]],
+    calendar_days: list[dict[str, Any]],
+    week_key: str,
+    today: date,
+    day_to_replace: str = "",
+    avoid_titles: list[str] | tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Deterministischer, LLM-freier Wochen- und Tagesplaner ohne RAM-/GPU-Last."""
+    today_iso = today.isoformat()
+    diet = str(getattr(prefs, "diet", "") or "").strip().lower()
+    dislikes = [
+        d.strip().lower()
+        for d in re.split(r"[,;\n]+", str(getattr(prefs, "dislikes", "") or ""))
+        if len(d.strip()) >= 2
+    ]
+    active_bans = [
+        str(r.get("item_name") or "").strip().lower()
+        for r in excluded_rules
+        if str(r.get("item_name") or "").strip()
+        and str(r.get("mode") or "never") != "max_per_week"
+        and (
+            str(r.get("mode") or "never") != "snooze"
+            or not str(r.get("snooze_until") or "").strip()
+            or str(r.get("snooze_until") or "") >= today_iso
+        )
+    ]
+    avoid_set = {str(t).strip().lower() for t in (avoid_titles or ()) if str(t).strip()}
+    default_servings = max(1, int(getattr(prefs, "servings", 2) or 2))
+    max_prep = max(10, int(getattr(prefs, "max_prep_minutes", 35) or 35))
+    selected_stores = list(getattr(prefs, "selected_stores", []) or [])
+    fallback_store = selected_stores[0] if selected_stores else "Supermarkt"
+
+    food_offers = [
+        o for o in offers if str(o.get("offer_category") or "Kochen") == "Kochen"
+    ]
+    cal_by_iso = {str(c.get("dateIso") or ""): c for c in calendar_days if c.get("dateIso")}
+
+    # Safe candidate recipes matching dietary rules, dislikes, exclusions, and available equipment
+    safe_recipes: list[dict[str, Any]] = []
+    for rec in _BUILTIN_PLAN_RECIPES:
+        rec_tags = {t.lower() for t in rec["diet_tags"]}
+        if "vegan" in diet and "vegan" not in rec_tags:
+            continue
+        if "vegetar" in diet and "vegetarisch" not in rec_tags and "vegan" not in rec_tags:
+            continue
+        if any(eq and not equipment.get(eq, True) for eq in rec["equipment"]):
+            continue
+        hay = (rec["title"] + " " + " ".join(rec["ingredients"])).lower()
+        if any(ban in hay for ban in active_bans):
+            continue
+        if any(dis in hay for dis in dislikes):
+            continue
+        safe_recipes.append(rec)
+
+    if not safe_recipes:
+        safe_recipes = list(_BUILTIN_PLAN_RECIPES[:6])
+
+    replace_needle = day_to_replace.strip().lower()
+    used_titles: set[str] = set(avoid_set) if replace_needle else set()
+    days_out: list[dict[str, Any]] = []
+    shopping_map: dict[str, dict[str, Any]] = {}
+    total_cost = 0.0
+
+    for offset in range(7):
+        dt = today + timedelta(days=offset)
+        iso = dt.isoformat()
+        day_name = _DAY_NAMES_DE[dt.weekday()]
+        if replace_needle and day_name.lower() != replace_needle and iso.lower() != replace_needle:
+            continue
+
+        cal = cal_by_iso.get(iso)
+        servings = max(1, int((cal or {}).get("servings") or default_servings))
+        is_away = bool(
+            cal
+            and (
+                cal.get("skipStorageConsumption")
+                or cal.get("dayMode") in ("away", "eating_out")
+            )
+        )
+        if is_away:
+            days_out.append(
+                {
+                    "day": day_name,
+                    "date_iso": iso,
+                    "meal_title": "",
+                    "prep_time": "",
+                    "servings": servings,
+                    "estimated_cost_eur": 0.0,
+                    "store_hint": "",
+                    "used_from_pantry": [],
+                    "buy_items": [],
+                    "notes": str((cal or {}).get("note") or "Auswärts / kein Kochen geplant"),
+                }
+            )
+            continue
+
+        scored: list[tuple[float, dict[str, Any], list[str], list[str], float, str]] = []
+        for rec in safe_recipes:
+            title_low = rec["title"].lower()
+            pantry_hits: list[str] = []
+            buy_items: list[str] = []
+            extra_cost = 0.0
+            store_counts: dict[str, int] = {}
+            urgent_bonus = 0.0
+
+            for ing in rec["ingredients"]:
+                p_match = _match_pantry_ingredient(ing, inventory)
+                if p_match:
+                    pantry_hits.append(str(p_match.get("name") or ing))
+                    status = str(p_match.get("status") or "")
+                    if "Kritisch" in status:
+                        urgent_bonus += 20.0
+                    elif "Bald" in status:
+                        urgent_bonus += 10.0
+                else:
+                    buy_items.append(ing)
+                    off = _match_offer_ingredient(ing, food_offers)
+                    if off:
+                        extra_cost += max(0.0, float(off.get("price") or 0.0))
+                        st = str(off.get("store") or fallback_store)
+                        store_counts[st] = store_counts.get(st, 0) + 1
+                    else:
+                        extra_cost += 1.15
+
+            score = len(pantry_hits) * 12.0 + urgent_bonus + len(store_counts) * 6.0 - extra_cost * 3.0
+            if rec["prep_minutes"] <= max_prep:
+                score += 10.0
+            if title_low in used_titles:
+                score -= 200.0
+            if title_low in avoid_set:
+                score -= 300.0
+            best_store = (
+                "Vorrat"
+                if not buy_items
+                else (max(store_counts, key=lambda k: store_counts[k]) if store_counts else fallback_store)
+            )
+            scored.append((score, rec, pantry_hits, buy_items, round(extra_cost, 2), best_store))
+
+        scored.sort(key=lambda x: -x[0])
+        _, chosen, pantry_hits, buy_items, day_cost, best_store = scored[0]
+        used_titles.add(chosen["title"].lower())
+        total_cost = round(total_cost + day_cost, 2)
+
+        for b_item in buy_items:
+            key = b_item.lower()
+            if key not in shopping_map:
+                shopping_map[key] = {
+                    "item": b_item,
+                    "store": best_store if best_store != "Vorrat" else fallback_store,
+                    "category": "Trocken & Konserven",
+                }
+
+        days_out.append(
+            {
+                "day": day_name,
+                "date_iso": iso,
+                "meal_title": chosen["title"],
+                "prep_time": f"{chosen['prep_minutes']} Min.",
+                "servings": servings,
+                "estimated_cost_eur": day_cost,
+                "store_hint": best_store,
+                "used_from_pantry": pantry_hits,
+                "buy_items": buy_items,
+                "notes": chosen["note"],
+            }
+        )
+
+    target_budget = float(pacing.get("weekly_target") or 45.0)
+    active_days = sum(1 for d in days_out if d.get("meal_title"))
+    summary = (
+        f"Smart-Planer ({active_days} Kochtage) — geschätzter Zukauf {total_cost:.2f} € "
+        f"(Ziel {target_budget:.0f} € · ohne KI-Wartezeit)."
+    )
+    return {
+        "week_key": week_key,
+        "week_summary": summary,
+        "detour_recommendation": f"Priorisiert Vorräte & aktive Angebote ({fallback_store}).",
+        "estimated_total_eur": total_cost,
+        "days": days_out,
+        "shopping_items": list(shopping_map.values()),
+    }
+

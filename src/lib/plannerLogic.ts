@@ -506,10 +506,12 @@ const WEEKDAY_LONG_BY_KEY: Record<string, string> = {
 };
 
 export function buildPlanDateDescriptors(startDateIso: string, totalDays: number): PlanDateDescriptor[] {
-  const safeCount = Math.max(1, Math.min(14, Math.round(totalDays || 7)));
+  const safeStart = normalizeIsoDate(startDateIso);
+  const parsedCount = Number(totalDays);
+  const safeCount = Math.max(1, Math.min(14, Number.isFinite(parsedCount) ? Math.round(parsedCount) : 7));
   const out: PlanDateDescriptor[] = [];
   for (let i = 0; i < safeCount; i += 1) {
-    const dateIso = addDaysIso(startDateIso, i);
+    const dateIso = addDaysIso(safeStart, i);
     const weekdayKey = getIsoWeekdayKey(dateIso);
     const parts = dateIso.split('-');
     const dateShort = parts.length === 3 ? `${parts[2]}.${parts[1]}.` : dateIso;
@@ -854,20 +856,41 @@ export function summarizeContainerUsage(
   };
 }
 
+export function normalizeIsoDate(raw: string | undefined | null, fallbackIso?: string): string {
+  const clean = typeof raw === 'string' ? raw.trim().slice(0, 10) : '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+    const parsed = new Date(`${clean}T12:00:00Z`);
+    if (!Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === clean) {
+      return clean;
+    }
+  }
+  if (fallbackIso && fallbackIso !== raw) {
+    const safeFallback = fallbackIso.trim().slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(safeFallback)) {
+      const fbParsed = new Date(`${safeFallback}T12:00:00Z`);
+      if (!Number.isNaN(fbParsed.getTime())) return fbParsed.toISOString().slice(0, 10);
+    }
+  }
+  return new Date().toISOString().slice(0, 10);
+}
+
 export function addDaysIso(baseIso: string, deltaDays: number): string {
-  const parsed = new Date(`${baseIso.slice(0, 10)}T12:00:00Z`);
-  if (Number.isNaN(parsed.getTime())) return baseIso;
-  parsed.setUTCDate(parsed.getUTCDate() + deltaDays);
-  return parsed.toISOString().slice(0, 10);
+  const safeBase = normalizeIsoDate(baseIso);
+  const parsed = new Date(`${safeBase}T12:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) return safeBase;
+  const safeDelta = Number.isFinite(deltaDays) ? Math.trunc(deltaDays) : 0;
+  parsed.setUTCDate(parsed.getUTCDate() + safeDelta);
+  return Number.isNaN(parsed.getTime()) ? safeBase : parsed.toISOString().slice(0, 10);
 }
 
 export function startOfWeekIso(refIso: string): string {
-  const parsed = new Date(`${refIso.slice(0, 10)}T12:00:00Z`);
-  if (Number.isNaN(parsed.getTime())) return refIso;
+  const safeRef = normalizeIsoDate(refIso);
+  const parsed = new Date(`${safeRef}T12:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) return safeRef;
   const day = parsed.getUTCDay(); // 0=Sun, 1=Mon
   const diff = day === 0 ? -6 : 1 - day;
   parsed.setUTCDate(parsed.getUTCDate() + diff);
-  return parsed.toISOString().slice(0, 10);
+  return Number.isNaN(parsed.getTime()) ? safeRef : parsed.toISOString().slice(0, 10);
 }
 
 export interface ThawReminder {

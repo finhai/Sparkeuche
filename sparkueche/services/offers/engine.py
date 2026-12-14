@@ -54,7 +54,7 @@ def fetch_weekly_offers(
     city: str = "",
     rewe_market_id: str = DEFAULT_REWE_MARKET_ID,
     custom_store_configs: dict[str, dict[str, str]] | None = None,
-    use_llm_refiner: bool = True,
+    use_llm_refiner: bool = False,
     cache_images: bool = True,
     max_cached_images: int | None = None,
     bulk_mode: bool | None = None,

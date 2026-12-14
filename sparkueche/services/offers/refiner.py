@@ -55,7 +55,7 @@ def refine_offers(
     user_id: int = 1,
     include_snacks: bool = False,
     include_non_food: bool = True,
-    use_llm: bool = True,
+    use_llm: bool = False,
     progress_cb: Callable[..., Any] | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> list[dict[str, Any]]:
