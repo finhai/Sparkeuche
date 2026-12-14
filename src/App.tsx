@@ -3304,6 +3304,86 @@ export default function App() {
     state.plannedRecipes[0] ??
     null;
 
+  function clearSetupQueryParam() {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('setup')) {
+      params.delete('setup');
+      const qs = params.toString();
+      window.history.replaceState(null, '', qs ? `${window.location.pathname}?${qs}` : window.location.pathname);
+    }
+  }
+
+  const handlePreviewTheme = useCallback((t: ThemeId) => {
+    previewThemeRef.current = t;
+    applyThemeToDom(t);
+  }, []);
+
+  const handleOpenIntroSetup = useCallback(() => {
+    setSetupModalNonce((n) => n + 1);
+    setSetupModalOpen(true);
+  }, []);
+
+  const handleCompleteIntroSetup = useCallback(
+    (payload: IntroSetupSavePayload) => {
+      previewThemeRef.current = null;
+      applyThemeToDom(
+        payload.preferencesPatch.theme ?? stateRef.current.preferences.theme ?? 'bordeaux'
+      );
+      setSetupModalOpen(false);
+      clearSetupQueryParam();
+      setState((prev) => ({
+        ...prev,
+        preferences: {
+          ...prev.preferences,
+          ...payload.preferencesPatch,
+        },
+        equipment: {
+          ...prev.equipment,
+          ...payload.equipmentPatch,
+        },
+        budgetLimits: {
+          ...prev.budgetLimits,
+          ...payload.budgetLimits,
+        },
+      }));
+      if (serverMode) {
+        const eqEntries = Object.entries(payload.equipmentPatch);
+        const budgetEntries = Object.entries(payload.budgetLimits);
+        void runServerMutation(
+          async () => {
+            await api.patchPreferences(payload.preferencesPatch);
+            await runBounded(eqEntries, 6, async ([k, v]) => {
+              await api.setEquipment(k, v);
+            });
+            await runBounded(budgetEntries, 6, async ([cat, val]) => {
+              await api.setBudgetLimit(cat as BudgetCategory, val);
+            });
+          },
+          { refresh: false }
+        ).catch(() => {});
+      }
+    },
+    [serverMode, runServerMutation]
+  );
+
+  const handleSkipIntroSetup = useCallback(() => {
+    previewThemeRef.current = null;
+    applyThemeToDom(stateRef.current.preferences.theme ?? 'bordeaux');
+    setSetupModalOpen(false);
+    clearSetupQueryParam();
+    const cur = stateRef.current.preferences;
+    setState((prev) => ({
+      ...prev,
+      preferences: { ...prev.preferences, onboardingCompleted: true },
+    }));
+    if (serverMode && !cur.onboardingCompleted) {
+      void runServerMutation(() => api.patchPreferences({ onboardingCompleted: true }), {
+        refresh: false,
+      }).catch(() => {});
+    }
+  }, [serverMode, runServerMutation]);
+
   if (serverMode && authChecking) {
     return (
       <div className="min-h-screen bg-[#120F14] text-[#CFC1CB] flex items-center justify-center text-sm">
@@ -5045,86 +5125,6 @@ export default function App() {
         ];
     handleUpdateStapleRules(nextRules);
   }
-
-  function clearSetupQueryParam() {
-    if (typeof window === 'undefined') return;
-    const params = new URLSearchParams(window.location.search);
-    if (params.has('setup')) {
-      params.delete('setup');
-      const qs = params.toString();
-      window.history.replaceState(null, '', qs ? `${window.location.pathname}?${qs}` : window.location.pathname);
-    }
-  }
-
-  const handlePreviewTheme = useCallback((t: ThemeId) => {
-    previewThemeRef.current = t;
-    applyThemeToDom(t);
-  }, []);
-
-  const handleOpenIntroSetup = useCallback(() => {
-    setSetupModalNonce((n) => n + 1);
-    setSetupModalOpen(true);
-  }, []);
-
-  const handleCompleteIntroSetup = useCallback(
-    (payload: IntroSetupSavePayload) => {
-      previewThemeRef.current = null;
-      applyThemeToDom(
-        payload.preferencesPatch.theme ?? stateRef.current.preferences.theme ?? 'bordeaux'
-      );
-      setSetupModalOpen(false);
-      clearSetupQueryParam();
-      setState((prev) => ({
-        ...prev,
-        preferences: {
-          ...prev.preferences,
-          ...payload.preferencesPatch,
-        },
-        equipment: {
-          ...prev.equipment,
-          ...payload.equipmentPatch,
-        },
-        budgetLimits: {
-          ...prev.budgetLimits,
-          ...payload.budgetLimits,
-        },
-      }));
-      if (serverMode) {
-        const eqEntries = Object.entries(payload.equipmentPatch);
-        const budgetEntries = Object.entries(payload.budgetLimits);
-        void runServerMutation(
-          async () => {
-            await api.patchPreferences(payload.preferencesPatch);
-            await runBounded(eqEntries, 6, async ([k, v]) => {
-              await api.setEquipment(k, v);
-            });
-            await runBounded(budgetEntries, 6, async ([cat, val]) => {
-              await api.setBudgetLimit(cat as BudgetCategory, val);
-            });
-          },
-          { refresh: false }
-        ).catch(() => {});
-      }
-    },
-    [serverMode, runServerMutation]
-  );
-
-  const handleSkipIntroSetup = useCallback(() => {
-    previewThemeRef.current = null;
-    applyThemeToDom(stateRef.current.preferences.theme ?? 'bordeaux');
-    setSetupModalOpen(false);
-    clearSetupQueryParam();
-    const cur = stateRef.current.preferences;
-    setState((prev) => ({
-      ...prev,
-      preferences: { ...prev.preferences, onboardingCompleted: true },
-    }));
-    if (serverMode && !cur.onboardingCompleted) {
-      void runServerMutation(() => api.patchPreferences({ onboardingCompleted: true }), {
-        refresh: false,
-      }).catch(() => {});
-    }
-  }, [serverMode, runServerMutation]);
 
   const renderInboxTab = () => (
     <InboxTab
