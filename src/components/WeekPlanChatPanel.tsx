@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { Check, Loader2, MessageSquare, RotateCcw, Send, ShoppingCart, Sparkles } from 'lucide-react';
 import { formatEur } from '../lib/domain';
+import { isItemUrgentOrCriticalFood } from '../lib/stock';
 import { sendWeekPlanChatMessage, type WeekPlanChatContextInput } from '../lib/weekPlanChat';
 import type { MealPlanChatMessage, MealPlanDay } from '../lib/types';
 
@@ -37,8 +38,8 @@ export const WeekPlanChatPanel: React.FC<WeekPlanChatPanelProps> = ({
   const [sending, setSending] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
-  const urgentCount = context.inventory.filter(
-    (i) => i.status === 'Kritisch (1-2 Tage)' || i.status === 'Bald (diese Woche)'
+  const urgentCount = context.inventory.filter((i) =>
+    isItemUrgentOrCriticalFood(i, { includeOpen: false })
   ).length;
 
   async function handleSend(textRaw: string) {

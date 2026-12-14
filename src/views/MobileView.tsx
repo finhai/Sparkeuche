@@ -192,6 +192,9 @@ import {
   addSealedPacks,
   computeStockMetrics,
   consumeOneUnit,
+  getEffectiveUrgencyStatus,
+  isItemCriticalFood,
+  isShelfStableNonCriticalItem,
   openSealedPack,
   suggestShelfLifeAfterOpen,
   suggestShelfLifeProfile,
@@ -1260,7 +1263,8 @@ export const MobileView: React.FC<MobileViewProps> = ({
         return false;
       }
       if (invFilter === 'urgent') {
-        return it.status === 'Kritisch (1-2 Tage)' || it.status === 'Bald (diese Woche)';
+        const eff = getEffectiveUrgencyStatus(it);
+        return eff === 'Kritisch (1-2 Tage)' || eff === 'Bald (diese Woche)';
       }
       if (invFilter === 'open') {
         return computeStockMetrics(it).hasOpened;
@@ -1276,12 +1280,15 @@ export const MobileView: React.FC<MobileViewProps> = ({
       if (invSort === 'quantity') {
         return b.quantity - a.quantity || a.name.localeCompare(b.name, 'de');
       }
-      return rank(a.status) - rank(b.status) || (a.expiresAt || '9999').localeCompare(b.expiresAt || '9999');
+      return (
+        rank(getEffectiveUrgencyStatus(a)) - rank(getEffectiveUrgencyStatus(b)) ||
+        (a.expiresAt || '9999').localeCompare(b.expiresAt || '9999')
+      );
     });
   }, [tab, inventory, invSearch, invFilter, invLocFilter, invCatFilter, invScopeFilter, invSort]);
 
   const urgentCount = useMemo(
-    () => inventory.filter((it) => it.status === 'Kritisch (1-2 Tage)').length,
+    () => inventory.filter((it) => isItemCriticalFood(it)).length,
     [inventory]
   );
 
@@ -1409,7 +1416,8 @@ export const MobileView: React.FC<MobileViewProps> = ({
       }
     }
     for (const it of inventory) {
-      if (it.status === 'Kritisch (1-2 Tage)' || it.status === 'Bald (diese Woche)') {
+      const eff = getEffectiveUrgencyStatus(it);
+      if (eff === 'Kritisch (1-2 Tage)' || eff === 'Bald (diese Woche)') {
         for (const part of it.name.toLowerCase().split(/\s+/)) {
           if (part.length >= 3) tokens.push(part);
         }
@@ -3730,8 +3738,8 @@ export const MobileView: React.FC<MobileViewProps> = ({
                             </button>
                             {mobileUnscheduledUrgentItems.map((item) => {
                               const isSelected = !mobileDeselectedUrgentIds[item.id];
-                              const isCritical = item.status === 'Kritisch (1-2 Tage)';
-                              const isOpen = (item.stock?.openUnits?.length ?? 0) > 0;
+                              const isCritical = isItemCriticalFood(item);
+                              const isOpen = !isShelfStableNonCriticalItem(item) && (item.stock?.openUnits?.length ?? 0) > 0;
                               return (
                                 <button
                                   key={item.id}

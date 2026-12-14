@@ -69,6 +69,8 @@ import {
   addSealedPacks,
   computeStockMetrics,
   consumeOneUnit,
+  getEffectiveUrgencyStatus,
+  isShelfStableNonCriticalItem,
   parsePackSpec,
   suggestShelfLifeAfterOpen,
   suggestShelfLifeProfile,
@@ -544,7 +546,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
         if (!m.isLeftover) return false;
       } else if (statusFilter === 'multi_pack') {
         if (m.totalUnits < 2) return false;
-      } else if (statusFilter !== 'Alle' && it.status !== statusFilter) {
+      } else if (statusFilter !== 'Alle' && getEffectiveUrgencyStatus(it) !== statusFilter) {
         return false;
       }
       if (catFilter !== 'Alle' && it.category !== catFilter) return false;
@@ -562,7 +564,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
       switch (sortBy) {
         case 'urgency':
           cmp =
-            URGENCY_ORDER[a.status] - URGENCY_ORDER[b.status] ||
+            URGENCY_ORDER[getEffectiveUrgencyStatus(a)] - URGENCY_ORDER[getEffectiveUrgencyStatus(b)] ||
             (ma.effectiveExpiry || '9999-12-31').localeCompare(mb.effectiveExpiry || '9999-12-31');
           break;
         case 'expiry':
@@ -619,8 +621,9 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
     let soon = 0;
     let openItems = 0;
     for (const it of items) {
-      if (it.status === 'Kritisch (1-2 Tage)') urgent += 1;
-      else if (it.status === 'Bald (diese Woche)') soon += 1;
+      const eff = getEffectiveUrgencyStatus(it);
+      if (eff === 'Kritisch (1-2 Tage)') urgent += 1;
+      else if (eff === 'Bald (diese Woche)') soon += 1;
       if ((metricsById.get(it.id) ?? computeStockMetrics(it)).hasOpened) openItems += 1;
     }
     return { total: items.length, urgent, soon, openItems };
@@ -2860,11 +2863,14 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
         <ul className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07]">
           {visibleItems.map((item) => {
             const m = metricsById.get(item.id) ?? computeStockMetrics(item);
+            const effStatus = getEffectiveUrgencyStatus(item);
+            const shelfStable = isShelfStableNonCriticalItem(item);
             const exp = formatExpiryLabel(m.effectiveExpiry, todayIso);
             const isOpenEarlier = Boolean(m.earliestOpenExpiry && m.earliestOpenExpiry < item.expiresAt);
             const isEditing = editingId === item.id;
-            const expColor =
-              exp.tone === 'urgent'
+            const expColor = shelfStable
+              ? 'text-[#A896A3]'
+              : exp.tone === 'urgent'
                 ? 'text-[#E66A6A]'
                 : exp.tone === 'soon'
                   ? 'text-[#E4B45C]'
@@ -2894,8 +2900,8 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                         <span
-                          className={`w-2 h-2 rounded-full shrink-0 ${URGENCY_DOT[item.status]}`}
-                          title={item.status}
+                          className={`w-2 h-2 rounded-full shrink-0 ${URGENCY_DOT[effStatus]}`}
+                          title={effStatus}
                         />
                         <span className="text-sm font-medium text-[#F5EFF3] truncate">
                           {item.name}

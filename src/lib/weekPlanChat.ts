@@ -4,6 +4,7 @@ import {
   generateGuidedMealPlan,
   replanSingleDay,
 } from './smartPlanner';
+import { isItemUrgentOrCriticalFood } from './stock';
 import type {
   CalendarDayEntry,
   CookedComponent,
@@ -45,12 +46,7 @@ function buildSmartLocalPlanFallback(
   ctx: WeekPlanChatContextInput
 ): WeekPlanChatReply {
   const low = userMessage.toLowerCase();
-  const urgentItems = ctx.inventory.filter(
-    (i) =>
-      i.status === 'Kritisch (1-2 Tage)' ||
-      i.status === 'Bald (diese Woche)' ||
-      (i.stock && i.stock.openUnits.length > 0)
-  );
+  const urgentItems = ctx.inventory.filter((i) => isItemUrgentOrCriticalFood(i));
   const urgentNames = urgentItems.slice(0, 6).map((i) => i.name);
 
   const wantsProposal =

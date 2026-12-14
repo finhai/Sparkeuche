@@ -3580,6 +3580,11 @@ export default function App() {
     !state.preferences.privacy?.localOnlyStrict &&
     !state.preferences.privacy?.excludeExternalImageEnrichment;
 
+  const photoEnrichmentValue = useMemo(
+    () => ({ allowExternalAutoLookup, reloadNonce: photoReloadNonce }),
+    [allowExternalAutoLookup, photoReloadNonce]
+  );
+
   function handleAppendWeekPlanChat(nextMsgs: MealPlanChatMessage[]) {
     if (nextMsgs.length === 0) return;
     const nextChat = [...(stateRef.current.mealPlanChat ?? []), ...nextMsgs].slice(-40);
@@ -5672,7 +5677,7 @@ export default function App() {
 
   return (
     <PhotoModeContext.Provider value={state.preferences.photoMode ?? 'real_only'}>
-    <PhotoEnrichmentContext.Provider value={{ allowExternalAutoLookup, reloadNonce: photoReloadNonce }}>
+    <PhotoEnrichmentContext.Provider value={photoEnrichmentValue}>
     <div className="min-h-screen bg-[#120F14] text-[#F5EFF3]">
       {viewMode === 'desktop' && (
         <header className="border-b border-[#F5EFF3]/10 bg-[#161119]">

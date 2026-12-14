@@ -10,6 +10,7 @@ import {
   recipeMatchesDietaryTags,
   recipeMatchesEquipment,
 } from './smartPlanner';
+import { isShelfStableNonCriticalItem } from './stock';
 import { RECIPE_CATALOG } from './seedData';
 import { findMatchingExclusions, isExclusionActiveOn } from './tasteLearning';
 import type {
@@ -119,20 +120,26 @@ export function prepareOptimizedPlanContext(ctx: OptimizePlanInput): OptimizedPl
     .map((item) => {
       const daysLeft = item.expiresAt ? diffDaysIso(item.expiresAt, ctx.todayIso) : null;
       const openCount = item.stock?.openUnits?.length ?? 0;
+      const nonCritical = isShelfStableNonCriticalItem(item);
       let score = 0;
-      if (item.status === 'Kritisch (1-2 Tage)') score += 100;
-      else if (item.status === 'Bald (diese Woche)') score += 50;
-      if (daysLeft !== null && daysLeft <= 2) score += 80;
-      else if (daysLeft !== null && daysLeft <= 7) score += 35;
-      if (openCount > 0) score += 45;
+      if (!nonCritical) {
+        if (item.status === 'Kritisch (1-2 Tage)') score += 100;
+        else if (item.status === 'Bald (diese Woche)') score += 50;
+        if (daysLeft !== null && daysLeft <= 2) score += 80;
+        else if (daysLeft !== null && daysLeft <= 7) score += 35;
+        if (openCount > 0) score += 45;
+      } else if (openCount > 0) {
+        score += 5;
+      }
       if (item.category === 'Haushalt & Drogerie' || item.category === 'Küche & Non-Food') score -= 90;
       return {
         score,
+        nonCritical,
         hint: {
           name: item.name,
           quantity: item.quantity,
           amount: item.amount,
-          status: item.status,
+          status: nonCritical ? 'Vorrat (haltbar)' : item.status,
           expiresAt: item.expiresAt,
           daysLeft,
           category: item.category,
@@ -197,7 +204,7 @@ export function prepareOptimizedPlanContext(ctx: OptimizePlanInput): OptimizedPl
     .map((entry) => entry.hint);
 
   const urgentNames = scoredInventory
-    .filter((i) => i.status === 'Kritisch (1-2 Tage)' || i.openCount > 0)
+    .filter((i) => !isShelfStableNonCriticalItem(i) && (i.status === 'Kritisch (1-2 Tage)' || i.openCount > 0))
     .slice(0, 4)
     .map((i) => i.name)
     .join(' ');

@@ -43,6 +43,7 @@ import {
   getStorePlaceMeta,
   type GuidedPlanGoals,
 } from '../lib/smartPlanner';
+import { isItemUrgentOrCriticalFood } from '../lib/stock';
 import type {
   CalendarDayEntry,
   CookedComponent,
@@ -284,14 +285,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   }, [preferences.strictBudgetEnforcement]);
 
   const urgentInventoryCount = useMemo(
-    () =>
-      inventory.filter(
-        (i) =>
-          i.quantity > 0 &&
-          (i.status === 'Kritisch (1-2 Tage)' ||
-            i.status === 'Bald (diese Woche)' ||
-            (i.stock?.openUnits?.length ?? 0) > 0)
-      ).length,
+    () => inventory.filter((i) => isItemUrgentOrCriticalFood(i)).length,
     [inventory]
   );
   const activeOccasionCount = (preferences.occasionRules ?? []).filter((r) => r.enabled).length;

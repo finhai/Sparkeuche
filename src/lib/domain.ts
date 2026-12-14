@@ -53,7 +53,7 @@ import {
   parseOfferComparableRange,
   scoreOfferImageUrl,
 } from './offerDedup';
-import { mergeItemStocks } from './stock';
+import { isShelfStableNonCriticalItem, mergeItemStocks } from './stock';
 
 export {
   areOfferSizesCompatible,
@@ -849,47 +849,71 @@ export function sanitizeProductName(rawName: string): string {
   return out.replace(/^[\s,·;:-]+|[\s,·;:-]+$/g, '').replace(/\s+/g, ' ').trim();
 }
 
+const COMPOUND_ICON_RULES_COMPILED: Array<{
+  key: string;
+  matchers: Array<string | RegExp>;
+}> = COMPOUND_ICON_RULES.map(([keywords, key]) => ({
+  key,
+  matchers: keywords.map((kw) => {
+    if (kw.length <= 3) {
+      const esc = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`(?:^|[^a-zäöüß0-9])${esc}(?=$|[^a-zäöüß0-9])`, 'i');
+    }
+    return kw;
+  }),
+}));
+
+const ICON_KEY_CACHE = new Map<string, string>();
+
 export function resolveIngredientIconKey(name: string): string {
-  const clean = sanitizeProductName(name);
+  const rawKey = name || '';
+  const cached = ICON_KEY_CACHE.get(rawKey);
+  if (cached !== undefined) return cached;
+
+  const clean = sanitizeProductName(rawKey);
   const low = clean.toLowerCase();
-  if (!low) return 'pantry_generic';
-  if (low.includes('tomatenmark') && /\b(dose|tin|konserve)\b/.test(low)) {
-    return 'tomato_can';
-  }
-  const nonFoodCategory = classifyNonFoodOfferCategory(clean);
-  if (nonFoodCategory === 'Technik, Freizeit & Sonstiges') {
-    if (PET_SUPPLIES_RE.test(clean)) return 'pet';
-    if (/(?:bettwäsche|handtuch|duschtuch|kopfkissen|dekokissen|wohndecke|fleecedecke|socken|t-shirt|jacke|pullover|jeans|pyjama|schuhe|hausschuhe|leggings)/i.test(low)) {
-      return 'textile';
-    }
-    if (/(?:blumenerde|pflanzerde|blumentopf|zimmerpflanze|topfpflanze|weihnachtsstern|weihnachtskaktus|orchidee|christrose|gartendünger|rasendünger|gießkanne|hornmehl|knochenmehl|blutmehl|urgesteinsmehl|steinmehl|pflanze)/i.test(low)) {
-      return 'garden';
-    }
-    return 'electronics';
-  }
-  if (nonFoodCategory === 'Haushalt & Reinigung') {
-    return 'household';
-  }
-  if (nonFoodCategory === 'Drogerie & Pflege') {
-    return 'drugstore';
-  }
-  if (nonFoodCategory === 'Küche & Wohnen') {
-    if (/(?:bettwäsche|handtuch|duschtuch|kopfkissen|dekokissen|wohndecke|fleecedecke)/i.test(low)) {
-      return 'textile';
-    }
-    return 'kitchenware';
-  }
-  for (const [keywords, key] of COMPOUND_ICON_RULES) {
-    for (const kw of keywords) {
-      if (kw.length <= 3) {
-        const esc = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        if (new RegExp(`(?:^|[^a-zäöüß0-9])${esc}(?=$|[^a-zäöüß0-9])`, 'i').test(low)) return key;
-      } else if (low.includes(kw)) {
-        return key;
+  let resolved = 'pantry_generic';
+
+  if (!low) {
+    resolved = 'pantry_generic';
+  } else if (low.includes('tomatenmark') && /\b(dose|tin|konserve)\b/.test(low)) {
+    resolved = 'tomato_can';
+  } else {
+    const nonFoodCategory = classifyNonFoodOfferCategory(clean);
+    if (nonFoodCategory === 'Technik, Freizeit & Sonstiges') {
+      if (PET_SUPPLIES_RE.test(clean)) resolved = 'pet';
+      else if (/(?:bettwäsche|handtuch|duschtuch|kopfkissen|dekokissen|wohndecke|fleecedecke|socken|t-shirt|jacke|pullover|jeans|pyjama|schuhe|hausschuhe|leggings)/i.test(low)) {
+        resolved = 'textile';
+      } else if (/(?:blumenerde|pflanzerde|blumentopf|zimmerpflanze|topfpflanze|weihnachtsstern|weihnachtskaktus|orchidee|christrose|gartendünger|rasendünger|gießkanne|hornmehl|knochenmehl|blutmehl|urgesteinsmehl|steinmehl|pflanze)/i.test(low)) {
+        resolved = 'garden';
+      } else {
+        resolved = 'electronics';
+      }
+    } else if (nonFoodCategory === 'Haushalt & Reinigung') {
+      resolved = 'household';
+    } else if (nonFoodCategory === 'Drogerie & Pflege') {
+      resolved = 'drugstore';
+    } else if (nonFoodCategory === 'Küche & Wohnen') {
+      if (/(?:bettwäsche|handtuch|duschtuch|kopfkissen|dekokissen|wohndecke|fleecedecke)/i.test(low)) {
+        resolved = 'textile';
+      } else {
+        resolved = 'kitchenware';
+      }
+    } else {
+      outer: for (const rule of COMPOUND_ICON_RULES_COMPILED) {
+        for (const m of rule.matchers) {
+          if (typeof m === 'string' ? low.includes(m) : m.test(low)) {
+            resolved = rule.key;
+            break outer;
+          }
+        }
       }
     }
   }
-  return 'pantry_generic';
+
+  if (ICON_KEY_CACHE.size >= 3000) ICON_KEY_CACHE.clear();
+  ICON_KEY_CACHE.set(rawKey, resolved);
+  return resolved;
 }
 
 const BRAND_CANONICAL_ALIASES: Record<string, string> = {
@@ -934,47 +958,94 @@ export function cleanOffBrandLabel(rawBrand: string): string {
     .filter(Boolean)[0] || '';
 }
 
+const KNOWN_BRAND_PATTERNS: Array<{
+  canonical: string;
+  regex: RegExp;
+  escaped: string;
+}> = KNOWN_BRANDS.map((brand) => {
+  const brandNorm = normalizeBrandSearchText(brand);
+  const escaped = brandNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return {
+    canonical: BRAND_CANONICAL_ALIASES[brand] ?? brand,
+    regex: new RegExp(`(^|[^a-zäöüß0-9])${escaped}($|[^a-zäöüß0-9])`, 'i'),
+    escaped,
+  };
+});
+
+const KNOWN_BRAND_PREFILTER_RE = new RegExp(
+  `(?:^|[^a-zäöüß0-9])(?:${KNOWN_BRAND_PATTERNS.map((p) => p.escaped).join('|')})(?=$|[^a-zäöüß0-9])`,
+  'i'
+);
+
+const DETECT_KNOWN_BRANDS_CACHE = new Map<string, string[]>();
+
 export function detectKnownBrands(text: string): string[] {
-  const withoutPrefix = (text || '').replace(/\b[a-z]{2,3}:(?=[a-zäöüß0-9])/gi, ' ');
+  const key = text || '';
+  const cached = DETECT_KNOWN_BRANDS_CACHE.get(key);
+  if (cached !== undefined) return [...cached];
+
+  const withoutPrefix = key.replace(/\b[a-z]{2,3}:(?=[a-zäöüß0-9])/gi, ' ');
   const low = normalizeBrandSearchText(withoutPrefix);
   const found: string[] = [];
-  for (const brand of KNOWN_BRANDS) {
-    const brandNorm = normalizeBrandSearchText(brand);
-    const escaped = brandNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const re = new RegExp(`(^|[^a-zäöüß0-9])${escaped}($|[^a-zäöüß0-9])`, 'i');
-    if (re.test(low)) {
-      const canonical = BRAND_CANONICAL_ALIASES[brand] ?? brand;
-      if (
-        !found.includes(canonical) &&
-        !found.some((existing) => existing !== canonical && existing.includes(canonical))
-      ) {
-        found.push(canonical);
+
+  if (KNOWN_BRAND_PREFILTER_RE.test(low)) {
+    for (const pat of KNOWN_BRAND_PATTERNS) {
+      if (pat.regex.test(low)) {
+        if (
+          !found.includes(pat.canonical) &&
+          !found.some((existing) => existing !== pat.canonical && existing.includes(pat.canonical))
+        ) {
+          found.push(pat.canonical);
+        }
       }
     }
   }
-  return found;
+
+  if (DETECT_KNOWN_BRANDS_CACHE.size >= 3000) DETECT_KNOWN_BRANDS_CACHE.clear();
+  DETECT_KNOWN_BRANDS_CACHE.set(key, found);
+  return [...found];
 }
 
+const CONTAINER_KEYWORD_PATTERNS: Array<{ kind: KnownPackagingKind; regex: RegExp }> = (
+  Object.entries(CONTAINER_KEYWORDS) as Array<[KnownPackagingKind, string[]]>
+).map(([kind, words]) => {
+  const alt = words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  return {
+    kind,
+    regex: new RegExp(`(^|[^a-zäöüß])(?:${alt})(?=$|[^a-zäöüß])`, 'i'),
+  };
+});
+
+const DETECT_CONTAINER_CACHE = new Map<string, string>();
+
 export function detectContainerKind(text: string, applyDefaults = false): string {
+  const cacheKey = `${applyDefaults ? '1' : '0'}:${text || ''}`;
+  const cached = DETECT_CONTAINER_CACHE.get(cacheKey);
+  if (cached !== undefined) return cached;
+
   const low = (text || '')
     .toLowerCase()
     .replace(/[\u2010-\u2015\u2212]/g, '-')
     .replace(/kokosnuss[-\s]?milch/g, 'kokosmilch');
-  for (const [kind, words] of Object.entries(CONTAINER_KEYWORDS)) {
-    for (const w of words) {
-      const escaped = w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const re = new RegExp(`(^|[^a-zäöüß])${escaped}($|[^a-zäöüß])`, 'i');
-      if (re.test(low)) return kind;
+  let result = '';
+  for (const pat of CONTAINER_KEYWORD_PATTERNS) {
+    if (pat.regex.test(low)) {
+      result = pat.kind;
+      break;
     }
   }
-  if (applyDefaults) {
+  if (!result && applyDefaults) {
     for (const [keywords, kind] of DEFAULT_CONTAINER_RULES) {
       if (keywords.some((kw) => low.includes(kw))) {
-        return kind;
+        result = kind;
+        break;
       }
     }
   }
-  return '';
+
+  if (DETECT_CONTAINER_CACHE.size >= 3000) DETECT_CONTAINER_CACHE.clear();
+  DETECT_CONTAINER_CACHE.set(cacheKey, result);
+  return result;
 }
 
 export function getPackagingLabel(kind: string): string {
@@ -2846,16 +2917,17 @@ export function rankRescueRecipes(
   options?: RescueRankOptions
 ): Array<{ recipe: RecipeCard; urgentHits: string[]; openHits: string[]; score: number }> {
   const urgentNames = inventory
-    .filter((i) => i.status === 'Kritisch (1-2 Tage)')
+    .filter((i) => !isShelfStableNonCriticalItem(i) && i.status === 'Kritisch (1-2 Tage)')
     .map((i) => i.name.toLowerCase());
   const soonNames = inventory
-    .filter((i) => i.status === 'Bald (diese Woche)')
+    .filter((i) => !isShelfStableNonCriticalItem(i) && i.status === 'Bald (diese Woche)')
     .map((i) => i.name.toLowerCase());
   const openedNames = inventory
     .filter(
       (i) =>
-        (i.stock && i.stock.openUnits.length > 0) ||
-        /\((?:¾|½|¼)\s*voll|kleiner\s*rest\)/i.test(i.amount)
+        !isShelfStableNonCriticalItem(i) &&
+        ((i.stock && i.stock.openUnits.length > 0) ||
+          /\((?:¾|½|¼)\s*voll|kleiner\s*rest\)/i.test(i.amount))
     )
     .map((i) => i.name.toLowerCase());
   const allNames = inventory.map((i) => i.name.toLowerCase());

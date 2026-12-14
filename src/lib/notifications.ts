@@ -1,5 +1,6 @@
 import { diffDaysIso } from './domain';
 import { collectThawReminders } from './plannerLogic';
+import { isShelfStableNonCriticalItem } from './stock';
 import type {
   CalendarDayEntry,
   CookedComponent,
@@ -53,6 +54,7 @@ export function buildExpiryAlertSummary(
   const soonNames: string[] = [];
 
   for (const item of inventory) {
+    if (isShelfStableNonCriticalItem(item)) continue;
     const diff = diffDaysIso(item.expiresAt, todayIso);
     if (item.status === 'Kritisch (1-2 Tage)' || (diff !== null && diff <= 2)) {
       if (prefs.notifyCritical) criticalNames.push(item.name);

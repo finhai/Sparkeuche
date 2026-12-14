@@ -56,7 +56,7 @@ import {
 import { isOfferStale } from '../lib/plannerLogic';
 import { REFERENCE_TODAY_ISO, REFERENCE_WEEK_KEY } from '../lib/seedData';
 import { getStorePlaceMeta, matchesWithSynonyms } from '../lib/smartPlanner';
-import { parseUnitComparableSize } from '../lib/stock';
+import { isShelfStableNonCriticalItem, parseUnitComparableSize } from '../lib/stock';
 import type {
   CustomStoreSource,
   DisplayPreferences,
@@ -406,7 +406,10 @@ export const OffersTab: React.FC<OffersTabProps> = ({
       }
     }
     for (const it of inventoryItems) {
-      if (it.status === 'Kritisch (1-2 Tage)' || it.status === 'Bald (diese Woche)' || it.quantity <= 1) {
+      const isUrgentFood =
+        !isShelfStableNonCriticalItem(it) &&
+        (it.status === 'Kritisch (1-2 Tage)' || it.status === 'Bald (diese Woche)');
+      if (isUrgentFood || it.quantity <= 1) {
         for (const tok of (it.name || '').toLowerCase().split(/[^a-zäöüß0-9]+/)) {
           if (tok.length >= 4) tokens.add(tok);
         }

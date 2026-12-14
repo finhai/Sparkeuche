@@ -5,7 +5,7 @@ import {
   formatEur,
   isNonFoodOfferCategory,
 } from './domain';
-import { computeStockMetrics } from './stock';
+import { computeStockMetrics, isShelfStableNonCriticalItem } from './stock';
 import { matchesWithSynonyms } from './smartPlanner';
 import type {
   AppState,
@@ -651,8 +651,9 @@ export function computePantryAndKitchenStats(
     }
 
     const effectiveValue = unitPrice !== null ? itemValue : 1.5;
-    const isCritical = item.status === 'Kritisch (1-2 Tage)';
-    const isSoon = item.status === 'Bald (diese Woche)';
+    const shelfStable = isShelfStableNonCriticalItem(item);
+    const isCritical = !shelfStable && item.status === 'Kritisch (1-2 Tage)';
+    const isSoon = !shelfStable && item.status === 'Bald (diese Woche)';
     if (isCritical) {
       criticalCount += 1;
       atRiskValueEur = round2(atRiskValueEur + effectiveValue);

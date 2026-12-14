@@ -25,6 +25,7 @@ import {
   isDiscreteCountPack,
   isSmallDoseCondiment,
   openSealedPack,
+  suggestShelfLifeAfterOpen,
   syncItemWithStock,
   updateOpenUnit,
 } from '../lib/stock';
@@ -83,9 +84,19 @@ export const InventoryStockEditor: React.FC<InventoryStockEditorProps> = ({
   const [packagingDraft, setPackagingDraft] = useState<PackagingKind>(
     (detectContainerKind(item.name, false) as PackagingKind | '') || 'auto'
   );
+  const defaultAfterOpenDays = useMemo(
+    () =>
+      suggestShelfLifeAfterOpen(
+        item.name,
+        item.category,
+        (detectContainerKind(item.name, false) as PackagingKind | '') || 'auto',
+        item.storageLocation
+      ),
+    [item.name, item.category, item.storageLocation]
+  );
   const [expiryDraft, setExpiryDraft] = useState(item.expiresAt.slice(0, 10));
   const [afterOpenDaysDraft, setAfterOpenDaysDraft] = useState(
-    String(stock.shelfLifeAfterOpenDays ?? 4)
+    String(stock.shelfLifeAfterOpenDays ?? defaultAfterOpenDays)
   );
   const [locationDraft, setLocationDraft] = useState<string>(item.storageLocation ?? '');
   const [storeDraft, setStoreDraft] = useState(item.store ?? '');
@@ -162,7 +173,10 @@ export const InventoryStockEditor: React.FC<InventoryStockEditorProps> = ({
   }
 
   function handleAddExtraOpenUnit() {
-    const afterDays = Math.max(1, Number.parseInt(afterOpenDaysDraft, 10) || stock.shelfLifeAfterOpenDays || 4);
+    const afterDays = Math.max(
+      1,
+      Number.parseInt(afterOpenDaysDraft, 10) || stock.shelfLifeAfterOpenDays || defaultAfterOpenDays
+    );
     const exp = new Date(`${todayIso.slice(0, 10)}T12:00:00Z`);
     exp.setUTCDate(exp.getUTCDate() + afterDays);
     const expIso = exp.toISOString().slice(0, 10);
@@ -196,7 +210,10 @@ export const InventoryStockEditor: React.FC<InventoryStockEditorProps> = ({
     const parsedPack = parseGermanFloat(packSizeDraft, 0);
     const parsedLoose = parseGermanFloat(looseDraft, 0);
     const parsedPortions = parseGermanFloat(portionsDraft, 0);
-    const parsedAfterOpen = Math.max(1, Math.min(730, Number.parseInt(afterOpenDaysDraft, 10) || 4));
+    const parsedAfterOpen = Math.max(
+      1,
+      Math.min(730, Number.parseInt(afterOpenDaysDraft, 10) || defaultAfterOpenDays)
+    );
     const parsedPrice = parseGermanFloat(priceDraft, 0);
 
     const baseUpdated: InventoryItem = {
@@ -282,7 +299,10 @@ export const InventoryStockEditor: React.FC<InventoryStockEditorProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  const afterDays = Math.max(1, Number.parseInt(afterOpenDaysDraft, 10) || stock.shelfLifeAfterOpenDays || 4);
+                  const afterDays = Math.max(
+                    1,
+                    Number.parseInt(afterOpenDaysDraft, 10) || stock.shelfLifeAfterOpenDays || defaultAfterOpenDays
+                  );
                   onReplaceItem(
                     openSealedPack(item, todayIso, {
                       initialFillPercent: 100,

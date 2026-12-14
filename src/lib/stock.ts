@@ -15,6 +15,7 @@ import type {
   PackagingKind,
   StockUnit,
   StorageLocation,
+  UrgencyStatus,
 } from './types';
 
 const MASS_UNITS = new Set<StockUnit>(['g', 'kg']);
@@ -277,6 +278,117 @@ export function isSmallDoseCondiment(
   return false;
 }
 
+const DRY_SHELF_STABLE_BOX_RE =
+  /\b(?:spaghetti|penne|fusilli|rigatoni|tagliatelle|farfalle|makkaroni|lasagneplatten|pasta|nudeln?|nudelbox|ramen|udon|soba|glasnudeln|reisnudeln|mie[-\s]?nudeln|basmati|jasminreis|risottoreis|reis|linsen|kichererbsen|trockenbohnen|erbsen|couscous|bulgur|quinoa|polenta|grieß|haferflocken|porridge|müsli|cornflakes|granola|mehl|weizenmehl|dinkelmehl|roggenmehl|kartoffelmehl|speisestärke|maisstärke|paniermehl|panko|zucker|puderzucker|brauner\s*zucker|backpulver|natron|trockenhefe|vanillezucker|kakao(?:pulver)?|kaffee(?:bohnen|pulver)?|espresso|tee|kräutertee|grüntee|schwarztee|matcha|nüsse|mandeln|cashews|walnüsse|erdnüsse|kerne|sonnenblumenkerne|kürbiskerne|sesam|chiasamen|leinsamen|kartoffelchips|chips|cracker|reiswaffeln|schokolade)\b/i;
+
+const PERISHABLE_WET_OR_FRESH_RE =
+  /\b(?:frisch(?:e[rsn]?)?|kühlregal|spätzle|schupfnudeln|tortellini|tortelloni|ravioli|gnocchi|milchreis|joghurt|pudding|becher|salat|fertiggericht|dose|dosen|konserve|kokosmilch|passata|dosentomaten|tomatenmark\s*\(?\s*dose)\b/i;
+
+const FRESH_HERB_ONLY_RE = /\b(?:basilikum|koriander|petersilie|schnittlauch|dill|minze|rosmarin|thymian|oregano)\b/i;
+
+/**
+ * Erkennt trockene, ungekühlte Vorräte in Kartons, Boxen, Tüten oder Beuteln
+ * (z. B. angebrochene Nudelbox, Spaghetti, Penne, Reis, Linsen, Haferflocken, Mehl),
+ * die auch nach dem Öffnen monatelang haltbar sind.
+ */
+export function isDryShelfStableFoodItem(
+  item: Pick<InventoryItem, 'name' | 'category' | 'storageLocation' | 'amount' | 'stock' | 'notes'>
+): boolean {
+  if (item.stock?.isLeftover) return false;
+  if (item.category === 'Frisch & Gemüse' || item.category === 'Kühlung (Milch/Fleisch/Tofu)') {
+    return false;
+  }
+  const text = `${item.name || ''} ${item.amount || ''} ${item.notes || ''}`.toLowerCase();
+  if (!text.trim()) return false;
+  if (PERISHABLE_WET_OR_FRESH_RE.test(text)) return false;
+  if (DRY_SHELF_STABLE_BOX_RE.test(text)) return true;
+
+  // Trockene Karton-/Beutel-Vorräte im Vorratsschrank ohne Konserven/Dosen-Verderb
+  const pkg = detectContainerKind(item.name || '', false);
+  if (
+    (item.category === 'Trocken & Konserven' ||
+      item.category === 'Asia / Spezial' ||
+      item.category === 'Snacks & Süßes') &&
+    (pkg === 'carton' || pkg === 'bag') &&
+    !/\b(?:brot|toast|brötchen|wrap|milch|drink|tomaten|sauce|soße|pesto)\b/i.test(text)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Erkennt Artikel, die KEINE kritischen oder dringend zu rettenden Lebensmittel sind:
+ * - Non-Food (Haushalt & Drogerie, Küche & Non-Food)
+ * - Würzmittel, Saucen, Öle, Essig, Pasten, Gewürze, Honig/Aufstriche
+ * - Trockene Kartons/Boxen/Tüten (Nudeln, Spaghetti, Penne, Reis, Mehl, Haferflocken, Kaffee/Tee, Snacks)
+ */
+export function isShelfStableNonCriticalItem(
+  item: Pick<InventoryItem, 'name' | 'category' | 'storageLocation' | 'amount' | 'stock' | 'notes'>
+): boolean {
+  if (item.category === 'Haushalt & Drogerie' || item.category === 'Küche & Non-Food') {
+    return true;
+  }
+  if (item.stock?.isLeftover) return false;
+  if (isDryShelfStableFoodItem(item)) return true;
+
+  const text = `${item.name || ''} ${item.notes || ''}`.toLowerCase();
+  if (item.category === 'Frisch & Gemüse') {
+    return false;
+  }
+  if (
+    item.category === 'Kühlung (Milch/Fleisch/Tofu)' &&
+    !isSmallDoseCondiment(item)
+  ) {
+    return false;
+  }
+  if (FRESH_HERB_ONLY_RE.test(text) && item.storageLocation === 'Kühlschrank') {
+    return false;
+  }
+  if (isSmallDoseCondiment(item)) {
+    return true;
+  }
+  if (
+    item.category === 'Asia / Spezial' &&
+    /(?:sauce|soße|paste|öl|oil|essig|tube|flasche|glas|pulver|gewürz)/i.test(text)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function getEffectiveUrgencyStatus(
+  item: Pick<InventoryItem, 'name' | 'category' | 'storageLocation' | 'amount' | 'stock' | 'notes' | 'status'>
+): UrgencyStatus {
+  if (isShelfStableNonCriticalItem(item)) {
+    return 'Vorrat (haltbar)';
+  }
+  return item.status;
+}
+
+export function isItemCriticalFood(
+  item: Pick<InventoryItem, 'name' | 'category' | 'storageLocation' | 'amount' | 'stock' | 'notes' | 'status' | 'quantity'>
+): boolean {
+  if (item.quantity <= 0) return false;
+  if (isShelfStableNonCriticalItem(item)) return false;
+  return item.status === 'Kritisch (1-2 Tage)';
+}
+
+export function isItemUrgentOrCriticalFood(
+  item: Pick<InventoryItem, 'name' | 'category' | 'storageLocation' | 'amount' | 'stock' | 'notes' | 'status' | 'quantity'>,
+  options?: { includeOpen?: boolean }
+): boolean {
+  if (item.quantity <= 0) return false;
+  if (isShelfStableNonCriticalItem(item)) return false;
+  if (item.status === 'Kritisch (1-2 Tage)' || item.status === 'Bald (diese Woche)') {
+    return true;
+  }
+  if (options?.includeOpen !== false && (item.stock?.openUnits?.length ?? 0) > 0) {
+    return true;
+  }
+  return false;
+}
+
 export function isDiscreteCountPack(
   input: Pick<ItemStock, 'packSize' | 'packUnit'> | InventoryItem
 ): boolean {
@@ -319,11 +431,25 @@ export function suggestShelfLifeAfterOpen(
     return 90;
   }
   if (/senf|ketchup|mayo/.test(low)) return detectedPkg === 'tube' ? 75 : 60;
-  if (/reis|pasta|spaghetti|nudeln|linse|mehl|haferflocken|zucker|salz|gewürz|pulver/.test(low)) return 180;
+  if (
+    /reis|pasta|spaghetti|penne|fusilli|rigatoni|tagliatelle|farfalle|makkaroni|nudeln?|nudelbox|ramen|udon|reisnudel|glasnudel|couscous|bulgur|quinoa|linse|mehl|haferflocken|müsli|cornflakes|panko|paniermehl|stärke|zucker|salz|gewürz|pulver|kaffee|espresso|tee/.test(
+      low
+    ) &&
+    category !== 'Kühlung (Milch/Fleisch/Tofu)' &&
+    category !== 'Frisch & Gemüse' &&
+    detectedPkg !== 'can'
+  ) {
+    return 180;
+  }
   if (/brot|toast|brötchen|wrap/.test(low)) return 4;
 
   if (detectedPkg === 'tube') return 45;
   if (detectedPkg === 'can') return 4;
+  if (detectedPkg === 'carton') {
+    if (category === 'Kühlung (Milch/Fleisch/Tofu)' || category === 'Frisch & Gemüse') return 4;
+    if (category === 'Getränke') return 5;
+    return 180;
+  }
   if (detectedPkg === 'jar') {
     if (category === 'Haushalt & Drogerie' || category === 'Küche & Non-Food') return 365;
     return category === 'Trocken & Konserven' || category === 'Asia / Spezial' ? 60 : 7;
@@ -336,6 +462,10 @@ export function suggestShelfLifeAfterOpen(
   }
   if (detectedPkg === 'cup') return 5;
   if (detectedPkg === 'block') return category === 'Kühlung (Milch/Fleisch/Tofu)' ? 7 : 30;
+  if (detectedPkg === 'bag') {
+    if (category === 'Frisch & Gemüse' || category === 'Backwaren & Sonstiges') return 4;
+    return 180;
+  }
   if (detectedPkg === 'fresh') return 3;
 
   if (category === 'Frisch & Gemüse') return 3;
@@ -662,12 +792,16 @@ export function syncItemWithStock(item: InventoryItem, rawStock: ItemStock, refI
   }
 
   const { effectiveExpiry } = getEarliestEffectiveExpiry(item, stock);
+  const rawStatus = statusFromExpiry(effectiveExpiry, refIso);
+  const nextStatus = isShelfStableNonCriticalItem({ ...item, stock })
+    ? 'Vorrat (haltbar)'
+    : rawStatus;
   return {
     ...item,
     stock,
     quantity: Math.round(nextQty * 100) / 100,
     amount: nextAmount,
-    status: statusFromExpiry(effectiveExpiry, refIso),
+    status: nextStatus,
   };
 }
 
@@ -684,10 +818,17 @@ export function openPackAndDeduct(
   }
 ): InventoryItem | null {
   const st = getEffectiveStock(item);
+  const suggestedAfterOpen = suggestShelfLifeAfterOpen(
+    item.name,
+    item.category,
+    undefined,
+    item.storageLocation
+  );
   const afterOpenDays =
     options?.shelfLifeAfterOpenDays ??
-    st.shelfLifeAfterOpenDays ??
-    suggestShelfLifeAfterOpen(item.name, item.category);
+    (isShelfStableNonCriticalItem(item)
+      ? Math.max(st.shelfLifeAfterOpenDays ?? 0, suggestedAfterOpen)
+      : (st.shelfLifeAfterOpenDays ?? suggestedAfterOpen));
   const shortExp = computeExpiresAt(afterOpenDays, new Date(`${refIso.slice(0, 10)}T12:00:00Z`));
   const openExp = item.expiresAt && item.expiresAt < shortExp ? item.expiresAt : shortExp;
 
@@ -890,7 +1031,15 @@ export function deductFromStock(
     return { item, openedNewPacks: 0, applied: false };
   }
   const st = getEffectiveStock(item);
-  const afterOpenDays = st.shelfLifeAfterOpenDays ?? suggestShelfLifeAfterOpen(item.name, item.category);
+  const suggestedAfterOpen = suggestShelfLifeAfterOpen(
+    item.name,
+    item.category,
+    undefined,
+    item.storageLocation
+  );
+  const afterOpenDays = isShelfStableNonCriticalItem(item)
+    ? Math.max(st.shelfLifeAfterOpenDays ?? 0, suggestedAfterOpen)
+    : (st.shelfLifeAfterOpenDays ?? suggestedAfterOpen);
   const shortExp = computeExpiresAt(afterOpenDays, new Date(`${refIso.slice(0, 10)}T12:00:00Z`));
   const openExp = item.expiresAt && item.expiresAt < shortExp ? item.expiresAt : shortExp;
 
@@ -1448,7 +1597,7 @@ export function applyMultiServingConsumption(
     });
     if (!matchedInUsed && !ingMatch) return [it];
 
-    const isAtRisk = it.status === 'Kritisch (1-2 Tage)' || it.status === 'Bald (diese Woche)';
+    const isAtRisk = isItemUrgentOrCriticalFood(it, { includeOpen: false });
     if (isAtRisk) {
       rescuedEur += it.priceEur && it.priceEur > 0 ? it.priceEur * 0.5 : 1.75;
     }

@@ -76,6 +76,7 @@ import {
   refreshMealPlanWithLiveData,
   sanitizeMealPlan,
 } from '../lib/smartPlanner';
+import { isItemCriticalFood } from '../lib/stock';
 import {
   addDaysIso,
   isExclusionActiveOn,
@@ -1130,7 +1131,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                     </button>
                     {unscheduledUrgentItems.map((item) => {
                       const isSelected = !deselectedUrgentIds[item.id];
-                      const isCritical = item.status === 'Kritisch (1-2 Tage)';
+                      const isCritical = isItemCriticalFood(item);
                       const isOpen = (item.stock?.openUnits?.length ?? 0) > 0;
                       return (
                         <button

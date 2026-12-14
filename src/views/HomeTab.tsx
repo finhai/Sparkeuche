@@ -27,7 +27,11 @@ import {
 } from '../lib/domain';
 import { formatDetectedScanLabel } from '../lib/imageOrientation';
 import { collectThawReminders, getDayModeMeta } from '../lib/plannerLogic';
-import { computeStockMetrics } from '../lib/stock';
+import {
+  computeStockMetrics,
+  getEffectiveUrgencyStatus,
+  isShelfStableNonCriticalItem,
+} from '../lib/stock';
 import type {
   ArchivedReceipt,
   BudgetCategory,
@@ -217,16 +221,21 @@ export const HomeTab: React.FC<HomeTabProps> = ({
     let opened = 0;
     const enriched = inventory.map((item) => {
       const metrics = computeStockMetrics(item);
-      if (item.status === 'Kritisch (1-2 Tage)') critical += 1;
-      else if (item.status === 'Bald (diese Woche)') soon += 1;
+      const effStatus = getEffectiveUrgencyStatus(item);
+      const shelfStable = isShelfStableNonCriticalItem(item);
+      if (effStatus === 'Kritisch (1-2 Tage)') critical += 1;
+      else if (effStatus === 'Bald (diese Woche)') soon += 1;
       if (metrics.hasOpened) opened += 1;
-      return { item, metrics };
+      return { item, metrics, effStatus, shelfStable };
     });
 
     enriched.sort((a, b) => {
-      const urg = URGENCY_RANK[a.item.status] - URGENCY_RANK[b.item.status];
+      const urg = URGENCY_RANK[a.effStatus] - URGENCY_RANK[b.effStatus];
       if (urg !== 0) return urg;
-      if (a.metrics.hasOpened !== b.metrics.hasOpened) return a.metrics.hasOpened ? -1 : 1;
+      const aUrgentOpen = !a.shelfStable && a.metrics.hasOpened;
+      const bUrgentOpen = !b.shelfStable && b.metrics.hasOpened;
+      if (aUrgentOpen !== bUrgentOpen) return aUrgentOpen ? -1 : 1;
+      if (a.shelfStable !== b.shelfStable) return a.shelfStable ? 1 : -1;
       return (a.metrics.effectiveExpiry || '9999-12-31').localeCompare(
         b.metrics.effectiveExpiry || '9999-12-31'
       );
@@ -637,7 +646,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
             </div>
           ) : (
             <ul className="divide-y divide-[#F5EFF3]/[0.07] flex-1">
-              {inventorySummary.priorityRows.map(({ item, metrics }) => {
+              {inventorySummary.priorityRows.map(({ item, metrics, effStatus, shelfStable }) => {
                 const effExpiry = metrics.effectiveExpiry;
                 const diff = daysBetween(todayIso, effExpiry);
                 const expiryText =
@@ -650,16 +659,17 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                         : diff === 1
                           ? 'Morgen fällig'
                           : `Bis ${formatShortDate(effExpiry)}`;
-                const statusTone =
-                  item.status === 'Kritisch (1-2 Tage)'
+                const statusTone = shelfStable
+                  ? 'text-[#A896A3]'
+                  : effStatus === 'Kritisch (1-2 Tage)'
                     ? 'text-[#E66A6A]'
-                    : item.status === 'Bald (diese Woche)'
+                    : effStatus === 'Bald (diese Woche)'
                       ? 'text-[#E4B45C]'
                       : 'text-[#A896A3]';
                 const statusWord =
-                  item.status === 'Kritisch (1-2 Tage)'
+                  effStatus === 'Kritisch (1-2 Tage)'
                     ? 'Kritisch'
-                    : item.status === 'Bald (diese Woche)'
+                    : effStatus === 'Bald (diese Woche)'
                       ? 'Bald'
                       : 'Haltbar';
                 const stockInfo =
