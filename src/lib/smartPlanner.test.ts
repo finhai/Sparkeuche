@@ -1224,6 +1224,75 @@ test('per-weekday and per-date meal slot skipping omits skipped slots, reconcile
   );
 });
 
+test('weekdayDisabledSlots toggles preserve other weekdays and quick-add removal does not disable regular slot', () => {
+  const initial = createInitialState();
+  const baseSchedule = buildWorkScheduleForPreset('standard');
+  const scheduleWithDays = toggleWeekdayDisabledSlot(baseSchedule, '3', 'dinner');
+  // Cycling a weekday type via spread must preserve weekdayDisabledSlots
+  const cycled = {
+    ...scheduleWithDays,
+    weekdayTypes: {
+      ...scheduleWithDays.weekdayTypes,
+      '3': 'free' as const,
+    },
+  };
+  assert.deepEqual(cycled.weekdayDisabledSlots?.['3'], ['dinner']);
+  assert.deepEqual(
+    resolveDayDisabledSlotIds('2026-12-16', cycled, undefined, undefined),
+    ['dinner'],
+    'Wednesday must inherit weekdayDisabledSlots when no per-day override exists'
+  );
+  assert.deepEqual(
+    resolveDayDisabledSlotIds('2026-12-16', cycled, undefined, []),
+    [],
+    'Explicit empty per-day override must take priority over weekdayDisabledSlots'
+  );
 
+  const plan = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 3,
+    planBudgetEur: 25,
+    workSchedule: cycled,
+    calendarDays: [],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: { ...initial.preferences, workSchedule: cycled },
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
 
+  const targetDay = plan.days[0];
+  const breakfastSlotCfg = DEFAULT_MEAL_SLOTS.find((s) => s.id === 'breakfast')!;
+  const quickSlot = createQuickMealSlot({
+    customTitle: 'Snack Zwischendurch',
+    slotConfig: breakfastSlotCfg,
+    scheduleType: targetDay.scheduleType ?? 'workday',
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: { ...initial.preferences, workSchedule: cycled },
+    todayIso: TODAY_ISO,
+  });
+  const withQuick = recomputeDayFromSlots({
+    ...targetDay,
+    slots: [...(targetDay.slots ?? []), quickSlot],
+  });
+  assert.ok((withQuick.slots ?? []).some((s) => s.id === quickSlot.id && s.isQuickAdd));
 
+  const remainingSlots = (withQuick.slots ?? []).filter((s) => s.id !== quickSlot.id);
+  const stillHasRegularSlot = remainingSlots.some((s) => s.slotId === quickSlot.slotId);
+  assert.equal(stillHasRegularSlot, true, 'Removing quick-add keeps regular slot in same slotId');
+  const recomputed = recomputeDayFromSlots({
+    ...withQuick,
+    slots: remainingSlots,
+    disabledSlotIds:
+      !quickSlot.isQuickAdd && !stillHasRegularSlot
+        ? [...(withQuick.disabledSlotIds ?? []), quickSlot.slotId]
+        : withQuick.disabledSlotIds,
+  });
+  assert.equal(
+    (recomputed.disabledSlotIds ?? []).includes(quickSlot.slotId),
+    false,
+    'Removing a quick-add slot must not add its slotId to disabledSlotIds'
+  );
+});

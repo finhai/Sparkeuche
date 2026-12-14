@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -22,7 +22,11 @@ import {
 } from 'lucide-react';
 import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
 import { InventoryStockEditor } from '../components/InventoryStockEditor';
-import { ProductCatalogModal } from '../components/ProductCatalogModal';
+
+const ProductCatalogModal = lazy(() =>
+  import('../components/ProductCatalogModal').then((m) => ({ default: m.ProductCatalogModal }))
+);
+const INVENTORY_PAGE_SIZE = 80;
 import { ProductGlyph } from '../components/ProductGlyph';
 import { QuickOpenDeductBar } from '../components/QuickOpenDeductBar';
 import { SortControl, type SortOption } from '../components/SortControl';
@@ -284,6 +288,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
   const [tagFilter, setTagFilter] = useState<string>('Alle');
   const [sortBy, setSortBy] = useState<InventorySortKey>('urgency');
   const [sortDir, setSortDir] = useState<SortDirection>('asc');
+  const [visibleLimit, setVisibleLimit] = useState(INVENTORY_PAGE_SIZE);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [quickOpenId, setQuickOpenId] = useState<string | null>(null);
@@ -590,7 +595,17 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
       }
       return cmp * factor || a.name.localeCompare(b.name, 'de');
     });
-  }, [items, metricsById, search, statusFilter, catFilter, locationFilter, storeFilter, tagFilter, sortBy, sortDir]);
+  }, [items, metricsById, scopeFilter, search, statusFilter, catFilter, locationFilter, storeFilter, tagFilter, sortBy, sortDir]);
+
+  useEffect(() => {
+    setVisibleLimit(INVENTORY_PAGE_SIZE);
+  }, [scopeFilter, search, statusFilter, catFilter, locationFilter, storeFilter, tagFilter, sortBy, sortDir, viewStyle]);
+
+  const visibleItems = useMemo(
+    () => filteredItems.slice(0, visibleLimit),
+    [filteredItems, visibleLimit]
+  );
+  const remainingCount = Math.max(0, filteredItems.length - visibleItems.length);
 
   const counts = useMemo(() => {
     let urgent = 0;
@@ -2627,7 +2642,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F5EFF3]/[0.07]">
-                {filteredItems.map((it) => {
+                {visibleItems.map((it) => {
                   const d = tableDraft[it.id] ?? {};
                   const m = metricsById.get(it.id) ?? computeStockMetrics(it);
                   return (
@@ -2774,10 +2789,34 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
               </button>
             </div>
           )}
+          {remainingCount > 0 && (
+            <div className="px-4 py-3 border-t border-[#F5EFF3]/10 bg-[#18121B] flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-[#A896A3] tabular-nums">
+                Zeige {visibleItems.length} von {filteredItems.length} Artikeln
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit((n) => n + INVENTORY_PAGE_SIZE)}
+                  className="h-8 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#F5EFF3] font-medium"
+                >
+                  Weitere {Math.min(INVENTORY_PAGE_SIZE, remainingCount)} anzeigen
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit(filteredItems.length)}
+                  className="h-8 px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]"
+                >
+                  Alle ({filteredItems.length})
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       ) : (
+        <div className="space-y-2">
         <ul className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07]">
-          {filteredItems.map((item) => {
+          {visibleItems.map((item) => {
             const m = metricsById.get(item.id) ?? computeStockMetrics(item);
             const exp = formatExpiryLabel(m.effectiveExpiry, todayIso);
             const isOpenEarlier = Boolean(m.earliestOpenExpiry && m.earliestOpenExpiry < item.expiresAt);
@@ -3029,6 +3068,30 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
             );
           })}
         </ul>
+        {remainingCount > 0 && (
+          <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-[#A896A3] tabular-nums">
+              Zeige {visibleItems.length} von {filteredItems.length} Artikeln
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setVisibleLimit((n) => n + INVENTORY_PAGE_SIZE)}
+                className="h-8 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#F5EFF3] font-medium"
+              >
+                Weitere {Math.min(INVENTORY_PAGE_SIZE, remainingCount)} anzeigen
+              </button>
+              <button
+                type="button"
+                onClick={() => setVisibleLimit(filteredItems.length)}
+                className="h-8 px-3 rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]"
+              >
+                Alle ({filteredItems.length})
+              </button>
+            </div>
+          </div>
+        )}
+        </div>
       ))}
 
       {activeSubTab === 'staples' && cleanup.duplicateGroups.length > 0 && (
@@ -3053,14 +3116,18 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
         </details>
       )}
 
-      <ProductCatalogModal
-        open={catalogModalOpen}
-        onClose={() => setCatalogModalOpen(false)}
-        onListCatalog={effectiveListCatalog}
-        onUploadCatalogPhoto={effectiveUploadCatalogPhoto}
-        onDeleteCatalogEntry={effectiveDeleteCatalogEntry}
-        onAddEntryToInventory={addCatalogEntryToInventory}
-      />
+      {catalogModalOpen && (
+        <Suspense fallback={null}>
+          <ProductCatalogModal
+            open={catalogModalOpen}
+            onClose={() => setCatalogModalOpen(false)}
+            onListCatalog={effectiveListCatalog}
+            onUploadCatalogPhoto={effectiveUploadCatalogPhoto}
+            onDeleteCatalogEntry={effectiveDeleteCatalogEntry}
+            onAddEntryToInventory={addCatalogEntryToInventory}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

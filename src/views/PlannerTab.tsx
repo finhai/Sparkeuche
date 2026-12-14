@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { Suspense, lazy, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -23,13 +23,18 @@ import {
   X,
 } from 'lucide-react';
 import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
-import { GuidedWeekPlanWizard } from '../components/GuidedWeekPlanWizard';
 import { MealSlotIconBadge } from '../components/MealSlotIcon';
 import { PreferenceSuggestionCard } from '../components/PreferenceSuggestionCard';
 import { ProductGlyph } from '../components/ProductGlyph';
 import { SortControl, type SortOption } from '../components/SortControl';
 import { SubTabBar } from '../components/SubTabBar';
-import { WeekPlanChatPanel } from '../components/WeekPlanChatPanel';
+
+const GuidedWeekPlanWizard = lazy(() =>
+  import('../components/GuidedWeekPlanWizard').then((m) => ({ default: m.GuidedWeekPlanWizard }))
+);
+const WeekPlanChatPanel = lazy(() =>
+  import('../components/WeekPlanChatPanel').then((m) => ({ default: m.WeekPlanChatPanel }))
+);
 import {
   DEFAULT_DISPLAY_PREFERENCES,
   MODULAR_NECESSITY_MODULES,
@@ -286,17 +291,35 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
   onApplyProposedDays,
 }) => {
   const vis = display.planner;
+  const livePlanningPrefs = useMemo(() => {
+    if (!preferences) return undefined;
+    return {
+      ...preferences,
+    };
+  }, [
+    preferences?.selectedStores,
+    preferences?.storePlaces,
+    preferences?.offersStaleAfterDays,
+    preferences?.stockUpStrategy,
+    preferences?.mealSlots,
+    preferences?.workSchedule,
+    preferences?.favoriteDairyMilk,
+    preferences?.favoriteCheeses,
+    preferences?.diet,
+    preferences?.cuisines,
+    preferences?.occasionRules,
+  ]);
   const displayMealPlan = useMemo(
     () =>
-      preferences
+      livePlanningPrefs
         ? refreshMealPlanWithLiveData(mealPlan, {
             inventory,
             offers,
-            preferences,
+            preferences: livePlanningPrefs,
             todayIso,
           })
         : mealPlan,
-    [mealPlan, inventory, offers, preferences, todayIso]
+    [mealPlan, inventory, offers, livePlanningPrefs, todayIso]
   );
   const liveInventorySig = useMemo(() => computeInventorySignature(inventory), [inventory]);
   const isPlanPantryStale = Boolean(
@@ -323,11 +346,12 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
     () => new Map(calendarDays.map((d) => [d.dateIso, d])),
     [calendarDays]
   );
+  const [activeSubTab, setActiveSubTab] = useState<PlannerSubTab>('week');
   const [showChatAdvisor, setShowChatAdvisor] = useState(false);
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
-  const [quickDraftByDay, setQuickDraftByDay] = useState<Record<number, string>>({});
-  const [quickSlotByDay, setQuickSlotByDay] = useState<Record<number, string>>({});
-  const [openQuickAddDay, setOpenQuickAddDay] = useState<number | null>(null);
+  const [quickDraftByDay, setQuickDraftByDay] = useState<Record<string, string>>({});
+  const [quickSlotByDay, setQuickSlotByDay] = useState<Record<string, string>>({});
+  const [openQuickAddDay, setOpenQuickAddDay] = useState<string | null>(null);
   const [cookedSlotFeedback, setCookedSlotFeedback] = useState<Record<string, boolean>>({});
   const [calendarSyncedFeedback, setCalendarSyncedFeedback] = useState(false);
   const [showAddStaple, setShowAddStaple] = useState(false);
@@ -340,22 +364,24 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
   const [stapleWatchFilter, setStapleWatchFilter] = useState<'all' | 'kueche' | 'household' | 'liked'>('all');
 
   const liveStapleAdvisories = useMemo(() => {
-    if (stapleRules.length > 0 && preferences) {
+    if (activeSubTab !== 'week') return [];
+    if (stapleRules.length > 0 && livePlanningPrefs) {
       return evaluatePlanStapleAdvisories({
         stapleRules,
         inventory,
         offers,
-        preferences,
+        preferences: livePlanningPrefs,
         todayIso,
         strictCheapOffersOnly: displayMealPlan.strictCheapOffersOnly ?? true,
       });
     }
     return displayMealPlan.stapleAdvisories ?? [];
   }, [
+    activeSubTab,
     stapleRules,
     inventory,
     offers,
-    preferences,
+    livePlanningPrefs,
     todayIso,
     displayMealPlan.strictCheapOffersOnly,
     displayMealPlan.stapleAdvisories,
@@ -386,7 +412,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
   const [showAddExclusion, setShowAddExclusion] = useState(false);
   const [exclInput, setExclInput] = useState('');
   const [exclMode, setExclMode] = useState<'snooze' | 'never'>('snooze');
-  const [openTokenMenu, setOpenTokenMenu] = useState<{ dayIdx: number; label: string } | null>(null);
+  const [openTokenMenu, setOpenTokenMenu] = useState<{ dateIso: string; label: string } | null>(null);
   const [addedDayKeys, setAddedDayKeys] = useState<Record<string, boolean>>({});
 
   const markDayAdded = (key: string) => {
@@ -434,8 +460,6 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
       onReplanDay(dayIdx);
     }
   }
-
-  const [activeSubTab, setActiveSubTab] = useState<PlannerSubTab>('week');
   const [scopeFilter, setScopeFilter] = useState<'all' | ScopeMode>('all');
   const [basketSort, setBasketSort] = useState<BasketSortKey>('subtotal');
   const [basketSortDir, setBasketSortDir] = useState<SortDirection>('desc');
@@ -522,6 +546,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
   );
 
   const sortedBaskets = useMemo(() => {
+    if (activeSubTab !== 'compare') return [];
     const factor = basketSortDir === 'asc' ? 1 : -1;
     return [...costSummary.byStore].sort((a, b) => {
       let cmp = 0;
@@ -530,9 +555,10 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
       else cmp = a.subtotalEur - b.subtotalEur;
       return cmp * factor || a.store.localeCompare(b.store, 'de');
     });
-  }, [costSummary.byStore, basketSort, basketSortDir]);
+  }, [activeSubTab, costSummary.byStore, basketSort, basketSortDir]);
 
   const sortedMatches = useMemo(() => {
+    if (activeSubTab !== 'compare') return [];
     const factor = matchSortDir === 'asc' ? 1 : -1;
     return [...costSummary.cheaperMatches].sort((a, b) => {
       let cmp = 0;
@@ -542,7 +568,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
       else cmp = a.savingsEur - b.savingsEur;
       return cmp * factor || a.itemName.localeCompare(b.itemName, 'de');
     });
-  }, [costSummary.cheaperMatches, matchSort, matchSortDir]);
+  }, [activeSubTab, costSummary.cheaperMatches, matchSort, matchSortDir]);
 
   const sortedDays = useMemo(() => {
     const factor = daySortDir === 'asc' ? 1 : -1;
@@ -677,7 +703,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
             key: 'compare',
             label: 'Korb- & Sparvergleich',
             icon: <Tag className="w-3.5 h-3.5" />,
-            badge: sortedMatches.length > 0 ? sortedMatches.length : undefined,
+            badge: costSummary.cheaperMatches.length > 0 ? costSummary.cheaperMatches.length : undefined,
           },
         ]}
       />
@@ -865,21 +891,29 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
       {activeSubTab === 'week' && (
         <section className="space-y-4">
           {preferences && onApplyGuidedPlan && (
-            <GuidedWeekPlanWizard
-              todayIso={todayIso}
-              currentPlan={displayMealPlan}
-              weeklyTargetEur={weeklyTargetEur}
-              inventory={inventory}
-              offers={offers}
-              preferences={preferences}
-              excludedRules={excludedRules}
-              calendarDays={calendarDays}
-              cookedComponents={cookedComponents}
-              stapleRules={stapleRules}
-              equipment={equipment}
-              onGenerateAndApply={onApplyGuidedPlan}
-              onUpdateStorePlace={onUpdateStorePlace}
-            />
+            <Suspense
+              fallback={
+                <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 text-xs text-[#A896A3]">
+                  Plan-Assistent wird geladen …
+                </div>
+              }
+            >
+              <GuidedWeekPlanWizard
+                todayIso={todayIso}
+                currentPlan={displayMealPlan}
+                weeklyTargetEur={weeklyTargetEur}
+                inventory={inventory}
+                offers={offers}
+                preferences={preferences}
+                excludedRules={excludedRules}
+                calendarDays={calendarDays}
+                cookedComponents={cookedComponents}
+                stapleRules={stapleRules}
+                equipment={equipment}
+                onGenerateAndApply={onApplyGuidedPlan}
+                onUpdateStorePlace={onUpdateStorePlace}
+              />
+            </Suspense>
           )}
 
           {(isPlanPantryStale || unscheduledUrgentItems.length > 0) && (
@@ -924,13 +958,21 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                 </button>
               </div>
               {showChatAdvisor && (
-                <WeekPlanChatPanel
-                  messages={chatMessages}
-                  context={chatContext}
-                  onAppendMessages={onAppendChatMessages}
-                  onResetChat={onResetChat}
-                  onApplyProposedDays={onApplyProposedDays}
-                />
+                <Suspense
+                  fallback={
+                    <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 text-xs text-[#A896A3]">
+                      Planer-Chat wird geladen …
+                    </div>
+                  }
+                >
+                  <WeekPlanChatPanel
+                    messages={chatMessages}
+                    context={chatContext}
+                    onAppendMessages={onAppendChatMessages}
+                    onResetChat={onResetChat}
+                    onApplyProposedDays={onApplyProposedDays}
+                  />
+                </Suspense>
               )}
             </div>
           )}
@@ -1677,12 +1719,15 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
               const cal = calendarByDate.get(day.dateIso);
               const calMeta = cal ? getDayModeMeta(cal.dayMode) : null;
               const conflicts = mealMatchesExclusion(day, activeExclusions);
-              const activeMenuForDay = openTokenMenu?.dayIdx === origIdx ? openTokenMenu.label : null;
+              const activeMenuForDay = openTokenMenu?.dateIso === day.dateIso ? openTokenMenu.label : null;
               const resolvedSchedule =
                 day.scheduleType ?? resolveDayScheduleType(day.dateIso, preferences?.workSchedule, cal?.dayScheduleType);
               const scheduleMeta = DAY_SCHEDULE_LABELS[resolvedSchedule];
+              const savedQuickSlot = quickSlotByDay[day.dateIso];
               const targetQuickSlotId =
-                quickSlotByDay[origIdx] || activeMealSlots[0]?.id || 'breakfast';
+                savedQuickSlot && activeMealSlots.some((s) => s.id === savedQuickSlot)
+                  ? savedQuickSlot
+                  : (activeMealSlots[0]?.id ?? 'breakfast');
 
               const renderIngredientTokens = (items: string[], tone: string, prefix: string) => (
                 <p className={`text-xs ${tone} mt-0.5 leading-relaxed`}>
@@ -1695,7 +1740,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                           type="button"
                           onClick={() =>
                             setOpenTokenMenu(
-                              activeMenuForDay === ing ? null : { dayIdx: origIdx, label: ing }
+                              activeMenuForDay === ing ? null : { dateIso: day.dateIso, label: ing }
                             )
                           }
                           title={`„${ing}“ aus dem Plan nehmen`}
@@ -1779,9 +1824,11 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                       {onAddQuickMealToDay && !cal?.skipStorageConsumption && (
                         <button
                           type="button"
-                          onClick={() => setOpenQuickAddDay((cur) => (cur === origIdx ? null : origIdx))}
+                          onClick={() =>
+                            setOpenQuickAddDay((cur) => (cur === day.dateIso ? null : day.dateIso))
+                          }
                           className={`h-8 px-2.5 rounded-md border text-xs inline-flex items-center gap-1 cursor-pointer ${
-                            openQuickAddDay === origIdx
+                            openQuickAddDay === day.dateIso
                               ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3] font-medium'
                               : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3]'
                           }`}
@@ -1803,13 +1850,13 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                                 note: `${day.day}: ${day.mealTitle}`,
                               });
                             }
-                            markDayAdded(`day-${origIdx}`);
+                            markDayAdded(`day-${day.dateIso}`);
                           }}
                           title="Fehlende Zutaten auf Einkaufsliste setzen"
                           className="h-8 px-2.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#6EC494]/60 text-xs font-medium text-[#6EC494] inline-flex items-center gap-1 cursor-pointer"
                         >
                           <ShoppingCart className="w-3 h-3" />
-                          {addedDayKeys[`day-${origIdx}`]
+                          {addedDayKeys[`day-${day.dateIso}`]
                             ? 'Liste ✓'
                             : `+ Einkauf (${day.buyItems.length})`}
                         </button>
@@ -2096,7 +2143,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                   )}
 
                   {/* Quick-Add drawer (expanded only for the clicked day) */}
-                  {onAddQuickMealToDay && !cal?.skipStorageConsumption && openQuickAddDay === origIdx && (
+                  {onAddQuickMealToDay && !cal?.skipStorageConsumption && openQuickAddDay === day.dateIso && (
                     <div className="pt-2.5 border-t border-[#F5EFF3]/[0.08] space-y-2">
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                         <span className="text-[#A896A3] mr-0.5">1-Klick:</span>
@@ -2122,13 +2169,13 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                       <form
                         onSubmit={(e) => {
                           e.preventDefault();
-                          const txt = (quickDraftByDay[origIdx] || '').trim();
+                          const txt = (quickDraftByDay[day.dateIso] || '').trim();
                           if (!txt) return;
                           onAddQuickMealToDay(origIdx, {
                             customTitle: txt,
                             slotId: targetQuickSlotId,
                           });
-                          setQuickDraftByDay((prev) => ({ ...prev, [origIdx]: '' }));
+                          setQuickDraftByDay((prev) => ({ ...prev, [day.dateIso]: '' }));
                           setOpenQuickAddDay(null);
                         }}
                         className="flex flex-wrap items-center gap-1.5"
@@ -2137,7 +2184,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                           aria-label="Essenszeit für Schnelleintrag"
                           value={targetQuickSlotId}
                           onChange={(e) =>
-                            setQuickSlotByDay((prev) => ({ ...prev, [origIdx]: e.target.value }))
+                            setQuickSlotByDay((prev) => ({ ...prev, [day.dateIso]: e.target.value }))
                           }
                           className="h-8 rounded-md bg-[#18121B] border border-[#F5EFF3]/12 px-2 text-xs text-[#CFC1CB]"
                         >
@@ -2149,9 +2196,9 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                         </select>
                         <input
                           type="text"
-                          value={quickDraftByDay[origIdx] || ''}
+                          value={quickDraftByDay[day.dateIso] || ''}
                           onChange={(e) =>
-                            setQuickDraftByDay((prev) => ({ ...prev, [origIdx]: e.target.value }))
+                            setQuickDraftByDay((prev) => ({ ...prev, [day.dateIso]: e.target.value }))
                           }
                           placeholder="z. B. Toast mit Nutella oder 2 Scheiben Bacon …"
                           className="flex-1 min-w-[200px] h-8 rounded-md bg-[#18121B] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"

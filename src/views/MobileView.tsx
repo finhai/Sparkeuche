@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRightLeft,
@@ -63,17 +63,32 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { ApplianceIdentifyModal } from '../components/ApplianceIdentifyModal';
-import { BarcodeScannerModal, type BarcodeConfirmPayload } from '../components/BarcodeScannerModal';
+import type { BarcodeConfirmPayload } from '../components/BarcodeScannerModal';
 import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
-import { GuidedWeekPlanWizard } from '../components/GuidedWeekPlanWizard';
 import { InventoryStockEditor } from '../components/InventoryStockEditor';
 import { MealSlotIconBadge } from '../components/MealSlotIcon';
-import { ProductCatalogModal } from '../components/ProductCatalogModal';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { ProductGlyph } from '../components/ProductGlyph';
 import { QuickOpenDeductBar } from '../components/QuickOpenDeductBar';
-import { WeekPlanChatPanel } from '../components/WeekPlanChatPanel';
+
+const ApplianceIdentifyModal = lazy(() =>
+  import('../components/ApplianceIdentifyModal').then((m) => ({ default: m.ApplianceIdentifyModal }))
+);
+const BarcodeScannerModal = lazy(() =>
+  import('../components/BarcodeScannerModal').then((m) => ({ default: m.BarcodeScannerModal }))
+);
+const GuidedWeekPlanWizard = lazy(() =>
+  import('../components/GuidedWeekPlanWizard').then((m) => ({ default: m.GuidedWeekPlanWizard }))
+);
+const ProductCatalogModal = lazy(() =>
+  import('../components/ProductCatalogModal').then((m) => ({ default: m.ProductCatalogModal }))
+);
+const WeekPlanChatPanel = lazy(() =>
+  import('../components/WeekPlanChatPanel').then((m) => ({ default: m.WeekPlanChatPanel }))
+);
+
+const MOBILE_INV_PAGE_SIZE = 60;
+const MOBILE_OFFERS_PAGE_SIZE = 60;
 import { DEFAULT_PRIVACY_PREFERENCES, downloadTextFile } from '../lib/analytics';
 import {
   DEFAULT_DISPLAY_PREFERENCES,
@@ -810,6 +825,17 @@ export const MobileView: React.FC<MobileViewProps> = ({
   const [mobileOffersFetching, setMobileOffersFetching] = useState(false);
   const [mobileOfferHint, setMobileOfferHint] = useState('');
   const [mobileEnrichOffersBusy, setMobileEnrichOffersBusy] = useState(false);
+  const [mobileOffersLimit, setMobileOffersLimit] = useState(MOBILE_OFFERS_PAGE_SIZE);
+  useEffect(() => {
+    setMobileOffersLimit(MOBILE_OFFERS_PAGE_SIZE);
+  }, [
+    offerStoreFilter,
+    offerSearch,
+    offerSortBy,
+    offerMatchOnly,
+    offerMaxPriceInput,
+    offerMinDiscountInput,
+  ]);
   const [localOfferExclusions, setLocalOfferExclusions] = useState<OfferExclusionPreferences>(
     DEFAULT_OFFER_EXCLUSIONS
   );
@@ -861,6 +887,10 @@ export const MobileView: React.FC<MobileViewProps> = ({
   const [invCatFilter, setInvCatFilter] = useState<string>('Alle');
   const [invScopeFilter, setInvScopeFilter] = useState<'all' | ScopeMode>('all');
   const [invSort, setInvSort] = useState<'urgency' | 'name' | 'quantity'>('urgency');
+  const [mobileInvLimit, setMobileInvLimit] = useState(MOBILE_INV_PAGE_SIZE);
+  useEffect(() => {
+    setMobileInvLimit(MOBILE_INV_PAGE_SIZE);
+  }, [invSearch, invFilter, invLocFilter, invCatFilter, invScopeFilter, invSort]);
   const [invFeedback, setInvFeedback] = useState('');
   const [invEnrichBusy, setInvEnrichBusy] = useState(false);
   const [showMobileAddInv, setShowMobileAddInv] = useState(false);
@@ -920,7 +950,8 @@ export const MobileView: React.FC<MobileViewProps> = ({
   const [showMobileWizard, setShowMobileWizard] = useState(false);
   const [showMobileStapleAdd, setShowMobileStapleAdd] = useState(false);
   const [mobileStapleDraft, setMobileStapleDraft] = useState('');
-  const [mobileQuickDayIdx, setMobileQuickDayIdx] = useState<number | null>(null);
+  const [mobileQuickDayDate, setMobileQuickDayDate] = useState<string | null>(null);
+  const [mobileQuickSlotByDay, setMobileQuickSlotByDay] = useState<Record<string, string>>({});
   const [mobileQuickCustom, setMobileQuickCustom] = useState('');
   const [liveRescueRecipes, setLiveRescueRecipes] = useState<RecipeCard[] | null>(null);
   const [liveRescueBusy, setLiveRescueBusy] = useState(false);
@@ -1160,6 +1191,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
   );
 
   const sortedInventory = useMemo(() => {
+    if (tab !== 'inventory') return [];
     const q = invSearch.trim().toLowerCase();
     const filtered = inventory.filter((it) => {
       if (q && !`${it.name} ${it.category} ${it.store ?? ''} ${it.storageLocation ?? ''}`.toLowerCase().includes(q)) {
@@ -1193,32 +1225,31 @@ export const MobileView: React.FC<MobileViewProps> = ({
       }
       return rank(a.status) - rank(b.status) || (a.expiresAt || '9999').localeCompare(b.expiresAt || '9999');
     });
-  }, [inventory, invSearch, invFilter, invLocFilter, invCatFilter, invScopeFilter, invSort]);
+  }, [tab, inventory, invSearch, invFilter, invLocFilter, invCatFilter, invScopeFilter, invSort]);
 
   const urgentCount = useMemo(
     () => inventory.filter((it) => it.status === 'Kritisch (1-2 Tage)').length,
     [inventory]
   );
 
-  const rescueRanking = useMemo(
-    () =>
-      rankRescueRecipes(
-        RECIPE_CATALOG,
-        inventory,
-        preferences?.diet ?? 'Alles (ausgewogen & günstig)',
-        excludedRules,
-        recipeWish,
-        todayIso,
-        {
-          preferredFoods: preferences?.preferredFoods,
-          cuisines: preferences?.cuisines,
-          cookingStyles: preferences?.cookingStyles,
-          preferredSpice: preferences?.spiceLevel,
-          prioritizeOpened: true,
-        }
-      ),
-    [inventory, preferences, excludedRules, recipeWish, todayIso]
-  );
+  const rescueRanking = useMemo(() => {
+    if (tab !== 'cook') return [];
+    return rankRescueRecipes(
+      RECIPE_CATALOG,
+      inventory,
+      preferences?.diet ?? 'Alles (ausgewogen & günstig)',
+      excludedRules,
+      recipeWish,
+      todayIso,
+      {
+        preferredFoods: preferences?.preferredFoods,
+        cuisines: preferences?.cuisines,
+        cookingStyles: preferences?.cookingStyles,
+        preferredSpice: preferences?.spiceLevel,
+        prioritizeOpened: true,
+      }
+    );
+  }, [tab, inventory, preferences, excludedRules, recipeWish, todayIso]);
 
   const activeMonth = todayIso.slice(0, 7);
   const cookingLimitEur = budgetLimits?.['Kochen & Grundnahrungsmittel'] ?? 220;
@@ -1239,10 +1270,33 @@ export const MobileView: React.FC<MobileViewProps> = ({
     [inventory, calendarDays, cookedComponents, todayIso, expiryNotifications]
   );
 
-  const shoppingCostSummary = useMemo(
-    () => calculateShoppingCostSummary(shoppingList, offers, storeOptions),
-    [shoppingList, offers, storeOptions]
-  );
+  const shoppingCostSummary = useMemo(() => {
+    if (tab !== 'shopping') {
+      return {
+        totalKnownEur: 0,
+        pricedCount: 0,
+        unpricedCount: 0,
+        byStore: [],
+        cheaperMatches: [],
+        potentialSavingsEur: 0,
+      };
+    }
+    return calculateShoppingCostSummary(shoppingList, offers, storeOptions);
+  }, [tab, shoppingList, offers, storeOptions]);
+
+  const mobileStapleAdvisories = useMemo(() => {
+    if (tab !== 'shopping' || shoppingSubTab !== 'planner' || !mealPlan || !preferences) {
+      return [];
+    }
+    return evaluatePlanStapleAdvisories({
+      stapleRules,
+      inventory,
+      offers,
+      preferences,
+      todayIso,
+      strictCheapOffersOnly: mealPlan.strictCheapOffersOnly ?? true,
+    });
+  }, [tab, shoppingSubTab, stapleRules, inventory, offers, preferences, todayIso, mealPlan]);
 
   const groupedOpenShopping = useMemo(() => {
     const groups = new Map<string, { store: string; items: ShoppingItem[]; subtotal: number }>();
@@ -1262,6 +1316,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
 
   const totalOfferCountsByStore = useMemo(() => {
     const map = new Map<string, number>();
+    if (tab !== 'shopping' || shoppingSubTab !== 'offers') return map;
     for (const o of offers) {
       for (const s of storeOptions) {
         if (storeMatches(o.store, s)) {
@@ -1270,10 +1325,11 @@ export const MobileView: React.FC<MobileViewProps> = ({
       }
     }
     return map;
-  }, [offers, storeOptions]);
+  }, [tab, shoppingSubTab, offers, storeOptions]);
 
   const visibleOfferCountsByStore = useMemo(() => {
     const map = new Map<string, number>();
+    if (tab !== 'shopping' || shoppingSubTab !== 'offers') return map;
     for (const o of offers) {
       if (evaluateOfferExclusion(o, activeOfferExclusions).excluded) continue;
       for (const s of storeOptions) {
@@ -1283,9 +1339,10 @@ export const MobileView: React.FC<MobileViewProps> = ({
       }
     }
     return map;
-  }, [offers, storeOptions, activeOfferExclusions]);
+  }, [tab, shoppingSubTab, offers, storeOptions, activeOfferExclusions]);
 
   const matchNeedTokens = useMemo(() => {
+    if (tab !== 'shopping') return [];
     const tokens: string[] = [];
     for (const sh of shoppingList) {
       if (sh.checked) continue;
@@ -1301,9 +1358,10 @@ export const MobileView: React.FC<MobileViewProps> = ({
       }
     }
     return Array.from(new Set(tokens));
-  }, [shoppingList, inventory]);
+  }, [tab, shoppingList, inventory]);
 
   const filteredMobileOffers = useMemo(() => {
+    if (tab !== 'shopping') return [];
     const q = offerSearch.trim().toLowerCase();
     const maxPrice = Number.parseFloat(offerMaxPriceInput.replace(',', '.'));
     const minDiscount = Number.parseFloat(offerMinDiscountInput.replace(',', '.'));
@@ -1351,6 +1409,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
         return a.price - b.price || a.product.localeCompare(b.product, 'de');
       });
   }, [
+    tab,
     offers,
     offerStoreFilter,
     offerSearch,
@@ -3142,8 +3201,9 @@ export const MobileView: React.FC<MobileViewProps> = ({
                     Keine passenden Artikel gefunden.
                   </div>
                 ) : (
+                  <>
                   <ul className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07] overflow-hidden">
-                    {sortedInventory.map((item) => {
+                    {sortedInventory.slice(0, mobileInvLimit).map((item) => {
                       const expiry = formatExpiryLabel(item.expiresAt, todayIso);
                       const m = computeStockMetrics(item);
                       const checked = Boolean(invSelectedIds[item.id]);
@@ -3407,6 +3467,25 @@ export const MobileView: React.FC<MobileViewProps> = ({
                       );
                     })}
                   </ul>
+                  {sortedInventory.length > mobileInvLimit && (
+                    <div className="flex items-center justify-center gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setMobileInvLimit((n) => n + MOBILE_INV_PAGE_SIZE)}
+                        className="min-h-[38px] px-4 rounded-xl bg-[#241B28] border border-[#F5EFF3]/15 text-xs font-medium text-[#F5EFF3]"
+                      >
+                        Weitere {Math.min(MOBILE_INV_PAGE_SIZE, sortedInventory.length - mobileInvLimit)} anzeigen
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMobileInvLimit(sortedInventory.length)}
+                        className="min-h-[38px] px-3 rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 text-xs text-[#A896A3]"
+                      >
+                        Alle ({sortedInventory.length})
+                      </button>
+                    </div>
+                  )}
+                  </>
                 )}
               </>
             )}
@@ -3541,28 +3620,36 @@ export const MobileView: React.FC<MobileViewProps> = ({
                     </div>
 
                     {showMobileWizard && onApplyGuidedPlan && preferences && mealPlan && (
-                      <GuidedWeekPlanWizard
-                        todayIso={todayIso}
-                        currentPlan={mealPlan}
-                        weeklyTargetEur={mealPlan.planBudgetEur ?? 45}
-                        inventory={inventory}
-                        offers={offers}
-                        preferences={preferences}
-                        excludedRules={excludedRules}
-                        calendarDays={calendarDays}
-                        cookedComponents={cookedComponents}
-                        stapleRules={stapleRules}
-                        equipment={equipment}
-                        onGenerateAndApply={(nextPlan, opts) => {
-                          onApplyGuidedPlan(nextPlan, opts);
-                          setShowMobileWizard(false);
-                          setFeedback({
-                            tone: 'ok',
-                            text: `${nextPlan.days.length}-Tage-Plan erstellt${opts.syncToCalendar ? ' & im Kalender gespeichert' : ''}.`,
-                          });
-                        }}
-                        onUpdateStorePlace={onUpdateStorePlace}
-                      />
+                      <Suspense
+                        fallback={
+                          <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 text-xs text-[#CFC1CB]">
+                            Plan-Assistent wird geladen …
+                          </div>
+                        }
+                      >
+                        <GuidedWeekPlanWizard
+                          todayIso={todayIso}
+                          currentPlan={mealPlan}
+                          weeklyTargetEur={mealPlan.planBudgetEur ?? 45}
+                          inventory={inventory}
+                          offers={offers}
+                          preferences={preferences}
+                          excludedRules={excludedRules}
+                          calendarDays={calendarDays}
+                          cookedComponents={cookedComponents}
+                          stapleRules={stapleRules}
+                          equipment={equipment}
+                          onGenerateAndApply={(nextPlan, opts) => {
+                            onApplyGuidedPlan(nextPlan, opts);
+                            setShowMobileWizard(false);
+                            setFeedback({
+                              tone: 'ok',
+                              text: `${nextPlan.days.length}-Tage-Plan erstellt${opts.syncToCalendar ? ' & im Kalender gespeichert' : ''}.`,
+                            });
+                          }}
+                          onUpdateStorePlace={onUpdateStorePlace}
+                        />
+                      </Suspense>
                     )}
 
                     {(() => {
@@ -3629,16 +3716,8 @@ export const MobileView: React.FC<MobileViewProps> = ({
                     })()}
 
                     {(stapleRules.length > 0 || onUpsertStapleRule) && preferences && (() => {
-                      const mobileStaples = evaluatePlanStapleAdvisories({
-                        stapleRules,
-                        inventory,
-                        offers,
-                        preferences,
-                        todayIso,
-                        strictCheapOffersOnly: mealPlan.strictCheapOffersOnly ?? true,
-                      });
-                      const offerStaples = mobileStaples.filter((a) => a.status === 'buy_offer_now');
-                      const waitingStaples = mobileStaples.filter((a) => a.status === 'waiting_for_offer');
+                      const offerStaples = mobileStapleAdvisories.filter((a) => a.status === 'buy_offer_now');
+                      const waitingStaples = mobileStapleAdvisories.filter((a) => a.status === 'waiting_for_offer');
                       const quickHouseholdTpls = MODULAR_NECESSITY_MODULES.flatMap((m) => [...m.items]).filter(
                         (tpl) =>
                           ['toilettenpapier', 'shampoo', 'duschgel', 'waschmittel', 'spueltaps', 'olivenoel'].includes(
@@ -4098,7 +4177,12 @@ export const MobileView: React.FC<MobileViewProps> = ({
                           </p>
                         )}
 
-                        {onAddQuickMealToDay && (
+                        {onAddQuickMealToDay && (() => {
+                          const selectedCustomSlotId =
+                            slotConfigPool.find((sc) => sc.id === mobileQuickSlotByDay[d.dateIso])?.id ??
+                            slotConfigPool[0]?.id ??
+                            'breakfast';
+                          return (
                           <div className="pt-0.5 space-y-1.5">
                             <div className="flex flex-wrap items-center gap-1.5">
                               {QUICK_SNACK_PRESETS.slice(0, 3).map((preset) => (
@@ -4106,12 +4190,16 @@ export const MobileView: React.FC<MobileViewProps> = ({
                                   key={preset.id}
                                   type="button"
                                   onClick={() => {
+                                    const matchedSlot =
+                                      slotConfigPool.find((sc) => sc.slotType === preset.slotType) ||
+                                      slotConfigPool[0];
                                     const targetSlotId =
-                                      preset.slotType === 'breakfast'
-                                        ? 'morning'
+                                      matchedSlot?.id ??
+                                      (preset.slotType === 'breakfast'
+                                        ? 'breakfast'
                                         : preset.slotType === 'lunch'
-                                          ? 'midday'
-                                          : 'morning';
+                                          ? 'lunch'
+                                          : 'breakfast');
                                     onAddQuickMealToDay(idx, { preset, slotId: targetSlotId });
                                     setFeedback({ tone: 'ok', text: `„${preset.title}“ zu ${d.day} hinzugefügt.` });
                                   }}
@@ -4123,32 +4211,51 @@ export const MobileView: React.FC<MobileViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() =>
-                                  setMobileQuickDayIdx((cur) => (cur === idx ? null : idx))
+                                  setMobileQuickDayDate((cur) => (cur === d.dateIso ? null : d.dateIso))
                                 }
                                 className="px-2 py-1 rounded-md bg-[#161119] border border-[#C94B82]/35 text-[10px] text-[#DE6B9C]"
                               >
                                 + Kleinigkeit
                               </button>
                             </div>
-                            {mobileQuickDayIdx === idx && (
+                            {mobileQuickDayDate === d.dateIso && (
                               <form
                                 onSubmit={(e) => {
                                   e.preventDefault();
                                   const clean = mobileQuickCustom.trim();
                                   if (!clean) return;
-                                  onAddQuickMealToDay(idx, { customTitle: clean, slotId: 'morning' });
+                                  onAddQuickMealToDay(idx, { customTitle: clean, slotId: selectedCustomSlotId });
                                   setMobileQuickCustom('');
-                                  setMobileQuickDayIdx(null);
+                                  setMobileQuickDayDate(null);
                                   setFeedback({ tone: 'ok', text: `„${clean}“ zu ${d.day} hinzugefügt.` });
                                 }}
-                                className="flex gap-1.5"
+                                className="flex flex-wrap gap-1.5"
                               >
+                                {slotConfigPool.length > 0 && (
+                                  <select
+                                    aria-label="Mahlzeit-Slot"
+                                    value={selectedCustomSlotId}
+                                    onChange={(e) =>
+                                      setMobileQuickSlotByDay((prev) => ({
+                                        ...prev,
+                                        [d.dateIso]: e.target.value,
+                                      }))
+                                    }
+                                    className="h-8 rounded-lg bg-[#161119] border border-[#F5EFF3]/15 px-2 text-xs text-[#CFC1CB]"
+                                  >
+                                    {slotConfigPool.map((sc) => (
+                                      <option key={sc.id} value={sc.id}>
+                                        {sc.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                )}
                                 <input
                                   type="text"
                                   value={mobileQuickCustom}
                                   onChange={(e) => setMobileQuickCustom(e.target.value)}
                                   placeholder="z. B. Toast mit Nutella, 2 Scheiben Bacon"
-                                  className="flex-1 h-8 rounded-lg bg-[#161119] border border-[#F5EFF3]/15 px-2.5 text-xs text-[#F5EFF3]"
+                                  className="flex-1 min-w-[160px] h-8 rounded-lg bg-[#161119] border border-[#F5EFF3]/15 px-2.5 text-xs text-[#F5EFF3]"
                                 />
                                 <button
                                   type="submit"
@@ -4159,7 +4266,8 @@ export const MobileView: React.FC<MobileViewProps> = ({
                               </form>
                             )}
                           </div>
-                        )}
+                          );
+                        })()}
 
                         <div className="flex flex-wrap items-center gap-2 pt-0.5">
                           {onAddShoppingItem && d.buyItems.length > 0 && (
@@ -4194,14 +4302,22 @@ export const MobileView: React.FC<MobileViewProps> = ({
                   </div>
 
                   {weekPlanContext && onAppendChatMessages && onResetChat && onApplyProposedDays && (
-                    <WeekPlanChatPanel
-                      compact
-                      messages={chatMessages}
-                      context={weekPlanContext}
-                      onAppendMessages={onAppendChatMessages}
-                      onResetChat={onResetChat}
-                      onApplyProposedDays={onApplyProposedDays}
-                    />
+                    <Suspense
+                      fallback={
+                        <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 text-xs text-[#CFC1CB]">
+                          Plan-Chat wird geladen …
+                        </div>
+                      }
+                    >
+                      <WeekPlanChatPanel
+                        compact
+                        messages={chatMessages}
+                        context={weekPlanContext}
+                        onAppendMessages={onAppendChatMessages}
+                        onResetChat={onResetChat}
+                        onApplyProposedDays={onApplyProposedDays}
+                      />
+                    </Suspense>
                   )}
                 </div>
               ) : renderParitySection ? (
@@ -5031,8 +5147,9 @@ export const MobileView: React.FC<MobileViewProps> = ({
                     );
                   })()
                 ) : (
+                  <>
                   <ul className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07] overflow-hidden">
-                    {filteredMobileOffers.slice(0, 60).map((offer) => {
+                    {filteredMobileOffers.slice(0, mobileOffersLimit).map((offer) => {
                       const discPct = computeDiscountPercent(offer.price, offer.originalPrice);
                       const unitPrice = computeNormalizedUnitPrice(
                         offer.price,
@@ -5218,6 +5335,25 @@ export const MobileView: React.FC<MobileViewProps> = ({
                       );
                     })}
                   </ul>
+                  {filteredMobileOffers.length > mobileOffersLimit && (
+                    <div className="flex items-center justify-center gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setMobileOffersLimit((n) => n + MOBILE_OFFERS_PAGE_SIZE)}
+                        className="min-h-[38px] px-4 rounded-xl bg-[#241B28] border border-[#F5EFF3]/15 text-xs font-medium text-[#F5EFF3]"
+                      >
+                        Weitere {Math.min(MOBILE_OFFERS_PAGE_SIZE, filteredMobileOffers.length - mobileOffersLimit)} anzeigen
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMobileOffersLimit(filteredMobileOffers.length)}
+                        className="min-h-[38px] px-3 rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 text-xs text-[#A896A3]"
+                      >
+                        Alle ({filteredMobileOffers.length})
+                      </button>
+                    </div>
+                  )}
+                  </>
                 )}
               </div>
             ) : (
@@ -7585,36 +7721,44 @@ export const MobileView: React.FC<MobileViewProps> = ({
         </div>
       </nav>
 
-      <BarcodeScannerModal
-        open={barcodeOpen}
-        mode="add"
-        serverMode={serverMode}
-        allowCamera={true}
-        selectedStores={storeOptions}
-        inventoryItems={inventory}
-        onClose={() => setBarcodeOpen(false)}
-        onLookupBarcode={effectiveBarcodeLookup}
-        onConfirm={handleBarcodeConfirm}
-      />
+      {barcodeOpen && (
+        <Suspense fallback={null}>
+          <BarcodeScannerModal
+            open={barcodeOpen}
+            mode="add"
+            serverMode={serverMode}
+            allowCamera={true}
+            selectedStores={storeOptions}
+            inventoryItems={inventory}
+            onClose={() => setBarcodeOpen(false)}
+            onLookupBarcode={effectiveBarcodeLookup}
+            onConfirm={handleBarcodeConfirm}
+          />
+        </Suspense>
+      )}
 
-      <ApplianceIdentifyModal
-        open={applianceOpen}
-        serverMode={serverMode}
-        equipmentKeys={equipmentKeys}
-        onClose={() => setApplianceOpen(false)}
-        onIdentify={
-          onIdentifyAppliance
-            ? onIdentifyAppliance
-            : async (file) => previewIdentifyAppliance(file.name)
-        }
-        onSave={async (payload) => {
-          if (onSaveAppliance) await onSaveAppliance(payload);
-          setFeedback({
-            tone: 'ok',
-            text: `Gerät „${payload.name}“ gespeichert und Ausstattung aktualisiert.`,
-          });
-        }}
-      />
+      {applianceOpen && (
+        <Suspense fallback={null}>
+          <ApplianceIdentifyModal
+            open={applianceOpen}
+            serverMode={serverMode}
+            equipmentKeys={equipmentKeys}
+            onClose={() => setApplianceOpen(false)}
+            onIdentify={
+              onIdentifyAppliance
+                ? onIdentifyAppliance
+                : async (file) => previewIdentifyAppliance(file.name)
+            }
+            onSave={async (payload) => {
+              if (onSaveAppliance) await onSaveAppliance(payload);
+              setFeedback({
+                tone: 'ok',
+                text: `Gerät „${payload.name}“ gespeichert und Ausstattung aktualisiert.`,
+              });
+            }}
+          />
+        </Suspense>
+      )}
 
       {editingInvId && onUpdateInventoryItems && (() => {
         const target = inventory.find((it) => it.id === editingInvId);
@@ -8167,41 +8311,43 @@ export const MobileView: React.FC<MobileViewProps> = ({
           </div>
         </div>
       )}
-      {onListCatalog && onUploadCatalogPhoto && onDeleteCatalogEntry && (
-        <ProductCatalogModal
-          open={catalogModalOpen}
-          onClose={() => setCatalogModalOpen(false)}
-          onListCatalog={onListCatalog}
-          onUploadCatalogPhoto={onUploadCatalogPhoto}
-          onDeleteCatalogEntry={onDeleteCatalogEntry}
-          onOpenBarcodeAdd={() => {
-            setCatalogModalOpen(false);
-            setBarcodeOpen(true);
-          }}
-          onAddEntryToInventory={(entry) => {
-            if (!onUpdateInventoryItems) return;
-            const days = Math.max(1, entry.defaultShelfLifeDays || 14);
-            const expiresAt = computeExpiresAt(days, new Date(`${todayIso}T12:00:00Z`));
-            const newItem: InventoryItem = {
-              id: `inv-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-              name: entry.name,
-              quantity: 1,
-              amount: normalizeAmountWithFillTag(entry.quantityLabel || ''),
-              category: entry.category,
-              status: statusFromExpiry(expiresAt, todayIso),
-              shelfLifeDays: days,
-              expiresAt,
-              iconKey: entry.iconKey || resolveIngredientIconKey(entry.name),
-              customImageDataUrl: entry.imageUrl || undefined,
-              photoVerified: true,
-              addedAt: todayIso,
-              store: entry.store || undefined,
-              barcode: entry.ean || undefined,
-            };
-            onUpdateInventoryItems((prev) => [newItem, ...prev]);
-            setInvFeedback(`${entry.name} aus dem Produktkatalog hinzugefügt.`);
-          }}
-        />
+      {catalogModalOpen && onListCatalog && onUploadCatalogPhoto && onDeleteCatalogEntry && (
+        <Suspense fallback={null}>
+          <ProductCatalogModal
+            open={catalogModalOpen}
+            onClose={() => setCatalogModalOpen(false)}
+            onListCatalog={onListCatalog}
+            onUploadCatalogPhoto={onUploadCatalogPhoto}
+            onDeleteCatalogEntry={onDeleteCatalogEntry}
+            onOpenBarcodeAdd={() => {
+              setCatalogModalOpen(false);
+              setBarcodeOpen(true);
+            }}
+            onAddEntryToInventory={(entry) => {
+              if (!onUpdateInventoryItems) return;
+              const days = Math.max(1, entry.defaultShelfLifeDays || 14);
+              const expiresAt = computeExpiresAt(days, new Date(`${todayIso}T12:00:00Z`));
+              const newItem: InventoryItem = {
+                id: `inv-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                name: entry.name,
+                quantity: 1,
+                amount: normalizeAmountWithFillTag(entry.quantityLabel || ''),
+                category: entry.category,
+                status: statusFromExpiry(expiresAt, todayIso),
+                shelfLifeDays: days,
+                expiresAt,
+                iconKey: entry.iconKey || resolveIngredientIconKey(entry.name),
+                customImageDataUrl: entry.imageUrl || undefined,
+                photoVerified: true,
+                addedAt: todayIso,
+                store: entry.store || undefined,
+                barcode: entry.ean || undefined,
+              };
+              onUpdateInventoryItems((prev) => [newItem, ...prev]);
+              setInvFeedback(`${entry.name} aus dem Produktkatalog hinzugefügt.`);
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );

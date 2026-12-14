@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
@@ -284,6 +285,7 @@ function resolveLocalOllamaEndpoint(): { baseUrl: string; model: string } | null
 
 async function createServer() {
   const app = express();
+  const httpServer = http.createServer(app);
   app.use(express.json({ limit: '12mb' }));
 
   app.get('/api/health', (_req, res) => {
@@ -655,6 +657,9 @@ async function createServer() {
       server: {
         middlewareMode: true,
         hmr: false,
+        ws: {
+          server: httpServer,
+        },
         watch: null,
       },
       appType: 'spa',
@@ -673,7 +678,7 @@ async function createServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`SparKüche server listening on http://0.0.0.0:${PORT}`);
   });
 }

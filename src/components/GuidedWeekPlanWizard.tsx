@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarCheck2,
   Check,
@@ -171,15 +171,33 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   });
 
   const [syncToCalendar, setSyncToCalendar] = useState(true);
+  const [distanceDrafts, setDistanceDrafts] = useState<Record<string, string>>({});
+  const [slotMinDrafts, setSlotMinDrafts] = useState<Record<string, string>>({});
+
+  const dirtyMealSlotsRef = useRef(false);
+  const dirtyWorkScheduleRef = useRef(false);
+  const dirtyStrictBudgetRef = useRef(false);
+  const lastPropMealSlotsRef = useRef(JSON.stringify(preferences.mealSlots ?? []));
+  const lastPropWorkScheduleRef = useRef(JSON.stringify(preferences.workSchedule ?? null));
+  const lastPropStrictBudgetRef = useRef(Boolean(preferences.strictBudgetEnforcement));
+  const lastPropStoresRef = useRef(
+    JSON.stringify({ selectedStores: preferences.selectedStores, storePlaces: preferences.storePlaces ?? {} })
+  );
 
   useEffect(() => {
-    if (preferences.mealSlots && preferences.mealSlots.length > 0) {
+    const nextJson = JSON.stringify(preferences.mealSlots ?? []);
+    if (nextJson === lastPropMealSlotsRef.current) return;
+    lastPropMealSlotsRef.current = nextJson;
+    if (!dirtyMealSlotsRef.current && preferences.mealSlots && preferences.mealSlots.length > 0) {
       setMealSlots(preferences.mealSlots.map((s) => ({ ...s })));
     }
   }, [preferences.mealSlots]);
 
   useEffect(() => {
-    if (preferences.workSchedule) {
+    const nextJson = JSON.stringify(preferences.workSchedule ?? null);
+    if (nextJson === lastPropWorkScheduleRef.current) return;
+    lastPropWorkScheduleRef.current = nextJson;
+    if (!dirtyWorkScheduleRef.current && preferences.workSchedule) {
       setWorkSchedule({
         preset: preferences.workSchedule.preset ?? DEFAULT_WORK_SCHEDULE.preset,
         weekdayTypes: {
@@ -187,13 +205,23 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
           ...(preferences.workSchedule.weekdayTypes ?? {}),
         },
         ...(preferences.workSchedule.weekdayDisabledSlots
-          ? { weekdayDisabledSlots: { ...preferences.workSchedule.weekdayDisabledSlots } }
+          ? {
+              weekdayDisabledSlots: Object.fromEntries(
+                Object.entries(preferences.workSchedule.weekdayDisabledSlots).map(([k, v]) => [k, [...v]])
+              ),
+            }
           : {}),
       });
     }
   }, [preferences.workSchedule]);
 
   useEffect(() => {
+    const nextJson = JSON.stringify({
+      selectedStores: preferences.selectedStores,
+      storePlaces: preferences.storePlaces ?? {},
+    });
+    if (nextJson === lastPropStoresRef.current) return;
+    lastPropStoresRef.current = nextJson;
     setLocalStorePlaces(() => {
       const out: Record<string, StorePlaceMeta> = {};
       for (const s of preferences.selectedStores) {
@@ -204,34 +232,48 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   }, [preferences.selectedStores, preferences.storePlaces]);
 
   useEffect(() => {
-    setStrictBudgetEnforcement(Boolean(preferences.strictBudgetEnforcement));
+    const nextStrict = Boolean(preferences.strictBudgetEnforcement);
+    if (nextStrict === lastPropStrictBudgetRef.current) return;
+    lastPropStrictBudgetRef.current = nextStrict;
+    if (!dirtyStrictBudgetRef.current) {
+      setStrictBudgetEnforcement(nextStrict);
+    }
   }, [preferences.strictBudgetEnforcement]);
 
-  const urgentInventoryCount = inventory.filter(
-    (i) =>
-      i.quantity > 0 &&
-      (i.status === 'Kritisch (1-2 Tage)' ||
-        i.status === 'Bald (diese Woche)' ||
-        (i.stock?.openUnits?.length ?? 0) > 0)
-  ).length;
+  const urgentInventoryCount = useMemo(
+    () =>
+      inventory.filter(
+        (i) =>
+          i.quantity > 0 &&
+          (i.status === 'Kritisch (1-2 Tage)' ||
+            i.status === 'Bald (diese Woche)' ||
+            (i.stock?.openUnits?.length ?? 0) > 0)
+      ).length,
+    [inventory]
+  );
   const activeOccasionCount = (preferences.occasionRules ?? []).filter((r) => r.enabled).length;
 
-  const activeFoodOffers = offers.filter(
-    (o) =>
-      (o.offerCategory === 'Kochen' || o.offerCategory === 'Snacks & Getränke') &&
-      !isOfferStale(o, todayIso, preferences.offersStaleAfterDays ?? 7)
-  );
-  const staleOffersCount = offers.filter(
-    (o) =>
-      (o.offerCategory === 'Kochen' || o.offerCategory === 'Snacks & Getränke') &&
-      isOfferStale(o, todayIso, preferences.offersStaleAfterDays ?? 7)
-  ).length;
+  const { activeFoodOffers, staleOffersCount } = useMemo(() => {
+    const staleAfterDays = preferences.offersStaleAfterDays ?? 7;
+    const active: WeeklyOffer[] = [];
+    let staleCount = 0;
+    for (const o of offers) {
+      if (o.offerCategory !== 'Kochen' && o.offerCategory !== 'Snacks & Getränke') continue;
+      if (isOfferStale(o, todayIso, staleAfterDays)) {
+        staleCount += 1;
+      } else {
+        active.push(o);
+      }
+    }
+    return { activeFoodOffers: active, staleOffersCount: staleCount };
+  }, [offers, todayIso, preferences.offersStaleAfterDays]);
 
   function applyScenarioSelection(nextScenario: PlanScenarioKey) {
     setScenario(nextScenario);
     if (nextScenario === 'empty_fridge') {
       setGoals((prev) => ({ ...prev, prioritizePantry: true }));
     } else if (nextScenario === 'strict_budget') {
+      dirtyStrictBudgetRef.current = true;
       setStrictBudgetEnforcement(true);
       setGoals((prev) => ({
         ...prev,
@@ -254,10 +296,12 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   }
 
   function updateSlot(id: string, patch: Partial<MealSlotConfig>) {
+    dirtyMealSlotsRef.current = true;
     setMealSlots((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
   }
 
   function addCustomSlot() {
+    dirtyMealSlotsRef.current = true;
     const id = `slot-${Date.now().toString(36)}`;
     const next: MealSlotConfig = {
       id,
@@ -275,6 +319,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   }
 
   function handlePresetChange(preset: ShiftPreset) {
+    dirtyWorkScheduleRef.current = true;
     const built = buildWorkScheduleForPreset(preset);
     setWorkSchedule((prev) => ({
       ...built,
@@ -286,9 +331,11 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   }
 
   function cycleWeekdayType(dayKey: string) {
+    dirtyWorkScheduleRef.current = true;
     const cur = workSchedule.weekdayTypes[dayKey] ?? 'workday';
     const next = SCHEDULE_CYCLE[(SCHEDULE_CYCLE.indexOf(cur) + 1) % SCHEDULE_CYCLE.length];
     setWorkSchedule((prev) => ({
+      ...prev,
       preset: 'custom',
       weekdayTypes: { ...prev.weekdayTypes, [dayKey]: next },
     }));
@@ -314,14 +361,27 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   }
 
   function runGuidedGeneration() {
+    const committedPlaces: Record<string, StorePlaceMeta> = {
+      ...(preferences.storePlaces ?? {}),
+      ...localStorePlaces,
+    };
+    for (const [store, raw] of Object.entries(distanceDrafts)) {
+      const parsed = Number.parseFloat(raw.replace(',', '.'));
+      if (Number.isFinite(parsed) && parsed > 0) {
+        const cur = committedPlaces[store] ?? getStorePlaceMeta(store, preferences.storePlaces);
+        committedPlaces[store] = {
+          ...cur,
+          distanceKm: Math.max(0.1, Math.min(50, Math.round(parsed * 10) / 10)),
+          distanceIsStale: false,
+          distanceUpdatedAt: todayIso,
+        };
+      }
+    }
     const mergedPrefs: UserPreferences = {
       ...preferences,
       mealSlots,
       workSchedule,
-      storePlaces: {
-        ...(preferences.storePlaces ?? {}),
-        ...localStorePlaces,
-      },
+      storePlaces: committedPlaces,
       defaultPlanDays: planDaysCount,
       strictBudgetEnforcement,
     };
@@ -346,12 +406,15 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
         includeBatchLeftovers: goals.includeBatchLeftovers || goals.focusBatchMode,
       },
     });
+    dirtyMealSlotsRef.current = false;
+    dirtyWorkScheduleRef.current = false;
+    dirtyStrictBudgetRef.current = false;
     onGenerateAndApply(generated, {
       syncToCalendar,
       mealSlots,
       workSchedule,
       defaultPlanDays: planDaysCount,
-      storePlaces: mergedPrefs.storePlaces ?? {},
+      storePlaces: committedPlaces,
     });
     setExpanded(false);
   }
@@ -360,14 +423,20 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   const favCount = Object.values(localStorePlaces).filter((p) => p.isFavorite).length;
   const staleDistanceCount = Object.values(localStorePlaces).filter((p) => p.distanceIsStale).length;
   const activePresetMeta = SHIFT_PRESET_META.find((p) => p.preset === workSchedule.preset);
-  const staplePreview = evaluatePlanStapleAdvisories({
-    stapleRules,
-    inventory,
-    offers,
-    preferences,
-    todayIso,
-    strictCheapOffersOnly: goals.strictCheapOffersOnly,
-  });
+  const staplePreview = useMemo(
+    () =>
+      expanded && step === 3 && stapleRules.length > 0
+        ? evaluatePlanStapleAdvisories({
+            stapleRules,
+            inventory,
+            offers,
+            preferences,
+            todayIso,
+            strictCheapOffersOnly: goals.strictCheapOffersOnly,
+          })
+        : [],
+    [expanded, step, stapleRules, inventory, offers, preferences, todayIso, goals.strictCheapOffersOnly]
+  );
   const stockedStapleCount = staplePreview.filter((a) => a.status === 'stocked').length;
   const cheapStapleCount = staplePreview.filter((a) => a.status === 'buy_offer_now').length;
   const waitingStapleCount = staplePreview.filter((a) => a.status === 'waiting_for_offer').length;
@@ -540,7 +609,10 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                     <input
                       type="checkbox"
                       checked={strictBudgetEnforcement}
-                      onChange={(e) => setStrictBudgetEnforcement(e.target.checked)}
+                      onChange={(e) => {
+                        dirtyStrictBudgetRef.current = true;
+                        setStrictBudgetEnforcement(e.target.checked);
+                      }}
                       className="accent-[#C94B82]"
                     />
                     <span>Budget strikt einhalten (max. {formatEur(planBudgetEur)})</span>
@@ -814,10 +886,29 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                           type="number"
                           min={2}
                           max={90}
-                          value={slot.maxWorkdayMinutes}
-                          onChange={(e) =>
-                            updateSlot(slot.id, { maxWorkdayMinutes: Math.max(2, Number(e.target.value) || 10) })
-                          }
+                          value={slotMinDrafts[`${slot.id}:work`] ?? String(slot.maxWorkdayMinutes)}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setSlotMinDrafts((prev) => ({ ...prev, [`${slot.id}:work`]: val }));
+                            const parsed = Number.parseInt(val, 10);
+                            if (Number.isFinite(parsed) && parsed >= 2) {
+                              updateSlot(slot.id, { maxWorkdayMinutes: Math.min(90, parsed) });
+                            }
+                          }}
+                          onBlur={() => {
+                            const raw = slotMinDrafts[`${slot.id}:work`];
+                            if (raw !== undefined) {
+                              const parsed = Number.parseInt(raw, 10);
+                              updateSlot(slot.id, {
+                                maxWorkdayMinutes: Math.max(2, Math.min(90, Number.isFinite(parsed) ? parsed : 10)),
+                              });
+                              setSlotMinDrafts((prev) => {
+                                const next = { ...prev };
+                                delete next[`${slot.id}:work`];
+                                return next;
+                              });
+                            }
+                          }}
                           className="h-7 w-12 rounded bg-[#241B28] border border-[#F5EFF3]/12 px-1.5 text-center text-xs text-[#F5EFF3]"
                         />
                         <span>Min. · Frei</span>
@@ -825,10 +916,29 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                           type="number"
                           min={2}
                           max={120}
-                          value={slot.maxFreeDayMinutes}
-                          onChange={(e) =>
-                            updateSlot(slot.id, { maxFreeDayMinutes: Math.max(2, Number(e.target.value) || 25) })
-                          }
+                          value={slotMinDrafts[`${slot.id}:free`] ?? String(slot.maxFreeDayMinutes)}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setSlotMinDrafts((prev) => ({ ...prev, [`${slot.id}:free`]: val }));
+                            const parsed = Number.parseInt(val, 10);
+                            if (Number.isFinite(parsed) && parsed >= 2) {
+                              updateSlot(slot.id, { maxFreeDayMinutes: Math.min(120, parsed) });
+                            }
+                          }}
+                          onBlur={() => {
+                            const raw = slotMinDrafts[`${slot.id}:free`];
+                            if (raw !== undefined) {
+                              const parsed = Number.parseInt(raw, 10);
+                              updateSlot(slot.id, {
+                                maxFreeDayMinutes: Math.max(2, Math.min(120, Number.isFinite(parsed) ? parsed : 25)),
+                              });
+                              setSlotMinDrafts((prev) => {
+                                const next = { ...prev };
+                                delete next[`${slot.id}:free`];
+                                return next;
+                              });
+                            }
+                          }}
                           className="h-7 w-12 rounded bg-[#241B28] border border-[#F5EFF3]/12 px-1.5 text-center text-xs text-[#F5EFF3]"
                         />
                         <span>Min.</span>
@@ -837,7 +947,10 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                       {mealSlots.length > 1 && (
                         <button
                           type="button"
-                          onClick={() => setMealSlots((prev) => prev.filter((s) => s.id !== slot.id))}
+                          onClick={() => {
+                            dirtyMealSlotsRef.current = true;
+                            setMealSlots((prev) => prev.filter((s) => s.id !== slot.id));
+                          }}
                           title="Essenszeit entfernen"
                           className="ml-auto p-1 text-[#A896A3] hover:text-rose-300 cursor-pointer"
                         >
@@ -895,8 +1008,29 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                           step={0.1}
                           min={0.1}
                           max={50}
-                          value={meta.distanceKm ?? 2.5}
-                          onChange={(e) => confirmPlaceDistance(store, Number(e.target.value) || 1)}
+                          value={distanceDrafts[store] ?? String(meta.distanceKm ?? 2.5)}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setDistanceDrafts((prev) => ({ ...prev, [store]: val }));
+                          }}
+                          onBlur={() => {
+                            const raw = distanceDrafts[store];
+                            if (raw === undefined) return;
+                            const parsed = Number.parseFloat(raw.replace(',', '.'));
+                            setDistanceDrafts((prev) => {
+                              const next = { ...prev };
+                              delete next[store];
+                              return next;
+                            });
+                            if (Number.isFinite(parsed) && parsed > 0) {
+                              confirmPlaceDistance(store, Math.min(50, parsed));
+                            }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              (e.currentTarget as HTMLInputElement).blur();
+                            }
+                          }}
                           aria-label={`Entfernung zu ${store} in km`}
                           className="h-6 w-14 rounded bg-[#140F17] border border-[#F5EFF3]/15 px-1.5 text-[#F5EFF3] tabular-nums"
                         />

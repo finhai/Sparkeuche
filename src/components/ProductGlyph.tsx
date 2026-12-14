@@ -207,6 +207,7 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
         src={displaySrc ?? activeSrc}
         alt={pkgLabel ? `${label} (${pkgLabel})` : label}
         loading="lazy"
+        decoding="async"
         referrerPolicy="no-referrer"
         onLoad={(e) => {
           if (e.currentTarget.naturalWidth === 0) markLoadError();

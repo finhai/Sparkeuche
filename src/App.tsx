@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   getRedirectResult,
   onAuthStateChanged,
@@ -8,8 +8,7 @@ import {
   type User as FirebaseUser,
 } from 'firebase/auth';
 import { ArrowRightLeft, Link2, LogOut, Monitor, RefreshCw, Smartphone, WifiOff, X } from 'lucide-react';
-import { IntroSetupModal, type IntroSetupSavePayload } from './components/IntroSetupModal';
-import { LinkedDevicesModal } from './components/LinkedDevicesModal';
+import type { IntroSetupSavePayload } from './components/IntroSetupModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { ApiError, api, getLocalTodayIso, isServerMode, type AuthUser, type QueueResponse } from './lib/api';
 import {
@@ -190,17 +189,53 @@ import type {
   WeeklyOffer,
   WorkScheduleConfig,
 } from './lib/types';
-import { AuthScreen } from './views/AuthScreen';
-import { BudgetTab } from './views/BudgetTab';
-import { CalendarTab } from './views/CalendarTab';
-import { CookingTab } from './views/CookingTab';
-import { HomeTab } from './views/HomeTab';
-import { InboxTab } from './views/InboxTab';
-import { InventoryTab } from './views/InventoryTab';
-import { MobileView, type MobileParitySection, type MobileTab } from './views/MobileView';
-import { OffersTab } from './views/OffersTab';
-import { PlannerTab } from './views/PlannerTab';
-import { SettingsTab } from './views/SettingsTab';
+import type { MobileParitySection, MobileTab } from './views/MobileView';
+
+const IntroSetupModal = lazy(() =>
+  import('./components/IntroSetupModal').then((m) => ({ default: m.IntroSetupModal }))
+);
+const LinkedDevicesModal = lazy(() =>
+  import('./components/LinkedDevicesModal').then((m) => ({ default: m.LinkedDevicesModal }))
+);
+const AuthScreen = lazy(() =>
+  import('./views/AuthScreen').then((m) => ({ default: m.AuthScreen }))
+);
+const BudgetTab = lazy(() =>
+  import('./views/BudgetTab').then((m) => ({ default: m.BudgetTab }))
+);
+const CalendarTab = lazy(() =>
+  import('./views/CalendarTab').then((m) => ({ default: m.CalendarTab }))
+);
+const CookingTab = lazy(() =>
+  import('./views/CookingTab').then((m) => ({ default: m.CookingTab }))
+);
+const HomeTab = lazy(() =>
+  import('./views/HomeTab').then((m) => ({ default: m.HomeTab }))
+);
+const InboxTab = lazy(() =>
+  import('./views/InboxTab').then((m) => ({ default: m.InboxTab }))
+);
+const InventoryTab = lazy(() =>
+  import('./views/InventoryTab').then((m) => ({ default: m.InventoryTab }))
+);
+const MobileView = lazy(() =>
+  import('./views/MobileView').then((m) => ({ default: m.MobileView }))
+);
+const OffersTab = lazy(() =>
+  import('./views/OffersTab').then((m) => ({ default: m.OffersTab }))
+);
+const PlannerTab = lazy(() =>
+  import('./views/PlannerTab').then((m) => ({ default: m.PlannerTab }))
+);
+const SettingsTab = lazy(() =>
+  import('./views/SettingsTab').then((m) => ({ default: m.SettingsTab }))
+);
+
+const VIEW_SUSPENSE_FALLBACK = (
+  <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-6 text-center text-xs text-[#A896A3]">
+    Ansicht wird geladen …
+  </div>
+);
 
 const STORAGE_KEY = 'sparkueche_state_v1';
 const PENDING_PAIR_STORAGE_KEY = 'sparkueche_pending_pair_v1';
@@ -520,14 +555,32 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
       Array.isArray(incoming.preferences?.mealSlots) && incoming.preferences.mealSlots.length > 0
         ? incoming.preferences.mealSlots
         : (base.preferences.mealSlots ?? DEFAULT_MEAL_SLOTS.map((s) => ({ ...s }))),
-    workSchedule: {
-      preset: incoming.preferences?.workSchedule?.preset ?? base.preferences.workSchedule?.preset ?? DEFAULT_WORK_SCHEDULE.preset,
-      weekdayTypes: {
-        ...DEFAULT_WORK_SCHEDULE.weekdayTypes,
-        ...(base.preferences.workSchedule?.weekdayTypes ?? {}),
-        ...(incoming.preferences?.workSchedule?.weekdayTypes ?? {}),
-      },
-    },
+    workSchedule: (() => {
+      const rawDisabled =
+        incoming.preferences?.workSchedule?.weekdayDisabledSlots ??
+        base.preferences.workSchedule?.weekdayDisabledSlots;
+      const clonedDisabled = rawDisabled
+        ? Object.fromEntries(
+            Object.entries(rawDisabled)
+              .filter(([, ids]) => Array.isArray(ids))
+              .map(([k, ids]) => [k, [...ids]])
+          )
+        : undefined;
+      return {
+        preset:
+          incoming.preferences?.workSchedule?.preset ??
+          base.preferences.workSchedule?.preset ??
+          DEFAULT_WORK_SCHEDULE.preset,
+        weekdayTypes: {
+          ...DEFAULT_WORK_SCHEDULE.weekdayTypes,
+          ...(base.preferences.workSchedule?.weekdayTypes ?? {}),
+          ...(incoming.preferences?.workSchedule?.weekdayTypes ?? {}),
+        },
+        ...(clonedDisabled && Object.keys(clonedDisabled).length > 0
+          ? { weekdayDisabledSlots: clonedDisabled }
+          : {}),
+      };
+    })(),
     storePlaces: {
       ...buildDefaultStorePlaces(mergedStores),
       ...(base.preferences.storePlaces ?? {}),
@@ -1337,8 +1390,6 @@ export default function App() {
   // Debounced push of state changes to linked household devices
   useEffect(() => {
     if (serverMode || !firebaseUser || !syncGroupId || applyingRemoteRef.current) return;
-    const serialized = JSON.stringify(sanitizeStateForFirestore(state));
-    if (serialized === lastPushedJsonRef.current) return;
     const timer = window.setTimeout(() => {
       if (applyingRemoteRef.current) return;
       const latest = stateRef.current;
@@ -2935,30 +2986,38 @@ export default function App() {
 
   if (serverMode && !currentUser && !offlineFallbackMode) {
     return (
-      <AuthScreen
-        needsSetup={needsSetup}
-        initialInviteToken={persistedInviteToken}
-        initialResetToken={persistedResetToken}
-        onResetComplete={() => {
-          try {
-            window.sessionStorage.removeItem(PENDING_RESET_STORAGE_KEY);
-          } catch {
-            // Ignore
-          }
-        }}
-        onAuthenticated={(user) => {
-          try {
-            window.sessionStorage.removeItem(PENDING_INVITE_STORAGE_KEY);
-            window.sessionStorage.removeItem(PENDING_RESET_STORAGE_KEY);
-          } catch {
-            // Ignore
-          }
-          setNeedsSetup(false);
-          setOfflineFallbackMode(false);
-          setCurrentUser(user);
-          void refreshServerState();
-        }}
-      />
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-[#120F14] text-[#CFC1CB] flex items-center justify-center text-sm">
+            SparKüche wird geladen …
+          </div>
+        }
+      >
+        <AuthScreen
+          needsSetup={needsSetup}
+          initialInviteToken={persistedInviteToken}
+          initialResetToken={persistedResetToken}
+          onResetComplete={() => {
+            try {
+              window.sessionStorage.removeItem(PENDING_RESET_STORAGE_KEY);
+            } catch {
+              // Ignore
+            }
+          }}
+          onAuthenticated={(user) => {
+            try {
+              window.sessionStorage.removeItem(PENDING_INVITE_STORAGE_KEY);
+              window.sessionStorage.removeItem(PENDING_RESET_STORAGE_KEY);
+            } catch {
+              // Ignore
+            }
+            setNeedsSetup(false);
+            setOfflineFallbackMode(false);
+            setCurrentUser(user);
+            void refreshServerState();
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -3663,14 +3722,11 @@ export default function App() {
       todayIso,
     });
     const existingSlots = targetDay.slots ?? [];
-    const sameSlotIdx = existingSlots.findIndex((s) => s.slotId === slotCfg.id && s.isQuickAdd);
-    const nextSlots =
-      sameSlotIdx >= 0
-        ? [...existingSlots, { ...newSlot, id: `${newSlot.id}-${existingSlots.length}` }]
-        : [
-            ...existingSlots.filter((s) => s.slotId !== slotCfg.id || slotCfg.id !== 'morning'),
-            newSlot,
-          ];
+    const needsUniqueId = existingSlots.some((s) => s.id === newSlot.id);
+    const nextSlots = [
+      ...existingSlots,
+      needsUniqueId ? { ...newSlot, id: `${newSlot.id}-${existingSlots.length}` } : newSlot,
+    ];
     nextSlots.sort((a, b) => a.time.localeCompare(b.time));
     const nextDisabled = (targetDay.disabledSlotIds ?? []).filter((id) => id !== slotCfg.id);
     const weekdayDefaults = resolveDayDisabledSlotIds(targetDay.dateIso, prev.preferences.workSchedule);
@@ -3739,7 +3795,7 @@ export default function App() {
       targetDay.disabledSlotIds
     );
     const nextDisabled =
-      removedSlot && !stillHasSlotType
+      removedSlot && !removedSlot.isQuickAdd && !stillHasSlotType
         ? Array.from(new Set([...curDisabled, removedSlot.slotId]))
         : curDisabled;
     const updatedDay = recomputeDayFromSlots({
@@ -4785,26 +4841,29 @@ export default function App() {
   );
 
   const renderMobileParitySection = (section: MobileParitySection): React.ReactNode => {
-    switch (section) {
-      case 'home':
-        return renderHomeTab(navigateFromMobileHome);
-      case 'planner':
-        return renderPlannerTab();
-      case 'inbox':
-        return renderInboxTab();
-      case 'offers':
-        return renderOffersTab();
-      case 'calendar':
-        return renderCalendarTab();
-      case 'budget':
-        return renderBudgetTab();
-      case 'cooking_full':
-        return renderCookingTab();
-      case 'inventory_full':
-        return renderInventoryTab();
-      case 'settings':
-        return renderSettingsTab();
-    }
+    const content = (() => {
+      switch (section) {
+        case 'home':
+          return renderHomeTab(navigateFromMobileHome);
+        case 'planner':
+          return renderPlannerTab();
+        case 'inbox':
+          return renderInboxTab();
+        case 'offers':
+          return renderOffersTab();
+        case 'calendar':
+          return renderCalendarTab();
+        case 'budget':
+          return renderBudgetTab();
+        case 'cooking_full':
+          return renderCookingTab();
+        case 'inventory_full':
+          return renderInventoryTab();
+        case 'settings':
+          return renderSettingsTab();
+      }
+    })();
+    return <Suspense fallback={VIEW_SUSPENSE_FALLBACK}>{content}</Suspense>;
   };
 
   return (
@@ -5004,8 +5063,9 @@ export default function App() {
       )}
 
       <main className={viewMode === 'mobile' ? '' : 'max-w-[1320px] mx-auto px-4 sm:px-6 py-6 sm:py-8'}>
-        {viewMode === 'mobile' ? (
-          <MobileView
+        <Suspense fallback={VIEW_SUSPENSE_FALLBACK}>
+          {viewMode === 'mobile' ? (
+            <MobileView
             initialTab={computeInitialMobileTab()}
             explicitInitialTab={initialQuery.explicitTab}
             inboxCount={state.inbox.length}
@@ -5247,6 +5307,7 @@ export default function App() {
         ) : (
           renderSettingsTab()
         )}
+        </Suspense>
       </main>
 
       {handoffNotice && (
@@ -5261,153 +5322,161 @@ export default function App() {
 
       <OfflineIndicator />
 
-      <LinkedDevicesModal
-        open={devicesModalOpen}
-        onClose={() => setDevicesModalOpen(false)}
-        serverMode={serverMode}
-        serverUser={currentUser}
-        onRefreshServerSync={handleRefreshSync}
-        firebaseUser={firebaseUser}
-        authBusy={firebaseAuthBusy}
-        syncError={syncStatusError}
-        groupId={syncGroupId}
-        groupName={syncGroupName}
-        groupOwnerUid={syncGroupOwnerUid}
-        memberCount={syncMemberCount}
-        localDevice={localDevice}
-        devices={linkedDevices}
-        activeTab={activeTab}
-        activeView={viewMode}
-        lastSyncedFrom={lastSyncedFrom}
-        syncingNow={cloudSyncing}
-        pairingCode={pairingCode}
-        initialJoinCode={persistedPairCode}
-        onSignInGoogle={async () => {
-          setFirebaseAuthBusy(true);
-          setSyncStatusError('');
-          try {
-            if (localDevice.isStandalonePwa) {
-              await signInWithRedirect(auth, googleProvider);
-              return;
-            }
-            await signInWithPopup(auth, googleProvider);
-          } catch (err) {
-            const msg = err instanceof Error ? err.message.toLowerCase() : '';
-            if (
-              msg.includes('popup-blocked') ||
-              msg.includes('operation-not-supported') ||
-              msg.includes('cancelled-popup-request')
-            ) {
+      {devicesModalOpen && (
+        <Suspense fallback={null}>
+          <LinkedDevicesModal
+            open={devicesModalOpen}
+            onClose={() => setDevicesModalOpen(false)}
+            serverMode={serverMode}
+            serverUser={currentUser}
+            onRefreshServerSync={handleRefreshSync}
+            firebaseUser={firebaseUser}
+            authBusy={firebaseAuthBusy}
+            syncError={syncStatusError}
+            groupId={syncGroupId}
+            groupName={syncGroupName}
+            groupOwnerUid={syncGroupOwnerUid}
+            memberCount={syncMemberCount}
+            localDevice={localDevice}
+            devices={linkedDevices}
+            activeTab={activeTab}
+            activeView={viewMode}
+            lastSyncedFrom={lastSyncedFrom}
+            syncingNow={cloudSyncing}
+            pairingCode={pairingCode}
+            initialJoinCode={persistedPairCode}
+            onSignInGoogle={async () => {
+              setFirebaseAuthBusy(true);
+              setSyncStatusError('');
               try {
-                await signInWithRedirect(auth, googleProvider);
-                return;
-              } catch (redirectErr) {
-                setSyncStatusError(
-                  formatFirebaseSyncError(redirectErr, 'Google-Weiterleitung fehlgeschlagen.')
-                );
+                if (localDevice.isStandalonePwa) {
+                  await signInWithRedirect(auth, googleProvider);
+                  return;
+                }
+                await signInWithPopup(auth, googleProvider);
+              } catch (err) {
+                const msg = err instanceof Error ? err.message.toLowerCase() : '';
+                if (
+                  msg.includes('popup-blocked') ||
+                  msg.includes('operation-not-supported') ||
+                  msg.includes('cancelled-popup-request')
+                ) {
+                  try {
+                    await signInWithRedirect(auth, googleProvider);
+                    return;
+                  } catch (redirectErr) {
+                    setSyncStatusError(
+                      formatFirebaseSyncError(redirectErr, 'Google-Weiterleitung fehlgeschlagen.')
+                    );
+                  }
+                } else {
+                  setSyncStatusError(formatFirebaseSyncError(err, 'Google-Anmeldung fehlgeschlagen.'));
+                }
+              } finally {
+                setFirebaseAuthBusy(false);
               }
-            } else {
-              setSyncStatusError(formatFirebaseSyncError(err, 'Google-Anmeldung fehlgeschlagen.'));
-            }
-          } finally {
-            setFirebaseAuthBusy(false);
-          }
-        }}
-        onSignOutGoogle={async () => {
-          await signOut(auth);
-          setSyncGroupId('');
-          setSyncGroupOwnerUid('');
-          setSyncMemberCount(1);
-          setLinkedDevices([]);
-        }}
-        onRenameLocalDevice={(nextName) => {
-          const cleaned = saveLocalDeviceName(nextName);
-          setLocalDevice((prev) => ({ ...prev, name: cleaned }));
-        }}
-        onCreatePairingCode={async () => {
-          if (!syncGroupId) return;
-          setSyncStatusError('');
-          try {
-            const res = await generatePairingCode(syncGroupId, syncGroupName, localDevice.name);
-            setPairingCode(res);
-          } catch (err) {
-            setSyncStatusError(formatFirebaseSyncError(err, 'Code konnte nicht erzeugt werden.'));
-          }
-        }}
-        onJoinByCode={async (rawCode) => {
-          if (!firebaseUser) return;
-          setSyncStatusError('');
-          try {
-            const joined = await joinHouseholdByPairingCode(rawCode, firebaseUser);
-            applyRemoteHouseholdInit(joined);
-            setPairingCode(null);
-            try {
-              window.sessionStorage.removeItem(PENDING_PAIR_STORAGE_KEY);
-            } catch {
-              // Ignore
-            }
-          } catch (err) {
-            setSyncStatusError(formatFirebaseSyncError(err, 'Beitritt fehlgeschlagen.'));
-          }
-        }}
-        onPushNow={async () => {
-          if (!syncGroupId) return;
-          setCloudSyncing(true);
-          setSyncStatusError('');
-          try {
-            lastPushedJsonRef.current = JSON.stringify(sanitizeStateForFirestore(stateRef.current));
-            await tryPushGroupState(syncGroupId, stateRef.current, syncGroupName);
-          } catch (err) {
-            setSyncStatusError(formatFirebaseSyncError(err, 'Synchronisation fehlgeschlagen.'));
-          } finally {
-            setCloudSyncing(false);
-          }
-        }}
-        onHandoffToDevice={async (targetDeviceId, tab, view) => {
-          if (!syncGroupId) return;
-          await sendDeviceHandoff(syncGroupId, targetDeviceId, tab, view, localDevice.name);
-        }}
-        onPullDeviceTabHere={(dev) => {
-          if (TABS.some((t) => t.key === dev.activeTab)) {
-            setActiveTab(dev.activeTab);
-          }
-          setDevicesModalOpen(false);
-        }}
-        onRemoveDevice={async (deviceId) => {
-          if (!syncGroupId) return;
-          await removeLinkedDevice(syncGroupId, deviceId);
-        }}
-        onLeaveHousehold={async () => {
-          if (!syncGroupId || !firebaseUser) return;
-          const nextGroup = await leaveHouseholdGroup(
-            syncGroupId,
-            firebaseUser,
-            stateRef.current,
-            localDevice
-          );
-          if (nextGroup) {
-            applyRemoteHouseholdInit(nextGroup);
-          } else {
-            setSyncGroupId('');
-            setSyncGroupName('Mein Haushalt');
-            setSyncGroupOwnerUid('');
-            setSyncMemberCount(1);
-            setLinkedDevices([]);
-          }
-          setPairingCode(null);
-        }}
-      />
+            }}
+            onSignOutGoogle={async () => {
+              await signOut(auth);
+              setSyncGroupId('');
+              setSyncGroupOwnerUid('');
+              setSyncMemberCount(1);
+              setLinkedDevices([]);
+            }}
+            onRenameLocalDevice={(nextName) => {
+              const cleaned = saveLocalDeviceName(nextName);
+              setLocalDevice((prev) => ({ ...prev, name: cleaned }));
+            }}
+            onCreatePairingCode={async () => {
+              if (!syncGroupId) return;
+              setSyncStatusError('');
+              try {
+                const res = await generatePairingCode(syncGroupId, syncGroupName, localDevice.name);
+                setPairingCode(res);
+              } catch (err) {
+                setSyncStatusError(formatFirebaseSyncError(err, 'Code konnte nicht erzeugt werden.'));
+              }
+            }}
+            onJoinByCode={async (rawCode) => {
+              if (!firebaseUser) return;
+              setSyncStatusError('');
+              try {
+                const joined = await joinHouseholdByPairingCode(rawCode, firebaseUser);
+                applyRemoteHouseholdInit(joined);
+                setPairingCode(null);
+                try {
+                  window.sessionStorage.removeItem(PENDING_PAIR_STORAGE_KEY);
+                } catch {
+                  // Ignore
+                }
+              } catch (err) {
+                setSyncStatusError(formatFirebaseSyncError(err, 'Beitritt fehlgeschlagen.'));
+              }
+            }}
+            onPushNow={async () => {
+              if (!syncGroupId) return;
+              setCloudSyncing(true);
+              setSyncStatusError('');
+              try {
+                lastPushedJsonRef.current = JSON.stringify(sanitizeStateForFirestore(stateRef.current));
+                await tryPushGroupState(syncGroupId, stateRef.current, syncGroupName);
+              } catch (err) {
+                setSyncStatusError(formatFirebaseSyncError(err, 'Synchronisation fehlgeschlagen.'));
+              } finally {
+                setCloudSyncing(false);
+              }
+            }}
+            onHandoffToDevice={async (targetDeviceId, tab, view) => {
+              if (!syncGroupId) return;
+              await sendDeviceHandoff(syncGroupId, targetDeviceId, tab, view, localDevice.name);
+            }}
+            onPullDeviceTabHere={(dev) => {
+              if (TABS.some((t) => t.key === dev.activeTab)) {
+                setActiveTab(dev.activeTab);
+              }
+              setDevicesModalOpen(false);
+            }}
+            onRemoveDevice={async (deviceId) => {
+              if (!syncGroupId) return;
+              await removeLinkedDevice(syncGroupId, deviceId);
+            }}
+            onLeaveHousehold={async () => {
+              if (!syncGroupId || !firebaseUser) return;
+              const nextGroup = await leaveHouseholdGroup(
+                syncGroupId,
+                firebaseUser,
+                stateRef.current,
+                localDevice
+              );
+              if (nextGroup) {
+                applyRemoteHouseholdInit(nextGroup);
+              } else {
+                setSyncGroupId('');
+                setSyncGroupName('Mein Haushalt');
+                setSyncGroupOwnerUid('');
+                setSyncMemberCount(1);
+                setLinkedDevices([]);
+              }
+              setPairingCode(null);
+            }}
+          />
+        </Suspense>
+      )}
 
-      <IntroSetupModal
-        key={setupModalNonce}
-        open={setupModalOpen}
-        preferences={state.preferences}
-        equipment={state.equipment}
-        budgetLimits={state.budgetLimits}
-        onPreviewTheme={(t) => setPreviewTheme(t)}
-        onComplete={handleCompleteIntroSetup}
-        onSkip={handleSkipIntroSetup}
-      />
+      {setupModalOpen && (
+        <Suspense fallback={null}>
+          <IntroSetupModal
+            key={setupModalNonce}
+            open={setupModalOpen}
+            preferences={state.preferences}
+            equipment={state.equipment}
+            budgetLimits={state.budgetLimits}
+            onPreviewTheme={(t) => setPreviewTheme(t)}
+            onComplete={handleCompleteIntroSetup}
+            onSkip={handleSkipIntroSetup}
+          />
+        </Suspense>
+      )}
     </div>
     </PhotoEnrichmentContext.Provider>
     </PhotoModeContext.Provider>
