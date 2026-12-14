@@ -843,6 +843,7 @@ def test_receipt_sanitization_and_enhance_helpers() -> None:
 
 def test_per_day_meal_slots_serialization_migration_and_ics(tmp_path) -> None:
     import sqlite3
+
     from db import calendar_repo, connection
     from services.ical_export import render_ics_feed
 
