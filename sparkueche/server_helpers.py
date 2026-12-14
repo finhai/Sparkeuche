@@ -480,7 +480,7 @@ def serialize_inventory_row(
     amount = str(row.get("amount") or "")
     category = inventory_category_safe(str(row.get("category") or ""))
     status_ui = urgency_to_ui(str(row.get("status") or ""))
-    if is_shelf_stable_non_critical_item(
+    if status_ui == "Kritisch (1-2 Tage)" and is_shelf_stable_non_critical_item(
         name,
         category=category,
         storage_location=location,

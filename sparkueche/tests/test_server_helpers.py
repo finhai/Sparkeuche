@@ -1067,12 +1067,17 @@ def test_wikipedia_person_filter_and_studio_photo_serialization() -> None:
 
 def test_slot_source_url_sanitization_and_shelf_stable_open_items(tmp_path) -> None:
     from db import calendar_repo, inventory_repo
-    from db.connection import init_db
+    from db.connection import get_connection, init_db
     from services.expiry_notifier import build_expiry_digest
     from services.ical_export import render_ics_feed
 
     db_file = tmp_path / "hardening.db"
     init_db(db_file, force=True)
+    with get_connection(db_file) as conn:
+        conn.execute(
+            "INSERT INTO users (id, username, display_name, password_hash, role, is_active, created_at) "
+            "VALUES (1, 'alice', 'Alice', 'x', 'admin', 1, '2026-12-14')"
+        )
 
     # 1. Unsafe slot sourceUrl schemes are stripped from meal plans, calendar days, and iCal output
     plan = serialize_meal_plan_row(
