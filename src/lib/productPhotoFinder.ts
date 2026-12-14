@@ -623,15 +623,35 @@ const _DE_TO_EN_FOOD_FALLBACK: ReadonlyArray<[RegExp, string]> = [
   [/\bkichererbsen\b/i, 'Chickpeas'],
 ];
 
+const _WIKI_NONFOOD_BIO_RX =
+  /\(\s*(?:\*|\+|geb\.?|gest\.?|†|um\s+\d{3,4}|\d{3,4}\s*[-–]\s*\d{3,4})|\b(?:geboren|gestorben|philosoph|politiker|schriftsteller|dichter|admiral|general|offizier|ritter|knight|baronet|earl|duke|bishop|bischof|priester|theologe|wissenschaftler|naturwissenschaftler|physiker|mathematiker|schauspieler|regisseur|musiker|sänger|fußballer|sportler|maler|bildhauer|architekt|jurist|anwalt|unternehmer|was\s+an?\s+(?:english|british|german|american|french|italian)|born\s+\d{3,4}|died\s+\d{3,4}|begriffsklärung|disambiguation|gemeinde\s+in|stadtteil\s+von|ortschaft\s+in|ein\s+deutscher\s+|ein\s+britischer\s+|ein\s+englischer\s+|ein\s+amerikanischer\s+|war\s+ein\s+)\b/i;
+
+export function isWikipediaPersonOrNonFood(
+  title: string,
+  extract = '',
+  pageprops?: Record<string, unknown>
+): boolean {
+  if (pageprops && Object.prototype.hasOwnProperty.call(pageprops, 'disambiguation')) {
+    return true;
+  }
+  return _WIKI_NONFOOD_BIO_RX.test(`${title} ${extract}`.trim());
+}
+
 export async function fetchWikipediaFoodPhotoCandidates(
   query: string,
   iconKey: string,
   fetchImpl: typeof fetch
 ): Promise<PhotoCandidate[]> {
   const { coreTerms, brandedVariants } = buildFoodSearchFallbacks(query);
-  const searchVariants = Array.from(
-    new Set([...coreTerms, ...brandedVariants].filter((s) => s.length >= 3))
-  );
+  const searchVariants: string[] = [];
+  for (const term of [...coreTerms, ...brandedVariants]) {
+    if (term.length < 3) continue;
+    if (!term.includes(' ')) {
+      const culinary = `${term} Lebensmittel`;
+      if (!searchVariants.includes(culinary)) searchVariants.push(culinary);
+    }
+    if (!searchVariants.includes(term)) searchVariants.push(term);
+  }
   if (searchVariants.length === 0) return [];
 
   const results: PhotoCandidate[] = [];
@@ -640,23 +660,28 @@ export async function fetchWikipediaFoodPhotoCandidates(
     const apiUrl =
       `${wikiHost}/w/api.php?action=query&generator=search` +
       `&gsrsearch=${encodeURIComponent(term)}&gsrlimit=5` +
-      '&prop=pageimages&piprop=thumbnail&pithumbsize=480&format=json&origin=*';
+      '&prop=pageimages|extracts|pageprops&piprop=thumbnail&pithumbsize=480&exintro=1&explaintext=1&exsentences=2&format=json&origin=*';
     const data = await fetchJsonWithTimeout(apiUrl, fetchImpl, 4500);
     const pagesObj = (data?.query as Record<string, unknown> | undefined)?.pages;
     if (!pagesObj || typeof pagesObj !== 'object') return;
 
+    const cleanTerm = term.replace(/\s+Lebensmittel$/i, '');
     for (const rawPage of Object.values(pagesObj as Record<string, unknown>)) {
       if (!rawPage || typeof rawPage !== 'object') continue;
       const page = rawPage as {
         pageid?: number;
         title?: string;
+        extract?: string;
+        pageprops?: Record<string, unknown>;
         thumbnail?: { source?: string; width?: number; height?: number };
       };
       const imgUrl = page.thumbnail?.source || '';
       const title = (page.title || '').trim();
+      const extract = (page.extract || '').trim();
       if (!imgUrl || !title || !isSafeHttpImageUrl(imgUrl) || seenUrls.has(imgUrl)) continue;
       if ((page.thumbnail?.width ?? 0) < 80 || (page.thumbnail?.height ?? 0) < 80) continue;
       if (
+        isWikipediaPersonOrNonFood(title, extract, page.pageprops) ||
         (!isNonFoodLightingOrHardwareText(query) && isNonFoodLightingOrHardwareText(`${title} ${imgUrl}`)) ||
         (!isNonFoodDrugstoreOrPetText(query) && isNonFoodDrugstoreOrPetText(title))
       ) {
@@ -664,7 +689,7 @@ export async function fetchWikipediaFoodPhotoCandidates(
       }
       seenUrls.add(imgUrl);
 
-      const overlap = tokenMatchScore(term, title);
+      const overlap = tokenMatchScore(cleanTerm, title);
       const scored = scorePhotoCandidate(scoringBase, {
         id: `wiki-${page.pageid ?? results.length}`,
         title,

@@ -11,13 +11,15 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import threading
+import time
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, urljoin, urlparse
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
@@ -107,7 +109,12 @@ from services.location import (
     lookup_postal_code,
     sanitize_rewe_market_id,
 )
-from services.net_safety import is_confined_data_image_path
+from services.net_safety import (
+    DEFAULT_USER_AGENT,
+    is_confined_data_image_path,
+    safe_get,
+    validate_public_http_url,
+)
 from services.offers.base import classify_offer_category, repair_inventory_category
 from services.offers.engine import fetch_weekly_offers
 from services.planner_engine import (
@@ -123,6 +130,8 @@ from services.product_images import (
     download_and_cache_catalog_image,
     download_and_cache_product_image,
     enrich_missing_images,
+    get_probed_candidate_preview,
+    has_raster_image_magic,
     lookup_product_by_barcode,
     promote_user_image_to_catalog,
     save_catalog_image,
@@ -1124,6 +1133,7 @@ class OfferCreateBody(BaseModel):
 class MealPlanGenerateBody(BaseModel):
     dayToReplace: str = ""
     avoidTitles: list[str] = Field(default_factory=list)
+    autoAddShopping: bool = False
 
 
 class MealPlanSaveBody(BaseModel):
@@ -1149,6 +1159,8 @@ class MealPlanSaveBody(BaseModel):
     recipeOverrides: dict[str, Any] | None = None
     stapleAdvisories: list[dict[str, Any]] | None = None
     generatedAt: str | None = None
+    reviewStatus: str | None = None
+    confirmedAt: str | None = None
 
 
 class ShoppingCreateBody(BaseModel):
@@ -2240,7 +2252,10 @@ async def api_inventory_photo_pick(
     if not target:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Artikel nicht gefunden.")
     chosen = body.imageUrl.strip()
-    local_rel = _extract_local_media_path(chosen, user_id=uid)
+    if re.fullmatch(r"/product-photos/[a-z0-9_]+\.jpg", chosen):
+        inventory_repo.update_inventory_item(iid, {"image_url": chosen}, user_id=uid)
+        return {"customImageDataUrl": chosen}
+    local_rel = _extract_local_media_path(chosen, user_id=user_id)
     if local_rel:
         rel_path: str | None = local_rel
     else:
@@ -3177,6 +3192,133 @@ async def api_offers_image(offer_id: str, user: dict[str, Any] = Depends(require
     )
 
 
+_ALLOWED_PHOTO_PROXY_HOSTS: frozenset[str] = frozenset(
+    {
+        "images.openfoodfacts.org",
+        "static.openfoodfacts.org",
+        "images.openbeautyfacts.org",
+        "static.openbeautyfacts.org",
+        "upload.wikimedia.org",
+        "de.wikipedia.org",
+        "en.wikipedia.org",
+        "products.dm-static.com",
+    }
+)
+_PHOTO_PROXY_LOCK = threading.Lock()
+_PHOTO_PROXY_CACHE: dict[str, tuple[str, bytes, float]] = {}
+_PHOTO_PROXY_TTL_S = 1800.0
+_PHOTO_PROXY_MAX_CACHE_ENTRIES = 120
+_PHOTO_PROXY_MAX_CACHE_ENTRY_BYTES = 512 * 1024
+
+
+def _validate_photo_proxy_url(raw_url: str) -> str | None:
+    cleaned = (raw_url or "").strip()
+    if not cleaned or len(cleaned) > 2048:
+        return None
+    parsed = urlparse(cleaned)
+    if parsed.scheme != "https" or parsed.username or parsed.password:
+        return None
+    if parsed.port not in (None, 443):
+        return None
+    host = (parsed.hostname or "").lower()
+    if host not in _ALLOWED_PHOTO_PROXY_HOSTS:
+        return None
+    return cleaned
+
+
+def _fetch_allowlisted_photo_sync(raw_url: str) -> tuple[int, str, bytes]:
+    initial_url = _validate_photo_proxy_url(raw_url)
+    if not initial_url:
+        return 400, "", b""
+    now = time.time()
+    with _PHOTO_PROXY_LOCK:
+        cached = _PHOTO_PROXY_CACHE.get(initial_url)
+        if cached and now - cached[2] < _PHOTO_PROXY_TTL_S:
+            return 200, cached[0], cached[1]
+        if cached:
+            _PHOTO_PROXY_CACHE.pop(initial_url, None)
+
+    current_url = initial_url
+    try:
+        for _ in range(3):
+            validated = validate_public_http_url(current_url, allow_private=False)
+            status_code, hdrs, body, _ = safe_get(
+                validated,
+                headers={
+                    "User-Agent": DEFAULT_USER_AGENT,
+                    "Accept": "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8",
+                },
+                timeout=6.0,
+                allow_private=False,
+                max_bytes=5 * 1024 * 1024,
+                max_redirects=0,
+            )
+            if status_code in (301, 302, 303, 307, 308):
+                loc = ""
+                for k, v in hdrs.items():
+                    if k.lower() == "location":
+                        loc = str(v).strip()
+                        break
+                resolved = urljoin(current_url, loc) if loc else ""
+                next_url = _validate_photo_proxy_url(resolved)
+                if not next_url:
+                    return 403, "", b""
+                current_url = next_url
+                continue
+            if not (200 <= status_code < 300) or not body:
+                return (404 if status_code == 404 else 502), "", b""
+            ctype = ""
+            for k, v in hdrs.items():
+                if k.lower() == "content-type":
+                    ctype = str(v).split(";", 1)[0].strip().lower()
+                    break
+            if not ctype.startswith("image/") or "svg" in ctype or not has_raster_image_magic(body):
+                return 415, "", b""
+            if len(body) <= _PHOTO_PROXY_MAX_CACHE_ENTRY_BYTES:
+                with _PHOTO_PROXY_LOCK:
+                    _PHOTO_PROXY_CACHE[initial_url] = (ctype, body, time.time())
+                    while len(_PHOTO_PROXY_CACHE) > _PHOTO_PROXY_MAX_CACHE_ENTRIES:
+                        oldest = next(iter(_PHOTO_PROXY_CACHE), None)
+                        if not oldest:
+                            break
+                        _PHOTO_PROXY_CACHE.pop(oldest, None)
+            return 200, ctype, body
+    except Exception:
+        return 502, "", b""
+    return 502, "", b""
+
+
+@app.get("/api/photo-proxy")
+async def api_photo_proxy(url: str = Query(..., max_length=2048)):
+    status_code, ctype, raw_bytes = await run_in_threadpool(_fetch_allowlisted_photo_sync, url)
+    if status_code != 200:
+        raise HTTPException(status_code=status_code, detail="Bild-Proxy konnte URL nicht laden.")
+    return Response(
+        content=raw_bytes,
+        media_type=ctype,
+        headers={
+            "Cache-Control": "public, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@app.get("/api/photo-preview/{token}")
+def api_photo_preview(token: str):
+    hit = get_probed_candidate_preview(token)
+    if not hit:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Vorschaubild abgelaufen.")
+    ctype, raw_bytes = hit
+    return Response(
+        content=raw_bytes,
+        media_type=ctype,
+        headers={
+            "Cache-Control": "private, max-age=1800",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 @app.post("/api/offers/{offer_id}/photo-clear")
 def api_offers_photo_clear(offer_id: str, _user: dict[str, Any] = Depends(require_user)) -> dict[str, bool]:
     offers_repo.update_offer_image(_parse_id_or_400(offer_id), "")
@@ -3249,17 +3391,19 @@ async def api_meal_plan_generate(
                 merged["days"] = days
                 dumped = merged
 
+    dumped["reviewStatus"] = "draft"
     offers_repo.save_meal_plan(str(dumped.get("week_summary") or ""), dumped, user_id=uid)
-    pantry_names = {inventory_repo.normalize_name_key(i["name"]) for i in inventory_repo.list_inventory(user_id=uid)}
-    for shop_item in dumped.get("shopping_items") or []:
-        if isinstance(shop_item, dict) and shop_item.get("item"):
-            offers_repo.add_shopping_item(
-                str(shop_item["item"]),
-                user_id=uid,
-                store=str(shop_item.get("store") or "Beliebig"),
-                category=inventory_category_safe(str(shop_item.get("category") or "")),
-                pantry_names=pantry_names,
-            )
+    if body.autoAddShopping:
+        pantry_names = {inventory_repo.normalize_name_key(i["name"]) for i in inventory_repo.list_inventory(user_id=uid)}
+        for shop_item in dumped.get("shopping_items") or []:
+            if isinstance(shop_item, dict) and shop_item.get("item"):
+                offers_repo.add_shopping_item(
+                    str(shop_item["item"]),
+                    user_id=uid,
+                    store=str(shop_item.get("store") or "Beliebig"),
+                    category=inventory_category_safe(str(shop_item.get("category") or "")),
+                    pantry_names=pantry_names,
+                )
     _notify_user_state_changed(uid, "planner")
     return {"ok": True}
 

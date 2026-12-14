@@ -21,6 +21,7 @@ interface ProductGlyphProps {
   zoomable?: boolean;
   photoMode?: PhotoMode;
   onClearPhoto?: () => void;
+  onImageError?: () => void;
 }
 
 function buildProductMonogram(label: string): string {
@@ -50,6 +51,7 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
   zoomable = false,
   photoMode: photoModeOverride,
   onClearPhoto,
+  onImageError,
 }) => {
   const contextMode = usePhotoMode();
   const { allowExternalAutoLookup, reloadNonce = 0 } = usePhotoEnrichmentConfig();
@@ -200,6 +202,7 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = ({
       if (allowCustom) setCustomFailed(true);
       else if (allowLazyReal) setLazyFailed(true);
       else setStudioFailed(true);
+      onImageError?.();
     };
 
     const imgEl = (

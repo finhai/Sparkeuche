@@ -68,6 +68,7 @@ import {
 import { QUICK_SNACK_PRESETS, type QuickSnackPreset } from '../lib/seedData';
 import {
   evaluatePlanStapleAdvisories,
+  findUnscheduledUrgentPantryItems,
   getSlotRecipeAlternatives,
   getStorePlaceMeta,
   matchesWithSynonyms,
@@ -209,6 +210,8 @@ interface PlannerTabProps {
       storePlaces: Record<string, StorePlaceMeta>;
     }
   ) => void;
+  onConfirmWeekPlan?: (options: { addMissingToShopping: boolean; syncToCalendar: boolean }) => void;
+  onRemovePlanShoppingItems?: () => void;
   onSyncPlanToCalendar?: () => void;
   onAddQuickMealToDay?: (
     dayIndex: number,
@@ -281,6 +284,8 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
   onReplanWeek,
   onReplanDay,
   onApplyGuidedPlan,
+  onConfirmWeekPlan,
+  onRemovePlanShoppingItems,
   onSyncPlanToCalendar,
   onAddQuickMealToDay,
   onRemoveSlotFromDay,
@@ -344,22 +349,11 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
   const isPlanPantryStale = Boolean(
     mealPlan.pantrySnapshotSignature && mealPlan.pantrySnapshotSignature !== liveInventorySig
   );
-  const unscheduledUrgentItems = useMemo(() => {
-    const plannedPantryLower = displayMealPlan.days
-      .flatMap((d) => [d.mealTitle, ...d.usedFromPantry])
-      .join(' ')
-      .toLowerCase();
-    return inventory
-      .filter(
-        (i) =>
-          i.quantity > 0 &&
-          (i.status === 'Kritisch (1-2 Tage)' ||
-            (i.stock?.openUnits?.length ?? 0) > 0 ||
-            i.status === 'Bald (diese Woche)') &&
-          !plannedPantryLower.includes(i.name.toLowerCase().split(' ')[0] || i.name.toLowerCase())
-      )
-      .slice(0, 4);
-  }, [inventory, displayMealPlan.days]);
+  const [dismissedUrgentIds, setDismissedUrgentIds] = useState<Record<string, boolean>>({});
+  const unscheduledUrgentItems = useMemo(
+    () => findUnscheduledUrgentPantryItems(inventory, displayMealPlan.days, dismissedUrgentIds, 4),
+    [inventory, displayMealPlan.days, dismissedUrgentIds]
+  );
 
   const calendarByDate = useMemo(
     () => new Map(calendarDays.map((d) => [d.dateIso, d])),
@@ -488,6 +482,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
     }
   }
   const [scopeFilter, setScopeFilter] = useState<'all' | ScopeMode>('all');
+  const [originFilter, setOriginFilter] = useState<'all' | 'plan' | 'offer_staple' | 'manual'>('all');
   const [basketSort, setBasketSort] = useState<BasketSortKey>('subtotal');
   const [basketSortDir, setBasketSortDir] = useState<SortDirection>('desc');
   const [matchSort, setMatchSort] = useState<MatchSortKey>('savings');
@@ -498,14 +493,52 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
   const [shopSort, setShopSort] = useState<ShoppingSortKey>('status');
   const [shopSortDir, setShopSortDir] = useState<SortDirection>('asc');
 
+  const classifyShoppingOrigin = (item: ShoppingItem): 'plan' | 'offer_staple' | 'manual' => {
+    const note = (item.note || '').trim();
+    if (
+      /^(?:wochenplan\b|(?:mo|di|mi|do|fr|sa|so|montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag)\s*[:·])/i.test(
+        note
+      )
+    ) {
+      return 'plan';
+    }
+    if (
+      item.offerStore ||
+      /grundvorrat|stammartikel|angebot|prospekt|vorrat/i.test(note)
+    ) {
+      return 'offer_staple';
+    }
+    return 'manual';
+  };
+
+  const shoppingOriginCounts = useMemo(() => {
+    let planOpen = 0;
+    let planTotal = 0;
+    let offerStapleOpen = 0;
+    let manualOpen = 0;
+    for (const item of shoppingList) {
+      const origin = classifyShoppingOrigin(item);
+      if (origin === 'plan') {
+        planTotal += 1;
+        if (!item.checked) planOpen += 1;
+      } else if (origin === 'offer_staple') {
+        if (!item.checked) offerStapleOpen += 1;
+      } else if (!item.checked) {
+        manualOpen += 1;
+      }
+    }
+    return { planOpen, planTotal, offerStapleOpen, manualOpen };
+  }, [shoppingList]);
+
   const effectiveNewStore =
     newStore === 'Beliebig' || storeOptions.includes(newStore) ? newStore : (storeOptions[0] ?? 'Beliebig');
 
   const sortedShopping = useMemo(() => {
     const factor = shopSortDir === 'asc' ? 1 : -1;
     const scoped = shoppingList.filter((item) => {
-      if (scopeFilter === 'all') return true;
-      return (item.scope ?? 'household') === scopeFilter;
+      if (scopeFilter !== 'all' && (item.scope ?? 'household') !== scopeFilter) return false;
+      if (originFilter !== 'all' && classifyShoppingOrigin(item) !== originFilter) return false;
+      return true;
     });
     return [...scoped].sort((a, b) => {
       let cmp = 0;
@@ -1012,13 +1045,83 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                   </p>
                 </div>
               </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={onReplanWeek}
+                  className="h-8 px-3 rounded-lg bg-[#E4B45C]/20 border border-[#E4B45C]/50 hover:bg-[#E4B45C]/30 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-[#E4B45C]" />
+                  Mit aktuellem Vorrat neu optimieren
+                </button>
+                {unscheduledUrgentItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDismissedUrgentIds((prev) => {
+                        const next = { ...prev };
+                        for (const item of unscheduledUrgentItems) {
+                          next[item.id] = true;
+                        }
+                        return next;
+                      });
+                    }}
+                    className="h-8 px-2.5 rounded-lg border border-[#F5EFF3]/12 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                  >
+                    Ausblenden
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {displayMealPlan.reviewStatus === 'draft' && onConfirmWeekPlan && displayMealPlan.days.length > 0 && (
+            <div className="rounded-xl bg-[#241B28] border border-[#C94B82]/45 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="space-y-0.5 min-w-0">
+                <p className="font-semibold text-[#F5EFF3]">
+                  Gerichte-Entwurf prüfen — Einkaufsliste noch unverändert
+                </p>
+                <p className="text-[#CFC1CB] tabular-nums">
+                  {displayMealPlan.days.filter((d) => Boolean(d.mealTitle) || (d.slots && d.slots.length > 0)).length} Tage geplant
+                  {' · '}
+                  {(displayMealPlan.plannedShoppingList ?? []).length} fehlende Einkaufszutat(en) (
+                  {formatEur(displayMealPlan.estimatedTotalEur)}). Tausche bei Bedarf einzelne Tage oder passe über den Chat an.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onConfirmWeekPlan({ addMissingToShopping: true, syncToCalendar: true })}
+                  className="h-8 px-3 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 text-[#6EC494]" />
+                  Gerichte bestätigen &amp; Einkaufsliste füllen ({(displayMealPlan.plannedShoppingList ?? []).length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onConfirmWeekPlan({ addMissingToShopping: false, syncToCalendar: true })}
+                  className="h-8 px-2.5 rounded-lg border border-[#F5EFF3]/15 bg-[#1D1620] hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                >
+                  Nur Gerichte bestätigen
+                </button>
+              </div>
+            </div>
+          )}
+
+          {displayMealPlan.reviewStatus === 'confirmed' && onConfirmWeekPlan && (displayMealPlan.plannedShoppingList?.length ?? 0) > 0 && (
+            <div className="rounded-xl bg-[#1D1620] border border-[#6EC494]/30 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-[#CFC1CB] inline-flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 text-[#6EC494]" />
+                <span>
+                  Gerichte bestätigt{displayMealPlan.confirmedAt ? ` (${displayMealPlan.confirmedAt})` : ''} · {(displayMealPlan.plannedShoppingList ?? []).length} Einkaufszutat(en) aus Plan ermittelt.
+                </span>
+              </span>
               <button
                 type="button"
-                onClick={onReplanWeek}
-                className="h-8 px-3 rounded-lg bg-[#E4B45C]/20 border border-[#E4B45C]/50 hover:bg-[#E4B45C]/30 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                onClick={() => onConfirmWeekPlan({ addMissingToShopping: true, syncToCalendar: false })}
+                className="h-7 px-2.5 rounded-md border border-[#6EC494]/40 text-[11px] font-medium text-[#6EC494] hover:bg-[#6EC494]/10 cursor-pointer"
               >
-                <RefreshCw className="w-3.5 h-3.5 text-[#E4B45C]" />
-                Mit aktuellem Vorrat neu optimieren
+                Fehlende Zutaten in Einkaufsliste abgleichen
               </button>
             </div>
           )}
@@ -2684,19 +2787,35 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
       {/* Shopping List */}
       {activeSubTab === 'shopping' && (
         <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-[#F5EFF3]">
-              Einkaufsliste ({shoppingList.filter((i) => !i.checked).length} offen)
-            </h2>
-            {checkedCount > 0 && (
-              <button
-                type="button"
-                onClick={onClearChecked}
-                className="text-xs text-[#A896A3] hover:text-[#F5EFF3]"
-              >
-                Abgehakte entfernen ({checkedCount})
-              </button>
-            )}
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-[#F5EFF3]">
+                Einkaufsliste ({shoppingList.filter((i) => !i.checked).length} offen)
+              </h2>
+              <p className="text-[11px] text-[#A896A3] mt-0.5 tabular-nums">
+                Herkunft (offen): {shoppingOriginCounts.planOpen} aus Wochenplan · {shoppingOriginCounts.offerStapleOpen} Angebot/Vorrat · {shoppingOriginCounts.manualOpen} manuell
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              {shoppingOriginCounts.planTotal > 0 && onRemovePlanShoppingItems && (
+                <button
+                  type="button"
+                  onClick={onRemovePlanShoppingItems}
+                  className="text-xs text-[#DE6B9C] hover:underline cursor-pointer"
+                >
+                  Wochenplan-Posten entfernen ({shoppingOriginCounts.planTotal})
+                </button>
+              )}
+              {checkedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={onClearChecked}
+                  className="text-xs text-[#A896A3] hover:text-[#F5EFF3]"
+                >
+                  Abgehakte entfernen ({checkedCount})
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2737,6 +2856,28 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                     aria-pressed={scopeFilter === key}
                     className={`h-7 px-2 rounded-md font-medium transition-colors ${
                       scopeFilter === key ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+              <div className="inline-flex rounded-lg bg-[#140F17] p-0.5 border border-[#F5EFF3]/10 text-[11px]">
+                {(
+                  [
+                    ['all', 'Alle Quellen'],
+                    ['plan', `Plan (${shoppingOriginCounts.planOpen})`],
+                    ['offer_staple', `Deal/Vorrat (${shoppingOriginCounts.offerStapleOpen})`],
+                    ['manual', `Manuell (${shoppingOriginCounts.manualOpen})`],
+                  ] as const
+                ).map(([key, lbl]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setOriginFilter(key)}
+                    aria-pressed={originFilter === key}
+                    className={`h-7 px-2 rounded-md font-medium transition-colors ${
+                      originFilter === key ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
                     }`}
                   >
                     {lbl}
@@ -2895,18 +3036,26 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                                   </span>
                                 )}
                               </span>
-                              {(shopGroup === 'flat' || vis.showShoppingCategory || (vis.showShoppingNote && row.note)) && (
-                                <span className="block text-[11px] text-[#A896A3] truncate">
-                                  {[
+                              <span className="block text-[11px] text-[#A896A3] truncate">
+                                {(() => {
+                                  const origin = classifyShoppingOrigin(row);
+                                  const originText =
+                                    row.note ||
+                                    (origin === 'plan'
+                                      ? 'Wochenplan'
+                                      : origin === 'offer_staple'
+                                        ? 'Angebot / Vorrat'
+                                        : 'Manuell hinzugefügt');
+                                  return [
                                     shopGroup !== 'store' ? row.store : undefined,
                                     vis.showShoppingCategory && shopGroup !== 'category' ? row.category : undefined,
                                     row.priority === 'niedrig' ? 'niedrig' : undefined,
-                                    vis.showShoppingNote ? row.note : undefined,
+                                    originText,
                                   ]
                                     .filter(Boolean)
-                                    .join(' · ')}
-                                </span>
-                              )}
+                                    .join(' · ');
+                                })()}
+                              </span>
                             </span>
                           </label>
                           <select

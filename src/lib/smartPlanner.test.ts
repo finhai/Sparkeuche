@@ -7,8 +7,10 @@ import {
   copyDayOrSlotToTargetDate,
   createQuickMealSlot,
   evaluatePlanStapleAdvisories,
+  findUnscheduledUrgentPantryItems,
   generateGuidedMealPlan,
   getSlotRecipeAlternatives,
+  isLongLifeCondimentItem,
   normalizeLegacyMealPlan,
   rankOfferCandidatesForIngredient,
   recomputeDayFromSlots,
@@ -1609,5 +1611,145 @@ test('weekPlanChat handles structured planning commands deterministically withou
     globalThis.fetch = originalFetch;
   }
 });
+
+test('findUnscheduledUrgentPantryItems ignores open long-life condiments and recognizes brand-stripped scheduled fresh items', () => {
+  const mkItem = (partial: Partial<InventoryItem> & Pick<InventoryItem, 'id' | 'name' | 'category' | 'status'>): InventoryItem => ({
+    quantity: 1,
+    amount: '200 g',
+    shelfLifeDays: 14,
+    expiresAt: '2026-12-28',
+    iconKey: 'sauce',
+    photoVerified: true,
+    addedAt: TODAY_ISO,
+    stock: {
+      sealedCount: 0,
+      openUnits: [
+        {
+          id: `${partial.id}-open`,
+          fillPercent: 60,
+          openedAt: TODAY_ISO,
+        },
+      ],
+    },
+    ...partial,
+  });
+
+  const inventory: InventoryItem[] = [
+    mkItem({
+      id: 'cond-1',
+      name: 'Develey Sriracha Mayo (Cremige Chili-Sauce)',
+      category: 'Trocken & Konserven',
+      status: 'Vorrat (haltbar)',
+    }),
+    mkItem({
+      id: 'cond-2',
+      name: 'Gelbe Currypaste',
+      category: 'Asia / Spezial',
+      status: 'Bald (diese Woche)',
+    }),
+    mkItem({
+      id: 'cond-3',
+      name: 'Wasabi Paste (Tube)',
+      category: 'Asia / Spezial',
+      status: 'Vorrat (haltbar)',
+    }),
+    mkItem({
+      id: 'cond-4',
+      name: 'Flying Goose Sriracha Scharfe Chilisauce',
+      category: 'Asia / Spezial',
+      status: 'Bald (diese Woche)',
+    }),
+    mkItem({
+      id: 'fresh-planned',
+      name: 'Müller Milchreis Natur',
+      category: 'Kühlung (Milch/Fleisch/Tofu)',
+      status: 'Bald (diese Woche)',
+    }),
+    mkItem({
+      id: 'fresh-unplanned',
+      name: 'Frische Champignons',
+      category: 'Frisch & Gemüse',
+      status: 'Kritisch (1-2 Tage)',
+    }),
+  ];
+
+  assert.equal(isLongLifeCondimentItem(inventory[0]), true);
+  assert.equal(isLongLifeCondimentItem(inventory[1]), true);
+  assert.equal(isLongLifeCondimentItem(inventory[2]), true);
+  assert.equal(isLongLifeCondimentItem(inventory[3]), true);
+  assert.equal(isLongLifeCondimentItem(inventory[5]), false);
+
+  const initial = createInitialState();
+  const basePlan = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 3,
+    planBudgetEur: 25,
+    calendarDays: [],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+
+  // Simulate a plan day that explicitly includes "Milchreis" (brand stripped from "Müller Milchreis Natur")
+  basePlan.days[0].usedFromPantry = ['Milchreis Natur'];
+
+  const urgent = findUnscheduledUrgentPantryItems(inventory, basePlan.days);
+  assert.deepEqual(
+    urgent.map((i) => i.id),
+    ['fresh-unplanned']
+  );
+
+  // Dismissed urgent items stay hidden
+  const afterDismiss = findUnscheduledUrgentPantryItems(inventory, basePlan.days, {
+    'fresh-unplanned': true,
+  });
+  assert.equal(afterDismiss.length, 0);
+});
+
+test('generateGuidedMealPlan marks reviewStatus as draft and refreshMealPlanWithLiveData syncs weekSummary budget figure', () => {
+  const initial = createInitialState();
+  const draftPlan = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 5,
+    planBudgetEur: 15,
+    calendarDays: [],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+
+  assert.equal(draftPlan.reviewStatus, 'draft');
+
+  // Artificially inject stale weekSummary & confirmed review status, then re-sync with live data
+  const confirmedStale = {
+    ...draftPlan,
+    reviewStatus: 'confirmed' as const,
+    confirmedAt: '2026-12-14T08:00:00.000Z',
+    weekSummary: '5-Tage-Plan · reine Einkaufsliste 99,99 € von 15 € Budget (Vorrat 0,00 €).',
+  };
+
+  const refreshed = refreshMealPlanWithLiveData(confirmedStale, {
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    todayIso: TODAY_ISO,
+  });
+
+  assert.equal(refreshed.reviewStatus, 'confirmed');
+  assert.equal(refreshed.confirmedAt, '2026-12-14T08:00:00.000Z');
+  const expectedEuroStr = refreshed.estimatedTotalEur.toFixed(2).replace('.', ',');
+  assert.ok(
+    refreshed.weekSummary.includes(`reine Einkaufsliste ${expectedEuroStr} €`),
+    `Expected weekSummary "${refreshed.weekSummary}" to reflect ${expectedEuroStr} €`
+  );
+  assert.ok(!refreshed.weekSummary.includes('99,99 €'));
+});
+
 
 

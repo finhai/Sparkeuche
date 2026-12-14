@@ -53,8 +53,11 @@ import {
   computeExpiresAt,
   deduplicateOffersCheapestAcrossStores,
   detectKnownBrands,
+  findMatchingStudioPhotos,
   formatLocationHint,
   getPackagingLabel,
+  isNonFoodDrugstoreOrPetText,
+  isNonFoodLightingOrHardwareText,
   mergeShoppingItems,
   normalizeAmountWithFillTag,
   repairInventoryItem,
@@ -2461,28 +2464,61 @@ export default function App() {
       });
     }
     const res = await api.getInventoryPhotoCandidates(itemId, query, packaging, ean);
-    return (res.candidates || []).map((c, idx) => {
-      const title = c.title || query;
-      const pkgKind = c.packaging_kind || c.actual_container || '';
-      const pkgLabel = c.packaging_label || getPackagingLabel(pkgKind);
-      return {
-        id: `srv-cand-${idx}-${c.source || 'src'}`,
-        title,
-        brand: c.brand || '',
-        packaging: pkgLabel || pkgKind,
-        packagingLabel: pkgLabel,
-        quantity: c.quantity || '',
-        iconKey: resolveIngredientIconKey(title),
-        imageUrl: c.image_url || undefined,
-        source: c.source || 'openfoodfacts',
-        ean: c.ean || undefined,
-        score: typeof c.score === 'number' ? c.score : 0,
-        brandConflict: Boolean(c.brand_conflict),
-        containerConflict: Boolean(c.container_conflict),
-        autoVerify: Boolean(c.auto_verify),
-        reasons: Array.isArray(c.reasons) ? c.reasons : [],
-      };
-    });
+    const nonFoodAllowed =
+      isNonFoodLightingOrHardwareText(query) || isNonFoodDrugstoreOrPetText(query);
+    const mapped: PhotoCandidate[] = (res.candidates || [])
+      .filter((c) => {
+        const title = c.title || '';
+        const imgUrl = c.image_url || '';
+        if (nonFoodAllowed) return true;
+        return !isNonFoodLightingOrHardwareText(`${title} ${imgUrl}`) && !isNonFoodDrugstoreOrPetText(title);
+      })
+      .map((c, idx) => {
+        const title = c.title || query;
+        const pkgKind = c.packaging_kind || c.actual_container || '';
+        const pkgLabel = c.packaging_label || getPackagingLabel(pkgKind);
+        return {
+          id: `srv-cand-${idx}-${c.source || 'src'}`,
+          title,
+          brand: c.brand || '',
+          packaging: pkgLabel || pkgKind,
+          packagingLabel: pkgLabel,
+          quantity: c.quantity || '',
+          iconKey: resolveIngredientIconKey(title),
+          imageUrl: c.image_url || undefined,
+          previewUrl: c.preview_url || undefined,
+          source: c.source || 'openfoodfacts',
+          ean: c.ean || undefined,
+          score: typeof c.score === 'number' ? c.score : 0,
+          brandConflict: Boolean(c.brand_conflict),
+          containerConflict: Boolean(c.container_conflict),
+          autoVerify: Boolean(c.auto_verify),
+          reasons: Array.isArray(c.reasons) ? c.reasons : [],
+        };
+      });
+    const seenUrls = new Set(mapped.map((m) => m.imageUrl).filter(Boolean));
+    for (const studio of findMatchingStudioPhotos(query, 4)) {
+      if (seenUrls.has(studio.imageUrl)) continue;
+      seenUrls.add(studio.imageUrl);
+      mapped.push({
+        id: `studio-${studio.stem}`,
+        title: studio.label,
+        brand: 'Studio-Foto',
+        packaging: 'Studio',
+        packagingLabel: 'Studio-Foto',
+        quantity: '',
+        iconKey: studio.iconKey,
+        imageUrl: studio.imageUrl,
+        previewUrl: studio.imageUrl,
+        source: 'studio',
+        score: 0.56,
+        brandConflict: false,
+        containerConflict: false,
+        autoVerify: false,
+        reasons: [],
+      });
+    }
+    return mapped;
   }
 
   async function handlePickPhotoCandidate(itemId: string, imageUrl: string): Promise<string> {
@@ -3637,12 +3673,13 @@ export default function App() {
       storePlaces: Record<string, StorePlaceMeta>;
     }
   ) {
+    const draftPlan: MealPlan = { ...nextPlan, reviewStatus: 'draft' };
     const syncedCalendar = options.syncToCalendar
-      ? applyMealPlanToCalendarDays(nextPlan, stateRef.current.calendarDays, options.workSchedule)
+      ? applyMealPlanToCalendarDays(draftPlan, stateRef.current.calendarDays, options.workSchedule)
       : stateRef.current.calendarDays;
     setState((prev) => ({
       ...prev,
-      mealPlan: nextPlan,
+      mealPlan: draftPlan,
       calendarDays: syncedCalendar,
       preferences: {
         ...prev.preferences,
@@ -3650,24 +3687,24 @@ export default function App() {
         workSchedule: options.workSchedule,
         defaultPlanDays: options.defaultPlanDays,
         storePlaces: options.storePlaces,
-        strictBudgetEnforcement: Boolean(nextPlan.constraintReport?.strictBudgetEnforced),
+        strictBudgetEnforcement: Boolean(draftPlan.constraintReport?.strictBudgetEnforced),
       },
-      replanNotice: `${nextPlan.days.length}-Tage-Plan (${nextPlan.estimatedTotalEur.toFixed(2).replace('.', ',')} €)${options.syncToCalendar ? ' erstellt & in Kalender eingetragen.' : ' erstellt.'}`,
+      replanNotice: `${draftPlan.days.length}-Tage-Entwurf (${draftPlan.estimatedTotalEur.toFixed(2).replace('.', ',')} €)${options.syncToCalendar ? ' erstellt & im Kalender vorgemerkt' : ' erstellt'} — Gerichte prüfen und bestätigen (Einkaufsliste noch unverändert).`,
     }));
     if (serverMode) {
-      const planDates = new Set(nextPlan.days.map((d) => d.dateIso));
+      const planDates = new Set(draftPlan.days.map((d) => d.dateIso));
       const daysToSync = options.syncToCalendar
         ? syncedCalendar.filter((calDay) => planDates.has(calDay.dateIso))
         : [];
       void runServerMutation(
         async () => {
-          await api.saveMealPlan(nextPlan);
+          await api.saveMealPlan(draftPlan);
           await api.patchPreferences({
             mealSlots: options.mealSlots,
             workSchedule: options.workSchedule,
             defaultPlanDays: options.defaultPlanDays,
             storePlaces: options.storePlaces,
-            strictBudgetEnforcement: Boolean(nextPlan.constraintReport?.strictBudgetEnforced),
+            strictBudgetEnforcement: Boolean(draftPlan.constraintReport?.strictBudgetEnforced),
           });
           await runBounded(daysToSync, 6, async (calDay) => {
             await api.upsertCalendarDay(calDay.dateIso, calDay);
@@ -3675,6 +3712,106 @@ export default function App() {
         },
         { refresh: false }
       ).catch(() => {});
+    }
+  }
+
+  function handleConfirmWeekPlan(options: { addMissingToShopping: boolean; syncToCalendar: boolean }) {
+    const prev = stateRef.current;
+    const livePlan = refreshMealPlanWithLiveData(prev.mealPlan, {
+      inventory: prev.inventory,
+      offers: prev.offers,
+      preferences: prev.preferences,
+      todayIso,
+    });
+    const confirmedPlan: MealPlan = {
+      ...livePlan,
+      reviewStatus: 'confirmed',
+      confirmedAt: todayIso,
+    };
+    const syncedCalendar = options.syncToCalendar
+      ? applyMealPlanToCalendarDays(confirmedPlan, prev.calendarDays, prev.preferences.workSchedule)
+      : prev.calendarDays;
+
+    const existingNames = new Set(prev.shoppingList.map((s) => s.item.trim().toLowerCase()));
+    const toAdd: Array<{
+      item: string;
+      store: string;
+      category: InventoryCategory;
+      offerStore?: string;
+      offerProduct?: string;
+      offerPrice?: number;
+      note: string;
+    }> = [];
+    if (options.addMissingToShopping) {
+      for (const entry of livePlan.plannedShoppingList ?? []) {
+        const cleanName = entry.name.trim();
+        if (!cleanName || existingNames.has(cleanName.toLowerCase())) continue;
+        existingNames.add(cleanName.toLowerCase());
+        const mealsNote = entry.usedInMeals.slice(0, 2).join(', ');
+        toAdd.push({
+          item: cleanName,
+          store: entry.store || prev.preferences.defaultShoppingStore || prev.preferences.selectedStores[0] || 'Beliebig',
+          category: 'Trocken & Konserven',
+          offerStore: entry.isOffer ? entry.store : undefined,
+          offerProduct: entry.productLabel,
+          offerPrice: entry.priceEur > 0 ? entry.priceEur : undefined,
+          note: mealsNote ? `Wochenplan (${mealsNote})` : 'Wochenplan',
+        });
+      }
+    }
+
+    setState((cur) => ({
+      ...cur,
+      mealPlan: confirmedPlan,
+      calendarDays: syncedCalendar,
+      shoppingList: toAdd.length > 0 ? mergeShoppingItems(cur.shoppingList, toAdd, []) : cur.shoppingList,
+      replanNotice: options.addMissingToShopping
+        ? toAdd.length > 0
+          ? `Wochenplan bestätigt — ${toAdd.length} fehlende Zutat(en) in die Einkaufsliste übernommen.`
+          : 'Wochenplan bestätigt — alle fehlenden Zutaten stehen bereits auf deiner Einkaufsliste.'
+        : 'Wochenplan bestätigt (Einkaufsliste unverändert).',
+    }));
+
+    if (serverMode) {
+      const planDates = new Set(confirmedPlan.days.map((d) => d.dateIso));
+      const daysToSync = options.syncToCalendar
+        ? syncedCalendar.filter((calDay) => planDates.has(calDay.dateIso))
+        : [];
+      void runServerMutation(
+        async () => {
+          await api.saveMealPlan(confirmedPlan);
+          for (const buy of toAdd) {
+            await api.createShoppingItem(buy);
+          }
+          await runBounded(daysToSync, 6, async (calDay) => {
+            await api.upsertCalendarDay(calDay.dateIso, calDay);
+          });
+        },
+        { refresh: toAdd.length > 0 }
+      ).catch(() => {});
+    }
+  }
+
+  function handleRemovePlanShoppingItems() {
+    const prev = stateRef.current;
+    const isPlanNote = (note?: string) => {
+      const n = (note || '').trim();
+      return /^(?:wochenplan\b|(?:mo|di|mi|do|fr|sa|so|montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag)\s*[:·])/i.test(n);
+    };
+    const planItems = prev.shoppingList.filter((s) => isPlanNote(s.note));
+    if (planItems.length === 0) return;
+    const removeIds = new Set(planItems.map((s) => s.id));
+    setState((cur) => ({
+      ...cur,
+      shoppingList: cur.shoppingList.filter((s) => !removeIds.has(s.id)),
+      replanNotice: `${planItems.length} Wochenplan-Artikel von der Einkaufsliste entfernt.`,
+    }));
+    if (serverMode) {
+      const payload: Record<string, { action: ShoppingAction; item: string; category: string }> = {};
+      for (const s of planItems) {
+        payload[s.id] = { action: 'remove', item: s.item, category: s.category };
+      }
+      void runServerMutation(() => api.applyShoppingActions(payload)).catch(() => {});
     }
   }
 
@@ -4166,13 +4303,14 @@ export default function App() {
       scenario: prev.mealPlan.scenario,
       avoidTitles: prev.mealPlan.days.map((d) => d.mealTitle),
     });
+    const draftPlan: MealPlan = { ...nextPlan, reviewStatus: 'draft' };
     setState((cur) => ({
       ...cur,
-      mealPlan: nextPlan,
-      replanNotice: `Wochenplan mit aktuellem Vorrat (${cur.inventory.filter((i) => i.quantity > 0).length} Artikel) & Präferenzen neu optimiert.`,
+      mealPlan: draftPlan,
+      replanNotice: `Wochenplan-Entwurf mit aktuellem Vorrat (${cur.inventory.filter((i) => i.quantity > 0).length} Artikel) & Präferenzen neu optimiert — Einkaufsliste noch unverändert.`,
     }));
     if (serverMode) {
-      void runServerMutation(() => api.saveMealPlan(nextPlan), { refresh: false }).catch(() => {});
+      void runServerMutation(() => api.saveMealPlan(draftPlan), { refresh: false }).catch(() => {});
     }
   }
 
@@ -4705,6 +4843,8 @@ export default function App() {
       onDismissReplanNotice={() => setState((prev) => ({ ...prev, replanNotice: null }))}
       onReplanWeek={handleReplanWeek}
       onApplyGuidedPlan={handleApplyGuidedPlan}
+      onConfirmWeekPlan={handleConfirmWeekPlan}
+      onRemovePlanShoppingItems={handleRemovePlanShoppingItems}
       onSyncPlanToCalendar={handleSyncPlanToCalendar}
       onAddQuickMealToDay={handleAddQuickMealToDay}
       onRemoveSlotFromDay={handleRemoveSlotFromDay}

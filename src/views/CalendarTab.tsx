@@ -163,6 +163,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
   const defaultServings = Math.max(1, preferences.servings || 1);
 
   const [activeSubTab, setActiveSubTab] = useState<CalendarSubTab>('calendar');
+  const [calendarViewMode, setCalendarViewMode] = useState<'grid' | 'recipes'>('grid');
   const [weeksToShow, setWeeksToShow] = useState<2 | 4>(2);
   const [anchorMonday, setAnchorMonday] = useState(() => startOfWeekIso(todayIso));
   const [selectedDate, setSelectedDate] = useState(todayIso);
@@ -443,6 +444,28 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex rounded-lg border border-[#F5EFF3]/10 bg-[#161119] p-0.5">
+            {(
+              [
+                ['grid', 'Kalender-Raster'],
+                ['recipes', 'Tages-Rezepte'],
+              ] as const
+            ).map(([modeKey, modeLabel]) => (
+              <button
+                key={modeKey}
+                type="button"
+                onClick={() => setCalendarViewMode(modeKey)}
+                aria-pressed={calendarViewMode === modeKey}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                  calendarViewMode === modeKey
+                    ? 'bg-[#6D214F] text-[#FAF5F8]'
+                    : 'text-[#A896A3] hover:text-[#F5EFF3]'
+                }`}
+              >
+                {modeLabel}
+              </button>
+            ))}
+          </div>
+          <div className="inline-flex rounded-lg border border-[#F5EFF3]/10 bg-[#161119] p-0.5">
             {([2, 4] as const).map((w) => (
               <button
                 key={w}
@@ -565,123 +588,265 @@ export const CalendarTab: React.FC<CalendarTabProps> = ({
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <div className="min-w-[540px]">
-              <div className="mb-1.5 grid grid-cols-7 gap-1.5 text-center text-[11px] font-medium text-[#A896A3]">
-                {WEEKDAYS.map((wd) => (
-                  <div key={wd} className="py-1">
-                    {wd}
-                  </div>
-                ))}
-              </div>
-              <div className="grid grid-cols-7 gap-1.5">
-                {gridDates.map((iso) => {
-                  const entry = dayMap.get(iso);
-                  const plan = planMap.get(iso);
-                  const comp = entry?.componentId ? compMap.get(entry.componentId) : undefined;
-                  const meta = entry ? getDayModeMeta(entry.dayMode) : null;
-                  const isToday = iso === todayIso;
-                  const isSelected = iso === selectedDate;
-                  const isOff = Boolean(entry?.skipStorageConsumption);
-                  const hasShop = Boolean(entry?.hasShopping || entry?.dayMode === 'shopping');
-                  const hasThaw = thawDates.has(iso);
-                  const disabledForIso = resolveDayDisabledSlotIds(iso, preferences.workSchedule, entry);
-                  const disabledIsoSet = new Set(disabledForIso);
-                  const daySlots: PlannedMealSlot[] = !isOff
-                    ? (entry?.mealSlots?.length ? entry.mealSlots : (plan?.slots ?? [])).filter(
-                        (s) => !disabledIsoSet.has(s.slotId)
-                      )
-                    : [];
-                  const mainSlot =
-                    daySlots.find((s) => s.slotId === 'dinner') ?? daySlots[daySlots.length - 1];
-                  const scheduleType =
-                    entry?.dayScheduleType ??
-                    plan?.scheduleType ??
-                    resolveDayScheduleType(iso, preferences.workSchedule ?? DEFAULT_WORK_SCHEDULE);
-                  const headline = isOff
-                    ? meta?.shortLabel ?? 'Kein Kochen'
-                    : entry?.plannedTitle ||
-                      (comp
-                        ? `${comp.name}${entry?.freshBase ? ` + ${entry.freshBase}` : ''}`
-                        : mainSlot?.title || plan?.mealTitle || '');
-                  const showServings = Boolean(!isOff && entry && entry.servings !== defaultServings);
+          {calendarViewMode === 'grid' ? (
+            <div className="overflow-x-auto">
+              <div className="min-w-[540px]">
+                <div className="mb-1.5 grid grid-cols-7 gap-1.5 text-center text-[11px] font-medium text-[#A896A3]">
+                  {WEEKDAYS.map((wd) => (
+                    <div key={wd} className="py-1">
+                      {wd}
+                    </div>
+                  ))}
+                </div>
+                <div className="grid grid-cols-7 gap-1.5">
+                  {gridDates.map((iso) => {
+                    const entry = dayMap.get(iso);
+                    const plan = planMap.get(iso);
+                    const comp = entry?.componentId ? compMap.get(entry.componentId) : undefined;
+                    const meta = entry ? getDayModeMeta(entry.dayMode) : null;
+                    const isToday = iso === todayIso;
+                    const isSelected = iso === selectedDate;
+                    const isOff = Boolean(entry?.skipStorageConsumption);
+                    const hasShop = Boolean(entry?.hasShopping || entry?.dayMode === 'shopping');
+                    const hasThaw = thawDates.has(iso);
+                    const disabledForIso = resolveDayDisabledSlotIds(iso, preferences.workSchedule, entry);
+                    const disabledIsoSet = new Set(disabledForIso);
+                    const daySlots: PlannedMealSlot[] = !isOff
+                      ? (entry?.mealSlots?.length ? entry.mealSlots : (plan?.slots ?? [])).filter(
+                          (s) => !disabledIsoSet.has(s.slotId)
+                        )
+                      : [];
+                    const mainSlot =
+                      daySlots.find((s) => s.slotId === 'dinner') ?? daySlots[daySlots.length - 1];
+                    const scheduleType =
+                      entry?.dayScheduleType ??
+                      plan?.scheduleType ??
+                      resolveDayScheduleType(iso, preferences.workSchedule ?? DEFAULT_WORK_SCHEDULE);
+                    const headline = isOff
+                      ? meta?.shortLabel ?? 'Kein Kochen'
+                      : entry?.plannedTitle ||
+                        (comp
+                          ? `${comp.name}${entry?.freshBase ? ` + ${entry.freshBase}` : ''}`
+                          : mainSlot?.title || plan?.mealTitle || '');
+                    const showServings = Boolean(!isOff && entry && entry.servings !== defaultServings);
+                    const tooltipText =
+                      daySlots.length > 0
+                        ? `${formatLongGermanDate(iso)}: ${daySlots.map((s) => `${s.label}: ${s.title}`).join(' · ')}`
+                        : headline
+                          ? `${formatLongGermanDate(iso)}: ${headline}`
+                          : formatLongGermanDate(iso);
 
-                  return (
-                    <button
-                      key={iso}
-                      type="button"
-                      onClick={() => setSelectedDate(iso)}
-                      className={`flex min-h-[94px] flex-col justify-between rounded-lg border p-2 text-left transition-colors ${
-                        isSelected
-                          ? 'border-[#C94B82] bg-[#6D214F]/30'
-                          : isToday
-                            ? 'border-[#DE6B9C]/55 bg-[#161119]'
-                            : isOff
-                              ? 'border-[#F5EFF3]/6 bg-[#141017] text-[#A896A3]'
-                              : 'border-[#F5EFF3]/8 bg-[#161119] hover:border-[#F5EFF3]/20'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-1 text-[11px] tabular-nums">
-                        <span className={isToday ? 'font-semibold text-[#DE6B9C]' : 'text-[#CFC1CB]'}>
-                          {iso.slice(8, 10)}.{iso.slice(5, 7)}.
-                        </span>
-                        {daySlots.length > 0 ? (
-                          <span className="inline-flex items-center gap-0.5">
-                            {daySlots.slice(0, 4).map((slot) => (
-                              <MealSlotIconBadge
-                                key={slot.id}
-                                iconKey={slot.iconKey}
-                                size="xs"
-                                title={`${slot.label} (${slot.time}): ${slot.title}`}
-                              />
-                            ))}
+                    return (
+                      <button
+                        key={iso}
+                        type="button"
+                        title={tooltipText}
+                        onClick={() => setSelectedDate(iso)}
+                        className={`flex min-h-[108px] flex-col justify-between rounded-lg border p-2 text-left transition-colors ${
+                          isSelected
+                            ? 'border-[#C94B82] bg-[#6D214F]/30'
+                            : isToday
+                              ? 'border-[#DE6B9C]/55 bg-[#161119]'
+                              : isOff
+                                ? 'border-[#F5EFF3]/6 bg-[#141017] text-[#A896A3]'
+                                : 'border-[#F5EFF3]/8 bg-[#161119] hover:border-[#F5EFF3]/20'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1 text-[11px] tabular-nums">
+                          <span className={isToday ? 'font-semibold text-[#DE6B9C]' : 'text-[#CFC1CB]'}>
+                            {iso.slice(8, 10)}.{iso.slice(5, 7)}.
                           </span>
+                          {daySlots.length > 0 ? (
+                            <span className="inline-flex items-center gap-0.5">
+                              {daySlots.slice(0, 4).map((slot) => (
+                                <MealSlotIconBadge
+                                  key={slot.id}
+                                  iconKey={slot.iconKey}
+                                  size="xs"
+                                  title={`${slot.label} (${slot.time}): ${slot.title}`}
+                                />
+                              ))}
+                            </span>
+                          ) : (
+                            showServings && (
+                              <span className="font-medium text-[#E4B45C]">{entry?.servings} P.</span>
+                            )
+                          )}
+                        </div>
+
+                        {daySlots.length > 0 && !isOff ? (
+                          <div className="my-1 space-y-0.5">
+                            {daySlots.slice(0, 3).map((slot) => {
+                              const slotShort =
+                                slot.slotType === 'breakfast' || slot.slotId === 'breakfast'
+                                  ? 'F'
+                                  : slot.slotType === 'lunch' || slot.slotId === 'lunch'
+                                    ? 'M'
+                                    : slot.slotType === 'dinner' || slot.slotId === 'dinner'
+                                      ? 'A'
+                                      : slot.label.slice(0, 1).toUpperCase();
+                              return (
+                                <p
+                                  key={slot.id}
+                                  className="text-[10.5px] leading-tight text-[#F5EFF3]/90 truncate"
+                                >
+                                  <span className="text-[#DE6B9C] font-semibold mr-1">{slotShort}:</span>
+                                  {slot.title}
+                                </p>
+                              );
+                            })}
+                          </div>
                         ) : (
-                          showServings && (
-                            <span className="font-medium text-[#E4B45C]">{entry?.servings} P.</span>
-                          )
+                          <div className="my-1 line-clamp-2 text-[11px] leading-snug text-[#F5EFF3]/90">
+                            {headline || <span className="text-[#6F5F6B]">—</span>}
+                          </div>
                         )}
-                      </div>
 
-                      <div className="my-1 line-clamp-2 text-[11px] leading-snug text-[#F5EFF3]/90">
-                        {headline || <span className="text-[#6F5F6B]">—</span>}
-                      </div>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px]">
+                          {scheduleType !== 'workday' && !isOff && (
+                            <span className="text-[#6EC494]">{DAY_SCHEDULE_LABELS[scheduleType].short}</span>
+                          )}
+                          {meta && entry && entry.dayMode !== 'normal' && (
+                            <span className={`font-medium ${meta.toneClass}`}>{meta.shortLabel}</span>
+                          )}
+                          {hasShop && entry?.dayMode !== 'shopping' && (
+                            <span className="text-[#90C2F0]">Einkauf</span>
+                          )}
+                          {hasThaw && <span className="text-[#E4B45C]">Auftauen</span>}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2 max-h-[620px] overflow-y-auto pr-1">
+              {gridDates.map((iso) => {
+                const entry = dayMap.get(iso);
+                const plan = planMap.get(iso);
+                const comp = entry?.componentId ? compMap.get(entry.componentId) : undefined;
+                const meta = entry ? getDayModeMeta(entry.dayMode) : null;
+                const isToday = iso === todayIso;
+                const isSelected = iso === selectedDate;
+                const isOff = Boolean(entry?.skipStorageConsumption);
+                const hasShop = Boolean(entry?.hasShopping || entry?.dayMode === 'shopping');
+                const hasThaw = thawDates.has(iso);
+                const disabledForIso = resolveDayDisabledSlotIds(iso, preferences.workSchedule, entry);
+                const disabledIsoSet = new Set(disabledForIso);
+                const daySlots: PlannedMealSlot[] = !isOff
+                  ? (entry?.mealSlots?.length ? entry.mealSlots : (plan?.slots ?? [])).filter(
+                      (s) => !disabledIsoSet.has(s.slotId)
+                    )
+                  : [];
+                const scheduleType =
+                  entry?.dayScheduleType ??
+                  plan?.scheduleType ??
+                  resolveDayScheduleType(iso, preferences.workSchedule ?? DEFAULT_WORK_SCHEDULE);
+                const fallbackTitle = isOff
+                  ? meta?.shortLabel ?? 'Kein Kochen / Weg'
+                  : entry?.plannedTitle ||
+                    (comp
+                      ? `${comp.name}${entry?.freshBase ? ` + ${entry.freshBase}` : ''}`
+                      : plan?.mealTitle || '');
 
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px]">
+                return (
+                  <button
+                    key={iso}
+                    type="button"
+                    onClick={() => setSelectedDate(iso)}
+                    className={`w-full rounded-lg border p-3 text-left transition-colors space-y-2 ${
+                      isSelected
+                        ? 'border-[#C94B82] bg-[#6D214F]/25'
+                        : isToday
+                          ? 'border-[#DE6B9C]/50 bg-[#161119]'
+                          : 'border-[#F5EFF3]/10 bg-[#161119] hover:border-[#F5EFF3]/22'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className={`font-semibold ${isToday ? 'text-[#DE6B9C]' : 'text-[#F5EFF3]'}`}>
+                        {formatLongGermanDate(iso)}
+                        {isToday ? ' · Heute' : ''}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
                         {scheduleType !== 'workday' && !isOff && (
                           <span className="text-[#6EC494]">{DAY_SCHEDULE_LABELS[scheduleType].short}</span>
                         )}
                         {meta && entry && entry.dayMode !== 'normal' && (
                           <span className={`font-medium ${meta.toneClass}`}>{meta.shortLabel}</span>
                         )}
-                        {hasShop && entry?.dayMode !== 'shopping' && (
-                          <span className="text-[#90C2F0]">Einkauf</span>
-                        )}
+                        {hasShop && <span className="text-[#90C2F0]">Einkaufstag</span>}
                         {hasThaw && <span className="text-[#E4B45C]">Auftauen</span>}
                       </div>
-                    </button>
-                  );
-                })}
-              </div>
+                    </div>
+
+                    {daySlots.length > 0 && !isOff ? (
+                      <div className="space-y-1.5">
+                        {daySlots.map((slot) => (
+                          <div key={slot.id} className="flex items-start gap-2 text-xs">
+                            <MealSlotIconBadge iconKey={slot.iconKey} size="xs" />
+                            <div className="min-w-0 flex-1">
+                              <p className="text-[#F5EFF3] font-medium leading-snug">
+                                <span className="text-[#CFC1CB]">{slot.label} ({slot.time}):</span> {slot.title}
+                              </p>
+                              {(slot.prepTime || slot.usedFromPantry.length > 0 || slot.buyItems.length > 0) && (
+                                <p className="text-[11px] text-[#A896A3] mt-0.5">
+                                  {[
+                                    slot.prepTime,
+                                    slot.usedFromPantry.length > 0 ? `Vorrat: ${slot.usedFromPantry.join(', ')}` : '',
+                                    slot.buyItems.length > 0 ? `Einkauf: ${slot.buyItems.join(', ')}` : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-[#CFC1CB]">
+                        {fallbackTitle || 'Noch kein Rezept eingeplant'}
+                      </p>
+                    )}
+                  </button>
+                );
+              })}
             </div>
-          </div>
+          )}
         </section>
 
         {/* Selected Day Editor */}
         <section className="rounded-xl border border-[#F5EFF3]/10 bg-[#1D1620] p-4">
           <form onSubmit={handleSaveCurrentDay} className="space-y-4">
             <div className="flex items-start justify-between gap-2 border-b border-[#F5EFF3]/10 pb-3">
-              <div>
+              <div className="min-w-0">
                 <h2 className="text-sm font-semibold text-[#F5EFF3]">{formatLongGermanDate(selectedDate)}</h2>
                 <p className="mt-0.5 text-xs text-[#A896A3]">
-                  {selectedPlanDay?.mealTitle ? `Wochenplan: ${selectedPlanDay.mealTitle}` : 'Tages-Regeln für Planung & Kalender-Sync'}
+                  {(() => {
+                    if (draft.skipStorageConsumption) {
+                      return 'Kein Kochen / Vorräte bleiben unangetastet';
+                    }
+                    const disabledHdr = new Set(
+                      resolveDayDisabledSlotIds(selectedDate, preferences.workSchedule, draft)
+                    );
+                    const hdrSlots = (
+                      draft.mealSlots?.length ? draft.mealSlots : selectedPlanDay?.slots ?? []
+                    ).filter((s) => !disabledHdr.has(s.slotId));
+                    if (hdrSlots.length > 0) {
+                      return hdrSlots.map((s) => `${s.label}: ${s.title}`).join(' · ');
+                    }
+                    return selectedPlanDay?.mealTitle
+                      ? `Wochenplan: ${selectedPlanDay.mealTitle}`
+                      : 'Tages-Regeln für Planung & Kalender-Sync';
+                  })()}
                 </p>
               </div>
               {hasExistingOverride && (
                 <button
                   type="button"
                   onClick={() => void onDeleteDay(selectedDate)}
-                  className="text-xs text-[#A896A3] hover:text-[#E66A6A]"
+                  className="text-xs text-[#A896A3] hover:text-[#E66A6A] shrink-0"
                 >
                   Zurücksetzen
                 </button>

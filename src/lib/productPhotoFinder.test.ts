@@ -4,6 +4,8 @@ import {
   autoAssociatePhotoForProduct,
   enrichInventoryPhotosClient,
   enrichOffersPhotosClient,
+  fetchWikipediaFoodPhotoCandidates,
+  isWikipediaPersonOrNonFood,
   searchClientPhotoCandidates,
 } from './productPhotoFinder';
 import type { InventoryItem, WeeklyOffer } from './types';
@@ -336,6 +338,74 @@ test('searchClientPhotoCandidates filters Tuc crackers, La Vie vegan bacon, Rana
   assert.ok(!herta.reasons.some((r) => /Verpackung/i.test(r)));
   assert.ok(cands.some((c) => c.source === 'studio' && c.imageUrl === '/product-photos/meat_pack.jpg'));
 });
+
+test('isWikipediaPersonOrNonFood and fetchWikipediaFoodPhotoCandidates reject Reginald/Roger Bacon biographies and disambiguation pages', async () => {
+  assert.equal(
+    isWikipediaPersonOrNonFood(
+      'Reginald Bacon',
+      'Admiral Sir Reginald Hugh Spencer Bacon (1863–1947) was a British Royal Navy officer.',
+      {}
+    ),
+    true
+  );
+  assert.equal(
+    isWikipediaPersonOrNonFood(
+      'Roger Bacon',
+      'Roger Bacon (* 1219 oder 1220; † um 1292) war ein englischer Philosoph.',
+      {}
+    ),
+    true
+  );
+  assert.equal(
+    isWikipediaPersonOrNonFood('Bacon (Begriffsklärung)', 'Bacon steht für:', { disambiguation: '' }),
+    true
+  );
+  assert.equal(
+    isWikipediaPersonOrNonFood('Frühstücksspeck', 'Frühstücksspeck (engl. Bacon) ist gepökelter und geräucherter Schweinebauch.', {}),
+    false
+  );
+
+  const mockFetch = (async (input: string | URL) => {
+    const url = String(input);
+    if (url.includes('wikipedia.org/w/api.php')) {
+      return new Response(
+        JSON.stringify({
+          query: {
+            pages: {
+              '1': {
+                pageid: 1,
+                title: 'Reginald Bacon',
+                extract: 'Sir Reginald Bacon (1863-1947) was an English naval officer.',
+                thumbnail: { source: 'https://upload.wikimedia.org/reginald_bacon.jpg', width: 240, height: 300 },
+              },
+              '2': {
+                pageid: 2,
+                title: 'Roger Bacon',
+                extract: 'Roger Bacon war ein englischer Philosoph.',
+                thumbnail: { source: 'https://upload.wikimedia.org/roger_bacon.jpg', width: 240, height: 300 },
+              },
+              '3': {
+                pageid: 3,
+                title: 'Bacon',
+                extract: 'Frühstücksspeck (Bacon) ist eine Fleischware aus gepökeltem Schweinebauch.',
+                thumbnail: { source: 'https://upload.wikimedia.org/streaky_bacon.jpg', width: 400, height: 300 },
+              },
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({}), { status: 404 });
+  }) as unknown as typeof fetch;
+
+  const cands = await fetchWikipediaFoodPhotoCandidates('Müller Bacon', 'meat', mockFetch);
+  const titles = cands.map((c) => c.title.toLowerCase());
+  assert.ok(!titles.some((t) => t.includes('reginald')), 'Must reject Reginald Bacon');
+  assert.ok(!titles.some((t) => t.includes('roger')), 'Must reject Roger Bacon');
+  assert.ok(titles.some((t) => t === 'bacon'), 'Should retain genuine Bacon food page');
+});
+
 
 
 

@@ -468,6 +468,8 @@ def serialize_inventory_row(
     }
     if confined_image and raw_img:
         payload["customImageDataUrl"] = f"/api/media?path={quote(raw_img, safe='/')}"
+    elif raw_img.startswith("/product-photos/") and ".." not in raw_img and "?" not in raw_img:
+        payload["customImageDataUrl"] = raw_img
     stock = sanitize_item_stock(_safe_json_loads(row.get("stock_json"), {})) if row.get("stock_json") else None
     if stock is not None:
         payload["stock"] = stock

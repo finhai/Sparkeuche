@@ -287,3 +287,25 @@ def test_quota_overload_and_rate_limit_retry_after_headers(
     r2 = client.post("/api/auth/login", json={"username": "nope", "password": "wrong"}, headers=hdr)
     assert r2.status_code == 429
     assert int(r2.headers.get("Retry-After", "0")) >= 1
+
+
+def test_photo_proxy_allowlist_and_meal_plan_auto_add_default() -> None:
+    import server_app
+
+    assert (
+        server_app._validate_photo_proxy_url("https://upload.wikimedia.org/wikipedia/commons/bacon.jpg")
+        == "https://upload.wikimedia.org/wikipedia/commons/bacon.jpg"
+    )
+    assert (
+        server_app._validate_photo_proxy_url("https://images.openfoodfacts.org/images/products/123.jpg")
+        == "https://images.openfoodfacts.org/images/products/123.jpg"
+    )
+    assert server_app._validate_photo_proxy_url("http://upload.wikimedia.org/bacon.jpg") is None
+    assert server_app._validate_photo_proxy_url("https://127.0.0.1/secret.jpg") is None
+    assert server_app._validate_photo_proxy_url("https://evil.example/bacon.jpg") is None
+    assert server_app._validate_photo_proxy_url("https://user:pass@upload.wikimedia.org/a.jpg") is None
+    assert server_app._validate_photo_proxy_url("https://upload.wikimedia.org:8443/a.jpg") is None
+
+    body = server_app.MealPlanGenerateBody(startDateIso="2026-12-14")
+    assert body.autoAddShopping is False
+

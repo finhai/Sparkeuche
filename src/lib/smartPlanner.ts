@@ -1,5 +1,5 @@
 import { inferStapleGroup, PLAN_SCENARIO_META } from './catalogs';
-import { diffDaysIso, storeMatches } from './domain';
+import { detectKnownBrands, diffDaysIso, storeMatches } from './domain';
 import {
   addDaysIso,
   buildDefaultStorePlaces,
@@ -249,6 +249,109 @@ export function matchesPreferredVariant(variant: string, candidateText: string):
 
   const hits = tokens.filter((t) => candLow.includes(t));
   return tokens.length >= 2 && hits.length >= 2;
+}
+
+const LONG_LIFE_CONDIMENT_RE =
+  /\b(sriracha|mayo|mayonnaise|currypaste|wasabi|senf|ketchup|sojasauce|sojasoße|chiliöl|misopaste|gochujang|fischsauce|essig|olivenöl|rapsöl|sesamöl|honig|marmelade|konfitüre|gewürz|salz|pfeffer|chilisauce|chili-sauce|sweet chili|teriyaki|worcester|tabasco|pesto|würzpaste|sambal|tahini|balsamico)\b/i;
+
+const PANTRY_MATCH_GENERIC_WORDS = new Set([
+  'scharfe',
+  'cremige',
+  'gelbe',
+  'rote',
+  'grüne',
+  'frische',
+  'frischer',
+  'frisches',
+  'mild',
+  'klassik',
+  'classic',
+  'original',
+  'bio',
+  'extra',
+  'tube',
+  'glas',
+  'flasche',
+  'becher',
+  'dose',
+  'packung',
+]);
+
+export function isLongLifeCondimentItem(item: InventoryItem): boolean {
+  if (item.status === 'Kritisch (1-2 Tage)') return false;
+  const text = `${item.name} ${item.notes || ''}`.toLowerCase();
+  if (LONG_LIFE_CONDIMENT_RE.test(text)) return true;
+  if (
+    item.category === 'Asia / Spezial' &&
+    /(?:sauce|soße|paste|öl|oil|essig|tube|flasche|glas)/i.test(text)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function findUnscheduledUrgentPantryItems(
+  inventory: InventoryItem[],
+  mealPlanDays: MealPlanDay[],
+  dismissedIds?: Record<string, boolean>,
+  limit = 4
+): InventoryItem[] {
+  const plannedChunks: string[] = [];
+  for (const day of mealPlanDays) {
+    if (day.mealTitle) plannedChunks.push(day.mealTitle);
+    for (const p of day.usedFromPantry ?? []) plannedChunks.push(p);
+    for (const slot of day.slots ?? []) {
+      if (slot.title) plannedChunks.push(slot.title);
+      for (const p of slot.usedFromPantry ?? []) plannedChunks.push(p);
+      for (const det of slot.ingredientDetails ?? []) {
+        if ((det.status === 'vorrat' || det.status === 'ersetzt') && det.name) {
+          plannedChunks.push(det.name);
+        }
+        if (det.substituteWith) {
+          plannedChunks.push(det.substituteWith);
+        }
+      }
+    }
+  }
+  const plannedLower = plannedChunks.join(' ').toLowerCase();
+
+  const matchesPlanned = (item: InventoryItem): boolean => {
+    if (!plannedLower) return false;
+    const rawName = item.name.trim();
+    if (!rawName) return false;
+    if (matchesWithSynonyms(rawName, plannedLower)) return true;
+
+    let stripped = rawName.replace(/\([^)]*\)/g, ' ');
+    for (const brand of detectKnownBrands(rawName)) {
+      stripped = stripped.replace(
+        new RegExp(`\\b${brand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'gi'),
+        ' '
+      );
+    }
+    const coreTokens = stripped
+      .toLowerCase()
+      .split(/[\s,/+-]+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 4 && !PANTRY_MATCH_GENERIC_WORDS.has(t));
+    if (coreTokens.length > 0 && coreTokens.some((tok) => plannedLower.includes(tok) || matchesWithSynonyms(tok, plannedLower))) {
+      return true;
+    }
+    return false;
+  };
+
+  return inventory
+    .filter((item) => {
+      if (item.quantity <= 0) return false;
+      if (dismissedIds?.[item.id]) return false;
+      if (isLongLifeCondimentItem(item)) return false;
+      const isUrgentOrOpen =
+        item.status === 'Kritisch (1-2 Tage)' ||
+        (item.stock?.openUnits?.length ?? 0) > 0 ||
+        item.status === 'Bald (diese Woche)';
+      if (!isUrgentOrOpen) return false;
+      return !matchesPlanned(item);
+    })
+    .slice(0, limit);
 }
 
 export function matchesWithSynonyms(targetName: string, candidateText: string): boolean {
@@ -2026,6 +2129,8 @@ export function sanitizeMealPlan(
     estimatedTotalEur: totalEur,
     days,
     plannedShoppingList: Array.isArray(plan.plannedShoppingList) ? plan.plannedShoppingList : [],
+    reviewStatus: plan.reviewStatus === 'draft' || plan.reviewStatus === 'confirmed' ? plan.reviewStatus : undefined,
+    confirmedAt: typeof plan.confirmedAt === 'string' ? plan.confirmedAt : undefined,
   };
 }
 
@@ -3038,6 +3143,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     pantrySnapshotSignature: computeInventorySignature(input.inventory),
     appliedOccasionRules: Array.from(weekAppliedOccasions),
     constraintReport,
+    reviewStatus: 'draft',
   };
 }
 
@@ -3238,14 +3344,45 @@ export function refreshMealPlanWithLiveData(
   });
 
   const estimatedTotalEur = Math.round(updatedDays.reduce((s, d) => s + d.estimatedCostEur, 0) * 100) / 100;
+  const zeroCostDays = updatedDays.filter(
+    (d) => Boolean(d.mealTitle || (d.slots && d.slots.length > 0)) && d.estimatedCostEur <= 0.01
+  ).length;
+  const formattedTotal = estimatedTotalEur.toFixed(2).replace('.', ',');
+  let syncedSummary = mealPlan.weekSummary || '';
+  if (syncedSummary.includes('reine Einkaufsliste ')) {
+    syncedSummary = syncedSummary.replace(
+      /reine Einkaufsliste [\d.,]+\s*€/,
+      `reine Einkaufsliste ${formattedTotal} €`
+    );
+  }
+  const budgetCap = mealPlan.planBudgetEur;
+  const updatedConstraintReport = mealPlan.constraintReport
+    ? {
+        ...mealPlan.constraintReport,
+        pantryZeroCostDays: zeroCostDays,
+        offersMatchedCount: totalOffersUsed,
+        ...(typeof budgetCap === 'number' && budgetCap > 0
+          ? {
+              budgetRespected: estimatedTotalEur <= budgetCap + 0.01,
+              budgetOverrunEur:
+                estimatedTotalEur > budgetCap ? Math.round((estimatedTotalEur - budgetCap) * 100) / 100 : 0,
+            }
+          : {}),
+      }
+    : undefined;
+
   return {
     ...mealPlan,
+    weekSummary: syncedSummary,
     days: updatedDays,
     plannedShoppingList: Array.from(shoppingLedger.values()),
     estimatedTotalEur,
     usedOfferCount: totalOffersUsed,
     pantrySnapshotSignature: computeInventorySignature(inventory),
     appliedOccasionRules: Array.from(appliedOccasions),
+    ...(updatedConstraintReport ? { constraintReport: updatedConstraintReport } : {}),
+    ...(mealPlan.reviewStatus ? { reviewStatus: mealPlan.reviewStatus } : {}),
+    ...(mealPlan.confirmedAt ? { confirmedAt: mealPlan.confirmedAt } : {}),
   };
 }
 

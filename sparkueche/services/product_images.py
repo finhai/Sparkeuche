@@ -35,8 +35,10 @@ from services.ingredient_icons import (
     strip_white_outer_background,
 )
 from services.net_safety import (
+    BROWSER_USER_AGENT,
     http_client_session,
     is_confined_data_image_path,
+    safe_get,
     safe_http_get_bytes,
     safe_http_get_json,
 )
@@ -65,12 +67,115 @@ def trim_process_heap() -> None:
         _MALLOC_TRIM_INITIALIZED = True
 
 
-def _has_raster_image_magic(data: bytes) -> bool:
+def has_raster_image_magic(data: bytes) -> bool:
     if len(data) < 12:
         return False
     if data.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"GIF87a", b"GIF89a")):
         return True
     return data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+
+
+_has_raster_image_magic = has_raster_image_magic
+
+_CANDIDATE_PREVIEW_LOCK = threading.Lock()
+_CANDIDATE_PREVIEW_CACHE: dict[str, tuple[str, bytes, str, float]] = {}
+_CANDIDATE_URL_TO_TOKEN: dict[str, str] = {}
+_MAX_CANDIDATE_PREVIEWS = 80
+_MAX_CANDIDATE_PREVIEW_BYTES = 2 * 1024 * 1024
+_CANDIDATE_PREVIEW_TTL_S = 1800.0
+
+
+def _prune_candidate_preview_cache() -> None:
+    now = time.time()
+    expired = [k for k, v in _CANDIDATE_PREVIEW_CACHE.items() if now - v[3] > _CANDIDATE_PREVIEW_TTL_S]
+    for k in expired:
+        entry = _CANDIDATE_PREVIEW_CACHE.pop(k, None)
+        if entry:
+            _CANDIDATE_URL_TO_TOKEN.pop(entry[2], None)
+    while len(_CANDIDATE_PREVIEW_CACHE) > _MAX_CANDIDATE_PREVIEWS:
+        oldest = next(iter(_CANDIDATE_PREVIEW_CACHE), None)
+        if not oldest:
+            break
+        entry = _CANDIDATE_PREVIEW_CACHE.pop(oldest, None)
+        if entry:
+            _CANDIDATE_URL_TO_TOKEN.pop(entry[2], None)
+
+
+def get_probed_candidate_preview(token: str) -> tuple[str, bytes] | None:
+    clean = (token or "").strip()
+    if not clean:
+        return None
+    with _CANDIDATE_PREVIEW_LOCK:
+        entry = _CANDIDATE_PREVIEW_CACHE.get(clean)
+        if not entry:
+            return None
+        ctype, raw_bytes, orig_url, cached_at = entry
+        if time.time() - cached_at > _CANDIDATE_PREVIEW_TTL_S:
+            _CANDIDATE_PREVIEW_CACHE.pop(clean, None)
+            _CANDIDATE_URL_TO_TOKEN.pop(orig_url, None)
+            return None
+        return ctype, raw_bytes
+
+
+def get_cached_candidate_bytes(url: str) -> bytes | None:
+    cleaned = (url or "").strip()
+    if not cleaned:
+        return None
+    with _CANDIDATE_PREVIEW_LOCK:
+        token = _CANDIDATE_URL_TO_TOKEN.get(cleaned)
+        if not token:
+            return None
+        entry = _CANDIDATE_PREVIEW_CACHE.get(token)
+        if not entry:
+            return None
+        if time.time() - entry[3] > _CANDIDATE_PREVIEW_TTL_S:
+            _CANDIDATE_PREVIEW_CACHE.pop(token, None)
+            _CANDIDATE_URL_TO_TOKEN.pop(cleaned, None)
+            return None
+        return entry[1]
+
+
+def _probe_and_cache_candidate_image(url: str, *, timeout: float = 3.0) -> str | None:
+    cleaned = (url or "").strip()
+    if not cleaned.startswith(("http://", "https://")):
+        return None
+    with _CANDIDATE_PREVIEW_LOCK:
+        existing_tok = _CANDIDATE_URL_TO_TOKEN.get(cleaned)
+        if existing_tok and existing_tok in _CANDIDATE_PREVIEW_CACHE:
+            entry = _CANDIDATE_PREVIEW_CACHE[existing_tok]
+            if time.time() - entry[3] <= _CANDIDATE_PREVIEW_TTL_S:
+                return f"/api/photo-preview/{existing_tok}"
+    try:
+        status, headers, raw_bytes, _ = safe_get(
+            cleaned,
+            headers={
+                "User-Agent": BROWSER_USER_AGENT,
+                "Accept": "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8",
+            },
+            timeout=timeout,
+            allow_private=False,
+            max_bytes=_MAX_CANDIDATE_PREVIEW_BYTES,
+            max_redirects=2,
+        )
+    except Exception:
+        return None
+    if not (200 <= status < 300) or not raw_bytes:
+        return None
+    ctype = ""
+    for k, v in headers.items():
+        if k.lower() == "content-type":
+            ctype = str(v).split(";", 1)[0].strip().lower()
+            break
+    if not ctype.startswith("image/") or "svg" in ctype:
+        return None
+    if not has_raster_image_magic(raw_bytes):
+        return None
+    token = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:24]
+    with _CANDIDATE_PREVIEW_LOCK:
+        _CANDIDATE_PREVIEW_CACHE[token] = (ctype, raw_bytes, cleaned, time.time())
+        _CANDIDATE_URL_TO_TOKEN[cleaned] = token
+        _prune_candidate_preview_cache()
+    return f"/api/photo-preview/{token}"
 
 _OPEN_FACTS_BASES: tuple[tuple[str, str], ...] = (
     ("openfoodfacts", "https://world.openfoodfacts.org"),
@@ -180,10 +285,19 @@ def promote_user_image_to_catalog(rel_path: str, *, key_label: str, user_id: int
 
 
 def download_and_cache_product_image(label: str, url: str, *, user_id: int | None = None) -> str | None:
-    fetched = safe_http_get_bytes(url, timeout=8.0, max_bytes=4 * 1024 * 1024)
-    if not fetched:
-        return None
-    raw_bytes, _ = fetched
+    raw_bytes = get_cached_candidate_bytes(url)
+    if raw_bytes is None:
+        fetched = safe_http_get_bytes(url, timeout=8.0, max_bytes=4 * 1024 * 1024)
+        if not fetched:
+            fetched = safe_http_get_bytes(
+                url,
+                headers={"User-Agent": BROWSER_USER_AGENT},
+                timeout=8.0,
+                max_bytes=4 * 1024 * 1024,
+            )
+        if not fetched:
+            return None
+        raw_bytes, _ = fetched
     try:
         rel_path = save_uploaded_product_icon(label, raw_bytes, user_id=user_id)
     except Exception:
@@ -498,6 +612,31 @@ def _query_open_facts_text(
     return hits
 
 
+_WIKI_NONFOOD_BIO_RE = re.compile(
+    r"\(\s*(?:\*|\+|geb\.?|gest\.?|†|um\s+\d{3,4}|\d{3,4}\s*[-–]\s*\d{3,4})|"
+    r"\b(?:geboren|gestorben|philosoph|politiker|schriftsteller|dichter|admiral|general|"
+    r"offizier|ritter|knight|baronet|earl|duke|bishop|bischof|priester|theologe|"
+    r"wissenschaftler|naturwissenschaftler|physiker|mathematiker|schauspieler|regisseur|"
+    r"musiker|sänger|fußballer|sportler|maler|bildhauer|architekt|jurist|anwalt|unternehmer|"
+    r"was\s+an?\s+(?:english|british|german|american|french|italian)|"
+    r"born\s+\d{3,4}|died\s+\d{3,4}|begriffsklärung|disambiguation|"
+    r"gemeinde\s+in|stadtteil\s+von|ortschaft\s+in|ein\s+deutscher\s+|ein\s+britischer\s+|"
+    r"ein\s+englischer\s+|ein\s+amerikanischer\s+|war\s+ein\s+)\b",
+    re.IGNORECASE,
+)
+
+
+def is_wikipedia_person_or_disambiguation(
+    title: str,
+    extract: str = "",
+    pageprops: dict[str, Any] | None = None,
+) -> bool:
+    if isinstance(pageprops, dict) and "disambiguation" in pageprops:
+        return True
+    combined = f"{title} {extract}".strip()
+    return bool(_WIKI_NONFOOD_BIO_RE.search(combined))
+
+
 def _query_wikipedia_food_photos(
     query_text: str,
     seen_urls: set[str],
@@ -505,7 +644,13 @@ def _query_wikipedia_food_photos(
     _, branded_variants, core_terms = _build_food_search_fallbacks(query_text)
     variants: list[str] = []
     for term in (*core_terms, *branded_variants):
-        if len(term) >= 3 and term not in variants:
+        if len(term) < 3:
+            continue
+        if " " not in term:
+            culinary_term = f"{term} Lebensmittel"
+            if culinary_term not in variants:
+                variants.append(culinary_term)
+        if term not in variants:
             variants.append(term)
     if not variants:
         return []
@@ -518,10 +663,13 @@ def _query_wikipedia_food_photos(
                 "action": "query",
                 "generator": "search",
                 "gsrsearch": term,
-                "gsrlimit": 4,
-                "prop": "pageimages",
+                "gsrlimit": 5,
+                "prop": "pageimages|extracts|pageprops",
                 "piprop": "thumbnail",
                 "pithumbsize": 320,
+                "exintro": 1,
+                "explaintext": 1,
+                "exsentences": 2,
                 "format": "json",
             }
         )
@@ -529,14 +677,19 @@ def _query_wikipedia_food_photos(
         pages = (data.get("query") or {}).get("pages") if isinstance(data, dict) else None
         if not isinstance(pages, dict):
             continue
-        term_tokens = [tok for tok in re.split(r"[^a-zäöüß0-9]+", term.lower()) if len(tok) >= 3]
+        clean_term = re.sub(r"\s+Lebensmittel$", "", term)
+        term_tokens = [tok for tok in re.split(r"[^a-zäöüß0-9]+", clean_term.lower()) if len(tok) >= 3]
         for page in pages.values():
             if not isinstance(page, dict):
                 continue
             thumb = page.get("thumbnail") or {}
             img = str(thumb.get("source") or "").strip()
             title = str(page.get("title") or "").strip()
+            extract = str(page.get("extract") or "").strip()
+            pageprops = page.get("pageprops") if isinstance(page.get("pageprops"), dict) else None
             if not img or not title or img in seen_urls or is_likely_stock_or_abstract_image_url(img, title):
+                continue
+            if is_wikipedia_person_or_disambiguation(title, extract, pageprops):
                 continue
             if int(thumb.get("width") or 0) < 80 or int(thumb.get("height") or 0) < 80:
                 continue
@@ -943,25 +1096,26 @@ def search_product_photo_candidates(
         if not _has_strong_off():
             candidates.extend(_query_wikipedia_food_photos(q_clean, seen_urls))
 
-    # 4. Lokaler SearXNG-Fallback (ohne Stock-Wasserzeichen / Vektor-Clipart)
+    # 4. Lokaler SearXNG-Fallback (ohne Stock-Wasserzeichen / Vektor-Clipart + Live-Erreichbarkeitsprobe)
     if q_clean and len(candidates) < 4:
         sx_query = f"{search_query} produkt"
         sx_url = f"{config.get_searxng_url()}/search?{urlencode({'q': sx_query, 'categories': 'images', 'format': 'json', 'language': 'de-DE'})}"
         sx_data = safe_http_get_json(sx_url, timeout=5.0, allow_private=True)
         if isinstance(sx_data, dict):
-            for res in (sx_data.get("results") or [])[:8]:
+            sx_pending: list[dict[str, Any]] = []
+            for res in (sx_data.get("results") or [])[:10]:
                 img = str(res.get("img_src") or "").strip()
                 title = str(res.get("title") or q_clean).strip()
                 if not img.startswith(("http://", "https://")) or img in seen_urls:
                     continue
                 if is_likely_stock_or_abstract_image_url(img, title):
                     continue
-                seen_urls.add(img)
                 scored = score_product_photo_candidate(scoring_query, title, source="searxng", candidate_url=img)
                 if scored.get("non_food_mismatch") or float(scored.get("score") or 0.0) <= 0.15:
                     continue
+                seen_urls.add(img)
                 pkg_kind = scored.get("actual_container") or ""
-                candidates.append(
+                sx_pending.append(
                     {
                         "title": title,
                         "brand": "SearXNG",
@@ -973,6 +1127,23 @@ def search_product_photo_candidates(
                         **scored,
                     }
                 )
+                if len(sx_pending) >= 6:
+                    break
+            if sx_pending:
+                with ThreadPoolExecutor(max_workers=min(4, len(sx_pending))) as probe_pool:
+                    future_map = {
+                        probe_pool.submit(_probe_and_cache_candidate_image, cand["image_url"]): cand
+                        for cand in sx_pending
+                    }
+                    for fut in as_completed(future_map):
+                        cand = future_map[fut]
+                        try:
+                            preview_path = fut.result()
+                        except Exception:
+                            preview_path = None
+                        if preview_path:
+                            cand["preview_url"] = preview_path
+                            candidates.append(cand)
 
     candidates.sort(key=lambda c: float(c.get("score", 0.0)), reverse=True)
     return candidates[:limit]

@@ -499,6 +499,7 @@ export const api = {
         packaging_label?: string;
         actual_container?: string;
         image_url?: string;
+        preview_url?: string;
         source?: PhotoCandidateSource;
         ean?: string;
         score?: number;

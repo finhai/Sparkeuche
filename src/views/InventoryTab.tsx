@@ -386,6 +386,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
   const [candidatesLoading, setCandidatesLoading] = useState(false);
   const [candidateError, setCandidateError] = useState('');
   const [pickingId, setPickingId] = useState<string | null>(null);
+  const [failedCandidateIds, setFailedCandidateIds] = useState<Record<string, boolean>>({});
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [clearingPhoto, setClearingPhoto] = useState(false);
 
@@ -407,6 +408,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
       }
       setCandidatesLoading(true);
       setCandidateError('');
+      setFailedCandidateIds({});
       try {
         const cleanEan = normalizeEan(eanText ?? item.barcode ?? '');
         const list = await onFetchPhotoCandidates(item.id, queryText.trim() || item.name, pkg, cleanEan);
@@ -481,6 +483,11 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
   );
 
   const auditCandidates = onFetchPhotoCandidates ? (remoteCandidates ?? []) : localAuditCandidates;
+  const visibleAuditCandidates = useMemo(
+    () => auditCandidates.filter((cand) => cand.source === 'studio' || !failedCandidateIds[cand.id]),
+    [auditCandidates, failedCandidateIds]
+  );
+  const hiddenBrokenCandidateCount = auditCandidates.length - visibleAuditCandidates.length;
   const cleanup = useMemo(() => previewInventoryCleanup(items), [items]);
 
   const presentStores = useMemo(
@@ -1613,14 +1620,35 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                   ))}
                 </select>
                 {onFetchPhotoCandidates && (
-                  <button
-                    type="button"
-                    disabled={candidatesLoading}
-                    onClick={() => void loadCandidatesFor(activeAuditItem, auditQuery, auditPackaging, auditEan)}
-                    className="h-9 px-3 rounded-lg bg-[#6D214F] hover:bg-[#82285f] disabled:opacity-60 text-xs font-semibold text-[#F5EFF3]"
-                  >
-                    {candidatesLoading ? 'Suche …' : 'Suchen'}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      disabled={candidatesLoading}
+                      onClick={() => void loadCandidatesFor(activeAuditItem, auditQuery, auditPackaging, auditEan)}
+                      className="h-9 px-3 rounded-lg bg-[#6D214F] hover:bg-[#82285f] disabled:opacity-60 text-xs font-semibold text-[#F5EFF3]"
+                    >
+                      {candidatesLoading ? 'Suche …' : 'Suchen'}
+                    </button>
+                    {detectKnownBrands(auditQuery).length > 0 && (
+                      <button
+                        type="button"
+                        disabled={candidatesLoading}
+                        onClick={() => {
+                          let stripped = auditQuery;
+                          for (const brand of detectKnownBrands(auditQuery)) {
+                            stripped = stripped.replace(new RegExp(`\\b${brand.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}\\b`, 'gi'), ' ');
+                          }
+                          const nextQ = stripped.replace(/\s+/g, ' ').trim() || auditQuery;
+                          setAuditQuery(nextQ);
+                          void loadCandidatesFor(activeAuditItem, nextQ, auditPackaging, auditEan);
+                        }}
+                        className="h-9 px-2.5 rounded-lg border border-[#F5EFF3]/15 bg-[#241B28] hover:border-[#C94B82]/50 disabled:opacity-60 text-xs text-[#CFC1CB] hover:text-[#F5EFF3]"
+                        title="Ohne Markenname breiter suchen"
+                      >
+                        Ohne Marke
+                      </button>
+                    )}
+                  </>
                 )}
                 <label
                   title="Vorhandene Bilddatei vom Computer wählen"
@@ -1652,80 +1680,94 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                 <p className="text-xs text-[#CFC1CB] py-2">
                   Durchsuche deinen Katalog, Angebote, Open*Facts DE und SearXNG …
                 </p>
-              ) : auditCandidates.length === 0 ? (
+              ) : visibleAuditCandidates.length === 0 ? (
                 <p className="text-xs text-[#A896A3] py-2">
-                  Keine passenden Treffer — EAN eingeben, Suchbegriff anpassen oder ein eigenes Packungsfoto aufnehmen.
+                  Keine funktionierenden Bildtreffer geladen — nutze die 78 Studio-Fotos unten, „Ohne Marke“ oder lade ein eigenes Bild hoch.
                 </p>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  {auditCandidates.map((cand) => {
-                    const sourceBadgeTone =
-                      cand.source === 'catalog'
-                        ? 'text-[#6EC494]'
-                        : cand.source === 'offer_db'
-                          ? 'text-[#DE6B9C]'
-                          : cand.source === 'searxng'
-                            ? 'text-[#E4B45C]'
-                            : 'text-[#CFC1CB]';
-                    return (
-                      <div
-                        key={cand.id}
-                        className={`rounded-lg p-3 border flex flex-col justify-between gap-2.5 ${
-                          cand.source === 'catalog' || cand.autoVerify
-                            ? 'bg-[#241B28] border-[#6EC494]/40'
-                            : 'bg-[#17121A] border-[#F5EFF3]/10'
-                        }`}
-                      >
-                        <div className="flex items-start gap-2.5">
-                          <ProductGlyph
-                            iconKey={cand.iconKey}
-                            customImageDataUrl={cand.imageUrl}
-                            photoMode={cand.source === 'studio' ? 'all' : undefined}
-                            size="md"
-                            label={cand.title}
-                            amount={cand.quantity}
-                            zoomable
-                          />
-                          <div className="min-w-0">
-                            <p className={`text-[10px] font-medium uppercase tracking-wide ${sourceBadgeTone}`}>
-                              {formatPhotoSourceLabel(cand.source)}
-                            </p>
-                            <p className="mt-0.5 text-xs font-semibold text-[#F5EFF3] leading-snug">
-                              {cand.brand ? `${cand.brand} · ` : ''}
-                              {cand.title}
-                            </p>
-                            <p className="mt-1 text-[11px] text-[#A896A3] tabular-nums">
-                              {cand.packagingLabel || cand.packaging || 'offen'}{' '}
-                              {cand.quantity ? `· ${cand.quantity}` : ''} · Score{' '}
-                              <span
-                                className={
-                                  cand.autoVerify
-                                    ? 'text-[#6EC494] font-semibold'
-                                    : cand.brandConflict || cand.containerConflict
-                                      ? 'text-[#E66A6A] font-semibold'
-                                      : 'text-[#CFC1CB]'
-                                }
-                              >
-                                {cand.score.toFixed(2)}
-                              </span>
-                            </p>
-                            {cand.reasons.length > 0 && (
-                              <p className="mt-1 text-[11px] text-[#E66A6A]">{cand.reasons.join(' · ')}</p>
-                            )}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          disabled={pickingId !== null}
-                          onClick={() => void handlePickCandidate(activeAuditItem, cand)}
-                          className="h-8 w-full rounded-md border border-[#F5EFF3]/15 hover:border-[#C94B82]/60 disabled:opacity-60 text-xs font-medium text-[#F5EFF3]"
+                <>
+                  {hiddenBrokenCandidateCount > 0 && (
+                    <p className="text-[11px] text-[#A896A3]">
+                      {hiddenBrokenCandidateCount} nicht ladbare externe Bildvorschau{hiddenBrokenCandidateCount > 1 ? 'en wurden' : ' wurde'} ausgeblendet.
+                    </p>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    {visibleAuditCandidates.map((cand) => {
+                      const sourceBadgeTone =
+                        cand.source === 'catalog'
+                          ? 'text-[#6EC494]'
+                          : cand.source === 'offer_db'
+                            ? 'text-[#DE6B9C]'
+                            : cand.source === 'searxng'
+                              ? 'text-[#E4B45C]'
+                              : cand.source === 'studio'
+                                ? 'text-[#8EC5FF]'
+                                : 'text-[#CFC1CB]';
+                      return (
+                        <div
+                          key={cand.id}
+                          className={`rounded-lg p-3 border flex flex-col justify-between gap-2.5 ${
+                            cand.source === 'catalog' || cand.autoVerify
+                              ? 'bg-[#241B28] border-[#6EC494]/40'
+                              : 'bg-[#17121A] border-[#F5EFF3]/10'
+                          }`}
                         >
-                          {pickingId === cand.id ? 'Speichere …' : 'Übernehmen'}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
+                          <div className="flex items-start gap-2.5">
+                            <ProductGlyph
+                              iconKey={cand.iconKey}
+                              customImageDataUrl={cand.previewUrl || cand.imageUrl}
+                              photoMode={cand.source === 'studio' ? 'all' : undefined}
+                              size="md"
+                              label={cand.title}
+                              amount={cand.quantity}
+                              zoomable
+                              onImageError={() =>
+                                setFailedCandidateIds((prev) =>
+                                  prev[cand.id] ? prev : { ...prev, [cand.id]: true }
+                                )
+                              }
+                            />
+                            <div className="min-w-0">
+                              <p className={`text-[10px] font-medium uppercase tracking-wide ${sourceBadgeTone}`}>
+                                {formatPhotoSourceLabel(cand.source)}
+                              </p>
+                              <p className="mt-0.5 text-xs font-semibold text-[#F5EFF3] leading-snug">
+                                {cand.brand ? `${cand.brand} · ` : ''}
+                                {cand.title}
+                              </p>
+                              <p className="mt-1 text-[11px] text-[#A896A3] tabular-nums">
+                                {cand.packagingLabel || cand.packaging || 'offen'}{' '}
+                                {cand.quantity ? `· ${cand.quantity}` : ''} · Score{' '}
+                                <span
+                                  className={
+                                    cand.autoVerify
+                                      ? 'text-[#6EC494] font-semibold'
+                                      : cand.brandConflict || cand.containerConflict
+                                        ? 'text-[#E66A6A] font-semibold'
+                                        : 'text-[#CFC1CB]'
+                                  }
+                                >
+                                  {cand.score.toFixed(2)}
+                                </span>
+                              </p>
+                              {cand.reasons.length > 0 && (
+                                <p className="mt-1 text-[11px] text-[#E66A6A]">{cand.reasons.join(' · ')}</p>
+                              )}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={pickingId !== null}
+                            onClick={() => void handlePickCandidate(activeAuditItem, cand)}
+                            className="h-8 w-full rounded-md border border-[#F5EFF3]/15 hover:border-[#C94B82]/60 disabled:opacity-60 text-xs font-medium text-[#F5EFF3]"
+                          >
+                            {pickingId === cand.id ? 'Speichere …' : 'Übernehmen'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
               )}
             </div>
           )}

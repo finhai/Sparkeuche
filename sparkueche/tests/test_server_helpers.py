@@ -27,6 +27,7 @@ from server_helpers import (
 from services.location import detect_aldi_region, is_valid_postal_code, sanitize_rewe_market_id
 from services.net_safety import is_confined_data_image_path
 from services.offers.base import store_matches
+from services.product_images import is_wikipedia_person_or_disambiguation
 
 
 def test_enum_prefix_round_trips() -> None:
@@ -1008,5 +1009,61 @@ def test_per_day_meal_slots_serialization_migration_and_ics(tmp_path) -> None:
     assert "Mittagessen: Bratreis" in ics
     assert "Abendessen: Pasta" not in ics
     assert "Noch offen" not in ics
+
+
+def test_wikipedia_person_filter_and_studio_photo_serialization() -> None:
+    assert is_wikipedia_person_or_disambiguation(
+        "Reginald Bacon",
+        "Sir Reginald Bacon (1863–1947) was a British admiral.",
+        {},
+    )
+    assert is_wikipedia_person_or_disambiguation(
+        "Roger Bacon",
+        "Roger Bacon (* 1219; † um 1292) war ein englischer Philosoph.",
+        {},
+    )
+    assert is_wikipedia_person_or_disambiguation(
+        "Bacon",
+        "Bacon steht für:",
+        {"disambiguation": ""},
+    )
+    assert not is_wikipedia_person_or_disambiguation(
+        "Frühstücksspeck",
+        "Frühstücksspeck (Bacon) ist gepökelter und geräucherter Schweinebauch.",
+        {},
+    )
+
+    row = serialize_inventory_row(
+        {
+            "id": 7,
+            "name": "Müller Bacon",
+            "quantity": 1,
+            "amount": "150 g",
+            "category": "Kühlung",
+            "status": "🟡 Bald (diese Woche)",
+            "shelf_life_days": 14,
+            "expires_at": "2026-12-20",
+            "image_url": "/product-photos/meat_pack.jpg",
+            "added_at": "2026-12-14",
+        },
+        icon_key="meat",
+        confined_image=False,
+        photo_verified=True,
+    )
+    assert row["customImageDataUrl"] == "/product-photos/meat_pack.jpg"
+
+    traversal_row = serialize_inventory_row(
+        {
+            "id": 8,
+            "name": "Bad",
+            "image_url": "/product-photos/../etc/passwd",
+        },
+        icon_key="generic",
+        confined_image=False,
+        photo_verified=False,
+    )
+    assert "customImageDataUrl" not in traversal_row
+
+
 
 

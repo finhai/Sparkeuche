@@ -195,6 +195,7 @@ export interface PhotoCandidate {
   quantity: string;
   iconKey: string;
   imageUrl?: string;
+  previewUrl?: string;
   packagingLabel?: string;
   source: PhotoCandidateSource;
   ean?: string;
@@ -580,6 +581,8 @@ export interface MealPlan {
   pantrySnapshotSignature?: string;
   appliedOccasionRules?: string[];
   constraintReport?: PlanConstraintReport;
+  reviewStatus?: 'draft' | 'confirmed';
+  confirmedAt?: string;
 }
 
 export interface MealPlanChatMessage {
