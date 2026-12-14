@@ -407,6 +407,7 @@ export interface PlannedMealSlot {
   sourceUrl?: string;
   nutrients?: NutrientProfile;
   isQuickAdd?: boolean;
+  isBatchLeftover?: boolean;
 }
 
 export interface RecipeCard {
@@ -560,6 +561,21 @@ export interface PlannedShoppingItem {
   usedInMeals: string[];
 }
 
+export interface MealPlanOfferOverride {
+  store: string;
+  productLabel: string;
+  priceEur: number;
+  isOffer: boolean;
+}
+
+export type PlannedShoppingRowAction =
+  | 'add'
+  | 'skip_once'
+  | 'exclude_always'
+  | 'favorite'
+  | 'have'
+  | 'snooze';
+
 export interface MealPlan {
   weekKey: string;
   weekSummary: string;
@@ -567,6 +583,9 @@ export interface MealPlan {
   estimatedTotalEur: number;
   days: MealPlanDay[];
   plannedShoppingList?: PlannedShoppingItem[];
+  skippedBuyKeys?: string[];
+  mustIncludePantryIds?: string[];
+  offerOverrides?: Record<string, MealPlanOfferOverride>;
   planDaysCount?: number;
   planBudgetEur?: number;
   slotConfigs?: MealSlotConfig[];

@@ -82,6 +82,7 @@ import {
   applyMealPlanToCalendarDays,
   copyDayOrSlotToTargetDate,
   createQuickMealSlot,
+  findUnscheduledUrgentPantryItems,
   generateGuidedMealPlan,
   getStorePlaceMeta,
   matchesWithSynonyms,
@@ -90,6 +91,7 @@ import {
   refreshMealPlanWithLiveData,
   replaceSingleSlotWithRecipe,
   replanSingleDay,
+  reworkMealPlanAfterShoppingUpdate,
   toggleMealSlotOnDay,
   updateDayScheduleAndReplan,
   updateDayServingsAndRecalculate,
@@ -1658,21 +1660,79 @@ export default function App() {
     const entries = Object.entries(pendingShopping).filter(([, act]) => act !== 'keep');
     if (entries.length === 0) return;
 
+    const hadExclude = entries.some(([, act]) => act === 'exclude');
+    const hadHave = entries.some(([, act]) => act === 'have');
+
     if (serverMode) {
+      const prev = stateRef.current;
       const payload: Record<string, { action: ShoppingAction; item: string; category: string }> = {};
+      const nextExcludedRules = [...prev.excludedRules];
+      const addedDislikes: string[] = [];
       for (const [id, action] of entries) {
-        const target = stateRef.current.shoppingList.find((s) => s.id === id);
+        const target = prev.shoppingList.find((s) => s.id === id);
         if (!target) continue;
         payload[id] = { action, item: target.item, category: target.category };
+        if (action === 'exclude') {
+          const cleanName = (target.baseItem || target.item).trim();
+          if (cleanName) {
+            addedDislikes.push(cleanName);
+            if (!nextExcludedRules.some((r) => r.itemName.trim().toLowerCase() === cleanName.toLowerCase())) {
+              nextExcludedRules.unshift({
+                id: `excl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                itemName: cleanName,
+                mode: 'never',
+              });
+            }
+          }
+        }
       }
+      const nextPrefs =
+        addedDislikes.length > 0
+          ? {
+              ...prev.preferences,
+              dislikes: Array.from(
+                new Set([
+                  ...(prev.preferences.dislikes || '').split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean),
+                  ...addedDislikes,
+                ])
+              ).join(', '),
+            }
+          : prev.preferences;
+      const reworkedPlan =
+        hadExclude && prev.mealPlan.days.length > 0
+          ? reworkMealPlanAfterShoppingUpdate({
+              currentPlan: prev.mealPlan,
+              calendarDays: prev.calendarDays,
+              inventory: prev.inventory,
+              offers: prev.offers,
+              preferences: nextPrefs,
+              excludedRules: nextExcludedRules,
+              cookedComponents: prev.cookedComponents,
+              stapleRules: prev.stapleRules ?? [],
+              equipment: prev.equipment,
+              todayIso,
+            })
+          : null;
+
       setPendingShopping({});
-      setState((prev) => ({
-        ...prev,
-        replanNotice: fromTabLeave
-          ? `${entries.length} vorgemerkte Einkaufslisten-Änderung(en) wurden beim Tab-Wechsel gespeichert.`
-          : `${entries.length} Änderung(en) auf die Einkaufsliste angewendet.`,
+      setState((cur) => ({
+        ...cur,
+        ...(reworkedPlan ? { mealPlan: reworkedPlan, excludedRules: nextExcludedRules, preferences: nextPrefs } : {}),
+        replanNotice: reworkedPlan
+          ? `Einkaufsliste aktualisiert & Wochenplan ohne ausgeschlossene Zutaten neu berechnet.`
+          : fromTabLeave
+            ? `${entries.length} vorgemerkte Einkaufslisten-Änderung(en) wurden beim Tab-Wechsel gespeichert.`
+            : `${entries.length} Änderung(en) auf die Einkaufsliste angewendet.`,
       }));
-      void runServerMutation(() => api.applyShoppingActions(payload)).catch(() => {});
+      void runServerMutation(async () => {
+        await api.applyShoppingActions(payload);
+        if (addedDislikes.length > 0) {
+          await api.patchPreferences({ dislikes: nextPrefs.dislikes });
+        }
+        if (reworkedPlan) {
+          await api.saveMealPlan(reworkedPlan);
+        }
+      }).catch(() => {});
       return;
     }
 
@@ -1680,6 +1740,7 @@ export default function App() {
       const removedIds = new Set<string>();
       const addedInventory: InventoryItem[] = [];
       const addedExclusions = [...prev.excludedRules];
+      const addedDislikes: string[] = [];
 
       for (const [id, action] of entries) {
         const target = prev.shoppingList.find((s) => s.id === id);
@@ -1701,22 +1762,68 @@ export default function App() {
             addedAt: todayIso,
           });
         } else if (action === 'exclude') {
-          addedExclusions.push({
-            id: `excl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            itemName: target.baseItem || target.item,
-            mode: 'never',
-          });
+          const exclName = (target.baseItem || target.item).trim();
+          if (exclName) {
+            addedDislikes.push(exclName);
+            if (!addedExclusions.some((r) => r.itemName.trim().toLowerCase() === exclName.toLowerCase())) {
+              addedExclusions.push({
+                id: `excl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                itemName: exclName,
+                mode: 'never',
+              });
+            }
+          }
         }
       }
 
+      const nextInventory = [...addedInventory, ...prev.inventory];
+      const nextPrefs: UserPreferences =
+        addedDislikes.length > 0
+          ? {
+              ...prev.preferences,
+              dislikes: Array.from(
+                new Set([
+                  ...(prev.preferences.dislikes || '').split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean),
+                  ...addedDislikes,
+                ])
+              ).join(', '),
+            }
+          : prev.preferences;
+      const nextPlan =
+        hadExclude && prev.mealPlan.days.length > 0
+          ? reworkMealPlanAfterShoppingUpdate({
+              currentPlan: prev.mealPlan,
+              calendarDays: prev.calendarDays,
+              inventory: nextInventory,
+              offers: prev.offers,
+              preferences: nextPrefs,
+              excludedRules: addedExclusions,
+              cookedComponents: prev.cookedComponents,
+              stapleRules: prev.stapleRules ?? [],
+              equipment: prev.equipment,
+              todayIso,
+            })
+          : hadHave && prev.mealPlan.days.length > 0
+            ? refreshMealPlanWithLiveData(prev.mealPlan, {
+                inventory: nextInventory,
+                offers: prev.offers,
+                preferences: nextPrefs,
+                todayIso,
+              })
+            : prev.mealPlan;
+
       return {
         ...prev,
-        inventory: [...addedInventory, ...prev.inventory],
+        inventory: nextInventory,
         excludedRules: addedExclusions,
+        preferences: nextPrefs,
+        mealPlan: nextPlan,
         shoppingList: prev.shoppingList.filter((s) => !removedIds.has(s.id)),
-        replanNotice: fromTabLeave
-          ? `${entries.length} vorgemerkte Einkaufslisten-Änderung(en) wurden beim Tab-Wechsel gespeichert.`
-          : `${entries.length} Änderung(en) auf die Einkaufsliste angewendet.`,
+        replanNotice: hadExclude
+          ? `Einkaufsliste aktualisiert & Wochenplan ohne ausgeschlossene Zutaten neu berechnet.`
+          : fromTabLeave
+            ? `${entries.length} vorgemerkte Einkaufslisten-Änderung(en) wurden beim Tab-Wechsel gespeichert.`
+            : `${entries.length} Änderung(en) auf die Einkaufsliste angewendet.`,
       };
     });
     setPendingShopping({});
@@ -4284,14 +4391,20 @@ export default function App() {
     }
   }
 
-  function handleReplanWeek() {
+  function handleReplanWeek(opts?: { mustIncludePantryIds?: string[] }) {
     pushQueueNotice('Smart-Wochenplan', 'Smart-Planer', 800);
     const prev = stateRef.current;
+    const autoUrgentIds =
+      opts?.mustIncludePantryIds && opts.mustIncludePantryIds.length > 0
+        ? opts.mustIncludePantryIds
+        : findUnscheduledUrgentPantryItems(prev.inventory, prev.mealPlan.days, undefined, 12).map((i) => i.id);
+
     const nextPlan = generateGuidedMealPlan({
       todayIso,
       startDateIso: prev.mealPlan.days[0]?.dateIso ?? todayIso,
       planDaysCount: prev.mealPlan.days.length || prev.preferences.defaultPlanDays || 7,
       planBudgetEur: prev.mealPlan.planBudgetEur ?? cookingPacing.weeklyTarget,
+      slotConfigs: prev.mealPlan.slotConfigs ?? prev.preferences.mealSlots,
       inventory: prev.inventory,
       offers: prev.offers,
       preferences: prev.preferences,
@@ -4302,15 +4415,315 @@ export default function App() {
       equipment: prev.equipment,
       scenario: prev.mealPlan.scenario,
       avoidTitles: prev.mealPlan.days.map((d) => d.mealTitle),
+      mustIncludePantryIds: autoUrgentIds,
+      skippedBuyKeys: prev.mealPlan.skippedBuyKeys,
+      offerOverrides: prev.mealPlan.offerOverrides,
     });
     const draftPlan: MealPlan = { ...nextPlan, reviewStatus: 'draft' };
+    const includedNames = prev.inventory
+      .filter((i) => autoUrgentIds.includes(i.id))
+      .map((i) => i.name);
     setState((cur) => ({
       ...cur,
       mealPlan: draftPlan,
-      replanNotice: `Wochenplan-Entwurf mit aktuellem Vorrat (${cur.inventory.filter((i) => i.quantity > 0).length} Artikel) & Präferenzen neu optimiert — Einkaufsliste noch unverändert.`,
+      replanNotice:
+        includedNames.length > 0
+          ? `Wochenplan mit aktuellem Vorrat neu optimiert — dringende/offene Artikel eingeplant (${includedNames.slice(0, 4).join(', ')}).`
+          : `Wochenplan-Entwurf mit aktuellem Vorrat (${cur.inventory.filter((i) => i.quantity > 0).length} Artikel) & Präferenzen neu optimiert — Einkaufsliste noch unverändert.`,
     }));
     if (serverMode) {
       void runServerMutation(() => api.saveMealPlan(draftPlan), { refresh: false }).catch(() => {});
+    }
+  }
+
+  function handleApplyPlannedShoppingUpdates(payload: {
+    actions: Record<string, import('./lib/types').PlannedShoppingRowAction>;
+    favoritesToToggle?: string[];
+    unskipKeys?: string[];
+    offerOverridesPatch?: Record<string, import('./lib/types').MealPlanOfferOverride | null>;
+    stapleWatchItems?: import('./lib/types').PlannedShoppingItem[];
+    reworkPlan?: boolean;
+  }) {
+    const prev = stateRef.current;
+    const currentItems = prev.mealPlan.plannedShoppingList ?? [];
+    const byKey = new Map(currentItems.map((item) => [item.key, item]));
+
+    const nextSkippedSet = new Set(prev.mealPlan.skippedBuyKeys ?? []);
+    for (const uk of payload.unskipKeys ?? []) {
+      nextSkippedSet.delete(uk);
+    }
+
+    const nextOfferOverrides: Record<string, import('./lib/types').MealPlanOfferOverride> = {
+      ...(prev.mealPlan.offerOverrides ?? {}),
+    };
+    if (payload.offerOverridesPatch) {
+      for (const [k, val] of Object.entries(payload.offerOverridesPatch)) {
+        if (val === null) delete nextOfferOverrides[k];
+        else nextOfferOverrides[k] = val;
+      }
+    }
+
+    let nextInventory = [...prev.inventory];
+    const addedInventoryItems: InventoryItem[] = [];
+    let nextExcludedRules = [...prev.excludedRules];
+    const createdExclusionPayloads: Array<Omit<ExcludedRule, 'id'>> = [];
+    let nextShoppingList = [...prev.shoppingList];
+    const shoppingItemsToAdd: Array<{
+      item: string;
+      store: string;
+      offerStore?: string;
+      offerPrice?: number;
+      note?: string;
+    }> = [];
+    const nextPreferredFoods = new Set(prev.preferences.preferredFoods ?? []);
+    const nextDislikesSet = new Set(
+      (prev.preferences.dislikes || '')
+        .split(/[,;\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+    );
+    let nextStapleRules = [...(prev.stapleRules ?? [])];
+
+    const ensureFavorite = (label: string, enable: boolean) => {
+      const clean = label.trim();
+      if (!clean) return;
+      if (enable) {
+        nextPreferredFoods.add(clean);
+      } else {
+        for (const existing of Array.from(nextPreferredFoods)) {
+          if (existing.toLowerCase() === clean.toLowerCase() || matchesWithSynonyms(existing, clean)) {
+            nextPreferredFoods.delete(existing);
+          }
+        }
+      }
+      const existingIdx = nextStapleRules.findIndex((r) => matchesWithSynonyms(r.name, clean));
+      if (existingIdx >= 0) {
+        nextStapleRules[existingIdx] = { ...nextStapleRules[existingIdx]!, liked: enable };
+      } else if (enable) {
+        nextStapleRules.unshift({
+          id: `staple-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: clean,
+          minQuantity: 1,
+          defaultAmount: '1 Packung',
+          category: 'Trocken & Konserven',
+          group: 'kueche',
+          buyStrategy: 'only_offer',
+          liked: true,
+          enabled: true,
+        });
+      }
+    };
+
+    for (const favName of payload.favoritesToToggle ?? []) {
+      const alreadyFav =
+        Array.from(nextPreferredFoods).some((f) => matchesWithSynonyms(f, favName)) ||
+        nextStapleRules.some((r) => r.liked && matchesWithSynonyms(r.name, favName));
+      ensureFavorite(favName, !alreadyFav);
+    }
+
+    for (const watchItem of payload.stapleWatchItems ?? []) {
+      if (!nextStapleRules.some((r) => matchesWithSynonyms(r.name, watchItem.name))) {
+        nextStapleRules.unshift({
+          id: `staple-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: watchItem.name,
+          preferredVariant: watchItem.productLabel,
+          minQuantity: 1,
+          defaultAmount: '1 Packung',
+          category: 'Trocken & Konserven',
+          preferredStore: watchItem.store,
+          group: 'kueche',
+          buyStrategy: 'only_offer',
+          liked: true,
+          enabled: true,
+        });
+      }
+    }
+
+    let needsPlanRework = Boolean(payload.reworkPlan);
+    let skippedCount = 0;
+    let excludedCount = 0;
+    let snoozedCount = 0;
+    let haveCount = 0;
+    let addedCount = 0;
+
+    for (const [key, action] of Object.entries(payload.actions)) {
+      const entry = byKey.get(key);
+      if (!entry) continue;
+      if (action === 'add') {
+        shoppingItemsToAdd.push({
+          item: entry.productLabel || entry.name,
+          store: entry.store || prev.preferences.selectedStores[0] || 'Supermarkt',
+          offerStore: entry.isOffer ? entry.store : undefined,
+          offerPrice: entry.priceEur,
+          note: `Wochenplan (${entry.usedInMeals.join(', ')})`,
+        });
+        addedCount += 1;
+      } else if (action === 'skip_once') {
+        nextSkippedSet.add(key);
+        skippedCount += 1;
+      } else if (action === 'exclude_always') {
+        needsPlanRework = true;
+        excludedCount += 1;
+        nextSkippedSet.delete(key);
+        const ruleName = entry.name.trim();
+        nextDislikesSet.add(ruleName);
+        nextExcludedRules = nextExcludedRules.filter(
+          (r) => r.itemName.trim().toLowerCase() !== ruleName.toLowerCase()
+        );
+        const newRule: Omit<ExcludedRule, 'id'> = { itemName: ruleName, mode: 'never' };
+        createdExclusionPayloads.push(newRule);
+        nextExcludedRules.unshift({
+          ...newRule,
+          id: `excl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        });
+        nextShoppingList = nextShoppingList.filter(
+          (s) => !matchesWithSynonyms(ruleName, s.item) && !matchesWithSynonyms(ruleName, s.baseItem)
+        );
+      } else if (action === 'snooze') {
+        needsPlanRework = true;
+        snoozedCount += 1;
+        nextSkippedSet.delete(key);
+        const snoozeDays = Math.max(7, prev.mealPlan.days.length || 7);
+        const ruleName = entry.name.trim();
+        nextExcludedRules = nextExcludedRules.filter(
+          (r) => r.itemName.trim().toLowerCase() !== ruleName.toLowerCase()
+        );
+        const newRule: Omit<ExcludedRule, 'id'> = {
+          itemName: ruleName,
+          mode: 'snooze',
+          snoozeUntil: addDaysIso(snoozeDays, new Date(`${todayIso}T12:00:00Z`)),
+        };
+        createdExclusionPayloads.push(newRule);
+        nextExcludedRules.unshift({
+          ...newRule,
+          id: `excl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        });
+        nextShoppingList = nextShoppingList.filter(
+          (s) => !matchesWithSynonyms(ruleName, s.item) && !matchesWithSynonyms(ruleName, s.baseItem)
+        );
+      } else if (action === 'have') {
+        needsPlanRework = true;
+        haveCount += 1;
+        nextSkippedSet.delete(key);
+        const expiresAt = computeExpiresAt(14, new Date(`${todayIso}T12:00:00Z`));
+        const itemLabel = entry.productLabel || entry.name;
+        const newInv: InventoryItem = {
+          id: `inv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: itemLabel,
+          quantity: 1,
+          amount: '',
+          category: 'Trocken & Konserven',
+          status: statusFromExpiry(expiresAt, todayIso),
+          shelfLifeDays: 14,
+          expiresAt,
+          iconKey: resolveIngredientIconKey(itemLabel),
+          photoVerified: detectKnownBrands(itemLabel).length === 0,
+          addedAt: todayIso,
+        };
+        addedInventoryItems.push(newInv);
+        nextInventory = [newInv, ...nextInventory];
+        nextShoppingList = nextShoppingList.filter(
+          (s) => !matchesWithSynonyms(entry.name, s.item) && !matchesWithSynonyms(entry.name, s.baseItem)
+        );
+      } else if (action === 'favorite') {
+        ensureFavorite(entry.name, true);
+      }
+    }
+
+    if (shoppingItemsToAdd.length > 0) {
+      nextShoppingList = mergeShoppingItems(nextShoppingList, shoppingItemsToAdd, []);
+    }
+
+    const nextPreferences: UserPreferences = {
+      ...prev.preferences,
+      preferredFoods: Array.from(nextPreferredFoods),
+      dislikes: Array.from(nextDislikesSet).join(', '),
+    };
+    const nextSkippedKeys = Array.from(nextSkippedSet);
+
+    if (needsPlanRework) {
+      pushQueueNotice('Wochenplan neu berechnen', 'Smart-Planer', 900);
+    }
+
+    const nextPlan: MealPlan = needsPlanRework
+      ? reworkMealPlanAfterShoppingUpdate({
+          currentPlan: prev.mealPlan,
+          calendarDays: prev.calendarDays,
+          inventory: nextInventory,
+          offers: prev.offers,
+          preferences: nextPreferences,
+          excludedRules: nextExcludedRules,
+          cookedComponents: prev.cookedComponents,
+          stapleRules: nextStapleRules,
+          equipment: prev.equipment,
+          todayIso,
+          skippedBuyKeys: nextSkippedKeys,
+          offerOverrides: nextOfferOverrides,
+        })
+      : refreshMealPlanWithLiveData(
+          {
+            ...prev.mealPlan,
+            skippedBuyKeys: nextSkippedKeys,
+            offerOverrides: nextOfferOverrides,
+          },
+          {
+            inventory: nextInventory,
+            offers: prev.offers,
+            preferences: nextPreferences,
+            todayIso,
+          }
+        );
+
+    const summaryBits: string[] = [];
+    if (addedCount > 0) summaryBits.push(`${addedCount}× auf Einkaufsliste`);
+    if (skippedCount > 0) summaryBits.push(`${skippedCount}× diesmal übersprungen`);
+    if (excludedCount > 0) summaryBits.push(`${excludedCount}× dauerhaft ausgeschlossen`);
+    if (snoozedCount > 0) summaryBits.push(`${snoozedCount}× pausiert`);
+    if (haveCount > 0) summaryBits.push(`${haveCount}× in Vorrat übernommen`);
+    if ((payload.favoritesToToggle?.length ?? 0) > 0) summaryBits.push('Favoriten aktualisiert');
+    if (payload.offerOverridesPatch && Object.keys(payload.offerOverridesPatch).length > 0) {
+      summaryBits.push('Angebot getauscht');
+    }
+
+    const noticeText =
+      needsPlanRework && (excludedCount > 0 || snoozedCount > 0)
+        ? `Einkaufsliste aktualisiert (${summaryBits.join(', ')}) & Wochenplan ohne gemiedene Zutaten neu berechnet.`
+        : summaryBits.length > 0
+          ? `Geplante Einkaufsliste aktualisiert: ${summaryBits.join(', ')}.`
+          : 'Geplante Einkaufsliste aktualisiert.';
+
+    setState((cur) => ({
+      ...cur,
+      inventory: nextInventory,
+      excludedRules: nextExcludedRules,
+      preferences: nextPreferences,
+      stapleRules: nextStapleRules,
+      shoppingList: nextShoppingList,
+      mealPlan: nextPlan,
+      replanNotice: noticeText,
+    }));
+
+    if (serverMode) {
+      void runServerMutation(
+        async () => {
+          for (const rulePayload of createdExclusionPayloads) {
+            await api.createExclusion(rulePayload);
+          }
+          for (const shopPayload of shoppingItemsToAdd) {
+            await api.createShoppingItem(shopPayload);
+          }
+          await api.patchPreferences({
+            preferredFoods: nextPreferences.preferredFoods,
+            dislikes: nextPreferences.dislikes,
+            stapleRules: nextStapleRules,
+          });
+          await api.saveMealPlan(nextPlan);
+        },
+        { refresh: false }
+      ).catch(() => {});
+      if (addedInventoryItems.length > 0) {
+        syncInventoryDiffToServer(prev.inventory, nextInventory);
+      }
     }
   }
 
@@ -4842,6 +5255,7 @@ export default function App() {
       onSwapShoppingOffer={handleSwapShoppingOffer}
       onDismissReplanNotice={() => setState((prev) => ({ ...prev, replanNotice: null }))}
       onReplanWeek={handleReplanWeek}
+      onApplyPlannedShoppingUpdates={handleApplyPlannedShoppingUpdates}
       onApplyGuidedPlan={handleApplyGuidedPlan}
       onConfirmWeekPlan={handleConfirmWeekPlan}
       onRemovePlanShoppingItems={handleRemovePlanShoppingItems}
@@ -5618,6 +6032,7 @@ export default function App() {
             onApplyProposedDays={handleApplyProposedWeekPlanDays}
             onReplanWeek={handleReplanWeek}
             onReplanDay={handleReplanDay}
+            onApplyPlannedShoppingUpdates={handleApplyPlannedShoppingUpdates}
             onApplyGuidedPlan={handleApplyGuidedPlan}
             onSyncPlanToCalendar={handleSyncPlanToCalendar}
             onAddQuickMealToDay={handleAddQuickMealToDay}

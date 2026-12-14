@@ -1,7 +1,9 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRightLeft,
+  Ban,
   BarChart3,
   Bell,
   BookMarked,
@@ -181,8 +183,10 @@ import {
 } from '../lib/seedData';
 import {
   evaluatePlanStapleAdvisories,
+  findUnscheduledUrgentPantryItems,
   getSlotRecipeAlternatives,
   matchesWithSynonyms,
+  rankAllOfferCandidatesForIngredient,
 } from '../lib/smartPlanner';
 import {
   addSealedPacks,
@@ -217,6 +221,7 @@ import type {
   MealPlan,
   MealPlanChatMessage,
   MealPlanDay,
+  MealPlanOfferOverride,
   MealSlotConfig,
   MobileStartTab,
   OfferCategory,
@@ -230,6 +235,8 @@ import type {
   PhotoMode,
   PlannedMealSlot,
   PlannedRecipe,
+  PlannedShoppingItem,
+  PlannedShoppingRowAction,
   QuarterTurn,
   RecipeCard,
   RecipeVerifyHit,
@@ -406,7 +413,15 @@ interface MobileViewProps {
   onAppendChatMessages?: (msgs: MealPlanChatMessage[]) => void;
   onResetChat?: () => void;
   onApplyProposedDays?: (msgId: string, days: MealPlanDay[], summary?: string, alsoAddShopping?: boolean) => void;
-  onReplanWeek?: () => void;
+  onReplanWeek?: (opts?: { mustIncludePantryIds?: string[] }) => void;
+  onApplyPlannedShoppingUpdates?: (payload: {
+    actions: Record<string, PlannedShoppingRowAction>;
+    favoritesToToggle?: string[];
+    unskipKeys?: string[];
+    offerOverridesPatch?: Record<string, MealPlanOfferOverride | null>;
+    stapleWatchItems?: PlannedShoppingItem[];
+    reworkPlan?: boolean;
+  }) => void;
   onReplanDay?: (dayIdx: number, extraAvoidTitle?: string) => void;
   onApplyGuidedPlan?: (
     nextPlan: MealPlan,
@@ -764,6 +779,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
   onResetChat,
   onApplyProposedDays,
   onReplanWeek,
+  onApplyPlannedShoppingUpdates,
   onReplanDay,
   onApplyGuidedPlan,
   onSyncPlanToCalendar,
@@ -968,6 +984,18 @@ export const MobileView: React.FC<MobileViewProps> = ({
   const [reloadingOfferId, setReloadingOfferId] = useState<string | null>(null);
   const [showPlannerBasketCompare, setShowPlannerBasketCompare] = useState(false);
   const [showMobileWizard, setShowMobileWizard] = useState(false);
+  const [mobileDismissedUrgentIds, setMobileDismissedUrgentIds] = useState<Record<string, boolean>>({});
+  const [mobileDeselectedUrgentIds, setMobileDeselectedUrgentIds] = useState<Record<string, boolean>>({});
+  const [mobileStagedPlanActions, setMobileStagedPlanActions] = useState<
+    Record<string, PlannedShoppingRowAction>
+  >({});
+  const [mobileStagedFavorites, setMobileStagedFavorites] = useState<Record<string, string>>({});
+  const [mobileStagedWatchItems, setMobileStagedWatchItems] = useState<Record<string, PlannedShoppingItem>>({});
+  const [mobileStagedOfferOverrides, setMobileStagedOfferOverrides] = useState<
+    Record<string, MealPlanOfferOverride>
+  >({});
+  const [mobileOpenOtherKey, setMobileOpenOtherKey] = useState<string | null>(null);
+  const [mobileOfferPickerKey, setMobileOfferPickerKey] = useState<string | null>(null);
   const [showMobileStapleAdd, setShowMobileStapleAdd] = useState(false);
   const [mobileStapleDraft, setMobileStapleDraft] = useState('');
   const [mobileQuickDayDate, setMobileQuickDayDate] = useState<string | null>(null);
@@ -1322,6 +1350,11 @@ export const MobileView: React.FC<MobileViewProps> = ({
       strictCheapOffersOnly: mealPlan.strictCheapOffersOnly ?? true,
     });
   }, [tab, shoppingSubTab, stapleRules, inventory, offers, preferences, todayIso, mealPlan]);
+
+  const mobileUnscheduledUrgentItems = useMemo(() => {
+    if (tab !== 'shopping' || shoppingSubTab !== 'planner' || !mealPlan) return [];
+    return findUnscheduledUrgentPantryItems(inventory, mealPlan.days, mobileDismissedUrgentIds, 12);
+  }, [tab, shoppingSubTab, inventory, mealPlan, mobileDismissedUrgentIds]);
 
   const groupedOpenShopping = useMemo(() => {
     const groups = new Map<string, { store: string; items: ShoppingItem[]; subtotal: number }>();
@@ -3635,7 +3668,7 @@ export const MobileView: React.FC<MobileViewProps> = ({
                         {onReplanWeek && (
                           <button
                             type="button"
-                            onClick={onReplanWeek}
+                            onClick={() => onReplanWeek()}
                             className="min-h-[36px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 text-xs font-medium text-[#CFC1CB] inline-flex items-center gap-1.5"
                           >
                             <RefreshCw className="w-3.5 h-3.5 text-[#DE6B9C]" />
@@ -3644,6 +3677,117 @@ export const MobileView: React.FC<MobileViewProps> = ({
                         )}
                       </div>
                     </div>
+
+                    {mobileUnscheduledUrgentItems.length > 0 && (() => {
+                      const selectedUrgentIds = mobileUnscheduledUrgentItems
+                        .filter((item) => !mobileDeselectedUrgentIds[item.id])
+                        .map((item) => item.id);
+                      const allUrgentSelected =
+                        selectedUrgentIds.length === mobileUnscheduledUrgentItems.length;
+                      return (
+                        <div className="rounded-xl bg-[#241B28] border border-[#E4B45C]/45 p-3 space-y-2 text-xs">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-start gap-2 min-w-0">
+                              <AlertTriangle className="w-4 h-4 text-[#E4B45C] shrink-0 mt-0.5" />
+                              <div>
+                                <p className="font-semibold text-[#F5EFF3]">
+                                  Dringende / offene Vorräte noch nicht im Plan ({mobileUnscheduledUrgentItems.length})
+                                </p>
+                                <p className="text-[11px] text-[#CFC1CB]">
+                                  Auswählen und direkt verbindlich mit in den Plan aufnehmen.
+                                </p>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMobileDismissedUrgentIds((prev) => {
+                                  const next = { ...prev };
+                                  for (const item of mobileUnscheduledUrgentItems) next[item.id] = true;
+                                  return next;
+                                });
+                              }}
+                              className="px-2 py-1 rounded-md border border-[#F5EFF3]/12 text-[11px] text-[#CFC1CB]"
+                            >
+                              Ausblenden
+                            </button>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (allUrgentSelected) {
+                                  const next: Record<string, boolean> = {};
+                                  for (const item of mobileUnscheduledUrgentItems) next[item.id] = true;
+                                  setMobileDeselectedUrgentIds(next);
+                                } else {
+                                  setMobileDeselectedUrgentIds({});
+                                }
+                              }}
+                              className="min-h-[28px] px-2 rounded-md border border-[#F5EFF3]/12 bg-[#1D1620] text-[11px] text-[#CFC1CB]"
+                            >
+                              {allUrgentSelected ? 'Alle abwählen' : 'Alle auswählen'}
+                            </button>
+                            {mobileUnscheduledUrgentItems.map((item) => {
+                              const isSelected = !mobileDeselectedUrgentIds[item.id];
+                              const isCritical = item.status === 'Kritisch (1-2 Tage)';
+                              const isOpen = (item.stock?.openUnits?.length ?? 0) > 0;
+                              return (
+                                <button
+                                  key={item.id}
+                                  type="button"
+                                  aria-pressed={isSelected}
+                                  onClick={() =>
+                                    setMobileDeselectedUrgentIds((prev) => ({
+                                      ...prev,
+                                      [item.id]: isSelected,
+                                    }))
+                                  }
+                                  className={`min-h-[28px] px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 ${
+                                    isSelected
+                                      ? 'bg-[#6D214F]/45 border-[#E4B45C]/65 text-[#F5EFF3]'
+                                      : 'bg-[#1D1620] border-[#F5EFF3]/10 text-[#A896A3]'
+                                  }`}
+                                >
+                                  {isSelected && <Check className="w-3 h-3 text-[#E4B45C]" />}
+                                  <span>{item.name}</span>
+                                  <span className="text-[10px] text-[#E4B45C]">
+                                    {isCritical ? 'kritisch' : isOpen ? 'offen' : 'bald'}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {onReplanWeek && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onReplanWeek(
+                                  selectedUrgentIds.length > 0
+                                    ? { mustIncludePantryIds: selectedUrgentIds }
+                                    : undefined
+                                );
+                                setMobileDismissedUrgentIds({});
+                                setMobileDeselectedUrgentIds({});
+                                setFeedback({
+                                  tone: 'ok',
+                                  text:
+                                    selectedUrgentIds.length > 0
+                                      ? `${selectedUrgentIds.length} dringende Vorräte im Plan synchronisiert.`
+                                      : 'Wochenplan mit aktuellem Vorrat optimiert.',
+                                });
+                              }}
+                              className="w-full min-h-[34px] px-3 rounded-lg bg-[#E4B45C]/20 border border-[#E4B45C]/50 text-[11px] font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-1.5"
+                            >
+                              <RefreshCw className="w-3.5 h-3.5 text-[#E4B45C]" />
+                              {selectedUrgentIds.length > 0
+                                ? `Ausgewählte (${selectedUrgentIds.length}) einplanen & optimieren`
+                                : 'Mit aktuellem Vorrat neu optimieren'}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {showMobileWizard && onApplyGuidedPlan && preferences && mealPlan && (
                       <Suspense
@@ -3680,8 +3824,84 @@ export const MobileView: React.FC<MobileViewProps> = ({
 
                     {(() => {
                       const plannedItems = mealPlan.plannedShoppingList ?? [];
+                      const skippedKeys = mealPlan.skippedBuyKeys ?? [];
+                      const fallbackStore = storeOptions[0] ?? 'Beliebig';
+                      const isMobileListed = (name: string, productLabel?: string) =>
+                        shoppingList.some(
+                          (s) =>
+                            !s.checked &&
+                            (matchesWithSynonyms(name, s.item) ||
+                              matchesWithSynonyms(name, s.baseItem) ||
+                              (productLabel ? matchesWithSynonyms(productLabel, s.item) : false))
+                        );
+                      const isMobileFav = (name: string) =>
+                        (preferences?.preferredFoods ?? []).some((f) => matchesWithSynonyms(f, name)) ||
+                        stapleRules.some((r) => r.liked && matchesWithSynonyms(r.name, name));
+                      const stagedEntries = Object.entries(mobileStagedPlanActions);
+                      const stagedFavNames = Object.values(mobileStagedFavorites);
+                      const stagedWatchList = Object.values(mobileStagedWatchItems);
+                      const stagedOfferCount = Object.keys(mobileStagedOfferOverrides).length;
+                      const hasStaged =
+                        stagedEntries.length > 0 ||
+                        stagedFavNames.length > 0 ||
+                        stagedWatchList.length > 0 ||
+                        stagedOfferCount > 0;
+                      const needsRework = stagedEntries.some(
+                        ([, a]) => a === 'exclude_always' || a === 'snooze' || a === 'have'
+                      );
+                      const toggleMobileRowAction = (key: string, action: PlannedShoppingRowAction) => {
+                        setMobileStagedPlanActions((prev) => {
+                          if (prev[key] === action) {
+                            const next = { ...prev };
+                            delete next[key];
+                            return next;
+                          }
+                          return { ...prev, [key]: action };
+                        });
+                        setMobileOpenOtherKey(null);
+                      };
+                      const applyMobileUpdates = () => {
+                        if (!hasStaged) return;
+                        if (onApplyPlannedShoppingUpdates) {
+                          onApplyPlannedShoppingUpdates({
+                            actions: mobileStagedPlanActions,
+                            favoritesToToggle: stagedFavNames,
+                            offerOverridesPatch:
+                              stagedOfferCount > 0 ? mobileStagedOfferOverrides : undefined,
+                            stapleWatchItems: stagedWatchList,
+                            reworkPlan: needsRework,
+                          });
+                        } else {
+                          for (const [key, act] of stagedEntries) {
+                            const item = plannedItems.find((i) => i.key === key);
+                            if (!item) continue;
+                            if (act === 'add' && onAddShoppingItem) {
+                              onAddShoppingItem(item.productLabel || item.name, item.store || fallbackStore, {
+                                offerStore: item.isOffer ? item.store : undefined,
+                                offerPrice: item.priceEur,
+                                note: `Wochenplan (${item.usedInMeals.join(', ')})`,
+                              });
+                            } else if (act === 'exclude_always' && onAddExclusion) {
+                              onAddExclusion({ itemName: item.name, mode: 'never' });
+                            }
+                          }
+                        }
+                        setMobileStagedPlanActions({});
+                        setMobileStagedFavorites({});
+                        setMobileStagedWatchItems({});
+                        setMobileStagedOfferOverrides({});
+                        setMobileOpenOtherKey(null);
+                        setMobileOfferPickerKey(null);
+                        setFeedback({
+                          tone: 'ok',
+                          text: needsRework
+                            ? 'Einkaufsliste aktualisiert & Wochenplan neu berechnet.'
+                            : 'Einkaufsliste aktualisiert.',
+                        });
+                      };
+
                       return (
-                        <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3 space-y-2 text-xs">
+                        <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3 space-y-2.5 text-xs">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="min-w-0">
                               <span className="font-semibold text-[#F5EFF3]">
@@ -3695,20 +3915,34 @@ export const MobileView: React.FC<MobileViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => {
+                                  let addedCount = 0;
                                   for (const entry of plannedItems) {
+                                    const staged = mobileStagedPlanActions[entry.key];
+                                    if (
+                                      staged === 'skip_once' ||
+                                      staged === 'exclude_always' ||
+                                      staged === 'snooze' ||
+                                      staged === 'have'
+                                    ) {
+                                      continue;
+                                    }
+                                    const ov = mobileStagedOfferOverrides[entry.key];
                                     onAddShoppingItem(
-                                      entry.productLabel || entry.name,
-                                      entry.store,
+                                      ov?.productLabel || entry.productLabel || entry.name,
+                                      ov?.store || entry.store || fallbackStore,
                                       {
-                                        offerStore: entry.isOffer ? entry.store : undefined,
-                                        offerPrice: entry.priceEur,
+                                        offerStore: (ov ? ov.isOffer : entry.isOffer)
+                                          ? ov?.store || entry.store
+                                          : undefined,
+                                        offerPrice: ov?.priceEur ?? entry.priceEur,
                                         note: `Wochenplan (${entry.usedInMeals.join(', ')})`,
                                       }
                                     );
+                                    addedCount += 1;
                                   }
                                   setFeedback({
                                     tone: 'ok',
-                                    text: `${plannedItems.length} Artikel auf Einkaufsliste übernommen.`,
+                                    text: `${addedCount} Artikel auf Einkaufsliste übernommen.`,
                                   });
                                 }}
                                 className="min-h-[30px] px-2.5 rounded-lg bg-[#241B28] border border-[#6EC494]/40 text-[11px] font-semibold text-[#6EC494]"
@@ -3717,25 +3951,325 @@ export const MobileView: React.FC<MobileViewProps> = ({
                               </button>
                             )}
                           </div>
+
+                          {hasStaged && (
+                            <div className="rounded-lg bg-[#241B28] border border-[#C94B82]/45 p-2.5 space-y-2">
+                              <p className="text-[11px] text-[#F5EFF3]">
+                                {stagedEntries.length + stagedFavNames.length + stagedWatchList.length + stagedOfferCount}{' '}
+                                Änderung(en) vorgemerkt
+                                {needsRework ? ' — Plan wird ohne ausgeschlossene Zutaten neu berechnet.' : '.'}
+                              </p>
+                              <div className="flex flex-wrap gap-2">
+                                <button
+                                  type="button"
+                                  onClick={applyMobileUpdates}
+                                  className="min-h-[32px] px-3 rounded-lg bg-[#6D214F] text-[11px] font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5"
+                                >
+                                  <RefreshCw className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                                  {needsRework
+                                    ? 'Liste aktualisieren & Plan neu berechnen'
+                                    : 'Einkaufsliste aktualisieren'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setMobileStagedPlanActions({});
+                                    setMobileStagedFavorites({});
+                                    setMobileStagedWatchItems({});
+                                    setMobileStagedOfferOverrides({});
+                                    setMobileOpenOtherKey(null);
+                                    setMobileOfferPickerKey(null);
+                                  }}
+                                  className="min-h-[32px] px-2.5 rounded-lg border border-[#F5EFF3]/15 text-[11px] text-[#CFC1CB]"
+                                >
+                                  Zurücksetzen
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
                           {plannedItems.length === 0 ? (
                             <p className="text-[11px] text-[#6EC494]">
-                              ✓ Komplette Woche aus dem Vorrat gedeckt (0,00 €).
+                              ✓ Komplette Woche aus dem Vorrat oder übersprungenen Artikeln gedeckt (0,00 €).
                             </p>
                           ) : (
-                            <ul className="space-y-1 text-[11px] text-[#CFC1CB] tabular-nums">
-                              {plannedItems.map((entry) => (
-                                <li key={entry.key} className="flex items-center justify-between gap-2">
-                                  <span className="truncate">
-                                    {(entry.quantity ?? 1) > 1 ? `${entry.quantity}× ` : ''}
-                                    {entry.productLabel || entry.name}{' '}
-                                    <span className="text-[#A896A3]">({entry.store})</span>
-                                  </span>
-                                  <span className="text-[#F5EFF3] font-medium shrink-0">
-                                    {formatEur(entry.priceEur)}
-                                  </span>
-                                </li>
-                              ))}
+                            <ul className="divide-y divide-[#F5EFF3]/[0.07] border-t border-[#F5EFF3]/[0.08] text-[11px] tabular-nums">
+                              {plannedItems.map((entry) => {
+                                const alreadyListed = isMobileListed(entry.name, entry.productLabel);
+                                const stagedAct = mobileStagedPlanActions[entry.key];
+                                const activeOv = mobileStagedOfferOverrides[entry.key];
+                                const effProduct = activeOv?.productLabel || entry.productLabel || entry.name;
+                                const effStore = activeOv?.store || entry.store;
+                                const effPrice = activeOv?.priceEur ?? entry.priceEur;
+                                const effIsOffer = activeOv ? activeOv.isOffer : entry.isOffer;
+                                const baseFav = isMobileFav(entry.name);
+                                const effFav = mobileStagedFavorites[entry.key] ? !baseFav : baseFav;
+                                const isOtherOpen = mobileOpenOtherKey === entry.key;
+                                const isOfferPickerOpen = mobileOfferPickerKey === entry.key;
+                                const rankedCandidates = isOfferPickerOpen
+                                  ? rankAllOfferCandidatesForIngredient(
+                                      entry.name,
+                                      offers,
+                                      preferences?.storePlaces,
+                                      selectedStores ?? [],
+                                      todayIso,
+                                      preferences?.offersStaleAfterDays ?? 7
+                                    ).slice(0, 5)
+                                  : [];
+
+                                return (
+                                  <li key={entry.key} className="py-2 space-y-1.5">
+                                    <div className="flex items-start justify-between gap-2">
+                                      <div className="min-w-0">
+                                        <p
+                                          className={`font-medium ${
+                                            stagedAct === 'exclude_always' || stagedAct === 'snooze'
+                                              ? 'line-through text-[#E66A6A]'
+                                              : stagedAct === 'skip_once'
+                                                ? 'line-through text-[#A896A3]'
+                                                : 'text-[#F5EFF3]'
+                                          }`}
+                                        >
+                                          {(entry.quantity ?? 1) > 1 ? `${entry.quantity}× ` : ''}
+                                          {effProduct}{' '}
+                                          <span className="text-[#A896A3]">({effStore})</span>
+                                          {effIsOffer && (
+                                            <span className="ml-1 text-[#6EC494]">· Angebot</span>
+                                          )}
+                                        </p>
+                                        <p className="text-[10px] text-[#A896A3] truncate">
+                                          für {entry.usedInMeals.join(', ')}
+                                        </p>
+                                      </div>
+                                      <span className="text-[#F5EFF3] font-semibold shrink-0">
+                                        {stagedAct === 'skip_once' || stagedAct === 'have'
+                                          ? '0,00 €'
+                                          : formatEur(effPrice)}
+                                      </span>
+                                    </div>
+
+                                    <div className="flex flex-wrap items-center gap-1">
+                                      <button
+                                        type="button"
+                                        disabled={alreadyListed && !stagedAct}
+                                        onClick={() => {
+                                          if (onApplyPlannedShoppingUpdates) {
+                                            toggleMobileRowAction(entry.key, 'add');
+                                          } else if (onAddShoppingItem) {
+                                            onAddShoppingItem(effProduct, effStore || fallbackStore, {
+                                              offerStore: effIsOffer ? effStore : undefined,
+                                              offerPrice: effPrice,
+                                              note: `Wochenplan (${entry.usedInMeals.join(', ')})`,
+                                            });
+                                          }
+                                        }}
+                                        className={`min-h-[26px] px-2 rounded border text-[10px] font-medium ${
+                                          stagedAct === 'add'
+                                            ? 'bg-[#6EC494]/20 border-[#6EC494]/60 text-[#6EC494]'
+                                            : alreadyListed
+                                              ? 'bg-[#18121B] border-[#6EC494]/35 text-[#6EC494]'
+                                              : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                                        }`}
+                                      >
+                                        {stagedAct === 'add'
+                                          ? 'Für Liste ✓'
+                                          : alreadyListed
+                                            ? 'Auf Liste ✓'
+                                            : '+ Liste'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleMobileRowAction(entry.key, 'skip_once')}
+                                        className={`min-h-[26px] px-2 rounded border text-[10px] font-medium ${
+                                          stagedAct === 'skip_once'
+                                            ? 'bg-[#E4B45C]/20 border-[#E4B45C]/65 text-[#F5D99B]'
+                                            : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                                        }`}
+                                      >
+                                        Diesmal überspr.
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleMobileRowAction(entry.key, 'exclude_always')}
+                                        className={`min-h-[26px] px-2 rounded border text-[10px] font-medium inline-flex items-center gap-1 ${
+                                          stagedAct === 'exclude_always'
+                                            ? 'bg-[#E66A6A]/20 border-[#E66A6A]/65 text-[#F7B2B2]'
+                                            : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                                        }`}
+                                      >
+                                        <Ban className="w-2.5 h-2.5" />
+                                        <span>Immer ausschl.</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        aria-pressed={effFav}
+                                        onClick={() =>
+                                          setMobileStagedFavorites((prev) => {
+                                            if (prev[entry.key]) {
+                                              const next = { ...prev };
+                                              delete next[entry.key];
+                                              return next;
+                                            }
+                                            return { ...prev, [entry.key]: entry.name };
+                                          })
+                                        }
+                                        className={`min-h-[26px] px-2 rounded border text-[10px] font-medium inline-flex items-center gap-1 ${
+                                          effFav
+                                            ? 'bg-[#6D214F]/45 border-[#DE6B9C]/70 text-[#DE6B9C]'
+                                            : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                                        }`}
+                                      >
+                                        <Heart className={`w-2.5 h-2.5 ${effFav ? 'fill-current' : ''}`} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        aria-expanded={isOtherOpen}
+                                        onClick={() => {
+                                          setMobileOpenOtherKey(isOtherOpen ? null : entry.key);
+                                          if (mobileOfferPickerKey && mobileOfferPickerKey !== entry.key) {
+                                            setMobileOfferPickerKey(null);
+                                          }
+                                        }}
+                                        className={`min-h-[26px] px-2 rounded border text-[10px] font-medium inline-flex items-center gap-0.5 ${
+                                          stagedAct === 'have' ||
+                                          stagedAct === 'snooze' ||
+                                          mobileStagedWatchItems[entry.key] ||
+                                          activeOv
+                                            ? 'bg-[#6D214F]/35 border-[#C94B82]/60 text-[#F5EFF3]'
+                                            : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                                        }`}
+                                      >
+                                        <span>Sonstiges</span>
+                                        <ChevronDown className="w-2.5 h-2.5" />
+                                      </button>
+                                    </div>
+
+                                    {isOtherOpen && (
+                                      <div className="rounded-lg bg-[#140F17] border border-[#F5EFF3]/12 p-1.5 flex flex-wrap gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => toggleMobileRowAction(entry.key, 'have')}
+                                          className={`px-2 py-1 rounded text-[10px] border ${
+                                            stagedAct === 'have'
+                                              ? 'border-[#6EC494]/60 text-[#6EC494] bg-[#6EC494]/10'
+                                              : 'border-[#F5EFF3]/10 text-[#CFC1CB]'
+                                          }`}
+                                        >
+                                          Habe ich schon → Vorrat
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => toggleMobileRowAction(entry.key, 'snooze')}
+                                          className={`px-2 py-1 rounded text-[10px] border ${
+                                            stagedAct === 'snooze'
+                                              ? 'border-[#E4B45C]/60 text-[#E4B45C] bg-[#E4B45C]/10'
+                                              : 'border-[#F5EFF3]/10 text-[#CFC1CB]'
+                                          }`}
+                                        >
+                                          Für Plan pausieren
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setMobileStagedWatchItems((prev) => {
+                                              if (prev[entry.key]) {
+                                                const next = { ...prev };
+                                                delete next[entry.key];
+                                                return next;
+                                              }
+                                              return { ...prev, [entry.key]: entry };
+                                            });
+                                            setMobileOpenOtherKey(null);
+                                          }}
+                                          className={`px-2 py-1 rounded text-[10px] border ${
+                                            mobileStagedWatchItems[entry.key]
+                                              ? 'border-[#DE6B9C]/60 text-[#DE6B9C]'
+                                              : 'border-[#F5EFF3]/10 text-[#CFC1CB]'
+                                          }`}
+                                        >
+                                          Als Wache merken
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setMobileOfferPickerKey(isOfferPickerOpen ? null : entry.key);
+                                            setMobileOpenOtherKey(null);
+                                          }}
+                                          className="px-2 py-1 rounded text-[10px] border border-[#F5EFF3]/10 text-[#CFC1CB]"
+                                        >
+                                          Anderes Angebot
+                                        </button>
+                                      </div>
+                                    )}
+
+                                    {isOfferPickerOpen && (
+                                      <div className="rounded-lg bg-[#140F17] border border-[#F5EFF3]/12 p-2 space-y-1">
+                                        <div className="flex items-center justify-between text-[10px]">
+                                          <span className="font-semibold text-[#F5EFF3]">
+                                            Angebote für „{entry.name}“
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() => setMobileOfferPickerKey(null)}
+                                            className="text-[#A896A3]"
+                                          >
+                                            Schließen
+                                          </button>
+                                        </div>
+                                        {rankedCandidates.length === 0 ? (
+                                          <p className="text-[10px] text-[#A896A3]">
+                                            Keine weiteren passenden Angebote gefunden.
+                                          </p>
+                                        ) : (
+                                          <div className="flex flex-wrap gap-1">
+                                            {rankedCandidates.map((cand) => (
+                                              <button
+                                                key={cand.offer.id}
+                                                type="button"
+                                                onClick={() => {
+                                                  setMobileStagedOfferOverrides((prev) => ({
+                                                    ...prev,
+                                                    [entry.key]: {
+                                                      store: cand.offer.store,
+                                                      productLabel: cand.offer.product,
+                                                      priceEur: cand.offer.price,
+                                                      isOffer: true,
+                                                    },
+                                                  }));
+                                                  setMobileOfferPickerKey(null);
+                                                }}
+                                                className="px-2 py-1 rounded border border-[#F5EFF3]/12 bg-[#1D1620] text-[10px] text-[#CFC1CB]"
+                                              >
+                                                {cand.offer.product} · {cand.offer.store} ({formatEur(cand.offer.price)})
+                                              </button>
+                                            ))}
+                                          </div>
+                                        )}
+                                      </div>
+                                    )}
+                                  </li>
+                                );
+                              })}
                             </ul>
+                          )}
+
+                          {skippedKeys.length > 0 && onApplyPlannedShoppingUpdates && (
+                            <div className="pt-2 border-t border-[#F5EFF3]/[0.08] flex flex-wrap items-center justify-between gap-2 text-[10px] text-[#A896A3]">
+                              <span>{skippedKeys.length} übersprungen (0,00 €).</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onApplyPlannedShoppingUpdates({
+                                    actions: {},
+                                    unskipKeys: skippedKeys,
+                                    reworkPlan: false,
+                                  })
+                                }
+                                className="text-[#DE6B9C] hover:underline"
+                              >
+                                Wieder einblenden
+                              </button>
+                            </div>
                           )}
                         </div>
                       );

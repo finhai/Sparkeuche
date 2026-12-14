@@ -11,12 +11,14 @@ import {
   generateGuidedMealPlan,
   getSlotRecipeAlternatives,
   isLongLifeCondimentItem,
+  matchesWithSynonyms,
   normalizeLegacyMealPlan,
   rankOfferCandidatesForIngredient,
   recomputeDayFromSlots,
   refreshMealPlanWithLiveData,
   replaceSingleSlotWithRecipe,
   replanSingleDay,
+  reworkMealPlanAfterShoppingUpdate,
   sanitizeMealPlan,
   toggleMealSlotOnDay,
   updateDayScheduleAndReplan,
@@ -1750,6 +1752,257 @@ test('generateGuidedMealPlan marks reviewStatus as draft and refreshMealPlanWith
   );
   assert.ok(!refreshed.weekSummary.includes('99,99 €'));
 });
+
+test('matchesWithSynonyms rejects false convenience, brand-only, and color-word offer matches', () => {
+  // Screenshot false positives must NOT match
+  assert.equal(matchesWithSynonyms('Babyspinat', 'MAGGI 5 Minuten Terrine Kartoffelbrei mit Blattspinat'), false);
+  assert.equal(matchesWithSynonyms('Rote Linsen', "King's Crown Rote Bete vegan"), false);
+  assert.equal(matchesWithSynonyms('Alnatura Erdnussbutter', 'Alnatura Haferflocken'), false);
+  assert.equal(matchesWithSynonyms('Spitzpaprika rot', 'Brunch Brotaufstrich'), false);
+
+  // Genuine core matches must still succeed
+  assert.equal(matchesWithSynonyms('Karotten', 'Nur Natur Bio-Karotten'), true);
+  assert.equal(matchesWithSynonyms('Rote Linsen', 'Alnatura Rote Linsen Natur'), true);
+  assert.equal(matchesWithSynonyms('Erdnussbutter', 'Alnatura Erdnussbutter Crunchy'), true);
+});
+
+test('mustIncludePantryIds schedules urgent open pantry items and clears unscheduled urgent warning', () => {
+  const initial = createInitialState();
+  const urgentItems: InventoryItem[] = [
+    {
+      id: 'urgent-spinach',
+      name: 'Frischer Babyspinat',
+      quantity: 1,
+      amount: '150 g',
+      category: 'Frisch & Gemüse',
+      storageLocation: 'Kühlschrank',
+      shelfLifeDays: 4,
+      expiresAt: TODAY_ISO,
+      status: 'Kritisch (1-2 Tage)',
+      iconKey: 'spinach',
+      photoVerified: false,
+      addedAt: TODAY_ISO,
+      stock: {
+        sealedCount: 0,
+        openUnits: [{ id: 'o1', fillPercent: 60, openedAt: TODAY_ISO }],
+        shelfLifeAfterOpenDays: 4,
+      },
+    },
+    {
+      id: 'urgent-tofu',
+      name: 'Räuchertofu',
+      quantity: 1,
+      amount: '200 g',
+      category: 'Kühlung (Milch/Fleisch/Tofu)',
+      storageLocation: 'Kühlschrank',
+      shelfLifeDays: 10,
+      expiresAt: TODAY_ISO,
+      status: 'Kritisch (1-2 Tage)',
+      iconKey: 'tofu',
+      photoVerified: false,
+      addedAt: TODAY_ISO,
+    },
+  ];
+
+  const plan = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 5,
+    planBudgetEur: 20,
+    calendarDays: [],
+    inventory: [...urgentItems, ...initial.inventory],
+    offers: initial.offers,
+    preferences: initial.preferences,
+    excludedRules: [],
+    cookedComponents: [],
+    mustIncludePantryIds: ['urgent-spinach', 'urgent-tofu'],
+    todayIso: TODAY_ISO,
+  });
+
+  const remainingUrgent = findUnscheduledUrgentPantryItems(urgentItems, plan.days);
+  assert.equal(
+    remainingUrgent.length,
+    0,
+    `Expected urgent items to be cleared after planning, remaining: ${remainingUrgent.map((i) => i.name).join(', ')}`
+  );
+  assert.deepEqual(plan.mustIncludePantryIds, ['urgent-spinach', 'urgent-tofu']);
+});
+
+test('14-day plan avoids repeating the same dinner/lunch >2x in any 7-day window and respects strict budget', () => {
+  const initial = createInitialState();
+  const plan = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 14,
+    planBudgetEur: 10,
+    goals: {
+      prioritizePantry: true,
+      prioritizeOffersAndFavorites: true,
+      balanceDailyNutrients: true,
+      includeBatchLeftovers: true,
+      strictCheapOffersOnly: true,
+      tightBudgetMode: true,
+      focusBatchMode: false,
+    },
+    calendarDays: [],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: {
+      ...initial.preferences,
+      strictBudgetEnforcement: true,
+    },
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+
+  assert.equal(plan.days.length, 14);
+  assert.ok(
+    plan.estimatedTotalEur <= 10.01,
+    `Expected strict 10 EUR budget to converge, got ${plan.estimatedTotalEur}`
+  );
+
+  // Check 7-day blocks for main slot variety (excluding 0-EUR Batch-Rest)
+  for (const blockStart of [0, 7]) {
+    const counts = new Map<string, number>();
+    for (const day of plan.days.slice(blockStart, blockStart + 7)) {
+      for (const slot of day.slots ?? []) {
+        if (slot.slotId === 'breakfast' || slot.isBatchLeftover || slot.title.includes('Batch-Rest')) {
+          continue;
+        }
+        counts.set(slot.title, (counts.get(slot.title) ?? 0) + 1);
+      }
+    }
+    for (const [title, count] of counts.entries()) {
+      assert.ok(count <= 2, `Recipe "${title}" appeared ${count}x in week starting day ${blockStart + 1}`);
+    }
+  }
+
+  // Balanced 14-day plan should also respect <=2x repeats per 7-day block without excessive repetition
+  const balanced14 = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 14,
+    planBudgetEur: 45,
+    calendarDays: [],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+  for (const blockStart of [0, 7]) {
+    const counts = new Map<string, number>();
+    for (const day of balanced14.days.slice(blockStart, blockStart + 7)) {
+      for (const slot of day.slots ?? []) {
+        if (slot.slotId === 'breakfast' || slot.isBatchLeftover || slot.title.includes('Batch-Rest')) {
+          continue;
+        }
+        counts.set(slot.title, (counts.get(slot.title) ?? 0) + 1);
+      }
+    }
+    for (const [title, count] of counts.entries()) {
+      assert.ok(
+        count <= 2,
+        `Balanced 14-day plan repeated "${title}" ${count}x in week starting day ${blockStart + 1}`
+      );
+    }
+  }
+});
+
+test('skippedBuyKeys, offerOverrides, and reworkMealPlanAfterShoppingUpdate keep totals exact and remove excluded ingredients', () => {
+  const initial = createInitialState();
+  const basePlan = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 5,
+    planBudgetEur: 25,
+    calendarDays: [],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+
+  assert.ok((basePlan.plannedShoppingList?.length ?? 0) > 0, 'Expected non-empty planned shopping list');
+  const firstItem = basePlan.plannedShoppingList![0];
+
+  // Skip once reduces estimatedTotalEur by firstItem.priceEur and removes it from plannedShoppingList
+  const withSkip = refreshMealPlanWithLiveData(
+    {
+      ...basePlan,
+      skippedBuyKeys: [firstItem.key],
+    },
+    {
+      inventory: initial.inventory,
+      offers: initial.offers,
+      preferences: initial.preferences,
+      todayIso: TODAY_ISO,
+    }
+  );
+  const sumAfterSkip = Math.round(
+    (withSkip.plannedShoppingList ?? []).reduce((acc, i) => acc + i.priceEur, 0) * 100
+  ) / 100;
+  assert.equal(withSkip.estimatedTotalEur, sumAfterSkip);
+  assert.ok(!(withSkip.plannedShoppingList ?? []).some((i) => i.key === firstItem.key));
+
+  // Custom offer override updates label, store & total consistently
+  const secondItem = withSkip.plannedShoppingList?.[0];
+  if (secondItem) {
+    const withOverride = refreshMealPlanWithLiveData(
+      {
+        ...withSkip,
+        offerOverrides: {
+          [secondItem.key]: {
+            store: 'Penny',
+            productLabel: `${secondItem.name} Test-Deal`,
+            priceEur: 0.77,
+            isOffer: true,
+          },
+        },
+      },
+      {
+        inventory: initial.inventory,
+        offers: initial.offers,
+        preferences: initial.preferences,
+        todayIso: TODAY_ISO,
+      }
+    );
+    const updatedRow = (withOverride.plannedShoppingList ?? []).find((i) => i.key === secondItem.key);
+    assert.equal(updatedRow?.store, 'Penny');
+    assert.equal(updatedRow?.priceEur, 0.77);
+    const sumAfterOv = Math.round(
+      (withOverride.plannedShoppingList ?? []).reduce((acc, i) => acc + i.priceEur, 0) * 100
+    ) / 100;
+    assert.equal(withOverride.estimatedTotalEur, sumAfterOv);
+  }
+
+  // Rework after permanent exclusion removes the excluded ingredient from the shopping list & recipes
+  const excludedTarget = firstItem.name;
+  const newRule: ExcludedRule = { id: 'ex-test', itemName: excludedTarget, mode: 'never' };
+  const reworked = reworkMealPlanAfterShoppingUpdate({
+    currentPlan: basePlan,
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: {
+      ...initial.preferences,
+      dislikes: excludedTarget,
+    },
+    excludedRules: [newRule],
+    calendarDays: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+
+  assert.ok(
+    !(reworked.plannedShoppingList ?? []).some((i) => matchesWithSynonyms(i.name, excludedTarget)),
+    `Expected reworked shopping list not to require excluded "${excludedTarget}"`
+  );
+  const reworkedSum = Math.round(
+    (reworked.plannedShoppingList ?? []).reduce((acc, i) => acc + i.priceEur, 0) * 100
+  ) / 100;
+  assert.equal(reworked.estimatedTotalEur, reworkedSum);
+});
+
 
 
 

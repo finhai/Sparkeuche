@@ -2658,16 +2658,25 @@ export function calculateShoppingCostSummary(
       : offers;
 
   const cheaperMatches: CheaperOfferMatch[] = [];
+  const prepOfferRe =
+    /\b(?:terrine|5\s*minuten|tütensuppe|fertiggericht|tk-pizza|tiefkühlpizza|lasagne|ravioli|tortellini|brotaufstrich|aufstrich|kartoffelbrei|kartoffelchips|chips|cracker|kekse|pudding|dessert)\b/i;
+  const skipTokens = new Set(['rot', 'rote', 'roter', 'grün', 'grüne', 'gelb', 'gelbe', 'bio', 'frisch', 'frische', 'natur', 'dose', 'glas']);
   for (const entry of openItems) {
     const base = (entry.baseItem || normalizeBaseShoppingItem(entry.item)).toLowerCase();
-    const tokens = base.split(/\s+/).filter((t) => t.length >= 3);
-    if (tokens.length === 0) continue;
+    const allTokens = base.split(/[^a-z0-9äöüß]+/).filter((t) => t.length >= 3);
+    const tokens = allTokens.filter((t) => !skipTokens.has(t));
+    const effectiveTokens = tokens.length > 0 ? tokens : allTokens;
+    if (effectiveTokens.length === 0) continue;
 
     const matching = eligibleOffers
       .filter((o) => {
         if (!Number.isFinite(o.price) || o.price <= 0) return false;
         const prodLow = o.product.toLowerCase();
-        return tokens.every((t) => prodLow.includes(t)) || (base.length >= 4 && prodLow.includes(base));
+        if (!prepOfferRe.test(base) && prepOfferRe.test(prodLow)) return false;
+        return effectiveTokens.every((t) => {
+          const esc = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          return new RegExp(`(?:^|[^a-z0-9äöüß])${esc}`, 'i').test(prodLow);
+        });
       })
       .sort((a, b) => a.price - b.price);
 

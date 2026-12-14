@@ -151,6 +151,24 @@ export function isExclusionActiveOn(rule: ExcludedRule, todayIso = todayIsoStrin
   return true;
 }
 
+function exclusionMatchesHaystack(needleRaw: string, haystack: string): boolean {
+  const needle = needleRaw.trim().toLowerCase();
+  if (needle.length < 2) return false;
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (needle.length <= 4) {
+    if (needle === 'ei') {
+      return /(?:^|[^a-z0-9äöüß])ei(?:er)?(?=$|[^a-z0-9äöüß])/.test(haystack);
+    }
+    if (needle === 'tofu') {
+      return /(?:^|[^a-z0-9äöüß])(?:[a-zäöüß]*tofu)(?=$|[^a-z0-9äöüß])/.test(haystack);
+    }
+    return new RegExp(`(?:^|[^a-z0-9äöüß])${escaped}(?=$|[^a-z0-9äöüß])`).test(haystack);
+  }
+  return new RegExp(`(?:^|[^a-z0-9äöüß]|blatt|spitz|gemüse|räucher|speise|vollkorn|natur)${escaped}`).test(
+    haystack,
+  );
+}
+
 export function findMatchingExclusions(
   texts: string[],
   rules: ExcludedRule[],
@@ -159,10 +177,7 @@ export function findMatchingExclusions(
   const active = rules.filter((r) => isExclusionActiveOn(r, todayIso));
   if (active.length === 0) return [];
   const haystack = texts.join(' ').toLowerCase();
-  return active.filter((rule) => {
-    const needle = rule.itemName.trim().toLowerCase();
-    return needle.length >= 2 && haystack.includes(needle);
-  });
+  return active.filter((rule) => exclusionMatchesHaystack(rule.itemName, haystack));
 }
 
 export function mealMatchesExclusion(

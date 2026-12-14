@@ -72,6 +72,7 @@ import {
   getSlotRecipeAlternatives,
   getStorePlaceMeta,
   matchesWithSynonyms,
+  rankAllOfferCandidatesForIngredient,
   refreshMealPlanWithLiveData,
   sanitizeMealPlan,
 } from '../lib/smartPlanner';
@@ -93,8 +94,11 @@ import type {
   MealPlan,
   MealPlanChatMessage,
   MealPlanDay,
+  MealPlanOfferOverride,
   MealSlotConfig,
   PlannedMealSlot,
+  PlannedShoppingItem,
+  PlannedShoppingRowAction,
   PreferenceSuggestion,
   RecipeCard,
   ScopeMode,
@@ -198,8 +202,16 @@ interface PlannerTabProps {
   pendingActions: Record<string, ShoppingAction>;
   replanNotice: string | null;
   onDismissReplanNotice: () => void;
-  onReplanWeek: () => void;
+  onReplanWeek: (opts?: { mustIncludePantryIds?: string[] }) => void;
   onReplanDay: (dayIndex: number, extraAvoidTitle?: string) => void;
+  onApplyPlannedShoppingUpdates?: (payload: {
+    actions: Record<string, PlannedShoppingRowAction>;
+    favoritesToToggle?: string[];
+    unskipKeys?: string[];
+    offerOverridesPatch?: Record<string, MealPlanOfferOverride | null>;
+    stapleWatchItems?: PlannedShoppingItem[];
+    reworkPlan?: boolean;
+  }) => void;
   onApplyGuidedPlan?: (
     nextPlan: MealPlan,
     options: {
@@ -283,6 +295,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
   onDismissReplanNotice,
   onReplanWeek,
   onReplanDay,
+  onApplyPlannedShoppingUpdates,
   onApplyGuidedPlan,
   onConfirmWeekPlan,
   onRemovePlanShoppingItems,
@@ -350,10 +363,17 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
     mealPlan.pantrySnapshotSignature && mealPlan.pantrySnapshotSignature !== liveInventorySig
   );
   const [dismissedUrgentIds, setDismissedUrgentIds] = useState<Record<string, boolean>>({});
+  const [deselectedUrgentIds, setDeselectedUrgentIds] = useState<Record<string, boolean>>({});
   const unscheduledUrgentItems = useMemo(
-    () => findUnscheduledUrgentPantryItems(inventory, displayMealPlan.days, dismissedUrgentIds, 4),
+    () => findUnscheduledUrgentPantryItems(inventory, displayMealPlan.days, dismissedUrgentIds, 12),
     [inventory, displayMealPlan.days, dismissedUrgentIds]
   );
+  const [stagedPlanActions, setStagedPlanActions] = useState<Record<string, PlannedShoppingRowAction>>({});
+  const [stagedFavorites, setStagedFavorites] = useState<Record<string, string>>({});
+  const [stagedWatchItems, setStagedWatchItems] = useState<Record<string, PlannedShoppingItem>>({});
+  const [stagedOfferOverrides, setStagedOfferOverrides] = useState<Record<string, MealPlanOfferOverride>>({});
+  const [openOtherMenuKey, setOpenOtherMenuKey] = useState<string | null>(null);
+  const [offerPickerKey, setOfferPickerKey] = useState<string | null>(null);
 
   const calendarByDate = useMemo(
     () => new Map(calendarDays.map((d) => [d.dateIso, d])),
@@ -765,7 +785,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
           )}
           <button
             type="button"
-            onClick={onReplanWeek}
+            onClick={() => onReplanWeek()}
             className="h-9 px-3.5 inline-flex items-center gap-2 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs sm:text-sm font-semibold text-[#F5EFF3]"
           >
             <RefreshCw className="w-3.5 h-3.5" />
@@ -1027,53 +1047,129 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
             </Suspense>
           )}
 
-          {(isPlanPantryStale || unscheduledUrgentItems.length > 0) && (
-            <div className="rounded-xl bg-[#241B28] border border-[#E4B45C]/45 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-              <div className="flex items-start gap-2.5 min-w-0">
-                <AlertTriangle className="w-4 h-4 text-[#E4B45C] shrink-0 mt-0.5" />
-                <div className="space-y-0.5">
-                  <p className="font-semibold text-[#F5EFF3]">
-                    {isPlanPantryStale
-                      ? 'Vorräte wurden seit der letzten Plan-Erstellung geändert'
-                      : 'Dringende / offene Vorräte noch nicht im Plan'}
-                  </p>
-                  <p className="text-[#CFC1CB]">
-                    Zutaten-Status wurde live abgeglichen
-                    {unscheduledUrgentItems.length > 0
-                      ? ` · Offen zum Verbrauchen: ${unscheduledUrgentItems.map((i) => i.name).join(', ')}`
-                      : '.'}
-                  </p>
+          {(isPlanPantryStale || unscheduledUrgentItems.length > 0) && (() => {
+            const selectedUrgentIds = unscheduledUrgentItems
+              .filter((item) => !deselectedUrgentIds[item.id])
+              .map((item) => item.id);
+            const allUrgentSelected =
+              unscheduledUrgentItems.length > 0 && selectedUrgentIds.length === unscheduledUrgentItems.length;
+
+            return (
+              <div className="rounded-xl bg-[#241B28] border border-[#E4B45C]/45 px-4 py-3 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <AlertTriangle className="w-4 h-4 text-[#E4B45C] shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <p className="font-semibold text-[#F5EFF3]">
+                        {unscheduledUrgentItems.length > 0
+                          ? `Dringende / offene Vorräte noch nicht im Plan (${unscheduledUrgentItems.length})`
+                          : 'Vorräte wurden seit der letzten Plan-Erstellung geändert'}
+                      </p>
+                      <p className="text-[#CFC1CB]">
+                        {unscheduledUrgentItems.length > 0
+                          ? 'Wähle die Artikel aus, die im nächsten Plan verbindlich verwertet werden sollen — nach dem Neu-Optimieren verschwindet der Hinweis automatisch.'
+                          : 'Zutaten-Status wurde live abgeglichen. Bei Bedarf den Wochenplan mit dem aktuellen Vorrat neu optimieren.'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onReplanWeek(
+                          selectedUrgentIds.length > 0
+                            ? { mustIncludePantryIds: selectedUrgentIds }
+                            : undefined
+                        );
+                        setDismissedUrgentIds({});
+                        setDeselectedUrgentIds({});
+                      }}
+                      className="h-8 px-3 rounded-lg bg-[#E4B45C]/20 border border-[#E4B45C]/50 hover:bg-[#E4B45C]/30 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5 text-[#E4B45C]" />
+                      {selectedUrgentIds.length > 0
+                        ? `Ausgewählte (${selectedUrgentIds.length}) einplanen & optimieren`
+                        : 'Mit aktuellem Vorrat neu optimieren'}
+                    </button>
+                    {unscheduledUrgentItems.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDismissedUrgentIds((prev) => {
+                            const next = { ...prev };
+                            for (const item of unscheduledUrgentItems) {
+                              next[item.id] = true;
+                            }
+                            return next;
+                          });
+                        }}
+                        className="h-8 px-2.5 rounded-lg border border-[#F5EFF3]/12 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                      >
+                        Ausblenden
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={onReplanWeek}
-                  className="h-8 px-3 rounded-lg bg-[#E4B45C]/20 border border-[#E4B45C]/50 hover:bg-[#E4B45C]/30 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5 text-[#E4B45C]" />
-                  Mit aktuellem Vorrat neu optimieren
-                </button>
+
                 {unscheduledUrgentItems.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDismissedUrgentIds((prev) => {
-                        const next = { ...prev };
-                        for (const item of unscheduledUrgentItems) {
-                          next[item.id] = true;
+                  <div className="flex flex-wrap items-center gap-1.5 pl-6">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (allUrgentSelected) {
+                          const next: Record<string, boolean> = {};
+                          for (const item of unscheduledUrgentItems) next[item.id] = true;
+                          setDeselectedUrgentIds(next);
+                        } else {
+                          setDeselectedUrgentIds({});
                         }
-                        return next;
-                      });
-                    }}
-                    className="h-8 px-2.5 rounded-lg border border-[#F5EFF3]/12 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
-                  >
-                    Ausblenden
-                  </button>
+                      }}
+                      className="h-7 px-2 rounded-md border border-[#F5EFF3]/12 bg-[#1D1620] text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                    >
+                      {allUrgentSelected ? 'Alle abwählen' : 'Alle auswählen'}
+                    </button>
+                    {unscheduledUrgentItems.map((item) => {
+                      const isSelected = !deselectedUrgentIds[item.id];
+                      const isCritical = item.status === 'Kritisch (1-2 Tage)';
+                      const isOpen = (item.stock?.openUnits?.length ?? 0) > 0;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() =>
+                            setDeselectedUrgentIds((prev) => ({
+                              ...prev,
+                              [item.id]: isSelected,
+                            }))
+                          }
+                          className={`h-7 px-2.5 rounded-md border text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                            isSelected
+                              ? 'bg-[#6D214F]/45 border-[#E4B45C]/65 text-[#F5EFF3]'
+                              : 'bg-[#1D1620] border-[#F5EFF3]/10 text-[#A896A3] hover:text-[#CFC1CB]'
+                          }`}
+                        >
+                          <span
+                            className={`w-3.5 h-3.5 rounded inline-flex items-center justify-center border ${
+                              isSelected
+                                ? 'bg-[#E4B45C] border-[#E4B45C] text-[#140F17]'
+                                : 'border-[#F5EFF3]/25'
+                            }`}
+                          >
+                            {isSelected && <Check className="w-2.5 h-2.5" />}
+                          </span>
+                          <span>{item.name}</span>
+                          <span className="text-[10px] text-[#E4B45C]">
+                            {isCritical ? 'kritisch' : isOpen ? 'offen' : 'bald'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {displayMealPlan.reviewStatus === 'draft' && onConfirmWeekPlan && displayMealPlan.days.length > 0 && (
             <div className="rounded-xl bg-[#241B28] border border-[#C94B82]/45 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -1328,6 +1424,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
 
           {(() => {
             const plannedItems = displayMealPlan.plannedShoppingList ?? [];
+            const skippedKeys = displayMealPlan.skippedBuyKeys ?? [];
             const isItemListed = (name: string, productLabel?: string) =>
               shoppingList.some(
                 (s) =>
@@ -1336,15 +1433,88 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                     matchesWithSynonyms(name, s.baseItem) ||
                     (productLabel ? matchesWithSynonyms(productLabel, s.item) : false))
               );
+            const isItemFavorite = (name: string) =>
+              (preferences?.preferredFoods ?? []).some((f) => matchesWithSynonyms(f, name)) ||
+              stapleRules.some((r) => r.liked && matchesWithSynonyms(r.name, name));
+
             const fallbackStore = storeOptions[0] ?? 'Beliebig';
+            const stagedActionEntries = Object.entries(stagedPlanActions);
+            const stagedAddCount = stagedActionEntries.filter(([, a]) => a === 'add').length;
+            const stagedSkipCount = stagedActionEntries.filter(([, a]) => a === 'skip_once').length;
+            const stagedExcludeCount = stagedActionEntries.filter(([, a]) => a === 'exclude_always').length;
+            const stagedSnoozeCount = stagedActionEntries.filter(([, a]) => a === 'snooze').length;
+            const stagedHaveCount = stagedActionEntries.filter(([, a]) => a === 'have').length;
+            const stagedFavNames = Object.values(stagedFavorites);
+            const stagedWatchList = Object.values(stagedWatchItems);
+            const stagedOfferCount = Object.keys(stagedOfferOverrides).length;
+            const hasStagedUpdates =
+              stagedActionEntries.length > 0 ||
+              stagedFavNames.length > 0 ||
+              stagedWatchList.length > 0 ||
+              stagedOfferCount > 0;
+            const needsPlanRework = stagedExcludeCount > 0 || stagedSnoozeCount > 0 || stagedHaveCount > 0;
+
+            const toggleRowAction = (key: string, action: PlannedShoppingRowAction) => {
+              setStagedPlanActions((prev) => {
+                if (prev[key] === action) {
+                  const next = { ...prev };
+                  delete next[key];
+                  return next;
+                }
+                return { ...prev, [key]: action };
+              });
+              setOpenOtherMenuKey(null);
+            };
+
+            const applyStagedUpdates = () => {
+              if (!hasStagedUpdates) return;
+              if (onApplyPlannedShoppingUpdates) {
+                onApplyPlannedShoppingUpdates({
+                  actions: stagedPlanActions,
+                  favoritesToToggle: stagedFavNames,
+                  offerOverridesPatch: stagedOfferCount > 0 ? stagedOfferOverrides : undefined,
+                  stapleWatchItems: stagedWatchList,
+                  reworkPlan: needsPlanRework,
+                });
+              } else {
+                for (const [key, act] of stagedActionEntries) {
+                  const item = plannedItems.find((i) => i.key === key);
+                  if (!item) continue;
+                  if (act === 'add') {
+                    onAddShoppingItem(item.productLabel || item.name, item.store || fallbackStore, {
+                      offerStore: item.isOffer ? item.store : undefined,
+                      offerPrice: item.priceEur,
+                      note: `Wochenplan (${item.usedInMeals.join(', ')})`,
+                    });
+                  } else if (act === 'exclude_always' && onAddExclusion) {
+                    onAddExclusion({ itemName: item.name, mode: 'never' });
+                  }
+                }
+              }
+              setStagedPlanActions({});
+              setStagedFavorites({});
+              setStagedWatchItems({});
+              setStagedOfferOverrides({});
+              setOpenOtherMenuKey(null);
+              setOfferPickerKey(null);
+            };
+
+            const clearStagedUpdates = () => {
+              setStagedPlanActions({});
+              setStagedFavorites({});
+              setStagedWatchItems({});
+              setStagedOfferOverrides({});
+              setOpenOtherMenuKey(null);
+              setOfferPickerKey(null);
+            };
+
             return (
               <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-sm font-semibold text-[#F5EFF3]">
-                        Geplante Einkaufsliste ({plannedItems.length}{' '}
-                        {plannedItems.length === 1 ? 'Artikel' : 'Artikel'})
+                        Geplante Einkaufsliste ({plannedItems.length} Artikel)
                       </h2>
                       <span className="text-xs font-semibold text-[#6EC494] tabular-nums">
                         {formatEur(displayMealPlan.estimatedTotalEur)}
@@ -1354,94 +1524,380 @@ export const PlannerTab: React.FC<PlannerTabProps> = ({
                       </span>
                     </div>
                     <p className="text-xs text-[#A896A3] mt-0.5">
-                      Enthält nur fehlende Einkäufe — vorhandene Artikel aus deinem Vorrat zählen mit 0,00 € nicht ins Budget.
+                      Wähle je Zutat: zur Liste hinzufügen, diesmal oder dauerhaft ausschließen (Plan wird neu berechnet), als Favorit merken oder unter Sonstiges anpassen.
                     </p>
                   </div>
-                  {plannedItems.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        for (const entry of plannedItems) {
-                          onAddShoppingItem(entry.productLabel || entry.name, entry.store || fallbackStore, {
-                            offerStore: entry.isOffer ? entry.store : undefined,
-                            offerPrice: entry.priceEur,
-                            note: `Wochenplan (${entry.usedInMeals.join(', ')})`,
-                          });
-                        }
-                        markDayAdded('all-week');
-                      }}
-                      className="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#241B28] border border-[#6EC494]/40 hover:bg-[#6EC494]/15 text-xs font-semibold text-[#6EC494] cursor-pointer"
-                    >
-                      <ShoppingCart className="w-3.5 h-3.5" />
-                      {addedDayKeys['all-week'] ? 'Auf Einkaufsliste ✓' : 'Plan-Einkaufsliste übernehmen'}
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {hasStagedUpdates && (
+                      <button
+                        type="button"
+                        onClick={applyStagedUpdates}
+                        className="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#6D214F] hover:bg-[#822B60] border border-[#C94B82]/60 text-xs font-semibold text-[#F5EFF3] cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                        {needsPlanRework
+                          ? 'Liste aktualisieren & Plan neu berechnen'
+                          : 'Einkaufsliste aktualisieren'}
+                      </button>
+                    )}
+                    {plannedItems.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          for (const entry of plannedItems) {
+                            const staged = stagedPlanActions[entry.key];
+                            if (staged === 'skip_once' || staged === 'exclude_always' || staged === 'snooze' || staged === 'have') {
+                              continue;
+                            }
+                            const ov = stagedOfferOverrides[entry.key];
+                            onAddShoppingItem(ov?.productLabel || entry.productLabel || entry.name, ov?.store || entry.store || fallbackStore, {
+                              offerStore: (ov ? ov.isOffer : entry.isOffer) ? (ov?.store || entry.store) : undefined,
+                              offerPrice: ov?.priceEur ?? entry.priceEur,
+                              note: `Wochenplan (${entry.usedInMeals.join(', ')})`,
+                            });
+                          }
+                          markDayAdded('all-week');
+                        }}
+                        className="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#241B28] border border-[#6EC494]/40 hover:bg-[#6EC494]/15 text-xs font-semibold text-[#6EC494] cursor-pointer"
+                      >
+                        <ShoppingCart className="w-3.5 h-3.5" />
+                        {addedDayKeys['all-week'] ? 'Auf Einkaufsliste ✓' : 'Plan-Einkaufsliste übernehmen'}
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                {hasStagedUpdates && (
+                  <div className="rounded-lg bg-[#241B28] border border-[#C94B82]/45 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="text-[#F5EFF3] space-x-2">
+                      <span className="font-semibold">Vorgemerkt:</span>
+                      {stagedAddCount > 0 && <span className="text-[#6EC494]">{stagedAddCount}× Liste</span>}
+                      {stagedSkipCount > 0 && <span className="text-[#E4B45C]">{stagedSkipCount}× diesmal überspringen</span>}
+                      {stagedExcludeCount > 0 && <span className="text-[#E66A6A]">{stagedExcludeCount}× dauerhaft ausschließen (Plan-Neuberechnung)</span>}
+                      {stagedSnoozeCount > 0 && <span className="text-[#E4B45C]">{stagedSnoozeCount}× pausieren (Plan-Neuberechnung)</span>}
+                      {stagedHaveCount > 0 && <span className="text-[#6EC494]">{stagedHaveCount}× in Vorrat</span>}
+                      {stagedFavNames.length > 0 && <span className="text-[#DE6B9C]">{stagedFavNames.length}× Favorit</span>}
+                      {stagedWatchList.length > 0 && <span className="text-[#CFC1CB]">{stagedWatchList.length}× Wache</span>}
+                      {stagedOfferCount > 0 && <span className="text-[#6EC494]">{stagedOfferCount}× Angebot gewechselt</span>}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={applyStagedUpdates}
+                        className="h-7 px-2.5 rounded-md bg-[#6D214F] hover:bg-[#822B60] text-[11px] font-semibold text-[#F5EFF3] cursor-pointer"
+                      >
+                        {needsPlanRework ? 'Aktualisieren & Plan neu berechnen' : 'Änderungen übernehmen'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={clearStagedUpdates}
+                        className="h-7 px-2 rounded-md border border-[#F5EFF3]/15 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                      >
+                        Zurücksetzen
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {plannedItems.length === 0 ? (
                   <p className="text-xs text-[#6EC494] bg-[#6EC494]/10 border border-[#6EC494]/25 rounded-lg px-3 py-2">
-                    ✓ Alle eingeplanten Gerichte sind komplett durch deinen aktuellen Vorrat abgedeckt (0,00 € Einkauf).
+                    ✓ Alle eingeplanten Gerichte sind komplett durch deinen aktuellen Vorrat oder übersprungene Artikel abgedeckt (0,00 € Einkauf).
                   </p>
                 ) : (
                   <ul className="divide-y divide-[#F5EFF3]/[0.07] border-t border-[#F5EFF3]/[0.08]">
                     {plannedItems.map((entry) => {
                       const alreadyListed = isItemListed(entry.name, entry.productLabel);
+                      const stagedAct = stagedPlanActions[entry.key];
+                      const activeOverride = stagedOfferOverrides[entry.key];
+                      const effectiveProduct = activeOverride?.productLabel || entry.productLabel || entry.name;
+                      const effectiveStore = activeOverride?.store || entry.store;
+                      const effectivePrice = activeOverride?.priceEur ?? entry.priceEur;
+                      const effectiveIsOffer = activeOverride ? activeOverride.isOffer : entry.isOffer;
+                      const baseFav = isItemFavorite(entry.name);
+                      const effectiveFav = stagedFavorites[entry.key] ? !baseFav : baseFav;
+                      const isOtherOpen = openOtherMenuKey === entry.key;
+                      const isOfferPickerOpen = offerPickerKey === entry.key;
+                      const rankedCandidates = isOfferPickerOpen
+                        ? rankAllOfferCandidatesForIngredient(
+                            entry.name,
+                            offers,
+                            preferences?.storePlaces,
+                            selectedStores,
+                            todayIso,
+                            preferences?.offersStaleAfterDays ?? 7
+                          ).slice(0, 6)
+                        : [];
+
                       return (
-                        <li
-                          key={entry.key}
-                          className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums"
-                        >
-                          <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                            <span className="font-medium text-[#F5EFF3]">
-                              {(entry.quantity ?? 1) > 1 ? `${entry.quantity}× ` : ''}
-                              {entry.productLabel || entry.name}
-                            </span>
-                            {entry.productLabel &&
-                              !entry.productLabel.toLowerCase().includes(entry.name.toLowerCase()) && (
-                                <span className="text-[#A896A3]">({entry.name})</span>
+                        <li key={entry.key} className="py-2.5 space-y-2 text-xs tabular-nums">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <span
+                                className={`font-medium ${
+                                  stagedAct === 'exclude_always' || stagedAct === 'snooze'
+                                    ? 'line-through text-[#E66A6A]'
+                                    : stagedAct === 'skip_once'
+                                      ? 'line-through text-[#A896A3]'
+                                      : 'text-[#F5EFF3]'
+                                }`}
+                              >
+                                {(entry.quantity ?? 1) > 1 ? `${entry.quantity}× ` : ''}
+                                {effectiveProduct}
+                              </span>
+                              {effectiveProduct.toLowerCase() !== entry.name.toLowerCase() &&
+                                !effectiveProduct.toLowerCase().includes(entry.name.toLowerCase()) && (
+                                  <span className="text-[#A896A3]">({entry.name})</span>
+                                )}
+                              <span className="text-[#CFC1CB]">· {effectiveStore}</span>
+                              {effectiveIsOffer && (
+                                <span className="text-[11px] text-[#6EC494] font-medium">Angebot</span>
                               )}
-                            <span className="text-[#CFC1CB]">· {entry.store}</span>
-                            {entry.isOffer && (
-                              <span className="text-[11px] text-[#6EC494] font-medium">Angebot</span>
-                            )}
-                            <span className="text-[11px] text-[#A896A3]">
-                              · für {entry.usedInMeals.join(', ')}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <span className="font-semibold text-[#F5EFF3]">
-                              {formatEur(entry.priceEur)}
-                            </span>
-                            <button
-                              type="button"
-                              disabled={alreadyListed}
-                              onClick={() => {
-                                onAddShoppingItem(
-                                  entry.productLabel || entry.name,
-                                  entry.store || fallbackStore,
-                                  {
-                                    offerStore: entry.isOffer ? entry.store : undefined,
-                                    offerPrice: entry.priceEur,
-                                    note: `Wochenplan (${entry.usedInMeals.join(', ')})`,
+                              <span className="text-[11px] text-[#A896A3]">
+                                · für {entry.usedInMeals.join(', ')}
+                              </span>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              <span className="font-semibold text-[#F5EFF3] mr-1">
+                                {stagedAct === 'skip_once' || stagedAct === 'have'
+                                  ? '0,00 €'
+                                  : formatEur(effectivePrice)}
+                              </span>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (onApplyPlannedShoppingUpdates) {
+                                    toggleRowAction(entry.key, 'add');
+                                  } else {
+                                    onAddShoppingItem(effectiveProduct, effectiveStore || fallbackStore, {
+                                      offerStore: effectiveIsOffer ? effectiveStore : undefined,
+                                      offerPrice: effectivePrice,
+                                      note: `Wochenplan (${entry.usedInMeals.join(', ')})`,
+                                    });
+                                    markDayAdded(`plan-item-${entry.key}`);
                                   }
-                                );
-                                markDayAdded(`plan-item-${entry.key}`);
-                              }}
-                              className={`h-7 px-2 rounded-md border text-[11px] font-medium ${
-                                alreadyListed || addedDayKeys[`plan-item-${entry.key}`]
-                                  ? 'bg-[#18121B] border-[#6EC494]/35 text-[#6EC494]'
-                                  : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#6EC494]/60 text-[#CFC1CB] hover:text-[#6EC494] cursor-pointer'
-                              }`}
-                            >
-                              {alreadyListed || addedDayKeys[`plan-item-${entry.key}`]
-                                ? 'Auf Liste ✓'
-                                : '+ Liste'}
-                            </button>
+                                }}
+                                disabled={alreadyListed && !stagedAct}
+                                className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 ${
+                                  stagedAct === 'add'
+                                    ? 'bg-[#6EC494]/20 border-[#6EC494]/60 text-[#6EC494] cursor-pointer'
+                                    : alreadyListed || addedDayKeys[`plan-item-${entry.key}`]
+                                      ? 'bg-[#18121B] border-[#6EC494]/35 text-[#6EC494]'
+                                      : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#6EC494]/60 text-[#CFC1CB] hover:text-[#6EC494] cursor-pointer'
+                                }`}
+                              >
+                                {stagedAct === 'add'
+                                  ? 'Für Liste ✓'
+                                  : alreadyListed || addedDayKeys[`plan-item-${entry.key}`]
+                                    ? 'Auf Liste ✓'
+                                    : '+ Liste'}
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => toggleRowAction(entry.key, 'skip_once')}
+                                title="Für diesen Einkauf überspringen (nicht aus zukünftigen Plänen verbannen)"
+                                className={`h-7 px-2 rounded-md border text-[11px] font-medium cursor-pointer ${
+                                  stagedAct === 'skip_once'
+                                    ? 'bg-[#E4B45C]/20 border-[#E4B45C]/65 text-[#F5D99B]'
+                                    : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#E4B45C]/50 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                                }`}
+                              >
+                                Diesmal überspr.
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => toggleRowAction(entry.key, 'exclude_always')}
+                                title="Mag ich nicht — dauerhaft ausschließen & Plan ohne diese Zutat neu berechnen"
+                                className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                                  stagedAct === 'exclude_always'
+                                    ? 'bg-[#E66A6A]/20 border-[#E66A6A]/65 text-[#F7B2B2]'
+                                    : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#E66A6A]/55 text-[#CFC1CB] hover:text-[#E66A6A]'
+                                }`}
+                              >
+                                <Ban className="w-3 h-3" />
+                                <span>Immer ausschl.</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                aria-pressed={effectiveFav}
+                                title={effectiveFav ? 'Favorit entfernen' : 'Als Favorit markieren'}
+                                onClick={() => {
+                                  setStagedFavorites((prev) => {
+                                    if (prev[entry.key]) {
+                                      const next = { ...prev };
+                                      delete next[entry.key];
+                                      return next;
+                                    }
+                                    return { ...prev, [entry.key]: entry.name };
+                                  });
+                                }}
+                                className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                                  effectiveFav
+                                    ? 'bg-[#6D214F]/45 border-[#DE6B9C]/70 text-[#DE6B9C]'
+                                    : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#DE6B9C]/55 text-[#CFC1CB] hover:text-[#DE6B9C]'
+                                }`}
+                              >
+                                <Heart className={`w-3 h-3 ${effectiveFav ? 'fill-current' : ''}`} />
+                                <span className="hidden sm:inline">Favorit</span>
+                              </button>
+
+                              <div className="relative">
+                                <button
+                                  type="button"
+                                  aria-expanded={isOtherOpen}
+                                  onClick={() => {
+                                    setOpenOtherMenuKey(isOtherOpen ? null : entry.key);
+                                    if (offerPickerKey && offerPickerKey !== entry.key) setOfferPickerKey(null);
+                                  }}
+                                  className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                                    stagedAct === 'have' ||
+                                    stagedAct === 'snooze' ||
+                                    stagedWatchItems[entry.key] ||
+                                    activeOverride
+                                      ? 'bg-[#6D214F]/35 border-[#C94B82]/60 text-[#F5EFF3]'
+                                      : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#F5EFF3]/30 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                                  }`}
+                                >
+                                  <span>Sonstiges</span>
+                                  <ChevronDown className="w-3 h-3" />
+                                </button>
+
+                                {isOtherOpen && (
+                                  <div className="absolute right-0 mt-1 w-56 rounded-lg bg-[#18121B] border border-[#F5EFF3]/15 shadow-xl z-30 py-1 text-left">
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleRowAction(entry.key, 'have')}
+                                      className="w-full px-3 py-1.5 text-[11px] text-[#CFC1CB] hover:bg-[#241B28] hover:text-[#6EC494] flex items-center justify-between cursor-pointer"
+                                    >
+                                      <span>Habe ich schon → Vorrat</span>
+                                      {stagedAct === 'have' && <Check className="w-3 h-3 text-[#6EC494]" />}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleRowAction(entry.key, 'snooze')}
+                                      className="w-full px-3 py-1.5 text-[11px] text-[#CFC1CB] hover:bg-[#241B28] hover:text-[#E4B45C] flex items-center justify-between cursor-pointer"
+                                    >
+                                      <span>Für diesen Plan pausieren</span>
+                                      {stagedAct === 'snooze' && <Check className="w-3 h-3 text-[#E4B45C]" />}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setStagedWatchItems((prev) => {
+                                          if (prev[entry.key]) {
+                                            const next = { ...prev };
+                                            delete next[entry.key];
+                                            return next;
+                                          }
+                                          return { ...prev, [entry.key]: entry };
+                                        });
+                                        setOpenOtherMenuKey(null);
+                                      }}
+                                      className="w-full px-3 py-1.5 text-[11px] text-[#CFC1CB] hover:bg-[#241B28] hover:text-[#DE6B9C] flex items-center justify-between cursor-pointer"
+                                    >
+                                      <span>Als Vorrats-Wache merken</span>
+                                      {stagedWatchItems[entry.key] && <Check className="w-3 h-3 text-[#DE6B9C]" />}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOfferPickerKey(isOfferPickerOpen ? null : entry.key);
+                                        setOpenOtherMenuKey(null);
+                                      }}
+                                      className="w-full px-3 py-1.5 text-[11px] text-[#CFC1CB] hover:bg-[#241B28] hover:text-[#F5EFF3] flex items-center justify-between cursor-pointer"
+                                    >
+                                      <span>Anderes Angebot wählen</span>
+                                      <ArrowRightLeft className="w-3 h-3 text-[#6EC494]" />
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
                           </div>
+
+                          {isOfferPickerOpen && (
+                            <div className="rounded-lg bg-[#140F17] border border-[#F5EFF3]/12 p-2.5 space-y-1.5">
+                              <div className="flex items-center justify-between text-[11px]">
+                                <span className="font-semibold text-[#F5EFF3]">
+                                  Passende Angebote für „{entry.name}“
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setOfferPickerKey(null)}
+                                  className="text-[#A896A3] hover:text-[#F5EFF3] cursor-pointer"
+                                >
+                                  Schließen
+                                </button>
+                              </div>
+                              {rankedCandidates.length === 0 ? (
+                                <p className="text-[11px] text-[#A896A3]">
+                                  Aktuell keine weiteren passenden Prospekt-Angebote gefunden.
+                                </p>
+                              ) : (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {rankedCandidates.map((cand) => {
+                                    const chosen =
+                                      effectiveStore === cand.offer.store &&
+                                      effectiveProduct === cand.offer.product;
+                                    return (
+                                      <button
+                                        key={cand.offer.id}
+                                        type="button"
+                                        onClick={() => {
+                                          setStagedOfferOverrides((prev) => ({
+                                            ...prev,
+                                            [entry.key]: {
+                                              store: cand.offer.store,
+                                              productLabel: cand.offer.product,
+                                              priceEur: cand.offer.price,
+                                              isOffer: true,
+                                            },
+                                          }));
+                                          setOfferPickerKey(null);
+                                        }}
+                                        className={`px-2.5 py-1 rounded-md border text-[11px] cursor-pointer ${
+                                          chosen
+                                            ? 'bg-[#6EC494]/20 border-[#6EC494]/60 text-[#6EC494]'
+                                            : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB] hover:border-[#6EC494]/50'
+                                        }`}
+                                      >
+                                        {cand.offer.product} · {cand.offer.store} ({formatEur(cand.offer.price)})
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </li>
                       );
                     })}
                   </ul>
+                )}
+
+                {skippedKeys.length > 0 && onApplyPlannedShoppingUpdates && (
+                  <div className="pt-2 border-t border-[#F5EFF3]/[0.08] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#A896A3]">
+                    <span>
+                      {skippedKeys.length} Artikel für diesen Plan übersprungen (mit 0,00 € berücksichtigt).
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onApplyPlannedShoppingUpdates({
+                          actions: {},
+                          unskipKeys: skippedKeys,
+                          reworkPlan: false,
+                        })
+                      }
+                      className="text-[#DE6B9C] hover:underline cursor-pointer"
+                    >
+                      Übersprungene wieder einblenden
+                    </button>
+                  </div>
                 )}
               </div>
             );

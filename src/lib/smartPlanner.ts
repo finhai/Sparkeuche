@@ -30,6 +30,7 @@ import type {
   MealIngredientDetail,
   MealPlan,
   MealPlanDay,
+  MealPlanOfferOverride,
   MealSlotConfig,
   MealSlotIconKey,
   MealSlotType,
@@ -162,21 +163,28 @@ export function getStorePlaceMeta(
 }
 
 const INGREDIENT_SYNONYM_GROUPS: Array<[RegExp, string[]]> = [
-  [/hafermilch|haferdrink/i, ['hafermilch', 'haferdrink', 'oatly']],
-  [/vollmilch|fettarme\s*milch|h-milch|laktosefreie\s*milch/i, ['vollmilch', 'fettarme milch', 'h-milch', 'laktosefreie milch', 'milch']],
-  [/\bpasta\b|\bspaghetti\b|\bpenne\b|\bnudeln?\b/i, ['pasta', 'spaghetti', 'penne', 'fusilli', 'tagliatelle']],
+  [/hafermilch|haferdrink|\boatly\b/i, ['hafermilch', 'haferdrink', 'oatly']],
+  [/vollmilch|fettarme\s*milch|h-milch|laktosefreie\s*milch/i, ['vollmilch', 'fettarme milch', 'h-milch', 'laktosefreie milch']],
+  [/\bpasta\b|\bspaghetti\b|\bpenne\b|\bfusilli\b|\btagliatelle\b|\bnudeln?\b/i, ['pasta', 'spaghetti', 'penne', 'fusilli', 'tagliatelle']],
   [/passierte\s+tomaten|passata/i, ['passierte tomaten', 'passata']],
+  [/dosentomaten|stückige\s+tomaten|geschälte\s+tomaten|gehackte\s+tomaten/i, ['dosentomaten', 'stückige tomaten', 'geschälte tomaten', 'gehackte tomaten']],
   [/speisequark|quark|skyr/i, ['speisequark', 'quark', 'skyr']],
   [/\bavocado\b/i, ['avocado', 'hass-avocado', 'avocados']],
   [/romana|salatherz|römersalat/i, ['romana', 'salatherz', 'romana-salatherz', 'römersalat']],
-  [/champignon|pilz/i, ['champignon', 'champignons', 'braune champignons', 'pilze', 'shiitake']],
-  [/gourmetschinken|kochschinken|rohschinken|prosciutto|schinken/i, ['gourmetschinken', 'kochschinken', 'rohschinken', 'prosciutto', 'schinken', 'serrano']],
+  [/champignon|pilze?/i, ['champignon', 'champignons', 'braune champignons', 'pilze', 'shiitake']],
+  [/gourmetschinken|kochschinken|rohschinken|prosciutto|serrano|schinken/i, ['gourmetschinken', 'kochschinken', 'rohschinken', 'prosciutto', 'schinken', 'serrano']],
   [/parmesan|grana\s*padano|pecorino/i, ['parmesan', 'grana padano', 'pecorino', 'hartkäse']],
   [/mozzarella|burrata/i, ['mozzarella', 'burrata']],
   [/feta|hirtenkäse|schafskäse/i, ['feta', 'hirtenkäse', 'schafskäse']],
   [/gouda|bergkäse|emmentaler|cheddar|schnittkäse/i, ['gouda', 'bergkäse', 'emmentaler', 'cheddar', 'schnittkäse']],
-  [/babyspinat|spinat/i, ['babyspinat', 'spinat']],
-  [/bauernbrot|sauerteig|toast|ciabatta|baguette/i, ['bauernbrot', 'sauerteig', 'toast', 'ciabatta', 'baguette', 'vollkorntoast']],
+  [/frischkäse|ricotta/i, ['frischkäse', 'frischkäsezubereitung', 'ricotta']],
+  [/babyspinat|\bspinat\b|blattspinat/i, ['babyspinat', 'blattspinat', 'spinat']],
+  [/spitzpaprika|gemüsepaprika|\bpaprika\b(?!pulver)/i, ['spitzpaprika', 'gemüsepaprika', 'paprika']],
+  [/\btofu\b|räuchertofu|seidentofu/i, ['tofu', 'räuchertofu', 'seidentofu']],
+  [/\blinsen\b|rote\s+linsen|berglinsen|tellerlinsen/i, ['rote linsen', 'linsen', 'berglinsen', 'tellerlinsen']],
+  [/karotten?|möhren?/i, ['karotte', 'karotten', 'möhre', 'möhren']],
+  [/freilandeier|\beier\b|\bei\b/i, ['freilandeier', 'bio-eier', 'eier']],
+  [/bauernbrot|vollkornbrot|sauerteig|toastbrot|\btoast\b|ciabatta|baguette/i, ['bauernbrot', 'vollkornbrot', 'sauerteig', 'toastbrot', 'toast', 'ciabatta', 'baguette', 'vollkorntoast']],
   [/toilettenpapier|klopapier|\btp\b/i, ['toilettenpapier', 'klopapier']],
   [/shampoo|haarwäsche/i, ['shampoo', 'haarshampoo', 'koffein-shampoo']],
   [/haarspülung|conditioner|spülung/i, ['haarspülung', 'conditioner', 'spülung']],
@@ -188,8 +196,271 @@ const INGREDIENT_SYNONYM_GROUPS: Array<[RegExp, string[]]> = [
   [/küchenrolle|küchentücher|zewa/i, ['küchenrolle', 'küchentücher', 'zewa']],
   [/müllbeutel|mülltüten/i, ['müllbeutel', 'mülltüten', 'abfallbeutel']],
   [/zahnpasta|zahncreme/i, ['zahnpasta', 'zahncreme']],
-  [/deo|deodorant/i, ['deo', 'deodorant', 'anti-transpirant']],
+  [/\bdeo\b|deodorant/i, ['deo', 'deodorant', 'anti-transpirant']],
+  [/nutella|nuss[-\s]?nougat[-\s]?creme|nougatcreme/i, ['nutella', 'nuss-nougat-creme', 'nougatcreme']],
 ];
+
+const NON_DISCRIMINATIVE_FOOD_WORDS = new Set([
+  'rot',
+  'rote',
+  'roter',
+  'rotes',
+  'roten',
+  'grün',
+  'grüne',
+  'grüner',
+  'grünes',
+  'grünen',
+  'gelb',
+  'gelbe',
+  'gelber',
+  'gelbes',
+  'gelben',
+  'weiß',
+  'weiße',
+  'weißer',
+  'weißes',
+  'weißen',
+  'braun',
+  'braune',
+  'brauner',
+  'braunes',
+  'braunen',
+  'schwarz',
+  'schwarze',
+  'schwarzer',
+  'schwarzes',
+  'schwarzen',
+  'bio',
+  'öko',
+  'vegan',
+  'vegane',
+  'veganer',
+  'veganes',
+  'veggie',
+  'vegetarisch',
+  'vegetarische',
+  'laktosefrei',
+  'lactosefrei',
+  'glutenfrei',
+  'zuckerfrei',
+  'frisch',
+  'frische',
+  'frischer',
+  'frisches',
+  'frischen',
+  'jung',
+  'junge',
+  'mild',
+  'milde',
+  'scharf',
+  'scharfe',
+  'fein',
+  'feine',
+  'klassik',
+  'classic',
+  'original',
+  'natur',
+  'pur',
+  'reine',
+  'reiner',
+  'extra',
+  'klein',
+  'kleine',
+  'groß',
+  'große',
+  'mittel',
+  'herzhaft',
+  'cremig',
+  'cremige',
+  'würzig',
+  'würzige',
+  'knusprig',
+  'knusprige',
+  'kross',
+  'krosse',
+  'saftig',
+  'saftige',
+  'bunt',
+  'bunte',
+  'vorgekocht',
+  'gekocht',
+  'gebraten',
+  'geröstet',
+  'gerieben',
+  'gehackt',
+  'tiefgekühlt',
+  'magerstufe',
+  'fettarm',
+  'vollfett',
+  'halb',
+  'ganz',
+  'dose',
+  'glas',
+  'tube',
+  'becher',
+  'beutel',
+  'packung',
+  'pack',
+  'pck',
+  'stück',
+  'stk',
+  'scheibe',
+  'scheiben',
+  'bund',
+  'zehe',
+  'zehen',
+  'flasche',
+  'karton',
+  'mit',
+  'und',
+  'oder',
+  'aus',
+  'für',
+  'nach',
+  'art',
+  'ohne',
+  'von',
+  'vom',
+  'der',
+  'die',
+  'das',
+  'king',
+  'kings',
+  'crown',
+  'nur',
+  'gut',
+  'günstig',
+  'beste',
+  'wahl',
+  'golden',
+  'alnatura',
+  'san',
+  'fabio',
+  'exquisa',
+  'philadelphia',
+  'kikkoman',
+  'maggi',
+  'knorr',
+  'hengstenberg',
+  'barilla',
+  'müller',
+  'drei',
+  'eichen',
+  'brunch',
+  'aroy',
+]);
+
+const PREPARED_CONVENIENCE_FOOD_RE =
+  /\b(?:terrine|5\s*minuten|minuten[-\s]?terrine|tütensuppe|fertiggericht|fertigmenü|mikrowellengericht|tiefkühlpizza|tk-pizza|pizza|flammkuchen|lasagne|ravioli|tortellini|tortelloni|gnocchi|brotaufstrich|aufstrich|kartoffelbrei|püree|eintopf|suppe|maggi|knorr|miracoli|cup\s*noodles|nudelsnack|bechersnack|kartoffelchips|chips|cracker|keks|kekse|schokoriegel|riegel|pudding|dessert|milchreis)\b/i;
+
+function escapeFoodRegex(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function stripBrandsAndParens(raw: string): string {
+  let out = (raw || '').replace(/\(.*?\)/g, ' ');
+  for (const brand of detectKnownBrands(out)) {
+    out = out.replace(new RegExp(`\\b${escapeFoodRegex(brand)}\\b`, 'gi'), ' ');
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+function stemGermanFoodToken(tok: string): string {
+  if (tok.length <= 3) {
+    return tok === 'eier' ? 'ei' : tok;
+  }
+  if (tok === 'eier') return 'ei';
+  if (tok === 'pilze') return 'pilz';
+  if (tok === 'linsen') return 'linse';
+  if (tok === 'karotten') return 'karotte';
+  if (tok === 'möhren') return 'möhre';
+  if (tok === 'tomaten') return 'tomate';
+  if (tok === 'kartoffeln') return 'kartoffel';
+  if (tok === 'zwiebeln') return 'zwiebel';
+  if (tok === 'nudeln') return 'nudel';
+  if (tok === 'bohnen') return 'bohne';
+  if (tok === 'erbsen') return 'erbse';
+  if (tok === 'avocados') return 'avocado';
+  if (tok === 'beeren') return 'beere';
+  if (tok === 'flocken') return 'flocke';
+  if (tok === 'scheiben') return 'scheibe';
+  if (tok === 'zehen') return 'zehe';
+  return tok;
+}
+
+function tokenizeFoodWords(text: string): string[] {
+  return text
+    .toLowerCase()
+    .split(/[^a-z0-9äöüß]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2);
+}
+
+function extractCoreFoodTokens(raw: string): string[] {
+  const stripped = stripBrandsAndParens(raw).toLowerCase();
+  const tokens = tokenizeFoodWords(stripped);
+  return Array.from(new Set(tokens.filter((t) => !NON_DISCRIMINATIVE_FOOD_WORDS.has(t))));
+}
+
+function tokenMatchesCandWords(
+  tok: string,
+  candWords: string[],
+  targetLow: string,
+  candLow: string
+): boolean {
+  const stemTok = stemGermanFoodToken(tok);
+  for (const cw of candWords) {
+    if (cw === tok || stemGermanFoodToken(cw) === stemTok) {
+      return true;
+    }
+    if (
+      tok.length >= 5 &&
+      cw.length >= tok.length + 2 &&
+      (cw.endsWith(tok) || cw.startsWith(tok))
+    ) {
+      if (tok === 'paprika' && /paprikapulver|paprikachips|paprikacreme/i.test(cw) && !/pulver|chips|creme/i.test(targetLow)) {
+        continue;
+      }
+      if ((tok === 'tomate' || tok === 'tomaten') && /tomatenmark|tomatenketchup|tomatensaft|tomatensuppe|tomatenpüree/i.test(cw) && !/mark|ketchup|saft|suppe|püree/i.test(targetLow)) {
+        continue;
+      }
+      if ((tok === 'karotte' || tok === 'karotten' || tok === 'möhre' || tok === 'möhren') && /saft|brei/i.test(cw) && !/saft|brei/i.test(targetLow)) {
+        continue;
+      }
+      if (tok === 'butter' && /erdnussbutter|kakaobutter|kräuterbutter|butterkeks/i.test(cw) && !/erdnuss|kakao|kräuter|keks/i.test(targetLow)) {
+        continue;
+      }
+      if (tok === 'kartoffel' && /kartoffelchips|kartoffelbrei|kartoffelsalat|kartoffelpüree/i.test(cw) && !/chips|brei|salat|püree/i.test(targetLow)) {
+        continue;
+      }
+      if (tok === 'spinat' && /rahmspinat/i.test(cw) && /baby|blatt|frisch/i.test(targetLow)) {
+        continue;
+      }
+      return true;
+    }
+  }
+  if (tok === 'nuss' && /erdnuss/i.test(candLow) && !/erdnuss/i.test(targetLow)) {
+    return false;
+  }
+  return false;
+}
+
+function phraseMatchesCandidate(phrase: string, candLow: string, candWords: string[]): boolean {
+  const cleanPhrase = phrase.toLowerCase().trim();
+  if (!cleanPhrase) return false;
+  const rx = new RegExp(`(?:^|[^a-z0-9äöüß])${escapeFoodRegex(cleanPhrase)}(?=$|[^a-z0-9äöüß])`, 'i');
+  if (rx.test(candLow)) return true;
+  if (!cleanPhrase.includes(' ') && cleanPhrase.length >= 4) {
+    return candWords.some(
+      (cw) =>
+        cw === cleanPhrase ||
+        stemGermanFoodToken(cw) === stemGermanFoodToken(cleanPhrase) ||
+        (cleanPhrase.length >= 5 && (cw.endsWith(cleanPhrase) || cw.startsWith(cleanPhrase)))
+    );
+  }
+  return false;
+}
 
 const GENERIC_VARIANT_TOKENS = new Set([
   'shampoo',
@@ -294,7 +565,7 @@ export function findUnscheduledUrgentPantryItems(
   inventory: InventoryItem[],
   mealPlanDays: MealPlanDay[],
   dismissedIds?: Record<string, boolean>,
-  limit = 4
+  limit = 12
 ): InventoryItem[] {
   const plannedChunks: string[] = [];
   for (const day of mealPlanDays) {
@@ -314,6 +585,7 @@ export function findUnscheduledUrgentPantryItems(
     }
   }
   const plannedLower = plannedChunks.join(' ').toLowerCase();
+  const plannedWords = tokenizeFoodWords(plannedLower);
 
   const matchesPlanned = (item: InventoryItem): boolean => {
     if (!plannedLower) return false;
@@ -321,19 +593,20 @@ export function findUnscheduledUrgentPantryItems(
     if (!rawName) return false;
     if (matchesWithSynonyms(rawName, plannedLower)) return true;
 
-    let stripped = rawName.replace(/\([^)]*\)/g, ' ');
-    for (const brand of detectKnownBrands(rawName)) {
-      stripped = stripped.replace(
-        new RegExp(`\\b${brand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'gi'),
-        ' '
-      );
-    }
+    const stripped = stripBrandsAndParens(rawName);
     const coreTokens = stripped
       .toLowerCase()
       .split(/[\s,/+-]+/)
       .map((t) => t.trim())
-      .filter((t) => t.length >= 4 && !PANTRY_MATCH_GENERIC_WORDS.has(t));
-    if (coreTokens.length > 0 && coreTokens.some((tok) => plannedLower.includes(tok) || matchesWithSynonyms(tok, plannedLower))) {
+      .filter((t) => t.length >= 4 && !PANTRY_MATCH_GENERIC_WORDS.has(t) && !NON_DISCRIMINATIVE_FOOD_WORDS.has(t));
+    if (
+      coreTokens.length > 0 &&
+      coreTokens.some(
+        (tok) =>
+          tokenMatchesCandWords(tok, plannedWords, stripped.toLowerCase(), plannedLower) ||
+          matchesWithSynonyms(tok, plannedLower)
+      )
+    ) {
       return true;
     }
     return false;
@@ -355,59 +628,103 @@ export function findUnscheduledUrgentPantryItems(
 }
 
 export function matchesWithSynonyms(targetName: string, candidateText: string): boolean {
-  const ingLow = targetName
+  const ingLow = (targetName || '')
     .toLowerCase()
-    .replace(/\(.*?\)/g, '')
+    .replace(/\(.*?\)/g, ' ')
+    .replace(/\s+/g, ' ')
     .trim();
-  const candLow = candidateText.toLowerCase();
+  const candLow = (candidateText || '').toLowerCase().trim();
   if (!ingLow || !candLow) return false;
 
-  // Prevent dairy milk from accidentally matching coconut milk
-  if (/\bmilch\b|vollmilch|fettarme milch|h-milch/i.test(ingLow) && !/kokos/i.test(ingLow) && /kokosmilch/i.test(candLow)) {
+  // Prevent dairy milk from accidentally matching coconut milk or vice versa
+  if (
+    /\bmilch\b|vollmilch|fettarme\s+milch|h-milch/i.test(ingLow) &&
+    !/kokos/i.test(ingLow) &&
+    /kokosmilch|kokosnuss/i.test(candLow)
+  ) {
     return false;
   }
 
-  const tokens = ingLow
-    .split(/[\s,/+-]+/)
-    .map((t) => t.trim())
-    .filter((t) => t.length >= 3);
+  // Prevent raw ingredients from matching ready-meals, instant cups, chips, spreads, or sweets
+  if (!PREPARED_CONVENIENCE_FOOD_RE.test(ingLow) && PREPARED_CONVENIENCE_FOOD_RE.test(candLow)) {
+    return false;
+  }
+
+  // Guard compound salads (e.g. Kartoffelsalat vs Kartoffeln, Thunfischsalat vs Thunfisch)
+  if (!/\bsalat\b/i.test(ingLow) && /\b[a-zäöüß]+salat\b/i.test(candLow)) {
+    return false;
+  }
+
+  // Guard tomato form conflicts (Passata != Tomatenmark != Ketchup != fresh tomatoes)
+  if (/tomatenmark/i.test(ingLow) && !/tomatenmark/i.test(candLow)) {
+    return false;
+  }
+  if (/passierte\s+tomaten|passata/i.test(ingLow) && !/passierte\s+tomaten|passata/i.test(candLow)) {
+    return false;
+  }
+  if (/\brote\s+bete\b/i.test(ingLow) && !/\brote\s+bete\b|\bbete\b/i.test(candLow)) {
+    return false;
+  }
+
+  const candWords = tokenizeFoodWords(candLow);
+  const candCore = extractCoreFoodTokens(candLow);
+
+  // Full cleaned phrase match (word-bounded)
+  const ingCleanNoBrand = stripBrandsAndParens(ingLow).toLowerCase();
+  if (ingCleanNoBrand.length >= 3 && phraseMatchesCandidate(ingCleanNoBrand, candLow, candWords)) {
+    return true;
+  }
+  const candCleanNoBrand = stripBrandsAndParens(candLow).toLowerCase();
   if (
-    candLow.includes(ingLow) ||
-    ingLow.includes(candLow) ||
-    tokens.some((tok) => {
-      if (tok === 'nuss' && /erdnuss/i.test(candLow) && !/erdnuss/i.test(ingLow)) return false;
-      if (tok === 'paprika' && /paprikapulver/i.test(candLow) && !/pulver/i.test(ingLow)) return false;
-      return candLow.includes(tok);
-    })
+    candCleanNoBrand.length >= 4 &&
+    candCore.length > 0 &&
+    phraseMatchesCandidate(candCleanNoBrand, ingLow, tokenizeFoodWords(ingLow))
   ) {
     return true;
   }
+
+  // Check explicit synonym groups with word boundaries
   for (const [rx, variants] of INGREDIENT_SYNONYM_GROUPS) {
-    if (rx.test(ingLow) && variants.some((v) => candLow.includes(v))) {
-      return true;
+    if (rx.test(ingLow)) {
+      if (variants.some((v) => phraseMatchesCandidate(v, candLow, candWords))) {
+        return true;
+      }
     }
   }
-  return false;
+
+  // Core food nouns (brand-stripped, color/packaging/modifier-stripped)
+  const coreTokens = extractCoreFoodTokens(targetName);
+  if (coreTokens.length === 0) {
+    const rawTokens = tokenizeFoodWords(ingLow).filter((t) => !NON_DISCRIMINATIVE_FOOD_WORDS.has(t));
+    return rawTokens.some((tok) => candWords.includes(tok));
+  }
+
+  // If ingredient has >=2 substantive food words (e.g. "Spitzpaprika Frischkäse"), avoid spurious single-word collisions
+  // unless only 1 primary noun remains (e.g. "Rote Linsen" -> ["linsen"], "Spitzpaprika rot" -> ["spitzpaprika"], "Alnatura Erdnussbutter" -> ["erdnussbutter"])
+  return coreTokens.some((tok) => {
+    if (tok === 'paprika' && /paprikapulver|paprikachips|edelsüß|rosenscharf/i.test(candLow) && !/pulver|chips/i.test(ingLow)) {
+      return false;
+    }
+    return tokenMatchesCandWords(tok, candWords, ingLow, candLow);
+  });
 }
 
-export function rankOfferCandidatesForIngredient(
+export function rankAllOfferCandidatesForIngredient(
   ingredientName: string,
   offers: WeeklyOffer[],
   storePlaces: Record<string, StorePlaceMeta> | undefined,
   selectedStores: string[],
   todayIso: string,
   staleAfterDays = 7
-): OfferRankResult | null {
-  const ingLow = ingredientName
+): OfferRankResult[] {
+  const ingLow = (ingredientName || '')
     .toLowerCase()
-    .replace(/\(.*?\)/g, '')
+    .replace(/\(.*?\)/g, ' ')
     .trim();
-  const tokens = ingLow
-    .split(/[\s,/+-]+/)
-    .map((t) => t.trim())
-    .filter((t) => t.length >= 3);
-  if (tokens.length === 0) return null;
+  const coreTokens = extractCoreFoodTokens(ingredientName);
+  if (!ingLow || coreTokens.length === 0) return [];
 
+  const targetBrands = detectKnownBrands(ingredientName).map((b) => b.toLowerCase());
   const candidates: OfferRankResult[] = [];
   for (const offer of offers) {
     if (offer.offerCategory !== 'Kochen' && offer.offerCategory !== 'Snacks & Getränke') continue;
@@ -416,6 +733,8 @@ export function rankOfferCandidatesForIngredient(
     }
     if (!matchesWithSynonyms(ingredientName, offer.product)) continue;
 
+    const prodLow = offer.product.toLowerCase();
+    const prodWords = tokenizeFoodWords(prodLow);
     const place = getStorePlaceMeta(offer.store, storePlaces);
     const staleOffer = isOfferStale(offer, todayIso, staleAfterDays);
     const discountPct =
@@ -424,6 +743,12 @@ export function rankOfferCandidatesForIngredient(
         : 0;
 
     let score = 20;
+    // Specificity bonus: direct core-token / brand match scores above loose synonym
+    const directCoreHits = coreTokens.filter((tok) => tokenMatchesCandWords(tok, prodWords, ingLow, prodLow)).length;
+    score += (directCoreHits / Math.max(1, coreTokens.length)) * 18;
+    if (targetBrands.some((b) => prodLow.includes(b))) {
+      score += 8;
+    }
     score += Math.min(25, discountPct * 0.6);
     score += Math.max(0, 10 - offer.price * 1.8);
     if (place.isFavorite) score += 24;
@@ -443,9 +768,27 @@ export function rankOfferCandidatesForIngredient(
     });
   }
 
-  if (candidates.length === 0) return null;
   candidates.sort((a, b) => b.score - a.score || a.offer.price - b.offer.price);
-  return candidates[0];
+  return candidates;
+}
+
+export function rankOfferCandidatesForIngredient(
+  ingredientName: string,
+  offers: WeeklyOffer[],
+  storePlaces: Record<string, StorePlaceMeta> | undefined,
+  selectedStores: string[],
+  todayIso: string,
+  staleAfterDays = 7
+): OfferRankResult | null {
+  const ranked = rankAllOfferCandidatesForIngredient(
+    ingredientName,
+    offers,
+    storePlaces,
+    selectedStores,
+    todayIso,
+    staleAfterDays
+  );
+  return ranked[0] ?? null;
 }
 
 function inventoryUrgencyWeight(item: InventoryItem, todayIso?: string): number {
@@ -1052,6 +1395,8 @@ export interface AnalyzeRecipeOptions {
   purchasedPackages?: Map<string, PurchasedPackageEntry>;
   consumeLedger?: boolean;
   lookupCache?: PlannerLookupCache;
+  offerOverrides?: Record<string, MealPlanOfferOverride>;
+  skippedBuyKeys?: Set<string>;
 }
 
 export interface AnalyzedPurchaseEntry {
@@ -1161,6 +1506,20 @@ export function analyzeRecipeIngredients(
 
     // Check if an already-purchased package from earlier this week still has remaining portions!
     const buyKey = canonicalBuyKey(ing.name);
+    const isSkippedOnce = Boolean(options?.skippedBuyKeys?.has(buyKey));
+    if (isSkippedOnce) {
+      details.push({
+        name: ing.name,
+        amount: ing.amount,
+        status: 'vorrat',
+        necessary: true,
+        alreadyInWeekShopping: false,
+        substituteNote: 'Diesmal übersprungen (0,00 €)',
+      });
+      usedFromPantry.push(`${ing.name} (übersprungen)`);
+      continue;
+    }
+
     const openPack = purchasedPackages?.get(buyKey);
     const previewUsed = previewConsumedPackCounts?.get(buyKey) ?? 0;
     if (openPack && openPack.remainingUses - previewUsed > 0) {
@@ -1183,8 +1542,29 @@ export function analyzeRecipeIngredients(
       continue;
     }
 
+    const overrideOffer = options?.offerOverrides?.[buyKey];
     let rankedOffer: OfferRankResult | null;
-    if (lookupCache) {
+    if (overrideOffer) {
+      const ovPlace = getStorePlaceMeta(overrideOffer.store, preferences.storePlaces);
+      rankedOffer = {
+        offer: {
+          id: `override-${buyKey}`,
+          store: overrideOffer.store,
+          product: overrideOffer.productLabel,
+          price: overrideOffer.priceEur,
+          unit: '',
+          basePrice: '',
+          validUntil: todayIso,
+          offerCategory: 'Kochen',
+          weekKey: todayIso,
+        },
+        score: 999,
+        isFavoriteStore: ovPlace.isFavorite,
+        distanceKm: ovPlace.distanceKm,
+        distanceIsStale: ovPlace.distanceIsStale,
+        isStaleOffer: false,
+      };
+    } else if (lookupCache) {
       const offerKey = ing.name.trim().toLowerCase();
       if (lookupCache.offerRankCache.has(offerKey)) {
         rankedOffer = lookupCache.offerRankCache.get(offerKey) ?? null;
@@ -1214,10 +1594,14 @@ export function analyzeRecipeIngredients(
       Object.values(preferences.storePlaces ?? {}).find((p) => p.isFavorite)?.store ||
       preferences.selectedStores[0] ||
       'Supermarkt';
-    const pkgPrice = rankedOffer ? rankedOffer.offer.price : estimateDefaultBuyPriceEur(ing.name);
-    const pkgStore = rankedOffer ? rankedOffer.offer.store : favFallbackStore;
+    const pkgPrice = overrideOffer
+      ? overrideOffer.priceEur
+      : rankedOffer
+        ? rankedOffer.offer.price
+        : estimateDefaultBuyPriceEur(ing.name);
+    const pkgStore = overrideOffer ? overrideOffer.store : rankedOffer ? rankedOffer.offer.store : favFallbackStore;
 
-    if (rankedOffer) {
+    if (rankedOffer && (overrideOffer ? overrideOffer.isOffer : true)) {
       matchedOffers.push(rankedOffer);
       extraCost += pkgPrice;
       storeScores.set(
@@ -1252,10 +1636,10 @@ export function analyzeRecipeIngredients(
     newPurchases.push({
       buyKey,
       name: ing.name,
-      productLabel: rankedOffer?.offer.product,
+      productLabel: overrideOffer ? overrideOffer.productLabel : rankedOffer?.offer.product,
       store: pkgStore,
       priceEur: pkgPrice,
-      isOffer: Boolean(rankedOffer),
+      isOffer: overrideOffer ? overrideOffer.isOffer : Boolean(rankedOffer),
     });
 
     if (consumeLedger && purchasedPackages) {
@@ -1565,8 +1949,10 @@ function buildDynamicPantryRescueCandidates(
   equipment: Record<string, boolean> | undefined,
   hardRules: ExcludedRule[],
   dislikeTerms: string[],
-  todayIso: string
+  todayIso: string,
+  mustIncludePantryIds?: string[]
 ): RecipeCard[] {
+  const mustSet = new Set(mustIncludePantryIds ?? []);
   const foodItems = inventory
     .filter(
       (i) =>
@@ -1579,17 +1965,24 @@ function buildDynamicPantryRescueCandidates(
       if (dislikeTerms.some((t) => i.name.toLowerCase().includes(t))) return false;
       return true;
     })
-    .sort((a, b) => inventoryUrgencyWeight(b, todayIso) - inventoryUrgencyWeight(a, todayIso));
+    .sort((a, b) => {
+      const aMust = mustSet.has(a.id) ? 1000 : 0;
+      const bMust = mustSet.has(b.id) ? 1000 : 0;
+      if (aMust !== bMust) return bMust - aMust;
+      return inventoryUrgencyWeight(b, todayIso) - inventoryUrgencyWeight(a, todayIso);
+    });
 
+  const mustItems = foodItems.filter((i) => mustSet.has(i.id));
   const urgentOrFresh = foodItems.filter(
     (i) =>
+      mustSet.has(i.id) ||
       i.status === 'Kritisch (1-2 Tage)' ||
       i.status === 'Bald (diese Woche)' ||
       (i.stock?.openUnits?.length ?? 0) > 0 ||
       i.category === 'Frisch & Gemüse' ||
       i.category === 'Kühlung (Milch/Fleisch/Tofu)'
   );
-  if (urgentOrFresh.length < 2) return [];
+  if (urgentOrFresh.length < 2 && mustItems.length === 0) return [];
 
   const veggies = urgentOrFresh.filter(
     (i) =>
@@ -1806,6 +2199,112 @@ function buildDynamicPantryRescueCandidates(
       ) {
         synthetic.push(card);
       }
+    }
+  }
+
+  // Targeted 0-EUR rescue recipes for selected urgent/open pantry items (guarantees every selected item has a dedicated card)
+  const coveredInSynthetic = (item: InventoryItem) =>
+    synthetic.some((rec) =>
+      rec.ingredients.some((ing) => matchesWithSynonyms(item.name, ing.name))
+    );
+  const targetRescueItems = [
+    ...mustItems,
+    ...urgentOrFresh.filter((u) => !mustSet.has(u.id)).slice(0, 6),
+  ];
+  for (const targetItem of targetRescueItems) {
+    if (coveredInSynthetic(targetItem) && !mustSet.has(targetItem.id)) continue;
+    const partner =
+      carbs.find((c) => c.id !== targetItem.id) ??
+      foodItems.find((f) => f.id !== targetItem.id) ??
+      null;
+    const usedPair = partner ? [targetItem, partner] : [targetItem];
+    const joinedNames = usedPair.map((u) => u.name).join(' ');
+    const hasPork = /(schinken|prosciutto|bacon|speck)/i.test(joinedNames);
+    const hasMeatFish = /(schinken|prosciutto|bacon|speck|thunfisch|lachs|hähnchen|fleisch|wurst)/i.test(
+      joinedNames
+    );
+    const hasDairyOrEgg = /(käse|parmesan|mozzarella|feta|gouda|frischkäse|quark|joghurt|butter|milch|ei|eier)/i.test(
+      joinedNames
+    );
+    const hasGluten = /(spaghetti|pasta|nudeln|penne|brot|toast|ciabatta|mehl|wrap|hafer)/i.test(joinedNames);
+    const isBreakfastLike =
+      /(quark|joghurt|hafer|milch|brot|toast|käse|frischkäse|ei|eier|avocado|schinken|marmelade|honig|erdnuss)/i.test(
+        targetItem.name
+      );
+
+    const card: RecipeCard = {
+      id: `dyn-rescue-must-${targetItem.id}`,
+      title: partner
+        ? `Vorrats-Retter: ${targetItem.name} & ${partner.name}`
+        : `Vorrats-Teller: ${targetItem.name} nach Küchenart`,
+      cuisine: 'Deutsch / Hausmannskost',
+      prepTime: isBreakfastLike ? '10 Min.' : '15 Min.',
+      prepMinutes: isBreakfastLike ? 10 : 15,
+      servings: preferences.servings || 1,
+      estimatedExtraCostEur: 0,
+      whyGoodHint: `Verbraucht gezielt „${targetItem.name}“ aus deinem aktuellen Vorrat (0,00 € Zusatzkauf).`,
+      dietTags: [
+        ...(!hasMeatFish && !hasDairyOrEgg ? ['Vegan'] : []),
+        ...(!hasMeatFish ? ['Vegetarisch'] : []),
+        'Alles (ausgewogen & günstig)',
+      ],
+      cookingStyles: [
+        'Express (< 15 Min)',
+        'Resteverwertung',
+        'Low-Effort / Wenig Abwasch',
+        'Budget-Fokus / Sparsam',
+      ],
+      mealTypes: isBreakfastLike ? ['breakfast', 'lunch', 'snack', 'dinner'] : ['lunch', 'dinner'],
+      nutrients: {
+        protein: hasDairyOrEgg || hasMeatFish || /(linsen|bohnen|tofu)/i.test(joinedNames) ? 'high' : 'medium',
+        fiberVeggies: /(salat|spinat|karotte|paprika|tomate|brokkoli|gurke|champignon|gemüse|zucchini)/i.test(
+          joinedNames
+        )
+          ? 'high'
+          : 'medium',
+        carbsEnergy: partner ? 'high' : 'medium',
+        micronutrients: ['Vorrats-Verwertung', 'Frische Zutaten'],
+        approxKcal: 440,
+      },
+      summary: partner
+        ? `Kombiniert gezielt deinen offenen/dringenden Vorrat ${targetItem.name} mit ${partner.name}.`
+        : `Bereitet deinen dringenden Vorrat ${targetItem.name} unkompliziert mit Küchenbasis zu.`,
+      ingredients: [
+        ...usedPair.map((u) => ({
+          name: u.name,
+          amount: u.amount || '1 Portion',
+          amountNoScale: u.amount || '1 Portion',
+          status: 'vorrat' as const,
+        })),
+        { name: 'Olivenöl', amount: '1 EL', amountNoScale: '1 EL', status: 'vorrat' as const },
+        { name: 'Salz & Pfeffer', amount: 'nach Geschmack', amountNoScale: 'nach Geschmack', status: 'vorrat' as const },
+      ],
+      steps: [
+        `${usedPair.map((u) => u.name).join(' und ')} vorbereiten und mundgerecht portionieren.`,
+        'Je nach Zutat kurz in der Pfanne schwenken oder direkt frisch anrichten & abschmecken.',
+      ],
+      usedIngredients: usedPair.map((u) => u.name),
+      missingIngredients: [],
+      requiredEquipment: [],
+      equipmentNotes: 'Schnell aus dem Vorrat',
+      sourceTitle: 'SparKüche Vorrats-Retter',
+      sourceUrl: buildRecipeSearchFallbackUrl(targetItem.name),
+      allergens: [
+        ...(hasPork ? ['Schwein'] : []),
+        ...(hasDairyOrEgg ? ['Laktose'] : []),
+        ...(hasGluten ? ['Gluten'] : []),
+      ],
+      occasionTags: ['Pfannengerichte', 'Brote & Toasts'],
+      dishesCount: 'one_pot',
+      isGuestFriendly: false,
+    };
+
+    if (
+      recipeMatchesDiet(card, preferences.diet) &&
+      recipeMatchesDietaryTags(card, preferences.dietaryTags) &&
+      recipeMatchesEquipment(card, equipment)
+    ) {
+      synthetic.push(card);
     }
   }
 
@@ -2049,6 +2548,12 @@ export interface GuidedPlanInput {
   avoidTitles?: string[];
   /** Explizite Überschreibung ausgesetzter Slot-IDs pro Datum (YYYY-MM-DD -> slotIds). */
   perDateDisabledSlotIds?: Record<string, string[]>;
+  /** Dringende / offene Vorrats-IDs, die garantiert in den nächsten Plan aufgenommen werden sollen. */
+  mustIncludePantryIds?: string[];
+  /** Artikel-Keys aus geplanter Einkaufsliste, die für diesen Plan übersprungen werden (0,00 €). */
+  skippedBuyKeys?: string[];
+  /** Manuell gewählte Alternativ-Angebote je Artikel-Key. */
+  offerOverrides?: Record<string, MealPlanOfferOverride>;
 }
 
 export function sanitizeMealPlan(
@@ -2129,6 +2634,11 @@ export function sanitizeMealPlan(
     estimatedTotalEur: totalEur,
     days,
     plannedShoppingList: Array.isArray(plan.plannedShoppingList) ? plan.plannedShoppingList : [],
+    ...(Array.isArray(plan.skippedBuyKeys) ? { skippedBuyKeys: plan.skippedBuyKeys } : {}),
+    ...(Array.isArray(plan.mustIncludePantryIds) ? { mustIncludePantryIds: plan.mustIncludePantryIds } : {}),
+    ...(plan.offerOverrides && typeof plan.offerOverrides === 'object'
+      ? { offerOverrides: plan.offerOverrides }
+      : {}),
     reviewStatus: plan.reviewStatus === 'draft' || plan.reviewStatus === 'confirmed' ? plan.reviewStatus : undefined,
     confirmedAt: typeof plan.confirmedAt === 'string' ? plan.confirmedAt : undefined,
   };
@@ -2224,6 +2734,13 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       .map((i) => i.name.toLowerCase())
   );
 
+  const mustIncludeIds = Array.from(new Set((input.mustIncludePantryIds ?? []).filter(Boolean)));
+  const mustIncludeSet = new Set(mustIncludeIds);
+  const mustIncludeItems = input.inventory.filter((i) => mustIncludeSet.has(i.id) && i.quantity > 0);
+  const skippedBuyKeys = Array.from(new Set((input.skippedBuyKeys ?? []).filter(Boolean)));
+  const skippedBuyKeySet = new Set(skippedBuyKeys);
+  const offerOverrides = input.offerOverrides;
+
   // Separate hard bans (never / active snooze) from weekly limits (max_per_week)
   const hardExclusionRules = input.excludedRules.filter(
     (r) => r.mode !== 'max_per_week' && isExclusionActiveOn(r, input.todayIso)
@@ -2239,7 +2756,8 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     input.equipment,
     hardExclusionRules,
     dislikeTerms,
-    input.todayIso
+    input.todayIso,
+    mustIncludeIds
   );
   const fullCatalog: RecipeCard[] = [...dynamicCandidates, ...RECIPE_CATALOG];
 
@@ -2344,7 +2862,14 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
           input.offers,
           input.preferences,
           input.todayIso,
-          { remainingUses, purchasedPackages, consumeLedger: true, lookupCache }
+          {
+            remainingUses,
+            purchasedPackages,
+            consumeLedger: true,
+            lookupCache,
+            offerOverrides,
+            skippedBuyKeys: skippedBuyKeySet,
+          }
         );
         const mealLabel = `${day.day.slice(0, 2)} · ${slot.label}`;
         for (const np of analysis.newPurchases) {
@@ -2423,7 +2948,10 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     const remainingUses = buildInventoryUsesLedger(input.inventory);
     const purchasedPackages = new Map<string, PurchasedPackageEntry>();
     const recipeUseCount = new Map<string, number>();
+    const weekBlockUseCount = new Map<string, number>();
     const weeklyExclusionCount = new Map<string, number>();
+    const scheduledMustIds = new Set<string>();
+    const scheduledUrgentNames = new Set<string>();
     const recentRecipeIds: string[] = [];
     const days: MealPlanDay[] = [];
     let runningBudgetSpent = 0;
@@ -2541,13 +3069,25 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             input.offers,
             input.preferences,
             input.todayIso,
-            { remainingUses, purchasedPackages, consumeLedger: false, lookupCache }
+            {
+              remainingUses,
+              purchasedPackages,
+              consumeLedger: false,
+              lookupCache,
+              offerOverrides,
+              skippedBuyKeys: skippedBuyKeySet,
+            }
           );
           let score = 0;
 
-          // Time fit
-          if (rec.prepMinutes <= maxMin) score += 18;
-          else score -= (rec.prepMinutes - maxMin) * 1.5;
+          // Time fit — strongly respect workday / shift prep caps when quick/simple recipes exist
+          if (rec.prepMinutes <= maxMin) {
+            score += 24;
+          } else {
+            const penaltyPerMin =
+              scheduleType === 'shift_busy' || scheduleType === 'workday' ? 5.5 : 2.0;
+            score -= (rec.prepMinutes - maxMin) * penaltyPerMin;
+          }
 
           // Schedule rule fit
           const isFree =
@@ -2592,14 +3132,28 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             score += analysis.appliedOccasionRules.length * 16;
           }
 
+          // Guaranteed sync for user-selected urgent/open pantry items (mustIncludePantryIds)
+          for (const mustItem of mustIncludeItems) {
+            if (scheduledMustIds.has(mustItem.id)) continue;
+            const hitInPantry = analysis.usedFromPantry.some((u) => matchesWithSynonyms(mustItem.name, u));
+            const hitInRecipe = rec.ingredients.some((ing) => matchesWithSynonyms(mustItem.name, ing.name));
+            if (hitInPantry || hitInRecipe) {
+              score += i <= 6 ? 190 : 115;
+            }
+          }
+
           // Pantry rescue & urgency + depleted multi-day awareness
           if (goals.prioritizePantry || isEmptyFridgeDay) {
             const pantryWeight = isEmptyFridgeDay ? 12 : 7;
             score += analysis.usedFromPantry.length * pantryWeight;
             for (const u of analysis.usedFromPantry) {
               const uLow = u.toLowerCase();
-              if (urgentSet.has(uLow)) score += isEmptyFridgeDay ? 22 : 13;
-              else if (soonSet.has(uLow)) score += isEmptyFridgeDay ? 16 : 6;
+              if (urgentSet.has(uLow)) {
+                const unscheduledUrgentBonus = !scheduledUrgentNames.has(uLow) ? 26 : 10;
+                score += isEmptyFridgeDay ? unscheduledUrgentBonus + 10 : unscheduledUrgentBonus;
+              } else if (soonSet.has(uLow)) {
+                score += isEmptyFridgeDay ? 16 : 6;
+              }
             }
             if (isEmptyFridgeDay && analysis.buyItems.length === 0) {
               score += 22;
@@ -2642,8 +3196,8 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
           // Marginal budget discipline calibrated by pass frugalBias
           const marginalCost = analysis.estimatedExtraCostEur;
           if (passOpts.frugalBias >= 3) {
-            if (marginalCost === 0) score += 55;
-            else score -= marginalCost * 34;
+            if (marginalCost === 0) score += 110;
+            else score -= marginalCost * 52;
           } else if (passOpts.frugalBias >= 1 || goals.tightBudgetMode || strictBudgetEnforced) {
             if (marginalCost === 0) score += 26;
             else if (marginalCost <= 1.5) score += 12;
@@ -2672,19 +3226,33 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             }
           }
 
-          // Stronger weekly repeat limit & consecutive-day variety penalties
+          // Per-7-day block repeat caps + total repeat discipline + recency spacing for rich 14-day variety
+          // In extreme strict-budget Pass 2, allow repeating zero/ultra-cheap breakfasts rather than busting budget on 7 specialty spreads
+          const weekBlockKey = `${Math.floor(i / 7)}::${rec.id}`;
+          const weekBlockUses = weekBlockUseCount.get(weekBlockKey) ?? 0;
           const totalUses = recipeUseCount.get(rec.id) ?? 0;
-          if (totalUses >= weeklyRepeatLimit) {
-            score -= 165;
+          const scaledMaxUses = Math.max(weeklyRepeatLimit, Math.ceil(daysCount / 7) * weeklyRepeatLimit);
+          const relaxFrugalBreakfastRepeat =
+            passOpts.frugalBias >= 3 && slot.slotType === 'breakfast' && marginalCost <= 1.5;
+          if (weekBlockUses >= weeklyRepeatLimit) {
+            score -= relaxFrugalBreakfastRepeat ? 25 : 220;
+          } else if (totalUses >= scaledMaxUses) {
+            score -= relaxFrugalBreakfastRepeat ? 35 : 260;
           } else if (totalUses >= 1 && weekCandidates.length >= 4) {
-            score -= 18 * totalUses;
+            score -= (relaxFrugalBreakfastRepeat ? 6 : 26) * totalUses;
           }
           const recentIdx = recentRecipeIds.lastIndexOf(rec.id);
           if (recentIdx >= 0) {
             const dist = recentRecipeIds.length - recentIdx;
-            if (dist <= 2) score -= 135;
-            else if (dist <= 4) score -= 65;
-            else if (dist <= 6) score -= 28;
+            if (relaxFrugalBreakfastRepeat) {
+              if (dist <= 2) score -= 20;
+              else if (dist <= 4) score -= 10;
+            } else {
+              if (dist <= 2) score -= 220;
+              else if (dist <= 4) score -= 115;
+              else if (dist <= 7) score -= 55;
+              else if (dist <= 10) score -= 24;
+            }
           }
           if (
             input.avoidTitles?.some(
@@ -2791,13 +3359,33 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
           input.offers,
           input.preferences,
           input.todayIso,
-          { remainingUses, purchasedPackages, consumeLedger: true, lookupCache }
+          {
+            remainingUses,
+            purchasedPackages,
+            consumeLedger: true,
+            lookupCache,
+            offerOverrides,
+            skippedBuyKeys: skippedBuyKeySet,
+          }
         );
         const rec = winner.rec;
 
         dayUsedRecipeIds.add(rec.id);
         recentRecipeIds.push(rec.id);
         recipeUseCount.set(rec.id, (recipeUseCount.get(rec.id) ?? 0) + 1);
+        const wkKey = `${Math.floor(i / 7)}::${rec.id}`;
+        weekBlockUseCount.set(wkKey, (weekBlockUseCount.get(wkKey) ?? 0) + 1);
+        for (const u of committedAnalysis.usedFromPantry) {
+          scheduledUrgentNames.add(u.toLowerCase());
+        }
+        for (const mustItem of mustIncludeItems) {
+          if (
+            committedAnalysis.usedFromPantry.some((u) => matchesWithSynonyms(mustItem.name, u)) ||
+            rec.ingredients.some((ing) => matchesWithSynonyms(mustItem.name, ing.name))
+          ) {
+            scheduledMustIds.add(mustItem.id);
+          }
+        }
         for (const r of maxPerWeekRules) {
           const needle = r.itemName.trim().toLowerCase();
           const text = [rec.title, rec.summary, ...rec.ingredients.map((ing) => ing.name)]
@@ -2919,11 +3507,126 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       return { reconciled: bestRec, adjustedCount };
     }
 
-    const deadlineMs = Date.now() + 180;
-    const maxIterations = Math.min(18, Math.max(8, daysCount + 4));
+    const swapDeadlineMs = Date.now() + 900;
+    const maxIterations = Math.min(20, Math.max(8, daysCount + 4));
 
+    const buildSwappedSlot = (curSlot: PlannedMealSlot, cand: RecipeCard): PlannedMealSlot => ({
+      ...curSlot,
+      title: cand.title,
+      prepTime: cand.prepTime,
+      prepMinutes: cand.prepMinutes,
+      steps: cand.steps,
+      sourceTitle: cand.sourceTitle,
+      sourceUrl: cand.sourceUrl,
+      nutrients: cand.nutrients,
+      whyGoodForSlot: `${curSlot.label}: budget-optimiert für ${planBudgetEur.toFixed(0)} € Wochenbudget.`,
+      ingredientDetails: cand.ingredients.map((ing) => ({
+        name: ing.name,
+        amount: ing.amount,
+        status: ing.status === 'optional_weggelassen' ? 'optional' : 'fehlt',
+        necessary: ing.status !== 'optional_weggelassen',
+      })),
+      usedFromPantry: [],
+      buyItems: [],
+      estimatedCostEur: cand.estimatedExtraCostEur,
+    });
+
+    // Step A: Targeted elimination of costliest shared shopping items (dropping all slots needing that item together)
+    for (let itemIter = 0; itemIter < 12; itemIter += 1) {
+      if (bestRec.totalCost <= planBudgetEur || Date.now() >= swapDeadlineMs) break;
+      const expensiveBuys = [...bestRec.plannedShoppingList]
+        .filter((b) => b.priceEur > 0)
+        .sort((a, b) => b.priceEur - a.priceEur)
+        .slice(0, 8);
+
+      let itemDropped = false;
+      for (const buyItem of expensiveBuys) {
+        if (Date.now() >= swapDeadlineMs) break;
+        const matchingRefs: Array<{ dayIdx: number; slotIdx: number; key: string }> = [];
+        workingDays.forEach((d, dayIdx) => {
+          (d.slots ?? []).forEach((sl, slotIdx) => {
+            if (sl.storeHint === 'Vorrat (Meal-Prep)' || sl.storeHint === 'Vorrat (Batch-Rest)') return;
+            const usesBuy =
+              sl.buyItems.some((bi) => matchesWithSynonyms(bi, buyItem.name)) ||
+              (sl.ingredientDetails ?? []).some(
+                (det) =>
+                  (det.status === 'fehlt' || det.alreadyInWeekShopping) &&
+                  (canonicalBuyKey(det.name) === buyItem.key || matchesWithSynonyms(det.name, buyItem.name))
+              );
+            if (usesBuy) {
+              matchingRefs.push({ dayIdx, slotIdx, key: `${d.dateIso}::${sl.slotId}` });
+            }
+          });
+        });
+        if (matchingRefs.length === 0 || matchingRefs.length > Math.max(6, daysCount)) continue;
+
+        const existingBuyNames = bestRec.plannedShoppingList
+          .filter((b) => b.key !== buyItem.key)
+          .map((b) => b.name);
+        let trialDays = workingDays.map((d) => ({ ...d, slots: d.slots ? [...d.slots] : undefined }));
+        let replacedAll = true;
+        for (const ref of matchingRefs) {
+          const day = trialDays[ref.dayIdx];
+          const curSlot = day?.slots?.[ref.slotIdx];
+          if (!day || !curSlot) {
+            replacedAll = false;
+            break;
+          }
+          const sameDayOtherTitles = new Set(
+            (day.slots ?? [])
+              .filter((_, idx) => idx !== ref.slotIdx)
+              .map((s) => s.title.trim().toLowerCase())
+          );
+          const alts = (passResult.daySlotAlternates.get(ref.key) ?? [])
+            .filter((rec) => {
+              const lowTitle = rec.title.trim().toLowerCase();
+              if (lowTitle === curSlot.title.trim().toLowerCase()) return false;
+              if (sameDayOtherTitles.has(lowTitle)) return false;
+              const stillNeedsBuy = rec.ingredients.some(
+                (ing) => ing.status === 'fehlt' && matchesWithSynonyms(ing.name, buyItem.name)
+              );
+              return !stillNeedsBuy;
+            })
+            .map((rec) => {
+              const newBuys = rec.ingredients.filter(
+                (ing) =>
+                  ing.status === 'fehlt' &&
+                  !existingBuyNames.some((eb) => matchesWithSynonyms(eb, ing.name))
+              ).length;
+              return { rec, newBuys };
+            })
+            .sort((a, b) => {
+              if (a.newBuys !== b.newBuys) return a.newBuys - b.newBuys;
+              const aRescue = a.rec.id.startsWith('dyn-rescue-') ? -1 : 0;
+              const bRescue = b.rec.id.startsWith('dyn-rescue-') ? -1 : 0;
+              if (aRescue !== bRescue) return aRescue - bRescue;
+              return a.rec.estimatedExtraCostEur - b.rec.estimatedExtraCostEur;
+            });
+          const pick = alts[0]?.rec;
+          if (!pick) {
+            replacedAll = false;
+            break;
+          }
+          trialDays[ref.dayIdx]!.slots![ref.slotIdx] = buildSwappedSlot(curSlot, pick);
+        }
+
+        if (replacedAll) {
+          const trialRec = buildReconciledWeek(trialDays);
+          if (trialRec.totalCost + 0.005 < bestRec.totalCost) {
+            workingDays = trialRec.days;
+            bestRec = trialRec;
+            adjustedCount += matchingRefs.length;
+            itemDropped = true;
+            break;
+          }
+        }
+      }
+      if (!itemDropped) break;
+    }
+
+    // Step B: Single-slot cost swaps
     for (let iter = 0; iter < maxIterations; iter += 1) {
-      if (bestRec.totalCost <= planBudgetEur || Date.now() >= deadlineMs) break;
+      if (bestRec.totalCost <= planBudgetEur || Date.now() >= swapDeadlineMs) break;
 
       const costlyRefs: Array<{ dayIdx: number; slotIdx: number; cost: number; key: string }> = [];
       workingDays.forEach((d, dayIdx) => {
@@ -2946,9 +3649,8 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       costlyRefs.sort((a, b) => b.cost - a.cost);
 
       let improved = false;
-      // Inspect top 3 costliest slots with strictly cheaper pre-filtered candidates
-      for (const ref of costlyRefs.slice(0, 3)) {
-        if (Date.now() >= deadlineMs) break;
+      for (const ref of costlyRefs.slice(0, 6)) {
+        if (Date.now() >= swapDeadlineMs) break;
         const day = workingDays[ref.dayIdx];
         const curSlot = day?.slots?.[ref.slotIdx];
         if (!day || !curSlot) continue;
@@ -2965,35 +3667,21 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             const lowTitle = rec.title.trim().toLowerCase();
             if (lowTitle === curSlot.title.trim().toLowerCase()) return false;
             if (sameDayOtherTitles.has(lowTitle)) return false;
-            return rec.estimatedExtraCostEur < curSlot.estimatedCostEur + 0.01;
+            return true;
           })
-          .sort((a, b) => a.estimatedExtraCostEur - b.estimatedExtraCostEur)
-          .slice(0, 4);
+          .sort((a, b) => {
+            const aRescue = a.id.startsWith('dyn-rescue-') ? -1 : 0;
+            const bRescue = b.id.startsWith('dyn-rescue-') ? -1 : 0;
+            if (aRescue !== bRescue) return aRescue - bRescue;
+            return a.estimatedExtraCostEur - b.estimatedExtraCostEur;
+          })
+          .slice(0, 6);
 
         let bestCandidateSwap: { nextDays: MealPlanDay[]; recResult: ReturnType<typeof buildReconciledWeek> } | null = null;
 
         for (const cand of sortedAlts) {
-          if (Date.now() >= deadlineMs) break;
-          const testSlot: PlannedMealSlot = {
-            ...curSlot,
-            title: cand.title,
-            prepTime: cand.prepTime,
-            prepMinutes: cand.prepMinutes,
-            steps: cand.steps,
-            sourceTitle: cand.sourceTitle,
-            sourceUrl: cand.sourceUrl,
-            nutrients: cand.nutrients,
-            whyGoodForSlot: `${curSlot.label}: budget-optimiert für ${planBudgetEur.toFixed(0)} € Wochenbudget.`,
-            ingredientDetails: cand.ingredients.map((ing) => ({
-              name: ing.name,
-              amount: ing.amount,
-              status: ing.status === 'optional_weggelassen' ? 'optional' : 'fehlt',
-              necessary: ing.status !== 'optional_weggelassen',
-            })),
-            usedFromPantry: [],
-            buyItems: [],
-            estimatedCostEur: cand.estimatedExtraCostEur,
-          };
+          if (Date.now() >= swapDeadlineMs) break;
+          const testSlot = buildSwappedSlot(curSlot, cand);
           const trialDays = workingDays.map((d, dIdx) => {
             if (dIdx !== ref.dayIdx) return d;
             const nextSlots = [...(d.slots ?? [])];
@@ -3019,6 +3707,234 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       }
 
       if (!improved) break;
+    }
+
+    // Step C: Strict budget safeguard — convert costliest lunches (and if still over strict budget, secondary dinners) to 0-EUR Batch-Rest from yesterday's cooked meal
+    const canCarryInFridge = String(input.preferences.storageProfile?.fridge ?? 'medium') !== 'tiny';
+    if (strictBudgetEnforced && bestRec.totalCost > planBudgetEur && canCarryInFridge) {
+      const convertSlotToBatchRest = (
+        dayIdx: number,
+        slotIdx: number,
+        srcTitle: string,
+        srcPantry: string[],
+        srcDay: string
+      ) => {
+        const cleanTitle = srcTitle.replace(/\s*\((?:Batch-Rest|Rest(?:e)?(?: von .*)?)\)\s*$/i, '').trim();
+        const trialDays = workingDays.map((d, dIdx) => {
+          if (dIdx !== dayIdx) return d;
+          const nextSlots = [...(d.slots ?? [])];
+          const curSlot = nextSlots[slotIdx]!;
+          nextSlots[slotIdx] = {
+            ...curSlot,
+            title: `${cleanTitle} (Batch-Rest von ${srcDay.slice(0, 2)})`,
+            prepTime: '8 Min.',
+            prepMinutes: 8,
+            estimatedCostEur: 0,
+            storeHint: 'Vorrat (Batch-Rest)',
+            isBatchLeftover: true,
+            whyGoodForSlot: `Budget-Batch von ${srcDay}: 0,00 € Zusatzkauf & spart Kochzeit.`,
+            usedFromPantry: srcPantry,
+            buyItems: [],
+            ingredientDetails: (srcPantry.length > 0 ? srcPantry : [cleanTitle]).map((n) => ({
+              name: n,
+              amount: 'bereits vorgekocht',
+              status: 'vorrat' as const,
+              necessary: true,
+            })),
+            steps: [`Portion „${cleanTitle}“ schonend erwärmen.`],
+            isQuickAdd: false,
+          };
+          return { ...d, slots: nextSlots };
+        });
+        const trialRec = buildReconciledWeek(trialDays);
+        if (trialRec.totalCost + 0.005 < bestRec.totalCost) {
+          workingDays = trialRec.days;
+          bestRec = trialRec;
+          adjustedCount += 1;
+        }
+      };
+
+      const collectBatchCandidates = (targetSlotType: 'lunch' | 'dinner') => {
+        const list: Array<{ dayIdx: number; slotIdx: number; cost: number; srcTitle: string; srcPantry: string[]; srcDay: string }> = [];
+        for (let dIdx = 1; dIdx < workingDays.length; dIdx += 1) {
+          const sameDayOtherTitles = new Set(
+            (workingDays[dIdx]?.slots ?? [])
+              .filter((s) => s.slotType !== targetSlotType)
+              .map((s) => s.title.replace(/\s*\((?:Batch-Rest|Rest(?:e)?(?: von .*)?)\)\s*$/i, '').trim().toLowerCase())
+          );
+          const candidatePrevSlots = [
+            ...(workingDays[dIdx - 1]?.slots ?? []).map((s) => ({ s, dayLabel: workingDays[dIdx - 1]!.day })),
+            ...(dIdx >= 2 ? (workingDays[dIdx - 2]?.slots ?? []).map((s) => ({ s, dayLabel: workingDays[dIdx - 2]!.day })) : []),
+          ];
+          const prevMealEntry = candidatePrevSlots.find(
+            ({ s }) =>
+              (s.slotType === 'dinner' || s.slotType === 'lunch') &&
+              !s.isBatchLeftover &&
+              s.storeHint !== 'Vorrat (Batch-Rest)' &&
+              !sameDayOtherTitles.has(s.title.trim().toLowerCase())
+          );
+          const curIdx = (workingDays[dIdx]?.slots ?? []).findIndex(
+            (s) =>
+              s.slotType === targetSlotType &&
+              s.estimatedCostEur > 0 &&
+              !s.isBatchLeftover &&
+              s.storeHint !== 'Vorrat (Meal-Prep)' &&
+              s.storeHint !== 'Vorrat (Batch-Rest)'
+          );
+          if (prevMealEntry && curIdx >= 0) {
+            list.push({
+              dayIdx: dIdx,
+              slotIdx: curIdx,
+              cost: workingDays[dIdx]!.slots![curIdx]!.estimatedCostEur,
+              srcTitle: prevMealEntry.s.title,
+              srcPantry: prevMealEntry.s.usedFromPantry,
+              srcDay: prevMealEntry.dayLabel,
+            });
+          }
+        }
+        list.sort((a, b) => b.cost - a.cost);
+        return list;
+      };
+
+      for (const bc of collectBatchCandidates('lunch')) {
+        if (bestRec.totalCost <= planBudgetEur) break;
+        convertSlotToBatchRest(bc.dayIdx, bc.slotIdx, bc.srcTitle, bc.srcPantry, bc.srcDay);
+      }
+
+      if (bestRec.totalCost > planBudgetEur) {
+        for (let bPass = 0; bPass < 6 && bestRec.totalCost > planBudgetEur; bPass += 1) {
+          const costlyDinBuys = [...bestRec.plannedShoppingList]
+            .filter((b) => b.priceEur > 0)
+            .sort((a, b) => b.priceEur - a.priceEur);
+          let convertedGroup = false;
+          for (const buyItem of costlyDinBuys) {
+            const refs: Array<{ dayIdx: number; slotIdx: number }> = [];
+            let blockedByNonDinner = false;
+            workingDays.forEach((d, dayIdx) => {
+              (d.slots ?? []).forEach((sl, slotIdx) => {
+                if (sl.isBatchLeftover || sl.storeHint === 'Vorrat (Batch-Rest)' || sl.storeHint === 'Vorrat (Meal-Prep)') {
+                  return;
+                }
+                const usesBuy =
+                  sl.buyItems.some((bi) => matchesWithSynonyms(bi, buyItem.name)) ||
+                  (sl.ingredientDetails ?? []).some(
+                    (det) =>
+                      (det.status === 'fehlt' || det.alreadyInWeekShopping) &&
+                      (canonicalBuyKey(det.name) === buyItem.key || matchesWithSynonyms(det.name, buyItem.name))
+                  );
+                if (usesBuy) {
+                  if (sl.slotType !== 'dinner' || dayIdx === 0) {
+                    blockedByNonDinner = true;
+                  } else {
+                    refs.push({ dayIdx, slotIdx });
+                  }
+                }
+              });
+            });
+            if (blockedByNonDinner || refs.length === 0 || refs.length > 4) continue;
+
+            const trialDays = workingDays.map((d) => ({ ...d, slots: d.slots ? [...d.slots] : undefined }));
+            let allReplaced = true;
+            for (const { dayIdx, slotIdx } of refs) {
+              const sameDayOtherTitles = new Set(
+                (trialDays[dayIdx]?.slots ?? [])
+                  .filter((_, idx) => idx !== slotIdx)
+                  .map((s) => s.title.replace(/\s*\((?:Batch-Rest|Rest(?:e)?(?: von .*)?)\)\s*$/i, '').trim().toLowerCase())
+              );
+              let prevEntry: { s: PlannedMealSlot; dayLabel: string } | undefined;
+              for (let lookBack = dayIdx - 1; lookBack >= 0; lookBack -= 1) {
+                const candidateSlot = (trialDays[lookBack]?.slots ?? []).find(
+                  (s) =>
+                    (s.slotType === 'dinner' || s.slotType === 'lunch') &&
+                    !s.isBatchLeftover &&
+                    s.storeHint !== 'Vorrat (Batch-Rest)' &&
+                    !sameDayOtherTitles.has(s.title.trim().toLowerCase())
+                );
+                if (candidateSlot) {
+                  prevEntry = { s: candidateSlot, dayLabel: trialDays[lookBack]!.day };
+                  break;
+                }
+              }
+              if (!prevEntry) {
+                allReplaced = false;
+                break;
+              }
+              const cleanTitle = prevEntry.s.title.replace(/\s*\((?:Batch-Rest|Rest(?:e)?(?: von .*)?)\)\s*$/i, '').trim();
+              const curSlot = trialDays[dayIdx]!.slots![slotIdx]!;
+              trialDays[dayIdx]!.slots![slotIdx] = {
+                ...curSlot,
+                title: `${cleanTitle} (Batch-Rest von ${prevEntry.dayLabel.slice(0, 2)})`,
+                prepTime: '8 Min.',
+                prepMinutes: 8,
+                estimatedCostEur: 0,
+                storeHint: 'Vorrat (Batch-Rest)',
+                isBatchLeftover: true,
+                whyGoodForSlot: `Budget-Batch von ${prevEntry.dayLabel}: 0,00 € Zusatzkauf & spart Kochzeit.`,
+                usedFromPantry: prevEntry.s.usedFromPantry,
+                buyItems: [],
+                ingredientDetails: (prevEntry.s.usedFromPantry.length > 0 ? prevEntry.s.usedFromPantry : [cleanTitle]).map((n) => ({
+                  name: n,
+                  amount: 'bereits vorgekocht',
+                  status: 'vorrat' as const,
+                  necessary: true,
+                })),
+                steps: [`Portion „${cleanTitle}“ schonend erwärmen.`],
+                isQuickAdd: false,
+              };
+            }
+            if (allReplaced) {
+              const trialRec = buildReconciledWeek(trialDays);
+              if (trialRec.totalCost + 0.005 < bestRec.totalCost) {
+                workingDays = trialRec.days;
+                bestRec = trialRec;
+                adjustedCount += refs.length;
+                convertedGroup = true;
+                break;
+              }
+            }
+          }
+          if (!convertedGroup) break;
+        }
+      }
+
+      // If strict budget is still exceeded, consolidate expensive breakfast variety onto the 1-2 cheapest pantry-backed breakfasts
+      if (bestRec.totalCost > planBudgetEur) {
+        const cheapBreakfastPool = poolBase
+          .filter((r) => (r.mealTypes ?? []).includes('breakfast'))
+          .map((r) => ({
+            rec: r,
+            cost: analyzeRecipeIngredients(r, input.inventory, input.offers, input.preferences, input.todayIso, {
+              lookupCache,
+              offerOverrides,
+              skippedBuyKeys: skippedBuyKeySet,
+            }).estimatedExtraCostEur,
+          }))
+          .sort((a, b) => a.cost - b.cost)
+          .slice(0, 3)
+          .map((x) => x.rec);
+
+        for (const baseBf of cheapBreakfastPool) {
+          if (bestRec.totalCost <= planBudgetEur) break;
+          // Try swapping breakfasts that cost > 0 or use expensive spread/milk onto this ultra-cheap base breakfast
+          const trialDays = workingDays.map((d) => ({
+            ...d,
+            slots: d.slots?.map((sl) => {
+              if (sl.slotType !== 'breakfast') return sl;
+              const usesExpensiveExtra = sl.buyItems.some((bi) =>
+                /(nutella|hafermilch|milch|bacon|avocado|speisequark|cornflakes|eier)/i.test(bi)
+              );
+              if (!usesExpensiveExtra && sl.estimatedCostEur <= 0.8) return sl;
+              return buildSwappedSlot(sl, baseBf);
+            }),
+          }));
+          const trialRec = buildReconciledWeek(trialDays);
+          if (trialRec.totalCost + 0.005 < bestRec.totalCost) {
+            workingDays = trialRec.days;
+            bestRec = trialRec;
+            adjustedCount += 1;
+          }
+        }
+      }
     }
 
     return { reconciled: bestRec, adjustedCount };
@@ -3129,6 +4045,9 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     estimatedTotalEur: totalCost,
     days,
     plannedShoppingList,
+    ...(skippedBuyKeys.length > 0 ? { skippedBuyKeys } : {}),
+    ...(mustIncludeIds.length > 0 ? { mustIncludePantryIds: mustIncludeIds } : {}),
+    ...(offerOverrides && Object.keys(offerOverrides).length > 0 ? { offerOverrides } : {}),
     planDaysCount: daysCount,
     planBudgetEur,
     slotConfigs: slotConfigs.map((s) => ({ ...s })),
@@ -3167,6 +4086,8 @@ export function refreshMealPlanWithLiveData(
   const purchasedPackages = new Map<string, PurchasedPackageEntry>();
   const shoppingLedger = new Map<string, PlannedShoppingItem>();
   const lookupCache = createPlannerLookupCache(inventory, offers, preferences, todayIso);
+  const skippedBuyKeySet = new Set(mealPlan.skippedBuyKeys ?? []);
+  const offerOverrides = mealPlan.offerOverrides;
   const fullPool: RecipeCard[] = [...RECIPE_CATALOG];
   let totalOffersUsed = 0;
   const appliedOccasions = new Set<string>(mealPlan.appliedOccasionRules ?? []);
@@ -3290,7 +4211,14 @@ export function refreshMealPlanWithLiveData(
           offers,
           preferences,
           todayIso,
-          { remainingUses, purchasedPackages, consumeLedger: true, lookupCache }
+          {
+            remainingUses,
+            purchasedPackages,
+            consumeLedger: true,
+            lookupCache,
+            offerOverrides,
+            skippedBuyKeys: skippedBuyKeySet,
+          }
         );
         recordAnalysisPurchases(`${day.day.slice(0, 2)} · ${slot.label}`, analysis);
         totalOffersUsed += analysis.matchedOffers.length;
@@ -3330,7 +4258,14 @@ export function refreshMealPlanWithLiveData(
       offers,
       preferences,
       todayIso,
-      { remainingUses, purchasedPackages, consumeLedger: true, lookupCache }
+      {
+        remainingUses,
+        purchasedPackages,
+        consumeLedger: true,
+        lookupCache,
+        offerOverrides,
+        skippedBuyKeys: skippedBuyKeySet,
+      }
     );
     recordAnalysisPurchases(day.day.slice(0, 2), analysis);
     totalOffersUsed += analysis.matchedOffers.length;
@@ -3376,6 +4311,15 @@ export function refreshMealPlanWithLiveData(
     weekSummary: syncedSummary,
     days: updatedDays,
     plannedShoppingList: Array.from(shoppingLedger.values()),
+    ...(mealPlan.skippedBuyKeys && mealPlan.skippedBuyKeys.length > 0
+      ? { skippedBuyKeys: mealPlan.skippedBuyKeys }
+      : { skippedBuyKeys: undefined }),
+    ...(mealPlan.mustIncludePantryIds && mealPlan.mustIncludePantryIds.length > 0
+      ? { mustIncludePantryIds: mealPlan.mustIncludePantryIds }
+      : { mustIncludePantryIds: undefined }),
+    ...(mealPlan.offerOverrides && Object.keys(mealPlan.offerOverrides).length > 0
+      ? { offerOverrides: mealPlan.offerOverrides }
+      : { offerOverrides: undefined }),
     estimatedTotalEur,
     usedOfferCount: totalOffersUsed,
     pantrySnapshotSignature: computeInventorySignature(inventory),
@@ -4659,3 +5603,77 @@ export function copyDayOrSlotToTargetDate(params: {
     { inventory, offers, preferences, todayIso }
   );
 }
+
+/**
+ * Reworks the meal plan cleanly after planned shopping list exclusions, snoozes, pantry additions,
+ * or skipped items while preserving horizon, budget, slots, per-date overrides, and review status.
+ */
+export function reworkMealPlanAfterShoppingUpdate(params: {
+  currentPlan: MealPlan;
+  calendarDays: CalendarDayEntry[];
+  inventory: InventoryItem[];
+  offers: WeeklyOffer[];
+  preferences: UserPreferences;
+  excludedRules: ExcludedRule[];
+  cookedComponents: CookedComponent[];
+  stapleRules?: StapleRule[];
+  equipment?: Record<string, boolean>;
+  todayIso: string;
+  skippedBuyKeys?: string[];
+  offerOverrides?: Record<string, MealPlanOfferOverride>;
+  mustIncludePantryIds?: string[];
+}): MealPlan {
+  const {
+    currentPlan,
+    calendarDays,
+    inventory,
+    offers,
+    preferences,
+    excludedRules,
+    cookedComponents,
+    stapleRules,
+    equipment,
+    todayIso,
+  } = params;
+  const perDateDisabledSlotIds: Record<string, string[]> = {};
+  for (const day of currentPlan.days) {
+    if (day.dateIso && Array.isArray(day.disabledSlotIds) && day.disabledSlotIds.length > 0) {
+      perDateDisabledSlotIds[day.dateIso] = day.disabledSlotIds;
+    }
+  }
+  const startDateIso =
+    currentPlan.days[0]?.dateIso ||
+    (typeof currentPlan.weekKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(currentPlan.weekKey)
+      ? currentPlan.weekKey
+      : todayIso);
+
+  const reworked = generateGuidedMealPlan({
+    startDateIso,
+    planDaysCount: currentPlan.planDaysCount ?? Math.max(1, currentPlan.days.length || 7),
+    planBudgetEur: currentPlan.planBudgetEur ?? 45,
+    slotConfigs: currentPlan.slotConfigs ?? preferences.mealSlots,
+    workSchedule: preferences.workSchedule,
+    calendarDays,
+    inventory,
+    offers,
+    preferences,
+    excludedRules,
+    cookedComponents,
+    stapleRules,
+    equipment,
+    scenario: currentPlan.scenario,
+    todayIso,
+    ...(Object.keys(perDateDisabledSlotIds).length > 0 ? { perDateDisabledSlotIds } : {}),
+    skippedBuyKeys: params.skippedBuyKeys ?? currentPlan.skippedBuyKeys,
+    offerOverrides: params.offerOverrides ?? currentPlan.offerOverrides,
+    mustIncludePantryIds: params.mustIncludePantryIds ?? currentPlan.mustIncludePantryIds,
+  });
+
+  return {
+    ...reworked,
+    ...(currentPlan.reviewStatus === 'confirmed'
+      ? { reviewStatus: 'confirmed' as const, confirmedAt: currentPlan.confirmedAt }
+      : {}),
+  };
+}
+
