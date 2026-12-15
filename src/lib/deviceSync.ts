@@ -278,6 +278,7 @@ export function sanitizeStateForFirestore(state: AppState): Record<string, unkno
       customStores: (state.customStores ?? []).slice(0, 40),
       savingsLog: (state.savingsLog ?? []).slice(0, 300),
       stapleRules: (state.stapleRules ?? []).slice(0, 80),
+      historyResetVersion: state.historyResetVersion,
     };
     result = (stripLargeImagesAndUndefined(syncable) as Record<string, unknown>) || {};
     if (JSON.stringify(result).length <= 750_000 || offerBudget <= 200) {

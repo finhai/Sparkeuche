@@ -3,6 +3,8 @@ export const ALLOWED_PHOTO_PROXY_HOSTS = new Set<string>([
   'static.openfoodfacts.org',
   'images.openbeautyfacts.org',
   'static.openbeautyfacts.org',
+  'images.openproductsfacts.org',
+  'static.openproductsfacts.org',
   'upload.wikimedia.org',
   'de.wikipedia.org',
   'en.wikipedia.org',

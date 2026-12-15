@@ -56,6 +56,7 @@ interface BarcodeScannerModalProps {
   open: boolean;
   mode: 'add' | 'link';
   serverMode: boolean;
+  allowExternalLookup?: boolean;
   /** Live camera & capture buttons are enabled exclusively in phone mode. */
   allowCamera?: boolean;
   selectedStores?: string[];
@@ -85,6 +86,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   open,
   mode,
   serverMode,
+  allowExternalLookup = true,
   allowCamera = true,
   selectedStores = DEFAULT_STORES,
   inventoryItems = [],
@@ -111,6 +113,8 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const [category, setCategory] = useState<InventoryCategory>('Trocken & Konserven');
   const [store, setStore] = useState('');
   const [storageLocation, setStorageLocation] = useState<StorageLocation | ''>('');
+  const storageLocationRef = useRef<StorageLocation | ''>('');
+  storageLocationRef.current = storageLocation;
   const [shelfLifeDays, setShelfLifeDays] = useState('14');
   const [imageUrl, setImageUrl] = useState('');
   const [imageSource, setImageSource] = useState('manual');
@@ -207,7 +211,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
             cleanFoundName,
             res.category || 'Trocken & Konserven',
             'auto',
-            storageLocation || undefined
+            storageLocationRef.current || undefined
           );
           setShelfLifeDays(String(res.shelfLifeDays && res.shelfLifeDays !== 14 ? res.shelfLifeDays : suggested.shelfLifeDays));
           setImageUrl(res.imageUrl || '');
@@ -497,9 +501,9 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                 {mode === 'link' ? `Barcode verknüpfen — ${initialItemName}` : 'Produkt per Barcode erfassen'}
               </h2>
               <p className="text-xs text-[#A896A3]">
-                {serverMode
+                {serverMode || allowExternalLookup
                   ? 'Prüft zuerst deinen Katalog, danach Open Food, Beauty & Products Facts.'
-                  : 'Vorschau-Modus: sucht im lokalen Katalog (z. B. 8801043015653 oder 8853662056173).'}
+                  : 'Strikter Lokalmodus: sucht nur im lokalen Katalog (z. B. 8801043015653 oder 8853662056173).'}
               </p>
             </div>
           </div>

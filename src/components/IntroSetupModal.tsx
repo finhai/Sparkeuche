@@ -9,11 +9,13 @@ import {
   MapPin,
   Palette,
   PiggyBank,
+  Search,
   Sparkles,
   Store,
   Utensils,
   X,
 } from 'lucide-react';
+import { api, type ReweMarketOption } from '../lib/api';
 import {
   DEFAULT_PRIVACY_PREFERENCES,
 } from '../lib/analytics';
@@ -131,6 +133,10 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
   const [city, setCity] = useState(preferences.city || '');
   const [nearbyAreas, setNearbyAreas] = useState(preferences.nearbyAreas || '');
   const [radiusKm, setRadiusKm] = useState(preferences.radiusKm || 10);
+  const [reweMarketId, setReweMarketId] = useState(preferences.reweMarketId || '');
+  const [reweMarkets, setReweMarkets] = useState<ReweMarketOption[]>([]);
+  const [plzBusy, setPlzBusy] = useState(false);
+  const [plzMsg, setPlzMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [selectedStores, setSelectedStores] = useState<string[]>(
     preferences.selectedStores.length > 0 ? preferences.selectedStores : ['Penny', 'Aldi Süd', 'Rewe', 'Lidl']
   );
@@ -220,6 +226,45 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
     onPreviewTheme(nextTheme);
   }
 
+  async function handleLookupPlz() {
+    const cleanPlz = postalCode.trim();
+    if (!/^\d{5}$/.test(cleanPlz)) {
+      setPlzMsg({ ok: false, text: 'Bitte eine gültige 5-stellige deutsche PLZ eingeben.' });
+      return;
+    }
+    setPlzMsg(null);
+    if (localOnlyStrict) {
+      const region = detectAldiRegion(cleanPlz);
+      setSelectedStores((prev) =>
+        Array.from(new Set(prev.map((s) => (s === 'Aldi Süd' || s === 'Aldi Nord' ? region : s))))
+      );
+      setPlzMsg({ ok: true, text: `Region lokal erkannt: ${region} (strikter Lokalmodus aktiv).` });
+      return;
+    }
+    setPlzBusy(true);
+    try {
+      const res = await api.lookupLocation(cleanPlz);
+      const nextCity = res.city || city;
+      setCity(nextCity);
+      setReweMarkets(res.reweMarkets || []);
+      setSelectedStores((prev) =>
+        Array.from(new Set(prev.map((s) => (s === 'Aldi Süd' || s === 'Aldi Nord' ? res.aldiRegion : s))))
+      );
+      setPlzMsg({
+        ok: true,
+        text: `${res.postalCode} ${nextCity}${res.state ? ` (${res.state})` : ''} · ${res.aldiRegion}`,
+      });
+    } catch {
+      const region = detectAldiRegion(cleanPlz);
+      setSelectedStores((prev) =>
+        Array.from(new Set(prev.map((s) => (s === 'Aldi Süd' || s === 'Aldi Nord' ? region : s))))
+      );
+      setPlzMsg({ ok: true, text: `${region} lokal erkannt.` });
+    } finally {
+      setPlzBusy(false);
+    }
+  }
+
   function handleFinish() {
     const cleanPlz = postalCode.trim() || '85635';
     const region = detectAldiRegion(cleanPlz);
@@ -239,6 +284,7 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
         city: city.trim(),
         nearbyAreas: nearbyAreas.trim(),
         radiusKm: Math.max(1, Math.min(50, radiusKm || 10)),
+        reweMarketId: reweMarketId.trim(),
         aldiRegion: region,
         locationHint: formatLocationHint(cleanPlz, city.trim(), nearbyAreas.trim(), region),
         selectedStores: uniqueStores,
@@ -490,18 +536,31 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
           {/* STEP 2: Location & Stores */}
           {step === 1 && (
             <div className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                <label className="sm:col-span-3 space-y-1 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                <label className="sm:col-span-2 space-y-1 text-xs">
                   <span className="text-[#CFC1CB]">PLZ</span>
                   <input
                     type="text"
+                    inputMode="numeric"
+                    maxLength={5}
                     value={postalCode}
-                    onChange={(e) => setPostalCode(e.target.value)}
+                    onChange={(e) => setPostalCode(e.target.value.replace(/\D/g, '').slice(0, 5))}
                     placeholder="85635"
                     className="w-full h-10 rounded-lg bg-[#241B28] border border-[#F5EFF3]/14 px-3 text-sm text-[#F5EFF3] tabular-nums"
                   />
                 </label>
-                <label className="sm:col-span-5 space-y-1 text-xs">
+                <div className="sm:col-span-2">
+                  <button
+                    type="button"
+                    disabled={plzBusy}
+                    onClick={() => void handleLookupPlz()}
+                    className="w-full h-10 px-2.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] disabled:opacity-60 text-xs font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-1"
+                  >
+                    <Search className="w-3.5 h-3.5" />
+                    {plzBusy ? 'Prüfe …' : 'PLZ prüfen'}
+                  </button>
+                </div>
+                <label className="sm:col-span-4 space-y-1 text-xs">
                   <span className="text-[#CFC1CB]">Ort / Stadtteil</span>
                   <input
                     type="text"
@@ -528,6 +587,34 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
                   </div>
                 </div>
               </div>
+
+              {plzMsg && (
+                <p role="status" className={`text-xs ${plzMsg.ok ? 'text-[#6EC494]' : 'text-[#E66A6A]'}`}>
+                  {plzMsg.text}
+                </p>
+              )}
+
+              {reweMarkets.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="text-[11px] text-[#CFC1CB]">Gefundene REWE-Märkte (optional auswählen):</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {reweMarkets.map((m) => (
+                      <button
+                        key={m.marketId}
+                        type="button"
+                        onClick={() => setReweMarketId(m.marketId)}
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] text-left transition-colors ${
+                          reweMarketId === m.marketId
+                            ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                            : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                        }`}
+                      >
+                        {m.name || 'REWE'} ({m.marketId}){m.street ? ` · ${m.street}` : ''}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <label className="block space-y-1 text-xs">
                 <span className="text-[#CFC1CB]">Nachbarorte (optional, für bessere Prospektsuche)</span>

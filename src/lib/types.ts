@@ -387,6 +387,22 @@ export interface StorePlaceMeta {
   travelNote?: string;
 }
 
+export type SlotConsumptionStatus = 'planned' | 'eaten' | 'skipped' | 'ate_other';
+
+export interface CustomDishIngredient {
+  name: string;
+  amount?: string;
+}
+
+export interface FavoriteDishEntry {
+  id: string;
+  title: string;
+  isQuickOrFrozen?: boolean;
+  prepMinutes?: number;
+  preferredSlotType?: MealSlotType;
+  ingredients?: CustomDishIngredient[];
+}
+
 export interface PlannedMealSlot {
   id: string;
   slotId: string;
@@ -404,6 +420,10 @@ export interface PlannedMealSlot {
   usedFromPantry: string[];
   buyItems: string[];
   ingredientDetails?: MealIngredientDetail[];
+  customIngredients?: CustomDishIngredient[];
+  consumptionStatus?: SlotConsumptionStatus;
+  actualEatenTitle?: string;
+  pantryDeducted?: boolean;
   steps?: string[];
   sourceTitle?: string;
   sourceUrl?: string;
@@ -1172,6 +1192,7 @@ export interface UserPreferences {
   storePlaces?: Record<string, StorePlaceMeta>;
   offersStaleAfterDays?: number;
   defaultPlanDays?: number;
+  favoriteDishes?: FavoriteDishEntry[];
 }
 
 export interface QueueJobNotice {

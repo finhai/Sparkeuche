@@ -195,7 +195,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
       : {}),
   }));
 
-  const [wizardWeekTab, setWizardWeekTab] = useState<'all' | 'w1' | 'w2'>('all');
+  const [wizardWeekTab, setWizardWeekTab] = useState<'all' | 'w1' | 'w2' | 'w3' | 'w4'>('all');
 
   const [localStorePlaces, setLocalStorePlaces] = useState<Record<string, StorePlaceMeta>>(() => {
     const out: Record<string, StorePlaceMeta> = {};
@@ -354,10 +354,10 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   }, [offers, todayIso, preferences.offersStaleAfterDays]);
 
   function updateDaysCount(nextDays: number) {
-    const clampedDays = Math.max(1, Math.min(14, Math.round(nextDays)));
+    const clampedDays = Math.max(1, Math.min(28, Math.round(nextDays)));
     setPlanDaysCount(clampedDays);
     if (!dirtyBudgetRef.current) {
-      const recommended = Math.max(15, Math.min(180, Math.round((clampedDays * 6.5) / 5) * 5));
+      const recommended = Math.max(15, Math.min(360, Math.round((clampedDays * 6.5) / 5) * 5));
       setPlanBudgetEur(recommended);
     }
   }
@@ -799,7 +799,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                     Planungs-Länge ({planDaysCount} Tage)
                   </label>
                   <div className="flex flex-wrap gap-1.5">
-                    {[3, 5, 7, 10, 14].map((d) => (
+                    {[3, 7, 14, 21, 28].map((d) => (
                       <button
                         key={d}
                         type="button"
@@ -810,14 +810,14 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                             : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB]'
                         }`}
                       >
-                        {d} T.
+                        {d % 7 === 0 ? `${d / 7} W. (${d} T.)` : `${d} T.`}
                       </button>
                     ))}
                   </div>
                   <input
                     type="range"
                     min={1}
-                    max={14}
+                    max={28}
                     value={planDaysCount}
                     onChange={(e) => updateDaysCount(Number(e.target.value))}
                     aria-label="Planungstage"
@@ -1239,13 +1239,21 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                   <div className="flex flex-wrap items-center gap-1 border-b border-[#F5EFF3]/10 pb-2">
                     {(
                       [
-                        ['all', `Alle (${planDaysCount} T.)`],
-                        ['w1', 'Woche 1 (Tage 1–7)'],
-                        [
-                          'w2',
-                          `Woche 2 (Tage 8–${planDaysCount})${week2CustomCount > 0 ? ` · ${week2CustomCount} angepasst` : ''}`,
-                        ],
-                      ] as const
+                        ['all', `Alle (${planDaysCount} T.)`] as const,
+                        ['w1', 'Woche 1 (1–7)'] as const,
+                        ...(planDaysCount > 7
+                          ? [[
+                              'w2',
+                              `Woche 2 (8–${Math.min(14, planDaysCount)})${week2CustomCount > 0 ? ` · ${week2CustomCount} angepasst` : ''}`,
+                            ] as const]
+                          : []),
+                        ...(planDaysCount > 14
+                          ? [['w3', `Woche 3 (15–${Math.min(21, planDaysCount)})`] as const]
+                          : []),
+                        ...(planDaysCount > 21
+                          ? [['w4', `Woche 4 (22–${planDaysCount})`] as const]
+                          : []),
+                      ]
                     ).map(([key, label]) => (
                       <button
                         key={key}
@@ -1265,11 +1273,13 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
 
                 <div className="divide-y divide-[#F5EFF3]/[0.08] max-h-[340px] overflow-y-auto pr-1">
                   {planDateDescriptors
-                    .filter((desc) =>
-                      planDaysCount <= 7 ||
-                      wizardWeekTab === 'all' ||
-                      (wizardWeekTab === 'w1' ? desc.weekIndex === 1 : desc.weekIndex === 2)
-                    )
+                    .filter((desc) => {
+                      if (planDaysCount <= 7 || wizardWeekTab === 'all') return true;
+                      if (wizardWeekTab === 'w1') return desc.weekIndex === 1;
+                      if (wizardWeekTab === 'w2') return desc.weekIndex === 2;
+                      if (wizardWeekTab === 'w3') return desc.weekIndex === 3;
+                      return desc.weekIndex === 4;
+                    })
                     .map((desc) => {
                       const calEntry = calendarDays.find((c) => c.dateIso === desc.dateIso);
                       const awayMode =

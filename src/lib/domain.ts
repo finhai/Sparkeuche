@@ -3171,6 +3171,20 @@ export function answerCookingQuestion(recipe: RecipeCard, question: string, hasS
 
 const WEEKDAY_NAMES_DE = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
 
+export function getIsoWeekKeyForDate(dateIso?: string): string {
+  const clean = (dateIso || '').trim().slice(0, 10);
+  const parsed = clean ? new Date(`${clean}T12:00:00Z`) : new Date();
+  const validRef = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+  const isoDay = (validRef.getUTCDay() + 6) % 7;
+  const monday = new Date(validRef);
+  monday.setUTCDate(validRef.getUTCDate() - isoDay);
+  const thurs = new Date(monday);
+  thurs.setUTCDate(monday.getUTCDate() + 3);
+  const yearStart = new Date(Date.UTC(thurs.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((thurs.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
+  return `${thurs.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
+
 export function buildBlankWeekMealPlan(
   todayIso: string,
   servings = 1,
@@ -3201,12 +3215,7 @@ export function buildBlankWeekMealPlan(
     };
   });
 
-  // ISO week key
-  const thurs = new Date(monday);
-  thurs.setUTCDate(monday.getUTCDate() + 3);
-  const yearStart = new Date(Date.UTC(thurs.getUTCFullYear(), 0, 1));
-  const weekNo = Math.ceil(((thurs.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
-  const weekKey = `${thurs.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+  const weekKey = getIsoWeekKeyForDate(validRef.toISOString().slice(0, 10));
 
   return {
     weekKey: existingPlan?.weekKey || weekKey,

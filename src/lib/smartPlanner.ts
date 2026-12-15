@@ -30,9 +30,11 @@ import {
 import type {
   CalendarDayEntry,
   CookedComponent,
+  CustomDishIngredient,
   DailyNutrientSummary,
   DayScheduleType,
   ExcludedRule,
+  FavoriteDishEntry,
   FreshnessTier,
   InventoryItem,
   MealIngredientDetail,
@@ -54,6 +56,7 @@ import type {
   RecipeCard,
   ShoppingItem,
   ShoppingScheduleConfig,
+  SlotConsumptionStatus,
   StapleRule,
   StorePlaceMeta,
   UserPreferences,
@@ -3786,6 +3789,26 @@ export function sanitizeMealPlan(
               usedFromPantry: Array.isArray(sl.usedFromPantry) ? sl.usedFromPantry.filter(Boolean) : [],
               buyItems: Array.isArray(sl.buyItems) ? sl.buyItems.filter(Boolean) : [],
               ingredientDetails: Array.isArray(sl.ingredientDetails) ? sl.ingredientDetails : [],
+              ...(Array.isArray(sl.customIngredients)
+                ? {
+                    customIngredients: sl.customIngredients
+                      .filter((ci): ci is CustomDishIngredient => Boolean(ci && typeof ci.name === 'string' && ci.name.trim()))
+                      .map((ci) => ({
+                        name: ci.name.trim(),
+                        ...(typeof ci.amount === 'string' && ci.amount.trim() ? { amount: ci.amount.trim() } : {}),
+                      })),
+                  }
+                : {}),
+              ...(sl.consumptionStatus === 'planned' ||
+              sl.consumptionStatus === 'eaten' ||
+              sl.consumptionStatus === 'skipped' ||
+              sl.consumptionStatus === 'ate_other'
+                ? { consumptionStatus: sl.consumptionStatus }
+                : {}),
+              ...(typeof sl.actualEatenTitle === 'string' && sl.actualEatenTitle.trim()
+                ? { actualEatenTitle: sl.actualEatenTitle.trim() }
+                : {}),
+              ...(typeof sl.pantryDeducted === 'boolean' ? { pantryDeducted: sl.pantryDeducted } : {}),
               steps: Array.isArray(sl.steps) ? sl.steps.filter(Boolean) : [],
             }))
         : undefined;
@@ -3883,7 +3906,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     startDateIso: safeStartDateIso,
     todayIso: safeTodayIso,
   };
-  const daysCount = Math.max(1, Math.min(14, Math.round(Number(input.planDaysCount) || 7)));
+  const daysCount = Math.max(1, Math.min(28, Math.round(Number(input.planDaysCount) || 7)));
   const planBudgetEur = Math.max(5, Number(input.planBudgetEur) || 45);
   const slotConfigs = (input.slotConfigs && input.slotConfigs.length > 0
     ? input.slotConfigs
@@ -4085,10 +4108,18 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       if (!day.slots || day.slots.length === 0) return day;
 
       const updatedSlots = day.slots.map((slot) => {
+        if (slot.consumptionStatus === 'skipped' || slot.consumptionStatus === 'ate_other' || slot.consumptionStatus === 'eaten') {
+          return {
+            ...slot,
+            estimatedCostEur: 0,
+            buyItems: [],
+          };
+        }
         if (slot.storeHint === 'Vorrat (Meal-Prep)' || slot.storeHint === 'Vorrat (Batch-Rest)') {
           return slot;
         }
-        const matched = fullPoolLookup.get(slot.title.trim().toLowerCase());
+        const hasCustomIngs = Array.isArray(slot.customIngredients) && slot.customIngredients.length > 0;
+        const matched = hasCustomIngs ? undefined : fullPoolLookup.get(slot.title.trim().toLowerCase());
         const pseudoRecipe: RecipeCard = matched ?? {
           id: `reconcile-${slot.id}`,
           title: slot.title,
@@ -4100,12 +4131,19 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
           dietTags: ['Alles (ausgewogen & günstig)'],
           mealTypes: [slot.slotType === 'breakfast' ? 'breakfast' : slot.slotType === 'snack' ? 'snack' : 'dinner'],
           summary: slot.whyGoodForSlot,
-          ingredients: (slot.ingredientDetails ?? []).map((d) => ({
-            name: d.name,
-            amount: d.amount || '',
-            amountNoScale: d.amount || '',
-            status: d.status === 'optional' ? ('optional_weggelassen' as const) : ('fehlt' as const),
-          })),
+          ingredients: hasCustomIngs
+            ? slot.customIngredients!.map((ci) => ({
+                name: ci.name,
+                amount: ci.amount || 'nach Bedarf',
+                amountNoScale: ci.amount || 'nach Bedarf',
+                status: 'fehlt' as const,
+              }))
+            : (slot.ingredientDetails ?? []).map((d) => ({
+                name: d.name,
+                amount: d.amount || '',
+                amountNoScale: d.amount || '',
+                status: d.status === 'optional' ? ('optional_weggelassen' as const) : ('fehlt' as const),
+              })),
           steps: slot.steps ?? [],
           usedIngredients: slot.usedFromPantry,
           missingIngredients: slot.buyItems,
@@ -5727,6 +5765,17 @@ export function refreshMealPlanWithLiveData(
 
     if (day.slots && day.slots.length > 0) {
       const nextSlots = day.slots.map((slot) => {
+        if (
+          slot.consumptionStatus === 'skipped' ||
+          slot.consumptionStatus === 'ate_other' ||
+          slot.consumptionStatus === 'eaten'
+        ) {
+          return {
+            ...slot,
+            estimatedCostEur: 0,
+            buyItems: [],
+          };
+        }
         if (slot.storeHint === 'Vorrat (Meal-Prep)') {
           return slot;
         }
@@ -5760,10 +5809,14 @@ export function refreshMealPlanWithLiveData(
               ),
           };
         }
-        const matchedRecipe = getRecipeCatalogByTitle().get(slot.title.trim().toLowerCase());
+        const hasCustomIngs = Array.isArray(slot.customIngredients) && slot.customIngredients.length > 0;
+        const matchedRecipe = hasCustomIngs
+          ? undefined
+          : getRecipeCatalogByTitle().get(slot.title.trim().toLowerCase());
         if (
           slot.isQuickAdd &&
           !matchedRecipe &&
+          !hasCustomIngs &&
           (!slot.ingredientDetails || slot.ingredientDetails.length === 0) &&
           slot.usedFromPantry.length === 0 &&
           slot.buyItems.length === 0
@@ -5781,8 +5834,14 @@ export function refreshMealPlanWithLiveData(
           dietTags: ['Alles (ausgewogen & günstig)'],
           mealTypes: [slot.slotType === 'breakfast' ? 'breakfast' : slot.slotType === 'snack' ? 'snack' : 'dinner'],
           summary: slot.whyGoodForSlot,
-          ingredients:
-            slot.ingredientDetails && slot.ingredientDetails.length > 0
+          ingredients: hasCustomIngs
+            ? slot.customIngredients!.map((ci) => ({
+                name: ci.name,
+                amount: ci.amount || 'nach Bedarf',
+                amountNoScale: ci.amount || 'nach Bedarf',
+                status: 'fehlt' as const,
+              }))
+            : slot.ingredientDetails && slot.ingredientDetails.length > 0
               ? slot.ingredientDetails.map((d) => ({
                   name: d.name,
                   amount: d.amount || '',
@@ -6226,6 +6285,8 @@ export function toggleMealSlotOnDay(params: {
 export function createQuickMealSlot(params: {
   preset?: QuickSnackPreset;
   customTitle?: string;
+  customIngredients?: CustomDishIngredient[];
+  prepMinutes?: number;
   slotConfig: MealSlotConfig;
   scheduleType: DayScheduleType;
   inventory: InventoryItem[];
@@ -6234,7 +6295,18 @@ export function createQuickMealSlot(params: {
   todayIso: string;
   servings?: number;
 }): PlannedMealSlot {
-  const { preset, customTitle, slotConfig, scheduleType, inventory, offers, preferences, todayIso } = params;
+  const {
+    preset,
+    customTitle,
+    customIngredients,
+    prepMinutes,
+    slotConfig,
+    scheduleType,
+    inventory,
+    offers,
+    preferences,
+    todayIso,
+  } = params;
   const resolvedServings = Math.max(1, Math.min(12, Math.round(params.servings ?? preferences.servings ?? 1)));
 
   if (preset) {
@@ -6333,8 +6405,123 @@ export function createQuickMealSlot(params: {
 
   const title = (customTitle || '').trim() || 'Schnelle Mahlzeit';
   const low = title.toLowerCase();
-  const isProtein = /(ei|bacon|speck|käse|quark|joghurt|tofu|thunfisch|hähnchen|schinken)/i.test(low);
-  const isVeggie = /(salat|apfel|banane|obst|gemüse|gurke|tomate|spinat|paprika|karotte)/i.test(low);
+  const isProtein = /(ei|bacon|speck|käse|quark|joghurt|tofu|thunfisch|hähnchen|schinken|lasagne|pizza)/i.test(low);
+  const isVeggie = /(salat|apfel|banane|obst|gemüse|gurke|tomate|spinat|paprika|karotte|brokkoli)/i.test(low);
+
+  const normalizedCustomIngs = (customIngredients ?? [])
+    .map((ci) => ({
+      name: (ci.name || '').trim(),
+      ...(ci.amount?.trim() ? { amount: ci.amount.trim() } : {}),
+    }))
+    .filter((ci) => ci.name.length > 0);
+
+  if (normalizedCustomIngs.length > 0) {
+    const usedFromPantry: string[] = [];
+    const buyItems: string[] = [];
+    const details: MealIngredientDetail[] = [];
+    let missingCostSum = 0;
+    const storeScore = new Map<string, number>();
+
+    for (const ing of normalizedCustomIngs) {
+      const hit = findPantryItemMatch(ing.name, inventory);
+      if (hit) {
+        usedFromPantry.push(hit.name);
+        details.push({
+          name: ing.name,
+          amount: ing.amount || 'nach Bedarf',
+          status: 'vorrat',
+          necessary: true,
+        });
+      } else {
+        const sub = findPantrySubstitution(ing.name, inventory);
+        if (sub) {
+          usedFromPantry.push(`${sub.item.name} (statt ${ing.name})`);
+          details.push({
+            name: ing.name,
+            amount: ing.amount || 'nach Bedarf',
+            status: 'ersetzt',
+            necessary: true,
+            substituteWith: sub.item.name,
+            substituteNote: sub.note,
+          });
+        } else {
+          const om = rankOfferCandidatesForIngredient(
+            ing.name,
+            offers,
+            preferences.storePlaces,
+            preferences.selectedStores,
+            todayIso,
+            preferences.offersStaleAfterDays ?? 7
+          );
+          const itemCost = om ? om.offer.price : estimateDefaultBuyPriceEur(ing.name);
+          missingCostSum += itemCost;
+          if (om) {
+            storeScore.set(om.offer.store, (storeScore.get(om.offer.store) ?? 0) + 1);
+          }
+          buyItems.push(ing.name);
+          details.push({
+            name: ing.name,
+            amount: ing.amount || 'nach Bedarf',
+            status: 'fehlt',
+            necessary: true,
+            ...(om
+              ? {
+                  offerMatch: {
+                    store: om.offer.store,
+                    product: om.offer.product,
+                    price: om.offer.price,
+                    isFavoriteStore: om.isFavoriteStore,
+                    distanceKm: om.distanceKm,
+                    distanceIsStale: om.distanceIsStale,
+                    isStaleOffer: om.isStaleOffer,
+                  },
+                }
+              : {}),
+          });
+        }
+      }
+    }
+
+    const bestStore =
+      buyItems.length === 0
+        ? 'Vorrat'
+        : Array.from(storeScore.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ||
+          preferences.selectedStores[0] ||
+          'Supermarkt';
+    const effPrepMin =
+      typeof prepMinutes === 'number' && prepMinutes >= 1 ? Math.round(prepMinutes) : 15;
+
+    return {
+      id: `qslot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      slotId: slotConfig.id,
+      slotType: slotConfig.slotType,
+      label: slotConfig.label,
+      time: slotConfig.time,
+      iconKey: slotConfig.iconKey as MealSlotIconKey,
+      title,
+      prepTime: `${effPrepMin} Min.`,
+      prepMinutes: effPrepMin,
+      servings: resolvedServings,
+      estimatedCostEur: buyItems.length === 0 ? 0 : Math.round(missingCostSum * 100) / 100,
+      storeHint: bestStore,
+      whyGoodForSlot: `Eigenes Gericht (${normalizedCustomIngs.length} Zutat${normalizedCustomIngs.length === 1 ? '' : 'en'}) für ${slotConfig.label} (${DAY_SCHEDULE_LABELS[scheduleType]?.short ?? 'Alltag'}).`,
+      usedFromPantry,
+      buyItems,
+      ingredientDetails: details,
+      customIngredients: normalizedCustomIngs,
+      steps: [`${title} mit ${normalizedCustomIngs.map((i) => i.name).join(', ')} zubereiten.`],
+      sourceTitle: 'Eigenes Gericht',
+      sourceUrl: `https://www.chefkoch.de/rs/s0/${encodeURIComponent(title)}/Rezepte.html`,
+      nutrients: {
+        protein: isProtein ? 'medium' : 'low',
+        fiberVeggies: isVeggie ? 'medium' : 'low',
+        carbsEnergy: 'medium',
+        micronutrients: isVeggie ? ['Vitamine'] : [],
+        approxKcal: 450,
+      },
+      isQuickAdd: true,
+    };
+  }
 
   // Also check if user typed something matching one of the quick presets
   const matchedPreset = QUICK_SNACK_PRESETS.find((p) =>
@@ -6360,6 +6547,8 @@ export function createQuickMealSlot(params: {
   }
 
   const pantryHit = findPantryItemMatch(title, inventory);
+  const effPrepMin =
+    typeof prepMinutes === 'number' && prepMinutes >= 1 ? Math.round(prepMinutes) : 10;
 
   return {
     id: `qslot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -6369,12 +6558,12 @@ export function createQuickMealSlot(params: {
     time: slotConfig.time,
     iconKey: slotConfig.iconKey as MealSlotIconKey,
     title,
-    prepTime: '5 Min.',
-    prepMinutes: 5,
+    prepTime: `${effPrepMin} Min.`,
+    prepMinutes: effPrepMin,
     servings: resolvedServings,
     estimatedCostEur: pantryHit ? 0 : 0.9,
     storeHint: pantryHit ? 'Vorrat' : preferences.selectedStores[0] || 'Vorrat / Einkauf',
-    whyGoodForSlot: `Direkt für ${slotConfig.label} (${DAY_SCHEDULE_LABELS[scheduleType]?.short ?? 'Alltag'}) eingetragen — Abendessen berücksichtigt die Nährstoffbilanz.`,
+    whyGoodForSlot: `Eigenes Gericht für ${slotConfig.label} (${DAY_SCHEDULE_LABELS[scheduleType]?.short ?? 'Alltag'}) eingetragen.`,
     usedFromPantry: pantryHit ? [pantryHit.name] : [],
     buyItems: pantryHit ? [] : [title],
     ingredientDetails: [
@@ -6386,14 +6575,14 @@ export function createQuickMealSlot(params: {
       },
     ],
     steps: [`${title} kurz zubereiten oder anrichten.`],
-    sourceTitle: 'Schnelleintrag (Basis)',
+    sourceTitle: 'Eigenes Gericht',
     sourceUrl: `https://www.chefkoch.de/rs/s0/${encodeURIComponent(title)}/Rezepte.html`,
     nutrients: {
       protein: isProtein ? 'medium' : 'low',
       fiberVeggies: isVeggie ? 'medium' : 'low',
       carbsEnergy: 'medium',
       micronutrients: isVeggie ? ['Vitamine'] : [],
-      approxKcal: 320,
+      approxKcal: 360,
     },
     isQuickAdd: true,
   };
@@ -6401,22 +6590,41 @@ export function createQuickMealSlot(params: {
 
 export function recomputeDayFromSlots(day: MealPlanDay): MealPlanDay {
   const slots = [...(day.slots ?? [])].sort((a, b) => (a.time || '').localeCompare(b.time || ''));
-  const summary = computeDailyNutrientSummary(slots);
-  const cost = Math.round(slots.reduce((s, sl) => s + (sl.estimatedCostEur || 0), 0) * 100) / 100;
+  const activeForPlanning = slots.filter(
+    (s) => s.consumptionStatus !== 'skipped' && s.consumptionStatus !== 'ate_other'
+  );
+  const activeForShopping = activeForPlanning.filter((s) => s.consumptionStatus !== 'eaten');
+  const summary = computeDailyNutrientSummary(activeForPlanning);
+  const cost = Math.round(activeForShopping.reduce((s, sl) => s + (sl.estimatedCostEur || 0), 0) * 100) / 100;
   const main =
     slots.find((s) => s.slotType === 'dinner') ??
     slots.find((s) => s.slotType === 'lunch') ??
     slots[0];
-  const allPantry = Array.from(new Set(slots.flatMap((s) => s.usedFromPantry ?? [])));
-  const allBuy = Array.from(new Set(slots.flatMap((s) => s.buyItems ?? [])));
+  const allPantry = Array.from(new Set(activeForPlanning.flatMap((s) => s.usedFromPantry ?? [])));
+  const allBuy = Array.from(new Set(activeForShopping.flatMap((s) => s.buyItems ?? [])));
   const stores = Array.from(
-    new Set(slots.map((s) => s.storeHint).filter((st) => st && !st.startsWith('Vorrat')))
+    new Set(activeForShopping.map((s) => s.storeHint).filter((st) => st && !st.startsWith('Vorrat')))
   );
+  const allSkippedOrAlt =
+    slots.length > 0 &&
+    slots.every((s) => s.consumptionStatus === 'skipped' || s.consumptionStatus === 'ate_other');
+  const allEatenOrResolved =
+    slots.length > 0 &&
+    slots.every(
+      (s) =>
+        s.consumptionStatus === 'eaten' ||
+        s.consumptionStatus === 'skipped' ||
+        s.consumptionStatus === 'ate_other'
+    );
+  const displayMainTitle =
+    main?.consumptionStatus === 'ate_other' && main.actualEatenTitle
+      ? `${main.actualEatenTitle} (statt ${main.title})`
+      : main?.title ?? '';
   return {
     ...day,
     slots,
     dailyNutrientSummary: summary,
-    mealTitle: slots.length > 0 ? (main?.title ?? '') : '',
+    mealTitle: slots.length > 0 ? displayMainTitle : '',
     prepTime: slots.length > 0 ? (main?.prepTime ?? '') : '',
     estimatedCostEur: slots.length > 0 ? cost : 0,
     usedFromPantry: slots.length > 0 ? allPantry : [],
@@ -6424,7 +6632,11 @@ export function recomputeDayFromSlots(day: MealPlanDay): MealPlanDay {
     storeHint: slots.length > 0 ? (stores.join(' / ') || 'Vorrat') : 'Vorrat',
     note:
       slots.length > 0
-        ? summary.summaryText
+        ? allSkippedOrAlt
+          ? 'Plan für heute angepasst (entfallen / anderes gegessen)'
+          : allEatenOrResolved
+            ? 'Abgehakt ✓'
+            : summary.summaryText
         : day.disabledSlotIds?.length
           ? 'Alle Essenszeiten für diesen Tag ausgesetzt'
           : (day.note ?? ''),
@@ -7451,5 +7663,415 @@ export function reworkMealPlanAfterShoppingUpdate(params: {
       ? { reviewStatus: 'confirmed' as const, confirmedAt: currentPlan.confirmedAt }
       : {}),
   };
+}
+
+/**
+ * Updates the custom ingredient sub-slot list on a planned meal slot and refreshes live
+ * pantry matching & planned shopping list.
+ */
+export function updateSlotCustomIngredients(params: {
+  mealPlan: MealPlan;
+  dayIndex: number;
+  slotEntryId: string;
+  customIngredients: CustomDishIngredient[];
+  inventory: InventoryItem[];
+  offers: WeeklyOffer[];
+  preferences: UserPreferences;
+  todayIso: string;
+}): MealPlan {
+  const { mealPlan, dayIndex, slotEntryId, customIngredients, inventory, offers, preferences, todayIso } = params;
+  const cleanedIngs = customIngredients
+    .map((ci) => ({
+      name: (ci.name || '').trim(),
+      ...(ci.amount?.trim() ? { amount: ci.amount.trim() } : {}),
+    }))
+    .filter((ci) => ci.name.length > 0);
+
+  const nextDays = mealPlan.days.map((day, idx) => {
+    if (idx !== dayIndex || !day.slots) return day;
+    const nextSlots = day.slots.map((slot) => {
+      if (slot.id !== slotEntryId) return slot;
+      return {
+        ...slot,
+        customIngredients: cleanedIngs,
+        ingredientDetails: cleanedIngs.map((ci) => ({
+          name: ci.name,
+          amount: ci.amount || 'nach Bedarf',
+          status: 'fehlt' as const,
+          necessary: true,
+        })),
+      };
+    });
+    return recomputeDayFromSlots({ ...day, slots: nextSlots });
+  });
+
+  return refreshMealPlanWithLiveData(
+    {
+      ...mealPlan,
+      days: nextDays,
+      pantrySnapshotSignature: computeInventorySignature(inventory),
+    },
+    { inventory, offers, preferences, todayIso }
+  );
+}
+
+/**
+ * Sets per-slot consumption status ('planned' | 'eaten' | 'skipped' | 'ate_other')
+ * and recalculates upcoming shopping needs & pantry reservations immediately.
+ */
+export function setSlotConsumptionStatus(params: {
+  mealPlan: MealPlan;
+  dayIndex: number;
+  slotEntryId: string;
+  status: SlotConsumptionStatus;
+  actualEatenTitle?: string;
+  pantryDeducted?: boolean;
+  inventory: InventoryItem[];
+  offers: WeeklyOffer[];
+  preferences: UserPreferences;
+  todayIso: string;
+}): MealPlan {
+  const {
+    mealPlan,
+    dayIndex,
+    slotEntryId,
+    status,
+    actualEatenTitle,
+    pantryDeducted,
+    inventory,
+    offers,
+    preferences,
+    todayIso,
+  } = params;
+
+  const nextDays = mealPlan.days.map((day, idx) => {
+    if (idx !== dayIndex || !day.slots) return day;
+    const nextSlots = day.slots.map((slot) => {
+      if (slot.id !== slotEntryId) return slot;
+      return {
+        ...slot,
+        consumptionStatus: status,
+        ...(status === 'ate_other' && actualEatenTitle?.trim()
+          ? { actualEatenTitle: actualEatenTitle.trim() }
+          : status !== 'ate_other'
+            ? { actualEatenTitle: undefined }
+            : {}),
+        ...(typeof pantryDeducted === 'boolean' ? { pantryDeducted } : {}),
+      };
+    });
+    return recomputeDayFromSlots({ ...day, slots: nextSlots });
+  });
+
+  return refreshMealPlanWithLiveData(
+    {
+      ...mealPlan,
+      days: nextDays,
+      pantrySnapshotSignature: computeInventorySignature(inventory),
+    },
+    { inventory, offers, preferences, todayIso }
+  );
+}
+
+/**
+ * Swaps or moves a planned meal slot across days (e.g. swapping today's Spinatlasagne
+ * with tomorrow's Tiefkühlpizza, or moving a dish down to the next day).
+ */
+export function swapOrMoveMealSlots(params: {
+  mealPlan: MealPlan;
+  sourceDayIndex: number;
+  sourceSlotId: string;
+  targetDayIndex: number;
+  targetSlotId?: string;
+  inventory: InventoryItem[];
+  offers: WeeklyOffer[];
+  preferences: UserPreferences;
+  todayIso: string;
+}): MealPlan {
+  const {
+    mealPlan,
+    sourceDayIndex,
+    sourceSlotId,
+    targetDayIndex,
+    targetSlotId,
+    inventory,
+    offers,
+    preferences,
+    todayIso,
+  } = params;
+  const daysCopy = mealPlan.days.map((d) => ({
+    ...d,
+    slots: d.slots ? d.slots.map((s) => ({ ...s })) : [],
+  }));
+  const srcDay = daysCopy[sourceDayIndex];
+  const dstDay = daysCopy[targetDayIndex];
+  if (!srcDay || !dstDay) return mealPlan;
+  const srcIdx = srcDay.slots.findIndex((s) => s.id === sourceSlotId);
+  if (srcIdx < 0) return mealPlan;
+  const srcSlot = srcDay.slots[srcIdx]!;
+
+  // If moving/swapping within the same day between two distinct slots
+  if (sourceDayIndex === targetDayIndex) {
+    if (!targetSlotId || targetSlotId === sourceSlotId) return mealPlan;
+    const dstIdx = dstDay.slots.findIndex((s) => s.id === targetSlotId);
+    if (dstIdx < 0) return mealPlan;
+    const dstSlot = dstDay.slots[dstIdx]!;
+    srcDay.slots[srcIdx] = {
+      ...dstSlot,
+      id: srcSlot.id,
+      slotId: srcSlot.slotId,
+      slotType: srcSlot.slotType,
+      label: srcSlot.label,
+      time: srcSlot.time,
+    };
+    dstDay.slots[dstIdx] = {
+      ...srcSlot,
+      id: dstSlot.id,
+      slotId: dstSlot.slotId,
+      slotType: dstSlot.slotType,
+      label: dstSlot.label,
+      time: dstSlot.time,
+    };
+    const nextDays = daysCopy.map((d, idx) =>
+      idx === sourceDayIndex ? recomputeDayFromSlots(d) : d
+    );
+    return refreshMealPlanWithLiveData(
+      { ...mealPlan, days: nextDays, pantrySnapshotSignature: computeInventorySignature(inventory) },
+      { inventory, offers, preferences, todayIso }
+    );
+  }
+
+  // Cross-day: find explicit target slot OR matching slotId / slotType on target day to swap with
+  let dstIdx = targetSlotId
+    ? dstDay.slots.findIndex((s) => s.id === targetSlotId)
+    : dstDay.slots.findIndex((s) => s.slotId === srcSlot.slotId);
+  if (dstIdx < 0 && !targetSlotId) {
+    dstIdx = dstDay.slots.findIndex((s) => s.slotType === srcSlot.slotType);
+  }
+
+  if (dstIdx >= 0) {
+    const dstSlot = dstDay.slots[dstIdx]!;
+    srcDay.slots[srcIdx] = {
+      ...dstSlot,
+      id: `swap-${srcDay.dateIso}-${srcSlot.slotId}-${Math.random().toString(36).slice(2, 5)}`,
+      slotId: srcSlot.slotId,
+      slotType: srcSlot.slotType,
+      label: srcSlot.label,
+      time: srcSlot.time,
+    };
+    dstDay.slots[dstIdx] = {
+      ...srcSlot,
+      id: `swap-${dstDay.dateIso}-${dstSlot.slotId}-${Math.random().toString(36).slice(2, 5)}`,
+      slotId: dstSlot.slotId,
+      slotType: dstSlot.slotType,
+      label: dstSlot.label,
+      time: dstSlot.time,
+    };
+  } else {
+    // Move slot into target day when target day has no matching slot
+    srcDay.slots.splice(srcIdx, 1);
+    dstDay.slots.push({
+      ...srcSlot,
+      id: `move-${dstDay.dateIso}-${srcSlot.slotId}-${Math.random().toString(36).slice(2, 5)}`,
+    });
+  }
+
+  const nextDays = daysCopy.map((d, idx) =>
+    idx === sourceDayIndex || idx === targetDayIndex ? recomputeDayFromSlots(d) : d
+  );
+
+  return refreshMealPlanWithLiveData(
+    {
+      ...mealPlan,
+      days: nextDays,
+      pantrySnapshotSignature: computeInventorySignature(inventory),
+    },
+    { inventory, offers, preferences, todayIso }
+  );
+}
+
+/**
+ * Generates a 1-to-4 week (7-28 days) meal plan automatically from the user's personal
+ * favorite dishes list ('Meine Gerichte'), preferring quick/frozen dishes on workdays and
+ * avoiding back-to-back repeats while resolving each dish's ingredient sub-slots.
+ */
+export function generatePlanFromFavoriteDishes(params: {
+  favoriteDishes: FavoriteDishEntry[];
+  daysCount: number;
+  startDateIso: string;
+  slotConfigs?: MealSlotConfig[];
+  calendarDays?: CalendarDayEntry[];
+  inventory: InventoryItem[];
+  offers: WeeklyOffer[];
+  preferences: UserPreferences;
+  todayIso: string;
+}): MealPlan {
+  const {
+    favoriteDishes,
+    daysCount,
+    startDateIso,
+    slotConfigs,
+    calendarDays = [],
+    inventory,
+    offers,
+    preferences,
+    todayIso,
+  } = params;
+  const safeCount = Math.max(1, Math.min(28, Math.round(daysCount || 7)));
+  const safeStart = normalizeIsoDate(startDateIso, todayIso);
+  const enabledSlots = (
+    slotConfigs && slotConfigs.length > 0
+      ? slotConfigs
+      : preferences.mealSlots && preferences.mealSlots.length > 0
+        ? preferences.mealSlots
+        : DEFAULT_MEAL_SLOTS
+  ).filter((s) => s.enabled);
+  const mainSlotCfg =
+    enabledSlots.find((s) => s.slotType === 'dinner') ??
+    enabledSlots.find((s) => s.slotType === 'lunch') ??
+    enabledSlots[0] ??
+    DEFAULT_MEAL_SLOTS[0];
+  const validFavorites = favoriteDishes.filter((d) => d.title && d.title.trim().length > 0);
+  if (validFavorites.length === 0) {
+    return generateGuidedMealPlan({
+      startDateIso: safeStart,
+      planDaysCount: safeCount,
+      planBudgetEur: Math.max(25, Math.round((safeCount * 6.5) / 5) * 5),
+      slotConfigs: enabledSlots,
+      calendarDays,
+      inventory,
+      offers,
+      preferences,
+      excludedRules: [],
+      cookedComponents: [],
+      todayIso,
+    });
+  }
+
+  const calByDate = new Map(calendarDays.map((c) => [c.dateIso, c]));
+  const workSchedule = preferences.workSchedule ?? DEFAULT_WORK_SCHEDULE;
+  const defaultServings = Math.max(1, Math.round(preferences.servings || 1));
+
+  const usageCount = new Map<string, number>();
+  let lastPickedId: string | null = null;
+  const days: MealPlanDay[] = [];
+
+  for (let i = 0; i < safeCount; i += 1) {
+    const dateIso = addDaysIso(safeStart, i);
+    const dt = new Date(`${dateIso}T12:00:00Z`);
+    const dayName = GERMAN_WEEKDAYS[dt.getUTCDay()] || 'Tag';
+    const cal = calByDate.get(dateIso);
+    const scheduleType = resolveDayScheduleType(dateIso, workSchedule, cal?.dayScheduleType);
+    const dayServings =
+      workSchedule.dateServings?.[dateIso] ??
+      (cal && cal.servings > 0 ? cal.servings : defaultServings);
+
+    const awayMode =
+      workSchedule.dateAwayModes?.[dateIso] ??
+      (cal?.dayMode === 'eating_out'
+        ? 'eating_out'
+        : cal?.skipStorageConsumption || cal?.dayMode === 'away'
+          ? 'away'
+          : null);
+
+    if (awayMode) {
+      days.push({
+        day: dayName,
+        dateIso,
+        scheduleType,
+        servings: dayServings,
+        mealTitle: awayMode === 'eating_out' ? 'Auswärts essen' : 'Kein Kochen / Abwesend',
+        prepTime: '—',
+        estimatedCostEur: 0,
+        storeHint: 'Kein Einkauf',
+        usedFromPantry: [],
+        buyItems: [],
+        slots: [],
+        note: awayMode === 'eating_out' ? 'Auswärts geplant' : 'Tag ohne eigenes Kochen',
+      });
+      continue;
+    }
+
+    const isBusyWorkday = scheduleType === 'workday' || scheduleType === 'shift_busy';
+    const ranked = [...validFavorites].sort((a, b) => {
+      const aWasLast = validFavorites.length > 1 && a.id === lastPickedId ? 1 : 0;
+      const bWasLast = validFavorites.length > 1 && b.id === lastPickedId ? 1 : 0;
+      if (aWasLast !== bWasLast) return aWasLast - bWasLast;
+
+      const aCount = usageCount.get(a.id) ?? 0;
+      const bCount = usageCount.get(b.id) ?? 0;
+      if (aCount !== bCount) return aCount - bCount;
+
+      if (isBusyWorkday) {
+        const aQuick = a.isQuickOrFrozen ? 1 : 0;
+        const bQuick = b.isQuickOrFrozen ? 1 : 0;
+        if (aQuick !== bQuick) return bQuick - aQuick;
+      } else {
+        const aElab = a.isQuickOrFrozen ? 0 : 1;
+        const bElab = b.isQuickOrFrozen ? 0 : 1;
+        if (aElab !== bElab) return bElab - aElab;
+      }
+      return 0;
+    });
+
+    const chosen = ranked[0]!;
+    lastPickedId = chosen.id;
+    usageCount.set(chosen.id, (usageCount.get(chosen.id) ?? 0) + 1);
+
+    const targetSlotCfg =
+      (chosen.preferredSlotType
+        ? enabledSlots.find((s) => s.slotType === chosen.preferredSlotType)
+        : undefined) ?? mainSlotCfg;
+
+    const builtSlot = createQuickMealSlot({
+      customTitle: chosen.title,
+      customIngredients: chosen.ingredients,
+      prepMinutes: chosen.prepMinutes ?? (chosen.isQuickOrFrozen ? 12 : 30),
+      slotConfig: targetSlotCfg,
+      scheduleType,
+      inventory,
+      offers,
+      preferences,
+      todayIso,
+      servings: dayServings,
+    });
+    builtSlot.id = `fav-${dateIso}-${targetSlotCfg.id}-${i}`;
+
+    days.push(
+      recomputeDayFromSlots({
+        day: dayName,
+        dateIso,
+        scheduleType,
+        servings: dayServings,
+        mealTitle: builtSlot.title,
+        prepTime: builtSlot.prepTime,
+        estimatedCostEur: builtSlot.estimatedCostEur,
+        storeHint: builtSlot.storeHint,
+        usedFromPantry: builtSlot.usedFromPantry,
+        buyItems: builtSlot.buyItems,
+        slots: [builtSlot],
+      })
+    );
+  }
+
+  const basePlan: MealPlan = {
+    weekKey: safeStart,
+    planDaysCount: safeCount,
+    planBudgetEur: Math.max(25, Math.round((safeCount * 6.5) / 5) * 5),
+    slotConfigs: enabledSlots,
+    weekSummary: `Wunschplan aus deinen ${validFavorites.length} Lieblingsgerichten für ${safeCount} Tage (${Math.ceil(safeCount / 7)} ${safeCount <= 7 ? 'Woche' : 'Wochen'}).`,
+    detourRecommendation: '',
+    estimatedTotalEur: 0,
+    days,
+    plannedShoppingList: [],
+    pantrySnapshotSignature: computeInventorySignature(inventory),
+    reviewStatus: 'draft',
+  };
+
+  return refreshMealPlanWithLiveData(basePlan, {
+    inventory,
+    offers,
+    preferences,
+    todayIso,
+  });
 }
 

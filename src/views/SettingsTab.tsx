@@ -3,6 +3,7 @@ import {
   Bell,
   Box,
   Check,
+  ChevronDown,
   Copy,
   Database,
   Download,
@@ -110,6 +111,7 @@ import {
 } from '../lib/plannerLogic';
 import { clearLazyPhotoCache } from '../lib/productPhotoFinder';
 import { getStorePlaceMeta } from '../lib/smartPlanner';
+import { addDaysIso } from '../lib/tasteLearning';
 import type {
   AldiRegion,
   ApplianceProfile,
@@ -368,6 +370,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
   const [reweMarkets, setReweMarkets] = useState<ReweMarketOption[]>([]);
   const [customStoreDraft, setCustomStoreDraft] = useState('');
   const [storeSearch, setStoreSearch] = useState('');
+  const [marketsOpen, setMarketsOpen] = useState(false);
 
   // Custom drafts for expanded preferences & cookware
   const [customFoodDraft, setCustomFoodDraft] = useState('');
@@ -839,7 +842,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
       return;
     }
     setPlzMsg(null);
-    if (!serverMode) {
+    const localOnly = Boolean(preferences.privacy?.localOnlyStrict);
+    if (!serverMode && localOnly) {
       const region = detectAldiRegion(plz);
       const nextStores = swapAldiInStores(preferences.selectedStores, region);
       onUpdatePreferences({
@@ -850,7 +854,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
       });
       setPlzMsg({
         ok: true,
-        text: `Region lokal erkannt: ${region}. Ort & REWE-Märkte werden auf dem Heimserver automatisch nachgeschlagen.`,
+        text: `Strikter Lokalmodus: ${region} lokal erkannt. Für automatische Ortssuche „Strikten Lokalmodus“ unter Privatsphäre deaktivieren.`,
       });
       return;
     }
@@ -876,10 +880,25 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
         text: `${res.postalCode} ${nextCity}${res.state ? ` (${res.state})` : ''} · ${res.aldiRegion}${marketHint}.`,
       });
     } catch (err) {
-      setPlzMsg({
-        ok: false,
-        text: err instanceof Error ? err.message : 'PLZ-Abfrage fehlgeschlagen.',
-      });
+      if (!serverMode) {
+        const region = detectAldiRegion(plz);
+        const nextStores = swapAldiInStores(preferences.selectedStores, region);
+        onUpdatePreferences({
+          postalCode: plz,
+          aldiRegion: region,
+          selectedStores: nextStores,
+          locationHint: formatLocationHint(plz, preferences.city, preferences.nearbyAreas, region),
+        });
+        setPlzMsg({
+          ok: true,
+          text: `${region} lokal erkannt (Ortsabfrage derzeit nicht erreichbar).`,
+        });
+      } else {
+        setPlzMsg({
+          ok: false,
+          text: err instanceof Error ? err.message : 'PLZ-Abfrage fehlgeschlagen.',
+        });
+      }
     } finally {
       setPlzBusy(false);
     }
@@ -954,7 +973,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
     onAddExcluded({
       itemName: clean,
       mode,
-      snoozeUntil: mode === 'snooze' ? param.trim() || '2026-12-31' : undefined,
+      snoozeUntil: mode === 'snooze' ? param.trim() || addDaysIso(14) : undefined,
       maxPerWeek: mode === 'max_per_week' ? Math.max(1, Number.parseInt(param, 10) || 1) : undefined,
     });
     setTerm('');
@@ -2295,118 +2314,144 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
           </div>
         )}
 
-        <div className="space-y-3 pt-2 border-t border-[#F5EFF3]/[0.08]">
-          <p className="text-xs text-[#CFC1CB] inline-flex items-center gap-1.5">
-            <Store className="w-3.5 h-3.5 text-[#DE6B9C]" />
-            Schnellauswahl &amp; aktive Märkte
-          </p>
-          <div className="flex flex-wrap gap-2">
-            {primaryStores.map((storeName) => {
-              const active = preferences.selectedStores.includes(storeName);
-              return (
-                <button
-                  key={storeName}
-                  type="button"
-                  onClick={() => toggleStore(storeName)}
-                  aria-pressed={active}
-                  className={`h-8 px-3 rounded-lg border text-xs font-medium transition-colors ${
-                    active
-                      ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
-                      : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB] hover:text-[#F5EFF3]'
-                  }`}
-                >
-                  {storeName}
-                </button>
-              );
-            })}
-            {customStores.map((storeName) => (
-              <span
-                key={storeName}
-                className="h-8 pl-3 pr-1.5 inline-flex items-center gap-1.5 rounded-lg border bg-[#6D214F] border-[#C94B82] text-xs font-medium text-[#F5EFF3]"
-              >
-                {storeName}
-                <button
-                  type="button"
-                  onClick={() => toggleStore(storeName)}
-                  aria-label={`Markt ${storeName} entfernen`}
-                  className="p-0.5 rounded hover:bg-[#F5EFF3]/15"
-                >
-                  <X className="w-3 h-3" />
-                </button>
+        <div className="pt-2 border-t border-[#F5EFF3]/[0.08]">
+          <button
+            type="button"
+            onClick={() => setMarketsOpen((v) => !v)}
+            aria-expanded={marketsOpen}
+            className="w-full rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 hover:border-[#C94B82]/45 px-3.5 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer transition-colors"
+          >
+            <div className="min-w-0">
+              <span className="text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5">
+                <Store className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                Märkte ({preferences.selectedStores.length} aktiv)
               </span>
-            ))}
-          </div>
-
-          <details className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/[0.08] px-3.5 py-2.5">
-            <summary className="text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer">
-              Weitere Märkte anzeigen (+{extraStoreCount}: Asia, Bio, International, Großhandel …)
-            </summary>
-            <div className="mt-3 space-y-3">
-              <div className="relative max-w-xs">
-                <Search className="w-3.5 h-3.5 text-[#A896A3] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="search"
-                  aria-label="Märkte durchsuchen"
-                  value={storeSearch}
-                  onChange={(e) => setStoreSearch(e.target.value)}
-                  placeholder="Markt suchen (z. B. Go Asia, Denn's) …"
-                  className="w-full h-8 pl-8 pr-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#F5EFF3]"
-                />
-              </div>
-              {STORE_GROUPS.map((group) => {
-                const items = storeQuery
-                  ? group.items.filter((s) => s.toLowerCase().includes(storeQuery))
-                  : group.items;
-                if (items.length === 0) return null;
-                return (
-                  <div key={group.id} className="space-y-1.5">
-                    <p className="text-[11px] font-semibold text-[#DE6B9C]">{group.label}</p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {items.map((storeName) => {
-                        const active = preferences.selectedStores.includes(storeName);
-                        return (
-                          <button
-                            key={storeName}
-                            type="button"
-                            onClick={() => toggleStore(storeName)}
-                            aria-pressed={active}
-                            className={`h-7 px-2.5 rounded-md border text-xs transition-colors ${
-                              active
-                                ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
-                                : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
-                            }`}
-                          >
-                            {storeName}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
+              <p className="text-[11px] text-[#A896A3] truncate mt-0.5">
+                {preferences.selectedStores.length > 0
+                  ? preferences.selectedStores.join(', ')
+                  : 'Tippen, um Supermärkte auszuwählen'}
+              </p>
             </div>
-          </details>
-
-          <form onSubmit={handleAddCustomStore} className="flex flex-wrap gap-2 pt-1">
-            <label htmlFor="custom-store-input" className="sr-only">
-              Eigenen lokalen Markt hinzufügen
-            </label>
-            <input
-              id="custom-store-input"
-              type="text"
-              value={customStoreDraft}
-              onChange={(e) => setCustomStoreDraft(e.target.value)}
-              placeholder="Eigenen Markt ergänzen (z. B. lokaler Asia-Shop, Hofladen)"
-              className="flex-1 min-w-[220px] h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-3 text-xs text-[#F5EFF3]"
+            <ChevronDown
+              className={`w-4 h-4 text-[#A896A3] shrink-0 transition-transform ${marketsOpen ? 'rotate-180' : ''}`}
             />
-            <button
-              type="submit"
-              className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3]"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Markt hinzufügen
-            </button>
-          </form>
+          </button>
+
+          {marketsOpen && (
+            <div className="space-y-3 pt-3">
+              <p className="text-xs text-[#CFC1CB] inline-flex items-center gap-1.5">
+                <Store className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                Schnellauswahl &amp; aktive Märkte
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {primaryStores.map((storeName) => {
+                  const active = preferences.selectedStores.includes(storeName);
+                  return (
+                    <button
+                      key={storeName}
+                      type="button"
+                      onClick={() => toggleStore(storeName)}
+                      aria-pressed={active}
+                      className={`h-8 px-3 rounded-lg border text-xs font-medium transition-colors ${
+                        active
+                          ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                          : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                      }`}
+                    >
+                      {storeName}
+                    </button>
+                  );
+                })}
+                {customStores.map((storeName) => (
+                  <span
+                    key={storeName}
+                    className="h-8 pl-3 pr-1.5 inline-flex items-center gap-1.5 rounded-lg border bg-[#6D214F] border-[#C94B82] text-xs font-medium text-[#F5EFF3]"
+                  >
+                    {storeName}
+                    <button
+                      type="button"
+                      onClick={() => toggleStore(storeName)}
+                      aria-label={`Markt ${storeName} entfernen`}
+                      className="p-0.5 rounded hover:bg-[#F5EFF3]/15"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+
+              <details className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/[0.08] px-3.5 py-2.5">
+                <summary className="text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer">
+                  Weitere Märkte anzeigen (+{extraStoreCount}: Asia, Bio, International, Großhandel …)
+                </summary>
+                <div className="mt-3 space-y-3">
+                  <div className="relative max-w-xs">
+                    <Search className="w-3.5 h-3.5 text-[#A896A3] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="search"
+                      aria-label="Märkte durchsuchen"
+                      value={storeSearch}
+                      onChange={(e) => setStoreSearch(e.target.value)}
+                      placeholder="Markt suchen (z. B. Go Asia, Denn's) …"
+                      className="w-full h-8 pl-8 pr-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#F5EFF3]"
+                    />
+                  </div>
+                  {STORE_GROUPS.map((group) => {
+                    const items = storeQuery
+                      ? group.items.filter((s) => s.toLowerCase().includes(storeQuery))
+                      : group.items;
+                    if (items.length === 0) return null;
+                    return (
+                      <div key={group.id} className="space-y-1.5">
+                        <p className="text-[11px] font-semibold text-[#DE6B9C]">{group.label}</p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {items.map((storeName) => {
+                            const active = preferences.selectedStores.includes(storeName);
+                            return (
+                              <button
+                                key={storeName}
+                                type="button"
+                                onClick={() => toggleStore(storeName)}
+                                aria-pressed={active}
+                                className={`h-7 px-2.5 rounded-md border text-xs transition-colors ${
+                                  active
+                                    ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                                    : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                                }`}
+                              >
+                                {storeName}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </details>
+
+              <form onSubmit={handleAddCustomStore} className="flex flex-wrap gap-2 pt-1">
+                <label htmlFor="custom-store-input" className="sr-only">
+                  Eigenen lokalen Markt hinzufügen
+                </label>
+                <input
+                  id="custom-store-input"
+                  type="text"
+                  value={customStoreDraft}
+                  onChange={(e) => setCustomStoreDraft(e.target.value)}
+                  placeholder="Eigenen Markt ergänzen (z. B. lokaler Asia-Shop, Hofladen)"
+                  className="flex-1 min-w-[220px] h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-3 text-xs text-[#F5EFF3]"
+                />
+                <button
+                  type="submit"
+                  className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3]"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Markt hinzufügen
+                </button>
+              </form>
+            </div>
+          )}
 
           {/* Favorite places, distance & staleness tracker settings */}
           <div className="space-y-3 pt-3 border-t border-[#F5EFF3]/[0.08]">

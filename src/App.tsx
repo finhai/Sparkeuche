@@ -74,8 +74,6 @@ import {
 } from './lib/domain';
 import {
   RECIPE_CATALOG,
-  REFERENCE_MONTH,
-  REFERENCE_TODAY_ISO,
   createInitialState,
   type QuickSnackPreset,
 } from './lib/seedData';
@@ -89,16 +87,20 @@ import {
   matchPlannedItemToShoppingList,
   matchesWithSynonyms,
   normalizeLegacyMealPlan,
+  generatePlanFromFavoriteDishes,
   recomputeDayFromSlots,
   refreshMealPlanWithLiveData,
   replaceSingleSlotWithRecipe,
   replanSingleDay,
   rescheduleMealPlanShoppingTrips,
   reworkMealPlanAfterShoppingUpdate,
+  setSlotConsumptionStatus,
+  swapOrMoveMealSlots,
   syncMealPlanDefaultServings,
   toggleMealSlotOnDay,
   updateDayScheduleAndReplan,
   updateDayServingsAndRecalculate,
+  updateSlotCustomIngredients,
 } from './lib/smartPlanner';
 import {
   applyMultiServingConsumption,
@@ -114,6 +116,7 @@ import {
 } from './lib/stock';
 import {
   deleteLocalCatalogEntry,
+  lookupLocalBarcode,
   readFileAsDataUrl,
   searchLocalCatalog,
   setCatalogLocalPersistEnabled,
@@ -166,11 +169,13 @@ import type {
   CalendarDayEntry,
   CatalogEntry,
   CookedComponent,
+  CustomDishIngredient,
   DayScheduleType,
   DisplayPreferences,
   ExcludedRule,
   ExpenseEntry,
   ExpiryNotificationPreferences,
+  FavoriteDishEntry,
   InventoryCategory,
   InventoryItem,
   MealPlan,
@@ -198,6 +203,7 @@ import type {
   ShoppingAction,
   ShoppingPriority,
   ShoppingScheduleConfig,
+  SlotConsumptionStatus,
   StagedScanEntry,
   StapleRule,
   StorePlaceMeta,
@@ -617,6 +623,9 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
       typeof incoming.preferences?.defaultPlanDays === 'number' && incoming.preferences.defaultPlanDays >= 1
         ? incoming.preferences.defaultPlanDays
         : (base.preferences.defaultPlanDays ?? 7),
+    favoriteDishes: Array.isArray(incoming.preferences?.favoriteDishes)
+      ? incoming.preferences!.favoriteDishes
+      : (base.preferences.favoriteDishes ?? []),
   };
   const favoriteStoreNames = getFavoriteStoreNames(mergedPreferences.storePlaces);
   const dedupedOffers = deduplicateOffersCheapestAcrossStores(mergedOffers, favoriteStoreNames);
@@ -624,7 +633,7 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
     inventory: cleanedInventory,
     offers: dedupedOffers,
     preferences: mergedPreferences,
-    todayIso: REFERENCE_TODAY_ISO,
+    todayIso: getLocalTodayIso(),
   });
   return {
     ...base,
@@ -714,8 +723,8 @@ function applyThemeToDom(themeId: ThemeId) {
 
 export default function App() {
   const serverMode = useMemo(() => isServerMode(), []);
-  const todayIso = serverMode ? getLocalTodayIso() : REFERENCE_TODAY_ISO;
-  const activeMonth = serverMode ? todayIso.slice(0, 7) : REFERENCE_MONTH;
+  const todayIso = getLocalTodayIso();
+  const activeMonth = todayIso.slice(0, 7);
 
   const initialQuery = useMemo(() => readInitialQuery(), []);
   const persistedPairCode = useMemo(() => {
@@ -1220,7 +1229,8 @@ export default function App() {
       prevPersist.stapleRules !== state.stapleRules ||
       prevPersist.mealPlanChat !== state.mealPlanChat ||
       prevPersist.checkedCookSteps !== state.checkedCookSteps ||
-      prevPersist.lastOfferFetchReport !== state.lastOfferFetchReport;
+      prevPersist.lastOfferFetchReport !== state.lastOfferFetchReport ||
+      prevPersist.historyResetVersion !== state.historyResetVersion;
 
     if (!persistChanged) return;
 
@@ -1249,6 +1259,7 @@ export default function App() {
       mealPlanChat: state.mealPlanChat,
       checkedCookSteps: state.checkedCookSteps,
       lastOfferFetchReport: state.lastOfferFetchReport,
+      historyResetVersion: state.historyResetVersion,
     };
 
     if (!serverMode) {
@@ -1432,7 +1443,7 @@ export default function App() {
           const nextHydrated = hydrateState(remote.state, stateRef.current);
           const needsCleanSlate = (nextHydrated.historyResetVersion ?? 0) < 1;
           const finalState = needsCleanSlate
-            ? wipeHistoryKeepInventoryState(nextHydrated, { todayIso })
+            ? wipeHistoryKeepInventoryState(nextHydrated, { todayIso: getLocalTodayIso() })
             : nextHydrated;
           lastPushedJsonRef.current = JSON.stringify(sanitizeStateForFirestore(nextHydrated));
           applyingRemoteRef.current = true;
@@ -1541,7 +1552,8 @@ export default function App() {
       prevSlices.appliances !== state.appliances ||
       prevSlices.customStores !== state.customStores ||
       prevSlices.savingsLog !== state.savingsLog ||
-      prevSlices.stapleRules !== state.stapleRules;
+      prevSlices.stapleRules !== state.stapleRules ||
+      prevSlices.historyResetVersion !== state.historyResetVersion;
     if (!hasSliceChange) return;
 
     const timer = window.setTimeout(() => {
@@ -1569,6 +1581,7 @@ export default function App() {
         customStores: latest.customStores,
         savingsLog: latest.savingsLog,
         stapleRules: latest.stapleRules,
+        historyResetVersion: latest.historyResetVersion,
       };
       const latestJson = JSON.stringify(sanitizeStateForFirestore(latest));
       if (latestJson === lastPushedJsonRef.current) return;
@@ -2885,6 +2898,19 @@ export default function App() {
 
   const handleLookupBarcodeServer = useCallback(async (ean: string): Promise<BarcodeLookupResult> => {
     return api.lookupBarcode(ean);
+  }, []);
+
+  const handleLookupBarcodePreview = useCallback(async (ean: string): Promise<BarcodeLookupResult> => {
+    const localHit = lookupLocalBarcode(ean);
+    if (localHit.found) return localHit;
+    if (stateRef.current.preferences.privacy?.localOnlyStrict) {
+      return localHit;
+    }
+    try {
+      return await api.lookupBarcode(ean);
+    } catch {
+      return localHit;
+    }
   }, []);
 
   const handleListCatalogServer = useCallback(async (query: string): Promise<CatalogEntry[]> => {
@@ -4383,7 +4409,13 @@ export default function App() {
 
   function handleAddQuickMealToDay(
     dayIndex: number,
-    payload: { preset?: QuickSnackPreset; customTitle?: string; slotId: string }
+    payload: {
+      preset?: QuickSnackPreset;
+      customTitle?: string;
+      slotId: string;
+      customIngredients?: CustomDishIngredient[];
+      prepMinutes?: number;
+    }
   ) {
     const prev = stateRef.current;
     const targetDay = prev.mealPlan.days[dayIndex];
@@ -4401,6 +4433,8 @@ export default function App() {
       scheduleType: dayScheduleType,
       preset: payload.preset,
       customTitle: payload.customTitle,
+      customIngredients: payload.customIngredients,
+      prepMinutes: payload.prepMinutes,
       servings: dayDefaultServings,
       inventory: prev.inventory,
       offers: prev.offers,
@@ -4855,6 +4889,257 @@ export default function App() {
           }
         },
         { refresh: false }
+      ).catch(() => {});
+    }
+  }
+
+  function handleUpdateSlotIngredients(
+    dayIndex: number,
+    slotEntryId: string,
+    customIngredients: CustomDishIngredient[]
+  ) {
+    const prev = stateRef.current;
+    const nextPlan = updateSlotCustomIngredients({
+      mealPlan: prev.mealPlan,
+      dayIndex,
+      slotEntryId,
+      customIngredients,
+      inventory: prev.inventory,
+      offers: prev.offers,
+      preferences: prev.preferences,
+      todayIso,
+    });
+    const day = nextPlan.days[dayIndex];
+    setState((cur) => ({
+      ...cur,
+      mealPlan: nextPlan,
+      replanNotice: day
+        ? `${day.day}: Zutaten-Unterslot aktualisiert (${customIngredients.length} Zutat${customIngredients.length === 1 ? '' : 'en'}).`
+        : 'Zutaten aktualisiert.',
+    }));
+    if (serverMode) {
+      void runServerMutation(() => api.saveMealPlan(nextPlan), { refresh: false }).catch(() => {});
+    }
+  }
+
+  function handleSetSlotConsumptionStatus(
+    dayIndex: number,
+    slotEntryId: string,
+    status: SlotConsumptionStatus,
+    opts?: { actualEatenTitle?: string; deductPantry?: boolean }
+  ) {
+    const prev = stateRef.current;
+    const targetDay = prev.mealPlan.days[dayIndex];
+    const targetSlot = targetDay?.slots?.find((s) => s.id === slotEntryId);
+    if (!targetDay || !targetSlot) return;
+
+    let nextInventory = prev.inventory;
+    let didDeduct = Boolean(targetSlot.pantryDeducted);
+    if (
+      status === 'eaten' &&
+      opts?.deductPantry &&
+      !targetSlot.pantryDeducted &&
+      (targetSlot.usedFromPantry.length > 0 || (targetSlot.ingredientDetails?.length ?? 0) > 0)
+    ) {
+      const targetSrv = Math.max(1, targetSlot.servings || targetDay.servings || prev.preferences.servings || 1);
+      const consumed = applyMultiServingConsumption(prev.inventory, {
+        ingredients: (targetSlot.ingredientDetails ?? []).map((d) => ({ name: d.name, amount: d.amount })),
+        usedIngredients: targetSlot.usedFromPantry,
+        baseServings: Math.max(1, targetSlot.servings || 1),
+        targetServings: targetSrv,
+        todayIso,
+      });
+      nextInventory = consumed.nextInventory;
+      didDeduct = true;
+    }
+
+    const nextPlan = setSlotConsumptionStatus({
+      mealPlan: prev.mealPlan,
+      dayIndex,
+      slotEntryId,
+      status,
+      actualEatenTitle: opts?.actualEatenTitle,
+      pantryDeducted: didDeduct,
+      inventory: nextInventory,
+      offers: prev.offers,
+      preferences: prev.preferences,
+      todayIso,
+    });
+
+    const notice =
+      status === 'eaten'
+        ? `„${targetSlot.title}“ abgehakt ✓${didDeduct && !targetSlot.pantryDeducted ? ' (Vorrat abgebucht)' : ''}.`
+        : status === 'skipped'
+          ? `„${targetSlot.title}“ entfallen — Zutaten bleiben frei & Einkauf aktualisiert.`
+          : status === 'ate_other'
+            ? `${targetDay.day}: „${opts?.actualEatenTitle?.trim() || 'Anderes Gericht'}“ statt „${targetSlot.title}“ eingetragen.`
+            : `„${targetSlot.title}“ wieder als geplant markiert.`;
+
+    setState((cur) => ({
+      ...cur,
+      inventory: nextInventory,
+      mealPlan: nextPlan,
+      replanNotice: notice,
+    }));
+
+    if (serverMode) {
+      void runServerMutation(
+        async () => {
+          await api.saveMealPlan(nextPlan);
+        },
+        { refresh: false }
+      ).catch(() => {});
+    }
+  }
+
+  function handleSwapMealSlots(
+    sourceDayIndex: number,
+    sourceSlotId: string,
+    targetDayIndex: number,
+    targetSlotId?: string
+  ) {
+    const prev = stateRef.current;
+    const srcDay = prev.mealPlan.days[sourceDayIndex];
+    const dstDay = prev.mealPlan.days[targetDayIndex];
+    if (!srcDay || !dstDay) return;
+    const nextPlan = swapOrMoveMealSlots({
+      mealPlan: prev.mealPlan,
+      sourceDayIndex,
+      sourceSlotId,
+      targetDayIndex,
+      targetSlotId,
+      inventory: prev.inventory,
+      offers: prev.offers,
+      preferences: prev.preferences,
+      todayIso,
+    });
+    const nextCalendarDays = applyMealPlanToCalendarDays(
+      nextPlan,
+      prev.calendarDays,
+      prev.preferences.workSchedule,
+      prev.preferences.servings
+    );
+
+    setState((cur) => ({
+      ...cur,
+      mealPlan: nextPlan,
+      calendarDays: nextCalendarDays,
+      replanNotice: `${srcDay.day} ⇄ ${dstDay.day} getauscht — Einkaufsliste angepasst.`,
+    }));
+
+    if (serverMode) {
+      void runServerMutation(() => api.saveMealPlan(nextPlan), { refresh: false }).catch(() => {});
+    }
+  }
+
+  function handleUpdateFavoriteDishes(nextFavorites: FavoriteDishEntry[]) {
+    handleUpdatePreferences({ favoriteDishes: nextFavorites });
+  }
+
+  function handleGeneratePlanFromFavorites(daysCount: number) {
+    const prev = stateRef.current;
+    const favs = prev.preferences.favoriteDishes ?? [];
+    const safeDays = Math.max(1, Math.min(28, Math.round(daysCount || 7)));
+    const nextPlan = generatePlanFromFavoriteDishes({
+      favoriteDishes: favs,
+      daysCount: safeDays,
+      startDateIso: todayIso,
+      slotConfigs: prev.mealPlan.slotConfigs ?? prev.preferences.mealSlots,
+      calendarDays: prev.calendarDays,
+      inventory: prev.inventory,
+      offers: prev.offers,
+      preferences: prev.preferences,
+      todayIso,
+    });
+    setState((cur) => ({
+      ...cur,
+      mealPlan: nextPlan,
+      preferences: { ...cur.preferences, defaultPlanDays: safeDays },
+      replanNotice:
+        favs.length > 0
+          ? `${safeDays}-Tage-Plan automatisch aus deinen ${favs.length} Wunschgerichten erstellt.`
+          : `${safeDays}-Tage-Plan automatisch erstellt.`,
+    }));
+    if (serverMode) {
+      void runServerMutation(
+        async () => {
+          await api.saveMealPlan(nextPlan);
+          await api.patchPreferences({ defaultPlanDays: safeDays });
+        },
+        { refresh: false }
+      ).catch(() => {});
+    }
+  }
+
+  function handleReconcilePlannedShoppingList() {
+    const prev = stateRef.current;
+    const livePlan = refreshMealPlanWithLiveData(prev.mealPlan, {
+      inventory: prev.inventory,
+      offers: prev.offers,
+      preferences: prev.preferences,
+      todayIso,
+    });
+    const toAdd: Array<{
+      item: string;
+      store: string;
+      category: InventoryCategory;
+      offerStore?: string;
+      offerProduct?: string;
+      offerPrice?: number;
+      note: string;
+      plannedBuyDate?: string;
+      plannedBuyLabel?: string;
+    }> = [];
+    const addedKeys = new Set<string>();
+    const activeOverrides = livePlan.offerOverrides ?? {};
+    for (const entry of livePlan.plannedShoppingList ?? []) {
+      const cleanName = entry.name.trim();
+      if (!cleanName || addedKeys.has(entry.key)) continue;
+      const ov = activeOverrides[entry.key] ?? (entry.baseKey ? activeOverrides[entry.baseKey] : undefined);
+      const rawProd = ov?.productLabel || entry.productLabel;
+      const cleanProd = rawProd ? cleanOfferDisplayName(rawProd) : undefined;
+      if (matchPlannedItemToShoppingList(entry, prev.shoppingList, cleanProd).status === 'exact') continue;
+      addedKeys.add(entry.key);
+      const effStore =
+        ov?.store ||
+        entry.store ||
+        prev.preferences.defaultShoppingStore ||
+        prev.preferences.selectedStores[0] ||
+        'Beliebig';
+      const effPrice = ov?.priceEur ?? entry.priceEur;
+      const effIsOffer = ov ? ov.isOffer : entry.isOffer;
+      toAdd.push({
+        item: cleanProd || cleanName,
+        store: effStore,
+        category: 'Trocken & Konserven',
+        offerStore: effIsOffer ? effStore : undefined,
+        offerProduct: cleanProd,
+        offerPrice: effPrice > 0 ? effPrice : undefined,
+        note: `Wochenplan (${entry.usedInMeals.slice(0, 2).join(', ')})`,
+        plannedBuyDate: entry.plannedBuyDate,
+        plannedBuyLabel: entry.plannedBuyLabel,
+      });
+    }
+
+    setState((cur) => ({
+      ...cur,
+      mealPlan: livePlan,
+      shoppingList: toAdd.length > 0 ? mergeShoppingItems(cur.shoppingList, toAdd, []) : cur.shoppingList,
+      replanNotice:
+        toAdd.length > 0
+          ? `Einkaufsliste aktualisiert: ${toAdd.length} fehlende Zutat(en) für noch ausstehende Gerichte ergänzt.`
+          : 'Einkaufsliste ist bereits auf aktuellem Stand für alle noch ausstehenden Gerichte ✓.',
+    }));
+
+    if (serverMode && toAdd.length > 0) {
+      void runServerMutation(
+        async () => {
+          await api.saveMealPlan(livePlan);
+          for (const buy of toAdd) {
+            await api.createShoppingItem(buy);
+          }
+        },
+        { refresh: true }
       ).catch(() => {});
     }
   }
@@ -5756,6 +6041,12 @@ export default function App() {
       onUpdateDayServings={handleUpdateDayServings}
       onCopyDayOrSlot={handleCopyDayOrSlot}
       onMarkSlotCooked={handleMarkPlannedSlotCooked}
+      onUpdateSlotIngredients={handleUpdateSlotIngredients}
+      onSetSlotConsumptionStatus={handleSetSlotConsumptionStatus}
+      onSwapMealSlots={handleSwapMealSlots}
+      onUpdateFavoriteDishes={handleUpdateFavoriteDishes}
+      onGeneratePlanFromFavorites={handleGeneratePlanFromFavorites}
+      onReconcilePlannedShoppingList={handleReconcilePlannedShoppingList}
       onUpdateStorePlace={handleUpdateStorePlace}
       excludedRules={state.excludedRules}
       onAddExclusion={handleAddExclusion}
@@ -6462,7 +6753,7 @@ export default function App() {
               setViewMode('desktop');
             }}
             onUpdateExpiryNotifications={handleUpdateExpiryNotifications}
-            onLookupBarcode={serverMode ? handleLookupBarcodeServer : undefined}
+            onLookupBarcode={serverMode ? handleLookupBarcodeServer : handleLookupBarcodePreview}
             onAddFromBarcode={serverMode ? handleAddFromBarcodeServer : handleAddFromBarcodeLocal}
             equipment={state.equipment}
             equipmentKeys={Object.keys(state.equipment)}
@@ -6522,6 +6813,12 @@ export default function App() {
             onUpdateDayServings={handleUpdateDayServings}
             onCopyDayOrSlot={handleCopyDayOrSlot}
             onMarkSlotCooked={handleMarkPlannedSlotCooked}
+            onUpdateSlotIngredients={handleUpdateSlotIngredients}
+            onSetSlotConsumptionStatus={handleSetSlotConsumptionStatus}
+            onSwapMealSlots={handleSwapMealSlots}
+            onUpdateFavoriteDishes={handleUpdateFavoriteDishes}
+            onGeneratePlanFromFavorites={handleGeneratePlanFromFavorites}
+            onReconcilePlannedShoppingList={handleReconcilePlannedShoppingList}
             onUpdateShoppingSchedule={handleUpdateMealPlanShoppingSchedule}
             onUpdateStorePlace={handleUpdateStorePlace}
             onPlanRecipe={handlePlanRecipe}

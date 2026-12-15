@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRightLeft,
+  ArrowUpDown,
   Ban,
   BarChart3,
   Bell,
@@ -12,6 +13,7 @@ import {
   CalendarDays,
   Camera,
   Check,
+  CheckCircle2,
   ChefHat,
   ChevronDown,
   ClipboardList,
@@ -52,9 +54,11 @@ import {
   Search,
   Send,
   Settings,
+  Share2,
   ShieldCheck,
   ShoppingBasket,
   ShoppingCart,
+  SkipForward,
   Sparkles,
   Store,
   Sun,
@@ -87,6 +91,9 @@ const GuidedWeekPlanWizard = lazy(() =>
 );
 const ProductCatalogModal = lazy(() =>
   import('../components/ProductCatalogModal').then((m) => ({ default: m.ProductCatalogModal }))
+);
+const ProductPhotoShoppingModal = lazy(() =>
+  import('../components/ProductPhotoShoppingModal').then((m) => ({ default: m.ProductPhotoShoppingModal }))
 );
 const WeekPlanChatPanel = lazy(() =>
   import('../components/WeekPlanChatPanel').then((m) => ({ default: m.WeekPlanChatPanel }))
@@ -134,6 +141,7 @@ import {
   formatEur,
   formatExpiryLabel,
   formatLocationHint,
+  getIsoWeekKeyForDate,
   getStoreEmptyBadgeMeta,
   isNonFoodOfferCategory,
   normalizeAmountWithFillTag,
@@ -178,7 +186,6 @@ import {
   QUICK_SNACK_PRESETS,
   RECIPE_CATALOG,
   REFERENCE_TODAY_ISO,
-  REFERENCE_WEEK_KEY,
   SAMPLE_SCANS,
   type QuickSnackPreset,
 } from '../lib/seedData';
@@ -215,6 +222,7 @@ import type {
   CalendarDayMode,
   CatalogEntry,
   CookedComponent,
+  CustomDishIngredient,
   CustomStoreSource,
   DayScheduleType,
   DetectedScanType,
@@ -223,6 +231,7 @@ import type {
   ExcludedRule,
   ExpenseEntry,
   ExpiryNotificationPreferences,
+  FavoriteDishEntry,
   InventoryCategory,
   InventoryItem,
   MealPlan,
@@ -478,7 +487,13 @@ interface MobileViewProps {
   onSyncPlanToCalendar?: () => void;
   onAddQuickMealToDay?: (
     dayIndex: number,
-    payload: { preset?: QuickSnackPreset; customTitle?: string; slotId: string }
+    payload: {
+      preset?: QuickSnackPreset;
+      customTitle?: string;
+      slotId: string;
+      customIngredients?: CustomDishIngredient[];
+      prepMinutes?: number;
+    }
   ) => void;
   onRemoveSlotFromDay?: (dayIndex: number, slotEntryId: string) => void;
   onToggleSlotForDay?: (dayIndex: number, slotConfig: MealSlotConfig, enable: boolean) => void;
@@ -491,6 +506,26 @@ interface MobileViewProps {
     opts?: { sourceSlotId?: string; asBatchLeftover?: boolean }
   ) => void;
   onMarkSlotCooked?: (slot: PlannedMealSlot, servings: number) => void;
+  onUpdateSlotIngredients?: (
+    dayIndex: number,
+    slotEntryId: string,
+    customIngredients: CustomDishIngredient[]
+  ) => void;
+  onSetSlotConsumptionStatus?: (
+    dayIndex: number,
+    slotEntryId: string,
+    status: import('../lib/types').SlotConsumptionStatus,
+    opts?: { actualEatenTitle?: string; deductPantry?: boolean }
+  ) => void;
+  onSwapMealSlots?: (
+    sourceDayIndex: number,
+    sourceSlotId: string,
+    targetDayIndex: number,
+    targetSlotId?: string
+  ) => void;
+  onUpdateFavoriteDishes?: (nextFavorites: FavoriteDishEntry[]) => void;
+  onGeneratePlanFromFavorites?: (daysCount: number) => void;
+  onReconcilePlannedShoppingList?: () => void;
   onUpdateShoppingSchedule?: (next: ShoppingScheduleConfig) => void;
   onUpdateStorePlace?: (store: string, patch: Partial<import('../lib/types').StorePlaceMeta>) => void;
   onPlanRecipe?: (recipe: RecipeCard) => void;
@@ -959,6 +994,12 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   onUpdateDayServings,
   onCopyDayOrSlot,
   onMarkSlotCooked,
+  onUpdateSlotIngredients,
+  onSetSlotConsumptionStatus,
+  onSwapMealSlots,
+  onUpdateFavoriteDishes,
+  onGeneratePlanFromFavorites,
+  onReconcilePlannedShoppingList,
   onUpdateShoppingSchedule,
   onUpdateStorePlace,
   onPlanRecipe,
@@ -1182,7 +1223,30 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   const [mobileQuickDayDate, setMobileQuickDayDate] = useState<string | null>(null);
   const [mobileQuickSlotByDay, setMobileQuickSlotByDay] = useState<Record<string, string>>({});
   const [mobileQuickCustom, setMobileQuickCustom] = useState('');
-  const [mobileWeekFilter, setMobileWeekFilter] = useState<'all' | 'w1' | 'w2'>('all');
+  const [mobileQuickIngs, setMobileQuickIngs] = useState<CustomDishIngredient[]>([]);
+  const [mobileQuickIngName, setMobileQuickIngName] = useState('');
+  const [mobileQuickIngAmt, setMobileQuickIngAmt] = useState('');
+  const [mobileWeekFilter, setMobileWeekFilter] = useState<'all' | 'w1' | 'w2' | 'w3' | 'w4'>('all');
+  const [mobileMarketsOpen, setMobileMarketsOpen] = useState(false);
+  const [productPhotoModalOpen, setProductPhotoModalOpen] = useState(false);
+  const [showFavoritesPanel, setShowFavoritesPanel] = useState(false);
+  const [favTitleDraft, setFavTitleDraft] = useState('');
+  const [favQuickDraft, setFavQuickDraft] = useState(false);
+  const [favIngsDraft, setFavIngsDraft] = useState('');
+  const [editingSlotIngTarget, setEditingSlotIngTarget] = useState<{ dayIndex: number; slotId: string } | null>(null);
+  const [slotIngDraftName, setSlotIngDraftName] = useState('');
+  const [slotIngDraftAmt, setSlotIngDraftAmt] = useState('');
+  const [ateOtherTarget, setAteOtherTarget] = useState<{ dayIndex: number; slotId: string } | null>(null);
+  const [ateOtherDraft, setAteOtherDraft] = useState('');
+  const [swapSource, setSwapSource] = useState<{
+    dayIndex: number;
+    slotId: string;
+    title: string;
+    dayLabel: string;
+  } | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const longPressFiredRef = useRef(false);
   const [mobileSlotPicker, setMobileSlotPicker] = useState<{ dayIndex: number; slotId: string } | null>(null);
   const [mobileSlotQuery, setMobileSlotQuery] = useState('');
   const [mobileCopyTarget, setMobileCopyTarget] = useState<{ dayIndex: number; slotId?: string; label: string } | null>(null);
@@ -3927,8 +3991,215 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                             Neu
                           </button>
                         )}
+                        {(onUpdateFavoriteDishes || onGeneratePlanFromFavorites) && (
+                          <button
+                            type="button"
+                            onClick={() => setShowFavoritesPanel((v) => !v)}
+                            aria-expanded={showFavoritesPanel}
+                            className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 ${
+                              showFavoritesPanel
+                                ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                                : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                            }`}
+                          >
+                            <Heart className="w-3.5 h-3.5 text-[#F092BA]" />
+                            Meine Gerichte ({preferences?.favoriteDishes?.length ?? 0})
+                          </button>
+                        )}
+                        {onReconcilePlannedShoppingList && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onReconcilePlannedShoppingList();
+                              setFeedback({
+                                tone: 'ok',
+                                text: 'Einkaufsliste mit deinen offenen & geänderten Tagen abgeglichen.',
+                              });
+                            }}
+                            className="min-h-[36px] px-2.5 rounded-lg bg-[#1D1620] border border-[#6EC494]/45 text-xs font-medium text-[#6EC494] inline-flex items-center gap-1.5"
+                          >
+                            <ShoppingCart className="w-3.5 h-3.5" />
+                            Liste abgleichen
+                          </button>
+                        )}
                       </div>
                     </div>
+
+                    {showFavoritesPanel && (
+                      <div className="rounded-xl bg-[#1D1620] border border-[#C94B82]/40 p-3 space-y-2.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <p className="font-semibold text-[#F5EFF3]">
+                              Meine Lieblingsgerichte &amp; Wunsch-Wochenplan
+                            </p>
+                            <p className="text-[11px] text-[#A896A3]">
+                              Gerichte mit Zutaten sammeln und per Tipp automatisch auf 1–4 Wochen verteilen.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setShowFavoritesPanel(false)}
+                            className="text-[11px] text-[#A896A3]"
+                          >
+                            Schließen
+                          </button>
+                        </div>
+
+                        {onUpdateFavoriteDishes && (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              const cleanTitle = favTitleDraft.trim();
+                              if (!cleanTitle) return;
+                              const parsedIngs: CustomDishIngredient[] = favIngsDraft
+                                .split(',')
+                                .map((s) => s.trim())
+                                .filter(Boolean)
+                                .map((token) => {
+                                  const m = token.match(/^(.+?)\s*\(([^)]+)\)$/);
+                                  return m
+                                    ? { name: m[1].trim(), amount: m[2].trim() }
+                                    : { name: token };
+                                });
+                              const nextList: FavoriteDishEntry[] = [
+                                ...(preferences?.favoriteDishes ?? []),
+                                {
+                                  id: `favdish-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                                  title: cleanTitle,
+                                  isQuickOrFrozen: favQuickDraft,
+                                  prepMinutes: favQuickDraft ? 12 : 30,
+                                  ingredients: parsedIngs,
+                                },
+                              ];
+                              onUpdateFavoriteDishes(nextList);
+                              setFavTitleDraft('');
+                              setFavIngsDraft('');
+                              setFavQuickDraft(false);
+                              setFeedback({ tone: 'ok', text: `„${cleanTitle}“ zu Meine Gerichte gespeichert.` });
+                            }}
+                            className="space-y-1.5"
+                          >
+                            <div className="flex gap-1.5">
+                              <input
+                                type="text"
+                                value={favTitleDraft}
+                                onChange={(e) => setFavTitleDraft(e.target.value)}
+                                placeholder="Gericht, z. B. Spinatlasagne oder Tiefkühlpizza"
+                                className="flex-1 min-w-0 h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 px-2.5 text-xs text-[#F5EFF3]"
+                              />
+                              <button
+                                type="submit"
+                                className="h-9 px-3 rounded-lg bg-[#C94B82] text-xs font-semibold text-white shrink-0"
+                              >
+                                + Merken
+                              </button>
+                            </div>
+                            <input
+                              type="text"
+                              value={favIngsDraft}
+                              onChange={(e) => setFavIngsDraft(e.target.value)}
+                              placeholder="Zutaten (kommagetrennt), z. B. Lasagneplatten, Spinat (400g), Käse"
+                              className="w-full h-8 rounded-lg bg-[#161119] border border-[#F5EFF3]/12 px-2.5 text-[11px] text-[#F5EFF3]"
+                            />
+                            <label className="inline-flex items-center gap-1.5 text-[11px] text-[#CFC1CB]">
+                              <input
+                                type="checkbox"
+                                checked={favQuickDraft}
+                                onChange={(e) => setFavQuickDraft(e.target.checked)}
+                                className="accent-[#C94B82]"
+                              />
+                              <span>Schnell / Tiefkühl (bevorzugt an Arbeitstagen)</span>
+                            </label>
+                          </form>
+                        )}
+
+                        {(preferences?.favoriteDishes?.length ?? 0) > 0 && (
+                          <div className="space-y-1 max-h-40 overflow-y-auto">
+                            {(preferences?.favoriteDishes ?? []).map((dish) => (
+                              <div
+                                key={dish.id}
+                                className="rounded-lg bg-[#241B28] px-2.5 py-1.5 flex items-center justify-between gap-2"
+                              >
+                                <div className="min-w-0">
+                                  <p className="font-medium text-[#F5EFF3] truncate">
+                                    {dish.title}
+                                    {dish.isQuickOrFrozen && (
+                                      <span className="ml-1.5 text-[10px] text-[#E4B45C]">· Schnell/TK</span>
+                                    )}
+                                  </p>
+                                  {dish.ingredients && dish.ingredients.length > 0 && (
+                                    <p className="text-[10px] text-[#A896A3] truncate">
+                                      Zutaten: {dish.ingredients.map((i) => i.amount ? `${i.name} (${i.amount})` : i.name).join(', ')}
+                                    </p>
+                                  )}
+                                </div>
+                                {onUpdateFavoriteDishes && (
+                                  <button
+                                    type="button"
+                                    aria-label={`${dish.title} entfernen`}
+                                    onClick={() =>
+                                      onUpdateFavoriteDishes(
+                                        (preferences?.favoriteDishes ?? []).filter((f) => f.id !== dish.id)
+                                      )
+                                    }
+                                    className="p-1 text-[#A896A3] hover:text-[#F5B5B5]"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {onGeneratePlanFromFavorites && (
+                          <div className="space-y-1.5 pt-1 border-t border-[#F5EFF3]/10">
+                            <p className="text-[11px] font-medium text-[#CFC1CB]">
+                              Plan automatisch aus Wunschliste füllen:
+                            </p>
+                            <div className="grid grid-cols-4 gap-1.5">
+                              {[7, 14, 21, 28].map((daysCnt) => (
+                                <button
+                                  key={daysCnt}
+                                  type="button"
+                                  onClick={() => {
+                                    onGeneratePlanFromFavorites(daysCnt);
+                                    setShowFavoritesPanel(false);
+                                    setFeedback({
+                                      tone: 'ok',
+                                      text: `${daysCnt / 7}-Wochen-Plan (${daysCnt} Tage) erstellt.`,
+                                    });
+                                  }}
+                                  className="min-h-[34px] rounded-lg bg-[#241B28] border border-[#6EC494]/40 text-[11px] font-semibold text-[#6EC494]"
+                                >
+                                  {daysCnt / 7} Wo. ({daysCnt} T.)
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {swapSource && (
+                      <div className="sticky top-2 z-20 rounded-xl bg-[#6D214F] border border-[#F092BA]/60 px-3 py-2 flex items-center justify-between gap-2 text-xs shadow-lg">
+                        <div className="min-w-0">
+                          <p className="font-semibold text-white truncate">
+                            ⇄ Tauschen: „{swapSource.title}“ ({swapSource.dayLabel})
+                          </p>
+                          <p className="text-[11px] text-[#F5EFF3]/85">
+                            Tippe ein anderes Gericht (oder „Hierher tauschen“) an, um beide Tage zu tauschen.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSwapSource(null)}
+                          className="min-h-[30px] px-2.5 rounded-lg bg-black/25 text-[11px] font-semibold text-white shrink-0"
+                        >
+                          Abbrechen
+                        </button>
+                      </div>
+                    )}
 
                     {mobileUnscheduledUrgentItems.length > 0 && (() => {
                       const selectedUrgentIds = mobileUnscheduledUrgentItems
@@ -5217,26 +5488,35 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
 
                   {mealPlan.days.length > 0 && (() => {
                     const isMobMultiWeek = mealPlan.days.length > 7;
-                    const effMobWeek: 'all' | 'w1' | 'w2' = isMobMultiWeek ? mobileWeekFilter : 'all';
-                    const mobW1Eur = Math.round(mealPlan.days.slice(0, 7).reduce((s, d) => s + d.estimatedCostEur, 0) * 100) / 100;
-                    const mobW2Eur = Math.round(mealPlan.days.slice(7).reduce((s, d) => s + d.estimatedCostEur, 0) * 100) / 100;
+                    const effMobWeek: 'all' | 'w1' | 'w2' | 'w3' | 'w4' = isMobMultiWeek ? mobileWeekFilter : 'all';
+                    const sumWeek = (start: number, end: number) =>
+                      Math.round(mealPlan.days.slice(start, end).reduce((s, d) => s + d.estimatedCostEur, 0) * 100) / 100;
+                    const weekTabs: Array<readonly ['all' | 'w1' | 'w2' | 'w3' | 'w4', string, number]> = [
+                      ['all', `Alle (${mealPlan.days.length} T.)`, mealPlan.estimatedTotalEur],
+                      ['w1', 'Wo 1 (1–7)', sumWeek(0, 7)],
+                      ['w2', `Wo 2 (8–${Math.min(14, mealPlan.days.length)})`, sumWeek(7, 14)],
+                      ...(mealPlan.days.length > 14
+                        ? ([['w3', `Wo 3 (15–${Math.min(21, mealPlan.days.length)})`, sumWeek(14, 21)]] as const)
+                        : []),
+                      ...(mealPlan.days.length > 21
+                        ? ([['w4', `Wo 4 (22–${mealPlan.days.length})`, sumWeek(21, 28)]] as const)
+                        : []),
+                    ];
                     const visibleDays = mealPlan.days
                       .map((d, origIdx) => ({ d, origIdx }))
-                      .filter(({ origIdx }) =>
-                        effMobWeek === 'all' ? true : effMobWeek === 'w1' ? origIdx < 7 : origIdx >= 7
-                      );
+                      .filter(({ origIdx }) => {
+                        if (effMobWeek === 'all') return true;
+                        if (effMobWeek === 'w1') return origIdx < 7;
+                        if (effMobWeek === 'w2') return origIdx >= 7 && origIdx < 14;
+                        if (effMobWeek === 'w3') return origIdx >= 14 && origIdx < 21;
+                        return origIdx >= 21;
+                      });
 
                     return (
                       <div className="space-y-2.5">
                         {isMobMultiWeek && (
                           <div className="flex items-center gap-1 rounded-xl bg-[#161119] border border-[#F5EFF3]/10 p-1 text-[11px] tabular-nums overflow-x-auto">
-                            {(
-                              [
-                                ['all', `Alle (${mealPlan.days.length} T.)`, mealPlan.estimatedTotalEur],
-                                ['w1', 'Woche 1 (1–7)', mobW1Eur],
-                                ['w2', `Woche 2 (8–${mealPlan.days.length})`, mobW2Eur],
-                              ] as const
-                            ).map(([k, lbl, cost]) => (
+                            {weekTabs.map(([k, lbl, cost]) => (
                               <button
                                 key={k}
                                 type="button"
@@ -5334,7 +5614,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                       </p>
                                       {isMobMultiWeek && (
                                         <span className="text-[10px] text-[#A896A3]">
-                                          W{origIdx < 7 ? 1 : 2}
+                                          W{Math.floor(origIdx / 7) + 1}
                                         </span>
                                       )}
                                     </div>
@@ -5594,10 +5874,95 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                               })
                                             : [];
 
+                                        const isSwapSelected =
+                                          swapSource?.dayIndex === origIdx && swapSource.slotId === slot.id;
+                                        const canAcceptSwap =
+                                          Boolean(swapSource) && !isSwapSelected && Boolean(onSwapMealSlots);
+                                        const slotIngEditing =
+                                          editingSlotIngTarget?.dayIndex === origIdx &&
+                                          editingSlotIngTarget.slotId === slot.id;
+                                        const isAteOtherOpen =
+                                          ateOtherTarget?.dayIndex === origIdx &&
+                                          ateOtherTarget.slotId === slot.id;
+                                        const isEaten = slot.consumptionStatus === 'eaten';
+                                        const isSkipped = slot.consumptionStatus === 'skipped';
+                                        const isAteOther = slot.consumptionStatus === 'ate_other';
+
                                         return (
                                           <div
                                             key={slot.id}
-                                            className="rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 p-2.5 space-y-1.5"
+                                            onPointerDown={(e) => {
+                                              if (!onSwapMealSlots || swapSource) return;
+                                              const targetEl = e.target as HTMLElement | null;
+                                              if (targetEl?.closest('button, input, select, a, label')) return;
+                                              if (longPressTimerRef.current) {
+                                                window.clearTimeout(longPressTimerRef.current);
+                                              }
+                                              longPressFiredRef.current = false;
+                                              longPressStartRef.current = { x: e.clientX, y: e.clientY };
+                                              longPressTimerRef.current = window.setTimeout(() => {
+                                                longPressFiredRef.current = true;
+                                                if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+                                                  try {
+                                                    (navigator as Navigator & { vibrate?: (p: number) => boolean }).vibrate?.(25);
+                                                  } catch {
+                                                    // ignore vibration denial
+                                                  }
+                                                }
+                                                setSwapSource({
+                                                  dayIndex: origIdx,
+                                                  slotId: slot.id,
+                                                  title: slot.title,
+                                                  dayLabel: `${d.day} (${d.dateIso.slice(8, 10)}.${d.dateIso.slice(5, 7)}.)`,
+                                                });
+                                              }, 420);
+                                            }}
+                                            onPointerMove={(e) => {
+                                              if (!longPressTimerRef.current || !longPressStartRef.current) return;
+                                              const dx = Math.abs(e.clientX - longPressStartRef.current.x);
+                                              const dy = Math.abs(e.clientY - longPressStartRef.current.y);
+                                              if (dx > 10 || dy > 10) {
+                                                window.clearTimeout(longPressTimerRef.current);
+                                                longPressTimerRef.current = null;
+                                              }
+                                            }}
+                                            onPointerUp={() => {
+                                              if (longPressTimerRef.current) {
+                                                window.clearTimeout(longPressTimerRef.current);
+                                                longPressTimerRef.current = null;
+                                              }
+                                            }}
+                                            onPointerCancel={() => {
+                                              if (longPressTimerRef.current) {
+                                                window.clearTimeout(longPressTimerRef.current);
+                                                longPressTimerRef.current = null;
+                                              }
+                                            }}
+                                            onClick={() => {
+                                              if (longPressFiredRef.current) {
+                                                longPressFiredRef.current = false;
+                                                return;
+                                              }
+                                              if (canAcceptSwap && swapSource && onSwapMealSlots) {
+                                                onSwapMealSlots(swapSource.dayIndex, swapSource.slotId, origIdx, slot.id);
+                                                setFeedback({
+                                                  tone: 'ok',
+                                                  text: `„${swapSource.title}“ mit „${slot.title}“ getauscht.`,
+                                                });
+                                                setSwapSource(null);
+                                              }
+                                            }}
+                                            className={`rounded-lg border p-2.5 space-y-1.5 transition-colors ${
+                                              isSwapSelected
+                                                ? 'bg-[#6D214F]/35 border-[#F092BA] ring-1 ring-[#F092BA]/60'
+                                                : canAcceptSwap
+                                                  ? 'bg-[#241B28] border-[#6EC494]/65 cursor-pointer'
+                                                  : isEaten
+                                                    ? 'bg-[#1A2521] border-[#6EC494]/35'
+                                                    : isSkipped || isAteOther
+                                                      ? 'bg-[#1D1720] border-[#F5EFF3]/10 opacity-80'
+                                                      : 'bg-[#241B28] border-[#F5EFF3]/10'
+                                            }`}
                                           >
                                             <div className="flex items-start justify-between gap-2">
                                               <div className="flex items-center gap-2 min-w-0">
@@ -5614,8 +5979,30 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                       </span>
                                                     )}
                                                   </p>
-                                                  <p className="text-xs font-semibold text-[#F5EFF3] truncate">{slot.title}</p>
-                                                  {necessaryDetails.length > 0 && (
+                                                  <p className={`text-xs font-semibold truncate ${isSkipped || isAteOther ? 'line-through text-[#A896A3]' : 'text-[#F5EFF3]'}`}>
+                                                    {slot.title}
+                                                  </p>
+                                                  {isEaten && (
+                                                    <p className="text-[10px] font-semibold text-[#6EC494]">
+                                                      ✓ Gegessen
+                                                    </p>
+                                                  )}
+                                                  {isSkipped && (
+                                                    <p className="text-[10px] font-semibold text-[#E4B45C]">
+                                                      Entfallen — Zutaten bleiben frei
+                                                    </p>
+                                                  )}
+                                                  {isAteOther && (
+                                                    <p className="text-[10px] font-semibold text-[#7DD3FC]">
+                                                      Anderes gegessen: {slot.actualEatenTitle || 'Abweichendes Gericht'}
+                                                    </p>
+                                                  )}
+                                                  {canAcceptSwap && (
+                                                    <p className="text-[10px] font-semibold text-[#6EC494]">
+                                                      ⇄ Tippen zum Tauschen mit „{swapSource?.title}“
+                                                    </p>
+                                                  )}
+                                                  {necessaryDetails.length > 0 && !isSkipped && !isAteOther && !isEaten && (
                                                     <p
                                                       className={`text-[10px] font-medium tabular-nums ${
                                                         allReadyInPantry
@@ -5654,32 +6041,194 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                 </button>
                                               )}
                                             </div>
-                                            {slot.whyGoodForSlot && (
+                                            {slot.whyGoodForSlot && !isSkipped && !isAteOther && (
                                               <p className="text-[11px] text-[#CFC1CB] leading-snug">{slot.whyGoodForSlot}</p>
                                             )}
 
-                                            {slotDetails.length > 0 && (
-                                              <div className="space-y-1">
+                                            {onSetSlotConsumptionStatus && (
+                                              <div className="flex flex-wrap items-center gap-1 pt-0.5">
                                                 <button
                                                   type="button"
                                                   onClick={() =>
-                                                    setMobileExpandedSlotIngKeys((prev) => ({
-                                                      ...prev,
-                                                      [slotIngKey]: !prev[slotIngKey],
-                                                    }))
+                                                    onSetSlotConsumptionStatus(
+                                                      origIdx,
+                                                      slot.id,
+                                                      isEaten ? 'planned' : 'eaten',
+                                                      { deductPantry: true }
+                                                    )
                                                   }
-                                                  className="text-[11px] text-[#DE6B9C] font-medium inline-flex items-center gap-1"
+                                                  className={`min-h-[28px] px-2 rounded-md border text-[10px] font-medium inline-flex items-center gap-1 ${
+                                                    isEaten
+                                                      ? 'bg-[#6EC494]/20 border-[#6EC494] text-[#6EC494]'
+                                                      : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                                                  }`}
                                                 >
-                                                  <ChevronDown
-                                                    className={`w-3 h-3 transition-transform ${slotIngOpen ? 'rotate-180' : ''}`}
-                                                  />
-                                                  <span>
-                                                    {slotIngOpen
-                                                      ? 'Zutaten & Mengen ausblenden'
-                                                      : `Zutaten & Mengen prüfen (${slotDetails.length})`}
-                                                  </span>
+                                                  <CheckCircle2 className="w-3 h-3" />
+                                                  {isEaten ? 'Gegessen ✓' : 'Gegessen'}
                                                 </button>
-                                                {slotIngOpen && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    onSetSlotConsumptionStatus(
+                                                      origIdx,
+                                                      slot.id,
+                                                      isSkipped ? 'planned' : 'skipped'
+                                                    )
+                                                  }
+                                                  className={`min-h-[28px] px-2 rounded-md border text-[10px] font-medium inline-flex items-center gap-1 ${
+                                                    isSkipped
+                                                      ? 'bg-[#E4B45C]/20 border-[#E4B45C] text-[#E4B45C]'
+                                                      : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                                                  }`}
+                                                >
+                                                  <SkipForward className="w-3 h-3" />
+                                                  Entfallen
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    if (isAteOtherOpen) {
+                                                      setAteOtherTarget(null);
+                                                    } else {
+                                                      setAteOtherTarget({ dayIndex: origIdx, slotId: slot.id });
+                                                      setAteOtherDraft(slot.actualEatenTitle || '');
+                                                    }
+                                                  }}
+                                                  className={`min-h-[28px] px-2 rounded-md border text-[10px] font-medium ${
+                                                    isAteOther
+                                                      ? 'bg-[#7DD3FC]/20 border-[#7DD3FC] text-[#7DD3FC]'
+                                                      : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                                                  }`}
+                                                >
+                                                  Anderes gegessen
+                                                </button>
+                                              </div>
+                                            )}
+
+                                            {isAteOtherOpen && onSetSlotConsumptionStatus && (
+                                              <form
+                                                onSubmit={(e) => {
+                                                  e.preventDefault();
+                                                  onSetSlotConsumptionStatus(origIdx, slot.id, 'ate_other', {
+                                                    actualEatenTitle: ateOtherDraft.trim() || 'Anderes Gericht',
+                                                  });
+                                                  setAteOtherTarget(null);
+                                                  setAteOtherDraft('');
+                                                }}
+                                                className="flex gap-1.5 pt-1"
+                                              >
+                                                <input
+                                                  type="text"
+                                                  value={ateOtherDraft}
+                                                  onChange={(e) => setAteOtherDraft(e.target.value)}
+                                                  placeholder="Was gab es stattdessen? (z. B. Auswärts / Döner)"
+                                                  className="flex-1 min-w-0 h-8 rounded-lg bg-[#161119] border border-[#7DD3FC]/40 px-2 text-[11px] text-[#F5EFF3]"
+                                                />
+                                                <button
+                                                  type="submit"
+                                                  className="h-8 px-2.5 rounded-lg bg-[#6D214F] text-[11px] font-semibold text-white shrink-0"
+                                                >
+                                                  Speichern
+                                                </button>
+                                              </form>
+                                            )}
+
+                                            {(slotDetails.length > 0 || onUpdateSlotIngredients) && (
+                                              <div className="space-y-1">
+                                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                                  {slotDetails.length > 0 && (
+                                                    <button
+                                                      type="button"
+                                                      onClick={() =>
+                                                        setMobileExpandedSlotIngKeys((prev) => ({
+                                                          ...prev,
+                                                          [slotIngKey]: !prev[slotIngKey],
+                                                        }))
+                                                      }
+                                                      className="text-[11px] text-[#DE6B9C] font-medium inline-flex items-center gap-1"
+                                                    >
+                                                      <ChevronDown
+                                                        className={`w-3 h-3 transition-transform ${slotIngOpen ? 'rotate-180' : ''}`}
+                                                      />
+                                                      <span>
+                                                        {slotIngOpen
+                                                          ? 'Zutaten-Unterslot ausblenden'
+                                                          : `Zutaten-Unterslot (${slotDetails.length})`}
+                                                      </span>
+                                                    </button>
+                                                  )}
+                                                  {onUpdateSlotIngredients && (
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => {
+                                                        if (slotIngEditing) {
+                                                          setEditingSlotIngTarget(null);
+                                                        } else {
+                                                          setEditingSlotIngTarget({ dayIndex: origIdx, slotId: slot.id });
+                                                          setSlotIngDraftName('');
+                                                          setSlotIngDraftAmt('');
+                                                          setMobileExpandedSlotIngKeys((prev) => ({
+                                                            ...prev,
+                                                            [slotIngKey]: true,
+                                                          }));
+                                                        }
+                                                      }}
+                                                      className="text-[10px] text-[#CFC1CB] hover:text-[#F5EFF3]"
+                                                    >
+                                                      {slotIngEditing ? 'Fertig' : '+ Zutat (Unterslot)'}
+                                                    </button>
+                                                  )}
+                                                </div>
+
+                                                {slotIngEditing && onUpdateSlotIngredients && (
+                                                  <form
+                                                    onSubmit={(e) => {
+                                                      e.preventDefault();
+                                                      const cleanIng = slotIngDraftName.trim();
+                                                      if (!cleanIng) return;
+                                                      const baseIngs: CustomDishIngredient[] =
+                                                        slot.customIngredients && slot.customIngredients.length > 0
+                                                          ? slot.customIngredients
+                                                          : (slot.ingredientDetails ?? []).map((det) => ({
+                                                              name: det.name,
+                                                              amount: det.amount,
+                                                            }));
+                                                      onUpdateSlotIngredients(origIdx, slot.id, [
+                                                        ...baseIngs,
+                                                        {
+                                                          name: cleanIng,
+                                                          ...(slotIngDraftAmt.trim() ? { amount: slotIngDraftAmt.trim() } : {}),
+                                                        },
+                                                      ]);
+                                                      setSlotIngDraftName('');
+                                                      setSlotIngDraftAmt('');
+                                                    }}
+                                                    className="flex gap-1"
+                                                  >
+                                                    <input
+                                                      type="text"
+                                                      value={slotIngDraftName}
+                                                      onChange={(e) => setSlotIngDraftName(e.target.value)}
+                                                      placeholder="Zutat, z. B. Spinat"
+                                                      className="flex-1 min-w-0 h-8 rounded-md bg-[#161119] border border-[#F5EFF3]/15 px-2 text-[11px] text-[#F5EFF3]"
+                                                    />
+                                                    <input
+                                                      type="text"
+                                                      value={slotIngDraftAmt}
+                                                      onChange={(e) => setSlotIngDraftAmt(e.target.value)}
+                                                      placeholder="Menge"
+                                                      className="w-20 h-8 rounded-md bg-[#161119] border border-[#F5EFF3]/15 px-2 text-[11px] text-[#F5EFF3]"
+                                                    />
+                                                    <button
+                                                      type="submit"
+                                                      className="h-8 px-2.5 rounded-md bg-[#C94B82] text-[11px] font-semibold text-white"
+                                                    >
+                                                      +
+                                                    </button>
+                                                  </form>
+                                                )}
+
+                                                {slotIngOpen && slotDetails.length > 0 && (
                                                   <div className="rounded-md bg-[#161119] border border-[#F5EFF3]/[0.07] divide-y divide-[#F5EFF3]/[0.06] text-[10px] tabular-nums">
                                                     {slotDetails.map((det, detIdx) => {
                                                       const isBuyIng = det.alreadyInWeekShopping || det.status === 'fehlt';
@@ -5735,6 +6284,29 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                             <span className={`font-medium ${stTone}`}>
                                                               {stLabel}
                                                             </span>
+                                                            {onUpdateSlotIngredients && (
+                                                              <button
+                                                                type="button"
+                                                                aria-label={`${det.name} aus Unterslot entfernen`}
+                                                                onClick={() => {
+                                                                  const baseIngs: CustomDishIngredient[] =
+                                                                    slot.customIngredients && slot.customIngredients.length > 0
+                                                                      ? slot.customIngredients
+                                                                      : slotDetails.map((dItem) => ({
+                                                                          name: dItem.name,
+                                                                          amount: dItem.amount,
+                                                                        }));
+                                                                  onUpdateSlotIngredients(
+                                                                    origIdx,
+                                                                    slot.id,
+                                                                    baseIngs.filter((_, i) => i !== detIdx)
+                                                                  );
+                                                                }}
+                                                                className="p-0.5 text-[#A896A3] hover:text-[#E66A6A]"
+                                                              >
+                                                                <X className="w-3 h-3" />
+                                                              </button>
+                                                            )}
                                                             {isBuyIng && !onActiveList && onAddShoppingItem && (
                                                               <button
                                                                 type="button"
@@ -5795,6 +6367,48 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                 <ArrowRightLeft className="w-3 h-3 text-[#DE6B9C]" />
                                                 Wählen
                                               </button>
+                                            )}
+                                            {onSwapMealSlots && mealPlan.days.length > 1 && (
+                                              <>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    if (isSwapSelected) {
+                                                      setSwapSource(null);
+                                                    } else if (swapSource) {
+                                                      onSwapMealSlots(swapSource.dayIndex, swapSource.slotId, origIdx, slot.id);
+                                                      setSwapSource(null);
+                                                    } else {
+                                                      setSwapSource({
+                                                        dayIndex: origIdx,
+                                                        slotId: slot.id,
+                                                        title: slot.title,
+                                                        dayLabel: `${d.day} (${d.dateIso.slice(8, 10)}.${d.dateIso.slice(5, 7)}.)`,
+                                                      });
+                                                    }
+                                                  }}
+                                                  className={`min-h-[30px] px-2 rounded-md border text-[10px] inline-flex items-center gap-1 whitespace-nowrap ${
+                                                    isSwapSelected
+                                                      ? 'bg-[#6D214F] border-[#F092BA] text-white'
+                                                      : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                                                  }`}
+                                                >
+                                                  <ArrowUpDown className="w-3 h-3 text-[#DE6B9C]" />
+                                                  {isSwapSelected ? 'Aktiv' : canAcceptSwap ? 'Hier tauschen' : 'Tauschen'}
+                                                </button>
+                                                {origIdx + 1 < mealPlan.days.length && (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                      onSwapMealSlots(origIdx, slot.id, origIdx + 1)
+                                                    }
+                                                    title="Mit morgigem Tag tauschen / nach unten schieben"
+                                                    className="min-h-[30px] px-2 rounded-md bg-[#1D1620] border border-[#F5EFF3]/12 text-[10px] text-[#CFC1CB] whitespace-nowrap"
+                                                  >
+                                                    ▼ +1 Tag
+                                                  </button>
+                                                )}
+                                              </>
                                             )}
                                             {onCopyDayOrSlot && mealPlan.days.length > 1 && (
                                               <button
@@ -5949,12 +6563,15 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                         ))}
                                         <button
                                           type="button"
-                                          onClick={() =>
-                                            setMobileQuickDayDate((cur) => (cur === d.dateIso ? null : d.dateIso))
-                                          }
+                                          onClick={() => {
+                                            setMobileQuickIngs([]);
+                                            setMobileQuickIngName('');
+                                            setMobileQuickIngAmt('');
+                                            setMobileQuickDayDate((cur) => (cur === d.dateIso ? null : d.dateIso));
+                                          }}
                                           className="px-2 py-1 rounded-md bg-[#161119] border border-[#C94B82]/35 text-[10px] text-[#DE6B9C]"
                                         >
-                                          + Kleinigkeit
+                                          + Eigenes Gericht
                                         </button>
                                       </div>
                                       {mobileQuickDayDate === d.dateIso && (
@@ -5963,44 +6580,132 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                             e.preventDefault();
                                             const clean = mobileQuickCustom.trim();
                                             if (!clean) return;
-                                            onAddQuickMealToDay(origIdx, { customTitle: clean, slotId: selectedCustomSlotId });
+                                            const pendingIng = mobileQuickIngName.trim()
+                                              ? [
+                                                  ...mobileQuickIngs,
+                                                  {
+                                                    name: mobileQuickIngName.trim(),
+                                                    ...(mobileQuickIngAmt.trim()
+                                                      ? { amount: mobileQuickIngAmt.trim() }
+                                                      : {}),
+                                                  },
+                                                ]
+                                              : mobileQuickIngs;
+                                            onAddQuickMealToDay(origIdx, {
+                                              customTitle: clean,
+                                              slotId: selectedCustomSlotId,
+                                              customIngredients: pendingIng.length > 0 ? pendingIng : undefined,
+                                            });
                                             setMobileQuickCustom('');
+                                            setMobileQuickIngs([]);
+                                            setMobileQuickIngName('');
+                                            setMobileQuickIngAmt('');
                                             setMobileQuickDayDate(null);
                                             setFeedback({ tone: 'ok', text: `„${clean}“ zu ${d.day} hinzugefügt.` });
                                           }}
-                                          className="flex flex-wrap gap-1.5"
+                                          className="rounded-lg bg-[#161119] border border-[#C94B82]/30 p-2.5 space-y-2"
                                         >
-                                          {slotConfigPool.length > 0 && (
-                                            <select
-                                              aria-label="Mahlzeit-Slot"
-                                              value={selectedCustomSlotId}
-                                              onChange={(e) =>
-                                                setMobileQuickSlotByDay((prev) => ({
-                                                  ...prev,
-                                                  [d.dateIso]: e.target.value,
-                                                }))
-                                              }
-                                              className="h-8 rounded-lg bg-[#161119] border border-[#F5EFF3]/15 px-2 text-xs text-[#CFC1CB]"
-                                            >
-                                              {slotConfigPool.map((sc) => (
-                                                <option key={sc.id} value={sc.id}>
-                                                  {sc.label}
-                                                </option>
-                                              ))}
-                                            </select>
-                                          )}
-                                          <input
-                                            type="text"
-                                            value={mobileQuickCustom}
-                                            onChange={(e) => setMobileQuickCustom(e.target.value)}
-                                            placeholder="z. B. Toast mit Nutella, 2 Scheiben Bacon"
-                                            className="flex-1 min-w-[160px] h-8 rounded-lg bg-[#161119] border border-[#F5EFF3]/15 px-2.5 text-xs text-[#F5EFF3]"
-                                          />
+                                          <div className="flex flex-wrap gap-1.5">
+                                            {slotConfigPool.length > 0 && (
+                                              <select
+                                                aria-label="Mahlzeit-Slot"
+                                                value={selectedCustomSlotId}
+                                                onChange={(e) =>
+                                                  setMobileQuickSlotByDay((prev) => ({
+                                                    ...prev,
+                                                    [d.dateIso]: e.target.value,
+                                                  }))
+                                                }
+                                                className="h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 px-2 text-xs text-[#CFC1CB]"
+                                              >
+                                                {slotConfigPool.map((sc) => (
+                                                  <option key={sc.id} value={sc.id}>
+                                                    {sc.label}
+                                                  </option>
+                                                ))}
+                                              </select>
+                                            )}
+                                            <input
+                                              type="text"
+                                              value={mobileQuickCustom}
+                                              onChange={(e) => setMobileQuickCustom(e.target.value)}
+                                              placeholder="Eigenes Gericht, z. B. Spinatlasagne"
+                                              className="flex-1 min-w-[150px] h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 px-2.5 text-xs text-[#F5EFF3]"
+                                            />
+                                          </div>
+
+                                          <div className="space-y-1.5 border-t border-[#F5EFF3]/10 pt-1.5">
+                                            <p className="text-[10px] font-medium text-[#A896A3]">
+                                              Zutaten-Unterslot (optional — landet automatisch im Einkauf):
+                                            </p>
+                                            {mobileQuickIngs.length > 0 && (
+                                              <div className="flex flex-wrap gap-1">
+                                                {mobileQuickIngs.map((qi, qIdx) => (
+                                                  <span
+                                                    key={`mqi-${qIdx}`}
+                                                    className="inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2 py-0.5 text-[10px] text-[#F5EFF3]"
+                                                  >
+                                                    {qi.name}
+                                                    {qi.amount ? ` (${qi.amount})` : ''}
+                                                    <button
+                                                      type="button"
+                                                      onClick={() =>
+                                                        setMobileQuickIngs((prev) =>
+                                                          prev.filter((_, idx) => idx !== qIdx)
+                                                        )
+                                                      }
+                                                      className="text-[#A896A3] hover:text-[#E66A6A]"
+                                                    >
+                                                      <X className="w-2.5 h-2.5" />
+                                                    </button>
+                                                  </span>
+                                                ))}
+                                              </div>
+                                            )}
+                                            <div className="flex gap-1">
+                                              <input
+                                                type="text"
+                                                value={mobileQuickIngName}
+                                                onChange={(e) => setMobileQuickIngName(e.target.value)}
+                                                placeholder="Zutat, z. B. Spinat"
+                                                className="flex-1 min-w-0 h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-[11px] text-[#F5EFF3]"
+                                              />
+                                              <input
+                                                type="text"
+                                                value={mobileQuickIngAmt}
+                                                onChange={(e) => setMobileQuickIngAmt(e.target.value)}
+                                                placeholder="Menge"
+                                                className="w-20 h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-[11px] text-[#F5EFF3]"
+                                              />
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  const cleanName = mobileQuickIngName.trim();
+                                                  if (!cleanName) return;
+                                                  setMobileQuickIngs((prev) => [
+                                                    ...prev,
+                                                    {
+                                                      name: cleanName,
+                                                      ...(mobileQuickIngAmt.trim()
+                                                        ? { amount: mobileQuickIngAmt.trim() }
+                                                        : {}),
+                                                    },
+                                                  ]);
+                                                  setMobileQuickIngName('');
+                                                  setMobileQuickIngAmt('');
+                                                }}
+                                                className="h-8 px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 text-[11px] text-[#DE6B9C] font-semibold"
+                                              >
+                                                + Zutat
+                                              </button>
+                                            </div>
+                                          </div>
+
                                           <button
                                             type="submit"
-                                            className="h-8 px-3 rounded-lg bg-[#C94B82] text-xs font-semibold text-white"
+                                            className="w-full h-8 rounded-lg bg-[#C94B82] text-xs font-semibold text-white"
                                           >
-                                            +
+                                            Gericht eintragen
                                           </button>
                                         </form>
                                       )}
@@ -6345,7 +7050,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         originalPrice: Number.isFinite(orig) && orig > price ? Math.round(orig * 100) / 100 : undefined,
                         unit: unitStr,
                         basePrice: computeNormalizedUnitPrice(roundedPrice, unitStr, cleanName)?.label ?? '',
-                        weekKey: REFERENCE_WEEK_KEY,
+                        weekKey: getIsoWeekKeyForDate(todayIso),
                         validUntil: addDaysIso(todayIso, 6),
                         iconKey: resolveIngredientIconKey(cleanName),
                         offerCategory: derivedCat,
@@ -7122,6 +7827,20 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      {onOpenLinkedDevices && (
+                        <button
+                          type="button"
+                          onClick={onOpenLinkedDevices}
+                          className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 ${
+                            syncConnected
+                              ? 'bg-[#172821] border-[#6EC494]/45 text-[#6EC494]'
+                              : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                          }`}
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                          <span>{syncConnected ? `Partner-Sync${linkedDeviceCount > 0 ? ` (${linkedDeviceCount})` : ' ✓'}` : 'Mit Partner teilen'}</span>
+                        </button>
+                      )}
                       {renderParitySection && (
                         <button
                           type="button"
@@ -7241,9 +7960,19 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     type="button"
                     onClick={() => setBarcodeOpen(true)}
                     aria-label="Barcode scannen"
+                    title="Barcode scannen"
                     className="min-w-[44px] min-h-[44px] rounded-xl bg-[#1D1620] border border-[#F5EFF3]/12 text-[#DE6B9C] inline-flex items-center justify-center shrink-0"
                   >
                     <ScanBarcode className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setProductPhotoModalOpen(true)}
+                    aria-label="Produkt fotografieren für Einkaufsliste"
+                    title="Leeres Produkt abfotografieren (z. B. Küchenrolle, Spülmaschinentabs)"
+                    className="min-w-[44px] min-h-[44px] rounded-xl bg-[#1D1620] border border-[#F5EFF3]/12 text-[#6EC494] inline-flex items-center justify-center shrink-0"
+                  >
+                    <Camera className="w-4 h-4" />
                   </button>
                   <input
                     type="text"
@@ -9039,57 +9768,84 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                           </div>
                         </div>
 
-                        <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-2.5">
-                          <p className="text-xs font-semibold text-[#F5EFF3]">Meine Märkte für Angebote</p>
-                          <div className="flex flex-wrap gap-1.5">
-                            {DEFAULT_STORES.map((store) => {
-                              const active = preferences.selectedStores.some((s) => storeMatches(s, store));
-                              return (
-                                <button
-                                  key={store}
-                                  type="button"
-                                  aria-pressed={active}
-                                  onClick={() => {
-                                    const next = active
-                                      ? preferences.selectedStores.filter((s) => !storeMatches(s, store))
-                                      : [...preferences.selectedStores, store];
-                                    onUpdatePreferences({ selectedStores: next });
-                                  }}
-                                  className={`min-h-[36px] px-3 rounded-lg border text-xs font-medium ${
-                                    active
-                                      ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
-                                      : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
-                                  }`}
-                                >
-                                  {active ? '✓ ' : ''}
-                                  {store}
-                                </button>
-                              );
-                            })}
-                          </div>
-                          {customStores.length > 0 && (
-                            <div className="pt-2 border-t border-[#F5EFF3]/10 space-y-1.5 text-xs">
-                              <p className="text-[11px] font-semibold text-[#A896A3]">
-                                Eigene Märkte ({customStores.length})
+                        <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() => setMobileMarketsOpen((v) => !v)}
+                            aria-expanded={mobileMarketsOpen}
+                            className="w-full p-4 flex items-center justify-between gap-2 text-left"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5">
+                                <Store className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                                Märkte ({preferences.selectedStores.length} aktiv)
                               </p>
-                              {customStores.map((cs) => (
-                                <div
-                                  key={cs.id}
-                                  className="flex items-center justify-between gap-2 rounded-lg bg-[#241B28] px-2.5 py-1.5"
-                                >
-                                  <span className="text-[#F5EFF3] truncate">{cs.name}</span>
-                                  {onDeleteCustomStore && (
+                              <p className="text-[11px] text-[#A896A3] truncate mt-0.5">
+                                {preferences.selectedStores.length > 0
+                                  ? preferences.selectedStores.join(', ')
+                                  : 'Tippen, um deine Märkte einzustellen'}
+                              </p>
+                            </div>
+                            <ChevronDown
+                              className={`w-4 h-4 text-[#A896A3] shrink-0 transition-transform ${
+                                mobileMarketsOpen ? 'rotate-180' : ''
+                              }`}
+                            />
+                          </button>
+
+                          {mobileMarketsOpen && (
+                            <div className="px-4 pb-4 pt-1 border-t border-[#F5EFF3]/10 space-y-2.5">
+                              <div className="flex flex-wrap gap-1.5 pt-2">
+                                {DEFAULT_STORES.map((store) => {
+                                  const active = preferences.selectedStores.some((s) => storeMatches(s, store));
+                                  return (
                                     <button
+                                      key={store}
                                       type="button"
-                                      onClick={() => void onDeleteCustomStore(cs.id, cs.name)}
-                                      aria-label={`${cs.name} entfernen`}
-                                      className="min-w-[30px] min-h-[30px] rounded text-[#A896A3] hover:text-[#F5B5B5] inline-flex items-center justify-center"
+                                      aria-pressed={active}
+                                      onClick={() => {
+                                        const next = active
+                                          ? preferences.selectedStores.filter((s) => !storeMatches(s, store))
+                                          : [...preferences.selectedStores, store];
+                                        onUpdatePreferences({ selectedStores: next });
+                                      }}
+                                      className={`min-h-[36px] px-3 rounded-lg border text-xs font-medium ${
+                                        active
+                                          ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                                          : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                                      }`}
                                     >
-                                      <Trash2 className="w-3.5 h-3.5" />
+                                      {active ? '✓ ' : ''}
+                                      {store}
                                     </button>
-                                  )}
+                                  );
+                                })}
+                              </div>
+                              {customStores.length > 0 && (
+                                <div className="pt-2 border-t border-[#F5EFF3]/10 space-y-1.5 text-xs">
+                                  <p className="text-[11px] font-semibold text-[#A896A3]">
+                                    Eigene Märkte ({customStores.length})
+                                  </p>
+                                  {customStores.map((cs) => (
+                                    <div
+                                      key={cs.id}
+                                      className="flex items-center justify-between gap-2 rounded-lg bg-[#241B28] px-2.5 py-1.5"
+                                    >
+                                      <span className="text-[#F5EFF3] truncate">{cs.name}</span>
+                                      {onDeleteCustomStore && (
+                                        <button
+                                          type="button"
+                                          onClick={() => void onDeleteCustomStore(cs.id, cs.name)}
+                                          aria-label={`${cs.name} entfernen`}
+                                          className="min-w-[30px] min-h-[30px] rounded text-[#A896A3] hover:text-[#F5B5B5] inline-flex items-center justify-center"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  ))}
                                 </div>
-                              ))}
+                              )}
                             </div>
                           )}
                         </div>
@@ -9417,12 +10173,30 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
             open={barcodeOpen}
             mode="add"
             serverMode={serverMode}
+            allowExternalLookup={serverMode || (Boolean(onLookupBarcode) && !preferences?.privacy?.localOnlyStrict)}
             allowCamera={true}
             selectedStores={storeOptions}
             inventoryItems={inventory}
             onClose={() => setBarcodeOpen(false)}
             onLookupBarcode={effectiveBarcodeLookup}
             onConfirm={handleBarcodeConfirm}
+          />
+        </Suspense>
+      )}
+
+      {productPhotoModalOpen && (
+        <Suspense fallback={null}>
+          <ProductPhotoShoppingModal
+            open={productPhotoModalOpen}
+            storeOptions={storeOptions}
+            inventory={inventory}
+            offers={offers}
+            onLookupBarcode={effectiveBarcodeLookup}
+            onAddToShoppingList={(item, store, extra) => {
+              onAddShoppingItem?.(item, store, extra);
+              setFeedback({ tone: 'ok', text: `„${item}“ zur Einkaufsliste hinzugefügt.` });
+            }}
+            onClose={() => setProductPhotoModalOpen(false)}
           />
         </Suspense>
       )}

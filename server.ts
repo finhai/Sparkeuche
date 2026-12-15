@@ -26,6 +26,10 @@ import {
   fetchProxiedPhoto,
   probeImageReachable,
 } from './src/server/photoProxy';
+import {
+  lookupBarcodePreview,
+  lookupPostalCodePreview,
+} from './src/server/previewHelpers';
 import { extractSafeHttpUrl } from './src/lib/tasteLearning';
 import type { PackagingKind, PhotoCandidate } from './src/lib/types';
 
@@ -740,6 +744,30 @@ async function createServer() {
       }
     } finally {
       res.off('close', onClose);
+    }
+  });
+
+  app.get('/api/location/lookup', async (req, res) => {
+    const plz = typeof req.query.plz === 'string' ? req.query.plz.trim() : '';
+    try {
+      const result = await lookupPostalCodePreview(plz);
+      res.json(result);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'PLZ-Abfrage fehlgeschlagen.';
+      const status = /postleitzahl|plz/i.test(detail) ? 400 : 502;
+      res.status(status).json({ error: status === 400 ? 'invalid_postal_code' : 'location_lookup_failed', detail });
+    }
+  });
+
+  app.get('/api/catalog/barcode/:ean', async (req, res) => {
+    const ean = typeof req.params.ean === 'string' ? req.params.ean.trim() : '';
+    try {
+      const result = await lookupBarcodePreview(ean);
+      res.json(result);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'Barcode-Abfrage fehlgeschlagen.';
+      const status = /barcode|ziffern/i.test(detail) ? 400 : 502;
+      res.status(status).json({ error: status === 400 ? 'invalid_barcode' : 'barcode_lookup_failed', detail });
     }
   });
 

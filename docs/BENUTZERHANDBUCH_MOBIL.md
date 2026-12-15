@@ -83,7 +83,9 @@ Der Tab **Einkauf** bündelt Einkaufen, Sparen und Wochenplanung in **3 Unter-Ta
 #### Unter-Tab `Liste`
 - **Einhändiges Abhaken per Wischgeste**: Tippe einen Artikel an oder **wische nach rechts (`→`)**, um ihn im Laden abzuhaken.
 - **Nach Markt sortiert & Korb-Summe**: Artikel erscheinen nach Supermarkt gruppiert; Inline-Hinweise zeigen dir direkt günstigere **Angebots-Alternativen** zum 1-Tipp-Tausch.
-- **Schnell-Scan & Abschluss**: Über das Barcode-Symbol neben **Schnell ergänzen …** scannst du Produkte direkt auf die Liste. Mit **Abhaken → Vorrat & Budget** landen alle erledigten Artikel am Ende des Einkaufs gleichzeitig im Vorrat und als Monatsausgabe im Budget.
+- **Produktfoto → Einkaufsliste & Schnell-Scan**: Über **Produktfoto** (oder das Kamera-/Barcode-Symbol neben **Schnell ergänzen …**) fotografierst du leere Packungen wie die letzte *Küchenrolle* oder eine Packung *Spülmaschinentabs* — das Produkt wird automatisch erkannt und mit passendem Markt und Kategorie direkt auf deine Einkaufsliste gesetzt.
+- **Mit Partner teilen (z. B. zweites Handy)**: Über **Mit Partner teilen** oben rechts in der Liste verbindest du ein zweites Handy per QR-Code oder 6-stelligem Kopplungscode, sodass Einkaufsliste und Abgehakt-Status in Echtzeit synchron bleiben.
+- **Abschluss**: Mit **Abhaken → Vorrat & Budget** landen alle erledigten Artikel am Ende des Einkaufs gleichzeitig im Vorrat und als Monatsausgabe im Budget.
 
 ![Mobil — Einkauf Liste](screenshots/mobile-shopping.png)
 
@@ -94,8 +96,11 @@ Der Tab **Einkauf** bündelt Einkaufen, Sparen und Wochenplanung in **3 Unter-Ta
 ![Mobil — Einkauf Angebote](screenshots/mobile-shopping-offers.png)
 
 #### Unter-Tab `Planer`
-- **Live-Wochenplan unterwegs**: Alle Änderungen aus deinem mobilen **Vorrat** (z. B. gelöschter Schinken oder neue Reste wie Avocado & Champignons) aktualisieren deine geplanten Tage **sofort live** inklusive geänderter Einkaufskosten und **Sammel-Verbrauch (N P.)**-Abhaken pro Mahlzeit.
-- Über **Plan-Assistent** wählst du eines der **6 Planungs-Szenarien** (*Ausgewogen*, *Kühlschrank leer*, *Striktes Budget*, *Batch & Fokus*, *High-Protein*, *Gäste & Wochenende*); über **Warenkorb-Vergleich** übernimmst du mit einem Tipp die günstigsten Märkte.
+- **1–4-Wochenplan (bis 28 Tage) & eigene Gerichte**: Du kannst nicht nur automatisch planen, sondern direkt eigene Gerichte eintragen und über den **Zutaten-Unterslot (`+ Zutat (Unterslot)`)** gezielt benötigte Zutaten hinterlegen — auch ohne Kochrezept.
+- **Meine Gerichte (Wunschliste & Auto-Plan)**: Lege unter **Meine Gerichte** deine Lieblings- und Schnellgerichte (z. B. *Spinatlasagne*, *Tiefkühlpizza*) samt Zutaten ab und fülle per 1-Tipp automatisch einen **1-, 2-, 3- oder 4-Wochenplan** (Arbeitstage bevorzugen dabei schnelle/TK-Gerichte).
+- **Gedrückt halten zum Tauschen (`Long-Press`) & `▼ +1 Tag`**: Halte einen geplanten Eintrag kurz gedrückt (oder tippe auf **Tauschen**) und tippe dann auf ein anderes Gericht, um beide Tage sofort zu tauschen (z. B. *Spinatlasagne* heute gegen *Tiefkühlpizza* morgen); über **▼ +1 Tag** schiebst du ein Gericht direkt auf den nächsten Tag.
+- **Wirklich gegessen / Entfallen / Anderes gegessen & Liste abgleichen**: Hake jedes Gericht als **Gegessen**, **Entfallen** oder **Anderes gegessen** (mit eigenem Text, z. B. *Auswärts*) ab. Über **Liste abgleichen** übernimmt SparKüche nur den tatsächlichen offenen Bedarf in die Einkaufsliste.
+- **Live-Abgleich & Korbvergleich**: Alle Änderungen aus deinem mobilen **Vorrat** aktualisieren geplante Tage sofort live; über **Plan-Assistent** wählst du eines der **6 Planungs-Szenarien** und über **Warenkorb-Vergleich** die günstigsten Märkte.
 
 ---
 
@@ -121,7 +126,7 @@ Dein verlässlicher Helfer direkt neben Herd und Schneidebrett:
   - **PLZ & Aldi Süd/Nord-Erkennung**, Standard-Portionen, Max.-Kochzeit, Abneigungen und **Einrichtung** (5-Schritte-Assistent).
   - **Farbthema** (`Dark Bordeaux`, `Nachtblau`, `Tannengrün`, `Tageslicht`), **Informationsdichte**, **Diskret-Modus** und **Start-Tab**.
   - **Bilder, Katalog & Datenschutz**: *Bilder in Listen*, *Externe Produktfotos erlauben*, *Alle Fotos neu laden* und direkter Zugriff auf den **Produktkatalog**.
-  - **Märkte, Küchengeräte, Ablauf-Mitteilungen & 1-Klick-JSON-Backup** (sowie **Geräte-Cache leeren** im Server-First-Sparmodus).
+  - **Märkte-Auswahl (aufklappbar)**, Küchengeräte, Ablauf-Mitteilungen & 1-Klick-JSON-Backup (sowie **Geräte-Cache leeren** im Server-First-Sparmodus). Die einzelnen Märkte klappen erst auf, wenn du auf **Märkte (N aktiv)** tippst — so bleibt die Seite ordentlich.
   - Konto-Sicherheit (**2FA / TOTP**, Passwort, Einladungen, Reset-Links, **DSGVO-Export & Kontolöschung**) steht dir jederzeit über **Mehr → Alle App-Bereiche → Alle Einstellungen** zur Verfügung.
 
 ![Mobil — Mehr Full-Parity Hub](screenshots/mobile-more.png)
@@ -145,10 +150,16 @@ Dein verlässlicher Helfer direkt neben Herd und Schneidebrett:
 | Aufgabe unterwegs | Schnellster Weg im Handy-Modus |
 | :--- | :--- |
 | Artikel im Supermarkt abhaken | **Einkauf → Liste → Rechts wischen (`→`)** oder Zeile antippen |
+| Produktfoto (z. B. leere Küchenrolle / Tabs) auf Liste | **Einkauf → Liste → Produktfoto** (Kamera oder Galerie) |
+| Einkaufsliste mit zweitem Handy / Partner synchronisieren | **Einkauf → Liste → Mit Partner teilen** (QR-Code oder Code) |
+| Eigenes Gericht + Zutaten-Unterslot planen | **Einkauf → Planer → + Eigenes Gericht** oder **+ Zutat (Unterslot)** |
+| Geplante Gerichte per langem Tippen tauschen | **Einkauf → Planer → Gericht gedrückt halten** (oder **▼ +1 Tag**) |
+| Gegessen / Entfallen / Anderes gegessen abhaken | **Einkauf → Planer → Gegessen / Entfallen / Anderes gegessen → Liste abgleichen** |
 | Erledigten Einkauf in Vorrat & Budget buchen | **Einkauf → Liste → Abhaken → Vorrat & Budget** |
 | EAN-Barcode direkt auf Liste oder in Vorrat scannen | **Kamera → Barcode** (oder Barcode-Icon in **Einkauf → Liste**) |
 | Blassen blauen Kassenbon fotografieren | **Kamera → Kassenbon → Kontrast-Bon (Blau)** aktivieren |
 | Digitalen REWE-/Lidl-/Penny-eBon importieren | **Kamera → Text einfügen** (100 % lokal ohne KI) |
 | Packung anbrechen & Stück/Menge exakt abziehen | **Vorrat → Öffnen** (bei Stückzahl/Würzmitteln direkt Feinschritt wählen) |
 | Bildschirm beim Kochen wach halten | **Kochen → Aktiv → Bildschirm wach** |
+| Märkte einmalig einstellen & wieder einklappen | **Mehr → Einstellungen → Märkte (N aktiv)** antippen |
 | Alle 9 Desktop-Werkzeuge am Handy öffnen | **Mehr → Alle App-Bereiche (Vollfunktion)** |

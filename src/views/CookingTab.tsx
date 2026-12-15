@@ -313,7 +313,7 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
     const clean = stripQuantityPrefix(rawName) || rawName.trim();
     if (!clean) return;
     if (mode === 'snooze') {
-      const until = addDaysIso(7);
+      const until = addDaysIso(7, new Date(`${todayIso}T12:00:00Z`));
       onAddExclusion({ itemName: clean, mode: 'snooze', snoozeUntil: until });
       setStatusMsg(`„${clean}“ für 7 Tage aus Rezepten & Plan ausgeblendet.`);
     } else {

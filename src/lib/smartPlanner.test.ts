@@ -10,6 +10,7 @@ import {
   evaluatePlanStapleAdvisories,
   findUnscheduledUrgentPantryItems,
   generateGuidedMealPlan,
+  generatePlanFromFavoriteDishes,
   getSlotRecipeAlternatives,
   isLongLifeCondimentItem,
   matchPlannedItemToShoppingList,
@@ -24,10 +25,13 @@ import {
   reworkMealPlanAfterShoppingUpdate,
   sanitizeMealPlan,
   scheduleShoppingTripsForPlan,
+  setSlotConsumptionStatus,
+  swapOrMoveMealSlots,
   syncMealPlanDefaultServings,
   toggleMealSlotOnDay,
   updateDayScheduleAndReplan,
   updateDayServingsAndRecalculate,
+  updateSlotCustomIngredients,
 } from './smartPlanner';
 import {
   buildPlanDateDescriptors,
@@ -57,6 +61,7 @@ import {
 import type {
   CalendarDayEntry,
   ExcludedRule,
+  FavoriteDishEntry,
   InventoryItem,
   MealPlanDay,
   PlannedShoppingItem,
@@ -3401,3 +3406,136 @@ test('weekly_once cadence warns when fresh items spoil before cook day and resch
   assert.equal(movedPasta?.plannedBuyDate, '2026-12-14', 'Shelf-stable pantry items consolidate on Trip 1');
 });
 
+test('28-day multi-week planner supports custom dish sub-slots, consumption checkoffs, slot swapping, and favorite dish auto-fill', () => {
+  const base = createInitialState();
+
+  // 1. 28-day descriptor covers Weeks 1..4 cleanly
+  const descriptors28 = buildPlanDateDescriptors('2026-12-14', 28);
+  assert.equal(descriptors28.length, 28);
+  assert.equal(descriptors28[0].weekIndex, 1);
+  assert.equal(descriptors28[7].weekIndex, 2);
+  assert.equal(descriptors28[14].weekIndex, 3);
+  assert.equal(descriptors28[21].weekIndex, 4);
+  assert.equal(descriptors28[27].weekIndex, 4);
+
+  // 2. Favorite dishes auto-fill up to 28 days, preferring quick/frozen on workdays & avoiding consecutive repeats
+  const favorites: FavoriteDishEntry[] = [
+    {
+      id: 'fav-lasagne',
+      title: 'Spinatlasagne',
+      isQuickOrFrozen: false,
+      prepMinutes: 40,
+      ingredients: [
+        { name: 'Blattspinat', amount: '400 g' },
+        { name: 'Lasagneplatten', amount: '250 g' },
+      ],
+    },
+    {
+      id: 'fav-tk-pizza',
+      title: 'Tiefkühlpizza Margherita',
+      isQuickOrFrozen: true,
+      prepMinutes: 12,
+      ingredients: [{ name: 'Tiefkühlpizza Margherita', amount: '1 Stk.' }],
+    },
+    {
+      id: 'fav-curry',
+      title: 'Kichererbsen-Curry',
+      isQuickOrFrozen: false,
+      prepMinutes: 25,
+      ingredients: [{ name: 'Kichererbsen', amount: '1 Dose' }],
+    },
+  ];
+
+  const plan21 = generatePlanFromFavoriteDishes({
+    favoriteDishes: favorites,
+    daysCount: 21,
+    startDateIso: '2026-12-14', // Monday
+    inventory: [],
+    offers: base.offers,
+    preferences: base.preferences,
+    todayIso: TODAY_ISO,
+  });
+
+  assert.equal(plan21.days.length, 21);
+  // Monday (workday) should prefer the quick/frozen favorite first
+  assert.equal(plan21.days[0].slots?.[0].title, 'Tiefkühlpizza Margherita');
+  // No consecutive repeats on active cooking days
+  for (let i = 1; i < plan21.days.length; i += 1) {
+    const prevTitle = plan21.days[i - 1].slots?.[0]?.title;
+    const curTitle = plan21.days[i].slots?.[0]?.title;
+    if (prevTitle && curTitle) {
+      assert.notEqual(curTitle, prevTitle, `Expected no consecutive repeat on day ${i}`);
+    }
+  }
+
+  // 3. Swap day 0 with day 1 (e.g. swap today's Tiefkühlpizza with tomorrow's dish)
+  const day0Slot = plan21.days[0].slots![0]!;
+  const day1Slot = plan21.days[1].slots![0]!;
+  const swapped = swapOrMoveMealSlots({
+    mealPlan: plan21,
+    sourceDayIndex: 0,
+    sourceSlotId: day0Slot.id,
+    targetDayIndex: 1,
+    targetSlotId: day1Slot.id,
+    inventory: [],
+    offers: base.offers,
+    preferences: base.preferences,
+    todayIso: TODAY_ISO,
+  });
+  assert.equal(swapped.days[0].slots?.[0].title, day1Slot.title);
+  assert.equal(swapped.days[1].slots?.[0].title, day0Slot.title);
+
+  // 4. Custom dish sub-slot ingredient editing updates plannedShoppingList
+  const editedSlot = swapped.days[0].slots![0]!;
+  const withSubSlot = updateSlotCustomIngredients({
+    mealPlan: swapped,
+    dayIndex: 0,
+    slotEntryId: editedSlot.id,
+    customIngredients: [{ name: 'Mascarpone', amount: '250 g' }],
+    inventory: [],
+    offers: base.offers,
+    preferences: base.preferences,
+    todayIso: TODAY_ISO,
+  });
+  assert.ok(
+    (withSubSlot.plannedShoppingList ?? []).some((item) => /mascarpone/i.test(item.name)),
+    'Expected Mascarpone from custom sub-slot to appear in plannedShoppingList'
+  );
+
+  // 5. Marking slot eaten / skipped / ate_other removes its unbought demand from plannedShoppingList
+  const afterSkipped = setSlotConsumptionStatus({
+    mealPlan: withSubSlot,
+    dayIndex: 0,
+    slotEntryId: withSubSlot.days[0].slots![0]!.id,
+    status: 'skipped',
+    inventory: [],
+    offers: base.offers,
+    preferences: base.preferences,
+    todayIso: TODAY_ISO,
+  });
+  assert.equal(afterSkipped.days[0].slots![0]!.consumptionStatus, 'skipped');
+  assert.equal(
+    (afterSkipped.plannedShoppingList ?? []).some((item) => /mascarpone/i.test(item.name)),
+    false,
+    'Skipped slot ingredients must be excluded from plannedShoppingList'
+  );
+
+  const afterAteOther = setSlotConsumptionStatus({
+    mealPlan: afterSkipped,
+    dayIndex: 0,
+    slotEntryId: afterSkipped.days[0].slots![0]!.id,
+    status: 'ate_other',
+    actualEatenTitle: 'Döner unterwegs',
+    inventory: [],
+    offers: base.offers,
+    preferences: base.preferences,
+    todayIso: TODAY_ISO,
+  });
+  assert.equal(afterAteOther.days[0].slots![0]!.consumptionStatus, 'ate_other');
+  assert.equal(afterAteOther.days[0].slots![0]!.actualEatenTitle, 'Döner unterwegs');
+  assert.equal(
+    (afterAteOther.plannedShoppingList ?? []).some((item) => /mascarpone/i.test(item.name)),
+    false,
+    'Ate-other slot ingredients must remain excluded from plannedShoppingList'
+  );
+});

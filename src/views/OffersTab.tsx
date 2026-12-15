@@ -45,6 +45,7 @@ import {
   detectContainerKind,
   evaluateOfferExclusion,
   formatEur,
+  getIsoWeekKeyForDate,
   getPackagingLabel,
   getStoreEmptyBadgeMeta,
   isNonFoodOfferCategory,
@@ -54,7 +55,7 @@ import {
   storeMatches,
 } from '../lib/domain';
 import { isOfferStale } from '../lib/plannerLogic';
-import { REFERENCE_TODAY_ISO, REFERENCE_WEEK_KEY } from '../lib/seedData';
+import { REFERENCE_TODAY_ISO } from '../lib/seedData';
 import { getStorePlaceMeta, matchesWithSynonyms } from '../lib/smartPlanner';
 import { isShelfStableNonCriticalItem, parseUnitComparableSize } from '../lib/stock';
 import type {
@@ -691,7 +692,7 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
       saleLabel: saleLabel.trim() || undefined,
       note: note.trim() || undefined,
       offerCategory: manualCategory === 'auto' ? deriveOfferCategory(clean, '', cleanUnit) : manualCategory,
-      weekKey: offers[0]?.weekKey || REFERENCE_WEEK_KEY,
+      weekKey: offers[0]?.weekKey || getIsoWeekKeyForDate(todayIso),
       iconKey: resolveIngredientIconKey(clean),
     });
     setProduct('');
@@ -709,7 +710,7 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-serif text-2xl sm:text-3xl font-medium tracking-tight text-[#F5EFF3]">
-            Angebote · {offers[0]?.weekKey || REFERENCE_WEEK_KEY}
+            Angebote · {offers[0]?.weekKey || getIsoWeekKeyForDate(todayIso)}
           </h1>
           <p className="mt-1 text-sm text-[#CFC1CB] tabular-nums">
             {locationHint} · {filtered.length} von {offers.length} Angeboten

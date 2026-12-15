@@ -451,10 +451,11 @@ export function copyWeek1OverridesToWeek2(
 ): WorkScheduleConfig {
   if (totalDays <= 7) return schedule;
   let next = { ...schedule };
-  const secondWeekDays = Math.min(7, totalDays - 7);
-  for (let i = 0; i < secondWeekDays; i += 1) {
-    const srcDate = addDaysIso(startDateIso, i);
-    const dstDate = addDaysIso(startDateIso, i + 7);
+  const clampedDays = Math.min(28, totalDays);
+  for (let dstIdx = 7; dstIdx < clampedDays; dstIdx += 1) {
+    const srcIdx = dstIdx % 7;
+    const srcDate = addDaysIso(startDateIso, srcIdx);
+    const dstDate = addDaysIso(startDateIso, dstIdx);
     const srcScheduleType = resolveDayScheduleType(srcDate, schedule);
     next = setDateScheduleOverride(next, dstDate, srcScheduleType);
 
@@ -478,7 +479,7 @@ export function copyWeek1OverridesToWeek2(
 export interface PlanDateDescriptor {
   dateIso: string;
   dayIndex: number;
-  weekIndex: 1 | 2;
+  weekIndex: 1 | 2 | 3 | 4;
   weekdayKey: string;
   weekdayShort: string;
   weekdayLong: string;
@@ -508,17 +509,18 @@ const WEEKDAY_LONG_BY_KEY: Record<string, string> = {
 export function buildPlanDateDescriptors(startDateIso: string, totalDays: number): PlanDateDescriptor[] {
   const safeStart = normalizeIsoDate(startDateIso);
   const parsedCount = Number(totalDays);
-  const safeCount = Math.max(1, Math.min(14, Number.isFinite(parsedCount) ? Math.round(parsedCount) : 7));
+  const safeCount = Math.max(1, Math.min(28, Number.isFinite(parsedCount) ? Math.round(parsedCount) : 7));
   const out: PlanDateDescriptor[] = [];
   for (let i = 0; i < safeCount; i += 1) {
     const dateIso = addDaysIso(safeStart, i);
     const weekdayKey = getIsoWeekdayKey(dateIso);
     const parts = dateIso.split('-');
     const dateShort = parts.length === 3 ? `${parts[2]}.${parts[1]}.` : dateIso;
+    const weekNum = Math.min(4, Math.floor(i / 7) + 1) as 1 | 2 | 3 | 4;
     out.push({
       dateIso,
       dayIndex: i,
-      weekIndex: i < 7 ? 1 : 2,
+      weekIndex: weekNum,
       weekdayKey,
       weekdayShort: WEEKDAY_SHORT_BY_KEY[weekdayKey] ?? 'Mo',
       weekdayLong: WEEKDAY_LONG_BY_KEY[weekdayKey] ?? 'Tag',
