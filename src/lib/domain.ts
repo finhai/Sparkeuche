@@ -2946,6 +2946,7 @@ export function mergeShoppingItems(
     store: string;
     category?: InventoryCategory;
     offerStore?: string;
+    offerProduct?: string;
     offerPrice?: number;
     priority?: ShoppingPriority;
     note?: string;
@@ -2971,6 +2972,7 @@ export function mergeShoppingItems(
       store: cand.store || 'Beliebig',
       category: cand.category ?? 'Trocken & Konserven',
       offerStore: cand.offerStore,
+      ...(cand.offerProduct ? { offerProduct: cand.offerProduct } : {}),
       offerPrice: cand.offerPrice,
       priority: cand.priority,
       note: cand.note,

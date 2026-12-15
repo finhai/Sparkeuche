@@ -1,5 +1,6 @@
 import { inferStapleGroup, PLAN_SCENARIO_META } from './catalogs';
 import { cleanOfferDisplayName, detectKnownBrands, diffDaysIso, storeMatches } from './domain';
+import { parseOfferComparableRange } from './offerDedup';
 import {
   addDaysIso,
   buildDefaultStorePlaces,
@@ -1098,10 +1099,15 @@ function findPantryItemMatch(
   return matches[0];
 }
 
+export type PackageCapacityKind = 'weight_g' | 'volume_ml' | 'count_stk';
+
 export interface PurchasedPackageEntry {
   key: string;
   label: string;
   remainingUses: number;
+  remainingCapacity?: number;
+  capacityKind?: PackageCapacityKind;
+  packSize?: number;
   priceEur: number;
   store: string;
 }
@@ -1837,6 +1843,7 @@ export interface AnalyzeRecipeOptions {
   offerOverrides?: Record<string, MealPlanOfferOverride>;
   skippedBuyKeys?: Set<string>;
   skipDisplayMetadata?: boolean;
+  targetServings?: number;
 }
 
 export interface AnalyzedPurchaseEntry {
@@ -1846,6 +1853,7 @@ export interface AnalyzedPurchaseEntry {
   offerUnit?: string;
   store: string;
   priceEur: number;
+  quantity?: number;
   isOffer: boolean;
   detailIndex: number;
   estimatedPackUses: number;
@@ -1859,6 +1867,46 @@ export interface ReusedPurchaseEntry {
 export interface ShoppingListMatchResult {
   status: 'exact' | 'similar' | 'none';
   matchedItem?: ShoppingItem;
+  matchSource?: 'plan' | 'other';
+}
+
+export function isPlanShoppingNote(note?: string): boolean {
+  const n = (note || '').trim();
+  return /^(?:wochenplan\b|(?:mo|di|mi|do|fr|sa|so|montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag)\s*[:·])/i.test(
+    n
+  );
+}
+
+export function countPlannedItemsPendingForShopping(
+  plannedItems: PlannedShoppingItem[],
+  shoppingList: ShoppingItem[],
+  offerOverrides?: Record<string, MealPlanOfferOverride>
+): {
+  total: number;
+  pendingNewCount: number;
+  planListedCount: number;
+  otherListedCount: number;
+} {
+  let pendingNewCount = 0;
+  let planListedCount = 0;
+  let otherListedCount = 0;
+  for (const entry of plannedItems) {
+    const ov = offerOverrides?.[entry.key];
+    const effectiveProduct = cleanOfferDisplayName(ov?.productLabel || entry.productLabel || entry.name);
+    const match = matchPlannedItemToShoppingList(entry, shoppingList, effectiveProduct);
+    if (match.status === 'exact') {
+      if (match.matchSource === 'plan') planListedCount += 1;
+      else otherListedCount += 1;
+    } else {
+      pendingNewCount += 1;
+    }
+  }
+  return {
+    total: plannedItems.length,
+    pendingNewCount,
+    planListedCount,
+    otherListedCount,
+  };
 }
 
 function normalizeShoppingMatchText(value: string | undefined): string {
@@ -1866,7 +1914,7 @@ function normalizeShoppingMatchText(value: string | undefined): string {
     .toLowerCase()
     .replace(/\([^)]*\)/g, ' ')
     .replace(
-      /\b\d+(?:[.,]\d+)?\s*(?:kg|g|gr|gramm|ml|cl|l|liter|stk\.?|stück|pack(?:ung)?|pckg|beutel|dose|glas|flasche|bund|scheiben?)\b/gi,
+      /\b\d+(?:[.,]\d+)?\s*(?:kg|g|gr|gramm|ml|cl|l|liter|stk\.?|stück|pack(?:ung)?|pckg|beutel|dose|dosen|glas|flasche|bund|scheiben?)\b/gi,
       ' '
     )
     .replace(/[^a-z0-9äöüß]+/g, ' ')
@@ -1887,10 +1935,9 @@ export function matchPlannedItemToShoppingList(
   const normProduct = normalizeShoppingMatchText(targetProduct);
 
   const isExactRow = (row: ShoppingItem): boolean => {
-    const rowItem = normalizeShoppingMatchText(row.item);
-    const rowOffer = normalizeShoppingMatchText(row.offerProduct);
-    const noteLow = (row.note || '').trim().toLowerCase();
-    const isFromPlan = noteLow.startsWith('wochenplan');
+    const rowItem = normalizeShoppingMatchText(cleanOfferDisplayName(row.item));
+    const rowOffer = normalizeShoppingMatchText(cleanOfferDisplayName(row.offerProduct || ''));
+    const isFromPlan = isPlanShoppingNote(row.note);
 
     if (normProduct && (rowItem === normProduct || (rowOffer && rowOffer === normProduct))) {
       return true;
@@ -1908,8 +1955,15 @@ export function matchPlannedItemToShoppingList(
     return false;
   };
 
-  const exactHit = active.find(isExactRow);
-  if (exactHit) return { status: 'exact', matchedItem: exactHit };
+  const planExactHit = active.find((row) => isPlanShoppingNote(row.note) && isExactRow(row));
+  if (planExactHit) {
+    return { status: 'exact', matchedItem: planExactHit, matchSource: 'plan' };
+  }
+
+  const otherExactHit = active.find(isExactRow);
+  if (otherExactHit) {
+    return { status: 'exact', matchedItem: otherExactHit, matchSource: 'other' };
+  }
 
   const similarHit = active.find(
     (row) =>
@@ -1920,6 +1974,198 @@ export function matchPlannedItemToShoppingList(
   if (similarHit) return { status: 'similar', matchedItem: similarHit };
 
   return { status: 'none' };
+}
+
+type ParsedRecipeMeasureKind = PackageCapacityKind | 'spoon_ml' | 'slices';
+
+interface ParsedRecipeMeasure {
+  kind: ParsedRecipeMeasureKind;
+  value: number;
+}
+
+const RECIPE_UNIT_RE =
+  /(?:^|\b)(\d+(?:[.,]\d+)?)(?:\s*[-–]\s*(\d+(?:[.,]\d+)?))?\s*(kg|g|gr|gramm|ml|cl|l|liter|el|esslöffel|tl|teelöffel|scheiben?|stk\.?|stück|eier|ei)\b/i;
+
+function parseRecipeNeededMeasure(amount: string | undefined): ParsedRecipeMeasure | null {
+  const raw = (amount || '').trim();
+  if (!raw) return null;
+  const parenMatch = raw.match(/\(([^)]+)\)/);
+  const candidate = parenMatch?.[1] && RECIPE_UNIT_RE.test(parenMatch[1]) ? parenMatch[1] : raw;
+  const match = candidate.match(RECIPE_UNIT_RE);
+  if (!match) return null;
+  const low = Number.parseFloat(match[1].replace(',', '.'));
+  const high = match[2] ? Number.parseFloat(match[2].replace(',', '.')) : low;
+  const num = Number.isFinite(high) && high > 0 ? Math.max(low, high) : low;
+  if (!Number.isFinite(num) || num <= 0) return null;
+  const u = match[3].toLowerCase().replace(/\.$/, '');
+  if (u === 'g' || u === 'gr' || u === 'gramm') return { kind: 'weight_g', value: num };
+  if (u === 'kg') return { kind: 'weight_g', value: num * 1000 };
+  if (u === 'ml') return { kind: 'volume_ml', value: num };
+  if (u === 'cl') return { kind: 'volume_ml', value: num * 10 };
+  if (u === 'l' || u === 'liter') return { kind: 'volume_ml', value: num * 1000 };
+  if (u === 'el' || u === 'esslöffel') return { kind: 'spoon_ml', value: num * 15 };
+  if (u === 'tl' || u === 'teelöffel') return { kind: 'spoon_ml', value: num * 5 };
+  if (u === 'scheibe' || u === 'scheiben') return { kind: 'slices', value: num };
+  if (u === 'stk' || u === 'stück' || u === 'ei' || u === 'eier') return { kind: 'count_stk', value: num };
+  return null;
+}
+
+function convertMeasureToCapacityKind(
+  measure: ParsedRecipeMeasure | null,
+  targetKind: PackageCapacityKind,
+  buyKey?: string
+): number | null {
+  if (!measure) return null;
+  if (measure.kind === targetKind) return measure.value;
+  if (measure.kind === 'spoon_ml') {
+    if (targetKind === 'volume_ml' || targetKind === 'weight_g') return measure.value;
+  }
+  if (measure.kind === 'slices') {
+    if (targetKind === 'weight_g') {
+      const gramsPerSlice = buyKey === 'toastbrot' ? 35 : 25;
+      return measure.value * gramsPerSlice;
+    }
+    if (targetKind === 'count_stk') return measure.value;
+  }
+  return null;
+}
+
+function parseOfferPackCapacity(
+  offerUnit = '',
+  offerProduct = ''
+): { kind: PackageCapacityKind; size: number } | null {
+  const range = parseOfferComparableRange(offerUnit, offerProduct);
+  if (range && (range.kind === 'weight_g' || range.kind === 'volume_ml' || range.kind === 'count_stk')) {
+    const mid = (range.min + range.max) / 2;
+    if (mid > 0) return { kind: range.kind, size: mid };
+  }
+  const countPackMatch = `${offerUnit} ${offerProduct}`.match(/\b(\d{1,2})\s*er(?:-pack| pack)?\b/i);
+  if (countPackMatch) {
+    const n = Number.parseInt(countPackMatch[1], 10);
+    if (n >= 2 && n <= 36) return { kind: 'count_stk', size: n };
+  }
+  return null;
+}
+
+function formatMeasureValueGerman(value: number, kind: PackageCapacityKind): string {
+  const rounded = Math.round(value * 10) / 10;
+  if (kind === 'weight_g') {
+    if (rounded >= 1000 && Math.abs(rounded % 250) < 1) {
+      const kg = Math.round((rounded / 1000) * 100) / 100;
+      return `${String(kg).replace('.', ',')} kg`;
+    }
+    if (rounded >= 10000) {
+      const kg = Math.round((rounded / 1000) * 10) / 10;
+      return `${String(kg).replace('.', ',')} kg`;
+    }
+    return `${Math.round(rounded).toLocaleString('de-DE')} g`;
+  }
+  if (kind === 'volume_ml') {
+    if (rounded >= 1000 && Math.abs(rounded % 250) < 1) {
+      const l = Math.round((rounded / 1000) * 100) / 100;
+      return `${String(l).replace('.', ',')} l`;
+    }
+    return `${Math.round(rounded).toLocaleString('de-DE')} ml`;
+  }
+  return `${Math.round(rounded * 10) / 10} Stk.`.replace('.', ',');
+}
+
+function summarizeUsagesNeededAndCoverage(entry: PlannedShoppingItem): {
+  totalNeededLabel?: string;
+  packCoverageNote?: string;
+} {
+  const usages = entry.usages ?? [];
+  const qty = Math.max(1, entry.quantity ?? 1);
+  if (usages.length === 0) return {};
+
+  const parsedList = usages.map((u) => parseRecipeNeededMeasure(u.amount));
+  const nonNull = parsedList.filter((p): p is ParsedRecipeMeasure => p !== null);
+
+  let aggKind: PackageCapacityKind | 'spoon_ml' | 'slices' | null = null;
+  let aggTotal = 0;
+
+  if (nonNull.length > 0 && nonNull.length === usages.length) {
+    const firstKind = nonNull[0].kind;
+    if (nonNull.every((p) => p.kind === firstKind)) {
+      aggKind = firstKind;
+      aggTotal = nonNull.reduce((sum, p) => sum + p.value, 0);
+    } else if (
+      nonNull.every((p) => p.kind === 'volume_ml' || p.kind === 'spoon_ml')
+    ) {
+      aggKind = 'volume_ml';
+      aggTotal = nonNull.reduce((sum, p) => sum + p.value, 0);
+    } else if (
+      nonNull.every((p) => p.kind === 'weight_g' || p.kind === 'spoon_ml' || p.kind === 'slices')
+    ) {
+      aggKind = 'weight_g';
+      aggTotal = nonNull.reduce(
+        (sum, p) => sum + (convertMeasureToCapacityKind(p, 'weight_g', entry.key) ?? 0),
+        0
+      );
+    }
+  }
+
+  let totalNeededLabel: string | undefined;
+  if (aggKind === 'spoon_ml') {
+    const elCount = Math.round((aggTotal / 15) * 10) / 10;
+    totalNeededLabel = `${String(elCount).replace('.', ',')} EL (ca. ${Math.round(aggTotal)} ml)`;
+  } else if (aggKind === 'slices') {
+    const sliceCount = Math.round(aggTotal * 10) / 10;
+    totalNeededLabel = `${String(sliceCount).replace('.', ',')} Scheiben`;
+  } else if (aggKind) {
+    totalNeededLabel = formatMeasureValueGerman(aggTotal, aggKind);
+  }
+
+  const pack = parseOfferPackCapacity(entry.offerUnit || '', entry.productLabel || entry.name);
+  let packCoverageNote: string | undefined;
+
+  if (pack && aggKind && aggTotal > 0) {
+    const neededInPackKind = convertMeasureToCapacityKind({ kind: aggKind, value: aggTotal }, pack.kind, entry.key);
+    if (neededInPackKind !== null && neededInPackKind > 0) {
+      const totalBought = qty * pack.size;
+      const packLabel = formatMeasureValueGerman(pack.size, pack.kind);
+      const boughtLabel = formatMeasureValueGerman(totalBought, pack.kind);
+      const diff = Math.round(totalBought - neededInPackKind);
+      if (diff > 5 || (pack.kind === 'count_stk' && diff >= 1)) {
+        const restLabel = formatMeasureValueGerman(diff, pack.kind);
+        packCoverageNote =
+          qty === 1
+            ? `1× ${packLabel} reicht sicher (ca. ${restLabel} Rest)`
+            : `${qty}× ${packLabel} = ${boughtLabel} (ca. ${restLabel} Rest)`;
+      } else if (diff >= -2) {
+        packCoverageNote = qty === 1 ? `1× ${packLabel} passt genau ✓` : `${qty}× ${packLabel} = ${boughtLabel} ✓`;
+      } else {
+        const shortLabel = formatMeasureValueGerman(Math.abs(diff), pack.kind);
+        packCoverageNote = `${qty}× ${packLabel} = ${boughtLabel} (evtl. ca. ${shortLabel} knapp)`;
+      }
+    }
+  }
+
+  if (!packCoverageNote) {
+    if (qty === 1 && usages.length > 1) {
+      packCoverageNote = `1× Kauf deckt alle ${usages.length} Mahlzeiten`;
+    } else if (qty > 1) {
+      packCoverageNote = `${qty}× Kauf für ${usages.length} Mahlzeiten${
+        entry.estimatedPackUses ? ` (ca. ${entry.estimatedPackUses} Einsätze/Pack.)` : ''
+      }`;
+    }
+  }
+
+  return { totalNeededLabel, packCoverageNote };
+}
+
+function finalizePlannedShoppingLedger(shoppingLedger: Map<string, PlannedShoppingItem>): PlannedShoppingItem[] {
+  const result: PlannedShoppingItem[] = [];
+  for (const rawEntry of shoppingLedger.values()) {
+    const { totalNeededLabel, packCoverageNote } = summarizeUsagesNeededAndCoverage(rawEntry);
+    result.push({
+      ...rawEntry,
+      ...(rawEntry.productLabel ? { productLabel: cleanOfferDisplayName(rawEntry.productLabel) } : {}),
+      ...(totalNeededLabel ? { totalNeededLabel } : {}),
+      ...(packCoverageNote ? { packCoverageNote } : {}),
+    });
+  }
+  return result;
 }
 
 function appendPlannedAnalysisToLedger(
@@ -1939,6 +2185,7 @@ function appendPlannedAnalysisToLedger(
 
   for (const np of analysis.newPurchases) {
     const detail = finalDetails[np.detailIndex];
+    const addQty = Math.max(1, np.quantity ?? 1);
     const usage: PlannedShoppingUsage = {
       dateIso,
       dayLabel,
@@ -1951,7 +2198,7 @@ function appendPlannedAnalysisToLedger(
     const cleanedLabel = np.productLabel ? cleanOfferDisplayName(np.productLabel) : undefined;
     const existing = shoppingLedger.get(np.buyKey);
     if (existing) {
-      existing.quantity = (existing.quantity ?? 1) + 1;
+      existing.quantity = (existing.quantity ?? 1) + addQty;
       existing.priceEur = Math.round((existing.priceEur + np.priceEur) * 100) / 100;
       if (!existing.usedInMeals.includes(mealLabel)) existing.usedInMeals.push(mealLabel);
       if (!existing.offerUnit && np.offerUnit) existing.offerUnit = np.offerUnit;
@@ -1968,7 +2215,7 @@ function appendPlannedAnalysisToLedger(
         ...(np.offerUnit ? { offerUnit: np.offerUnit } : {}),
         store: np.store,
         priceEur: Math.round(np.priceEur * 100) / 100,
-        quantity: 1,
+        quantity: addQty,
         isOffer: np.isOffer,
         usedInMeals: [mealLabel],
         usages: [usage],
@@ -2046,8 +2293,16 @@ export function analyzeRecipeIngredients(
   let substitutionCount = 0;
   // Track temporary virtual deductions when scoring (consumeLedger === false) so duplicate ingredients in one recipe aren't double-counted
   const previewConsumedPackCounts = !consumeLedger && purchasedPackages ? new Map<string, number>() : null;
+  const previewConsumedCapacity = !consumeLedger && purchasedPackages ? new Map<string, number>() : null;
+  const baseRecipeServings = Math.max(1, recipe.servings || 1);
+  const resolvedTargetServings = options?.targetServings ? Math.max(1, options.targetServings) : baseRecipeServings;
 
   for (const ing of recipe.ingredients) {
+    const scaledIngAmount =
+      resolvedTargetServings !== baseRecipeServings && ing.amount
+        ? scaleAmountText(ing.amount, baseRecipeServings, resolvedTargetServings)
+        : ing.amount;
+    const neededMeasure = parseRecipeNeededMeasure(scaledIngAmount);
     const isOptional = ing.status === 'optional_weggelassen';
     const pantryHit = findPantryItemMatch(ing.name, inventory, todayIso, remainingUses, lookupCache);
     if (pantryHit) {
@@ -2056,7 +2311,7 @@ export function analyzeRecipeIngredients(
       }
       details.push({
         name: ing.name,
-        amount: ing.amount,
+        amount: scaledIngAmount,
         status: 'vorrat',
         necessary: !isOptional,
         pantryMatchName: pantryHit.name,
@@ -2072,7 +2327,7 @@ export function analyzeRecipeIngredients(
     ) {
       details.push({
         name: ing.name,
-        amount: ing.amount,
+        amount: scaledIngAmount,
         status: 'vorrat',
         necessary: !isOptional,
         pantryAvailableAmount: 'Küchenbasis',
@@ -2089,7 +2344,7 @@ export function analyzeRecipeIngredients(
       substitutionCount += 1;
       details.push({
         name: ing.name,
-        amount: ing.amount,
+        amount: scaledIngAmount,
         status: 'ersetzt',
         necessary: !isOptional,
         pantryMatchName: sub.item.name,
@@ -2104,20 +2359,20 @@ export function analyzeRecipeIngredients(
     if (isOptional) {
       details.push({
         name: ing.name,
-        amount: ing.amount,
+        amount: scaledIngAmount,
         status: 'optional',
         necessary: false,
       });
       continue;
     }
 
-    // Check if an already-purchased package from earlier this week still has remaining portions!
+    // Check if an already-purchased package from earlier this week still has remaining portions or weight/volume!
     const buyKey = canonicalBuyKey(ing.name);
     const isSkippedOnce = Boolean(options?.skippedBuyKeys?.has(buyKey));
     if (isSkippedOnce) {
       details.push({
         name: ing.name,
-        amount: ing.amount,
+        amount: scaledIngAmount,
         status: 'vorrat',
         necessary: true,
         alreadyInWeekShopping: false,
@@ -2128,20 +2383,55 @@ export function analyzeRecipeIngredients(
 
     const openPack = purchasedPackages?.get(buyKey);
     const previewUsed = previewConsumedPackCounts?.get(buyKey) ?? 0;
-    if (openPack && openPack.remainingUses - previewUsed > 0) {
+    const neededInOpenCap =
+      openPack?.capacityKind !== undefined
+        ? convertMeasureToCapacityKind(neededMeasure, openPack.capacityKind, buyKey)
+        : null;
+    const openPackAvailCap =
+      openPack?.remainingCapacity !== undefined
+        ? openPack.remainingCapacity - (previewConsumedCapacity?.get(buyKey) ?? 0)
+        : undefined;
+
+    const canReuseByCapacity =
+      openPack &&
+      openPack.capacityKind !== undefined &&
+      openPackAvailCap !== undefined &&
+      neededInOpenCap !== null &&
+      neededInOpenCap > 0
+        ? openPackAvailCap + 0.001 >= neededInOpenCap
+        : null;
+
+    const canReuseOpenPack =
+      canReuseByCapacity !== null
+        ? canReuseByCapacity
+        : Boolean(openPack && openPack.remainingUses - previewUsed > 0);
+
+    if (openPack && canReuseOpenPack) {
       sharedPurchasedCount += 1;
       reusedPurchases.push(buyKey);
       if (consumeLedger) {
-        openPack.remainingUses -= 1;
+        if (openPack.remainingCapacity !== undefined) {
+          const capDeduct =
+            neededInOpenCap !== null && neededInOpenCap > 0
+              ? neededInOpenCap
+              : (openPack.packSize ?? 0) / Math.max(1, estimateBoughtPackageYieldUses(ing.name));
+          openPack.remainingCapacity = Math.max(0, openPack.remainingCapacity - capDeduct);
+          openPack.remainingUses = openPack.remainingCapacity > 0.01 ? Math.max(1, openPack.remainingUses - 1) : 0;
+        } else {
+          openPack.remainingUses = Math.max(0, openPack.remainingUses - 1);
+        }
       } else if (previewConsumedPackCounts) {
         previewConsumedPackCounts.set(buyKey, previewUsed + 1);
+        if (previewConsumedCapacity && neededInOpenCap !== null && neededInOpenCap > 0) {
+          previewConsumedCapacity.set(buyKey, (previewConsumedCapacity.get(buyKey) ?? 0) + neededInOpenCap);
+        }
       }
       storeScores.set(openPack.store, (storeScores.get(openPack.store) ?? 0) + 12);
       const reusedDetailIdx = details.length;
       reusedPurchaseDetails.push({ buyKey, detailIndex: reusedDetailIdx });
       details.push({
         name: ing.name,
-        amount: ing.amount,
+        amount: scaledIngAmount,
         status: 'vorrat',
         necessary: true,
         alreadyInWeekShopping: true,
@@ -2218,18 +2508,30 @@ export function analyzeRecipeIngredients(
     const pkgStore = overrideOffer ? overrideOffer.store : rankedOffer ? rankedOffer.offer.store : favFallbackStore;
 
     const cleanedOfferProduct = rankedOffer ? cleanOfferDisplayName(rankedOffer.offer.product) : undefined;
+    const offerUnitText = !overrideOffer && rankedOffer?.offer.unit ? rankedOffer.offer.unit.trim() || undefined : undefined;
+    const packCap = parseOfferPackCapacity(offerUnitText || '', cleanedOfferProduct || ing.name);
+    const neededInNewPack = packCap ? convertMeasureToCapacityKind(neededMeasure, packCap.kind, buyKey) : null;
+    const carryoverCap =
+      openPack && packCap && openPack.capacityKind === packCap.kind && openPack.remainingCapacity !== undefined
+        ? openPack.remainingCapacity
+        : 0;
+    const packsNeededNow =
+      packCap && neededInNewPack !== null && neededInNewPack > carryoverCap
+        ? Math.max(1, Math.ceil((neededInNewPack - carryoverCap) / packCap.size))
+        : 1;
+    const totalPurchasePrice = Math.round(pkgPrice * packsNeededNow * 100) / 100;
     const purchaseDetailIndex = details.length;
 
     if (rankedOffer && (overrideOffer ? overrideOffer.isOffer : true)) {
       matchedOffers.push(rankedOffer);
-      extraCost += pkgPrice;
+      extraCost += totalPurchasePrice;
       storeScores.set(
         rankedOffer.offer.store,
         (storeScores.get(rankedOffer.offer.store) ?? 0) + rankedOffer.score
       );
       details.push({
         name: ing.name,
-        amount: ing.amount,
+        amount: scaledIngAmount,
         status: 'fehlt',
         necessary: true,
         offerMatch: {
@@ -2243,34 +2545,60 @@ export function analyzeRecipeIngredients(
         },
       });
     } else {
-      extraCost += pkgPrice;
+      extraCost += totalPurchasePrice;
       details.push({
         name: ing.name,
-        amount: ing.amount,
+        amount: scaledIngAmount,
         status: 'fehlt',
         necessary: true,
       });
     }
 
-    const yieldUses = estimateBoughtPackageYieldUses(ing.name);
+    const fallbackYieldUses = estimateBoughtPackageYieldUses(ing.name);
+    const computedYieldUses =
+      packCap && neededInNewPack !== null && neededInNewPack > 0
+        ? Math.max(1, Math.floor(packCap.size / neededInNewPack))
+        : fallbackYieldUses;
+
     newPurchases.push({
       buyKey,
       name: ing.name,
       productLabel: overrideOffer ? cleanOfferDisplayName(overrideOffer.productLabel) : cleanedOfferProduct,
-      offerUnit: !overrideOffer && rankedOffer?.offer.unit ? rankedOffer.offer.unit.trim() || undefined : undefined,
+      offerUnit: offerUnitText,
       store: pkgStore,
-      priceEur: pkgPrice,
+      priceEur: totalPurchasePrice,
+      quantity: packsNeededNow,
       isOffer: overrideOffer ? overrideOffer.isOffer : Boolean(rankedOffer),
       detailIndex: purchaseDetailIndex,
-      estimatedPackUses: yieldUses,
+      estimatedPackUses: computedYieldUses,
     });
 
     if (consumeLedger && purchasedPackages) {
-      if (yieldUses > 1) {
+      if (packCap && packCap.size > 0) {
+        const capUsed =
+          neededInNewPack !== null && neededInNewPack > 0
+            ? neededInNewPack
+            : packCap.size / Math.max(1, fallbackYieldUses);
+        const nextRemainingCap = Math.max(0, carryoverCap + packsNeededNow * packCap.size - capUsed);
+        if (nextRemainingCap > 0.01) {
+          purchasedPackages.set(buyKey, {
+            key: buyKey,
+            label: ing.name,
+            remainingUses: Math.max(1, computedYieldUses - 1),
+            remainingCapacity: nextRemainingCap,
+            capacityKind: packCap.kind,
+            packSize: packCap.size,
+            priceEur: pkgPrice,
+            store: pkgStore,
+          });
+        } else {
+          purchasedPackages.delete(buyKey);
+        }
+      } else if (fallbackYieldUses > 1) {
         purchasedPackages.set(buyKey, {
           key: buyKey,
           label: ing.name,
-          remainingUses: yieldUses - 1,
+          remainingUses: fallbackYieldUses - 1,
           priceEur: pkgPrice,
           store: pkgStore,
         });
@@ -3188,6 +3516,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
           sourceTitle: slot.sourceTitle ?? 'SparKüche',
           sourceUrl: slot.sourceUrl ?? buildRecipeSearchFallbackUrl(slot.title),
         };
+        const targetSlotServings = Math.max(1, slot.servings || day.servings || 1);
         const analysis = analyzeRecipeIngredients(
           pseudoRecipe,
           input.inventory,
@@ -3202,6 +3531,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             offerOverrides,
             skippedBuyKeys: skippedBuyKeySet,
             skipDisplayMetadata,
+            ...(matched ? { targetServings: targetSlotServings } : {}),
           }
         );
         for (const om of analysis.matchedOffers) {
@@ -3217,15 +3547,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             rescuedUrgentSeen.add(u);
           }
         }
-        const targetSlotServings = Math.max(1, slot.servings || day.servings || 1);
-        const baseRecipeServings = Math.max(1, matched?.servings || targetSlotServings);
-        const finalDetails =
-          !skipDisplayMetadata && matched && baseRecipeServings !== targetSlotServings
-            ? analysis.details.map((det) => ({
-                ...det,
-                amount: det.amount ? scaleAmountText(det.amount, baseRecipeServings, targetSlotServings) : det.amount,
-              }))
-            : analysis.details;
+        const finalDetails = analysis.details;
         const shortDayLabel = `${day.day.slice(0, 2)} ${day.dateIso.slice(8, 10)}.${day.dateIso.slice(5, 7)}.`;
         appendPlannedAnalysisToLedger(shoppingLedger, {
           dateIso: day.dateIso,
@@ -3251,7 +3573,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     const totalCost = Math.round(nextDays.reduce((s, d) => s + d.estimatedCostEur, 0) * 100) / 100;
     return {
       days: nextDays,
-      plannedShoppingList: Array.from(shoppingLedger.values()),
+      plannedShoppingList: finalizePlannedShoppingLedger(shoppingLedger),
       totalCost,
       totalUsedOffers,
       hasStaleDistances,
@@ -3406,6 +3728,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
               lookupCache,
               offerOverrides,
               skippedBuyKeys: skippedBuyKeySet,
+              targetServings: servings,
             }
           );
           let score = 0;
@@ -3743,6 +4066,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             lookupCache,
             offerOverrides,
             skippedBuyKeys: skippedBuyKeySet,
+            targetServings: servings,
           }
         );
         const rec = winner.rec;
@@ -3886,7 +4210,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       return { reconciled: buildReconciledWeek(bestRec.days, false), adjustedCount };
     }
 
-    const swapDeadlineMs = Date.now() + 450;
+    const swapDeadlineMs = Date.now() + (strictBudgetEnforced ? 1200 : 450);
     const maxIterations = Math.min(20, Math.max(8, daysCount + 4));
 
     const cleanBatchBaseTitle = (title: string): string =>
@@ -4863,6 +5187,7 @@ export function refreshMealPlanWithLiveData(
           sourceUrl: slot.sourceUrl ?? buildRecipeSearchFallbackUrl(slot.title),
         };
 
+        const targetSlotServings = Math.max(1, slot.servings || day.servings || 1);
         const analysis = analyzeRecipeIngredients(
           pseudoRecipe,
           inventory,
@@ -4876,17 +5201,10 @@ export function refreshMealPlanWithLiveData(
             lookupCache,
             offerOverrides,
             skippedBuyKeys: skippedBuyKeySet,
+            ...(matchedRecipe ? { targetServings: targetSlotServings } : {}),
           }
         );
-        const targetSlotServings = Math.max(1, slot.servings || day.servings || 1);
-        const baseRecipeServings = Math.max(1, matchedRecipe?.servings || targetSlotServings);
-        const finalDetails =
-          matchedRecipe && baseRecipeServings !== targetSlotServings
-            ? analysis.details.map((det) => ({
-                ...det,
-                amount: det.amount ? scaleAmountText(det.amount, baseRecipeServings, targetSlotServings) : det.amount,
-              }))
-            : analysis.details;
+        const finalDetails = analysis.details;
         const shortDayLabel = `${day.day.slice(0, 2)} ${day.dateIso.slice(8, 10)}.${day.dateIso.slice(5, 7)}.`;
         recordAnalysisPurchases(
           day.dateIso,
@@ -4916,6 +5234,7 @@ export function refreshMealPlanWithLiveData(
     // Legacy single-dish day without slots
     const matchedRecipe = getRecipeCatalogByTitle().get(day.mealTitle.trim().toLowerCase());
     if (!matchedRecipe) return day;
+    const targetDayServings = Math.max(1, day.servings || preferences.servings || 1);
     const analysis = analyzeRecipeIngredients(
       matchedRecipe,
       inventory,
@@ -4929,17 +5248,10 @@ export function refreshMealPlanWithLiveData(
         lookupCache,
         offerOverrides,
         skippedBuyKeys: skippedBuyKeySet,
+        targetServings: targetDayServings,
       }
     );
-    const targetDayServings = Math.max(1, day.servings || preferences.servings || 1);
-    const baseRecServings = Math.max(1, matchedRecipe.servings || targetDayServings);
-    const scaledDetails =
-      baseRecServings !== targetDayServings
-        ? analysis.details.map((det) => ({
-            ...det,
-            amount: det.amount ? scaleAmountText(det.amount, baseRecServings, targetDayServings) : det.amount,
-          }))
-        : analysis.details;
+    const scaledDetails = analysis.details;
     const shortDayLabel = `${day.day.slice(0, 2)} ${day.dateIso.slice(8, 10)}.${day.dateIso.slice(5, 7)}.`;
     recordAnalysisPurchases(
       day.dateIso,
@@ -4992,7 +5304,7 @@ export function refreshMealPlanWithLiveData(
     ...mealPlan,
     weekSummary: syncedSummary,
     days: updatedDays,
-    plannedShoppingList: Array.from(shoppingLedger.values()),
+    plannedShoppingList: finalizePlannedShoppingLedger(shoppingLedger),
     ...(mealPlan.skippedBuyKeys && mealPlan.skippedBuyKeys.length > 0
       ? { skippedBuyKeys: mealPlan.skippedBuyKeys }
       : { skippedBuyKeys: undefined }),
@@ -5988,11 +6300,9 @@ export function replaceSingleSlotWithRecipe(params: {
   const targetServings = Math.max(1, targetDay.servings || existingSlot.servings || preferences.servings || 1);
   const analysis = analyzeRecipeIngredients(recipe, inventory, offers, preferences, todayIso, {
     consumeLedger: false,
+    targetServings,
   });
-  const scaledDetails = analysis.details.map((det) => ({
-    ...det,
-    amount: scaleAmountText(det.amount, recipe.servings || 1, targetServings),
-  }));
+  const scaledDetails = analysis.details;
 
   const replacedSlot: PlannedMealSlot = {
     ...existingSlot,

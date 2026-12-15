@@ -575,6 +575,8 @@ export interface PlannedShoppingItem {
   usedInMeals: string[];
   usages?: PlannedShoppingUsage[];
   estimatedPackUses?: number;
+  totalNeededLabel?: string;
+  packCoverageNote?: string;
 }
 
 export interface MealPlanOfferOverride {
@@ -588,8 +590,8 @@ export type PlannedShoppingRowAction =
   | 'add'
   | 'skip_once'
   | 'exclude_always'
-  | 'favorite'
   | 'have'
+  | 'favorite'
   | 'snooze';
 
 export interface MealPlan {
@@ -642,6 +644,7 @@ export interface ShoppingItem {
   store: string;
   category: InventoryCategory;
   offerStore?: string;
+  offerProduct?: string;
   offerPrice?: number;
   priority?: ShoppingPriority;
   note?: string;

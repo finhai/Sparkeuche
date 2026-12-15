@@ -3788,6 +3788,28 @@ export default function App() {
     }
   }
 
+  function handleRemoveShoppingItemById(id: string) {
+    const target = stateRef.current.shoppingList.find((s) => s.id === id);
+    if (!target) return;
+    setState((prev) => ({
+      ...prev,
+      shoppingList: prev.shoppingList.filter((s) => s.id !== id),
+    }));
+    if (serverMode) {
+      void runServerMutation(
+        () =>
+          api.applyShoppingActions({
+            [id]: {
+              action: 'remove',
+              item: target.item || 'Artikel',
+              category: target.category || 'Kochen & Grundnahrungsmittel',
+            },
+          }),
+        { refresh: false }
+      ).catch(() => {});
+    }
+  }
+
   function handleQuickAddShopping(payload: {
     item: string;
     store?: string;
@@ -3795,6 +3817,7 @@ export default function App() {
     priority?: ShoppingPriority;
     note?: string;
     offerStore?: string;
+    offerProduct?: string;
     offerPrice?: number;
     scope?: ScopeMode;
   }) {
@@ -3817,6 +3840,7 @@ export default function App() {
             priority: payload.priority ?? 'normal',
             note: payload.note,
             offerStore: payload.offerStore,
+            offerProduct: payload.offerProduct,
             offerPrice: payload.offerPrice,
             scope: payload.scope,
           },
@@ -3832,6 +3856,7 @@ export default function App() {
         priority: payload.priority ?? 'normal',
         note: payload.note,
         offerStore: payload.offerStore,
+        offerProduct: payload.offerProduct,
         offerPrice: payload.offerPrice,
       };
       void runServerMutation(() => api.createShoppingItem(requestPayload), {
@@ -4165,21 +4190,36 @@ export default function App() {
       note: string;
     }> = [];
     if (options.addMissingToShopping) {
+      const activeOverrides = livePlan.offerOverrides ?? {};
       for (const entry of livePlan.plannedShoppingList ?? []) {
         const cleanName = entry.name.trim();
-        const cleanProd = entry.productLabel ? cleanOfferDisplayName(entry.productLabel) : undefined;
+        const ov = activeOverrides[entry.key];
+        const rawProd = ov?.productLabel || entry.productLabel;
+        const cleanProd = rawProd ? cleanOfferDisplayName(rawProd) : undefined;
+        const effStore =
+          ov?.store ||
+          entry.store ||
+          prev.preferences.defaultShoppingStore ||
+          prev.preferences.selectedStores[0] ||
+          'Beliebig';
+        const effPrice = ov?.priceEur ?? entry.priceEur;
+        const effIsOffer = ov ? ov.isOffer : entry.isOffer;
         if (!cleanName || addedKeys.has(entry.key)) continue;
         if (matchPlannedItemToShoppingList(entry, prev.shoppingList, cleanProd).status === 'exact') continue;
         addedKeys.add(entry.key);
+        const qty = entry.quantity ?? 1;
+        const qtyPrefix = qty > 1 ? `${qty}× · ` : '';
+        const needPrefix = entry.totalNeededLabel ? `Bedarf ${entry.totalNeededLabel} · ` : '';
         const mealsNote = entry.usedInMeals.slice(0, 2).join(', ');
+        const noteBody = `${qtyPrefix}${needPrefix}${mealsNote}`.trim();
         toAdd.push({
           item: cleanProd || cleanName,
-          store: entry.store || prev.preferences.defaultShoppingStore || prev.preferences.selectedStores[0] || 'Beliebig',
+          store: effStore,
           category: 'Trocken & Konserven',
-          offerStore: entry.isOffer ? entry.store : undefined,
+          offerStore: effIsOffer ? effStore : undefined,
           offerProduct: cleanProd,
-          offerPrice: entry.priceEur > 0 ? entry.priceEur : undefined,
-          note: mealsNote ? `Wochenplan (${mealsNote})` : 'Wochenplan',
+          offerPrice: effPrice > 0 ? effPrice : undefined,
+          note: noteBody ? `Wochenplan (${noteBody})` : 'Wochenplan',
         });
       }
     }
@@ -4824,6 +4864,7 @@ export default function App() {
       item: string;
       store: string;
       offerStore?: string;
+      offerProduct?: string;
       offerPrice?: number;
       note?: string;
     }> = [];
@@ -4902,14 +4943,24 @@ export default function App() {
       const entry = byKey.get(key);
       if (!entry) continue;
       if (action === 'add') {
-        const cleanProd = entry.productLabel ? cleanOfferDisplayName(entry.productLabel) : undefined;
+        const ov = nextOfferOverrides[key];
+        const effStore = ov?.store || entry.store || prev.preferences.selectedStores[0] || 'Supermarkt';
+        const effPrice = ov?.priceEur ?? entry.priceEur;
+        const effIsOffer = ov ? ov.isOffer : entry.isOffer;
+        const rawProd = ov?.productLabel || entry.productLabel;
+        const cleanProd = rawProd ? cleanOfferDisplayName(rawProd) : undefined;
+        const qty = entry.quantity ?? 1;
+        const qtyPrefix = qty > 1 ? `${qty}× · ` : '';
+        const needPrefix = entry.totalNeededLabel ? `Bedarf ${entry.totalNeededLabel} · ` : '';
+        const mealsNote = entry.usedInMeals.slice(0, 3).join(', ');
+        const noteBody = `${qtyPrefix}${needPrefix}${mealsNote}`.trim();
         shoppingItemsToAdd.push({
           item: cleanProd || entry.name,
-          store: entry.store || prev.preferences.selectedStores[0] || 'Supermarkt',
-          offerStore: entry.isOffer ? entry.store : undefined,
+          store: effStore,
+          offerStore: effIsOffer ? effStore : undefined,
           offerProduct: cleanProd,
-          offerPrice: entry.priceEur,
-          note: `Wochenplan (${entry.usedInMeals.join(', ')})`,
+          offerPrice: effPrice,
+          note: noteBody ? `Wochenplan (${noteBody})` : 'Wochenplan',
         });
         addedCount += 1;
       } else if (action === 'skip_once') {
@@ -5634,6 +5685,7 @@ export default function App() {
                 priority: extra?.priority,
                 note: extra?.note,
                 offerStore: extra?.offerStore,
+                offerProduct: extra?.offerProduct,
                 offerPrice: extra?.offerPrice,
               },
             ],
@@ -5647,6 +5699,7 @@ export default function App() {
               store,
               category: extra?.category,
               offerStore: extra?.offerStore,
+              offerProduct: extra?.offerProduct,
               offerPrice: extra?.offerPrice,
               priority: extra?.priority,
               note: extra?.note,
@@ -5654,6 +5707,7 @@ export default function App() {
           ).catch(() => {});
         }
       }}
+      onRemoveShoppingItem={handleRemoveShoppingItemById}
       onToggleChecked={handleToggleShopping}
       onQueueAction={(id, action) =>
         setPendingShopping((prev) => ({ ...prev, [id]: action }))
@@ -6255,30 +6309,12 @@ export default function App() {
                 priority: extra?.priority,
                 note: extra?.note,
                 offerStore: extra?.offerStore,
+                offerProduct: extra?.offerProduct,
                 offerPrice: extra?.offerPrice,
                 scope: extra?.scope,
               });
             }}
-            onRemoveShoppingItem={(id) => {
-              const target = stateRef.current.shoppingList.find((s) => s.id === id);
-              setState((prev) => ({
-                ...prev,
-                shoppingList: prev.shoppingList.filter((s) => s.id !== id),
-              }));
-              if (serverMode) {
-                void runServerMutation(
-                  () =>
-                    api.applyShoppingActions({
-                      [id]: {
-                        action: 'remove',
-                        item: target?.item || 'Artikel',
-                        category: target?.category || 'Kochen & Grundnahrungsmittel',
-                      },
-                    }),
-                  { refresh: false }
-                ).catch(() => {});
-              }
-            }}
+            onRemoveShoppingItem={handleRemoveShoppingItemById}
             onSwapShoppingOffer={handleSwapShoppingOffer}
             onAddOfferToShopping={handleAddOfferToShopping}
             onAddManualOffer={(offer) => {

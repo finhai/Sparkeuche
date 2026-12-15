@@ -183,6 +183,7 @@ import {
   type QuickSnackPreset,
 } from '../lib/seedData';
 import {
+  countPlannedItemsPendingForShopping,
   evaluatePlanStapleAdvisories,
   findUnscheduledUrgentPantryItems,
   getSlotRecipeAlternatives,
@@ -273,6 +274,21 @@ export type MobileParitySection =
   | 'inventory_full'
   | 'settings';
 
+const MOBILE_RECIPE_BY_LOWER_TITLE = new Map(
+  RECIPE_CATALOG.map((r) => [r.title.trim().toLowerCase(), r])
+);
+
+function findMobileCatalogRecipeByTitle(title: string | undefined): RecipeCard | undefined {
+  const clean = (title || '').trim().toLowerCase();
+  if (!clean) return undefined;
+  const direct = MOBILE_RECIPE_BY_LOWER_TITLE.get(clean);
+  if (direct) return direct;
+  const stripped = clean
+    .replace(/\s*\([^)]*(?:rest|vortag|batch|vorbereitet)[^)]*\)\s*$/i, '')
+    .trim();
+  return MOBILE_RECIPE_BY_LOWER_TITLE.get(stripped);
+}
+
 interface QueuedShot {
   id: string;
   file: File;
@@ -339,6 +355,7 @@ interface MobileViewProps {
       priority?: ShoppingPriority;
       note?: string;
       offerStore?: string;
+      offerProduct?: string;
       offerPrice?: number;
       scope?: ScopeMode;
     }
@@ -4006,11 +4023,15 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       const plannedItems = mealPlan.plannedShoppingList ?? [];
                       const skippedKeys = mealPlan.skippedBuyKeys ?? [];
                       const fallbackStore = storeOptions[0] ?? 'Beliebig';
-                      const notExactlyListedCount = plannedItems.filter((entry) => {
-                        const ov = mobileStagedOfferOverrides[entry.key];
-                        const eff = cleanOfferDisplayName(ov?.productLabel || entry.productLabel || entry.name);
-                        return matchPlannedItemToShoppingList(entry, shoppingList, eff).status !== 'exact';
-                      }).length;
+                      const effectiveOverrides = {
+                        ...(mealPlan.offerOverrides ?? {}),
+                        ...mobileStagedOfferOverrides,
+                      };
+                      const pendingCounts = countPlannedItemsPendingForShopping(
+                        plannedItems,
+                        shoppingList,
+                        effectiveOverrides
+                      );
                       const isMobileFav = (name: string) =>
                         (preferences?.preferredFoods ?? []).some((f) => matchesWithSynonyms(f, name)) ||
                         stapleRules.some((r) => r.liked && matchesWithSynonyms(r.name, name));
@@ -4026,6 +4047,14 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       const needsRework = stagedEntries.some(
                         ([, a]) => a === 'exclude_always' || a === 'snooze' || a === 'have'
                       );
+                      const buildMobilePlannedNote = (entry: PlannedShoppingItem) => {
+                        const qtyVal = entry.quantity ?? 1;
+                        const qtyPrefix = qtyVal > 1 ? `${qtyVal}× · ` : '';
+                        const needPrefix = entry.totalNeededLabel ? `Bedarf ${entry.totalNeededLabel} · ` : '';
+                        const mealsNote = entry.usedInMeals.slice(0, 3).join(', ');
+                        const body = `${qtyPrefix}${needPrefix}${mealsNote}`.trim();
+                        return body ? `Wochenplan (${body})` : 'Wochenplan';
+                      };
                       const toggleMobileRowAction = (key: string, action: PlannedShoppingRowAction) => {
                         setMobileStagedPlanActions((prev) => {
                           if (prev[key] === action) {
@@ -4061,7 +4090,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                 offerStore: item.isOffer ? item.store : undefined,
                                 offerProduct: item.productLabel ? cleanedProd : undefined,
                                 offerPrice: item.priceEur,
-                                note: `Wochenplan (${item.usedInMeals.join(', ')})`,
+                                note: buildMobilePlannedNote(item),
                               });
                             } else if (act === 'exclude_always' && onAddExclusion) {
                               onAddExclusion({ itemName: item.name, mode: 'never' });
@@ -4095,7 +4124,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                 </span>
                               </div>
                               <p className="text-[10px] text-[#A896A3] mt-0.5">
-                                Nur fehlende Zutaten. Erst per „+ Liste“ oder „+ Alle“ in deiner Einkaufsliste.
+                                Gesamtbedarf inkl. Packungsanzahl &amp; Rezept-Zuordnung. Per „+ Liste“ oder „+ Alle“ sofort auf Liste.
                               </p>
                             </div>
                             {onAddShoppingItem && plannedItems.length > 0 && (
@@ -4113,7 +4142,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                     ) {
                                       continue;
                                     }
-                                    const ov = mobileStagedOfferOverrides[entry.key];
+                                    const ov = effectiveOverrides[entry.key];
                                     const targetProd = cleanOfferDisplayName(
                                       ov?.productLabel || entry.productLabel || entry.name
                                     );
@@ -4129,7 +4158,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                           : undefined,
                                         offerProduct: ov?.productLabel || entry.productLabel ? targetProd : undefined,
                                         offerPrice: ov?.priceEur ?? entry.priceEur,
-                                        note: `Wochenplan (${entry.usedInMeals.join(', ')})`,
+                                        note: buildMobilePlannedNote(entry),
                                       }
                                     );
                                     addedCount += 1;
@@ -4139,14 +4168,16 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                     text:
                                       addedCount > 0
                                         ? `${addedCount} Artikel auf Einkaufsliste übernommen.`
-                                        : 'Alle geplanten Artikel stehen bereits auf der Einkaufsliste.',
+                                        : 'Alle geplanten Artikel sind bereits auf deiner Einkaufsliste abgedeckt.',
                                   });
                                 }}
                                 className="min-h-[30px] px-2.5 rounded-lg bg-[#241B28] border border-[#6EC494]/40 text-[11px] font-semibold text-[#6EC494] shrink-0"
                               >
-                                {notExactlyListedCount === 0
-                                  ? 'Alle auf Liste ✓'
-                                  : `+ Alle (${notExactlyListedCount})`}
+                                {pendingCounts.pendingNewCount === 0
+                                  ? pendingCounts.planListedCount > 0
+                                    ? 'Alles vom Plan ✓'
+                                    : 'Abgedeckt ✓'
+                                  : `+ Alle (${pendingCounts.pendingNewCount})`}
                               </button>
                             )}
                           </div>
@@ -4166,8 +4197,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                 >
                                   <RefreshCw className="w-3.5 h-3.5 text-[#DE6B9C]" />
                                   {needsRework
-                                    ? 'Liste aktualisieren & Plan neu berechnen'
-                                    : 'Einkaufsliste aktualisieren'}
+                                    ? 'Änderungen übernehmen & Plan neu berechnen'
+                                    : 'Vorgemerkte Änderungen übernehmen'}
                                 </button>
                                 <button
                                   type="button"
@@ -4195,7 +4226,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                             <ul className="divide-y divide-[#F5EFF3]/[0.07] border-t border-[#F5EFF3]/[0.08] text-[11px] tabular-nums">
                               {plannedItems.map((entry) => {
                                 const stagedAct = mobileStagedPlanActions[entry.key];
-                                const activeOv = mobileStagedOfferOverrides[entry.key];
+                                const activeOv = effectiveOverrides[entry.key];
                                 const effProduct = cleanOfferDisplayName(
                                   activeOv?.productLabel || entry.productLabel || entry.name
                                 );
@@ -4203,13 +4234,14 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                 const effPrice = activeOv?.priceEur ?? entry.priceEur;
                                 const effIsOffer = activeOv ? activeOv.isOffer : entry.isOffer;
                                 const listMatch = matchPlannedItemToShoppingList(entry, shoppingList, effProduct);
-                                const isExactListed = listMatch.status === 'exact';
+                                const isPlanListed = listMatch.status === 'exact' && listMatch.matchSource === 'plan';
+                                const isManualListed = listMatch.status === 'exact' && listMatch.matchSource === 'other';
                                 const similarMatchItem = listMatch.status === 'similar' ? listMatch.matchedItem : undefined;
                                 const qty = entry.quantity ?? 1;
                                 const usages = entry.usages ?? [];
                                 const isUsagesExpanded = Boolean(mobileExpandedUsageKeys[entry.key]);
-                                const visibleUsages = isUsagesExpanded ? usages : usages.slice(0, 2);
-                                const hiddenUsageCount = usages.length > 2 ? usages.length - 2 : 0;
+                                const visibleUsages = isUsagesExpanded ? usages : usages.slice(0, 3);
+                                const hiddenUsageCount = usages.length > 3 ? usages.length - 3 : 0;
                                 const baseFav = isMobileFav(entry.name);
                                 const effFav = mobileStagedFavorites[entry.key] ? !baseFav : baseFav;
                                 const isOtherOpen = mobileOpenOtherKey === entry.key;
@@ -4248,22 +4280,36 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                             <span className="ml-1 text-[#6EC494]">· Angebot</span>
                                           )}
                                         </p>
-                                        {similarMatchItem && stagedAct !== 'add' && !isExactListed && (
+                                        {isManualListed && listMatch.matchedItem && (
+                                          <p className="text-[10px] text-[#7DD3FC]">
+                                            Schon manuell auf Liste: „{listMatch.matchedItem.item}“
+                                          </p>
+                                        )}
+                                        {similarMatchItem && stagedAct !== 'add' && !isPlanListed && !isManualListed && (
                                           <p className="text-[10px] text-[#E4B45C]">
                                             Ähnlich auf Liste: „{similarMatchItem.item}“
+                                          </p>
+                                        )}
+                                        {(entry.totalNeededLabel || entry.packCoverageNote) && (
+                                          <p className="text-[10px] text-[#CFC1CB] mt-0.5">
+                                            {entry.totalNeededLabel && (
+                                              <span>
+                                                Bedarf: <strong className="text-[#F5EFF3]">{entry.totalNeededLabel}</strong>
+                                              </span>
+                                            )}
+                                            {entry.packCoverageNote && (
+                                              <span className={entry.packCoverageNote.includes('knapp') ? 'text-[#E4B45C]' : 'text-[#7DD3FC]'}>
+                                                {entry.totalNeededLabel ? ' · ' : ''}
+                                                {entry.packCoverageNote}
+                                              </span>
+                                            )}
                                           </p>
                                         )}
                                         {usages.length > 0 ? (
                                           <div className="mt-1 pl-2 border-l border-[#F5EFF3]/12 space-y-0.5">
                                             {(qty > 1 || usages.length > 1) && (
                                               <p className="text-[10px] text-[#A896A3]">
-                                                {usages.length}× eingeplant
-                                                {qty > 1 && entry.estimatedPackUses
-                                                  ? ` (${qty}× Kauf · ca. ${entry.estimatedPackUses}×/Pack.)`
-                                                  : qty === 1 && usages.length > 1
-                                                    ? ' (1× Kauf reicht)'
-                                                    : ''}
-                                                :
+                                                Für {usages.length} {usages.length === 1 ? 'Mahlzeit' : 'Mahlzeiten'}:
                                               </p>
                                             )}
                                             {visibleUsages.map((u, uIdx) => (
@@ -4320,35 +4366,65 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                     </div>
 
                                     <div className="flex flex-wrap items-center gap-1">
-                                      <button
-                                        type="button"
-                                        disabled={isExactListed && stagedAct !== 'add'}
-                                        onClick={() => {
-                                          if (onApplyPlannedShoppingUpdates) {
-                                            toggleMobileRowAction(entry.key, 'add');
-                                          } else if (onAddShoppingItem) {
-                                            onAddShoppingItem(effProduct, effStore || fallbackStore, {
-                                              offerStore: effIsOffer ? effStore : undefined,
-                                              offerProduct: activeOv?.productLabel || entry.productLabel ? effProduct : undefined,
-                                              offerPrice: effPrice,
-                                              note: `Wochenplan (${entry.usedInMeals.join(', ')})`,
-                                            });
-                                          }
-                                        }}
-                                        className={`min-h-[26px] px-2 rounded border text-[10px] font-medium ${
-                                          stagedAct === 'add'
-                                            ? 'bg-[#6EC494]/20 border-[#6EC494]/60 text-[#6EC494]'
-                                            : isExactListed
-                                              ? 'bg-[#18121B] border-[#6EC494]/35 text-[#6EC494]'
-                                              : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
-                                        }`}
-                                      >
-                                        {stagedAct === 'add'
-                                          ? 'Für Liste ✓'
-                                          : isExactListed
-                                            ? 'Auf Liste ✓'
-                                            : '+ Liste'}
-                                      </button>
+                                      {isPlanListed && listMatch.matchedItem ? (
+                                        <button
+                                          type="button"
+                                          disabled={!onRemoveShoppingItem}
+                                          onClick={() => {
+                                            if (onRemoveShoppingItem && listMatch.matchedItem) {
+                                              onRemoveShoppingItem(listMatch.matchedItem.id);
+                                              setFeedback({
+                                                tone: 'ok',
+                                                text: `„${listMatch.matchedItem.item}“ wieder von der Einkaufsliste entfernt.`,
+                                              });
+                                            }
+                                          }}
+                                          className="min-h-[26px] px-2 rounded border text-[10px] font-medium inline-flex items-center gap-1 bg-[#6EC494]/15 border-[#6EC494]/50 text-[#6EC494]"
+                                        >
+                                          <span>Vom Plan ✓</span>
+                                          {onRemoveShoppingItem && <X className="w-2.5 h-2.5" />}
+                                        </button>
+                                      ) : isManualListed && listMatch.matchedItem ? (
+                                        <button
+                                          type="button"
+                                          disabled={!onRemoveShoppingItem}
+                                          onClick={() => {
+                                            if (onRemoveShoppingItem && listMatch.matchedItem) {
+                                              onRemoveShoppingItem(listMatch.matchedItem.id);
+                                              setFeedback({
+                                                tone: 'ok',
+                                                text: `Manuellen Artikel „${listMatch.matchedItem.item}“ entfernt.`,
+                                              });
+                                            }
+                                          }}
+                                          className="min-h-[26px] px-2 rounded border text-[10px] font-medium inline-flex items-center gap-1 bg-[#7DD3FC]/10 border-[#7DD3FC]/40 text-[#7DD3FC]"
+                                        >
+                                          <span>Manuell auf Liste</span>
+                                          {onRemoveShoppingItem && <X className="w-2.5 h-2.5" />}
+                                        </button>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            if (onAddShoppingItem) {
+                                              onAddShoppingItem(effProduct, effStore || fallbackStore, {
+                                                offerStore: effIsOffer ? effStore : undefined,
+                                                offerProduct:
+                                                  activeOv?.productLabel || entry.productLabel ? effProduct : undefined,
+                                                offerPrice: effPrice,
+                                                note: buildMobilePlannedNote(entry),
+                                              });
+                                              setFeedback({
+                                                tone: 'ok',
+                                                text: `„${effProduct}“ sofort auf deine Einkaufsliste gesetzt.`,
+                                              });
+                                            }
+                                          }}
+                                          className="min-h-[26px] px-2 rounded border text-[10px] font-medium bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]"
+                                        >
+                                          + Liste
+                                        </button>
+                                      )}
                                       <button
                                         type="button"
                                         onClick={() => toggleMobileRowAction(entry.key, 'skip_once')}
@@ -5142,164 +5218,243 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                 )}
 
                                 {d.slots && d.slots.length > 0 ? (
-                                  <div className="space-y-1.5">
-                                    {d.slots.map((slot) => {
-                                      const slotDetails = slot.ingredientDetails ?? [];
-                                      const necessaryDetails = slotDetails.filter((det) => det.necessary);
-                                      const readyFromPantryCount = necessaryDetails.filter(
-                                        (det) => det.status === 'vorrat' || det.status === 'ersetzt'
-                                      ).length;
-                                      const inWeekPlanBuyCount = necessaryDetails.filter(
-                                        (det) => det.status === 'kaufen' && det.alreadyInWeekShopping
-                                      ).length;
-                                      const missingBuyCount = necessaryDetails.filter(
-                                        (det) => det.status === 'kaufen' && !det.alreadyInWeekShopping
-                                      ).length;
-                                      const allReadyInPantry =
-                                        necessaryDetails.length > 0 && readyFromPantryCount === necessaryDetails.length;
-                                      const slotIngKey = `${d.dateIso}-${slot.id}`;
-                                      const slotIngOpen = Boolean(mobileExpandedSlotIngKeys[slotIngKey]);
-                                      const targetSrv = effectiveServings || slot.servings || defaultServings;
-                                      const pickerOpen =
-                                        mobileSlotPicker?.dayIndex === origIdx && mobileSlotPicker?.slotId === slot.id;
-                                      const slotAlts =
-                                        pickerOpen && preferences
-                                          ? getSlotRecipeAlternatives({
-                                              mealPlan,
-                                              dayIndex: origIdx,
-                                              slotEntryId: slot.id,
-                                              inventory,
-                                              offers,
-                                              preferences,
-                                              excludedRules,
-                                              equipment,
-                                              todayIso,
-                                              searchQuery: mobileSlotQuery,
-                                              limit: 6,
-                                            })
-                                          : [];
+                                    <div className="space-y-1.5">
+                                      {d.slots.map((slot) => {
+                                        const slotDetails = slot.ingredientDetails ?? [];
+                                        const necessaryDetails = slotDetails.filter((det) => det.necessary);
+                                        const readyFromPantryCount = necessaryDetails.filter(
+                                          (det) =>
+                                            !det.alreadyInWeekShopping &&
+                                            (det.status === 'vorrat' || det.status === 'ersetzt')
+                                        ).length;
+                                        const activeListedBuyCount = necessaryDetails.filter((det) => {
+                                          if (!det.alreadyInWeekShopping && det.status !== 'fehlt') return false;
+                                          return (
+                                            matchPlannedItemToShoppingList(
+                                              { name: det.name, productLabel: det.offerMatch?.product },
+                                              shoppingList
+                                            ).status === 'exact'
+                                          );
+                                        }).length;
+                                        const stillNeedToAddCount = necessaryDetails.filter((det) => {
+                                          if (!det.alreadyInWeekShopping && det.status !== 'fehlt') return false;
+                                          return (
+                                            matchPlannedItemToShoppingList(
+                                              { name: det.name, productLabel: det.offerMatch?.product },
+                                              shoppingList
+                                            ).status !== 'exact'
+                                          );
+                                        }).length;
+                                        const allReadyInPantry =
+                                          necessaryDetails.length > 0 && readyFromPantryCount === necessaryDetails.length;
+                                        const allCoveredWithActiveList =
+                                          !allReadyInPantry && necessaryDetails.length > 0 && stillNeedToAddCount === 0;
+                                        const matchedRecipe = findMobileCatalogRecipeByTitle(slot.title);
+                                        const missingEquip =
+                                          matchedRecipe && equipment && Object.keys(equipment).length > 0
+                                            ? matchedRecipe.requiredEquipment.filter((eq) => equipment[eq] === false)
+                                            : [];
+                                        const slotIngKey = `${d.dateIso}-${slot.id}`;
+                                        const slotIngOpen = Boolean(mobileExpandedSlotIngKeys[slotIngKey]);
+                                        const targetSrv = effectiveServings || slot.servings || defaultServings;
+                                        const pickerOpen =
+                                          mobileSlotPicker?.dayIndex === origIdx && mobileSlotPicker?.slotId === slot.id;
+                                        const slotAlts =
+                                          pickerOpen && preferences
+                                            ? getSlotRecipeAlternatives({
+                                                mealPlan,
+                                                dayIndex: origIdx,
+                                                slotEntryId: slot.id,
+                                                inventory,
+                                                offers,
+                                                preferences,
+                                                excludedRules,
+                                                equipment,
+                                                todayIso,
+                                                searchQuery: mobileSlotQuery,
+                                                limit: 6,
+                                              })
+                                            : [];
 
-                                      return (
-                                        <div
-                                          key={slot.id}
-                                          className="rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 p-2.5 space-y-1.5"
-                                        >
-                                          <div className="flex items-start justify-between gap-2">
-                                            <div className="flex items-center gap-2 min-w-0">
-                                              <MealSlotIconBadge iconKey={slot.iconKey} size="sm" />
-                                              <div className="min-w-0">
-                                                <p className="text-[10px] text-[#A896A3] tabular-nums">
-                                                  {slot.label} · {slot.time} · {slot.prepMinutes} Min. · für {targetSrv} P.
-                                                </p>
-                                                <p className="text-xs font-semibold text-[#F5EFF3] truncate">{slot.title}</p>
-                                                {necessaryDetails.length > 0 && (
-                                                  <p
-                                                    className={`text-[10px] font-medium tabular-nums ${
-                                                      allReadyInPantry ? 'text-[#6EC494]' : 'text-[#CFC1CB]'
-                                                    }`}
-                                                  >
-                                                    {allReadyInPantry
-                                                      ? `✓ Alle ${necessaryDetails.length} Zutaten im Vorrat`
-                                                      : `${readyFromPantryCount}/${necessaryDetails.length} im Vorrat${
-                                                          inWeekPlanBuyCount > 0
-                                                            ? ` · ${inWeekPlanBuyCount} im Plan-Einkauf`
-                                                            : ''
-                                                        }${missingBuyCount > 0 ? ` · ${missingBuyCount} einkaufen` : ''}`}
+                                        return (
+                                          <div
+                                            key={slot.id}
+                                            className="rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 p-2.5 space-y-1.5"
+                                          >
+                                            <div className="flex items-start justify-between gap-2">
+                                              <div className="flex items-center gap-2 min-w-0">
+                                                <MealSlotIconBadge iconKey={slot.iconKey} size="sm" />
+                                                <div className="min-w-0">
+                                                  <p className="text-[10px] text-[#A896A3] tabular-nums">
+                                                    {slot.label} · {slot.time} · {slot.prepMinutes} Min. · für {targetSrv} P.
+                                                    {matchedRecipe?.difficulty ? ` · ${matchedRecipe.difficulty}` : ''}
+                                                    {matchedRecipe && matchedRecipe.requiredEquipment.length > 0 && (
+                                                      <span className={missingEquip.length > 0 ? ' text-[#E4B45C]' : ' text-[#6EC494]'}>
+                                                        {missingEquip.length > 0
+                                                          ? ` · fehlt ggf.: ${missingEquip.join(', ')}`
+                                                          : ' · Geräte ✓'}
+                                                      </span>
+                                                    )}
                                                   </p>
-                                                )}
-                                              </div>
-                                            </div>
-                                            {(onToggleSlotForDay || onRemoveSlotFromDay) && (
-                                              <button
-                                                type="button"
-                                                onClick={() => {
-                                                  const matchedCfg = slotConfigPool.find((sc) => sc.id === slot.slotId);
-                                                  if (onToggleSlotForDay && matchedCfg && !slot.isQuickAdd) {
-                                                    onToggleSlotForDay(origIdx, matchedCfg, false);
-                                                  } else if (onRemoveSlotFromDay) {
-                                                    onRemoveSlotFromDay(origIdx, slot.id);
-                                                  }
-                                                }}
-                                                aria-label={`${slot.label} (${slot.title}) an ${d.day} entfernen`}
-                                                className="p-1 text-[#A896A3] hover:text-[#E66A6A]"
-                                              >
-                                                <X className="w-3.5 h-3.5" />
-                                              </button>
-                                            )}
-                                          </div>
-                                          {slot.whyGoodForSlot && (
-                                            <p className="text-[11px] text-[#CFC1CB] leading-snug">{slot.whyGoodForSlot}</p>
-                                          )}
-
-                                          {slotDetails.length > 0 && (
-                                            <div className="space-y-1">
-                                              <button
-                                                type="button"
-                                                onClick={() =>
-                                                  setMobileExpandedSlotIngKeys((prev) => ({
-                                                    ...prev,
-                                                    [slotIngKey]: !prev[slotIngKey],
-                                                  }))
-                                                }
-                                                className="text-[11px] text-[#DE6B9C] font-medium inline-flex items-center gap-1"
-                                              >
-                                                <ChevronDown
-                                                  className={`w-3 h-3 transition-transform ${slotIngOpen ? 'rotate-180' : ''}`}
-                                                />
-                                                <span>
-                                                  {slotIngOpen
-                                                    ? 'Zutaten & Mengen ausblenden'
-                                                    : `Zutaten & Mengen prüfen (${slotDetails.length})`}
-                                                </span>
-                                              </button>
-                                              {slotIngOpen && (
-                                                <div className="rounded-md bg-[#161119] border border-[#F5EFF3]/[0.07] divide-y divide-[#F5EFF3]/[0.06] text-[10px] tabular-nums">
-                                                  {slotDetails.map((det, detIdx) => {
-                                                    const stTone = det.alreadyInWeekShopping
-                                                      ? 'text-[#7DD3FC]'
-                                                      : det.status === 'vorrat'
-                                                        ? 'text-[#6EC494]'
-                                                        : det.status === 'ersetzt'
-                                                          ? 'text-[#E4B45C]'
-                                                          : det.status === 'optional'
-                                                            ? 'text-[#A896A3]'
-                                                            : 'text-[#F092BA]';
-                                                    const stLabel = det.alreadyInWeekShopping
-                                                      ? det.substituteNote || 'Im Plan-Einkauf'
-                                                      : det.status === 'vorrat'
-                                                        ? det.pantryAvailableAmount
-                                                          ? `✓ Vorrat (da: ${det.pantryAvailableAmount})`
-                                                          : det.substituteNote || '✓ Vorrat'
-                                                        : det.status === 'ersetzt'
-                                                          ? `⇄ ${det.substituteWith}${
-                                                              det.pantryAvailableAmount ? ` (${det.pantryAvailableAmount})` : ''
-                                                            }`
-                                                          : det.status === 'optional'
-                                                            ? '○ Optional'
-                                                            : det.offerMatch
-                                                              ? `${det.offerMatch.store} ${formatEur(det.offerMatch.price)}`
-                                                              : 'Einkauf nötig';
-                                                    return (
-                                                      <div
-                                                        key={`mob-ing-${slotIngKey}-${detIdx}`}
-                                                        className="px-2 py-1 flex items-center justify-between gap-2"
-                                                      >
-                                                        <span className="text-[#F5EFF3] truncate">
-                                                          {det.name}
-                                                          {det.amount && (
-                                                            <span className="text-[#CFC1CB] ml-1.5">{det.amount}</span>
-                                                          )}
-                                                        </span>
-                                                        <span className={`font-medium shrink-0 ${stTone}`}>
-                                                          {stLabel}
-                                                        </span>
-                                                      </div>
-                                                    );
-                                                  })}
+                                                  <p className="text-xs font-semibold text-[#F5EFF3] truncate">{slot.title}</p>
+                                                  {necessaryDetails.length > 0 && (
+                                                    <p
+                                                      className={`text-[10px] font-medium tabular-nums ${
+                                                        allReadyInPantry
+                                                          ? 'text-[#6EC494]'
+                                                          : allCoveredWithActiveList
+                                                            ? 'text-[#7DD3FC]'
+                                                            : 'text-[#CFC1CB]'
+                                                      }`}
+                                                    >
+                                                      {allReadyInPantry
+                                                        ? `✓ Kochbereit (${necessaryDetails.length}/${necessaryDetails.length} im Vorrat)`
+                                                        : allCoveredWithActiveList
+                                                          ? `✓ Bereit nach Einkauf (${readyFromPantryCount} Vorrat · ${activeListedBuyCount} auf Liste)`
+                                                          : `${readyFromPantryCount}/${necessaryDetails.length} im Vorrat${
+                                                              activeListedBuyCount > 0 ? ` · ${activeListedBuyCount} auf Liste` : ''
+                                                            }${stillNeedToAddCount > 0 ? ` · ${stillNeedToAddCount} noch nicht auf Liste` : ''}`}
+                                                    </p>
+                                                  )}
                                                 </div>
+                                              </div>
+                                              {(onToggleSlotForDay || onRemoveSlotFromDay) && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    const matchedCfg = slotConfigPool.find((sc) => sc.id === slot.slotId);
+                                                    if (onToggleSlotForDay && matchedCfg && !slot.isQuickAdd) {
+                                                      onToggleSlotForDay(origIdx, matchedCfg, false);
+                                                    } else if (onRemoveSlotFromDay) {
+                                                      onRemoveSlotFromDay(origIdx, slot.id);
+                                                    }
+                                                  }}
+                                                  aria-label={`${slot.label} (${slot.title}) an ${d.day} entfernen`}
+                                                  className="p-1 text-[#A896A3] hover:text-[#E66A6A]"
+                                                >
+                                                  <X className="w-3.5 h-3.5" />
+                                                </button>
                                               )}
                                             </div>
-                                          )}
+                                            {slot.whyGoodForSlot && (
+                                              <p className="text-[11px] text-[#CFC1CB] leading-snug">{slot.whyGoodForSlot}</p>
+                                            )}
+
+                                            {slotDetails.length > 0 && (
+                                              <div className="space-y-1">
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    setMobileExpandedSlotIngKeys((prev) => ({
+                                                      ...prev,
+                                                      [slotIngKey]: !prev[slotIngKey],
+                                                    }))
+                                                  }
+                                                  className="text-[11px] text-[#DE6B9C] font-medium inline-flex items-center gap-1"
+                                                >
+                                                  <ChevronDown
+                                                    className={`w-3 h-3 transition-transform ${slotIngOpen ? 'rotate-180' : ''}`}
+                                                  />
+                                                  <span>
+                                                    {slotIngOpen
+                                                      ? 'Zutaten & Mengen ausblenden'
+                                                      : `Zutaten & Mengen prüfen (${slotDetails.length})`}
+                                                  </span>
+                                                </button>
+                                                {slotIngOpen && (
+                                                  <div className="rounded-md bg-[#161119] border border-[#F5EFF3]/[0.07] divide-y divide-[#F5EFF3]/[0.06] text-[10px] tabular-nums">
+                                                    {slotDetails.map((det, detIdx) => {
+                                                      const isBuyIng = det.alreadyInWeekShopping || det.status === 'fehlt';
+                                                      const activeListMatch = isBuyIng
+                                                        ? matchPlannedItemToShoppingList(
+                                                            { name: det.name, productLabel: det.offerMatch?.product },
+                                                            shoppingList
+                                                          )
+                                                        : null;
+                                                      const onActiveList = activeListMatch?.status === 'exact';
+                                                      const stTone = onActiveList
+                                                        ? 'text-[#6EC494]'
+                                                        : det.alreadyInWeekShopping
+                                                          ? 'text-[#7DD3FC]'
+                                                          : det.status === 'vorrat'
+                                                            ? 'text-[#6EC494]'
+                                                            : det.status === 'ersetzt'
+                                                              ? 'text-[#E4B45C]'
+                                                              : det.status === 'optional'
+                                                                ? 'text-[#A896A3]'
+                                                                : 'text-[#F092BA]';
+                                                      const stLabel = onActiveList && activeListMatch?.matchedItem
+                                                        ? activeListMatch.matchSource === 'plan'
+                                                          ? '✓ Vom Plan auf Liste'
+                                                          : '✓ Schon auf Liste'
+                                                        : det.alreadyInWeekShopping
+                                                          ? det.substituteNote || 'Im Plan-Einkauf'
+                                                          : det.status === 'vorrat'
+                                                            ? det.pantryAvailableAmount
+                                                              ? `✓ Vorrat (da: ${det.pantryAvailableAmount})`
+                                                              : det.substituteNote || '✓ Vorrat'
+                                                            : det.status === 'ersetzt'
+                                                              ? `⇄ ${det.substituteWith}${
+                                                                  det.pantryAvailableAmount ? ` (${det.pantryAvailableAmount})` : ''
+                                                                }`
+                                                              : det.status === 'optional'
+                                                                ? '○ Optional'
+                                                                : det.offerMatch
+                                                                  ? `${det.offerMatch.store} ${formatEur(det.offerMatch.price)}`
+                                                                  : 'Einkauf nötig';
+                                                      return (
+                                                        <div
+                                                          key={`mob-ing-${slotIngKey}-${detIdx}`}
+                                                          className="px-2 py-1 flex items-center justify-between gap-2"
+                                                        >
+                                                          <span className="text-[#F5EFF3] truncate">
+                                                            {det.name}
+                                                            {det.amount && (
+                                                              <span className="text-[#CFC1CB] ml-1.5">{det.amount}</span>
+                                                            )}
+                                                          </span>
+                                                          <div className="flex items-center gap-1.5 shrink-0">
+                                                            <span className={`font-medium ${stTone}`}>
+                                                              {stLabel}
+                                                            </span>
+                                                            {isBuyIng && !onActiveList && onAddShoppingItem && (
+                                                              <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                  const cleanProd = det.offerMatch?.product
+                                                                    ? cleanOfferDisplayName(det.offerMatch.product)
+                                                                    : det.name;
+                                                                  const store =
+                                                                    det.offerMatch?.store ||
+                                                                    (slot.storeHint && slot.storeHint !== 'Vorrat'
+                                                                      ? slot.storeHint.split(' / ')[0]
+                                                                      : storeOptions[0] ?? 'Beliebig');
+                                                                  onAddShoppingItem(cleanProd, store, {
+                                                                    offerStore: det.offerMatch?.store,
+                                                                    offerProduct: det.offerMatch?.product
+                                                                      ? cleanOfferDisplayName(det.offerMatch.product)
+                                                                      : undefined,
+                                                                    offerPrice: det.offerMatch?.price,
+                                                                    note: `Wochenplan (${d.day} · ${slot.label}: ${slot.title})`,
+                                                                  });
+                                                                  setFeedback({
+                                                                    tone: 'ok',
+                                                                    text: `„${cleanProd}“ auf Einkaufsliste gesetzt.`,
+                                                                  });
+                                                                }}
+                                                                className="px-1.5 py-0.5 rounded border border-[#F5EFF3]/15 bg-[#241B28] text-[9px] text-[#CFC1CB]"
+                                                              >
+                                                                + Liste
+                                                              </button>
+                                                            )}
+                                                          </div>
+                                                        </div>
+                                                      );
+                                                    })}
+                                                  </div>
+                                                )}
+                                              </div>
+                                            )}
 
                                           <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                                             {onReplaceSlotRecipe && (

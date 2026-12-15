@@ -669,35 +669,54 @@ export const HomeTab: React.FC<HomeTabProps> = memo(({
             )}
 
             {todaySlots.length > 0 ? (
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-3 min-w-0 flex-1">
-                  {todaySlots.map((slot) => (
-                    <button
-                      key={slot.id}
-                      type="button"
-                      onClick={() => onNavigate('wochenplan')}
-                      className="inline-flex items-center gap-2 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/45 px-2.5 py-1.5 text-left transition-colors cursor-pointer"
-                    >
-                      <MealSlotIconBadge iconKey={slot.iconKey} size="sm" title={slot.label} />
-                      <span className="min-w-0">
-                        <span className="block text-[10px] text-[#A896A3] tabular-nums">
-                          {slot.label} · {slot.time}
-                        </span>
-                        <span className="block text-xs font-medium text-[#F5EFF3] truncate max-w-[200px]">
-                          {slot.title}
-                        </span>
-                      </span>
-                    </button>
-                  ))}
+              <div className="space-y-2">
+                {mealPlan?.reviewStatus === 'draft' && (
+                  <p className="text-[11px] text-[#E4B45C]">
+                    Wochenplan-Entwurf aktiv — prüfe Rezepte &amp; Mengen im Wochenplan, bevor deine Einkaufsliste gefüllt wird.
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-3 min-w-0 flex-1">
+                    {todaySlots.map((slot) => {
+                      const details = (slot.ingredientDetails ?? []).filter((d) => d.necessary);
+                      const readyCount = details.filter(
+                        (d) => !d.alreadyInWeekShopping && (d.status === 'vorrat' || d.status === 'ersetzt')
+                      ).length;
+                      const allInPantry = details.length > 0 && readyCount === details.length;
+                      return (
+                        <button
+                          key={slot.id}
+                          type="button"
+                          onClick={() => onNavigate('wochenplan')}
+                          className="inline-flex items-center gap-2 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/45 px-2.5 py-1.5 text-left transition-colors cursor-pointer"
+                        >
+                          <MealSlotIconBadge iconKey={slot.iconKey} size="sm" title={slot.label} />
+                          <span className="min-w-0">
+                            <span className="block text-[10px] text-[#A896A3] tabular-nums">
+                              {slot.label} · {slot.time}
+                              {details.length > 0 && (
+                                <span className={allInPantry ? ' text-[#6EC494] font-medium' : ' text-[#CFC1CB]'}>
+                                  {allInPantry ? ' · ✓ Vorrat bereit' : ` · ${readyCount}/${details.length} da`}
+                                </span>
+                              )}
+                            </span>
+                            <span className="block text-xs font-medium text-[#F5EFF3] truncate max-w-[200px]">
+                              {slot.title}
+                            </span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('wochenplan')}
+                    className="text-xs font-medium text-[#DE6B9C] hover:text-[#f08ab5] inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Tagesplan &amp; Zutaten prüfen
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('wochenplan')}
-                  className="text-xs font-medium text-[#DE6B9C] hover:text-[#f08ab5] inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  Tagesplan ansehen
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
               </div>
             ) : (todayPlanDay?.mealTitle || activePlanned) ? (
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">

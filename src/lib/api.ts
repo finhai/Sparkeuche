@@ -945,6 +945,7 @@ export const api = {
     store: string;
     category?: string;
     offerStore?: string;
+    offerProduct?: string;
     offerPrice?: number;
     priority?: 'hoch' | 'normal' | 'niedrig';
     note?: string;

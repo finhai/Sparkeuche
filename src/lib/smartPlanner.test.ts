@@ -5,6 +5,7 @@ import {
   applyMealPlanToCalendarDays,
   computeDailyNutrientSummary,
   copyDayOrSlotToTargetDate,
+  countPlannedItemsPendingForShopping,
   createQuickMealSlot,
   evaluatePlanStapleAdvisories,
   findUnscheduledUrgentPantryItems,
@@ -55,7 +56,9 @@ import type {
   CalendarDayEntry,
   ExcludedRule,
   InventoryItem,
+  MealPlanDay,
   PlannedShoppingItem,
+  RecipeCard,
   ShoppingItem,
   StapleRule,
   StorePlaceMeta,
@@ -2652,10 +2655,10 @@ test('weekplanner defaults days and slots to household preferences.servings whil
 
 test('matchPlannedItemToShoppingList distinguishes exact matches from similar seed items', () => {
   const seedList: ShoppingItem[] = [
-    { id: 's1', item: 'Bauernbrot', baseItem: 'Bauernbrot', store: 'Bäcker', checked: false },
-    { id: 's2', item: 'Speisekartoffeln 2,5 kg', baseItem: 'Speisekartoffeln', store: 'Aldi', checked: false },
-    { id: 's3', item: 'Brokkoli 500 g', baseItem: 'Brokkoli', store: 'Penny', checked: false },
-    { id: 's4', item: 'Räuchertofu Natur', baseItem: 'Räuchertofu', store: 'Rewe', checked: true },
+    { id: 's1', item: 'Bauernbrot', baseItem: 'Bauernbrot', store: 'Bäcker', category: 'Backwaren & Sonstiges', checked: false },
+    { id: 's2', item: 'Speisekartoffeln 2,5 kg', baseItem: 'Speisekartoffeln', store: 'Aldi', category: 'Frisch & Gemüse', checked: false },
+    { id: 's3', item: 'Brokkoli 500 g', baseItem: 'Brokkoli', store: 'Penny', category: 'Frisch & Gemüse', checked: false },
+    { id: 's4', item: 'Räuchertofu Natur', baseItem: 'Räuchertofu', store: 'Rewe', category: 'Kühlung (Milch/Fleisch/Tofu)', checked: true },
   ];
 
   const toastEntry: PlannedShoppingItem = {
@@ -2716,6 +2719,7 @@ test('matchPlannedItemToShoppingList distinguishes exact matches from similar se
       item: 'Golden Toast',
       baseItem: 'Golden Toast',
       store: 'Edeka',
+      category: 'Backwaren & Sonstiges',
       checked: false,
       note: 'Wochenplan (Mo 14.12. · Mittagessen)',
     },
@@ -2766,7 +2770,6 @@ test('plannedShoppingList records dated usages, recipe titles, scaled amounts, a
     inventory: initial.inventory,
     offers: initial.offers,
     preferences: { ...initial.preferences, servings: 2 },
-    excludedRules: [],
     todayIso: TODAY_ISO,
   });
   const day0Usages = (updated.plannedShoppingList ?? [])
@@ -2775,9 +2778,241 @@ test('plannedShoppingList records dated usages, recipe titles, scaled amounts, a
   assert.ok(day0Usages.every((u) => u.servings === 4));
 });
 
+test('matchPlannedItemToShoppingList distinguishes plan-added vs manual items and countPlannedItemsPendingForShopping tracks both cleanly', () => {
+  const manualAndSeedList: ShoppingItem[] = [
+    {
+      id: 'm1',
+      item: 'Speisekartoffeln 2,5 kg',
+      baseItem: 'Speisekartoffeln',
+      store: 'Edeka',
+      category: 'Frisch & Gemüse',
+      checked: false,
+      note: 'Wöchentlicher Basis-Vorrat',
+    },
+    {
+      id: 'p1',
+      item: 'Räuchertofu Natur',
+      baseItem: 'Räuchertofu',
+      store: 'Penny',
+      category: 'Kühlung (Milch/Fleisch/Tofu)',
+      checked: false,
+      note: 'Wochenplan (Mo 14.12. · Abendessen)',
+    },
+  ];
 
+  const planned: PlannedShoppingItem[] = [
+    {
+      key: 'kartoffeln',
+      name: 'Speisekartoffeln',
+      productLabel: 'Speisekartoffeln 2,5 kg',
+      store: 'Edeka',
+      priceEur: 2.22,
+      isOffer: true,
+      usedInMeals: ['Mi 16.12. · Abendessen'],
+    },
+    {
+      key: 'tofu',
+      name: 'Räuchertofu / Naturtofu',
+      productLabel: 'Räuchertofu Natur',
+      store: 'Penny',
+      priceEur: 1.29,
+      isOffer: false,
+      usedInMeals: ['Mo 14.12. · Abendessen'],
+    },
+    {
+      key: 'speisequark',
+      name: 'Speisequark',
+      productLabel: 'Speisequark Magerstufe',
+      store: 'Edeka',
+      priceEur: 0.99,
+      isOffer: true,
+      usedInMeals: ['Fr 18.12. · Abendessen'],
+    },
+  ];
 
+  const mKart = matchPlannedItemToShoppingList(planned[0], manualAndSeedList, 'Speisekartoffeln 2,5 kg');
+  assert.equal(mKart.status, 'exact');
+  assert.equal(mKart.matchSource, 'other');
 
+  const mTofu = matchPlannedItemToShoppingList(planned[1], manualAndSeedList, 'Räuchertofu Natur');
+  assert.equal(mTofu.status, 'exact');
+  assert.equal(mTofu.matchSource, 'plan');
 
+  const mQuark = matchPlannedItemToShoppingList(planned[2], manualAndSeedList, 'Speisequark Magerstufe');
+  assert.equal(mQuark.status, 'none');
 
+  const summary = countPlannedItemsPendingForShopping(planned, manualAndSeedList);
+  assert.equal(summary.total, 3);
+  assert.equal(summary.planListedCount, 1);
+  assert.equal(summary.otherListedCount, 1);
+  assert.equal(summary.pendingNewCount, 1);
 
+  // Override changes productLabel away from manual match, so pendingNewCount updates cleanly
+  const summaryWithOverride = countPlannedItemsPendingForShopping(planned, manualAndSeedList, {
+    kartoffeln: {
+      store: 'Aldi Süd',
+      productLabel: 'Bio-Kartoffeln Drillinge',
+      priceEur: 1.99,
+      isOffer: true,
+    },
+  });
+  assert.equal(summaryWithOverride.otherListedCount, 0);
+  assert.equal(summaryWithOverride.pendingNewCount, 2);
+});
+
+test('capacity-aware package tracking computes accurate packs, totalNeededLabel, packCoverageNote, and exact cost totals', () => {
+  const potatoRecipe: RecipeCard = {
+    id: 'rec-potato-test',
+    title: 'Ofenkartoffeln mit Kräuterquark',
+    prepTime: '25 Min.',
+    prepMinutes: 25,
+    summary: 'Schnelles Kartoffelgericht',
+    servings: 1,
+    dietTags: ['Vegetarisch'],
+    cuisine: 'Deutsch',
+    difficulty: 'einfach',
+    mealTypes: ['dinner'],
+    requiredEquipment: ['Backofen'],
+    estimatedExtraCostEur: 1.11,
+    ingredients: [
+      { name: 'Speisekartoffeln', amount: '175 g', amountNoScale: '175 g', status: 'fehlt' },
+    ],
+    usedIngredients: [],
+    missingIngredients: ['Speisekartoffeln'],
+    equipmentNotes: 'Backofen',
+    sourceTitle: 'Test',
+    sourceUrl: 'https://example.com',
+    steps: ['Backen.'],
+  };
+
+  const pastaRecipe: RecipeCard = {
+    id: 'rec-pasta-test',
+    title: 'Spaghetti Bolognese',
+    prepTime: '20 Min.',
+    prepMinutes: 20,
+    summary: 'Klassiker',
+    servings: 1,
+    dietTags: [],
+    cuisine: 'Italienisch',
+    difficulty: 'einfach',
+    mealTypes: ['dinner'],
+    requiredEquipment: ['Herd/Kochplatten', 'Großer Kochtopf'],
+    estimatedExtraCostEur: 0.89,
+    ingredients: [
+      { name: 'Spaghetti', amount: '220 g', amountNoScale: '220 g', status: 'fehlt' },
+    ],
+    usedIngredients: [],
+    missingIngredients: ['Spaghetti'],
+    equipmentNotes: 'Topf',
+    sourceTitle: 'Test',
+    sourceUrl: 'https://example.com',
+    steps: ['Kochen.'],
+  };
+
+  const testOffers: WeeklyOffer[] = [
+    {
+      id: 'off-potato-25kg',
+      store: 'Edeka',
+      product: 'Speisekartoffeln Drillinge',
+      unit: '2,5 kg',
+      price: 1.11,
+      basePrice: '0,44 € / kg',
+      weekKey: '2026-W51',
+      validUntil: '2026-12-20',
+      offerCategory: 'Kochen',
+    },
+    {
+      id: 'off-pasta-500g',
+      store: 'Penny',
+      product: 'Spaghetti Classico',
+      unit: '500 g',
+      price: 0.89,
+      basePrice: '1,78 € / kg',
+      weekKey: '2026-W51',
+      validUntil: '2026-12-20',
+      offerCategory: 'Kochen',
+    },
+  ];
+
+  const base = createInitialState();
+  // Single recipe scaled to 4 servings (4 * 220g = 880g) requires 2 packs of 500g spaghetti
+  const scaledAnalysis = analyzeRecipeIngredients(
+    pastaRecipe,
+    [],
+    testOffers,
+    base.preferences,
+    TODAY_ISO,
+    { targetServings: 4 }
+  );
+  assert.equal(scaledAnalysis.newPurchases.length, 1);
+  assert.equal(scaledAnalysis.newPurchases[0].quantity, 2);
+  assert.equal(scaledAnalysis.estimatedExtraCostEur, 1.78);
+
+  // Across a multi-day plan refresh, 6 days of 175g potatoes = 1.050g fits inside ONE 2,5 kg bag!
+  const sixPotatoDays: MealPlanDay[] = Array.from({ length: 6 }, (_, i) => ({
+    dateIso: `2026-12-${14 + i}`,
+    day: ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'][i],
+    mealTitle: potatoRecipe.title,
+    prepTime: '25 Min.',
+    storeHint: 'Edeka',
+    estimatedCostEur: 0,
+    usedFromPantry: [],
+    buyItems: [],
+    servings: 1,
+    slots: [
+      {
+        id: `slot-pot-${i}`,
+        slotId: 'dinner',
+        slotType: 'dinner',
+        label: 'Abendessen',
+        time: '18:30',
+        iconKey: 'utensils',
+        title: potatoRecipe.title,
+        prepTime: '25 Min.',
+        prepMinutes: 25,
+        servings: 1,
+        storeHint: 'Edeka',
+        estimatedCostEur: 0,
+        usedFromPantry: [],
+        buyItems: [],
+        whyGoodForSlot: 'Günstige Kartoffel-Verwertung',
+        steps: potatoRecipe.steps,
+        ingredientDetails: [{ name: 'Speisekartoffeln', amount: '175 g', status: 'fehlt', necessary: true }],
+      },
+    ],
+  }));
+
+  const refreshed = refreshMealPlanWithLiveData(
+    {
+      weekKey: '2026-W51',
+      weekSummary: 'Kartoffeltest',
+      estimatedTotalEur: 0,
+      detourRecommendation: '',
+      days: sixPotatoDays,
+      plannedShoppingList: [],
+    },
+    {
+      inventory: [],
+      offers: testOffers,
+      preferences: { ...base.preferences, servings: 1 },
+      todayIso: TODAY_ISO,
+    }
+  );
+
+  const potatoPlanItem = (refreshed.plannedShoppingList ?? []).find((p) =>
+    p.name.toLowerCase().includes('kartoffel')
+  );
+  assert.ok(potatoPlanItem, 'Expected potato planned shopping entry');
+  assert.equal(potatoPlanItem.quantity, 1);
+  assert.equal(potatoPlanItem.priceEur, 1.11);
+  assert.equal(potatoPlanItem.totalNeededLabel, '1.050 g');
+  assert.ok(potatoPlanItem.packCoverageNote?.includes('2,5 kg'));
+  assert.equal(potatoPlanItem.usages?.length, 6);
+
+  const sumPlanned =
+    Math.round((refreshed.plannedShoppingList ?? []).reduce((s, p) => s + p.priceEur, 0) * 100) / 100;
+  const sumDays =
+    Math.round(refreshed.days.reduce((s, d) => s + d.estimatedCostEur, 0) * 100) / 100;
+  assert.equal(sumPlanned, refreshed.estimatedTotalEur);
+  assert.equal(sumDays, refreshed.estimatedTotalEur);
+});
