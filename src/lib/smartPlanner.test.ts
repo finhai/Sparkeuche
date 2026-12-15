@@ -2109,6 +2109,231 @@ test('smartPlanner ignores open condiments and dry noodle boxes in urgent pantry
   assert.equal(allDaysHaveMeals, true);
 });
 
+test('recipe lookup and week planner never emit synthetic Vorrats-Retter titles or absurd compound substitutions', () => {
+  assert.equal(matchesWithSynonyms('Kartoffel', 'Pfanni Kartoffelpüree Das Komplette'), false);
+  assert.equal(matchesWithSynonyms('Kartoffeln', 'Pfanni Kartoffelpüree Das Komplette'), false);
+  assert.equal(matchesWithSynonyms('Rote Linsen', 'Sun Snacks Linsenchips'), false);
+  assert.equal(matchesWithSynonyms('Babyspinat', 'All Seasons Rahmspinat'), false);
+  assert.equal(matchesWithSynonyms('Spaghetti', 'Reispapier'), false);
+  assert.equal(matchesWithSynonyms('Spaghetti', 'Instant-Nudeln NISSIN'), false);
+  assert.equal(matchesWithSynonyms('Jasminreis', 'Reispapier'), false);
+  assert.equal(matchesWithSynonyms('Jasminreis', 'Müller Milchreis Natur'), false);
+  assert.equal(matchesWithSynonyms('Knoblauch', 'GUT&GÜNSTIG Zwiebeln'), false);
+
+  const pastaRecipe = RECIPE_CATALOG.find((r) => r.id === 'rec-tomaten-frischkaese-pasta');
+  const chiliPasta = RECIPE_CATALOG.find((r) => r.id === 'rec-erdnuss-nudeln');
+  const riceBowl = RECIPE_CATALOG.find((r) => r.id === 'rec-spiegelei-reis-express');
+  const lentilBolo = RECIPE_CATALOG.find((r) => r.id === 'rec-linsen-bolognese-vollkorn');
+  assert.ok(pastaRecipe && chiliPasta && riceBowl && lentilBolo);
+
+  const problematicInventory: InventoryItem[] = [
+    {
+      id: 'inv-puree',
+      name: 'Pfanni Kartoffelpüree Das Komplette',
+      quantity: 1,
+      amount: '300 g',
+      category: 'Trocken & Konserven',
+      shelfLifeDays: 180,
+      expiresAt: '2027-06-01',
+      status: 'Vorrat (haltbar)',
+      iconKey: 'potato',
+      photoVerified: true,
+      addedAt: TODAY_ISO,
+    },
+    {
+      id: 'inv-nissin',
+      name: 'Instant-Nudeln NISSIN',
+      quantity: 2,
+      amount: '100 g',
+      category: 'Trocken & Konserven',
+      shelfLifeDays: 180,
+      expiresAt: '2027-06-01',
+      status: 'Vorrat (haltbar)',
+      iconKey: 'pasta',
+      photoVerified: true,
+      addedAt: TODAY_ISO,
+    },
+    {
+      id: 'inv-reispapier',
+      name: 'Reispapier',
+      quantity: 1,
+      amount: '200 g',
+      category: 'Asia / Spezial',
+      shelfLifeDays: 180,
+      expiresAt: '2027-06-01',
+      status: 'Vorrat (haltbar)',
+      iconKey: 'rice',
+      photoVerified: true,
+      addedAt: TODAY_ISO,
+    },
+    {
+      id: 'inv-linsenchips',
+      name: 'Sun Snacks Linsenchips',
+      quantity: 1,
+      amount: '90 g',
+      category: 'Trocken & Konserven',
+      shelfLifeDays: 120,
+      expiresAt: '2027-04-01',
+      status: 'Vorrat (haltbar)',
+      iconKey: 'chips',
+      photoVerified: true,
+      addedAt: TODAY_ISO,
+    },
+    {
+      id: 'inv-rahmspinat',
+      name: 'All Seasons Rahmspinat',
+      quantity: 1,
+      amount: '450 g',
+      category: 'Tiefkühl',
+      shelfLifeDays: 120,
+      expiresAt: '2027-04-01',
+      status: 'Vorrat (haltbar)',
+      iconKey: 'spinach',
+      photoVerified: true,
+      addedAt: TODAY_ISO,
+    },
+    {
+      id: 'inv-zwiebeln',
+      name: 'GUT&GÜNSTIG Zwiebeln',
+      quantity: 1,
+      amount: '1 kg',
+      category: 'Frisch & Gemüse',
+      shelfLifeDays: 21,
+      expiresAt: '2027-01-05',
+      status: 'Bald (diese Woche)',
+      iconKey: 'onion',
+      photoVerified: true,
+      addedAt: TODAY_ISO,
+    },
+    {
+      id: 'inv-hafermilch',
+      name: 'Oatly Haferdrink Barista',
+      quantity: 1,
+      amount: '1 l',
+      category: 'Kühlung (Milch/Fleisch/Tofu)',
+      shelfLifeDays: 14,
+      expiresAt: '2026-12-28',
+      status: 'Bald (diese Woche)',
+      iconKey: 'milk',
+      photoVerified: true,
+      addedAt: TODAY_ISO,
+    },
+  ];
+
+  const initial = createInitialState();
+
+  const bowlAnalysis = analyzeRecipeIngredients(
+    riceBowl,
+    problematicInventory,
+    initial.offers,
+    initial.preferences,
+    TODAY_ISO
+  );
+  const subLabelsBowl = bowlAnalysis.details.map((i) => `${i.name}->${i.substituteWith ?? ''}`).join(' | ');
+  assert.ok(!/Instant-Nudeln/i.test(subLabelsBowl), `Jasminreis must not substitute with Instant-Nudeln: ${subLabelsBowl}`);
+  assert.ok(!/Reispapier/i.test(subLabelsBowl), `Must not substitute with Reispapier: ${subLabelsBowl}`);
+
+  const garlicTofu = RECIPE_CATALOG.find((r) => r.id === 'rec-lowcarb-tofu-pilz-spinat');
+  assert.ok(garlicTofu);
+  const garlicAnalysis = analyzeRecipeIngredients(
+    garlicTofu,
+    problematicInventory,
+    initial.offers,
+    initial.preferences,
+    TODAY_ISO
+  );
+  assert.ok(
+    !garlicAnalysis.details.some((d) => /knoblauch/i.test(d.name) && /zwiebel/i.test(d.substituteWith ?? '')),
+    `Knoblauch must not substitute with Zwiebeln: ${garlicAnalysis.details.map((d) => `${d.name}->${d.substituteWith ?? ''}`).join(' | ')}`
+  );
+
+  const boloAnalysis = analyzeRecipeIngredients(
+    lentilBolo,
+    problematicInventory,
+    initial.offers,
+    initial.preferences,
+    TODAY_ISO
+  );
+  const subLabelsBolo = boloAnalysis.details.map((i) => `${i.name}->${i.substituteWith ?? ''}`).join(' | ');
+  assert.ok(!/Linsenchips/i.test(subLabelsBolo), `Rote Linsen must not match Linsenchips: ${subLabelsBolo}`);
+  assert.ok(!/Reispapier/i.test(subLabelsBolo), `Spaghetti must not substitute with Reispapier: ${subLabelsBolo}`);
+  assert.ok(!/Instant-Nudeln/i.test(subLabelsBolo), `Spaghetti must not substitute with Instant-Nudeln: ${subLabelsBolo}`);
+  assert.ok(!/Haferdrink/i.test(subLabelsBolo), `Parmesan must not substitute with Haferdrink: ${subLabelsBolo}`);
+
+  const plan = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 14,
+    planBudgetEur: 10,
+    goals: {
+      prioritizePantry: true,
+      prioritizeOffersAndFavorites: true,
+      balanceDailyNutrients: true,
+      includeBatchLeftovers: true,
+      strictCheapOffersOnly: true,
+      tightBudgetMode: true,
+      focusBatchMode: false,
+    },
+    calendarDays: [],
+    inventory: [...problematicInventory, ...initial.inventory],
+    offers: initial.offers,
+    preferences: { ...initial.preferences, strictBudgetEnforcement: true },
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+
+  const syntheticPattern = /Vorrats-(?:Retter|Küche|Teller|Pfanne)/i;
+  for (let dIdx = 0; dIdx < plan.days.length; dIdx += 1) {
+    const day = plan.days[dIdx]!;
+    for (const slot of day.slots ?? []) {
+      assert.equal(
+        syntheticPattern.test(slot.title),
+        false,
+        `Synthetic imaginary dish found in plan: ${slot.title}`
+      );
+      if (slot.isBatchLeftover || /\(Batch-Rest/i.test(slot.title)) {
+        const cleanTitle = slot.title.replace(/\s*\((?:Batch-Rest|Rest(?:e)?)(?:\s+von\b[^)]*)?\)\s*$/i, '').trim().toLowerCase();
+        const prevMeals = [
+          ...(dIdx >= 1 ? plan.days[dIdx - 1]?.slots ?? [] : []),
+          ...(dIdx >= 2 ? plan.days[dIdx - 2]?.slots ?? [] : []),
+        ]
+          .filter((ps) => !ps.isBatchLeftover && ps.slotType !== 'breakfast')
+          .map((ps) => ps.title.trim().toLowerCase());
+        assert.ok(
+          prevMeals.includes(cleanTitle),
+          `Orphaned Batch-Rest "${slot.title}" on day ${dIdx + 1}; preceding cooked meals: ${prevMeals.join(', ')}`
+        );
+      }
+    }
+  }
+
+  for (const slotType of ['breakfast', 'lunch', 'dinner'] as const) {
+    const dayIndex = 0;
+    const slot = (plan.days[dayIndex]?.slots ?? []).find((s) => s.slotType === slotType);
+    assert.ok(slot, `Expected ${slotType} slot on day 0`);
+    const alts = getSlotRecipeAlternatives({
+      mealPlan: plan,
+      dayIndex,
+      slotEntryId: slot.id,
+      inventory: [...problematicInventory, ...initial.inventory],
+      offers: initial.offers,
+      preferences: initial.preferences,
+      excludedRules: [],
+      todayIso: TODAY_ISO,
+      limit: 20,
+    });
+    assert.ok(alts.length > 0, `Expected non-empty alternatives for ${slotType}`);
+    for (const alt of alts) {
+      assert.equal(
+        syntheticPattern.test(alt.recipe.title),
+        false,
+        `Synthetic imaginary recipe found in ${slotType} lookup: ${alt.recipe.title}`
+      );
+    }
+  }
+});
+
+
 
 
 

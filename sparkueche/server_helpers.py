@@ -998,6 +998,11 @@ def serialize_meal_plan_row(row: dict[str, Any] | None, *, week_key: str, today:
         "recipeOverrides",
         "stapleAdvisories",
         "generatedAt",
+        "reviewStatus",
+        "confirmedAt",
+        "skippedBuyKeys",
+        "mustIncludePantryIds",
+        "offerOverrides",
     ):
         if opt_key in structured and structured[opt_key] is not None:
             out[opt_key] = structured[opt_key]

@@ -1202,3 +1202,56 @@ def test_slot_source_url_sanitization_and_shelf_stable_open_items(tmp_path) -> N
     assert "Babyspinat" in joined_digest
     assert "Sojasauce" not in joined_digest
     assert "Spaghetti" not in joined_digest
+
+
+def test_planner_engine_ingredient_matching_and_plan_metadata_serialization() -> None:
+    from services.planner_engine import _food_text_matches, _match_offer_ingredient, _match_pantry_ingredient
+
+    assert not _food_text_matches("Kartoffeln", "Pfanni Kartoffelpüree Das Komplette")
+    assert not _food_text_matches("Rote Linsen", "Sun Snacks Linsenchips")
+    assert not _food_text_matches("Spinat", "All Seasons Rahmspinat")
+    assert not _food_text_matches("Spaghetti", "Reispapier")
+    assert not _food_text_matches("Spaghetti", "Instant-Nudeln NISSIN")
+    assert not _food_text_matches("Reis", "Reispapier")
+    assert not _food_text_matches("Lauch", "Knoblauch")
+    assert _food_text_matches("Pasta", "De Cecco Conchiglioni")
+    assert _food_text_matches("Spinat", "Frischer Babyspinat")
+
+    inv = [
+        {"id": 1, "name": "Reispapier", "quantity": 1, "status": "🟢 Vorrat (haltbar)"},
+        {"id": 2, "name": "Instant-Nudeln NISSIN", "quantity": 1, "status": "🟢 Vorrat (haltbar)"},
+        {"id": 3, "name": "Pfanni Kartoffelpüree", "quantity": 1, "status": "🟢 Vorrat (haltbar)"},
+    ]
+    assert _match_pantry_ingredient("Reis", inv) is None
+    assert _match_pantry_ingredient("Spaghetti", inv) is None
+    assert _match_pantry_ingredient("Kartoffeln", inv) is None
+    assert _match_offer_ingredient("Rote Linsen", [{"product": "Sun Snacks Linsenchips", "price": 0.99}]) is None
+
+    meta_plan = serialize_meal_plan_row(
+        {
+            "structured": {
+                "weekKey": "2026-W50",
+                "reviewStatus": "confirmed",
+                "confirmedAt": "2026-12-14T10:00:00Z",
+                "skippedBuyKeys": ["hafermilch"],
+                "mustIncludePantryIds": ["p-spinach"],
+                "offerOverrides": {"linsen": {"store": "Penny", "priceEur": 0.99}},
+                "days": [
+                    {
+                        "day": "Montag",
+                        "dateIso": "2026-12-14",
+                        "mealTitle": "Pasta",
+                        "slots": [],
+                    }
+                ],
+            }
+        },
+        week_key="2026-W50",
+        today=date(2026, 12, 14),
+    )
+    assert meta_plan["reviewStatus"] == "confirmed"
+    assert meta_plan["confirmedAt"] == "2026-12-14T10:00:00Z"
+    assert meta_plan["skippedBuyKeys"] == ["hafermilch"]
+    assert meta_plan["mustIncludePantryIds"] == ["p-spinach"]
+    assert meta_plan["offerOverrides"]["linsen"]["store"] == "Penny"
+

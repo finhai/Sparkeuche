@@ -496,6 +496,74 @@ _BUILTIN_PLAN_RECIPES: tuple[dict[str, Any], ...] = (
 )
 
 
+_PREPARED_CONVENIENCE_FOOD_RE = re.compile(
+    r"(?:^|[^a-z0-9äöüß])(?:terrine|5\s*minuten|minuten[-\s]?terrine|tütensuppe|fertiggericht|"
+    r"fertigmenü|mikrowellengericht|tiefkühlpizza|tk-pizza|pizza|flammkuchen|lasagne|ravioli|"
+    r"tortellini|tortelloni|brotaufstrich|aufstrich|kartoffelbrei|[a-zäöüß]*püree|maggi|knorr|"
+    r"nissin|cup\s*noodles|nudelsnack|bechersnack|instant[-\s]?nudeln?|instantnudeln?|yum\s*yum|"
+    r"buldak|ramyun|[a-zäöüß]*chips|cracker|keks|kekse|schokoriegel|pudding|dessert|milchreis|"
+    r"reispapier|reiswaffeln?|rahmspinat|cremespinat)(?=$|[^a-z0-9äöüß])",
+    re.IGNORECASE,
+)
+
+_INGREDIENT_VARIANTS_PY: dict[str, tuple[str, ...]] = {
+    "spaghetti": ("spaghetti", "pasta"),
+    "pasta": ("pasta", "spaghetti", "penne", "fusilli", "tagliatelle", "rigatoni", "conchiglioni", "farfalle"),
+    "nudeln": ("nudeln", "spaghetti", "pasta", "penne", "fusilli", "udon", "reisnudeln"),
+    "tomaten passiert": ("passierte tomaten", "passata"),
+    "kirschtomaten": ("kirschtomaten", "cherrytomaten", "strauchtomaten", "tomaten"),
+    "rote linsen": ("rote linsen", "linsen"),
+    "reis": ("reis", "jasminreis", "basmati", "basmatireis", "vollkornreis", "langkornreis"),
+    "kartoffeln": ("kartoffeln", "kartoffel", "speisekartoffeln", "drillinge"),
+    "karotten": ("karotten", "karotte", "möhren", "möhre"),
+    "zwiebeln": ("zwiebeln", "zwiebel", "gemüsezwiebeln"),
+    "frühlingszwiebeln": ("frühlingszwiebeln", "frühlingszwiebel", "lauchzwiebeln"),
+    "öl": ("speiseöl", "olivenöl", "rapsöl", "sonnenblumenöl", "pflanzenöl"),
+    "brot": ("brot", "fladenbrot", "vollkornbrot", "bauernbrot", "toastbrot", "ciabatta"),
+    "paprika": ("paprika", "spitzpaprika", "gemüsepaprika"),
+    "quark": ("quark", "speisequark", "magerquark", "skyr"),
+    "brühe": ("brühe", "gemüsebrühe", "hühnerbrühe", "gemüsefond"),
+    "spinat": ("spinat", "babyspinat", "blattspinat"),
+    "tofu": ("tofu", "räuchertofu", "seidentofu"),
+    "champignons": ("champignons", "champignon", "pilze"),
+    "salat": ("salat", "romana", "salatherzen", "rucola", "feldsalat"),
+}
+
+
+def _food_text_matches(needle_raw: str, candidate_raw: str) -> bool:
+    needle = re.sub(r"\(.*?\)", " ", needle_raw or "").strip().lower()
+    cand = (candidate_raw or "").strip().lower()
+    if not needle or not cand:
+        return False
+
+    if not _PREPARED_CONVENIENCE_FOOD_RE.search(needle) and _PREPARED_CONVENIENCE_FOOD_RE.search(cand):
+        return False
+    if re.search(r"\bmilch\b", needle) and "kokos" not in needle and "kokos" in cand:
+        return False
+    if re.search(r"\b(?:spaghetti|pasta|penne|fusilli|tagliatelle|rigatoni|conchiglioni)\b", needle) and re.search(
+        r"(?:instant[-\s]?nudel|instantnudel|ramyun|buldak|nissin|yum\s*yum|reisnudel|glasnudel)", cand
+    ):
+        return False
+    if re.search(r"\b(?:reis|jasminreis|basmati|vollkornreis)\b", needle) and re.search(
+        r"(?:reispapier|reiswaffel|milchreis|reisnudel|reisessig|reismilch|reisdrink)", cand
+    ):
+        return False
+    if "tomatenmark" in needle and "tomatenmark" not in cand:
+        return False
+    if ("passata" in needle or "passiert" in needle) and ("passata" not in cand and "passiert" not in cand):
+        return False
+
+    variants = _INGREDIENT_VARIANTS_PY.get(needle, (needle,))
+    for var in variants:
+        if " " in var:
+            if re.search(rf"(?<![a-zäöüß]){re.escape(var)}(?![a-zäöüß])", cand):
+                return True
+        else:
+            if re.search(rf"(?<![a-zäöüß]){re.escape(var)}(?:e|en|n|s)?(?![a-zäöüß])", cand):
+                return True
+    return False
+
+
 def _match_pantry_ingredient(ing_name: str, inv_items: list[dict[str, Any]]) -> dict[str, Any] | None:
     needle = ing_name.strip().lower()
     if not needle:
@@ -508,7 +576,7 @@ def _match_pantry_ingredient(ing_name: str, inv_items: list[dict[str, Any]]) -> 
         iname = str(item.get("name") or "").strip().lower()
         if not iname:
             continue
-        if needle in iname or iname in needle:
+        if _food_text_matches(needle, iname) or _food_text_matches(iname, needle):
             non_crit = is_shelf_stable_non_critical_item(
                 str(item.get("name") or ""),
                 category=str(item.get("category") or ""),
@@ -531,7 +599,7 @@ def _match_offer_ingredient(ing_name: str, food_offers: list[dict[str, Any]]) ->
     matches = [
         off
         for off in food_offers
-        if needle in str(off.get("product") or "").lower()
+        if _food_text_matches(needle, str(off.get("product") or ""))
     ]
     if not matches:
         return None

@@ -1074,7 +1074,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                       </p>
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 max-w-full">
                     <button
                       type="button"
                       onClick={() => {

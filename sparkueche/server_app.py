@@ -1161,6 +1161,9 @@ class MealPlanSaveBody(BaseModel):
     generatedAt: str | None = None
     reviewStatus: str | None = None
     confirmedAt: str | None = None
+    skippedBuyKeys: list[str] | None = None
+    mustIncludePantryIds: list[str] | None = None
+    offerOverrides: dict[str, Any] | None = None
 
 
 class ShoppingCreateBody(BaseModel):
