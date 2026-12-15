@@ -1,4 +1,5 @@
 import {
+  cleanOfferDisplayName,
   computeDiscountPercent,
   computeNormalizedUnitPrice,
   deriveOfferCategory,
@@ -123,8 +124,9 @@ export function extractJsonLdOffersFromHtml(
           : brandRaw && typeof brandRaw === 'object'
             ? decodeHtmlEntities(String((brandRaw as Record<string, unknown>).name || '')).trim()
             : '';
-      const product =
+      const rawCombined =
         brand && !rawName.toLowerCase().includes(brand.toLowerCase()) ? `${brand} ${rawName}` : rawName;
+      const product = cleanOfferDisplayName(rawCombined);
 
       const rawOffers = obj.offers;
       const offerObjs = Array.isArray(rawOffers)

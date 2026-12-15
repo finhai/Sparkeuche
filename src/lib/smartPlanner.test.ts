@@ -11,6 +11,7 @@ import {
   generateGuidedMealPlan,
   getSlotRecipeAlternatives,
   isLongLifeCondimentItem,
+  matchPlannedItemToShoppingList,
   matchesWithSynonyms,
   normalizeLegacyMealPlan,
   rankOfferCandidatesForIngredient,
@@ -54,6 +55,8 @@ import type {
   CalendarDayEntry,
   ExcludedRule,
   InventoryItem,
+  PlannedShoppingItem,
+  ShoppingItem,
   StapleRule,
   StorePlaceMeta,
   WeeklyOffer,
@@ -2645,6 +2648,131 @@ test('weekplanner defaults days and slots to household preferences.servings whil
     3
   );
   assert.equal(sanitizedForThree.days[0].servings, 3);
+});
+
+test('matchPlannedItemToShoppingList distinguishes exact matches from similar seed items', () => {
+  const seedList: ShoppingItem[] = [
+    { id: 's1', item: 'Bauernbrot', baseItem: 'Bauernbrot', store: 'Bäcker', checked: false },
+    { id: 's2', item: 'Speisekartoffeln 2,5 kg', baseItem: 'Speisekartoffeln', store: 'Aldi', checked: false },
+    { id: 's3', item: 'Brokkoli 500 g', baseItem: 'Brokkoli', store: 'Penny', checked: false },
+    { id: 's4', item: 'Räuchertofu Natur', baseItem: 'Räuchertofu', store: 'Rewe', checked: true },
+  ];
+
+  const toastEntry: PlannedShoppingItem = {
+    key: 'vollkornbrot',
+    name: 'Bauernbrot / Vollkornbrot',
+    productLabel: 'Golden Toast',
+    store: 'Edeka',
+    priceEur: 1.11,
+    isOffer: true,
+    usedInMeals: ['Mo 14.12. · Mittagessen'],
+  };
+  const toastMatch = matchPlannedItemToShoppingList(toastEntry, seedList, 'Golden Toast');
+  assert.equal(toastMatch.status, 'similar');
+  assert.equal(toastMatch.matchedItem?.id, 's1');
+
+  const drillingeEntry: PlannedShoppingItem = {
+    key: 'kartoffel',
+    name: 'Kartoffeln',
+    productLabel: 'Speisekartoffeln Drillinge',
+    store: 'Edeka',
+    priceEur: 2.22,
+    isOffer: true,
+    usedInMeals: ['Mi 16.12. · Abendessen'],
+  };
+  const drillingeMatch = matchPlannedItemToShoppingList(drillingeEntry, seedList, 'Speisekartoffeln Drillinge');
+  assert.equal(drillingeMatch.status, 'similar');
+  assert.equal(drillingeMatch.matchedItem?.id, 's2');
+
+  const brokkoliEntry: PlannedShoppingItem = {
+    key: 'brokkoli',
+    name: 'Brokkoli',
+    productLabel: 'Brokkoli',
+    store: 'Penny',
+    priceEur: 0.99,
+    isOffer: true,
+    usedInMeals: ['Mo 14.12. · Abendessen'],
+  };
+  const brokkoliMatch = matchPlannedItemToShoppingList(brokkoliEntry, seedList, 'Brokkoli');
+  assert.equal(brokkoliMatch.status, 'exact');
+
+  // Checked items on shopping list do not block adding again
+  const tofuEntry: PlannedShoppingItem = {
+    key: 'tofu',
+    name: 'Räuchertofu / Naturtofu',
+    productLabel: 'Räuchertofu Natur',
+    store: 'Rewe',
+    priceEur: 1.49,
+    isOffer: false,
+    usedInMeals: ['Di 15.12. · Abendessen'],
+  };
+  assert.equal(matchPlannedItemToShoppingList(tofuEntry, seedList, 'Räuchertofu Natur').status, 'none');
+
+  // Items explicitly added with a Wochenplan note match exactly via product/base
+  const notedList: ShoppingItem[] = [
+    ...seedList,
+    {
+      id: 's5',
+      item: 'Golden Toast',
+      baseItem: 'Golden Toast',
+      store: 'Edeka',
+      checked: false,
+      note: 'Wochenplan (Mo 14.12. · Mittagessen)',
+    },
+  ];
+  assert.equal(matchPlannedItemToShoppingList(toastEntry, notedList, 'Golden Toast').status, 'exact');
+});
+
+test('plannedShoppingList records dated usages, recipe titles, scaled amounts, and pantryAvailableAmount across 14 days', () => {
+  const initial = createInitialState();
+  const plan14 = generateGuidedMealPlan({
+    startDateIso: '2026-12-14',
+    planDaysCount: 14,
+    planBudgetEur: 60,
+    calendarDays: [],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: { ...initial.preferences, servings: 2 },
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+
+  // Check slot ingredient details include pantryAvailableAmount for Vorrat items
+  const allSlots = plan14.days.flatMap((d) => d.slots ?? []);
+  const vorratDetails = allSlots
+    .flatMap((s) => s.ingredientDetails ?? [])
+    .filter((det) => det.status === 'vorrat');
+  assert.ok(vorratDetails.length > 0);
+  assert.ok(vorratDetails.some((det) => Boolean(det.pantryAvailableAmount)));
+
+  // Planned shopping items record distinct dated usages (Mo 14.12., Mo 21.12., etc.), recipe titles & amounts
+  const planned = plan14.plannedShoppingList ?? [];
+  assert.ok(planned.length > 0);
+  for (const item of planned) {
+    assert.ok((item.usages?.length ?? 0) >= 1, `Expected usages for ${item.name}`);
+    for (const u of item.usages ?? []) {
+      assert.match(u.dayLabel, /^(Mo|Di|Mi|Do|Fr|Sa|So) \d{2}\.\d{2}\.$/);
+      assert.ok(u.recipeTitle.length > 2);
+      assert.equal(u.servings, 2);
+    }
+  }
+
+  // Increasing day 0 servings updates usage.servings and scaled amounts cleanly
+  const updated = updateDayServingsAndRecalculate({
+    mealPlan: plan14,
+    dayIndex: 0,
+    servings: 4,
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: { ...initial.preferences, servings: 2 },
+    excludedRules: [],
+    todayIso: TODAY_ISO,
+  });
+  const day0Usages = (updated.plannedShoppingList ?? [])
+    .flatMap((item) => item.usages ?? [])
+    .filter((u) => u.dateIso === '2026-12-14');
+  assert.ok(day0Usages.every((u) => u.servings === 4));
 });
 
 

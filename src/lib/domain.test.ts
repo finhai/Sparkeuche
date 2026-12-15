@@ -9,6 +9,7 @@ import {
   calculateBudgetPacing,
   calculateShoppingCostSummary,
   clearDeviceCaches,
+  cleanOfferDisplayName,
   compactStateForDeviceCache,
   computeDiscountPercent,
   computeNormalizedUnitPrice,
@@ -1665,6 +1666,14 @@ test('condiments and open dry noodle boxes are never classified as critical/urge
     todayIso
   );
   assert.deepEqual(alertSummary.criticalNames, ['Frische Tortellini']);
+});
+
+test('cleanOfferDisplayName collapses duplicated brand and product tokens case-insensitively', () => {
+  assert.equal(cleanOfferDisplayName('Golden Toast Toast'), 'Golden Toast');
+  assert.equal(cleanOfferDisplayName('Nur Nur Natur Bio-Karotten'), 'Nur Natur Bio-Karotten');
+  assert.equal(cleanOfferDisplayName('Alnatura alnatura Haferflocken'), 'Alnatura Haferflocken');
+  assert.equal(cleanOfferDisplayName('Edeka Gut & Günstig Gut & Günstig Speisequark'), 'Edeka Gut & Günstig Speisequark');
+  assert.equal(cleanOfferDisplayName('Speisekartoffeln Drillinge'), 'Speisekartoffeln Drillinge');
 });
 
 

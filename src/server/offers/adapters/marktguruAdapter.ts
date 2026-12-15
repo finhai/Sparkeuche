@@ -1,4 +1,5 @@
 import {
+  cleanOfferDisplayName,
   computeDiscountPercent,
   computeNormalizedUnitPrice,
   deriveOfferCategory,
@@ -290,8 +291,9 @@ export function normalizeMarktguruOffer(
   const baseTitle = prodName || desc;
   if (!baseTitle) return null;
 
-  const product =
+  const rawCombined =
     brand && !baseTitle.toLowerCase().includes(brand.toLowerCase()) ? `${brand} ${baseTitle}` : baseTitle;
+  const product = cleanOfferDisplayName(rawCombined);
   const price = parsePriceNumber(raw.price);
   if (price <= 0) return null;
 

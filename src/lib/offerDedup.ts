@@ -67,6 +67,29 @@ const CANONICAL_FILLER_WORDS = new Set([
 const CANONICAL_OFFER_NAME_CACHE = new Map<string, string>();
 const OFFER_RANGE_CACHE = new Map<string, OfferComparableRange | null>();
 
+export function cleanOfferDisplayName(product: string): string {
+  const tokens = (product || '').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+  if (tokens.length <= 1) return tokens.join(' ');
+  for (let n = 3; n >= 1; n -= 1) {
+    let i = 0;
+    while (i + 2 * n <= tokens.length) {
+      let match = true;
+      for (let k = 0; k < n; k += 1) {
+        if (tokens[i + k].toLowerCase() !== tokens[i + n + k].toLowerCase()) {
+          match = false;
+          break;
+        }
+      }
+      if (match) {
+        tokens.splice(i + n, n);
+      } else {
+        i += 1;
+      }
+    }
+  }
+  return tokens.join(' ');
+}
+
 export function normalizeCanonicalOfferName(product: string): string {
   const rawKey = product || '';
   const cached = CANONICAL_OFFER_NAME_CACHE.get(rawKey);

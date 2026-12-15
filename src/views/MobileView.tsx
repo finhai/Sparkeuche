@@ -122,6 +122,7 @@ import {
   measureDeviceStorageKb,
   calculateBudgetPacing,
   calculateShoppingCostSummary,
+  cleanOfferDisplayName,
   computeDiscountPercent,
   computeExpiresAt,
   computeNormalizedUnitPrice,
@@ -185,6 +186,7 @@ import {
   evaluatePlanStapleAdvisories,
   findUnscheduledUrgentPantryItems,
   getSlotRecipeAlternatives,
+  matchPlannedItemToShoppingList,
   matchesWithSynonyms,
   rankAllOfferCandidatesForIngredient,
 } from '../lib/smartPlanner';
@@ -1126,6 +1128,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   >({});
   const [mobileOpenOtherKey, setMobileOpenOtherKey] = useState<string | null>(null);
   const [mobileOfferPickerKey, setMobileOfferPickerKey] = useState<string | null>(null);
+  const [mobileExpandedUsageKeys, setMobileExpandedUsageKeys] = useState<Record<string, boolean>>({});
+  const [mobileExpandedSlotIngKeys, setMobileExpandedSlotIngKeys] = useState<Record<string, boolean>>({});
   const [showMobileStapleAdd, setShowMobileStapleAdd] = useState(false);
   const [mobileStapleDraft, setMobileStapleDraft] = useState('');
   const [mobileQuickDayDate, setMobileQuickDayDate] = useState<string | null>(null);
@@ -4002,14 +4006,11 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       const plannedItems = mealPlan.plannedShoppingList ?? [];
                       const skippedKeys = mealPlan.skippedBuyKeys ?? [];
                       const fallbackStore = storeOptions[0] ?? 'Beliebig';
-                      const isMobileListed = (name: string, productLabel?: string) =>
-                        shoppingList.some(
-                          (s) =>
-                            !s.checked &&
-                            (matchesWithSynonyms(name, s.item) ||
-                              matchesWithSynonyms(name, s.baseItem) ||
-                              (productLabel ? matchesWithSynonyms(productLabel, s.item) : false))
-                        );
+                      const notExactlyListedCount = plannedItems.filter((entry) => {
+                        const ov = mobileStagedOfferOverrides[entry.key];
+                        const eff = cleanOfferDisplayName(ov?.productLabel || entry.productLabel || entry.name);
+                        return matchPlannedItemToShoppingList(entry, shoppingList, eff).status !== 'exact';
+                      }).length;
                       const isMobileFav = (name: string) =>
                         (preferences?.preferredFoods ?? []).some((f) => matchesWithSynonyms(f, name)) ||
                         stapleRules.some((r) => r.liked && matchesWithSynonyms(r.name, name));
@@ -4052,8 +4053,13 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                             const item = plannedItems.find((i) => i.key === key);
                             if (!item) continue;
                             if (act === 'add' && onAddShoppingItem) {
-                              onAddShoppingItem(item.productLabel || item.name, item.store || fallbackStore, {
+                              const cleanedProd = cleanOfferDisplayName(item.productLabel || item.name);
+                              if (matchPlannedItemToShoppingList(item, shoppingList, cleanedProd).status === 'exact') {
+                                continue;
+                              }
+                              onAddShoppingItem(cleanedProd, item.store || fallbackStore, {
                                 offerStore: item.isOffer ? item.store : undefined,
+                                offerProduct: item.productLabel ? cleanedProd : undefined,
                                 offerPrice: item.priceEur,
                                 note: `Wochenplan (${item.usedInMeals.join(', ')})`,
                               });
@@ -4078,14 +4084,19 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
 
                       return (
                         <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3 space-y-2.5 text-xs">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-start justify-between gap-2">
                             <div className="min-w-0">
-                              <span className="font-semibold text-[#F5EFF3]">
-                                Plan-Einkaufsliste ({plannedItems.length})
-                              </span>
-                              <span className="ml-2 text-[#6EC494] font-semibold tabular-nums">
-                                {formatEur(mealPlan.estimatedTotalEur)}
-                              </span>
+                              <div>
+                                <span className="font-semibold text-[#F5EFF3]">
+                                  Einkaufsvorschau ({plannedItems.length})
+                                </span>
+                                <span className="ml-2 text-[#6EC494] font-semibold tabular-nums">
+                                  {formatEur(mealPlan.estimatedTotalEur)}
+                                </span>
+                              </div>
+                              <p className="text-[10px] text-[#A896A3] mt-0.5">
+                                Nur fehlende Zutaten. Erst per „+ Liste“ oder „+ Alle“ in deiner Einkaufsliste.
+                              </p>
                             </div>
                             {onAddShoppingItem && plannedItems.length > 0 && (
                               <button
@@ -4103,13 +4114,20 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                       continue;
                                     }
                                     const ov = mobileStagedOfferOverrides[entry.key];
+                                    const targetProd = cleanOfferDisplayName(
+                                      ov?.productLabel || entry.productLabel || entry.name
+                                    );
+                                    if (matchPlannedItemToShoppingList(entry, shoppingList, targetProd).status === 'exact') {
+                                      continue;
+                                    }
                                     onAddShoppingItem(
-                                      ov?.productLabel || entry.productLabel || entry.name,
+                                      targetProd,
                                       ov?.store || entry.store || fallbackStore,
                                       {
                                         offerStore: (ov ? ov.isOffer : entry.isOffer)
                                           ? ov?.store || entry.store
                                           : undefined,
+                                        offerProduct: ov?.productLabel || entry.productLabel ? targetProd : undefined,
                                         offerPrice: ov?.priceEur ?? entry.priceEur,
                                         note: `Wochenplan (${entry.usedInMeals.join(', ')})`,
                                       }
@@ -4118,12 +4136,17 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                   }
                                   setFeedback({
                                     tone: 'ok',
-                                    text: `${addedCount} Artikel auf Einkaufsliste übernommen.`,
+                                    text:
+                                      addedCount > 0
+                                        ? `${addedCount} Artikel auf Einkaufsliste übernommen.`
+                                        : 'Alle geplanten Artikel stehen bereits auf der Einkaufsliste.',
                                   });
                                 }}
-                                className="min-h-[30px] px-2.5 rounded-lg bg-[#241B28] border border-[#6EC494]/40 text-[11px] font-semibold text-[#6EC494]"
+                                className="min-h-[30px] px-2.5 rounded-lg bg-[#241B28] border border-[#6EC494]/40 text-[11px] font-semibold text-[#6EC494] shrink-0"
                               >
-                                + Alle übernehmen
+                                {notExactlyListedCount === 0
+                                  ? 'Alle auf Liste ✓'
+                                  : `+ Alle (${notExactlyListedCount})`}
                               </button>
                             )}
                           </div>
@@ -4171,13 +4194,22 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                           ) : (
                             <ul className="divide-y divide-[#F5EFF3]/[0.07] border-t border-[#F5EFF3]/[0.08] text-[11px] tabular-nums">
                               {plannedItems.map((entry) => {
-                                const alreadyListed = isMobileListed(entry.name, entry.productLabel);
                                 const stagedAct = mobileStagedPlanActions[entry.key];
                                 const activeOv = mobileStagedOfferOverrides[entry.key];
-                                const effProduct = activeOv?.productLabel || entry.productLabel || entry.name;
+                                const effProduct = cleanOfferDisplayName(
+                                  activeOv?.productLabel || entry.productLabel || entry.name
+                                );
                                 const effStore = activeOv?.store || entry.store;
                                 const effPrice = activeOv?.priceEur ?? entry.priceEur;
                                 const effIsOffer = activeOv ? activeOv.isOffer : entry.isOffer;
+                                const listMatch = matchPlannedItemToShoppingList(entry, shoppingList, effProduct);
+                                const isExactListed = listMatch.status === 'exact';
+                                const similarMatchItem = listMatch.status === 'similar' ? listMatch.matchedItem : undefined;
+                                const qty = entry.quantity ?? 1;
+                                const usages = entry.usages ?? [];
+                                const isUsagesExpanded = Boolean(mobileExpandedUsageKeys[entry.key]);
+                                const visibleUsages = isUsagesExpanded ? usages : usages.slice(0, 2);
+                                const hiddenUsageCount = usages.length > 2 ? usages.length - 2 : 0;
                                 const baseFav = isMobileFav(entry.name);
                                 const effFav = mobileStagedFavorites[entry.key] ? !baseFav : baseFav;
                                 const isOtherOpen = mobileOpenOtherKey === entry.key;
@@ -4194,9 +4226,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                   : [];
 
                                 return (
-                                  <li key={entry.key} className="py-2 space-y-1.5">
+                                  <li key={entry.key} className="py-2.5 space-y-1.5">
                                     <div className="flex items-start justify-between gap-2">
-                                      <div className="min-w-0">
+                                      <div className="min-w-0 flex-1">
                                         <p
                                           className={`font-medium ${
                                             stagedAct === 'exclude_always' || stagedAct === 'snooze'
@@ -4206,34 +4238,98 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                 : 'text-[#F5EFF3]'
                                           }`}
                                         >
-                                          {(entry.quantity ?? 1) > 1 ? `${entry.quantity}× ` : ''}
+                                          {qty > 1 ? `${qty}× ` : ''}
                                           {effProduct}{' '}
-                                          <span className="text-[#A896A3]">({effStore})</span>
+                                          {entry.offerUnit && !activeOv && (
+                                            <span className="text-[#CFC1CB] font-normal">({entry.offerUnit}) </span>
+                                          )}
+                                          <span className="text-[#A896A3]">· {effStore}</span>
                                           {effIsOffer && (
                                             <span className="ml-1 text-[#6EC494]">· Angebot</span>
                                           )}
                                         </p>
-                                        <p className="text-[10px] text-[#A896A3] truncate">
-                                          für {entry.usedInMeals.join(', ')}
-                                        </p>
+                                        {similarMatchItem && stagedAct !== 'add' && !isExactListed && (
+                                          <p className="text-[10px] text-[#E4B45C]">
+                                            Ähnlich auf Liste: „{similarMatchItem.item}“
+                                          </p>
+                                        )}
+                                        {usages.length > 0 ? (
+                                          <div className="mt-1 pl-2 border-l border-[#F5EFF3]/12 space-y-0.5">
+                                            {(qty > 1 || usages.length > 1) && (
+                                              <p className="text-[10px] text-[#A896A3]">
+                                                {usages.length}× eingeplant
+                                                {qty > 1 && entry.estimatedPackUses
+                                                  ? ` (${qty}× Kauf · ca. ${entry.estimatedPackUses}×/Pack.)`
+                                                  : qty === 1 && usages.length > 1
+                                                    ? ' (1× Kauf reicht)'
+                                                    : ''}
+                                                :
+                                              </p>
+                                            )}
+                                            {visibleUsages.map((u, uIdx) => (
+                                              <p
+                                                key={`${entry.key}-mu-${u.dateIso}-${uIdx}`}
+                                                className="text-[10px] text-[#CFC1CB] leading-snug"
+                                              >
+                                                <span className="text-[#DE6B9C] font-medium">{u.dayLabel}</span>{' '}
+                                                <span className="text-[#A896A3]">({u.servings} P.)</span>{' '}
+                                                <span className="text-[#F5EFF3]">{u.recipeTitle}</span>
+                                                {u.amount && (
+                                                  <span className="text-[#6EC494] font-semibold"> ({u.amount})</span>
+                                                )}
+                                                {u.reusedPack && (
+                                                  <span className="text-[#7DD3FC]"> · gleiche Pack.</span>
+                                                )}
+                                              </p>
+                                            ))}
+                                            {hiddenUsageCount > 0 && (
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  setMobileExpandedUsageKeys((prev) => ({
+                                                    ...prev,
+                                                    [entry.key]: !prev[entry.key],
+                                                  }))
+                                                }
+                                                className="text-[10px] text-[#DE6B9C] hover:underline"
+                                              >
+                                                {isUsagesExpanded
+                                                  ? 'Weniger anzeigen'
+                                                  : `+ ${hiddenUsageCount} weitere Rezepte`}
+                                              </button>
+                                            )}
+                                          </div>
+                                        ) : (
+                                          <p className="text-[10px] text-[#A896A3] truncate">
+                                            für {entry.usedInMeals.join(', ')}
+                                          </p>
+                                        )}
                                       </div>
-                                      <span className="text-[#F5EFF3] font-semibold shrink-0">
-                                        {stagedAct === 'skip_once' || stagedAct === 'have'
-                                          ? '0,00 €'
-                                          : formatEur(effPrice)}
-                                      </span>
+                                      <div className="text-right shrink-0">
+                                        <span className="text-[#F5EFF3] font-semibold block">
+                                          {stagedAct === 'skip_once' || stagedAct === 'have'
+                                            ? '0,00 €'
+                                            : formatEur(effPrice)}
+                                        </span>
+                                        {qty > 1 && stagedAct !== 'skip_once' && stagedAct !== 'have' && (
+                                          <span className="text-[9px] text-[#A896A3] block">
+                                            je {formatEur(effPrice / qty)}
+                                          </span>
+                                        )}
+                                      </div>
                                     </div>
 
                                     <div className="flex flex-wrap items-center gap-1">
                                       <button
                                         type="button"
-                                        disabled={alreadyListed && !stagedAct}
+                                        disabled={isExactListed && stagedAct !== 'add'}
                                         onClick={() => {
                                           if (onApplyPlannedShoppingUpdates) {
                                             toggleMobileRowAction(entry.key, 'add');
                                           } else if (onAddShoppingItem) {
                                             onAddShoppingItem(effProduct, effStore || fallbackStore, {
                                               offerStore: effIsOffer ? effStore : undefined,
+                                              offerProduct: activeOv?.productLabel || entry.productLabel ? effProduct : undefined,
                                               offerPrice: effPrice,
                                               note: `Wochenplan (${entry.usedInMeals.join(', ')})`,
                                             });
@@ -4242,14 +4338,14 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                         className={`min-h-[26px] px-2 rounded border text-[10px] font-medium ${
                                           stagedAct === 'add'
                                             ? 'bg-[#6EC494]/20 border-[#6EC494]/60 text-[#6EC494]'
-                                            : alreadyListed
+                                            : isExactListed
                                               ? 'bg-[#18121B] border-[#6EC494]/35 text-[#6EC494]'
                                               : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
                                         }`}
                                       >
                                         {stagedAct === 'add'
                                           ? 'Für Liste ✓'
-                                          : alreadyListed
+                                          : isExactListed
                                             ? 'Auf Liste ✓'
                                             : '+ Liste'}
                                       </button>
@@ -4398,27 +4494,30 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                           </p>
                                         ) : (
                                           <div className="flex flex-wrap gap-1">
-                                            {rankedCandidates.map((cand) => (
-                                              <button
-                                                key={cand.offer.id}
-                                                type="button"
-                                                onClick={() => {
-                                                  setMobileStagedOfferOverrides((prev) => ({
-                                                    ...prev,
-                                                    [entry.key]: {
-                                                      store: cand.offer.store,
-                                                      productLabel: cand.offer.product,
-                                                      priceEur: cand.offer.price,
-                                                      isOffer: true,
-                                                    },
-                                                  }));
-                                                  setMobileOfferPickerKey(null);
-                                                }}
-                                                className="px-2 py-1 rounded border border-[#F5EFF3]/12 bg-[#1D1620] text-[10px] text-[#CFC1CB]"
-                                              >
-                                                {cand.offer.product} · {cand.offer.store} ({formatEur(cand.offer.price)})
-                                              </button>
-                                            ))}
+                                            {rankedCandidates.map((cand) => {
+                                              const cleanedCandProd = cleanOfferDisplayName(cand.offer.product);
+                                              return (
+                                                <button
+                                                  key={cand.offer.id}
+                                                  type="button"
+                                                  onClick={() => {
+                                                    setMobileStagedOfferOverrides((prev) => ({
+                                                      ...prev,
+                                                      [entry.key]: {
+                                                        store: cand.offer.store,
+                                                        productLabel: cleanedCandProd,
+                                                        priceEur: cand.offer.price,
+                                                        isOffer: true,
+                                                      },
+                                                    }));
+                                                    setMobileOfferPickerKey(null);
+                                                  }}
+                                                  className="px-2 py-1 rounded border border-[#F5EFF3]/12 bg-[#1D1620] text-[10px] text-[#CFC1CB]"
+                                                >
+                                                  {cleanedCandProd} · {cand.offer.store} ({formatEur(cand.offer.price)})
+                                                </button>
+                                              );
+                                            })}
                                           </div>
                                         )}
                                       </div>
@@ -5045,9 +5144,22 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                 {d.slots && d.slots.length > 0 ? (
                                   <div className="space-y-1.5">
                                     {d.slots.map((slot) => {
-                                      const subs = (slot.ingredientDetails ?? [])
-                                        .filter((det) => det.status === 'ersetzt' && det.substituteWith)
-                                        .map((det) => `${det.substituteWith} statt ${det.name}`);
+                                      const slotDetails = slot.ingredientDetails ?? [];
+                                      const necessaryDetails = slotDetails.filter((det) => det.necessary);
+                                      const readyFromPantryCount = necessaryDetails.filter(
+                                        (det) => det.status === 'vorrat' || det.status === 'ersetzt'
+                                      ).length;
+                                      const inWeekPlanBuyCount = necessaryDetails.filter(
+                                        (det) => det.status === 'kaufen' && det.alreadyInWeekShopping
+                                      ).length;
+                                      const missingBuyCount = necessaryDetails.filter(
+                                        (det) => det.status === 'kaufen' && !det.alreadyInWeekShopping
+                                      ).length;
+                                      const allReadyInPantry =
+                                        necessaryDetails.length > 0 && readyFromPantryCount === necessaryDetails.length;
+                                      const slotIngKey = `${d.dateIso}-${slot.id}`;
+                                      const slotIngOpen = Boolean(mobileExpandedSlotIngKeys[slotIngKey]);
+                                      const targetSrv = effectiveServings || slot.servings || defaultServings;
                                       const pickerOpen =
                                         mobileSlotPicker?.dayIndex === origIdx && mobileSlotPicker?.slotId === slot.id;
                                       const slotAlts =
@@ -5076,10 +5188,25 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                             <div className="flex items-center gap-2 min-w-0">
                                               <MealSlotIconBadge iconKey={slot.iconKey} size="sm" />
                                               <div className="min-w-0">
-                                                <p className="text-[10px] text-[#A896A3]">
-                                                  {slot.label} · {slot.time} · {slot.prepMinutes} Min.
+                                                <p className="text-[10px] text-[#A896A3] tabular-nums">
+                                                  {slot.label} · {slot.time} · {slot.prepMinutes} Min. · für {targetSrv} P.
                                                 </p>
                                                 <p className="text-xs font-semibold text-[#F5EFF3] truncate">{slot.title}</p>
+                                                {necessaryDetails.length > 0 && (
+                                                  <p
+                                                    className={`text-[10px] font-medium tabular-nums ${
+                                                      allReadyInPantry ? 'text-[#6EC494]' : 'text-[#CFC1CB]'
+                                                    }`}
+                                                  >
+                                                    {allReadyInPantry
+                                                      ? `✓ Alle ${necessaryDetails.length} Zutaten im Vorrat`
+                                                      : `${readyFromPantryCount}/${necessaryDetails.length} im Vorrat${
+                                                          inWeekPlanBuyCount > 0
+                                                            ? ` · ${inWeekPlanBuyCount} im Plan-Einkauf`
+                                                            : ''
+                                                        }${missingBuyCount > 0 ? ` · ${missingBuyCount} einkaufen` : ''}`}
+                                                  </p>
+                                                )}
                                               </div>
                                             </div>
                                             {(onToggleSlotForDay || onRemoveSlotFromDay) && (
@@ -5103,11 +5230,77 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                           {slot.whyGoodForSlot && (
                                             <p className="text-[11px] text-[#CFC1CB] leading-snug">{slot.whyGoodForSlot}</p>
                                           )}
-                                          {subs.length > 0 && (
-                                            <p className="text-[10px] text-[#6EC494]">
-                                              Ersetzt: {subs.join('; ')}
-                                            </p>
+
+                                          {slotDetails.length > 0 && (
+                                            <div className="space-y-1">
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  setMobileExpandedSlotIngKeys((prev) => ({
+                                                    ...prev,
+                                                    [slotIngKey]: !prev[slotIngKey],
+                                                  }))
+                                                }
+                                                className="text-[11px] text-[#DE6B9C] font-medium inline-flex items-center gap-1"
+                                              >
+                                                <ChevronDown
+                                                  className={`w-3 h-3 transition-transform ${slotIngOpen ? 'rotate-180' : ''}`}
+                                                />
+                                                <span>
+                                                  {slotIngOpen
+                                                    ? 'Zutaten & Mengen ausblenden'
+                                                    : `Zutaten & Mengen prüfen (${slotDetails.length})`}
+                                                </span>
+                                              </button>
+                                              {slotIngOpen && (
+                                                <div className="rounded-md bg-[#161119] border border-[#F5EFF3]/[0.07] divide-y divide-[#F5EFF3]/[0.06] text-[10px] tabular-nums">
+                                                  {slotDetails.map((det, detIdx) => {
+                                                    const stTone = det.alreadyInWeekShopping
+                                                      ? 'text-[#7DD3FC]'
+                                                      : det.status === 'vorrat'
+                                                        ? 'text-[#6EC494]'
+                                                        : det.status === 'ersetzt'
+                                                          ? 'text-[#E4B45C]'
+                                                          : det.status === 'optional'
+                                                            ? 'text-[#A896A3]'
+                                                            : 'text-[#F092BA]';
+                                                    const stLabel = det.alreadyInWeekShopping
+                                                      ? det.substituteNote || 'Im Plan-Einkauf'
+                                                      : det.status === 'vorrat'
+                                                        ? det.pantryAvailableAmount
+                                                          ? `✓ Vorrat (da: ${det.pantryAvailableAmount})`
+                                                          : det.substituteNote || '✓ Vorrat'
+                                                        : det.status === 'ersetzt'
+                                                          ? `⇄ ${det.substituteWith}${
+                                                              det.pantryAvailableAmount ? ` (${det.pantryAvailableAmount})` : ''
+                                                            }`
+                                                          : det.status === 'optional'
+                                                            ? '○ Optional'
+                                                            : det.offerMatch
+                                                              ? `${det.offerMatch.store} ${formatEur(det.offerMatch.price)}`
+                                                              : 'Einkauf nötig';
+                                                    return (
+                                                      <div
+                                                        key={`mob-ing-${slotIngKey}-${detIdx}`}
+                                                        className="px-2 py-1 flex items-center justify-between gap-2"
+                                                      >
+                                                        <span className="text-[#F5EFF3] truncate">
+                                                          {det.name}
+                                                          {det.amount && (
+                                                            <span className="text-[#CFC1CB] ml-1.5">{det.amount}</span>
+                                                          )}
+                                                        </span>
+                                                        <span className={`font-medium shrink-0 ${stTone}`}>
+                                                          {stLabel}
+                                                        </span>
+                                                      </div>
+                                                    );
+                                                  })}
+                                                </div>
+                                              )}
+                                            </div>
                                           )}
+
                                           <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                                             {onReplaceSlotRecipe && (
                                               <button
@@ -5170,16 +5363,15 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                 <button
                                                   type="button"
                                                   onClick={() => {
-                                                    const srv = effectiveServings || slot.servings || defaultServings;
-                                                    onMarkSlotCooked(slot, srv);
+                                                    onMarkSlotCooked(slot, targetSrv);
                                                     setFeedback({
                                                       tone: 'ok',
-                                                      text: `„${slot.title}“ (${srv} P.) aus Vorrat abgebucht.`,
+                                                      text: `„${slot.title}“ (${targetSrv} P.) aus Vorrat abgebucht.`,
                                                     });
                                                   }}
                                                   className="min-h-[30px] px-2 rounded-md bg-[#1D1620] border border-[#6EC494]/40 text-[10px] font-medium text-[#6EC494] ml-auto tabular-nums whitespace-nowrap"
                                                 >
-                                                  Gekocht ({effectiveServings || slot.servings || defaultServings} P.)
+                                                  Gekocht ({targetSrv} P.)
                                                 </button>
                                               )}
                                           </div>

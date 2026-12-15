@@ -47,6 +47,7 @@ import {
 } from './categories';
 import {
   areOfferSizesCompatible,
+  cleanOfferDisplayName,
   deduplicateOffersCanonical,
   deduplicateOffersCheapestAcrossStores,
   normalizeCanonicalOfferName,
@@ -63,6 +64,7 @@ import {
 export {
   areOfferSizesCompatible,
   classifyOfferWithConfidence,
+  cleanOfferDisplayName,
   deduplicateOffersCanonical,
   deduplicateOffersCheapestAcrossStores,
   deriveOfferCategory,

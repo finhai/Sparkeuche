@@ -1,4 +1,5 @@
 import {
+  cleanOfferDisplayName,
   computeDiscountPercent,
   computeNormalizedUnitPrice,
   deriveOfferCategory,
@@ -417,8 +418,9 @@ export function parseKaufdaOfferNode(
     const rawName = decodeHtmlEntities(String(prod.name || '')).replace(/\s+/g, ' ').trim();
     if (rawName.length < 2) continue;
     const brandName = decodeHtmlEntities(String(prod.brandName || '')).trim();
-    const product =
+    const rawCombined =
       brandName && !rawName.toLowerCase().includes(brandName.toLowerCase()) ? `${brandName} ${rawName}` : rawName;
+    const product = cleanOfferDisplayName(rawCombined);
 
     const matchedSales =
       salesDeals.find((d) => String(d.description || '').toLowerCase().includes(rawName.toLowerCase())) ||

@@ -44,6 +44,7 @@ import {
 } from './lib/deviceSync';
 import { auth, googleProvider } from './lib/firebase';
 import {
+  cleanOfferDisplayName,
   DEFAULT_EQUIPMENT,
   DEFAULT_OFFER_EXCLUSIONS,
   STORE_CATALOG,
@@ -85,6 +86,7 @@ import {
   findUnscheduledUrgentPantryItems,
   generateGuidedMealPlan,
   getStorePlaceMeta,
+  matchPlannedItemToShoppingList,
   matchesWithSynonyms,
   normalizeLegacyMealPlan,
   recomputeDayFromSlots,
@@ -4152,7 +4154,7 @@ export default function App() {
         )
       : prev.calendarDays;
 
-    const existingNames = new Set(prev.shoppingList.map((s) => s.item.trim().toLowerCase()));
+    const addedKeys = new Set<string>();
     const toAdd: Array<{
       item: string;
       store: string;
@@ -4165,15 +4167,17 @@ export default function App() {
     if (options.addMissingToShopping) {
       for (const entry of livePlan.plannedShoppingList ?? []) {
         const cleanName = entry.name.trim();
-        if (!cleanName || existingNames.has(cleanName.toLowerCase())) continue;
-        existingNames.add(cleanName.toLowerCase());
+        const cleanProd = entry.productLabel ? cleanOfferDisplayName(entry.productLabel) : undefined;
+        if (!cleanName || addedKeys.has(entry.key)) continue;
+        if (matchPlannedItemToShoppingList(entry, prev.shoppingList, cleanProd).status === 'exact') continue;
+        addedKeys.add(entry.key);
         const mealsNote = entry.usedInMeals.slice(0, 2).join(', ');
         toAdd.push({
-          item: cleanName,
+          item: cleanProd || cleanName,
           store: entry.store || prev.preferences.defaultShoppingStore || prev.preferences.selectedStores[0] || 'Beliebig',
           category: 'Trocken & Konserven',
           offerStore: entry.isOffer ? entry.store : undefined,
-          offerProduct: entry.productLabel,
+          offerProduct: cleanProd,
           offerPrice: entry.priceEur > 0 ? entry.priceEur : undefined,
           note: mealsNote ? `Wochenplan (${mealsNote})` : 'Wochenplan',
         });
@@ -4898,10 +4902,12 @@ export default function App() {
       const entry = byKey.get(key);
       if (!entry) continue;
       if (action === 'add') {
+        const cleanProd = entry.productLabel ? cleanOfferDisplayName(entry.productLabel) : undefined;
         shoppingItemsToAdd.push({
-          item: entry.productLabel || entry.name,
+          item: cleanProd || entry.name,
           store: entry.store || prev.preferences.selectedStores[0] || 'Supermarkt',
           offerStore: entry.isOffer ? entry.store : undefined,
+          offerProduct: cleanProd,
           offerPrice: entry.priceEur,
           note: `Wochenplan (${entry.usedInMeals.join(', ')})`,
         });

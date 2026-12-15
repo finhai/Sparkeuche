@@ -333,6 +333,8 @@ export interface MealIngredientDetail {
   status: 'vorrat' | 'ersetzt' | 'fehlt' | 'optional';
   necessary: boolean;
   alreadyInWeekShopping?: boolean;
+  pantryMatchName?: string;
+  pantryAvailableAmount?: string;
   substituteWith?: string;
   substituteNote?: string;
   offerMatch?: {
@@ -551,15 +553,28 @@ export interface PlanConstraintReport {
   notes: string[];
 }
 
+export interface PlannedShoppingUsage {
+  dateIso: string;
+  dayLabel: string;
+  slotLabel: string;
+  recipeTitle: string;
+  amount: string;
+  servings: number;
+  reusedPack?: boolean;
+}
+
 export interface PlannedShoppingItem {
   key: string;
   name: string;
   productLabel?: string;
+  offerUnit?: string;
   store: string;
   priceEur: number;
   quantity?: number;
   isOffer: boolean;
   usedInMeals: string[];
+  usages?: PlannedShoppingUsage[];
+  estimatedPackUses?: number;
 }
 
 export interface MealPlanOfferOverride {

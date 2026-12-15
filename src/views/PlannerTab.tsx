@@ -49,6 +49,7 @@ import {
   DEFAULT_STORES,
   INVENTORY_CATEGORIES,
   calculateShoppingCostSummary,
+  cleanOfferDisplayName,
   computeNormalizedUnitPrice,
   formatEur,
   isNonBuyable,
@@ -71,6 +72,7 @@ import {
   findUnscheduledUrgentPantryItems,
   getSlotRecipeAlternatives,
   getStorePlaceMeta,
+  matchPlannedItemToShoppingList,
   matchesWithSynonyms,
   rankAllOfferCandidatesForIngredient,
   refreshMealPlanWithLiveData,
@@ -387,6 +389,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   const [activeSubTab, setActiveSubTab] = useState<PlannerSubTab>('week');
   const [showChatAdvisor, setShowChatAdvisor] = useState(false);
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
+  const [expandedUsageKeys, setExpandedUsageKeys] = useState<Record<string, boolean>>({});
   const [quickDraftByDay, setQuickDraftByDay] = useState<Record<string, string>>({});
   const [quickSlotByDay, setQuickSlotByDay] = useState<Record<string, string>>({});
   const [openQuickAddDay, setOpenQuickAddDay] = useState<string | null>(null);
@@ -1180,38 +1183,50 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
             );
           })()}
 
-          {displayMealPlan.reviewStatus === 'draft' && onConfirmWeekPlan && displayMealPlan.days.length > 0 && (
-            <div className="rounded-xl bg-[#241B28] border border-[#C94B82]/45 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-              <div className="space-y-0.5 min-w-0">
-                <p className="font-semibold text-[#F5EFF3]">
-                  Entwurf — Einkaufsliste ändert sich erst nach Bestätigung
-                </p>
-                <p className="text-[#CFC1CB] tabular-nums">
-                  {displayMealPlan.days.filter((d) => Boolean(d.mealTitle) || (d.slots && d.slots.length > 0)).length} Tage geplant (Standard: {defaultHouseholdServings}{' '}
-                  {defaultHouseholdServings === 1 ? 'Person' : 'Personen'}) ·{' '}
-                  {(displayMealPlan.plannedShoppingList ?? []).length} fehlende Einkaufszutat(en) (
-                  {formatEur(displayMealPlan.estimatedTotalEur)}). Einzelne Tage lassen sich direkt anpassen.
-                </p>
+          {displayMealPlan.reviewStatus === 'draft' && onConfirmWeekPlan && displayMealPlan.days.length > 0 && (() => {
+            const draftPlannedItems = displayMealPlan.plannedShoppingList ?? [];
+            const newToAddCount = draftPlannedItems.filter(
+              (entry) => matchPlannedItemToShoppingList(entry, shoppingList).status !== 'exact'
+            ).length;
+            const activeDaysPlanned = displayMealPlan.days.filter(
+              (d) => Boolean(d.mealTitle) || (d.slots && d.slots.length > 0)
+            ).length;
+            return (
+              <div className="rounded-xl bg-[#241B28] border border-[#C94B82]/45 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="space-y-0.5 min-w-0">
+                  <p className="font-semibold text-[#F5EFF3]">
+                    Entwurf — deine aktive Einkaufsliste bleibt bis zur Bestätigung unverändert
+                  </p>
+                  <p className="text-[#CFC1CB] tabular-nums">
+                    {activeDaysPlanned} Tage geplant (Standard: {defaultHouseholdServings}{' '}
+                    {defaultHouseholdServings === 1 ? 'Person' : 'Personen'}) ·{' '}
+                    {draftPlannedItems.length} fehlende Einkaufszutat(en) (
+                    {formatEur(displayMealPlan.estimatedTotalEur)})
+                    {newToAddCount < draftPlannedItems.length
+                      ? ` · davon ${newToAddCount} neu für die Liste`
+                      : ''}. Unten kannst du jede Zutat pro Rezept &amp; Tag prüfen.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onConfirmWeekPlan({ addMissingToShopping: true, syncToCalendar: true })}
+                    className="h-8 px-3 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5 text-[#6EC494]" />
+                    Gerichte bestätigen &amp; Einkaufsliste füllen ({newToAddCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onConfirmWeekPlan({ addMissingToShopping: false, syncToCalendar: true })}
+                    className="h-8 px-2.5 rounded-lg border border-[#F5EFF3]/15 bg-[#1D1620] hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                  >
+                    Nur Gerichte bestätigen
+                  </button>
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => onConfirmWeekPlan({ addMissingToShopping: true, syncToCalendar: true })}
-                  className="h-8 px-3 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5 text-[#6EC494]" />
-                  Gerichte bestätigen &amp; Einkaufsliste füllen ({(displayMealPlan.plannedShoppingList ?? []).length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onConfirmWeekPlan({ addMissingToShopping: false, syncToCalendar: true })}
-                  className="h-8 px-2.5 rounded-lg border border-[#F5EFF3]/15 bg-[#1D1620] hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
-                >
-                  Nur Gerichte bestätigen
-                </button>
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {displayMealPlan.reviewStatus === 'confirmed' && onConfirmWeekPlan && (displayMealPlan.plannedShoppingList?.length ?? 0) > 0 && (
             <div className="rounded-xl bg-[#1D1620] border border-[#6EC494]/30 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -1361,9 +1376,21 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                         </button>
                       ))}
                     </div>
-                    <span className="text-[11px] text-[#A896A3]">
-                      Klick auf einen Tag springt direkt zur Bearbeitung
-                    </span>
+                    <div className="flex flex-wrap items-center gap-3 text-[11px]">
+                      <span className="text-[#A896A3]">
+                        Klick auf einen Tag springt direkt zur Bearbeitung
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const el = document.getElementById('plan-days-section');
+                          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        }}
+                        className="text-[#DE6B9C] hover:underline font-medium cursor-pointer"
+                      >
+                        ↓ Zu den Tages-Rezepten
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -1434,14 +1461,6 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
           {(() => {
             const plannedItems = displayMealPlan.plannedShoppingList ?? [];
             const skippedKeys = displayMealPlan.skippedBuyKeys ?? [];
-            const isItemListed = (name: string, productLabel?: string) =>
-              shoppingList.some(
-                (s) =>
-                  !s.checked &&
-                  (matchesWithSynonyms(name, s.item) ||
-                    matchesWithSynonyms(name, s.baseItem) ||
-                    (productLabel ? matchesWithSynonyms(productLabel, s.item) : false))
-              );
             const isItemFavorite = (name: string) =>
               (preferences?.preferredFoods ?? []).some((f) => matchesWithSynonyms(f, name)) ||
               stapleRules.some((r) => r.liked && matchesWithSynonyms(r.name, name));
@@ -1462,6 +1481,12 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
               stagedWatchList.length > 0 ||
               stagedOfferCount > 0;
             const needsPlanRework = stagedExcludeCount > 0 || stagedSnoozeCount > 0 || stagedHaveCount > 0;
+
+            const itemsNotExactlyListedCount = plannedItems.filter((entry) => {
+              const ov = stagedOfferOverrides[entry.key];
+              const effProd = cleanOfferDisplayName(ov?.productLabel || entry.productLabel || entry.name);
+              return matchPlannedItemToShoppingList(entry, shoppingList, effProd).status !== 'exact';
+            }).length;
 
             const toggleRowAction = (key: string, action: PlannedShoppingRowAction) => {
               setStagedPlanActions((prev) => {
@@ -1490,8 +1515,10 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                   const item = plannedItems.find((i) => i.key === key);
                   if (!item) continue;
                   if (act === 'add') {
-                    onAddShoppingItem(item.productLabel || item.name, item.store || fallbackStore, {
+                    const cleanProd = cleanOfferDisplayName(item.productLabel || item.name);
+                    onAddShoppingItem(cleanProd, item.store || fallbackStore, {
                       offerStore: item.isOffer ? item.store : undefined,
+                      offerProduct: item.productLabel ? cleanOfferDisplayName(item.productLabel) : undefined,
                       offerPrice: item.priceEur,
                       note: `Wochenplan (${item.usedInMeals.join(', ')})`,
                     });
@@ -1519,11 +1546,11 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
 
             return (
               <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-sm font-semibold text-[#F5EFF3]">
-                        Geplante Einkaufsliste ({plannedItems.length} Artikel)
+                        Einkaufsvorschau für diesen Plan ({plannedItems.length} Artikel)
                       </h2>
                       <span className="text-xs font-semibold text-[#6EC494] tabular-nums">
                         {formatEur(displayMealPlan.estimatedTotalEur)}
@@ -1533,7 +1560,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                       </span>
                     </div>
                     <p className="text-xs text-[#A896A3] mt-0.5">
-                      Wähle je Zutat: zur Liste hinzufügen, diesmal oder dauerhaft ausschließen (Plan wird neu berechnet), als Favorit merken oder unter Sonstiges anpassen.
+                      Nur fehlende Zutaten aus deinen geplanten Gerichten — mit exakter Rezept- &amp; Mengen-Zuordnung. Erst per „+ Liste“ oder Plan-Bestätigung landen sie auf deiner aktiven Einkaufsliste.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -1559,8 +1586,13 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                               continue;
                             }
                             const ov = stagedOfferOverrides[entry.key];
-                            onAddShoppingItem(ov?.productLabel || entry.productLabel || entry.name, ov?.store || entry.store || fallbackStore, {
+                            const targetProd = cleanOfferDisplayName(ov?.productLabel || entry.productLabel || entry.name);
+                            if (matchPlannedItemToShoppingList(entry, shoppingList, targetProd).status === 'exact') {
+                              continue;
+                            }
+                            onAddShoppingItem(targetProd, ov?.store || entry.store || fallbackStore, {
                               offerStore: (ov ? ov.isOffer : entry.isOffer) ? (ov?.store || entry.store) : undefined,
+                              offerProduct: ov?.productLabel || entry.productLabel ? targetProd : undefined,
                               offerPrice: ov?.priceEur ?? entry.priceEur,
                               note: `Wochenplan (${entry.usedInMeals.join(', ')})`,
                             });
@@ -1570,7 +1602,9 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                         className="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#241B28] border border-[#6EC494]/40 hover:bg-[#6EC494]/15 text-xs font-semibold text-[#6EC494] cursor-pointer"
                       >
                         <ShoppingCart className="w-3.5 h-3.5" />
-                        {addedDayKeys['all-week'] ? 'Auf Einkaufsliste ✓' : 'Plan-Einkaufsliste übernehmen'}
+                        {addedDayKeys['all-week'] || itemsNotExactlyListedCount === 0
+                          ? 'Alle auf Einkaufsliste ✓'
+                          : `Plan-Einkaufsliste übernehmen (${itemsNotExactlyListedCount})`}
                       </button>
                     )}
                   </div>
@@ -1615,17 +1649,25 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                 ) : (
                   <ul className="divide-y divide-[#F5EFF3]/[0.07] border-t border-[#F5EFF3]/[0.08]">
                     {plannedItems.map((entry) => {
-                      const alreadyListed = isItemListed(entry.name, entry.productLabel);
                       const stagedAct = stagedPlanActions[entry.key];
                       const activeOverride = stagedOfferOverrides[entry.key];
-                      const effectiveProduct = activeOverride?.productLabel || entry.productLabel || entry.name;
+                      const rawProduct = activeOverride?.productLabel || entry.productLabel || entry.name;
+                      const effectiveProduct = cleanOfferDisplayName(rawProduct);
                       const effectiveStore = activeOverride?.store || entry.store;
                       const effectivePrice = activeOverride?.priceEur ?? entry.priceEur;
                       const effectiveIsOffer = activeOverride ? activeOverride.isOffer : entry.isOffer;
+                      const listMatch = matchPlannedItemToShoppingList(entry, shoppingList, effectiveProduct);
+                      const isExactListed = listMatch.status === 'exact' || Boolean(addedDayKeys[`plan-item-${entry.key}`]);
+                      const similarMatchItem = listMatch.status === 'similar' ? listMatch.matchedItem : undefined;
                       const baseFav = isItemFavorite(entry.name);
                       const effectiveFav = stagedFavorites[entry.key] ? !baseFav : baseFav;
                       const isOtherOpen = openOtherMenuKey === entry.key;
                       const isOfferPickerOpen = offerPickerKey === entry.key;
+                      const qty = entry.quantity ?? 1;
+                      const usages = entry.usages ?? [];
+                      const isUsagesExpanded = Boolean(expandedUsageKeys[entry.key]);
+                      const visibleUsages = isUsagesExpanded ? usages : usages.slice(0, 3);
+                      const hiddenUsageCount = usages.length > 3 ? usages.length - 3 : 0;
                       const rankedCandidates = isOfferPickerOpen
                         ? rankAllOfferCandidatesForIngredient(
                             entry.name,
@@ -1638,40 +1680,128 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                         : [];
 
                       return (
-                        <li key={entry.key} className="py-2.5 space-y-2 text-xs tabular-nums">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                              <span
-                                className={`font-medium ${
-                                  stagedAct === 'exclude_always' || stagedAct === 'snooze'
-                                    ? 'line-through text-[#E66A6A]'
-                                    : stagedAct === 'skip_once'
-                                      ? 'line-through text-[#A896A3]'
-                                      : 'text-[#F5EFF3]'
-                                }`}
-                              >
-                                {(entry.quantity ?? 1) > 1 ? `${entry.quantity}× ` : ''}
-                                {effectiveProduct}
-                              </span>
-                              {effectiveProduct.toLowerCase() !== entry.name.toLowerCase() &&
-                                !effectiveProduct.toLowerCase().includes(entry.name.toLowerCase()) && (
-                                  <span className="text-[#A896A3]">({entry.name})</span>
+                        <li key={entry.key} className="py-3 space-y-2 text-xs tabular-nums">
+                          <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-2.5">
+                            <div className="min-w-0 flex-1 space-y-1.5">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                <span
+                                  className={`font-semibold text-[13px] ${
+                                    stagedAct === 'exclude_always' || stagedAct === 'snooze'
+                                      ? 'line-through text-[#E66A6A]'
+                                      : stagedAct === 'skip_once'
+                                        ? 'line-through text-[#A896A3]'
+                                        : 'text-[#F5EFF3]'
+                                  }`}
+                                >
+                                  {qty > 1 ? `${qty}× ` : ''}
+                                  {effectiveProduct}
+                                </span>
+                                {entry.offerUnit && !activeOverride && (
+                                  <span className="text-[11px] text-[#CFC1CB]">({entry.offerUnit})</span>
                                 )}
-                              <span className="text-[#CFC1CB]">· {effectiveStore}</span>
-                              {effectiveIsOffer && (
-                                <span className="text-[11px] text-[#6EC494] font-medium">Angebot</span>
+                                {effectiveProduct.toLowerCase() !== entry.name.toLowerCase() &&
+                                  !effectiveProduct.toLowerCase().includes(entry.name.toLowerCase()) && (
+                                    <span className="text-[#A896A3]">für Zutat: {entry.name}</span>
+                                  )}
+                                <span className="text-[#CFC1CB]">· {effectiveStore}</span>
+                                {effectiveIsOffer && (
+                                  <span className="text-[11px] text-[#6EC494] font-medium">Angebot</span>
+                                )}
+                                {similarMatchItem && stagedAct !== 'add' && !isExactListed && (
+                                  <span
+                                    title={`Bereits ein ähnlicher Artikel auf deiner Einkaufsliste (${similarMatchItem.store}): „${similarMatchItem.item}“`}
+                                    className="text-[11px] text-[#E4B45C]"
+                                  >
+                                    · Ähnlich auf Liste: „{similarMatchItem.item}“
+                                  </span>
+                                )}
+                              </div>
+
+                              {usages.length > 0 ? (
+                                <div className="space-y-1 pl-2.5 border-l border-[#F5EFF3]/12">
+                                  {(qty > 1 || usages.length > 1) && (
+                                    <p className="text-[11px] text-[#A896A3]">
+                                      Bedarf für {usages.length} {usages.length === 1 ? 'Mahlzeit' : 'Mahlzeiten'}
+                                      {qty > 1 && entry.estimatedPackUses
+                                        ? ` (${qty}× eingeplant · ca. ${entry.estimatedPackUses} Einsätze/Pack.)`
+                                        : qty === 1 && usages.length > 1
+                                          ? ' (1× Kauf reicht für alle Einsätze)'
+                                          : ''}
+                                      :
+                                    </p>
+                                  )}
+                                  <ul className="space-y-0.5">
+                                    {visibleUsages.map((u, uIdx) => (
+                                      <li
+                                        key={`${entry.key}-u-${u.dateIso}-${uIdx}`}
+                                        className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#CFC1CB]"
+                                      >
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const dIdx = displayMealPlan.days.findIndex((d) => d.dateIso === u.dateIso);
+                                            if (dIdx >= 0) jumpToPlanDay(u.dateIso, dIdx);
+                                          }}
+                                          className="font-medium text-[#DE6B9C] hover:underline whitespace-nowrap cursor-pointer"
+                                        >
+                                          {u.dayLabel}
+                                        </button>
+                                        <span className="text-[#A896A3] whitespace-nowrap">
+                                          {u.slotLabel ? `${u.slotLabel} ·` : ''} {u.servings} P.
+                                        </span>
+                                        <span className="text-[#F5EFF3] truncate max-w-[320px]">
+                                          {u.recipeTitle}
+                                        </span>
+                                        {u.amount && (
+                                          <span className="font-semibold text-[#6EC494] whitespace-nowrap">
+                                            ({u.amount})
+                                          </span>
+                                        )}
+                                        {u.reusedPack && (
+                                          <span className="text-[10px] text-[#7DD3FC] whitespace-nowrap">
+                                            · gleiche Packung
+                                          </span>
+                                        )}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                  {hiddenUsageCount > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedUsageKeys((prev) => ({
+                                          ...prev,
+                                          [entry.key]: !prev[entry.key],
+                                        }))
+                                      }
+                                      className="text-[11px] text-[#DE6B9C] hover:underline cursor-pointer"
+                                    >
+                                      {isUsagesExpanded
+                                        ? 'Weniger anzeigen'
+                                        : `+ ${hiddenUsageCount} weitere Rezepte & Mengen anzeigen`}
+                                    </button>
+                                  )}
+                                </div>
+                              ) : (
+                                <p className="text-[11px] text-[#A896A3]">
+                                  für {entry.usedInMeals.join(', ')}
+                                </p>
                               )}
-                              <span className="text-[11px] text-[#A896A3]">
-                                · für {entry.usedInMeals.join(', ')}
-                              </span>
                             </div>
 
-                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                              <span className="font-semibold text-[#F5EFF3] mr-1">
-                                {stagedAct === 'skip_once' || stagedAct === 'have'
-                                  ? '0,00 €'
-                                  : formatEur(effectivePrice)}
-                              </span>
+                            <div className="flex flex-wrap items-center lg:justify-end gap-1.5 shrink-0">
+                              <div className="text-right mr-1">
+                                <span className="font-semibold text-[#F5EFF3] block">
+                                  {stagedAct === 'skip_once' || stagedAct === 'have'
+                                    ? '0,00 €'
+                                    : formatEur(effectivePrice)}
+                                </span>
+                                {qty > 1 && stagedAct !== 'skip_once' && stagedAct !== 'have' && (
+                                  <span className="text-[10px] text-[#A896A3] block">
+                                    je {formatEur(effectivePrice / qty)}
+                                  </span>
+                                )}
+                              </div>
 
                               <button
                                 type="button"
@@ -1681,24 +1811,32 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                   } else {
                                     onAddShoppingItem(effectiveProduct, effectiveStore || fallbackStore, {
                                       offerStore: effectiveIsOffer ? effectiveStore : undefined,
+                                      offerProduct: activeOverride?.productLabel || entry.productLabel ? effectiveProduct : undefined,
                                       offerPrice: effectivePrice,
                                       note: `Wochenplan (${entry.usedInMeals.join(', ')})`,
                                     });
                                     markDayAdded(`plan-item-${entry.key}`);
                                   }
                                 }}
-                                disabled={alreadyListed && !stagedAct}
-                                className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 ${
+                                disabled={isExactListed && stagedAct !== 'add'}
+                                title={
+                                  isExactListed && listMatch.matchedItem
+                                    ? `Bereits auf der Einkaufsliste: „${listMatch.matchedItem.item}“`
+                                    : similarMatchItem
+                                      ? `Ähnlicher Artikel auf der Liste („${similarMatchItem.item}“) — trotzdem als „${effectiveProduct}“ hinzufügen`
+                                      : `„${effectiveProduct}“ auf deine Einkaufsliste setzen`
+                                }
+                                className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap ${
                                   stagedAct === 'add'
                                     ? 'bg-[#6EC494]/20 border-[#6EC494]/60 text-[#6EC494] cursor-pointer'
-                                    : alreadyListed || addedDayKeys[`plan-item-${entry.key}`]
+                                    : isExactListed
                                       ? 'bg-[#18121B] border-[#6EC494]/35 text-[#6EC494]'
                                       : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#6EC494]/60 text-[#CFC1CB] hover:text-[#6EC494] cursor-pointer'
                                 }`}
                               >
                                 {stagedAct === 'add'
                                   ? 'Für Liste ✓'
-                                  : alreadyListed || addedDayKeys[`plan-item-${entry.key}`]
+                                  : isExactListed
                                     ? 'Auf Liste ✓'
                                     : '+ Liste'}
                               </button>
@@ -1707,7 +1845,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                 type="button"
                                 onClick={() => toggleRowAction(entry.key, 'skip_once')}
                                 title="Für diesen Einkauf überspringen (nicht aus zukünftigen Plänen verbannen)"
-                                className={`h-7 px-2 rounded-md border text-[11px] font-medium cursor-pointer ${
+                                className={`h-7 px-2 rounded-md border text-[11px] font-medium whitespace-nowrap cursor-pointer ${
                                   stagedAct === 'skip_once'
                                     ? 'bg-[#E4B45C]/20 border-[#E4B45C]/65 text-[#F5D99B]'
                                     : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#E4B45C]/50 text-[#CFC1CB] hover:text-[#F5EFF3]'
@@ -1720,7 +1858,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                 type="button"
                                 onClick={() => toggleRowAction(entry.key, 'exclude_always')}
                                 title="Mag ich nicht — dauerhaft ausschließen & Plan ohne diese Zutat neu berechnen"
-                                className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                                className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer ${
                                   stagedAct === 'exclude_always'
                                     ? 'bg-[#E66A6A]/20 border-[#E66A6A]/65 text-[#F7B2B2]'
                                     : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#E66A6A]/55 text-[#CFC1CB] hover:text-[#E66A6A]'
@@ -1744,7 +1882,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                     return { ...prev, [entry.key]: entry.name };
                                   });
                                 }}
-                                className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                                className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer ${
                                   effectiveFav
                                     ? 'bg-[#6D214F]/45 border-[#DE6B9C]/70 text-[#DE6B9C]'
                                     : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#DE6B9C]/55 text-[#CFC1CB] hover:text-[#DE6B9C]'
@@ -1762,7 +1900,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                     setOpenOtherMenuKey(isOtherOpen ? null : entry.key);
                                     if (offerPickerKey && offerPickerKey !== entry.key) setOfferPickerKey(null);
                                   }}
-                                  className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                                  className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer ${
                                     stagedAct === 'have' ||
                                     stagedAct === 'snooze' ||
                                     stagedWatchItems[entry.key] ||
@@ -1849,9 +1987,10 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                               ) : (
                                 <div className="flex flex-wrap gap-1.5">
                                   {rankedCandidates.map((cand) => {
+                                    const cleanedCandProd = cleanOfferDisplayName(cand.offer.product);
                                     const chosen =
                                       effectiveStore === cand.offer.store &&
-                                      effectiveProduct === cand.offer.product;
+                                      effectiveProduct === cleanedCandProd;
                                     return (
                                       <button
                                         key={cand.offer.id}
@@ -1861,7 +2000,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                             ...prev,
                                             [entry.key]: {
                                               store: cand.offer.store,
-                                              productLabel: cand.offer.product,
+                                              productLabel: cleanedCandProd,
                                               priceEur: cand.offer.price,
                                               isOffer: true,
                                             },
@@ -1874,7 +2013,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                             : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB] hover:border-[#6EC494]/50'
                                         }`}
                                       >
-                                        {cand.offer.product} · {cand.offer.store} ({formatEur(cand.offer.price)})
+                                        {cleanedCandProd} · {cand.offer.store} ({formatEur(cand.offer.price)})
                                       </button>
                                     );
                                   })}
@@ -2320,9 +2459,9 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
             );
           })()}
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div id="plan-days-section" className="flex flex-wrap items-center justify-between gap-2 scroll-mt-4">
             <span className="text-xs font-medium text-[#A896A3] tabular-nums">
-              Tagesübersicht &amp; Aktionen · Standard: {defaultHouseholdServings}{' '}
+              Tagesübersicht &amp; Rezepte · Standard: {defaultHouseholdServings}{' '}
               {defaultHouseholdServings === 1 ? 'Person' : 'Personen'} (pro Tag anpassbar)
             </span>
             <div className="flex flex-wrap items-center gap-2">
@@ -2348,8 +2487,13 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                     const fallbackStore = storeOptions[0] ?? 'Beliebig';
                     if (displayMealPlan.plannedShoppingList && displayMealPlan.plannedShoppingList.length > 0) {
                       for (const entry of displayMealPlan.plannedShoppingList) {
-                        onAddShoppingItem(entry.productLabel || entry.name, entry.store || fallbackStore, {
+                        const cleanProd = cleanOfferDisplayName(entry.productLabel || entry.name);
+                        if (matchPlannedItemToShoppingList(entry, shoppingList, cleanProd).status === 'exact') {
+                          continue;
+                        }
+                        onAddShoppingItem(cleanProd, entry.store || fallbackStore, {
                           offerStore: entry.isOffer ? entry.store : undefined,
+                          offerProduct: entry.productLabel ? cleanOfferDisplayName(entry.productLabel) : undefined,
                           offerPrice: entry.priceEur,
                           note: `Wochenplan (${entry.usedInMeals.join(', ')})`,
                         });
@@ -2833,12 +2977,18 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                           slot.storeHint && !slot.storeHint.startsWith('Vorrat')
                             ? getStorePlaceMeta(slot.storeHint, preferences?.storePlaces)
                             : null;
-                        const pantryDetails = (slot.ingredientDetails ?? []).filter((d) => d.status === 'vorrat');
-                        const replacedDetails = (slot.ingredientDetails ?? []).filter((d) => d.status === 'ersetzt');
-                        const weekBuyDetails = (slot.ingredientDetails ?? []).filter((d) => d.alreadyInWeekShopping);
-                        const missingDetails = (slot.ingredientDetails ?? []).filter(
-                          (d) => !d.alreadyInWeekShopping && (d.status === 'fehlt' || d.status === 'optional')
-                        );
+                        const targetServings =
+                          effectiveServings || slot.servings || defaultHouseholdServings;
+                        const slotDetails = slot.ingredientDetails ?? [];
+                        const necessaryDetails = slotDetails.filter((d) => d.necessary);
+                        const readyFromPantryCount = necessaryDetails.filter(
+                          (d) => !d.alreadyInWeekShopping && (d.status === 'vorrat' || d.status === 'ersetzt')
+                        ).length;
+                        const inWeekPlanBuyCount = necessaryDetails.filter((d) => d.alreadyInWeekShopping).length;
+                        const missingBuyCount = necessaryDetails.filter(
+                          (d) => !d.alreadyInWeekShopping && d.status === 'fehlt'
+                        ).length;
+                        const allReadyInPantry = necessaryDetails.length > 0 && missingBuyCount === 0 && inWeekPlanBuyCount === 0;
                         return (
                           <div key={slot.id} className="py-3 first:pt-3 last:pb-0 space-y-2">
                             <div className="flex flex-wrap items-start justify-between gap-2">
@@ -2848,6 +2998,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#A896A3] tabular-nums">
                                     <span className="font-semibold text-[#DE6B9C]">{slot.label}</span>
                                     <span>{slot.time} Uhr</span>
+                                    <span className="text-[#CFC1CB]">· für {targetServings} P.</span>
                                     {vis.showPrepTime && <span>· {slot.prepTime}</span>}
                                     {vis.showStoreHint && slot.storeHint && (
                                       <span>
@@ -2862,9 +3013,24 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                       <span className="text-[#CFC1CB]">· {formatEur(slot.estimatedCostEur)}</span>
                                     )}
                                   </div>
-                                  <h3 className="text-sm font-semibold text-[#F5EFF3] mt-0.5">
-                                    {slot.title}
-                                  </h3>
+                                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 mt-0.5">
+                                    <h3 className="text-sm font-semibold text-[#F5EFF3]">
+                                      {slot.title}
+                                    </h3>
+                                    {necessaryDetails.length > 0 && (
+                                      <span
+                                        className={`text-[11px] font-medium tabular-nums ${
+                                          allReadyInPantry ? 'text-[#6EC494]' : 'text-[#CFC1CB]'
+                                        }`}
+                                      >
+                                        {allReadyInPantry
+                                          ? `✓ Alle ${necessaryDetails.length} Zutaten im Vorrat`
+                                          : `${readyFromPantryCount}/${necessaryDetails.length} im Vorrat${
+                                              inWeekPlanBuyCount > 0 ? ` · ${inWeekPlanBuyCount} im Plan-Einkauf` : ''
+                                            }${missingBuyCount > 0 ? ` · ${missingBuyCount} einkaufen` : ''}`}
+                                      </span>
+                                    )}
+                                  </div>
                                 </div>
                               </div>
 
@@ -3053,13 +3219,36 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                             )}
 
                             {slot.ingredientDetails && slot.ingredientDetails.length > 0 ? (
-                              <div className="space-y-1 text-xs leading-relaxed">
-                                {pantryDetails.length > 0 && (
-                                  <p className="text-[#6EC494]">
-                                    <span className="font-medium">✓ Vorrat: </span>
-                                    {pantryDetails.map((d, idx) => (
-                                      <React.Fragment key={`p-${d.name}-${idx}`}>
-                                        {idx > 0 && <span className="opacity-60">, </span>}
+                              <div className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.07] divide-y divide-[#F5EFF3]/[0.06] text-xs tabular-nums">
+                                {slot.ingredientDetails.map((d, idx) => {
+                                  const statusTone = d.alreadyInWeekShopping
+                                    ? 'text-[#7DD3FC]'
+                                    : d.status === 'vorrat'
+                                      ? 'text-[#6EC494]'
+                                      : d.status === 'ersetzt'
+                                        ? 'text-[#E4B45C]'
+                                        : d.status === 'optional'
+                                          ? 'text-[#A896A3]'
+                                          : 'text-[#F092BA]';
+                                  const statusText = d.alreadyInWeekShopping
+                                    ? d.substituteNote || 'Im Plan-Einkauf'
+                                    : d.status === 'vorrat'
+                                      ? d.pantryAvailableAmount
+                                        ? `✓ Vorrat (da: ${d.pantryAvailableAmount})`
+                                        : d.substituteNote || '✓ Vorrat'
+                                      : d.status === 'ersetzt'
+                                        ? `⇄ Vorrat: ${d.substituteWith}${d.pantryAvailableAmount ? ` (${d.pantryAvailableAmount})` : ''}`
+                                        : d.status === 'optional'
+                                          ? '○ Optional'
+                                          : d.offerMatch
+                                            ? `Einkauf · ${d.offerMatch.store} ${formatEur(d.offerMatch.price)}${d.offerMatch.isFavoriteStore ? ' ★' : ''}`
+                                            : 'Einkauf nötig';
+                                  return (
+                                    <div
+                                      key={`ing-${slot.id}-${d.name}-${idx}`}
+                                      className="px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5"
+                                    >
+                                      <div className="min-w-0 flex items-center gap-2">
                                         {onAddExclusion ? (
                                           <button
                                             type="button"
@@ -3068,66 +3257,26 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                                 activeMenuForDay === d.name ? null : { dateIso: day.dateIso, label: d.name }
                                               )
                                             }
-                                            className="inline hover:underline decoration-dotted underline-offset-2 cursor-pointer"
+                                            title={`„${d.name}“ ausschließen oder tauschen`}
+                                            className="font-medium text-[#F5EFF3] hover:underline decoration-dotted underline-offset-2 cursor-pointer text-left"
                                           >
-                                            {d.name}{d.amount ? ` (${d.amount})` : ''}
+                                            {d.name}
                                           </button>
                                         ) : (
-                                          <span>{d.name}{d.amount ? ` (${d.amount})` : ''}</span>
+                                          <span className="font-medium text-[#F5EFF3]">{d.name}</span>
                                         )}
-                                      </React.Fragment>
-                                    ))}
-                                  </p>
-                                )}
-                                {replacedDetails.length > 0 && (
-                                  <p className="text-[#E4B45C]">
-                                    <span className="font-medium">⇄ Ersetzt: </span>
-                                    {replacedDetails
-                                      .map((d) => `${d.substituteWith} statt ${d.name}${d.substituteNote ? ` (${d.substituteNote})` : ''}`)
-                                      .join(', ')}
-                                  </p>
-                                )}
-                                {weekBuyDetails.length > 0 && (
-                                  <p className="text-[#7DD3FC]">
-                                    <span className="font-medium">Im Wocheneinkauf: </span>
-                                    {weekBuyDetails.map((d) => `${d.name}${d.amount ? ` (${d.amount})` : ''}`).join(', ')}
-                                  </p>
-                                )}
-                                {missingDetails.length > 0 && (
-                                  <p className="text-[#F092BA] tabular-nums">
-                                    <span className="font-medium">Einkauf: </span>
-                                    {missingDetails.map((d, idx) => (
-                                      <React.Fragment key={`m-${d.name}-${idx}`}>
-                                        {idx > 0 && <span className="opacity-60">, </span>}
-                                        {onAddExclusion ? (
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              setOpenTokenMenu(
-                                                activeMenuForDay === d.name ? null : { dateIso: day.dateIso, label: d.name }
-                                              )
-                                            }
-                                            className="inline hover:underline decoration-dotted underline-offset-2 cursor-pointer"
-                                          >
-                                            {d.status === 'optional' ? 'Optional: ' : ''}
-                                            {d.name}{d.amount ? ` (${d.amount})` : ''}
-                                            {d.offerMatch
-                                              ? ` · ${d.offerMatch.store} ${formatEur(d.offerMatch.price)}${d.offerMatch.isFavoriteStore ? ' ★' : ''}`
-                                              : ''}
-                                          </button>
-                                        ) : (
-                                          <span>
-                                            {d.status === 'optional' ? 'Optional: ' : ''}
-                                            {d.name}{d.amount ? ` (${d.amount})` : ''}
-                                            {d.offerMatch
-                                              ? ` · ${d.offerMatch.store} ${formatEur(d.offerMatch.price)}${d.offerMatch.isFavoriteStore ? ' ★' : ''}`
-                                              : ''}
+                                        {d.amount && (
+                                          <span className="text-[#CFC1CB] font-medium whitespace-nowrap">
+                                            {d.amount}
                                           </span>
                                         )}
-                                      </React.Fragment>
-                                    ))}
-                                  </p>
-                                )}
+                                      </div>
+                                      <span className={`text-[11px] font-medium ${statusTone}`}>
+                                        {statusText}
+                                      </span>
+                                    </div>
+                                  );
+                                })}
                               </div>
                             ) : (
                               <>

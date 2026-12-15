@@ -1,5 +1,5 @@
 import { inferStapleGroup, PLAN_SCENARIO_META } from './catalogs';
-import { detectKnownBrands, diffDaysIso, storeMatches } from './domain';
+import { cleanOfferDisplayName, detectKnownBrands, diffDaysIso, storeMatches } from './domain';
 import {
   addDaysIso,
   buildDefaultStorePlaces,
@@ -15,7 +15,7 @@ import {
   scaleAmountText,
 } from './plannerLogic';
 import { QUICK_SNACK_PRESETS, RECIPE_CATALOG, type QuickSnackPreset } from './seedData';
-import { isItemUrgentOrCriticalFood, isShelfStableNonCriticalItem } from './stock';
+import { computeStockMetrics, isItemUrgentOrCriticalFood, isShelfStableNonCriticalItem } from './stock';
 import {
   buildRecipeSearchFallbackUrl,
   findMatchingExclusions,
@@ -40,9 +40,11 @@ import type {
   PlanConstraintReport,
   PlannedMealSlot,
   PlannedShoppingItem,
+  PlannedShoppingUsage,
   PlanScenarioKey,
   PlanStapleAdvisory,
   RecipeCard,
+  ShoppingItem,
   StapleRule,
   StorePlaceMeta,
   UserPreferences,
@@ -1816,6 +1818,17 @@ export function recipeMatchesOccasion(recipe: RecipeCard, occasion: string): boo
   return hit;
 }
 
+const PANTRY_AVAIL_LABEL_CACHE = new WeakMap<InventoryItem, string>();
+function getCachedPantryAvailableLabel(item: InventoryItem): string | undefined {
+  let cached = PANTRY_AVAIL_LABEL_CACHE.get(item);
+  if (cached === undefined) {
+    const metrics = computeStockMetrics(item);
+    cached = metrics.compactLabel || metrics.totalLabel || item.amount || '';
+    PANTRY_AVAIL_LABEL_CACHE.set(item, cached);
+  }
+  return cached || undefined;
+}
+
 export interface AnalyzeRecipeOptions {
   remainingUses?: Map<string, number>;
   purchasedPackages?: Map<string, PurchasedPackageEntry>;
@@ -1823,15 +1836,173 @@ export interface AnalyzeRecipeOptions {
   lookupCache?: PlannerLookupCache;
   offerOverrides?: Record<string, MealPlanOfferOverride>;
   skippedBuyKeys?: Set<string>;
+  skipDisplayMetadata?: boolean;
 }
 
 export interface AnalyzedPurchaseEntry {
   buyKey: string;
   name: string;
   productLabel?: string;
+  offerUnit?: string;
   store: string;
   priceEur: number;
   isOffer: boolean;
+  detailIndex: number;
+  estimatedPackUses: number;
+}
+
+export interface ReusedPurchaseEntry {
+  buyKey: string;
+  detailIndex: number;
+}
+
+export interface ShoppingListMatchResult {
+  status: 'exact' | 'similar' | 'none';
+  matchedItem?: ShoppingItem;
+}
+
+function normalizeShoppingMatchText(value: string | undefined): string {
+  return (value || '')
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(
+      /\b\d+(?:[.,]\d+)?\s*(?:kg|g|gr|gramm|ml|cl|l|liter|stk\.?|stück|pack(?:ung)?|pckg|beutel|dose|glas|flasche|bund|scheiben?)\b/gi,
+      ' '
+    )
+    .replace(/[^a-z0-9äöüß]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function matchPlannedItemToShoppingList(
+  entry: Pick<PlannedShoppingItem, 'name' | 'productLabel'>,
+  shoppingList: ShoppingItem[],
+  effectiveProductOverride?: string
+): ShoppingListMatchResult {
+  const active = shoppingList.filter((s) => !s.checked);
+  if (active.length === 0) return { status: 'none' };
+
+  const targetProduct = cleanOfferDisplayName(effectiveProductOverride || entry.productLabel || '');
+  const normName = normalizeShoppingMatchText(entry.name);
+  const normProduct = normalizeShoppingMatchText(targetProduct);
+
+  const isExactRow = (row: ShoppingItem): boolean => {
+    const rowItem = normalizeShoppingMatchText(row.item);
+    const rowOffer = normalizeShoppingMatchText(row.offerProduct);
+    const noteLow = (row.note || '').trim().toLowerCase();
+    const isFromPlan = noteLow.startsWith('wochenplan');
+
+    if (normProduct && (rowItem === normProduct || (rowOffer && rowOffer === normProduct))) {
+      return true;
+    }
+    if (!normProduct && normName && rowItem === normName) {
+      return true;
+    }
+    if (
+      isFromPlan &&
+      ((normName && (rowItem === normName || matchesWithSynonyms(entry.name, row.item))) ||
+        (normProduct && matchesWithSynonyms(targetProduct, row.item)))
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const exactHit = active.find(isExactRow);
+  if (exactHit) return { status: 'exact', matchedItem: exactHit };
+
+  const similarHit = active.find(
+    (row) =>
+      matchesWithSynonyms(entry.name, row.item) ||
+      matchesWithSynonyms(entry.name, row.baseItem) ||
+      (targetProduct ? matchesWithSynonyms(targetProduct, row.item) : false)
+  );
+  if (similarHit) return { status: 'similar', matchedItem: similarHit };
+
+  return { status: 'none' };
+}
+
+function appendPlannedAnalysisToLedger(
+  shoppingLedger: Map<string, PlannedShoppingItem>,
+  params: {
+    dateIso: string;
+    dayLabel: string;
+    slotLabel: string;
+    recipeTitle: string;
+    servings: number;
+    analysis: ReturnType<typeof analyzeRecipeIngredients>;
+    finalDetails: MealIngredientDetail[];
+  }
+) {
+  const { dateIso, dayLabel, slotLabel, recipeTitle, servings, analysis, finalDetails } = params;
+  const mealLabel = slotLabel ? `${dayLabel} · ${slotLabel}` : dayLabel;
+
+  for (const np of analysis.newPurchases) {
+    const detail = finalDetails[np.detailIndex];
+    const usage: PlannedShoppingUsage = {
+      dateIso,
+      dayLabel,
+      slotLabel,
+      recipeTitle,
+      amount: detail?.amount || '',
+      servings,
+      reusedPack: false,
+    };
+    const cleanedLabel = np.productLabel ? cleanOfferDisplayName(np.productLabel) : undefined;
+    const existing = shoppingLedger.get(np.buyKey);
+    if (existing) {
+      existing.quantity = (existing.quantity ?? 1) + 1;
+      existing.priceEur = Math.round((existing.priceEur + np.priceEur) * 100) / 100;
+      if (!existing.usedInMeals.includes(mealLabel)) existing.usedInMeals.push(mealLabel);
+      if (!existing.offerUnit && np.offerUnit) existing.offerUnit = np.offerUnit;
+      if (!existing.estimatedPackUses && np.estimatedPackUses > 1) {
+        existing.estimatedPackUses = np.estimatedPackUses;
+      }
+      if (!existing.usages) existing.usages = [];
+      existing.usages.push(usage);
+    } else {
+      shoppingLedger.set(np.buyKey, {
+        key: np.buyKey,
+        name: np.name,
+        ...(cleanedLabel ? { productLabel: cleanedLabel } : {}),
+        ...(np.offerUnit ? { offerUnit: np.offerUnit } : {}),
+        store: np.store,
+        priceEur: Math.round(np.priceEur * 100) / 100,
+        quantity: 1,
+        isOffer: np.isOffer,
+        usedInMeals: [mealLabel],
+        usages: [usage],
+        ...(np.estimatedPackUses > 1 ? { estimatedPackUses: np.estimatedPackUses } : {}),
+      });
+    }
+  }
+
+  const reusedEntries =
+    analysis.reusedPurchaseDetails && analysis.reusedPurchaseDetails.length > 0
+      ? analysis.reusedPurchaseDetails
+      : analysis.reusedPurchases.map((buyKey) => ({ buyKey, detailIndex: -1 }));
+
+  for (const rp of reusedEntries) {
+    const existing = shoppingLedger.get(rp.buyKey);
+    if (!existing) continue;
+    if (!existing.usedInMeals.includes(mealLabel)) {
+      existing.usedInMeals.push(mealLabel);
+    }
+    const detail =
+      rp.detailIndex >= 0
+        ? finalDetails[rp.detailIndex]
+        : finalDetails.find((d) => d.alreadyInWeekShopping && canonicalBuyKey(d.name) === rp.buyKey);
+    if (!existing.usages) existing.usages = [];
+    existing.usages.push({
+      dateIso,
+      dayLabel,
+      slotLabel,
+      recipeTitle,
+      amount: detail?.amount || '',
+      servings,
+      reusedPack: true,
+    });
+  }
 }
 
 export function analyzeRecipeIngredients(
@@ -1853,6 +2024,7 @@ export function analyzeRecipeIngredients(
   substitutionCount: number;
   newPurchases: AnalyzedPurchaseEntry[];
   reusedPurchases: string[];
+  reusedPurchaseDetails?: ReusedPurchaseEntry[];
 } {
   const details: MealIngredientDetail[] = [];
   const usedFromPantry: string[] = [];
@@ -1861,6 +2033,7 @@ export function analyzeRecipeIngredients(
   const appliedOccasionRules: string[] = [];
   const newPurchases: AnalyzedPurchaseEntry[] = [];
   const reusedPurchases: string[] = [];
+  const reusedPurchaseDetails: ReusedPurchaseEntry[] = [];
   const storeScores = new Map<string, number>();
 
   const remainingUses = options?.remainingUses;
@@ -1886,6 +2059,8 @@ export function analyzeRecipeIngredients(
         amount: ing.amount,
         status: 'vorrat',
         necessary: !isOptional,
+        pantryMatchName: pantryHit.name,
+        ...(options?.skipDisplayMetadata ? {} : { pantryAvailableAmount: getCachedPantryAvailableLabel(pantryHit) }),
       });
       usedFromPantry.push(pantryHit.name);
       continue;
@@ -1900,6 +2075,7 @@ export function analyzeRecipeIngredients(
         amount: ing.amount,
         status: 'vorrat',
         necessary: !isOptional,
+        pantryAvailableAmount: 'Küchenbasis',
       });
       usedFromPantry.push(`${ing.name} (Küchenbasis)`);
       continue;
@@ -1916,6 +2092,8 @@ export function analyzeRecipeIngredients(
         amount: ing.amount,
         status: 'ersetzt',
         necessary: !isOptional,
+        pantryMatchName: sub.item.name,
+        ...(options?.skipDisplayMetadata ? {} : { pantryAvailableAmount: getCachedPantryAvailableLabel(sub.item) }),
         substituteWith: sub.item.name,
         substituteNote: sub.note,
       });
@@ -1959,6 +2137,8 @@ export function analyzeRecipeIngredients(
         previewConsumedPackCounts.set(buyKey, previewUsed + 1);
       }
       storeScores.set(openPack.store, (storeScores.get(openPack.store) ?? 0) + 12);
+      const reusedDetailIdx = details.length;
+      reusedPurchaseDetails.push({ buyKey, detailIndex: reusedDetailIdx });
       details.push({
         name: ing.name,
         amount: ing.amount,
@@ -2037,6 +2217,9 @@ export function analyzeRecipeIngredients(
         : estimateDefaultBuyPriceEur(ing.name);
     const pkgStore = overrideOffer ? overrideOffer.store : rankedOffer ? rankedOffer.offer.store : favFallbackStore;
 
+    const cleanedOfferProduct = rankedOffer ? cleanOfferDisplayName(rankedOffer.offer.product) : undefined;
+    const purchaseDetailIndex = details.length;
+
     if (rankedOffer && (overrideOffer ? overrideOffer.isOffer : true)) {
       matchedOffers.push(rankedOffer);
       extraCost += pkgPrice;
@@ -2051,7 +2234,7 @@ export function analyzeRecipeIngredients(
         necessary: true,
         offerMatch: {
           store: rankedOffer.offer.store,
-          product: rankedOffer.offer.product,
+          product: cleanedOfferProduct || rankedOffer.offer.product,
           price: rankedOffer.offer.price,
           isFavoriteStore: rankedOffer.isFavoriteStore,
           distanceKm: rankedOffer.distanceKm,
@@ -2069,17 +2252,20 @@ export function analyzeRecipeIngredients(
       });
     }
 
+    const yieldUses = estimateBoughtPackageYieldUses(ing.name);
     newPurchases.push({
       buyKey,
       name: ing.name,
-      productLabel: overrideOffer ? overrideOffer.productLabel : rankedOffer?.offer.product,
+      productLabel: overrideOffer ? cleanOfferDisplayName(overrideOffer.productLabel) : cleanedOfferProduct,
+      offerUnit: !overrideOffer && rankedOffer?.offer.unit ? rankedOffer.offer.unit.trim() || undefined : undefined,
       store: pkgStore,
       priceEur: pkgPrice,
       isOffer: overrideOffer ? overrideOffer.isOffer : Boolean(rankedOffer),
+      detailIndex: purchaseDetailIndex,
+      estimatedPackUses: yieldUses,
     });
 
     if (consumeLedger && purchasedPackages) {
-      const yieldUses = estimateBoughtPackageYieldUses(ing.name);
       if (yieldUses > 1) {
         purchasedPackages.set(buyKey, {
           key: buyKey,
@@ -2162,6 +2348,7 @@ export function analyzeRecipeIngredients(
     substitutionCount,
     newPurchases,
     reusedPurchases,
+    reusedPurchaseDetails,
   };
 }
 
@@ -2947,7 +3134,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     ...orderedSlots.filter((s) => s.slotType === 'dinner'),
   ];
 
-  function buildReconciledWeek(rawDays: MealPlanDay[]): {
+  function buildReconciledWeek(rawDays: MealPlanDay[], skipDisplayMetadata = false): {
     days: MealPlanDay[];
     plannedShoppingList: PlannedShoppingItem[];
     totalCost: number;
@@ -3014,34 +3201,9 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             lookupCache,
             offerOverrides,
             skippedBuyKeys: skippedBuyKeySet,
+            skipDisplayMetadata,
           }
         );
-        const mealLabel = `${day.day.slice(0, 2)} · ${slot.label}`;
-        for (const np of analysis.newPurchases) {
-          const existing = shoppingLedger.get(np.buyKey);
-          if (existing) {
-            existing.quantity = (existing.quantity ?? 1) + 1;
-            existing.priceEur = Math.round((existing.priceEur + np.priceEur) * 100) / 100;
-            if (!existing.usedInMeals.includes(mealLabel)) existing.usedInMeals.push(mealLabel);
-          } else {
-            shoppingLedger.set(np.buyKey, {
-              key: np.buyKey,
-              name: np.name,
-              productLabel: np.productLabel,
-              store: np.store,
-              priceEur: Math.round(np.priceEur * 100) / 100,
-              quantity: 1,
-              isOffer: np.isOffer,
-              usedInMeals: [mealLabel],
-            });
-          }
-        }
-        for (const rk of analysis.reusedPurchases) {
-          const existing = shoppingLedger.get(rk);
-          if (existing && !existing.usedInMeals.includes(mealLabel)) {
-            existing.usedInMeals.push(mealLabel);
-          }
-        }
         for (const om of analysis.matchedOffers) {
           totalUsedOffers += 1;
           if (om.distanceIsStale) hasStaleDistances = true;
@@ -3058,12 +3220,22 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
         const targetSlotServings = Math.max(1, slot.servings || day.servings || 1);
         const baseRecipeServings = Math.max(1, matched?.servings || targetSlotServings);
         const finalDetails =
-          matched && baseRecipeServings !== targetSlotServings
+          !skipDisplayMetadata && matched && baseRecipeServings !== targetSlotServings
             ? analysis.details.map((det) => ({
                 ...det,
                 amount: det.amount ? scaleAmountText(det.amount, baseRecipeServings, targetSlotServings) : det.amount,
               }))
             : analysis.details;
+        const shortDayLabel = `${day.day.slice(0, 2)} ${day.dateIso.slice(8, 10)}.${day.dateIso.slice(5, 7)}.`;
+        appendPlannedAnalysisToLedger(shoppingLedger, {
+          dateIso: day.dateIso,
+          dayLabel: shortDayLabel,
+          slotLabel: slot.label,
+          recipeTitle: slot.title,
+          servings: targetSlotServings,
+          analysis,
+          finalDetails,
+        });
         return {
           ...slot,
           estimatedCostEur: analysis.estimatedExtraCostEur,
@@ -3699,7 +3871,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       });
     }
 
-    const reconciled = buildReconciledWeek(days);
+    const reconciled = buildReconciledWeek(days, strictBudgetEnforced || goals.tightBudgetMode);
     return { ...reconciled, daySlotAlternates };
   }
 
@@ -3711,10 +3883,10 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     let adjustedCount = 0;
 
     if (!(strictBudgetEnforced || goals.tightBudgetMode) || bestRec.totalCost <= planBudgetEur) {
-      return { reconciled: bestRec, adjustedCount };
+      return { reconciled: buildReconciledWeek(bestRec.days, false), adjustedCount };
     }
 
-    const swapDeadlineMs = Date.now() + 300;
+    const swapDeadlineMs = Date.now() + 450;
     const maxIterations = Math.min(20, Math.max(8, daysCount + 4));
 
     const cleanBatchBaseTitle = (title: string): string =>
@@ -4020,7 +4192,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
         if (replacedAll) {
           trialDays = reconcileBatchLeftovers(trialDays);
           if (getCoveredMustIds(trialDays).size < baselineMustCount) continue;
-          const trialRec = buildReconciledWeek(trialDays);
+          const trialRec = buildReconciledWeek(trialDays, true);
           if (trialRec.totalCost + 0.005 < bestRec.totalCost) {
             workingDays = trialRec.days;
             bestRec = trialRec;
@@ -4111,7 +4283,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
           });
           const trialDays = reconcileBatchLeftovers(rawTrialDays);
           if (getCoveredMustIds(trialDays).size < baselineMustCount) continue;
-          const trialRec = buildReconciledWeek(trialDays);
+          const trialRec = buildReconciledWeek(trialDays, true);
           if (
             trialRec.totalCost + 0.005 <
             (bestCandidateSwap ? bestCandidateSwap.recResult.totalCost : bestRec.totalCost)
@@ -4171,7 +4343,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
         });
         const trialDays = reconcileBatchLeftovers(rawTrialDays);
         if (getCoveredMustIds(trialDays).size < baselineMustCount) return;
-        const trialRec = buildReconciledWeek(trialDays);
+        const trialRec = buildReconciledWeek(trialDays, true);
         if (trialRec.totalCost + 0.005 < bestRec.totalCost) {
           workingDays = trialRec.days;
           bestRec = trialRec;
@@ -4342,7 +4514,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             if (allReplaced) {
               const trialDays = reconcileBatchLeftovers(rawTrialDays, buyItem.name);
               if (getCoveredMustIds(trialDays).size < baselineMustCount) continue;
-              const trialRec = buildReconciledWeek(trialDays);
+              const trialRec = buildReconciledWeek(trialDays, true);
               if (trialRec.totalCost + 0.005 < bestRec.totalCost) {
                 workingDays = trialRec.days;
                 bestRec = trialRec;
@@ -4403,7 +4575,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
           }));
           const trialDays = reconcileBatchLeftovers(rawTrialDays);
           if (getCoveredMustIds(trialDays).size < baselineMustCount) continue;
-          const trialRec = buildReconciledWeek(trialDays);
+          const trialRec = buildReconciledWeek(trialDays, true);
           if (trialRec.totalCost + 0.005 < bestRec.totalCost) {
             workingDays = trialRec.days;
             bestRec = trialRec;
@@ -4413,10 +4585,8 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       }
     }
 
-    if (adjustedCount > 0) {
-      const finalSyncedDays = reconcileBatchLeftovers(bestRec.days);
-      bestRec = buildReconciledWeek(finalSyncedDays);
-    }
+    const finalSyncedDays = adjustedCount > 0 ? reconcileBatchLeftovers(bestRec.days) : bestRec.days;
+    bestRec = buildReconciledWeek(finalSyncedDays, false);
 
     return { reconciled: bestRec, adjustedCount };
   }
@@ -4582,34 +4752,23 @@ export function refreshMealPlanWithLiveData(
   const appliedOccasions = new Set<string>(mealPlan.appliedOccasionRules ?? []);
 
   const recordAnalysisPurchases = (
-    mealLabel: string,
-    analysis: ReturnType<typeof analyzeRecipeIngredients>
+    dateIso: string,
+    dayLabel: string,
+    slotLabel: string,
+    recipeTitle: string,
+    servings: number,
+    analysis: ReturnType<typeof analyzeRecipeIngredients>,
+    finalDetails: MealIngredientDetail[]
   ) => {
-    for (const np of analysis.newPurchases) {
-      const existing = shoppingLedger.get(np.buyKey);
-      if (existing) {
-        existing.quantity = (existing.quantity ?? 1) + 1;
-        existing.priceEur = Math.round((existing.priceEur + np.priceEur) * 100) / 100;
-        if (!existing.usedInMeals.includes(mealLabel)) existing.usedInMeals.push(mealLabel);
-      } else {
-        shoppingLedger.set(np.buyKey, {
-          key: np.buyKey,
-          name: np.name,
-          productLabel: np.productLabel,
-          store: np.store,
-          priceEur: Math.round(np.priceEur * 100) / 100,
-          quantity: 1,
-          isOffer: np.isOffer,
-          usedInMeals: [mealLabel],
-        });
-      }
-    }
-    for (const rk of analysis.reusedPurchases) {
-      const existing = shoppingLedger.get(rk);
-      if (existing && !existing.usedInMeals.includes(mealLabel)) {
-        existing.usedInMeals.push(mealLabel);
-      }
-    }
+    appendPlannedAnalysisToLedger(shoppingLedger, {
+      dateIso,
+      dayLabel,
+      slotLabel,
+      recipeTitle,
+      servings,
+      analysis,
+      finalDetails,
+    });
   };
 
   const updatedDays = mealPlan.days.map((day) => {
@@ -4719,10 +4878,6 @@ export function refreshMealPlanWithLiveData(
             skippedBuyKeys: skippedBuyKeySet,
           }
         );
-        recordAnalysisPurchases(`${day.day.slice(0, 2)} · ${slot.label}`, analysis);
-        totalOffersUsed += analysis.matchedOffers.length;
-        analysis.appliedOccasionRules.forEach((o) => appliedOccasions.add(o));
-
         const targetSlotServings = Math.max(1, slot.servings || day.servings || 1);
         const baseRecipeServings = Math.max(1, matchedRecipe?.servings || targetSlotServings);
         const finalDetails =
@@ -4732,6 +4887,18 @@ export function refreshMealPlanWithLiveData(
                 amount: det.amount ? scaleAmountText(det.amount, baseRecipeServings, targetSlotServings) : det.amount,
               }))
             : analysis.details;
+        const shortDayLabel = `${day.day.slice(0, 2)} ${day.dateIso.slice(8, 10)}.${day.dateIso.slice(5, 7)}.`;
+        recordAnalysisPurchases(
+          day.dateIso,
+          shortDayLabel,
+          slot.label,
+          slot.title,
+          targetSlotServings,
+          analysis,
+          finalDetails
+        );
+        totalOffersUsed += analysis.matchedOffers.length;
+        analysis.appliedOccasionRules.forEach((o) => appliedOccasions.add(o));
 
         return {
           ...slot,
@@ -4764,7 +4931,25 @@ export function refreshMealPlanWithLiveData(
         skippedBuyKeys: skippedBuyKeySet,
       }
     );
-    recordAnalysisPurchases(day.day.slice(0, 2), analysis);
+    const targetDayServings = Math.max(1, day.servings || preferences.servings || 1);
+    const baseRecServings = Math.max(1, matchedRecipe.servings || targetDayServings);
+    const scaledDetails =
+      baseRecServings !== targetDayServings
+        ? analysis.details.map((det) => ({
+            ...det,
+            amount: det.amount ? scaleAmountText(det.amount, baseRecServings, targetDayServings) : det.amount,
+          }))
+        : analysis.details;
+    const shortDayLabel = `${day.day.slice(0, 2)} ${day.dateIso.slice(8, 10)}.${day.dateIso.slice(5, 7)}.`;
+    recordAnalysisPurchases(
+      day.dateIso,
+      shortDayLabel,
+      '',
+      day.mealTitle,
+      targetDayServings,
+      analysis,
+      scaledDetails
+    );
     totalOffersUsed += analysis.matchedOffers.length;
     return {
       ...day,
