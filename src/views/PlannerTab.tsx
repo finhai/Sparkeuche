@@ -222,6 +222,7 @@ interface PlannerTabProps {
       workSchedule: WorkScheduleConfig;
       defaultPlanDays: number;
       storePlaces: Record<string, StorePlaceMeta>;
+      servings?: number;
     }
   ) => void;
   onConfirmWeekPlan?: (options: { addMissingToShopping: boolean; syncToCalendar: boolean }) => void;
@@ -330,12 +331,14 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   onApplyProposedDays,
 }) => {
   const vis = display.planner;
+  const defaultHouseholdServings = Math.max(1, preferences?.servings || 1);
   const livePlanningPrefs = useMemo(() => {
     if (!preferences) return undefined;
     return {
       ...preferences,
     };
   }, [
+    preferences?.servings,
     preferences?.selectedStores,
     preferences?.storePlaces,
     preferences?.offersStaleAfterDays,
@@ -357,8 +360,8 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
             preferences: livePlanningPrefs,
             todayIso,
           })
-        : sanitizeMealPlan(mealPlan, todayIso),
-    [mealPlan, inventory, offers, livePlanningPrefs, todayIso]
+        : sanitizeMealPlan(mealPlan, todayIso, defaultHouseholdServings),
+    [mealPlan, inventory, offers, livePlanningPrefs, todayIso, defaultHouseholdServings]
   );
   const liveInventorySig = useMemo(() => computeInventorySignature(inventory), [inventory]);
   const isPlanPantryStale = Boolean(
@@ -768,7 +771,10 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
           </h1>
           <p className="mt-1 text-sm text-[#CFC1CB] tabular-nums">
             Geschätzter Einkauf {formatEur(displayMealPlan.estimatedTotalEur)} · Monats-Wochenziel{' '}
-            <span className="text-[#F5EFF3] font-medium">{formatEur(weeklyTargetEur)}</span>
+            <span className="text-[#F5EFF3] font-medium">{formatEur(weeklyTargetEur)}</span> · Standard:{' '}
+            <span className="text-[#F5EFF3] font-medium">
+              {defaultHouseholdServings} {defaultHouseholdServings === 1 ? 'Person' : 'Personen'}
+            </span>
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -1178,13 +1184,13 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
             <div className="rounded-xl bg-[#241B28] border border-[#C94B82]/45 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="space-y-0.5 min-w-0">
                 <p className="font-semibold text-[#F5EFF3]">
-                  Gerichte-Entwurf prüfen — Einkaufsliste noch unverändert
+                  Entwurf — Einkaufsliste ändert sich erst nach Bestätigung
                 </p>
                 <p className="text-[#CFC1CB] tabular-nums">
-                  {displayMealPlan.days.filter((d) => Boolean(d.mealTitle) || (d.slots && d.slots.length > 0)).length} Tage geplant
-                  {' · '}
+                  {displayMealPlan.days.filter((d) => Boolean(d.mealTitle) || (d.slots && d.slots.length > 0)).length} Tage geplant (Standard: {defaultHouseholdServings}{' '}
+                  {defaultHouseholdServings === 1 ? 'Person' : 'Personen'}) ·{' '}
                   {(displayMealPlan.plannedShoppingList ?? []).length} fehlende Einkaufszutat(en) (
-                  {formatEur(displayMealPlan.estimatedTotalEur)}). Tausche bei Bedarf einzelne Tage oder passe über den Chat an.
+                  {formatEur(displayMealPlan.estimatedTotalEur)}). Einzelne Tage lassen sich direkt anpassen.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -2315,7 +2321,10 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
           })()}
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-medium text-[#A896A3]">Tagesübersicht &amp; Aktionen</span>
+            <span className="text-xs font-medium text-[#A896A3] tabular-nums">
+              Tagesübersicht &amp; Aktionen · Standard: {defaultHouseholdServings}{' '}
+              {defaultHouseholdServings === 1 ? 'Person' : 'Personen'} (pro Tag anpassbar)
+            </span>
             <div className="flex flex-wrap items-center gap-2">
               {onSyncPlanToCalendar && (
                 <button
@@ -2460,14 +2469,19 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                     : null);
               const isNoCookDay = Boolean(awayMode || cal?.skipStorageConsumption);
               const effectiveModeSelect: DayScheduleType | 'away' | 'eating_out' = awayMode ?? resolvedSchedule;
+              const explicitDateServings = preferences?.workSchedule?.dateServings?.[day.dateIso];
+              const explicitCalServings =
+                cal && (cal.dayMode === 'guests' || cal.dayMode === 'batch') && cal.servings > 1
+                  ? cal.servings
+                  : undefined;
               const effectiveServings = Math.max(
                 1,
-                day.servings ||
-                  preferences?.workSchedule?.dateServings?.[day.dateIso] ||
-                  preferences?.servings ||
-                  cal?.servings ||
-                  1
+                explicitDateServings ||
+                  explicitCalServings ||
+                  day.servings ||
+                  defaultHouseholdServings
               );
+              const hasCustomServings = effectiveServings !== defaultHouseholdServings;
               const savedQuickSlot = quickSlotByDay[day.dateIso];
               const targetQuickSlotId =
                 savedQuickSlot && activeMealSlots.some((s) => s.id === savedQuickSlot)
@@ -2572,26 +2586,49 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
 
                         {!isNoCookDay && (
                           onUpdateDayServings ? (
-                            <div className="inline-flex items-center rounded-md bg-[#241B28] border border-[#F5EFF3]/12 h-7">
-                              <button
-                                type="button"
-                                aria-label={`Portionen für ${day.day} verringern`}
-                                onClick={() => onUpdateDayServings(origIdx, Math.max(1, effectiveServings - 1))}
-                                className="h-full px-1.5 text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                            <div className="inline-flex items-center gap-1.5">
+                              <div
+                                title={
+                                  hasCustomServings
+                                    ? `Abweichend vom Standard (${defaultHouseholdServings} P.)`
+                                    : `Standard (${defaultHouseholdServings} P.)`
+                                }
+                                className={`inline-flex items-center rounded-md border h-7 ${
+                                  hasCustomServings
+                                    ? 'bg-[#2A1922] border-[#C94B82]/45'
+                                    : 'bg-[#241B28] border-[#F5EFF3]/12'
+                                }`}
                               >
-                                <Minus className="w-3 h-3" />
-                              </button>
-                              <span className="px-1.5 text-[11px] font-medium text-[#F5EFF3] tabular-nums whitespace-nowrap">
-                                {effectiveServings} P.
-                              </span>
-                              <button
-                                type="button"
-                                aria-label={`Portionen für ${day.day} erhöhen`}
-                                onClick={() => onUpdateDayServings(origIdx, Math.min(12, effectiveServings + 1))}
-                                className="h-full px-1.5 text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
-                              >
-                                <Plus className="w-3 h-3" />
-                              </button>
+                                <button
+                                  type="button"
+                                  aria-label={`Portionen für ${day.day} verringern`}
+                                  onClick={() => onUpdateDayServings(origIdx, Math.max(1, effectiveServings - 1))}
+                                  className="h-full px-1.5 text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                                >
+                                  <Minus className="w-3 h-3" />
+                                </button>
+                                <span className="px-1.5 text-[11px] font-medium text-[#F5EFF3] tabular-nums whitespace-nowrap">
+                                  {effectiveServings} P.
+                                </span>
+                                <button
+                                  type="button"
+                                  aria-label={`Portionen für ${day.day} erhöhen`}
+                                  onClick={() => onUpdateDayServings(origIdx, Math.min(12, effectiveServings + 1))}
+                                  className="h-full px-1.5 text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                                >
+                                  <Plus className="w-3 h-3" />
+                                </button>
+                              </div>
+                              {hasCustomServings && (
+                                <button
+                                  type="button"
+                                  onClick={() => onUpdateDayServings(origIdx, defaultHouseholdServings)}
+                                  title={`Auf Standard (${defaultHouseholdServings} P.) zurücksetzen`}
+                                  className="text-[10px] text-[#DE6B9C] hover:underline whitespace-nowrap cursor-pointer"
+                                >
+                                  Standard ({defaultHouseholdServings} P.)
+                                </button>
+                              )}
                             </div>
                           ) : (
                             <span>{effectiveServings} P.</span>
@@ -2889,7 +2926,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                 {onMarkSlotCooked &&
                                   (slot.usedFromPantry.length > 0 || (slot.ingredientDetails?.length ?? 0) > 0) && (() => {
                                     const targetServings =
-                                      day.servings || slot.servings || preferences?.servings || cal?.servings || 1;
+                                      effectiveServings || slot.servings || defaultHouseholdServings;
                                     const doneCook = Boolean(cookedSlotFeedback[slot.id]);
                                     return (
                                       <button

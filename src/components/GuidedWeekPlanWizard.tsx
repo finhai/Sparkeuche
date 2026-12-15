@@ -83,6 +83,7 @@ interface GuidedWeekPlanWizardProps {
       workSchedule: WorkScheduleConfig;
       defaultPlanDays: number;
       storePlaces: Record<string, StorePlaceMeta>;
+      servings?: number;
     }
   ) => void;
   onUpdateStorePlace?: (store: string, patch: Partial<StorePlaceMeta>) => void;
@@ -130,6 +131,9 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   );
   const [planDaysCount, setPlanDaysCount] = useState<number>(
     currentPlan.planDaysCount ?? preferences.defaultPlanDays ?? 7
+  );
+  const [defaultServings, setDefaultServings] = useState<number>(() =>
+    Math.max(1, Math.min(12, Math.round(preferences.servings || 1)))
   );
   const [planBudgetEur, setPlanBudgetEur] = useState<number>(
     currentPlan.planBudgetEur ?? Math.max(25, Math.round(weeklyTargetEur || 45))
@@ -206,9 +210,11 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   const dirtyWorkScheduleRef = useRef(false);
   const dirtyStrictBudgetRef = useRef(false);
   const dirtyBudgetRef = useRef(false);
+  const dirtyServingsRef = useRef(false);
   const lastPropMealSlotsRef = useRef(JSON.stringify(preferences.mealSlots ?? []));
   const lastPropWorkScheduleRef = useRef(JSON.stringify(preferences.workSchedule ?? null));
   const lastPropStrictBudgetRef = useRef(Boolean(preferences.strictBudgetEnforcement));
+  const lastPropServingsRef = useRef(Math.max(1, Math.round(preferences.servings || 1)));
   const lastPropStoresRef = useRef(
     JSON.stringify({ selectedStores: preferences.selectedStores, storePlaces: preferences.storePlaces ?? {} })
   );
@@ -284,6 +290,15 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
       setStrictBudgetEnforcement(nextStrict);
     }
   }, [preferences.strictBudgetEnforcement]);
+
+  useEffect(() => {
+    const nextServings = Math.max(1, Math.min(12, Math.round(preferences.servings || 1)));
+    if (nextServings === lastPropServingsRef.current) return;
+    lastPropServingsRef.current = nextServings;
+    if (!dirtyServingsRef.current) {
+      setDefaultServings(nextServings);
+    }
+  }, [preferences.servings]);
 
   const urgentInventoryCount = useMemo(
     () => inventory.filter((i) => isItemUrgentOrCriticalFood(i)).length,
@@ -506,6 +521,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
     }
     const mergedPrefs: UserPreferences = {
       ...preferences,
+      servings: defaultServings,
       mealSlots,
       workSchedule,
       storePlaces: committedPlaces,
@@ -548,12 +564,14 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
       dirtyWorkScheduleRef.current = false;
       dirtyStrictBudgetRef.current = false;
       dirtyBudgetRef.current = false;
+      dirtyServingsRef.current = false;
       onGenerateAndApply(generated, {
         syncToCalendar,
         mealSlots,
         workSchedule,
         defaultPlanDays: planDaysCount,
         storePlaces: committedPlaces,
+        servings: defaultServings,
       });
       setExpanded(false);
     } catch (err) {
@@ -625,7 +643,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
             </h2>
             <p className="text-xs text-[#CFC1CB] truncate">
               {PLAN_SCENARIO_META.find((m) => m.key === scenario)?.shortLabel ?? 'Ausgewogen'} ·{' '}
-              {planDaysCount} Tage · {formatEur(planBudgetEur)} Budget · {enabledSlotCount} Essenszeiten ·{' '}
+              {planDaysCount} Tage · {defaultServings} {defaultServings === 1 ? 'Person' : 'Personen'} · {formatEur(planBudgetEur)} Budget · {enabledSlotCount} Essenszeiten ·{' '}
               {urgentInventoryCount} dringende Vorräte
               {activeOccasionCount > 0 ? ` · ${activeOccasionCount} Anlass-Regeln` : ''}
             </p>
@@ -833,21 +851,55 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                   </label>
                 </div>
 
-                <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 p-3 space-y-2">
-                  <label htmlFor="wizard-start-date" className="text-xs font-medium text-[#CFC1CB] block">
-                    Startdatum
-                  </label>
-                  <input
-                    id="wizard-start-date"
-                    type="date"
-                    value={startDateIso}
-                    onChange={(e) => setStartDateIso(e.target.value)}
-                    onBlur={(e) => setStartDateIso(normalizeIsoDate(e.target.value, todayIso))}
-                    className="w-full h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/15 px-2.5 text-xs text-[#F5EFF3]"
-                  />
-                  <p className="text-[11px] text-[#A896A3]">
-                    Abwesende / Auswärts-Tage aus dem Kalender bleiben automatisch frei.
-                  </p>
+                <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 p-3 space-y-2.5">
+                  <div>
+                    <label htmlFor="wizard-start-date" className="text-xs font-medium text-[#CFC1CB] block mb-1">
+                      Startdatum
+                    </label>
+                    <input
+                      id="wizard-start-date"
+                      type="date"
+                      value={startDateIso}
+                      onChange={(e) => setStartDateIso(e.target.value)}
+                      onBlur={(e) => setStartDateIso(normalizeIsoDate(e.target.value, todayIso))}
+                      className="w-full h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/15 px-2.5 text-xs text-[#F5EFF3]"
+                    />
+                  </div>
+                  <div className="pt-1 border-t border-[#F5EFF3]/[0.07]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-[#CFC1CB]">Standard-Portionen</span>
+                      <div className="inline-flex items-center rounded-md bg-[#241B28] border border-[#F5EFF3]/15 h-7">
+                        <button
+                          type="button"
+                          aria-label="Standard-Portionen verringern"
+                          onClick={() => {
+                            dirtyServingsRef.current = true;
+                            setDefaultServings((v) => Math.max(1, v - 1));
+                          }}
+                          className="h-full px-2 text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                        >
+                          <Minus className="w-3 h-3" />
+                        </button>
+                        <span className="px-2 text-xs font-semibold text-[#F5EFF3] tabular-nums whitespace-nowrap">
+                          {defaultServings} P.
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="Standard-Portionen erhöhen"
+                          onClick={() => {
+                            dirtyServingsRef.current = true;
+                            setDefaultServings((v) => Math.min(12, v + 1));
+                          }}
+                          className="h-full px-2 text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                    <p className="mt-1 text-[11px] text-[#A896A3]">
+                      Standard für normale Tage (in Schritt 2 pro Tag anpassbar). Abwesende Tage bleiben frei.
+                    </p>
+                  </div>
                 </div>
               </div>
 
@@ -1114,7 +1166,6 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                       const effectiveMode: DayScheduleType | 'away' | 'eating_out' =
                         awayMode ?? resolvedSched;
                       const isNoCook = awayMode === 'away' || awayMode === 'eating_out';
-                      const defaultServings = Math.max(1, preferences.servings || 1);
                       const explicitDayServings =
                         calEntry &&
                         (calEntry.dayMode === 'guests' || calEntry.dayMode === 'batch') &&
@@ -1125,6 +1176,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                         workSchedule.dateServings?.[desc.dateIso] ??
                         explicitDayServings ??
                         defaultServings;
+                      const isCustomDayServings = effectiveServings !== defaultServings;
                       const disabledIds = new Set(
                         resolveDayDisabledSlotIds(desc.dateIso, workSchedule, calEntry)
                       );
@@ -1183,16 +1235,28 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                             </select>
 
                             {!isNoCook && (
-                              <div className="inline-flex items-center rounded-md bg-[#241B28] border border-[#F5EFF3]/12 h-7">
+                              <div
+                                title={
+                                  isCustomDayServings
+                                    ? `Abweichend vom Standard (${defaultServings} P.)`
+                                    : `Standard (${defaultServings} P.)`
+                                }
+                                className={`inline-flex items-center rounded-md border h-7 ${
+                                  isCustomDayServings
+                                    ? 'bg-[#2A1922] border-[#C94B82]/45'
+                                    : 'bg-[#241B28] border-[#F5EFF3]/12'
+                                }`}
+                              >
                                 <button
                                   type="button"
                                   aria-label={`Portionen an ${desc.weekdayShort} ${desc.dateShort} verringern`}
-                                  onClick={() =>
+                                  onClick={() => {
+                                    const nextVal = Math.max(1, effectiveServings - 1);
                                     handleDateServingsChange(
                                       desc.dateIso,
-                                      Math.max(1, effectiveServings - 1)
-                                    )
-                                  }
+                                      nextVal === defaultServings && !explicitDayServings ? null : nextVal
+                                    );
+                                  }}
                                   className="h-full px-1.5 text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
                                 >
                                   <Minus className="w-3 h-3" />
@@ -1203,12 +1267,13 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                                 <button
                                   type="button"
                                   aria-label={`Portionen an ${desc.weekdayShort} ${desc.dateShort} erhöhen`}
-                                  onClick={() =>
+                                  onClick={() => {
+                                    const nextVal = Math.min(12, effectiveServings + 1);
                                     handleDateServingsChange(
                                       desc.dateIso,
-                                      Math.min(12, effectiveServings + 1)
-                                    )
-                                  }
+                                      nextVal === defaultServings && !explicitDayServings ? null : nextVal
+                                    );
+                                  }}
                                   className="h-full px-1.5 text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
                                 >
                                   <Plus className="w-3 h-3" />

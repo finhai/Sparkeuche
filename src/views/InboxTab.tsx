@@ -212,7 +212,7 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
             Inbox
           </h1>
           <p className="mt-1 text-sm text-[#CFC1CB]">
-            Hier prüfst und korrigierst du Aufnahmen vom Handy, bevor sie in Vorrat, Angebote oder Budget wandern.
+            Zwischenablage vor dem Buchen: Prüfe hier Handy-Scans von Kassenbons, Vorrat oder Prospekten und übernimm sie per Klick in Vorrat, Angebote &amp; Budget.
           </p>
         </div>
         {onChangeDisplay && (
@@ -400,8 +400,11 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
         </div>
 
         {sortedEntries.length === 0 ? (
-          <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-8 text-center text-sm text-[#CFC1CB]">
-            Die Inbox ist leer. Neue Fotos von Kassenbons, Vorrat oder Prospekten vom Handy erscheinen automatisch hier.
+          <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-8 text-center text-sm text-[#CFC1CB] space-y-1">
+            <p className="font-medium text-[#F5EFF3]">Die Inbox ist leer — alles ist bereits gebucht.</p>
+            <p className="text-xs text-[#A896A3]">
+              Neue Fotos von Kassenbons, Vorräten oder Prospekten vom Handy erscheinen hier zuerst zur kurzen Kontrolle, bevor sie deinen Vorrat oder das Budget verändern.
+            </p>
           </div>
         ) : (
           sortedEntries.map((entry) => {

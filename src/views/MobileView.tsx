@@ -4810,10 +4810,22 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               d.scheduleType ??
                               resolveDayScheduleType(d.dateIso, preferences?.workSchedule, calEntry?.dayScheduleType);
                             const effectiveMode: DayScheduleType | 'away' | 'eating_out' = awayMode ?? resolvedSched;
+                            const defaultServings = Math.max(1, preferences?.servings || 1);
+                            const explicitDateServings = preferences?.workSchedule?.dateServings?.[d.dateIso];
+                            const explicitCalServings =
+                              calEntry &&
+                              (calEntry.dayMode === 'guests' || calEntry.dayMode === 'batch') &&
+                              calEntry.servings > 1
+                                ? calEntry.servings
+                                : undefined;
                             const effectiveServings = Math.max(
                               1,
-                              d.servings || calEntry?.servings || preferences?.servings || 1
+                              explicitDateServings ||
+                                explicitCalServings ||
+                                d.servings ||
+                                defaultServings
                             );
+                            const hasCustomServings = effectiveServings !== defaultServings;
 
                             return (
                               <article
@@ -4876,7 +4888,18 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                       </select>
                                     )}
                                     {onUpdateDayServings && !isNoCookDay && (
-                                      <div className="inline-flex items-center rounded-lg bg-[#161119] border border-[#F5EFF3]/12 h-8">
+                                      <div
+                                        title={
+                                          hasCustomServings
+                                            ? `Abweichend vom Standard (${defaultServings} P.)`
+                                            : `Standard (${defaultServings} P.)`
+                                        }
+                                        className={`inline-flex items-center rounded-lg border h-8 ${
+                                          hasCustomServings
+                                            ? 'bg-[#2A1922] border-[#C94B82]/45'
+                                            : 'bg-[#161119] border-[#F5EFF3]/12'
+                                        }`}
+                                      >
                                         <button
                                           type="button"
                                           aria-label={`Portionen für ${d.day} verringern`}
@@ -5147,7 +5170,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                 <button
                                                   type="button"
                                                   onClick={() => {
-                                                    const srv = d.servings || slot.servings || 1;
+                                                    const srv = effectiveServings || slot.servings || defaultServings;
                                                     onMarkSlotCooked(slot, srv);
                                                     setFeedback({
                                                       tone: 'ok',
@@ -5156,7 +5179,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                   }}
                                                   className="min-h-[30px] px-2 rounded-md bg-[#1D1620] border border-[#6EC494]/40 text-[10px] font-medium text-[#6EC494] ml-auto tabular-nums whitespace-nowrap"
                                                 >
-                                                  Gekocht ({d.servings || slot.servings || 1} P.)
+                                                  Gekocht ({effectiveServings || slot.servings || defaultServings} P.)
                                                 </button>
                                               )}
                                           </div>

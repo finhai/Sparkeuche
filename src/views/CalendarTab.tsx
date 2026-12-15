@@ -440,7 +440,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
             <span className={freezerNearFull ? 'text-[#E66A6A]' : 'text-[#CFC1CB]'}>
               {usage.freezerUsed}/{usage.freezerMax} ({STORAGE_TIER_LABELS[storageProfile.freezer]})
             </span>{' '}
-            · Standard {defaultServings} {defaultServings === 1 ? 'Person' : 'Personen'}
+            · Standard {defaultServings} {defaultServings === 1 ? 'Person' : 'Personen'} · „Auswärts/Abwesend“ blockt im Wochenplan automatisch Einkäufe
           </p>
         </div>
 

@@ -464,7 +464,7 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
             Kochen &amp; Historie
           </h1>
           <p className="mt-1 text-sm text-[#CFC1CB]">
-            Priorisiert kritische &amp; angebrochene Vorräte · Mengen in{' '}
+            Spontan heute kochen aus kritischen &amp; angebrochenen Vorräten (bucht beim Abhaken automatisch ab) · Geplante Tage im Wochenplan · Mengen in{' '}
             <span className="text-[#F5EFF3] font-medium">
               {hasScale ? 'Gramm (Küchenwaage aktiv)' : 'EL, Tassen & Stück (ohne Waage)'}
             </span>

@@ -12,6 +12,7 @@ import {
   Link2,
   Lock,
   MapPin,
+  Minus,
   Palette,
   Plus,
   RefreshCw,
@@ -2565,19 +2566,47 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
           </div>
           <div>
             <label htmlFor="pref-servings" className="block text-xs text-[#CFC1CB] mb-1">
-              Standard-Portionen
+              Standard-Portionen (Personen)
             </label>
-            <input
-              id="pref-servings"
-              type="number"
-              min="1"
-              max="12"
-              value={preferences.servings}
-              onChange={(e) =>
-                onUpdatePreferences({ servings: Math.max(1, Number.parseInt(e.target.value, 10) || 2) })
-              }
-              className="w-full h-10 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-3 text-sm text-[#F5EFF3] tabular-nums"
-            />
+            <div className="flex items-center rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 h-10 overflow-hidden">
+              <button
+                type="button"
+                aria-label="Standard-Portionen verringern"
+                onClick={() =>
+                  onUpdatePreferences({ servings: Math.max(1, (preferences.servings || 1) - 1) })
+                }
+                className="h-full px-3 text-[#CFC1CB] hover:text-[#F5EFF3] hover:bg-[#F5EFF3]/[0.04] cursor-pointer"
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <input
+                id="pref-servings"
+                type="number"
+                min="1"
+                max="12"
+                value={preferences.servings}
+                onChange={(e) => {
+                  const parsed = Number.parseInt(e.target.value, 10);
+                  if (!Number.isNaN(parsed)) {
+                    onUpdatePreferences({ servings: Math.max(1, Math.min(12, parsed)) });
+                  }
+                }}
+                className="w-full h-full bg-transparent text-center text-sm text-[#F5EFF3] tabular-nums focus:outline-none"
+              />
+              <button
+                type="button"
+                aria-label="Standard-Portionen erhöhen"
+                onClick={() =>
+                  onUpdatePreferences({ servings: Math.min(12, (preferences.servings || 1) + 1) })
+                }
+                className="h-full px-3 text-[#CFC1CB] hover:text-[#F5EFF3] hover:bg-[#F5EFF3]/[0.04] cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <p className="mt-1 text-[11px] text-[#A896A3]">
+              Standard für Wochenplan &amp; Kochen (einzelne Tage können im Plan erhöht werden).
+            </p>
           </div>
           <div>
             <label htmlFor="pref-time" className="block text-xs text-[#CFC1CB] mb-1">

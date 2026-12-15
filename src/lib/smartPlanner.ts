@@ -2628,9 +2628,11 @@ export interface GuidedPlanInput {
 
 export function sanitizeMealPlan(
   plan: MealPlan | undefined | null,
-  fallbackTodayIso?: string
+  fallbackTodayIso?: string,
+  defaultServings = 1
 ): MealPlan {
   const safeToday = normalizeIsoDate(fallbackTodayIso);
+  const safeDefaultServings = Math.max(1, Math.min(12, Math.round(defaultServings || 1)));
   if (!plan || typeof plan !== 'object') {
     return {
       weekKey: safeToday,
@@ -2648,6 +2650,9 @@ export function sanitizeMealPlan(
       const safeDateIso = normalizeIsoDate(d.dateIso, addDaysIso(safeToday, idx));
       const dt = new Date(`${safeDateIso}T12:00:00Z`);
       const fallbackDayName = GERMAN_WEEKDAYS[dt.getUTCDay()] || 'Tag';
+      const resolvedDayServings = Number.isFinite(Number(d.servings))
+        ? Math.max(1, Number(d.servings))
+        : safeDefaultServings;
       const safeSlots: PlannedMealSlot[] | undefined = Array.isArray(d.slots)
         ? d.slots
             .filter((sl): sl is PlannedMealSlot => Boolean(sl && typeof sl === 'object'))
@@ -2662,7 +2667,9 @@ export function sanitizeMealPlan(
               title: typeof sl.title === 'string' ? sl.title : '',
               prepTime: typeof sl.prepTime === 'string' ? sl.prepTime : '',
               prepMinutes: Number.isFinite(Number(sl.prepMinutes)) ? Math.max(0, Number(sl.prepMinutes)) : 20,
-              servings: Number.isFinite(Number(sl.servings)) ? Math.max(1, Number(sl.servings)) : 1,
+              servings: Number.isFinite(Number(sl.servings))
+                ? Math.max(1, Number(sl.servings))
+                : resolvedDayServings,
               estimatedCostEur: Number.isFinite(Number(sl.estimatedCostEur))
                 ? Math.max(0, Number(sl.estimatedCostEur))
                 : 0,
@@ -2680,7 +2687,7 @@ export function sanitizeMealPlan(
         dateIso: safeDateIso,
         mealTitle: typeof d.mealTitle === 'string' ? d.mealTitle : '',
         prepTime: typeof d.prepTime === 'string' ? d.prepTime : '',
-        servings: Number.isFinite(Number(d.servings)) ? Math.max(1, Number(d.servings)) : 1,
+        servings: resolvedDayServings,
         estimatedCostEur: Number.isFinite(Number(d.estimatedCostEur))
           ? Math.max(0, Number(d.estimatedCostEur))
           : 0,
@@ -4555,7 +4562,7 @@ export function refreshMealPlanWithLiveData(
 ): MealPlan {
   const { inventory, offers, preferences } = params;
   const todayIso = normalizeIsoDate(params.todayIso);
-  const mealPlan = sanitizeMealPlan(rawMealPlan, todayIso);
+  const mealPlan = sanitizeMealPlan(rawMealPlan, todayIso, Math.max(1, preferences.servings || 1));
   const hasAnyPlannedMeals = mealPlan.days.some(
     (day) => Boolean(day.mealTitle?.trim()) || Boolean(day.slots && day.slots.length > 0)
   );
@@ -4874,6 +4881,19 @@ export function replanSingleDay(params: {
     calForDate && calForDate.disabledSlotIds !== undefined
       ? calForDate.disabledSlotIds
       : targetDay.disabledSlotIds;
+  const prefDefaultServings = Math.max(1, preferences.servings || 1);
+  const effectiveWorkScheduleForDay =
+    targetDay.servings &&
+    targetDay.servings !== prefDefaultServings &&
+    !preferences.workSchedule?.dateServings?.[targetDateIso]
+      ? {
+          ...(preferences.workSchedule ?? DEFAULT_WORK_SCHEDULE),
+          dateServings: {
+            ...(preferences.workSchedule?.dateServings ?? {}),
+            [targetDateIso]: targetDay.servings,
+          },
+        }
+      : preferences.workSchedule;
 
   // Use generateGuidedMealPlan for just this single date
   const singlePlan = generateGuidedMealPlan({
@@ -4881,7 +4901,7 @@ export function replanSingleDay(params: {
     planDaysCount: 1,
     planBudgetEur: Math.max(3, (mealPlan.planBudgetEur ?? 45) / Math.max(1, mealPlan.days.length)),
     slotConfigs: mealPlan.slotConfigs ?? preferences.mealSlots,
-    workSchedule: preferences.workSchedule,
+    workSchedule: effectiveWorkScheduleForDay,
     calendarDays,
     inventory,
     offers,
@@ -5077,8 +5097,10 @@ export function createQuickMealSlot(params: {
   offers: WeeklyOffer[];
   preferences: UserPreferences;
   todayIso: string;
+  servings?: number;
 }): PlannedMealSlot {
   const { preset, customTitle, slotConfig, scheduleType, inventory, offers, preferences, todayIso } = params;
+  const resolvedServings = Math.max(1, Math.min(12, Math.round(params.servings ?? preferences.servings ?? 1)));
 
   if (preset) {
     const usedFromPantry: string[] = [];
@@ -5159,7 +5181,7 @@ export function createQuickMealSlot(params: {
       title: preset.title,
       prepTime: `${preset.prepMinutes} Min.`,
       prepMinutes: preset.prepMinutes,
-      servings: Math.max(1, preferences.servings || 1),
+      servings: resolvedServings,
       estimatedCostEur: buyItems.length === 0 ? 0 : Math.round(missingCostSum * 100) / 100,
       storeHint: bestStore,
       whyGoodForSlot: preset.whyGoodForSlot,
@@ -5198,6 +5220,7 @@ export function createQuickMealSlot(params: {
       offers,
       preferences,
       todayIso,
+      servings: resolvedServings,
     });
   }
 
@@ -5213,7 +5236,7 @@ export function createQuickMealSlot(params: {
     title,
     prepTime: '5 Min.',
     prepMinutes: 5,
-    servings: Math.max(1, preferences.servings || 1),
+    servings: resolvedServings,
     estimatedCostEur: pantryHit ? 0 : 0.9,
     storeHint: pantryHit ? 'Vorrat' : preferences.selectedStores[0] || 'Vorrat / Einkauf',
     whyGoodForSlot: `Direkt für ${slotConfig.label} (${DAY_SCHEDULE_LABELS[scheduleType]?.short ?? 'Alltag'}) eingetragen — Abendessen berücksichtigt die Nährstoffbilanz.`,
@@ -5222,7 +5245,7 @@ export function createQuickMealSlot(params: {
     ingredientDetails: [
       {
         name: title,
-        amount: '1 Portion',
+        amount: resolvedServings === 1 ? '1 Portion' : `${resolvedServings} Portionen`,
         status: pantryHit ? 'vorrat' : 'fehlt',
         necessary: true,
       },
@@ -5276,8 +5299,10 @@ export function recomputeDayFromSlots(day: MealPlanDay): MealPlanDay {
 export function applyMealPlanToCalendarDays(
   mealPlan: MealPlan,
   existingCalendarDays: CalendarDayEntry[],
-  workSchedule?: WorkScheduleConfig
+  workSchedule?: WorkScheduleConfig,
+  defaultServings = 1
 ): CalendarDayEntry[] {
+  const safeDefaultServings = Math.max(1, Math.min(12, Math.round(defaultServings || 1)));
   const map = new Map<string, CalendarDayEntry>(
     existingCalendarDays.map((c) => [c.dateIso, { ...c }])
   );
@@ -5290,7 +5315,7 @@ export function applyMealPlanToCalendarDays(
         dateIso: day.dateIso,
         dayMode: scheduleAway,
         dayScheduleType: day.scheduleType ?? prev?.dayScheduleType,
-        servings: day.servings || prev?.servings || 1,
+        servings: day.servings || prev?.servings || safeDefaultServings,
         servingsMode: prev?.servingsMode ?? 'cook_fresh_for_n',
         skipStorageConsumption: true,
         plannedTitle: '',
@@ -5315,7 +5340,7 @@ export function applyMealPlanToCalendarDays(
       dateIso: day.dateIso,
       dayMode: prev?.dayMode ?? 'normal',
       dayScheduleType: day.scheduleType ?? prev?.dayScheduleType,
-      servings: day.servings || prev?.servings || 1,
+      servings: day.servings || prev?.servings || safeDefaultServings,
       servingsMode: prev?.servingsMode ?? 'cook_fresh_for_n',
       skipStorageConsumption: false,
       plannedTitle: day.mealTitle || mainSlot?.title || (day.slots && day.slots.length === 0 ? '' : prev?.plannedTitle),
@@ -5345,9 +5370,12 @@ function stripMarkdownMarkup(raw: string): string {
     .trim();
 }
 
-export function normalizeLegacyMealPlan(rawMealPlan: MealPlan | undefined | null): MealPlan | undefined {
+export function normalizeLegacyMealPlan(
+  rawMealPlan: MealPlan | undefined | null,
+  defaultServings = 1
+): MealPlan | undefined {
   if (!rawMealPlan) return undefined;
-  const mealPlan = sanitizeMealPlan(rawMealPlan);
+  const mealPlan = sanitizeMealPlan(rawMealPlan, undefined, defaultServings);
   const rawSummary = (mealPlan.weekSummary || '').trim();
   const hasRawMarkdown =
     /###\s+\S+:|\*\*Zutaten:\*\*|\*\*Zubereitung:\*\*|^#{1,3}\s+/m.test(rawSummary);
@@ -6005,6 +6033,100 @@ export function updateDayServingsAndRecalculate(params: {
 }
 
 /**
+ * Propagates a new household default servings count to all planned days that do not have an
+ * explicit per-date override (workSchedule.dateServings or guests/batch calendar entry),
+ * preserving user per-day increases/overrides.
+ */
+export function syncMealPlanDefaultServings(params: {
+  mealPlan: MealPlan;
+  prevDefaultServings?: number;
+  nextDefaultServings: number;
+  workSchedule?: WorkScheduleConfig;
+  calendarDays?: CalendarDayEntry[];
+  inventory: InventoryItem[];
+  offers: WeeklyOffer[];
+  preferences: UserPreferences;
+  todayIso: string;
+}): MealPlan {
+  const {
+    mealPlan,
+    prevDefaultServings,
+    nextDefaultServings,
+    workSchedule,
+    calendarDays = [],
+    inventory,
+    offers,
+    preferences,
+    todayIso,
+  } = params;
+  const clampedNext = Math.max(1, Math.min(12, Math.round(nextDefaultServings || 1)));
+  const prevDef = Math.max(1, Math.min(12, Math.round(prevDefaultServings ?? 1)));
+  if (!mealPlan?.days?.length) return mealPlan;
+  const calByDate = new Map(calendarDays.map((c) => [c.dateIso, c]));
+  let changed = false;
+
+  const nextDays = mealPlan.days.map((day) => {
+    const explicitDateOverride = workSchedule?.dateServings?.[day.dateIso];
+    if (typeof explicitDateOverride === 'number' && explicitDateOverride > 0) {
+      return day;
+    }
+    const cal = calByDate.get(day.dateIso);
+    if (cal && (cal.dayMode === 'guests' || cal.dayMode === 'batch') && cal.servings > 1) {
+      return day;
+    }
+    if (day.servings && day.servings !== prevDef) {
+      // Day already has a distinct non-default serving count — keep user adjustment intact
+      return day;
+    }
+    if (day.servings === clampedNext && (!day.slots || day.slots.every((s) => s.servings === clampedNext))) {
+      return day;
+    }
+    changed = true;
+    const prevDayServings = Math.max(1, day.servings || prevDef);
+    const nextSlots = (day.slots ?? []).map((slot) => {
+      const prevSlotServings = Math.max(1, slot.servings || prevDayServings);
+      if (prevSlotServings === clampedNext && slot.servings === clampedNext) {
+        return slot;
+      }
+      return {
+        ...slot,
+        servings: clampedNext,
+        ingredientDetails: (slot.ingredientDetails ?? []).map((det) => ({
+          ...det,
+          amount: det.amount ? scaleAmountText(det.amount, prevSlotServings, clampedNext) : det.amount,
+        })),
+      };
+    });
+    if (day.slots && day.slots.length > 0) {
+      return recomputeDayFromSlots({
+        ...day,
+        servings: clampedNext,
+        slots: nextSlots,
+      });
+    }
+    return {
+      ...day,
+      servings: clampedNext,
+    };
+  });
+
+  if (!changed) return mealPlan;
+  return refreshMealPlanWithLiveData(
+    {
+      ...mealPlan,
+      days: nextDays,
+      pantrySnapshotSignature: computeInventorySignature(inventory),
+    },
+    {
+      inventory,
+      offers,
+      preferences: { ...preferences, servings: clampedNext },
+      todayIso,
+    }
+  );
+}
+
+/**
  * Copies a single meal slot or an entire day's meals onto another date in the plan,
  * optionally as a 0-EUR Batch-Rest (reheated leftover) that avoids double-buying groceries.
  */
@@ -6037,6 +6159,7 @@ export function copyDayOrSlotToTargetDate(params: {
 
   const transformSlot = (srcSlot: PlannedMealSlot): PlannedMealSlot => {
     const cleanTitle = srcSlot.title.replace(/\s*\((?:Batch-Rest|Rest(?:e)?(?: von .*)?)\)\s*$/i, '').trim();
+    const targetServings = Math.max(1, dstDay.servings || preferences.servings || srcSlot.servings || 1);
     if (asBatchLeftover) {
       return {
         ...srcSlot,
@@ -6044,7 +6167,7 @@ export function copyDayOrSlotToTargetDate(params: {
         title: `${cleanTitle} (Batch-Rest von ${srcDay.day.slice(0, 2)})`,
         prepTime: '8 Min.',
         prepMinutes: 8,
-        servings: dstDay.servings || srcSlot.servings || 1,
+        servings: targetServings,
         estimatedCostEur: 0,
         storeHint: 'Vorrat (Batch-Rest)',
         whyGoodForSlot: `Aufwärmen aus Vorgekochtem von ${srcDay.day} — 0,00 € Zusatzkauf & spart Zeit.`,
@@ -6059,10 +6182,18 @@ export function copyDayOrSlotToTargetDate(params: {
         isQuickAdd: false,
       };
     }
+    const srcServings = Math.max(1, srcSlot.servings || 1);
     return {
       ...srcSlot,
       id: `pslot-${dstDay.dateIso}-${srcSlot.slotId}`,
-      servings: dstDay.servings || srcSlot.servings || 1,
+      servings: targetServings,
+      ingredientDetails:
+        srcServings !== targetServings
+          ? (srcSlot.ingredientDetails ?? []).map((det) => ({
+              ...det,
+              amount: det.amount ? scaleAmountText(det.amount, srcServings, targetServings) : det.amount,
+            }))
+          : srcSlot.ingredientDetails,
     };
   };
 

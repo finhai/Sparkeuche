@@ -689,15 +689,21 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
                   </select>
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[#CFC1CB]">Portionen</span>
+                  <span className="text-[#CFC1CB]">Standard-Portionen</span>
                   <input
                     type="number"
                     min={1}
-                    max={8}
+                    max={12}
                     value={servings}
-                    onChange={(e) => setServings(Number(e.target.value) || 1)}
+                    onChange={(e) => {
+                      const parsed = Number.parseInt(e.target.value, 10);
+                      if (!Number.isNaN(parsed)) setServings(Math.max(1, Math.min(12, parsed)));
+                    }}
                     className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/14 px-2.5 text-[#F5EFF3] tabular-nums"
                   />
+                  <span className="block text-[10px] text-[#A896A3]">
+                    Standard für Wochenplan
+                  </span>
                 </label>
                 <label className="space-y-1">
                   <span className="text-[#CFC1CB]">Max. Min (Werktag)</span>

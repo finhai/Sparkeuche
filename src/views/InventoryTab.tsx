@@ -1013,6 +1013,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
             {counts.openItems > 0 && (
               <span className="text-[#A896A3]"> · {counts.openItems} geöffnet</span>
             )}
+            <span className="text-[#A896A3]"> · „Öffnen“ startet Frische-Countdown; Kritisches wird zuerst verplant</span>
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

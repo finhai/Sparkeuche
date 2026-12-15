@@ -7,6 +7,7 @@ import {
   Copy,
   Eye,
   EyeOff,
+  HelpCircle,
   Inbox,
   Minus,
   PiggyBank,
@@ -14,6 +15,7 @@ import {
   Smartphone,
   Snowflake,
   Tag,
+  X,
 } from 'lucide-react';
 import { MealSlotIconBadge } from '../components/MealSlotIcon';
 import { PreferenceSuggestionCard } from '../components/PreferenceSuggestionCard';
@@ -163,6 +165,22 @@ export const HomeTab: React.FC<HomeTabProps> = memo(({
 }) => {
   const [copiedLink, setCopiedLink] = useState(false);
   const [addedKeys, setAddedKeys] = useState<Record<string, boolean>>({});
+  const [showQuickGuide, setShowQuickGuide] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.localStorage.getItem('sparkueche_hide_quickguide_v1') !== '1';
+    } catch {
+      return true;
+    }
+  });
+  const toggleQuickGuide = (nextOpen: boolean) => {
+    setShowQuickGuide(nextOpen);
+    try {
+      window.localStorage.setItem('sparkueche_hide_quickguide_v1', nextOpen ? '0' : '1');
+    } catch {
+      // Ignore storage failures
+    }
+  };
   const markAdded = (key: string) => {
     setAddedKeys((prev) => ({ ...prev, [key]: true }));
     window.setTimeout(() => {
@@ -375,6 +393,20 @@ export const HomeTab: React.FC<HomeTabProps> = memo(({
           </h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => toggleQuickGuide(!showQuickGuide)}
+            title="Kurzanleitung zu den 4 Schritten in SparKüche ein-/ausblenden"
+            aria-expanded={showQuickGuide}
+            className={`h-9 px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+              showQuickGuide
+                ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
+                : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB] hover:text-[#F5EFF3]'
+            }`}
+          >
+            <HelpCircle className="w-3.5 h-3.5 text-[#DE6B9C]" />
+            <span>{showQuickGuide ? 'Kurzhilfe aus' : 'Kurzhilfe'}</span>
+          </button>
           {onTogglePrivacyMask && (
             <button
               type="button"
@@ -412,6 +444,77 @@ export const HomeTab: React.FC<HomeTabProps> = memo(({
           )}
         </div>
       </div>
+
+      {showQuickGuide && (
+        <section
+          aria-label="So funktioniert SparKüche in 4 Schritten"
+          className="rounded-xl bg-[#1D1620] border border-[#C94B82]/35 p-4 sm:p-5 space-y-3"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-[#F5EFF3]">
+                So greifen die Bereiche ineinander (ohne Handbuch)
+              </h2>
+              <p className="text-xs text-[#A896A3] mt-0.5">
+                Alles startet bei deinem Vorrat — der Wochenplan kauft nur das nach, was wirklich fehlt.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => toggleQuickGuide(false)}
+              aria-label="Kurzhilfe schließen"
+              className="h-7 px-2.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[11px] font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1 shrink-0 cursor-pointer"
+            >
+              <X className="w-3 h-3" />
+              Verstanden
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+            <button
+              type="button"
+              onClick={() => onNavigate(inbox.length > 0 ? 'inbox' : 'vorrat')}
+              className="text-left rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 hover:border-[#C94B82]/45 p-3 space-y-1 transition-colors cursor-pointer"
+            >
+              <p className="font-semibold text-[#F5EFF3]">1. Inbox &amp; Vorrat</p>
+              <p className="text-[#CFC1CB] leading-relaxed">
+                Handy-Scans warten zur kurzen Kontrolle in der Inbox und landen per Klick in Vorrat &amp; Budget.
+              </p>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('wochenplan')}
+              className="text-left rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 hover:border-[#C94B82]/45 p-3 space-y-1 transition-colors cursor-pointer"
+            >
+              <p className="font-semibold text-[#F5EFF3]">
+                2. Wochenplan ({Math.max(1, preferences.servings || 1)} P.)
+              </p>
+              <p className="text-[#CFC1CB] leading-relaxed">
+                Plant mit deinen Standard-Portionen zuerst Kritisches &amp; Angebote. Einkaufsliste füllt sich erst nach Bestätigung.
+              </p>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('kochen')}
+              className="text-left rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 hover:border-[#C94B82]/45 p-3 space-y-1 transition-colors cursor-pointer"
+            >
+              <p className="font-semibold text-[#F5EFF3]">3. Spontan Kochen</p>
+              <p className="text-[#CFC1CB] leading-relaxed">
+                Für heute ohne Plan: zeigt Gerichte für offene &amp; bald fällige Reste und bucht beim Abhaken automatisch ab.
+              </p>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('kalender')}
+              className="text-left rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 hover:border-[#C94B82]/45 p-3 space-y-1 transition-colors cursor-pointer"
+            >
+              <p className="font-semibold text-[#F5EFF3]">4. Kalender &amp; Auswärts</p>
+              <p className="text-[#CFC1CB] leading-relaxed">
+                „Auswärts“ oder „Abwesend“ blockt automatisch Einkäufe &amp; Rezepte für diesen Tag und erinnert ans Auftauen.
+              </p>
+            </button>
+          </div>
+        </section>
+      )}
 
       {onRespondSuggestion && preferenceSuggestions.length > 0 && (
         <PreferenceSuggestionCard

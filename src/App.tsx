@@ -92,6 +92,7 @@ import {
   replaceSingleSlotWithRecipe,
   replanSingleDay,
   reworkMealPlanAfterShoppingUpdate,
+  syncMealPlanDefaultServings,
   toggleMealSlotOnDay,
   updateDayScheduleAndReplan,
   updateDayServingsAndRecalculate,
@@ -127,6 +128,7 @@ import {
   previewIdentifyAppliance,
   resolveDayDisabledSlotIds,
   resolveDayScheduleType,
+  setDateServingsOverride,
 } from './lib/plannerLogic';
 import { PhotoEnrichmentContext, PhotoModeContext } from './lib/photoModeContext';
 import {
@@ -482,7 +484,10 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
   const mergedOffers = (Array.isArray(incoming.offers) ? incoming.offers : base.offers).map((offer) =>
     repairCachedOffer(offer)
   );
-  const normalizedMealPlan = normalizeLegacyMealPlan(incoming.mealPlan ?? base.mealPlan) ?? base.mealPlan;
+  const rawServings = Number(incoming.preferences?.servings ?? base.preferences.servings);
+  const resolvedDefaultServings = Number.isFinite(rawServings) && rawServings >= 1 ? Math.round(rawServings) : 1;
+  const normalizedMealPlan =
+    normalizeLegacyMealPlan(incoming.mealPlan ?? base.mealPlan, resolvedDefaultServings) ?? base.mealPlan;
   const mergedPreferences: AppState['preferences'] = {
     ...base.preferences,
     ...(incoming.preferences ?? {}),
@@ -3332,8 +3337,41 @@ export default function App() {
       );
       setSetupModalOpen(false);
       clearSetupQueryParam();
+      const prevPrefs = stateRef.current.preferences;
+      const nextPrefs = {
+        ...prevPrefs,
+        ...payload.preferencesPatch,
+      };
+      const prevDefaultServings = Math.max(1, prevPrefs.servings || 1);
+      const nextDefaultServings = Math.max(1, nextPrefs.servings || 1);
+      const shouldSyncServings =
+        payload.preferencesPatch.servings !== undefined && nextDefaultServings !== prevDefaultServings;
+      const syncedPlan = shouldSyncServings
+        ? syncMealPlanDefaultServings({
+            mealPlan: stateRef.current.mealPlan,
+            prevDefaultServings,
+            nextDefaultServings,
+            workSchedule: nextPrefs.workSchedule,
+            calendarDays: stateRef.current.calendarDays,
+            inventory: stateRef.current.inventory,
+            offers: stateRef.current.offers,
+            preferences: nextPrefs,
+            todayIso,
+          })
+        : stateRef.current.mealPlan;
+      const syncedCalendarDays = shouldSyncServings
+        ? stateRef.current.calendarDays.map((c) => {
+            if (c.dayMode !== 'normal') return c;
+            const explicitOverride = nextPrefs.workSchedule?.dateServings?.[c.dateIso];
+            if (typeof explicitOverride === 'number' && explicitOverride > 0) return c;
+            if (c.servings && c.servings !== prevDefaultServings) return c;
+            return { ...c, servings: nextDefaultServings };
+          })
+        : stateRef.current.calendarDays;
       setState((prev) => ({
         ...prev,
+        mealPlan: shouldSyncServings ? syncedPlan : prev.mealPlan,
+        calendarDays: shouldSyncServings ? syncedCalendarDays : prev.calendarDays,
         preferences: {
           ...prev.preferences,
           ...payload.preferencesPatch,
@@ -3353,6 +3391,9 @@ export default function App() {
         void runServerMutation(
           async () => {
             await api.patchPreferences(payload.preferencesPatch);
+            if (shouldSyncServings && syncedPlan !== stateRef.current.mealPlan) {
+              await api.saveMealPlan(syncedPlan);
+            }
             await runBounded(eqEntries, 6, async ([k, v]) => {
               await api.setEquipment(k, v);
             });
@@ -3364,7 +3405,7 @@ export default function App() {
         ).catch(() => {});
       }
     },
-    [serverMode, runServerMutation]
+    [serverMode, runServerMutation, todayIso]
   );
 
   const handleSkipIntroSetup = useCallback(() => {
@@ -4033,11 +4074,21 @@ export default function App() {
       workSchedule: WorkScheduleConfig;
       defaultPlanDays: number;
       storePlaces: Record<string, StorePlaceMeta>;
+      servings?: number;
     }
   ) {
     const draftPlan: MealPlan = { ...nextPlan, reviewStatus: 'draft' };
+    const effectiveDefaultServings = Math.max(
+      1,
+      Math.round(options.servings ?? stateRef.current.preferences.servings ?? 1)
+    );
     const syncedCalendar = options.syncToCalendar
-      ? applyMealPlanToCalendarDays(draftPlan, stateRef.current.calendarDays, options.workSchedule)
+      ? applyMealPlanToCalendarDays(
+          draftPlan,
+          stateRef.current.calendarDays,
+          options.workSchedule,
+          effectiveDefaultServings
+        )
       : stateRef.current.calendarDays;
     setState((prev) => ({
       ...prev,
@@ -4045,13 +4096,14 @@ export default function App() {
       calendarDays: syncedCalendar,
       preferences: {
         ...prev.preferences,
+        servings: effectiveDefaultServings,
         mealSlots: options.mealSlots,
         workSchedule: options.workSchedule,
         defaultPlanDays: options.defaultPlanDays,
         storePlaces: options.storePlaces,
         strictBudgetEnforcement: Boolean(draftPlan.constraintReport?.strictBudgetEnforced),
       },
-      replanNotice: `${draftPlan.days.length}-Tage-Entwurf (${draftPlan.estimatedTotalEur.toFixed(2).replace('.', ',')} €)${options.syncToCalendar ? ' erstellt & im Kalender vorgemerkt' : ' erstellt'} — Gerichte prüfen und bestätigen (Einkaufsliste noch unverändert).`,
+      replanNotice: `${draftPlan.days.length}-Tage-Entwurf (${draftPlan.estimatedTotalEur.toFixed(2).replace('.', ',')} € · Standard ${effectiveDefaultServings} P.)${options.syncToCalendar ? ' erstellt & im Kalender vorgemerkt' : ' erstellt'} — Gerichte prüfen und bestätigen (Einkaufsliste noch unverändert).`,
     }));
     if (serverMode) {
       const planDates = new Set(draftPlan.days.map((d) => d.dateIso));
@@ -4062,6 +4114,7 @@ export default function App() {
         async () => {
           await api.saveMealPlan(draftPlan);
           await api.patchPreferences({
+            servings: effectiveDefaultServings,
             mealSlots: options.mealSlots,
             workSchedule: options.workSchedule,
             defaultPlanDays: options.defaultPlanDays,
@@ -4091,7 +4144,12 @@ export default function App() {
       confirmedAt: todayIso,
     };
     const syncedCalendar = options.syncToCalendar
-      ? applyMealPlanToCalendarDays(confirmedPlan, prev.calendarDays, prev.preferences.workSchedule)
+      ? applyMealPlanToCalendarDays(
+          confirmedPlan,
+          prev.calendarDays,
+          prev.preferences.workSchedule,
+          prev.preferences.servings
+        )
       : prev.calendarDays;
 
     const existingNames = new Set(prev.shoppingList.map((s) => s.item.trim().toLowerCase()));
@@ -4181,7 +4239,8 @@ export default function App() {
     const synced = applyMealPlanToCalendarDays(
       stateRef.current.mealPlan,
       stateRef.current.calendarDays,
-      stateRef.current.preferences.workSchedule
+      stateRef.current.preferences.workSchedule,
+      stateRef.current.preferences.servings
     );
     setState((prev) => ({
       ...prev,
@@ -4216,11 +4275,13 @@ export default function App() {
     const dayScheduleType =
       targetDay.scheduleType ??
       resolveDayScheduleType(targetDay.dateIso, prev.preferences.workSchedule ?? DEFAULT_WORK_SCHEDULE);
+    const dayDefaultServings = Math.max(1, targetDay.servings || prev.preferences.servings || 1);
     const newSlot = createQuickMealSlot({
       slotConfig: slotCfg,
       scheduleType: dayScheduleType,
       preset: payload.preset,
       customTitle: payload.customTitle,
+      servings: dayDefaultServings,
       inventory: prev.inventory,
       offers: prev.offers,
       preferences: prev.preferences,
@@ -4257,7 +4318,12 @@ export default function App() {
     const syncedUpdatedDay = nextPlan.days[dayIndex] ?? updatedDay;
     const hasCalEntry = prev.calendarDays.some((c) => c.dateIso === syncedUpdatedDay.dateIso);
     const nextCalendarDays = hasCalEntry
-      ? applyMealPlanToCalendarDays({ ...nextPlan, days: [syncedUpdatedDay] }, prev.calendarDays)
+      ? applyMealPlanToCalendarDays(
+          { ...nextPlan, days: [syncedUpdatedDay] },
+          prev.calendarDays,
+          prev.preferences.workSchedule,
+          prev.preferences.servings
+        )
       : prev.calendarDays;
     const updatedCalDay = hasCalEntry
       ? nextCalendarDays.find((c) => c.dateIso === syncedUpdatedDay.dateIso)
@@ -4321,7 +4387,12 @@ export default function App() {
     const syncedDay = nextPlan.days[dayIndex] ?? updatedDay;
     const shouldSyncCal = Boolean(existingCal) || (syncedDay.disabledSlotIds?.length ?? 0) > 0;
     const nextCalendarDays = shouldSyncCal
-      ? applyMealPlanToCalendarDays({ ...nextPlan, days: [syncedDay] }, prev.calendarDays)
+      ? applyMealPlanToCalendarDays(
+          { ...nextPlan, days: [syncedDay] },
+          prev.calendarDays,
+          prev.preferences.workSchedule,
+          prev.preferences.servings
+        )
       : prev.calendarDays;
     const updatedCalDay = shouldSyncCal
       ? nextCalendarDays.find((c) => c.dateIso === syncedDay.dateIso)
@@ -4372,7 +4443,12 @@ export default function App() {
     const existingCal = prev.calendarDays.find((c) => c.dateIso === updatedDay.dateIso);
     const shouldSyncCal = Boolean(existingCal) || updatedDay.disabledSlotIds !== undefined;
     const nextCalendarDays = shouldSyncCal
-      ? applyMealPlanToCalendarDays({ ...nextPlan, days: [updatedDay] }, prev.calendarDays)
+      ? applyMealPlanToCalendarDays(
+          { ...nextPlan, days: [updatedDay] },
+          prev.calendarDays,
+          prev.preferences.workSchedule,
+          prev.preferences.servings
+        )
       : prev.calendarDays;
     const updatedCalDay = shouldSyncCal
       ? nextCalendarDays.find((c) => c.dateIso === updatedDay.dateIso)
@@ -4417,7 +4493,12 @@ export default function App() {
     const updatedDay = nextPlan.days[dayIndex] ?? targetDay;
     const hasCalEntry = prev.calendarDays.some((c) => c.dateIso === updatedDay.dateIso);
     const nextCalendarDays = hasCalEntry
-      ? applyMealPlanToCalendarDays({ ...nextPlan, days: [updatedDay] }, prev.calendarDays, prev.preferences.workSchedule)
+      ? applyMealPlanToCalendarDays(
+          { ...nextPlan, days: [updatedDay] },
+          prev.calendarDays,
+          prev.preferences.workSchedule,
+          prev.preferences.servings
+        )
       : prev.calendarDays;
     const updatedCalDay = hasCalEntry
       ? nextCalendarDays.find((c) => c.dateIso === updatedDay.dateIso)
@@ -4499,7 +4580,12 @@ export default function App() {
     const existingCal = prev.calendarDays.find((c) => c.dateIso === updatedDay.dateIso);
     const shouldSyncCal = Boolean(existingCal) || mode === 'away' || mode === 'eating_out';
     const nextCalendarDays = shouldSyncCal
-      ? applyMealPlanToCalendarDays({ ...nextPlan, days: [updatedDay] }, prev.calendarDays, nextSchedule)
+      ? applyMealPlanToCalendarDays(
+          { ...nextPlan, days: [updatedDay] },
+          prev.calendarDays,
+          nextSchedule,
+          prev.preferences.servings
+        )
       : prev.calendarDays;
     const updatedCalDay = shouldSyncCal
       ? nextCalendarDays.find((c) => c.dateIso === updatedDay.dateIso)
@@ -4542,14 +4628,13 @@ export default function App() {
     const targetDay = prev.mealPlan.days[dayIndex];
     if (!targetDay) return;
     const clamped = Math.max(1, Math.min(12, Math.round(servings)));
+    const defaultServings = Math.max(1, Math.round(prev.preferences.servings || 1));
     const baseSchedule = prev.preferences.workSchedule ?? DEFAULT_WORK_SCHEDULE;
-    const nextSchedule: WorkScheduleConfig = {
-      ...baseSchedule,
-      dateServings: {
-        ...(baseSchedule.dateServings ?? {}),
-        [targetDay.dateIso]: clamped,
-      },
-    };
+    const nextSchedule = setDateServingsOverride(
+      baseSchedule,
+      targetDay.dateIso,
+      clamped === defaultServings ? null : clamped
+    );
     const nextPlan = updateDayServingsAndRecalculate({
       mealPlan: prev.mealPlan,
       dayIndex,
@@ -4578,7 +4663,10 @@ export default function App() {
         ...cur.preferences,
         workSchedule: nextSchedule,
       },
-      replanNotice: `${updatedDay.day}: Portionen auf ${clamped} P. angepasst.`,
+      replanNotice:
+        clamped === defaultServings
+          ? `${updatedDay.day}: Portionen wieder auf Standard (${defaultServings} P.) gesetzt.`
+          : `${updatedDay.day}: Portionen auf ${clamped} P. angepasst.`,
     }));
 
     if (serverMode) {
@@ -4618,7 +4706,12 @@ export default function App() {
     const updatedDst = nextPlan.days[targetDayIndex] ?? dstDay;
     const hasCalEntry = prev.calendarDays.some((c) => c.dateIso === updatedDst.dateIso);
     const nextCalendarDays = hasCalEntry
-      ? applyMealPlanToCalendarDays({ ...nextPlan, days: [updatedDst] }, prev.calendarDays, prev.preferences.workSchedule)
+      ? applyMealPlanToCalendarDays(
+          { ...nextPlan, days: [updatedDst] },
+          prev.calendarDays,
+          prev.preferences.workSchedule,
+          prev.preferences.servings
+        )
       : prev.calendarDays;
     const updatedCalDay = hasCalEntry
       ? nextCalendarDays.find((c) => c.dateIso === updatedDst.dateIso)
@@ -5071,12 +5164,61 @@ export default function App() {
             ),
           }
         : sanitizedPatch;
+    const prevDefaultServings = Math.max(1, cur.servings || 1);
+    const rawNextServings =
+      effectivePatch.servings !== undefined
+        ? Math.max(1, Math.min(12, Math.round(effectivePatch.servings || 1)))
+        : prevDefaultServings;
+    const normalizedPatch =
+      effectivePatch.servings !== undefined
+        ? { ...effectivePatch, servings: rawNextServings }
+        : effectivePatch;
+    const servingsChanged =
+      normalizedPatch.servings !== undefined && rawNextServings !== prevDefaultServings;
+    const syncedPlan = servingsChanged
+      ? syncMealPlanDefaultServings({
+          mealPlan: stateRef.current.mealPlan,
+          prevDefaultServings,
+          nextDefaultServings: rawNextServings,
+          workSchedule: next.workSchedule,
+          calendarDays: stateRef.current.calendarDays,
+          inventory: stateRef.current.inventory,
+          offers: stateRef.current.offers,
+          preferences: { ...next, servings: rawNextServings },
+          todayIso,
+        })
+      : stateRef.current.mealPlan;
+    const syncedCalendarDays = servingsChanged
+      ? stateRef.current.calendarDays.map((c) => {
+          if (c.dayMode !== 'normal') return c;
+          const explicitOverride = next.workSchedule?.dateServings?.[c.dateIso];
+          if (typeof explicitOverride === 'number' && explicitOverride > 0) return c;
+          if (c.servings && c.servings !== prevDefaultServings) return c;
+          return { ...c, servings: rawNextServings };
+        })
+      : stateRef.current.calendarDays;
+
     setState((prev) => ({
       ...prev,
-      preferences: { ...prev.preferences, ...effectivePatch },
+      mealPlan: servingsChanged ? syncedPlan : prev.mealPlan,
+      calendarDays: servingsChanged ? syncedCalendarDays : prev.calendarDays,
+      preferences: { ...prev.preferences, ...normalizedPatch },
+      ...(servingsChanged
+        ? {
+            replanNotice: `Standard-Portionen auf ${rawNextServings} ${rawNextServings === 1 ? 'Person' : 'Personen'} aktualisiert (individuelle Tagesmengen bleiben erhalten).`,
+          }
+        : {}),
     }));
     if (serverMode) {
-      void runServerMutation(() => api.patchPreferences(effectivePatch), { refresh: false }).catch(() => {});
+      void runServerMutation(
+        async () => {
+          await api.patchPreferences(normalizedPatch);
+          if (servingsChanged && syncedPlan !== stateRef.current.mealPlan) {
+            await api.saveMealPlan(syncedPlan);
+          }
+        },
+        { refresh: false }
+      ).catch(() => {});
     }
   }
 

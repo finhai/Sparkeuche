@@ -20,6 +20,7 @@ import {
   replanSingleDay,
   reworkMealPlanAfterShoppingUpdate,
   sanitizeMealPlan,
+  syncMealPlanDefaultServings,
   toggleMealSlotOnDay,
   updateDayScheduleAndReplan,
   updateDayServingsAndRecalculate,
@@ -2536,6 +2537,114 @@ test('cold bread/toast dishes never become Batch-Rest, skippedBuyKeys never leak
     `Expected >= 8 distinct dinners across 14-day simple_basic plan, got ${uniqueDinners.size}: ${Array.from(uniqueDinners).join(', ')}`
   );
   assert.ok(basic14.days.every((d) => d.servings === 1));
+});
+
+test('weekplanner defaults days and slots to household preferences.servings while allowing per-day overrides', () => {
+  const initial = createInitialState();
+  const schedule = setDateServingsOverride(buildWorkScheduleForPreset('standard'), '2026-12-16', 5);
+  const planForThree = generateGuidedMealPlan({
+    startDateIso: '2026-12-14',
+    planDaysCount: 5,
+    planBudgetEur: 70,
+    workSchedule: schedule,
+    calendarDays: [
+      {
+        dateIso: '2026-12-17',
+        dayMode: 'guests',
+        servings: 6,
+        servingsMode: 'cook_fresh_for_n',
+        hasShopping: false,
+        skipStorageConsumption: false,
+      },
+    ],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: { ...initial.preferences, servings: 3, workSchedule: schedule },
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+
+  // Normal days inherit preferences.servings (3), never hardcoded 1
+  const normalDay = planForThree.days.find((d) => d.dateIso === '2026-12-14')!;
+  assert.equal(normalDay.servings, 3);
+  assert.ok((normalDay.slots ?? []).every((s) => s.servings === 3));
+
+  // Per-day overrides (dateServings and calendar guests) remain elevated
+  const customDateDay = planForThree.days.find((d) => d.dateIso === '2026-12-16')!;
+  const guestsDay = planForThree.days.find((d) => d.dateIso === '2026-12-17')!;
+  assert.equal(customDateDay.servings, 5);
+  assert.ok((customDateDay.slots ?? []).every((s) => s.servings === 5));
+  assert.equal(guestsDay.servings, 6);
+  assert.ok((guestsDay.slots ?? []).every((s) => s.servings === 6));
+
+  // Single-day replan keeps per-day override and household default intact
+  const replannedCustom = replanSingleDay({
+    mealPlan: planForThree,
+    dayIndex: planForThree.days.findIndex((d) => d.dateIso === '2026-12-16'),
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: { ...initial.preferences, servings: 3, workSchedule: schedule },
+    excludedRules: [],
+    calendarDays: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+  assert.equal(replannedCustom.replacedDay?.servings, 5);
+  assert.equal(replannedCustom.mealPlan.days.find((d) => d.dateIso === '2026-12-16')?.servings, 5);
+
+  // Changing default servings updates normal days while preserving per-day overrides
+  const syncedToFour = syncMealPlanDefaultServings({
+    mealPlan: planForThree,
+    prevDefaultServings: 3,
+    nextDefaultServings: 4,
+    workSchedule: schedule,
+    calendarDays: [
+      {
+        dateIso: '2026-12-17',
+        dayMode: 'guests',
+        servings: 6,
+        servingsMode: 'cook_fresh_for_n',
+        hasShopping: false,
+        skipStorageConsumption: false,
+      },
+    ],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: { ...initial.preferences, servings: 4, workSchedule: schedule },
+    todayIso: TODAY_ISO,
+  });
+  assert.equal(syncedToFour.days.find((d) => d.dateIso === '2026-12-14')?.servings, 4);
+  assert.ok(
+    (syncedToFour.days.find((d) => d.dateIso === '2026-12-14')?.slots ?? []).every((s) => s.servings === 4)
+  );
+  assert.equal(syncedToFour.days.find((d) => d.dateIso === '2026-12-16')?.servings, 5);
+  assert.equal(syncedToFour.days.find((d) => d.dateIso === '2026-12-17')?.servings, 6);
+
+  // Quick meal slot & sanitizeMealPlan fallback use household default servings
+  const slotCfg = DEFAULT_MEAL_SLOTS[0];
+  const quickSlot = createQuickMealSlot({
+    customTitle: 'Schnelles Rührei',
+    slotConfig: slotCfg,
+    scheduleType: 'workday',
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: { ...initial.preferences, servings: 4 },
+    todayIso: TODAY_ISO,
+  });
+  assert.equal(quickSlot.servings, 4);
+
+  const sanitizedForThree = sanitizeMealPlan(
+    {
+      weekKey: '2026-W51',
+      weekSummary: 'Test',
+      estimatedTotalEur: 0,
+      days: [{ day: 'Montag', dateIso: '2026-12-14', mealTitle: 'Suppe', prepTime: '15 Min', storeHint: 'Vorrat', usedFromPantry: [], buyItems: [] }],
+    } as unknown as Parameters<typeof sanitizeMealPlan>[0],
+    TODAY_ISO,
+    3
+  );
+  assert.equal(sanitizedForThree.days[0].servings, 3);
 });
 
 
