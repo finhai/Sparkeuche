@@ -152,21 +152,26 @@ export function isExclusionActiveOn(rule: ExcludedRule, todayIso = todayIsoStrin
 }
 
 function exclusionMatchesHaystack(needleRaw: string, haystack: string): boolean {
-  const needle = needleRaw.trim().toLowerCase();
-  if (needle.length < 2) return false;
-  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  if (needle.length <= 4) {
-    if (needle === 'ei') {
-      return /(?:^|[^a-z0-9äöüß])ei(?:er)?(?=$|[^a-z0-9äöüß])/.test(haystack);
+  const parts = needleRaw
+    .split(/[,;/]+/)
+    .map((p) => p.trim().toLowerCase())
+    .filter((p) => p.length >= 2);
+  if (parts.length === 0) return false;
+  return parts.some((needle) => {
+    const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (needle.length <= 4) {
+      if (needle === 'ei') {
+        return /(?:^|[^a-z0-9äöüß])ei(?:er)?(?=$|[^a-z0-9äöüß])/.test(haystack);
+      }
+      if (needle === 'tofu') {
+        return /(?:^|[^a-z0-9äöüß])(?:[a-zäöüß]*tofu)(?=$|[^a-z0-9äöüß])/.test(haystack);
+      }
+      return new RegExp(`(?:^|[^a-z0-9äöüß])${escaped}(?=$|[^a-z0-9äöüß])`).test(haystack);
     }
-    if (needle === 'tofu') {
-      return /(?:^|[^a-z0-9äöüß])(?:[a-zäöüß]*tofu)(?=$|[^a-z0-9äöüß])/.test(haystack);
-    }
-    return new RegExp(`(?:^|[^a-z0-9äöüß])${escaped}(?=$|[^a-z0-9äöüß])`).test(haystack);
-  }
-  return new RegExp(`(?:^|[^a-z0-9äöüß]|blatt|spitz|gemüse|räucher|speise|vollkorn|natur)${escaped}`).test(
-    haystack,
-  );
+    return new RegExp(`(?:^|[^a-z0-9äöüß]|blatt|spitz|gemüse|räucher|speise|vollkorn|natur)${escaped}`).test(
+      haystack,
+    );
+  });
 }
 
 export function findMatchingExclusions(

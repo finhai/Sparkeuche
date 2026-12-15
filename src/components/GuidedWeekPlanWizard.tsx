@@ -205,6 +205,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   const dirtyMealSlotsRef = useRef(false);
   const dirtyWorkScheduleRef = useRef(false);
   const dirtyStrictBudgetRef = useRef(false);
+  const dirtyBudgetRef = useRef(false);
   const lastPropMealSlotsRef = useRef(JSON.stringify(preferences.mealSlots ?? []));
   const lastPropWorkScheduleRef = useRef(JSON.stringify(preferences.workSchedule ?? null));
   const lastPropStrictBudgetRef = useRef(Boolean(preferences.strictBudgetEnforcement));
@@ -305,9 +306,32 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
     return { activeFoodOffers: active, staleOffersCount: staleCount };
   }, [offers, todayIso, preferences.offersStaleAfterDays]);
 
+  function updateDaysCount(nextDays: number) {
+    const clampedDays = Math.max(1, Math.min(14, Math.round(nextDays)));
+    setPlanDaysCount(clampedDays);
+    if (!dirtyBudgetRef.current) {
+      const recommended = Math.max(15, Math.min(180, Math.round((clampedDays * 6.5) / 5) * 5));
+      setPlanBudgetEur(recommended);
+    }
+  }
+
   function applyScenarioSelection(nextScenario: PlanScenarioKey) {
     setScenario(nextScenario);
-    if (nextScenario === 'empty_fridge') {
+    if (nextScenario === 'simple_basic') {
+      if (!dirtyStrictBudgetRef.current && !preferences.strictBudgetEnforcement) {
+        setStrictBudgetEnforcement(false);
+      }
+      setGoals((prev) => ({
+        ...prev,
+        prioritizePantry: true,
+        balanceDailyNutrients: true,
+        tightBudgetMode: false,
+        focusBatchMode: false,
+      }));
+    } else if (nextScenario === 'empty_fridge') {
+      if (!dirtyStrictBudgetRef.current && !preferences.strictBudgetEnforcement) {
+        setStrictBudgetEnforcement(false);
+      }
       setGoals((prev) => ({ ...prev, prioritizePantry: true }));
     } else if (nextScenario === 'strict_budget') {
       dirtyStrictBudgetRef.current = true;
@@ -319,15 +343,30 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
         prioritizePantry: true,
       }));
     } else if (nextScenario === 'batch_focus') {
+      if (!dirtyStrictBudgetRef.current && !preferences.strictBudgetEnforcement) {
+        setStrictBudgetEnforcement(false);
+      }
       setGoals((prev) => ({
         ...prev,
         focusBatchMode: true,
         includeBatchLeftovers: true,
       }));
     } else if (nextScenario === 'high_protein') {
+      if (!dirtyStrictBudgetRef.current && !preferences.strictBudgetEnforcement) {
+        setStrictBudgetEnforcement(false);
+      }
       setGoals((prev) => ({
         ...prev,
         balanceDailyNutrients: true,
+      }));
+    } else {
+      if (!dirtyStrictBudgetRef.current && !preferences.strictBudgetEnforcement) {
+        setStrictBudgetEnforcement(false);
+      }
+      setGoals((prev) => ({
+        ...prev,
+        tightBudgetMode: false,
+        focusBatchMode: false,
       }));
     }
   }
@@ -440,8 +479,11 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
     onUpdateStorePlace?.(store, next);
   }
 
-  function runGuidedGeneration() {
+  function runGuidedGeneration(opts?: { scenarioOverride?: PlanScenarioKey }) {
     setGenError(null);
+    const activeScenario = opts?.scenarioOverride ?? scenario;
+    const isOneClickBasic = opts?.scenarioOverride === 'simple_basic';
+    const effectiveStrict = isOneClickBasic ? Boolean(preferences.strictBudgetEnforcement) : strictBudgetEnforcement;
     const safeStartIso = normalizeIsoDate(startDateIso, todayIso);
     if (safeStartIso !== startDateIso) {
       setStartDateIso(safeStartIso);
@@ -468,8 +510,21 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
       workSchedule,
       storePlaces: committedPlaces,
       defaultPlanDays: planDaysCount,
-      strictBudgetEnforcement,
+      strictBudgetEnforcement: effectiveStrict,
     };
+    const effectiveGoals: GuidedPlanGoals = isOneClickBasic
+      ? {
+          ...goals,
+          prioritizePantry: true,
+          balanceDailyNutrients: true,
+          tightBudgetMode: false,
+          focusBatchMode: false,
+          includeBatchLeftovers: goals.includeBatchLeftovers,
+        }
+      : {
+          ...goals,
+          includeBatchLeftovers: goals.includeBatchLeftovers || goals.focusBatchMode,
+        };
     try {
       const generated = generateGuidedMealPlan({
         startDateIso: safeStartIso,
@@ -485,16 +540,14 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
         cookedComponents,
         stapleRules,
         equipment,
-        scenario,
+        scenario: activeScenario,
         todayIso: normalizeIsoDate(todayIso),
-        goals: {
-          ...goals,
-          includeBatchLeftovers: goals.includeBatchLeftovers || goals.focusBatchMode,
-        },
+        goals: effectiveGoals,
       });
       dirtyMealSlotsRef.current = false;
       dirtyWorkScheduleRef.current = false;
       dirtyStrictBudgetRef.current = false;
+      dirtyBudgetRef.current = false;
       onGenerateAndApply(generated, {
         syncToCalendar,
         mealSlots,
@@ -588,7 +641,19 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
           </button>
           <button
             type="button"
-            onClick={runGuidedGeneration}
+            onClick={() => {
+              applyScenarioSelection('simple_basic');
+              runGuidedGeneration({ scenarioOverride: 'simple_basic' });
+            }}
+            title="Erstellt direkt einen unkomplizierten Basic-Plan aus Vorrat & schnellen Alltagsgerichten"
+            className="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#241B28] border border-[#6EC494]/45 hover:bg-[#6EC494]/15 text-xs font-semibold text-[#6EC494] cursor-pointer"
+          >
+            <Wand2 className="w-3.5 h-3.5" />
+            Basic-Plan (ohne Nachdenken)
+          </button>
+          <button
+            type="button"
+            onClick={() => runGuidedGeneration()}
             className="h-8 px-3.5 inline-flex items-center gap-1.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] cursor-pointer"
           >
             <Sparkles className="w-3.5 h-3.5" />
@@ -649,7 +714,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                     {activeOccasionCount > 0 ? ` · ${activeOccasionCount} Anlass-Regeln` : ''}
                   </span>
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5">
+                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-1.5">
                   {PLAN_SCENARIO_META.map((sc) => {
                     const active = scenario === sc.key;
                     return (
@@ -684,7 +749,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                       <button
                         key={d}
                         type="button"
-                        onClick={() => setPlanDaysCount(d)}
+                        onClick={() => updateDaysCount(d)}
                         className={`h-7 px-2.5 rounded-md text-xs font-medium cursor-pointer border ${
                           planDaysCount === d
                             ? 'bg-[#C94B82] border-[#C94B82] text-[#F5EFF3]'
@@ -700,22 +765,25 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                     min={1}
                     max={14}
                     value={planDaysCount}
-                    onChange={(e) => setPlanDaysCount(Number(e.target.value))}
+                    onChange={(e) => updateDaysCount(Number(e.target.value))}
                     aria-label="Planungstage"
                     className="w-full accent-[#C94B82]"
                   />
                 </div>
 
                 <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 p-3 space-y-2">
-                  <label className="text-xs font-medium text-[#CFC1CB] block">
-                    Einkaufs-Budget ohne Vorrat ({formatEur(planBudgetEur)})
+                  <label className="text-xs font-medium text-[#CFC1CB] block tabular-nums">
+                    Einkaufs-Budget ohne Vorrat ({formatEur(planBudgetEur)} · ≈ {formatEur(planBudgetEur / Math.max(1, planDaysCount))}/Tag)
                   </label>
                   <div className="flex flex-wrap gap-1.5">
                     {[25, 40, 60, 85, 110].map((b) => (
                       <button
                         key={b}
                         type="button"
-                        onClick={() => setPlanBudgetEur(b)}
+                        onClick={() => {
+                          dirtyBudgetRef.current = true;
+                          setPlanBudgetEur(b);
+                        }}
                         className={`h-7 px-2.5 rounded-md text-xs font-medium cursor-pointer border ${
                           Math.round(planBudgetEur) === b
                             ? 'bg-[#C94B82] border-[#C94B82] text-[#F5EFF3]'
@@ -732,10 +800,25 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                     max={180}
                     step={5}
                     value={planBudgetEur}
-                    onChange={(e) => setPlanBudgetEur(Number(e.target.value))}
+                    onChange={(e) => {
+                      dirtyBudgetRef.current = true;
+                      setPlanBudgetEur(Number(e.target.value));
+                    }}
                     aria-label="Plan-Budget"
                     className="w-full accent-[#C94B82]"
                   />
+                  {planBudgetEur / Math.max(1, planDaysCount) < 3.0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        dirtyBudgetRef.current = false;
+                        setPlanBudgetEur(Math.max(15, Math.min(180, Math.round((planDaysCount * 6.5) / 5) * 5)));
+                      }}
+                      className="text-[11px] text-[#E4B45C] hover:underline cursor-pointer text-left"
+                    >
+                      Tipp: Sehr knapp für {planDaysCount} Tage — auf {Math.max(15, Math.min(180, Math.round((planDaysCount * 6.5) / 5) * 5))} € anpassen
+                    </button>
+                  )}
                   <label className="inline-flex items-center gap-2 text-[11px] text-[#CFC1CB] cursor-pointer pt-0.5">
                     <input
                       type="checkbox"
@@ -1032,9 +1115,15 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                         awayMode ?? resolvedSched;
                       const isNoCook = awayMode === 'away' || awayMode === 'eating_out';
                       const defaultServings = Math.max(1, preferences.servings || 1);
+                      const explicitDayServings =
+                        calEntry &&
+                        (calEntry.dayMode === 'guests' || calEntry.dayMode === 'batch') &&
+                        calEntry.servings > 1
+                          ? calEntry.servings
+                          : undefined;
                       const effectiveServings =
                         workSchedule.dateServings?.[desc.dateIso] ??
-                        calEntry?.servings ??
+                        explicitDayServings ??
                         defaultServings;
                       const disabledIds = new Set(
                         resolveDayDisabledSlotIds(desc.dateIso, workSchedule, calEntry)
@@ -1458,7 +1547,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
             </div>
             <button
               type="button"
-              onClick={runGuidedGeneration}
+              onClick={() => runGuidedGeneration()}
               className="h-9 px-4 inline-flex items-center gap-2 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5" />

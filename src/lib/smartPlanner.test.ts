@@ -2333,6 +2333,212 @@ test('recipe lookup and week planner never emit synthetic Vorrats-Retter titles 
   }
 });
 
+test('single-person household ignores stale normal calendarDays servings=2 while honoring guests and explicit dateServings', () => {
+  const initial = createInitialState();
+  const staleCalendarDays: CalendarDayEntry[] = [
+    {
+      dateIso: '2026-12-14',
+      dayMode: 'normal',
+      servings: 2,
+      servingsMode: 'cook_fresh_for_n',
+      skipStorageConsumption: false,
+    },
+    {
+      dateIso: '2026-12-15',
+      dayMode: 'normal',
+      servings: 3,
+      servingsMode: 'cook_fresh_for_n',
+      skipStorageConsumption: false,
+    },
+    {
+      dateIso: '2026-12-16',
+      dayMode: 'guests',
+      servings: 4,
+      servingsMode: 'cook_fresh_for_n',
+      skipStorageConsumption: false,
+    },
+  ];
+  const schedule = setDateServingsOverride(initial.preferences.workSchedule!, '2026-12-17', 2);
+  const plan = generateGuidedMealPlan({
+    startDateIso: '2026-12-14',
+    planDaysCount: 5,
+    planBudgetEur: 45,
+    workSchedule: schedule,
+    calendarDays: staleCalendarDays,
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: { ...initial.preferences, servings: 1, workSchedule: schedule },
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+
+  const d14 = plan.days.find((d) => d.dateIso === '2026-12-14')!;
+  const d15 = plan.days.find((d) => d.dateIso === '2026-12-15')!;
+  const d16 = plan.days.find((d) => d.dateIso === '2026-12-16')!;
+  const d17 = plan.days.find((d) => d.dateIso === '2026-12-17')!;
+  assert.equal(d14.servings, 1);
+  assert.equal(d15.servings, 1);
+  assert.ok((d14.slots ?? []).every((s) => s.servings === 1));
+  assert.equal(d16.servings, 4);
+  assert.equal(d17.servings, 2);
+});
+
+test('condiment matching blocks Kania Tomaten Ketchup as fresh Tomaten, preserves convenience matches, and avoids 3x Tomatenmark', () => {
+  assert.equal(matchesWithSynonyms('Tomaten', 'Kania Tomaten Ketchup Classic'), false);
+  assert.equal(matchesWithSynonyms('Tomate', 'Tomatensauce mit Basilikum'), false);
+  assert.equal(matchesWithSynonyms('Tomaten', 'Rispentomaten frisch'), true);
+  assert.equal(matchesWithSynonyms('Tomaten Ketchup', 'Kania Tomaten Ketchup Classic'), true);
+  assert.equal(matchesWithSynonyms('Kartoffelpüree (Packung)', 'Pfanni Kartoffelpüree Das Komplette'), true);
+  assert.equal(matchesWithSynonyms('Kartoffeln', 'Pfanni Kartoffelpüree Das Komplette'), false);
+
+  const initial = createInitialState();
+  const invWithoutTomato: InventoryItem[] = [
+    ...initial.inventory.filter((i) => !/tomate/i.test(i.name)),
+    {
+      id: 'inv-ketchup-only',
+      name: 'Kania Tomaten Ketchup Classic',
+      quantity: 1,
+      amount: '500 ml',
+      category: 'Trocken & Konserven',
+      shelfLifeDays: 180,
+      expiresAt: '2027-06-01',
+      status: 'Vorrat (haltbar)',
+      iconKey: 'ketchup',
+      photoVerified: true,
+      addedAt: TODAY_ISO,
+    },
+  ];
+  const tomatoSalad = RECIPE_CATALOG.find((r) => r.id === 'rec-basic-tomate-mozzarella-brot')!;
+  const saladAnalysis = analyzeRecipeIngredients(
+    tomatoSalad,
+    invWithoutTomato,
+    initial.offers,
+    initial.preferences,
+    TODAY_ISO
+  );
+  assert.ok(
+    !saladAnalysis.usedFromPantry.some((u) => /ketchup/i.test(u)),
+    `Fresh tomato recipe must not use Ketchup from pantry: ${saladAnalysis.usedFromPantry.join(', ')}`
+  );
+  assert.ok(
+    saladAnalysis.buyItems.some((b) => /tomate/i.test(b)),
+    'Fresh tomato should be marked to buy when only ketchup is in pantry'
+  );
+
+  const plan = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 14,
+    planBudgetEur: 85,
+    scenario: 'simple_basic',
+    calendarDays: [],
+    inventory: invWithoutTomato,
+    offers: initial.offers,
+    preferences: { ...initial.preferences, servings: 1 },
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+  const tomatenmarkBuy = (plan.plannedShoppingList ?? []).find((p) => p.key === 'tomatenmark');
+  if (tomatenmarkBuy) {
+    assert.ok(
+      (tomatenmarkBuy.quantity ?? 1) <= 1,
+      `Expected at most 1x Tomatenmark across 14 days, got ${tomatenmarkBuy.quantity}`
+    );
+  }
+});
+
+test('cold bread/toast dishes never become Batch-Rest, skippedBuyKeys never leak into usedFromPantry or buyItems, and simple_basic stays varied over 14 days', () => {
+  const initial = createInitialState();
+  const planStrict = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 14,
+    planBudgetEur: 12,
+    goals: {
+      prioritizePantry: true,
+      prioritizeOffersAndFavorites: true,
+      balanceDailyNutrients: true,
+      includeBatchLeftovers: true,
+      strictCheapOffersOnly: true,
+      tightBudgetMode: true,
+      focusBatchMode: false,
+    },
+    calendarDays: [],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: { ...initial.preferences, strictBudgetEnforcement: true, servings: 1 },
+    excludedRules: [],
+    cookedComponents: [],
+    skippedBuyKeys: ['avocado', 'tomaten', 'eier'],
+    todayIso: TODAY_ISO,
+  });
+
+  for (const day of planStrict.days) {
+    for (const slot of day.slots ?? []) {
+      assert.equal(
+        slot.usedFromPantry.some((u) => /übersprungen/i.test(u)),
+        false,
+        `(übersprungen) must never leak into usedFromPantry on ${day.dateIso}`
+      );
+      if (slot.storeHint === 'Vorrat (Batch-Rest)' || slot.isBatchLeftover || /\(Batch-Rest/i.test(slot.title)) {
+        assert.equal(
+          /stulle|toast|sandwich|salat|porridge|joghurt|quark|avocado/i.test(slot.title),
+          false,
+          `Cold/quick dish must never become Batch-Rest: ${slot.title}`
+        );
+      }
+    }
+  }
+
+  const refreshed = refreshMealPlanWithLiveData(planStrict, {
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: { ...initial.preferences, servings: 1 },
+    todayIso: TODAY_ISO,
+  });
+  for (const day of refreshed.days) {
+    for (const slot of day.slots ?? []) {
+      assert.equal(
+        slot.buyItems.some((b) => /übersprungen/i.test(b)),
+        false,
+        `refreshed buyItems must never contain (übersprungen): ${slot.buyItems.join(', ')}`
+      );
+      assert.equal(
+        slot.usedFromPantry.some((u) => /übersprungen/i.test(u)),
+        false,
+        `refreshed usedFromPantry must never contain (übersprungen): ${slot.usedFromPantry.join(', ')}`
+      );
+    }
+  }
+
+  const basic14 = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 14,
+    planBudgetEur: 45,
+    scenario: 'simple_basic',
+    calendarDays: [],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: { ...initial.preferences, servings: 1, strictBudgetEnforcement: false },
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+  assert.equal(basic14.scenario, 'simple_basic');
+  assert.equal(basic14.constraintReport?.strictBudgetEnforced, false);
+  const dinnerTitles = basic14.days
+    .flatMap((d) => d.slots ?? [])
+    .filter((s) => s.slotType === 'dinner')
+    .map((s) => s.title);
+  const uniqueDinners = new Set(dinnerTitles);
+  assert.ok(
+    uniqueDinners.size >= 8,
+    `Expected >= 8 distinct dinners across 14-day simple_basic plan, got ${uniqueDinners.size}: ${Array.from(uniqueDinners).join(', ')}`
+  );
+  assert.ok(basic14.days.every((d) => d.servings === 1));
+});
+
+
 
 
 

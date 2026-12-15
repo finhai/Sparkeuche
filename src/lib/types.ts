@@ -529,6 +529,7 @@ export interface PlanStapleAdvisory {
 }
 
 export type PlanScenarioKey =
+  | 'simple_basic'
   | 'balanced_pantry'
   | 'empty_fridge'
   | 'strict_budget'

@@ -2460,7 +2460,14 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                     : null);
               const isNoCookDay = Boolean(awayMode || cal?.skipStorageConsumption);
               const effectiveModeSelect: DayScheduleType | 'away' | 'eating_out' = awayMode ?? resolvedSchedule;
-              const effectiveServings = Math.max(1, day.servings || cal?.servings || preferences?.servings || 1);
+              const effectiveServings = Math.max(
+                1,
+                day.servings ||
+                  preferences?.workSchedule?.dateServings?.[day.dateIso] ||
+                  preferences?.servings ||
+                  cal?.servings ||
+                  1
+              );
               const savedQuickSlot = quickSlotByDay[day.dateIso];
               const targetQuickSlotId =
                 savedQuickSlot && activeMealSlots.some((s) => s.id === savedQuickSlot)
@@ -2881,7 +2888,8 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                 })()}
                                 {onMarkSlotCooked &&
                                   (slot.usedFromPantry.length > 0 || (slot.ingredientDetails?.length ?? 0) > 0) && (() => {
-                                    const targetServings = day.servings || cal?.servings || slot.servings || 1;
+                                    const targetServings =
+                                      day.servings || slot.servings || preferences?.servings || cal?.servings || 1;
                                     const doneCook = Boolean(cookedSlotFeedback[slot.id]);
                                     return (
                                       <button

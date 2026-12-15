@@ -478,6 +478,12 @@ export const PLAN_SCENARIO_META: ReadonlyArray<{
   description: string;
 }> = [
   {
+    key: 'simple_basic',
+    label: 'Einfach & Ohne Nachdenken',
+    shortLabel: 'Basic / Einfach',
+    description: 'Unkomplizierte 5–20-Min.-Alltagsküche mit wenigen Zutaten, kaum Abwasch & automatischer Vorratsnutzung.',
+  },
+  {
     key: 'balanced_pantry',
     label: 'Ausgewogen & Vorrat',
     shortLabel: 'Ausgewogen',
