@@ -949,6 +949,8 @@ export const api = {
     offerPrice?: number;
     priority?: 'hoch' | 'normal' | 'niedrig';
     note?: string;
+    plannedBuyDate?: string;
+    plannedBuyLabel?: string;
   }) =>
     requestJson<{ id: string | null }>('/api/shopping', {
       method: 'POST',

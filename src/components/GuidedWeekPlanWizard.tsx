@@ -56,6 +56,8 @@ import type {
   MealSlotType,
   PlanScenarioKey,
   ShiftPreset,
+  ShoppingCadenceMode,
+  ShoppingScheduleConfig,
   StapleRule,
   StorePlaceMeta,
   UserPreferences,
@@ -84,6 +86,7 @@ interface GuidedWeekPlanWizardProps {
       defaultPlanDays: number;
       storePlaces: Record<string, StorePlaceMeta>;
       servings?: number;
+      shoppingSchedule?: ShoppingScheduleConfig;
     }
   ) => void;
   onUpdateStorePlace?: (store: string, patch: Partial<StorePlaceMeta>) => void;
@@ -202,6 +205,20 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
     return out;
   });
 
+  const [shoppingSchedule, setShoppingSchedule] = useState<ShoppingScheduleConfig>(() => ({
+    mode:
+      currentPlan.shoppingSchedule?.mode ??
+      preferences.shoppingSchedule?.mode ??
+      'auto_fresh',
+    preferredWeekdays:
+      currentPlan.shoppingSchedule?.preferredWeekdays ??
+      preferences.shoppingSchedule?.preferredWeekdays ??
+      ['1', '4'],
+    customTripDates:
+      currentPlan.shoppingSchedule?.customTripDates ??
+      preferences.shoppingSchedule?.customTripDates,
+  }));
+
   const [syncToCalendar, setSyncToCalendar] = useState(true);
   const [distanceDrafts, setDistanceDrafts] = useState<Record<string, string>>({});
   const [slotMinDrafts, setSlotMinDrafts] = useState<Record<string, string>>({});
@@ -211,10 +228,12 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   const dirtyStrictBudgetRef = useRef(false);
   const dirtyBudgetRef = useRef(false);
   const dirtyServingsRef = useRef(false);
+  const dirtyShoppingScheduleRef = useRef(false);
   const lastPropMealSlotsRef = useRef(JSON.stringify(preferences.mealSlots ?? []));
   const lastPropWorkScheduleRef = useRef(JSON.stringify(preferences.workSchedule ?? null));
   const lastPropStrictBudgetRef = useRef(Boolean(preferences.strictBudgetEnforcement));
   const lastPropServingsRef = useRef(Math.max(1, Math.round(preferences.servings || 1)));
+  const lastPropShoppingScheduleRef = useRef(JSON.stringify(preferences.shoppingSchedule ?? null));
   const lastPropStoresRef = useRef(
     JSON.stringify({ selectedStores: preferences.selectedStores, storePlaces: preferences.storePlaces ?? {} })
   );
@@ -299,6 +318,19 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
       setDefaultServings(nextServings);
     }
   }, [preferences.servings]);
+
+  useEffect(() => {
+    const nextJson = JSON.stringify(preferences.shoppingSchedule ?? null);
+    if (nextJson === lastPropShoppingScheduleRef.current) return;
+    lastPropShoppingScheduleRef.current = nextJson;
+    if (!dirtyShoppingScheduleRef.current && preferences.shoppingSchedule) {
+      setShoppingSchedule({
+        mode: preferences.shoppingSchedule.mode ?? 'auto_fresh',
+        preferredWeekdays: preferences.shoppingSchedule.preferredWeekdays ?? ['1', '4'],
+        customTripDates: preferences.shoppingSchedule.customTripDates,
+      });
+    }
+  }, [preferences.shoppingSchedule]);
 
   const urgentInventoryCount = useMemo(
     () => inventory.filter((i) => isItemUrgentOrCriticalFood(i)).length,
@@ -524,6 +556,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
       servings: defaultServings,
       mealSlots,
       workSchedule,
+      shoppingSchedule,
       storePlaces: committedPlaces,
       defaultPlanDays: planDaysCount,
       strictBudgetEnforcement: effectiveStrict,
@@ -548,6 +581,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
         planBudgetEur,
         slotConfigs: mealSlots,
         workSchedule,
+        shoppingSchedule,
         calendarDays,
         inventory,
         offers,
@@ -565,6 +599,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
       dirtyStrictBudgetRef.current = false;
       dirtyBudgetRef.current = false;
       dirtyServingsRef.current = false;
+      dirtyShoppingScheduleRef.current = false;
       onGenerateAndApply(generated, {
         syncToCalendar,
         mealSlots,
@@ -572,6 +607,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
         defaultPlanDays: planDaysCount,
         storePlaces: committedPlaces,
         servings: defaultServings,
+        shoppingSchedule,
       });
       setExpanded(false);
     } catch (err) {
@@ -901,6 +937,91 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                     </p>
                   </div>
                 </div>
+              </div>
+
+              <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#F5EFF3]">
+                    Einkaufs-Rhythmus &amp; Frische-Schutz
+                  </span>
+                  <span className="text-[11px] text-[#A896A3]">
+                    {planDaysCount > 7
+                      ? `Bei ${planDaysCount} Tagen werden frische Zutaten automatisch auf passende Einkaufstage aufgeteilt`
+                      : 'Bestimmt, wann frische vs. haltbare Zutaten eingekauft werden'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      ['auto_fresh', 'Auto (Frische)'],
+                      ['twice_weekly', '2× pro Woche'],
+                      ['weekly_once', '1× pro Woche'],
+                      ['custom_days', 'Feste Wochentage'],
+                    ] as Array<[ShoppingCadenceMode, string]>
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => {
+                        dirtyShoppingScheduleRef.current = true;
+                        setShoppingSchedule((prev) => ({
+                          ...prev,
+                          mode,
+                          customTripDates: undefined,
+                        }));
+                      }}
+                      className={`h-7 px-2.5 rounded-md text-xs font-medium cursor-pointer border ${
+                        shoppingSchedule.mode === mode
+                          ? 'bg-[#C94B82] border-[#C94B82] text-[#F5EFF3]'
+                          : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <span className="text-[11px] text-[#A896A3] mr-1">
+                    {shoppingSchedule.mode === 'custom_days'
+                      ? 'Einkaufstage:'
+                      : 'Wunsch-Wochentage:'}
+                  </span>
+                  {WEEKDAY_BUTTONS.map((wb) => {
+                    const active = (shoppingSchedule.preferredWeekdays ?? []).includes(wb.key);
+                    return (
+                      <button
+                        key={wb.key}
+                        type="button"
+                        onClick={() => {
+                          dirtyShoppingScheduleRef.current = true;
+                          setShoppingSchedule((prev) => {
+                            const cur = prev.preferredWeekdays ?? [];
+                            const next = cur.includes(wb.key)
+                              ? cur.filter((d) => d !== wb.key)
+                              : [...cur, wb.key].sort();
+                            return {
+                              ...prev,
+                              preferredWeekdays: next.length > 0 ? next : ['1'],
+                              customTripDates: undefined,
+                            };
+                          });
+                        }}
+                        className={`h-6 w-8 rounded text-[11px] font-medium cursor-pointer border ${
+                          active
+                            ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                            : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#A896A3] hover:text-[#F5EFF3]'
+                        }`}
+                      >
+                        {wb.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {planDaysCount > 7 && shoppingSchedule.mode === 'weekly_once' && (
+                  <p className="text-[11px] text-[#E4B45C]">
+                    Hinweis: Bei {planDaysCount} Tagen und nur 1 Einkauf pro Woche erhalten leicht verderbliche Zutaten (Fisch, Fleisch, Blattspinat) eine Haltbarkeits-Warnung.
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">

@@ -2950,21 +2950,38 @@ export function mergeShoppingItems(
     offerPrice?: number;
     priority?: ShoppingPriority;
     note?: string;
+    plannedBuyDate?: string;
+    plannedBuyLabel?: string;
     scope?: ScopeMode;
   }>,
   pantryNames: string[]
 ): ShoppingItem[] {
   const pantryNorm = pantryNames.map((n) => n.toLowerCase());
   const next = [...existing];
-  const openBases = new Set(next.filter((i) => !i.checked).map((i) => i.baseItem.toLowerCase()));
+  const openUndatedBases = new Set(
+    next.filter((i) => !i.checked && !i.plannedBuyDate).map((i) => i.baseItem.toLowerCase())
+  );
+  const openDatedKeys = new Set(
+    next
+      .filter((i) => !i.checked && Boolean(i.plannedBuyDate))
+      .map((i) => `${i.baseItem.toLowerCase()}::${i.plannedBuyDate}`)
+  );
 
   for (const cand of candidates) {
     const clean = cand.item.trim().replace(/\s+/g, ' ');
     const base = normalizeBaseShoppingItem(clean);
     if (!clean || !base || NON_BUYABLE_ITEMS.has(base)) continue;
     if (pantryNorm.some((p) => p === base || p.includes(base))) continue;
-    if (openBases.has(base)) continue;
-    openBases.add(base);
+    if (cand.plannedBuyDate) {
+      const datedKey = `${base}::${cand.plannedBuyDate}`;
+      if (openDatedKeys.has(datedKey)) continue;
+      openDatedKeys.add(datedKey);
+    } else {
+      if (openUndatedBases.has(base) || next.some((i) => !i.checked && i.baseItem.toLowerCase() === base)) {
+        continue;
+      }
+      openUndatedBases.add(base);
+    }
     next.push({
       id: `shop-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       item: clean,
@@ -2976,6 +2993,8 @@ export function mergeShoppingItems(
       offerPrice: cand.offerPrice,
       priority: cand.priority,
       note: cand.note,
+      ...(cand.plannedBuyDate ? { plannedBuyDate: cand.plannedBuyDate } : {}),
+      ...(cand.plannedBuyLabel ? { plannedBuyLabel: cand.plannedBuyLabel } : {}),
       scope: cand.scope,
       checked: false,
     });

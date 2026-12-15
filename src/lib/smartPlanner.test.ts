@@ -20,8 +20,10 @@ import {
   refreshMealPlanWithLiveData,
   replaceSingleSlotWithRecipe,
   replanSingleDay,
+  rescheduleMealPlanShoppingTrips,
   reworkMealPlanAfterShoppingUpdate,
   sanitizeMealPlan,
+  scheduleShoppingTripsForPlan,
   syncMealPlanDefaultServings,
   toggleMealSlotOnDay,
   updateDayScheduleAndReplan,
@@ -3016,3 +3018,386 @@ test('capacity-aware package tracking computes accurate packs, totalNeededLabel,
   assert.equal(sumPlanned, refreshed.estimatedTotalEur);
   assert.equal(sumDays, refreshed.estimatedTotalEur);
 });
+
+test('14-day freshness ledger splits ultra-fresh produce across cook dates while consolidating pantry staples', () => {
+  const base = createInitialState();
+  const spinatOffer: WeeklyOffer = {
+    id: 'off-fresh-spinat',
+    product: 'Frischer Babyspinat 150 g',
+    store: 'Rewe',
+    price: 1.49,
+    unit: '150 g',
+    basePrice: '9,93 €/kg',
+    weekKey: '2026-W50',
+    offerCategory: 'Kochen',
+    validUntil: '2026-12-30',
+  };
+  const spaghettiOffer: WeeklyOffer = {
+    id: 'off-dry-spaghetti',
+    product: 'Spaghetti 500 g',
+    store: 'Rewe',
+    price: 0.99,
+    unit: '500 g',
+    basePrice: '1,98 €/kg',
+    weekKey: '2026-W50',
+    offerCategory: 'Kochen',
+    validUntil: '2026-12-30',
+  };
+  const testOffers = [spinatOffer, spaghettiOffer];
+
+  const spinachPastaRecipe: RecipeCard = {
+    id: 'rec-fresh-spinach-pasta',
+    title: 'Spinat-Pasta Test',
+    prepTime: '20 Min.',
+    prepMinutes: 20,
+    servings: 1,
+    dietTags: ['Vegetarisch'],
+    cuisine: 'Italienisch',
+    requiredEquipment: ['Kochtopf'],
+    estimatedExtraCostEur: 0,
+    summary: 'Schnelle Spinat-Pasta für den Frische-Test.',
+    usedIngredients: [],
+    missingIngredients: ['Babyspinat', 'Spaghetti'],
+    ingredients: [
+      { name: 'Babyspinat', amount: '70 g', amountNoScale: '70 g', status: 'fehlt' },
+      { name: 'Spaghetti', amount: '125 g', amountNoScale: '125 g', status: 'fehlt' },
+    ],
+    steps: ['Nudeln kochen', 'Spinat unterheben'],
+    equipmentNotes: '',
+    sourceTitle: 'Test',
+    sourceUrl: 'https://example.com/spinat-pasta',
+    tags: [],
+  };
+
+  const makeDay = (dayIdx: number, dateIso: string, dayName: string): MealPlanDay => ({
+    day: dayName,
+    dateIso,
+    mealTitle: spinachPastaRecipe.title,
+    prepTime: '20 Min.',
+    storeHint: 'Rewe',
+    estimatedCostEur: 0,
+    usedFromPantry: [],
+    buyItems: [],
+    servings: 1,
+    slots: [
+      {
+        id: `slot-sp-${dayIdx}`,
+        slotId: 'dinner',
+        slotType: 'dinner',
+        label: 'Abendessen',
+        time: '18:30',
+        iconKey: 'utensils',
+        title: spinachPastaRecipe.title,
+        prepTime: '20 Min.',
+        prepMinutes: 20,
+        servings: 1,
+        storeHint: 'Rewe',
+        estimatedCostEur: 0,
+        usedFromPantry: [],
+        buyItems: [],
+        whyGoodForSlot: 'Frischetest',
+        steps: spinachPastaRecipe.steps,
+        ingredientDetails: [
+          { name: 'Babyspinat', amount: '70 g', status: 'fehlt', necessary: true },
+          { name: 'Spaghetti', amount: '125 g', status: 'fehlt', necessary: true },
+        ],
+      },
+    ],
+  });
+
+  // Cook on Day 1 (2026-12-12) and Day 11 (2026-12-22):
+  // Opened Babyspinat (freshness <= 3d) from Day 1 must NOT be reused for 0 € on Day 11,
+  // whereas 500 g dry Spaghetti (180d) consolidates into 1 pack!
+  const refreshed14 = refreshMealPlanWithLiveData(
+    {
+      weekKey: '2026-W50',
+      weekSummary: '14-Tage-Frischetest',
+      estimatedTotalEur: 0,
+      detourRecommendation: '',
+      days: [makeDay(0, '2026-12-12', 'Samstag'), makeDay(10, '2026-12-22', 'Dienstag')],
+      plannedShoppingList: [],
+    },
+    {
+      inventory: [],
+      offers: testOffers,
+      preferences: {
+        ...base.preferences,
+        servings: 1,
+        selectedStores: ['Rewe'],
+        shoppingSchedule: {
+          mode: 'auto_fresh',
+          preferredWeekdays: ['1', '4'],
+          customTripDates: [],
+        },
+      },
+      todayIso: '2026-12-12',
+    }
+  );
+
+  const spinachBatches = (refreshed14.plannedShoppingList ?? []).filter(
+    (p) => (p.baseKey || p.key).includes('babyspinat') || p.name.toLowerCase().includes('spinat')
+  );
+  const spaghettiBatches = (refreshed14.plannedShoppingList ?? []).filter(
+    (p) => (p.baseKey || p.key).includes('spaghetti') || p.name.toLowerCase().includes('spaghetti')
+  );
+
+  assert.equal(spinachBatches.length, 2, 'Ultra-fresh spinach 10 days apart must split into 2 fresh purchase batches');
+  assert.equal(spaghettiBatches.length, 1, 'Shelf-stable spaghetti should stay 1 consolidated pack');
+  assert.equal(spaghettiBatches[0].quantity, 1);
+
+  const firstTripSpinach = spinachBatches.find((b) => b.firstUseDateIso === '2026-12-12');
+  const secondTripSpinach = spinachBatches.find((b) => b.firstUseDateIso === '2026-12-22');
+  assert.ok(firstTripSpinach && secondTripSpinach);
+  assert.notEqual(
+    firstTripSpinach.plannedBuyDate,
+    secondTripSpinach.plannedBuyDate,
+    'Day 11 fresh spinach must be assigned to a later shopping trip than Day 1 spinach'
+  );
+  assert.ok(
+    (secondTripSpinach.plannedBuyDate || '') <= '2026-12-22' &&
+      (secondTripSpinach.plannedBuyDate || '') >= '2026-12-19',
+    `Second spinach batch should be bought shortly before 2026-12-22 (got ${secondTripSpinach.plannedBuyDate})`
+  );
+});
+
+test('14-day generateGuidedMealPlan schedules multiple freshness-aware shopping trips, respects away days, and syncs to calendar', () => {
+  const base = createInitialState();
+  const calendarDays: CalendarDayEntry[] = [
+    {
+      dateIso: '2026-12-15',
+      dayMode: 'away',
+      servings: 2,
+      servingsMode: 'cook_fresh_for_n',
+      skipStorageConsumption: true,
+      hasShopping: false,
+    },
+    {
+      dateIso: '2026-12-19',
+      dayMode: 'eating_out',
+      servings: 2,
+      servingsMode: 'cook_fresh_for_n',
+      skipStorageConsumption: true,
+      hasShopping: false,
+    },
+  ];
+
+  const plan14 = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 14,
+    planBudgetEur: 95,
+    calendarDays,
+    inventory: base.inventory,
+    offers: base.offers,
+    preferences: {
+      ...base.preferences,
+      shoppingSchedule: {
+        mode: 'auto_fresh',
+        preferredWeekdays: ['1', '4'],
+        customTripDates: [],
+      },
+    },
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+
+  const trips = plan14.shoppingTrips ?? [];
+  assert.ok(trips.length >= 2, `14-day plan should schedule at least 2 shopping trips (got ${trips.length})`);
+
+  const tripDates = trips.map((t) => t.dateIso);
+  assert.equal(tripDates.includes('2026-12-15'), false, 'Should not schedule shopping on an away day');
+  assert.equal(tripDates.includes('2026-12-19'), false, 'Should not schedule shopping on an eating_out day');
+
+  for (const entry of plan14.plannedShoppingList ?? []) {
+    assert.ok(entry.plannedBuyDate, `Planned item ${entry.name} should have a plannedBuyDate`);
+    assert.ok(entry.plannedBuyLabel, `Planned item ${entry.name} should have a plannedBuyLabel`);
+    assert.ok(entry.freshnessTier, `Planned item ${entry.name} should have a freshnessTier`);
+    if (entry.firstUseDateIso && entry.plannedBuyDate) {
+      assert.ok(
+        entry.plannedBuyDate <= entry.firstUseDateIso,
+        `${entry.name} buy date ${entry.plannedBuyDate} must not be after first cook date ${entry.firstUseDateIso}`
+      );
+    }
+  }
+
+  // Syncing to calendar sets hasShopping on scheduled trip dates and propagates into upcoming calendar events
+  const syncedCalendar = applyMealPlanToCalendarDays(
+    plan14,
+    calendarDays,
+    base.preferences.workSchedule,
+    base.preferences.servings
+  );
+  for (const trip of trips) {
+    const calEntry = syncedCalendar.find((d) => d.dateIso === trip.dateIso);
+    assert.equal(calEntry?.hasShopping, true, `Calendar day ${trip.dateIso} must mark hasShopping`);
+  }
+  const upcomingEvents = buildUpcomingCalendarEvents(syncedCalendar, [], plan14, TODAY_ISO, 'all', 40);
+  const shopEvents = upcomingEvents.filter((ev) => ev.kind === 'shop');
+  assert.equal(shopEvents.length, trips.length, 'Each scheduled shopping trip should emit a calendar shop event');
+  assert.ok(shopEvents.every((ev) => ev.title.includes('Art.')));
+});
+
+test('weekly_once cadence warns when fresh items spoil before cook day and rescheduleMealPlanShoppingTrips shifts custom dates', () => {
+  const base = createInitialState();
+  const freshSalmonItem: PlannedShoppingItem = {
+    key: 'lachsfilet__b2',
+    baseKey: 'lachsfilet',
+    name: 'Lachsfilet',
+    store: 'Edeka',
+    priceEur: 5.99,
+    isOffer: true,
+    quantity: 1,
+    usedInMeals: ['Do 24.12. · Lachs-Bowl'],
+    firstUseDateIso: '2026-12-24',
+    lastUseDateIso: '2026-12-24',
+    freshnessTier: 'ultra_fresh',
+    freshnessDays: 2,
+    freshnessLabel: 'Ultrageschützt · 2 T',
+  };
+  const pastaItem: PlannedShoppingItem = {
+    key: 'penne',
+    baseKey: 'penne',
+    name: 'Penne 500 g',
+    store: 'Edeka',
+    priceEur: 0.99,
+    isOffer: false,
+    quantity: 1,
+    usedInMeals: ['Do 24.12. · Pasta'],
+    firstUseDateIso: '2026-12-24',
+    lastUseDateIso: '2026-12-24',
+    freshnessTier: 'pantry',
+    freshnessDays: 180,
+    freshnessLabel: 'Vorrat · 180 T',
+  };
+
+  const singleTripScheduled = scheduleShoppingTripsForPlan({
+    days: [
+      {
+        day: 'Montag',
+        dateIso: '2026-12-14',
+        mealTitle: 'Start',
+        prepTime: '15 Min.',
+        storeHint: 'Edeka',
+        servings: 1,
+        estimatedCostEur: 0,
+        usedFromPantry: [],
+        buyItems: [],
+      },
+      {
+        day: 'Donnerstag',
+        dateIso: '2026-12-24',
+        mealTitle: 'Lachs-Bowl',
+        prepTime: '20 Min.',
+        storeHint: 'Edeka',
+        servings: 1,
+        estimatedCostEur: 6.98,
+        usedFromPantry: [],
+        buyItems: ['Lachsfilet'],
+      },
+    ],
+    plannedShoppingList: [freshSalmonItem, pastaItem],
+    preferences: base.preferences,
+    calendarDays: [],
+    shoppingSchedule: {
+      mode: 'weekly_once',
+      preferredWeekdays: ['1'],
+      customTripDates: [],
+    },
+  });
+
+  // In a 10+ day span (Dec 14..Dec 24), weekly_once may schedule 1 trip per week (~7d apart):
+  // Test explicit single custom date to force a >7d gap for weekly_once warning check, OR check weekly_once trip count & pin Dec 14 only:
+  const forcedSingleDate = scheduleShoppingTripsForPlan({
+    days: [
+      {
+        day: 'Montag',
+        dateIso: '2026-12-14',
+        mealTitle: 'Start',
+        prepTime: '15 Min.',
+        storeHint: 'Edeka',
+        servings: 1,
+        estimatedCostEur: 0,
+        usedFromPantry: [],
+        buyItems: [],
+      },
+      {
+        day: 'Donnerstag',
+        dateIso: '2026-12-24',
+        mealTitle: 'Lachs-Bowl',
+        prepTime: '20 Min.',
+        storeHint: 'Edeka',
+        servings: 1,
+        estimatedCostEur: 6.98,
+        usedFromPantry: [],
+        buyItems: ['Lachsfilet'],
+      },
+    ],
+    plannedShoppingList: [freshSalmonItem, pastaItem],
+    preferences: base.preferences,
+    calendarDays: [],
+    shoppingSchedule: {
+      mode: 'custom_days',
+      customTripDates: ['2026-12-14'],
+    },
+  });
+
+  assert.ok(singleTripScheduled.shoppingTrips.length >= 1);
+  assert.equal(forcedSingleDate.shoppingTrips.length, 1);
+  const resSalmon = forcedSingleDate.plannedShoppingList.find((p) => p.key === 'lachsfilet__b2');
+  const resPasta = forcedSingleDate.plannedShoppingList.find((p) => p.key === 'penne');
+  assert.ok(resSalmon?.freshnessWarning, 'Ultra-fresh fish bought 10 days before cooking must trigger a freshnessWarning');
+  assert.equal(resPasta?.freshnessWarning, undefined, 'Shelf-stable pasta must not trigger a freshness warning');
+  assert.ok(forcedSingleDate.shoppingTrips[0].freshnessWarning);
+
+  // Rescheduling to custom date 2026-12-23 moves salmon to that later trip and clears freshness warning
+  const rescheduledPlan = rescheduleMealPlanShoppingTrips({
+    mealPlan: {
+      weekKey: '2026-W51',
+      weekSummary: 'Test',
+      estimatedTotalEur: 6.98,
+      detourRecommendation: '',
+      days: [
+        {
+          day: 'Montag',
+          dateIso: '2026-12-14',
+          mealTitle: 'Start',
+          prepTime: '15 Min.',
+          storeHint: 'Edeka',
+          servings: 1,
+          estimatedCostEur: 0,
+          usedFromPantry: [],
+          buyItems: [],
+        },
+        {
+          day: 'Donnerstag',
+          dateIso: '2026-12-24',
+          mealTitle: 'Lachs-Bowl',
+          prepTime: '20 Min.',
+          storeHint: 'Edeka',
+          servings: 1,
+          estimatedCostEur: 6.98,
+          usedFromPantry: [],
+          buyItems: ['Lachsfilet'],
+        },
+      ],
+      plannedShoppingList: forcedSingleDate.plannedShoppingList,
+      shoppingTrips: forcedSingleDate.shoppingTrips,
+      shoppingSchedule: forcedSingleDate.shoppingSchedule,
+    },
+    preferences: base.preferences,
+    calendarDays: [],
+    shoppingSchedule: {
+      mode: 'custom_days',
+      preferredWeekdays: ['1', '4'],
+      customTripDates: ['2026-12-14', '2026-12-23'],
+    },
+  });
+
+  assert.equal(rescheduledPlan.shoppingTrips?.length, 2);
+  const movedSalmon = rescheduledPlan.plannedShoppingList?.find((p) => p.key === 'lachsfilet__b2');
+  const movedPasta = rescheduledPlan.plannedShoppingList?.find((p) => p.key === 'penne');
+  assert.equal(movedSalmon?.plannedBuyDate, '2026-12-23');
+  assert.equal(movedSalmon?.freshnessWarning, undefined);
+  assert.equal(movedPasta?.plannedBuyDate, '2026-12-14', 'Shelf-stable pantry items consolidate on Trip 1');
+});
+

@@ -1,3 +1,4 @@
+import { cleanOfferDisplayName, formatEur } from './domain';
 import { addDaysIso, buildIcsCalendar } from './plannerLogic';
 import type { CalendarDayEntry, CookedComponent, MealPlan, MealSlotIconKey } from './types';
 
@@ -75,6 +76,7 @@ export function buildUpcomingCalendarEvents(
   const compById = new Map(cookedComponents.map((c) => [c.id, c]));
   const dayByDate = new Map(filtered.days.map((d) => [d.dateIso, d]));
   const planByDate = new Map((filtered.mealPlan?.days ?? []).map((d) => [d.dateIso, d]));
+  const tripByDate = new Map((mealPlan?.shoppingTrips ?? []).map((t) => [t.dateIso, t]));
   const allDates = Array.from(
     new Set([...dayByDate.keys(), ...planByDate.keys()])
   )
@@ -88,15 +90,45 @@ export function buildUpcomingCalendarEvents(
     const planDay = planByDate.get(dateIso);
 
     if (entry?.hasShopping || entry?.dayMode === 'shopping') {
-      const store = entry.shoppingStore || planDay?.storeHint || 'Supermarkt';
+      const trip = tripByDate.get(dateIso);
+      const store = trip?.stores.length
+        ? trip.stores.join(', ')
+        : entry.shoppingStore || planDay?.storeHint || 'Supermarkt';
+      const tripItems = trip
+        ? (mealPlan?.plannedShoppingList ?? []).filter(
+            (it) => it.plannedTripId === trip.id || it.plannedBuyDate === dateIso
+          )
+        : [];
+      const descParts: string[] = [];
+      if (trip) {
+        descParts.push(
+          `${trip.itemKeys.length} Artikel (${trip.freshCount} frisch${
+            trip.pantryCount > 0 ? `, ${trip.pantryCount} Vorrat/TK` : ''
+          })`
+        );
+        if (trip.estimatedEur > 0) descParts.push(`ca. ${formatEur(trip.estimatedEur)}`);
+        if (trip.reason) descParts.push(trip.reason);
+        if (tripItems.length > 0) {
+          const preview = tripItems
+            .slice(0, 6)
+            .map((it) => cleanOfferDisplayName(it.productLabel || it.name))
+            .join(', ');
+          descParts.push(`Kaufen: ${preview}${tripItems.length > 6 ? ' …' : ''}`);
+        }
+      }
+      if (entry.note && (!trip || !entry.note.includes('Wochenplan'))) {
+        descParts.push(entry.note);
+      }
       events.push({
         id: `shop-${dateIso}`,
         kind: 'shop',
         dateIso,
         startTime: normalizeTime(entry.shoppingTime, '17:00'),
         durationMinutes: 45,
-        title: `Einkaufen: ${store}`,
-        description: entry.note || 'Einkaufsliste in SparKüche öffnen.',
+        title: trip
+          ? `Einkauf: ${store} (${trip.itemKeys.length} Art.${trip.estimatedEur > 0 ? ` · ca. ${formatEur(trip.estimatedEur)}` : ''})`
+          : `Einkaufen: ${store}`,
+        description: descParts.length > 0 ? descParts.join(' · ') : entry.note || 'Einkaufsliste in SparKüche öffnen.',
       });
     }
 

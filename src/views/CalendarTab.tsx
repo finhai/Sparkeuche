@@ -198,6 +198,10 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
 
   const dayMap = useMemo(() => new Map(calendarDays.map((d) => [d.dateIso, d])), [calendarDays]);
   const planMap = useMemo(() => new Map((mealPlan?.days ?? []).map((d) => [d.dateIso, d])), [mealPlan]);
+  const tripByDate = useMemo(
+    () => new Map((mealPlan?.shoppingTrips ?? []).map((trip, index) => [trip.dateIso, { trip, index }])),
+    [mealPlan]
+  );
   const activeComponents = useMemo(
     () => cookedComponents.filter((c) => c.portionsRemaining > 0),
     [cookedComponents]
@@ -712,7 +716,14 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
                             <span className={`font-medium ${meta.toneClass}`}>{meta.shortLabel}</span>
                           )}
                           {hasShop && entry?.dayMode !== 'shopping' && (
-                            <span className="text-[#90C2F0]">Einkauf</span>
+                            <span className="text-[#90C2F0]">
+                              {(() => {
+                                const tm = tripByDate.get(iso);
+                                return tm
+                                  ? `Einkauf ${tm.index + 1} (${tm.trip.itemKeys.length})`
+                                  : 'Einkauf';
+                              })()}
+                            </span>
                           )}
                           {hasThaw && <span className="text-[#E4B45C]">Auftauen</span>}
                         </div>
@@ -752,6 +763,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
                       ? `${comp.name}${entry?.freshBase ? ` + ${entry.freshBase}` : ''}`
                       : plan?.mealTitle || '');
 
+                const tripMeta = tripByDate.get(iso);
+
                 return (
                   <button
                     key={iso}
@@ -777,10 +790,25 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
                         {meta && entry && entry.dayMode !== 'normal' && (
                           <span className={`font-medium ${meta.toneClass}`}>{meta.shortLabel}</span>
                         )}
-                        {hasShop && <span className="text-[#90C2F0]">Einkaufstag</span>}
+                        {hasShop && (
+                          <span className="text-[#90C2F0]">
+                            {tripMeta
+                              ? `Einkauf ${tripMeta.index + 1} (${tripMeta.trip.freshCount} frisch · ${formatEur(tripMeta.trip.estimatedEur)})`
+                              : 'Einkaufstag'}
+                          </span>
+                        )}
                         {hasThaw && <span className="text-[#E4B45C]">Auftauen</span>}
                       </div>
                     </div>
+
+                    {tripMeta && (
+                      <p className="text-[11px] text-[#90C2F0] leading-snug">
+                        <ShoppingCart className="w-3 h-3 inline mr-1 -mt-0.5" />
+                        Einkauf {tripMeta.index + 1} ({tripMeta.trip.stores.join(', ') || 'Markt'}):{' '}
+                        {tripMeta.trip.itemKeys.length} Artikel ({tripMeta.trip.freshCount} frisch)
+                        {tripMeta.trip.reason ? ` · ${tripMeta.trip.reason}` : ''}
+                      </p>
+                    )}
 
                     {daySlots.length > 0 && !isOff ? (
                       <div className="space-y-1.5">
@@ -1189,6 +1217,38 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
             )}
 
             <div className="space-y-2.5 border-t border-[#F5EFF3]/10 pt-3">
+              {(() => {
+                const selectedTripMeta = tripByDate.get(selectedDate);
+                if (!selectedTripMeta) return null;
+                const { trip, index } = selectedTripMeta;
+                const tripItems = (mealPlan?.plannedShoppingList ?? []).filter(
+                  (it) => it.plannedTripId === trip.id || it.plannedBuyDate === selectedDate
+                );
+                return (
+                  <div className="rounded-lg border border-[#90C2F0]/35 bg-[#90C2F0]/[0.06] p-2.5 space-y-1.5 text-[11px]">
+                    <div className="flex items-center justify-between gap-2 text-[#90C2F0] font-semibold">
+                      <span className="inline-flex items-center gap-1.5">
+                        <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
+                        Einkauf {index + 1} · {trip.itemKeys.length} Artikel ({trip.freshCount} frisch)
+                      </span>
+                      <span className="text-[#6EC494] tabular-nums">{formatEur(trip.estimatedEur)}</span>
+                    </div>
+                    <p className="text-[#CFC1CB] leading-snug">
+                      {trip.stores.length > 0 ? `${trip.stores.join(', ')} · ` : ''}
+                      {trip.reason}
+                    </p>
+                    {tripItems.length > 0 && (
+                      <p className="text-[#A896A3] leading-snug">
+                        Artikel: {tripItems.slice(0, 6).map((it) => it.productLabel || it.name).join(', ')}
+                        {tripItems.length > 6 ? ` (+${tripItems.length - 6} weitere)` : ''}
+                      </p>
+                    )}
+                    {trip.freshnessWarning && (
+                      <p className="text-[#E4B45C] leading-snug">{trip.freshnessWarning}</p>
+                    )}
+                  </div>
+                );
+              })()}
               <label className="flex cursor-pointer items-center gap-2.5 text-xs text-[#F5EFF3]">
                 <input
                   type="checkbox"

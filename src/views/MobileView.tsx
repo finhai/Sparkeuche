@@ -244,14 +244,17 @@ import type {
   PlannedRecipe,
   PlannedShoppingItem,
   PlannedShoppingRowAction,
+  PlannedShoppingTrip,
   QuarterTurn,
   RecipeCard,
   RecipeVerifyHit,
   ScanUploadResult,
   ScanUploadType,
   ScopeMode,
+  ShoppingCadenceMode,
   ShoppingItem,
   ShoppingPriority,
+  ShoppingScheduleConfig,
   StagedScanEntry,
   StagedScanItem,
   StapleRule,
@@ -287,6 +290,20 @@ function findMobileCatalogRecipeByTitle(title: string | undefined): RecipeCard |
     .replace(/\s*\([^)]*(?:rest|vortag|batch|vorbereitet)[^)]*\)\s*$/i, '')
     .trim();
   return MOBILE_RECIPE_BY_LOWER_TITLE.get(stripped);
+}
+
+function resolveMobileShoppingBuyMeta(item: ShoppingItem): { dateIso: string; label: string } {
+  if (item.plannedBuyDate || item.plannedBuyLabel) {
+    return {
+      dateIso: item.plannedBuyDate || '',
+      label: item.plannedBuyLabel || item.plannedBuyDate || '',
+    };
+  }
+  const m = item.note?.match(/Einkauf\s+([A-Za-zÄÖÜäöü]{2}\s+\d{2}\.\d{2}\.)/i);
+  if (m) {
+    return { dateIso: '', label: m[1] };
+  }
+  return { dateIso: '', label: '' };
 }
 
 interface QueuedShot {
@@ -358,6 +375,8 @@ interface MobileViewProps {
       offerProduct?: string;
       offerPrice?: number;
       scope?: ScopeMode;
+      plannedBuyDate?: string;
+      plannedBuyLabel?: string;
     }
   ) => void;
   onRemoveShoppingItem?: (id: string) => void;
@@ -472,6 +491,7 @@ interface MobileViewProps {
     opts?: { sourceSlotId?: string; asBatchLeftover?: boolean }
   ) => void;
   onMarkSlotCooked?: (slot: PlannedMealSlot, servings: number) => void;
+  onUpdateShoppingSchedule?: (next: ShoppingScheduleConfig) => void;
   onUpdateStorePlace?: (store: string, patch: Partial<import('../lib/types').StorePlaceMeta>) => void;
   onPlanRecipe?: (recipe: RecipeCard) => void;
   onAddExclusion?: (rule: Omit<ExcludedRule, 'id'>) => void;
@@ -507,6 +527,7 @@ interface MobileSessionSnapshot {
   invViewMode: 'quick' | 'full';
   activeMoreSection: MobileParitySection | null;
   shopGroupedByStore: boolean;
+  shopGroupMode?: 'none' | 'store' | 'buy_date';
   offerStoreFilter: string;
   cookServingsById: Record<string, number>;
   checkedCookIngredients: Record<string, boolean>;
@@ -938,6 +959,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   onUpdateDayServings,
   onCopyDayOrSlot,
   onMarkSlotCooked,
+  onUpdateShoppingSchedule,
   onUpdateStorePlace,
   onPlanRecipe,
   onAddExclusion,
@@ -992,9 +1014,16 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   const [activeMoreSection, setActiveMoreSection] = useState<MobileParitySection | null>(() =>
     initialSession.activeMoreSection ?? null
   );
-  const [shopGroupedByStore, setShopGroupedByStore] = useState<boolean>(() =>
-    Boolean(initialSession.shopGroupedByStore)
-  );
+  const [shopGroupMode, setShopGroupMode] = useState<'none' | 'store' | 'buy_date'>(() => {
+    if (
+      initialSession.shopGroupMode === 'none' ||
+      initialSession.shopGroupMode === 'store' ||
+      initialSession.shopGroupMode === 'buy_date'
+    ) {
+      return initialSession.shopGroupMode;
+    }
+    return initialSession.shopGroupedByStore ? 'store' : 'none';
+  });
   const [offerStoreFilter, setOfferStoreFilter] = useState<string>(() =>
     initialSession.offerStoreFilter || 'Alle'
   );
@@ -1145,6 +1174,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   >({});
   const [mobileOpenOtherKey, setMobileOpenOtherKey] = useState<string | null>(null);
   const [mobileOfferPickerKey, setMobileOfferPickerKey] = useState<string | null>(null);
+  const [mobileTripFilter, setMobileTripFilter] = useState<'all' | string>('all');
   const [mobileExpandedUsageKeys, setMobileExpandedUsageKeys] = useState<Record<string, boolean>>({});
   const [mobileExpandedSlotIngKeys, setMobileExpandedSlotIngKeys] = useState<Record<string, boolean>>({});
   const [showMobileStapleAdd, setShowMobileStapleAdd] = useState(false);
@@ -1272,7 +1302,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
           cookSubTab,
           invViewMode,
           activeMoreSection,
-          shopGroupedByStore,
+          shopGroupedByStore: shopGroupMode === 'store',
+          shopGroupMode,
           offerStoreFilter,
           cookServingsById,
           checkedCookIngredients,
@@ -1292,7 +1323,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     cookSubTab,
     invViewMode,
     activeMoreSection,
-    shopGroupedByStore,
+    shopGroupMode,
     offerStoreFilter,
     cookServingsById,
     checkedCookIngredients,
@@ -1503,20 +1534,44 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   }, [tab, shoppingSubTab, inventory, mealPlan, mobileDismissedUrgentIds]);
 
   const groupedOpenShopping = useMemo(() => {
-    const groups = new Map<string, { store: string; items: ShoppingItem[]; subtotal: number }>();
+    const groups = new Map<
+      string,
+      { key: string; store: string; items: ShoppingItem[]; subtotal: number; sortKey: string }
+    >();
     for (const item of openShopping) {
-      const storeName = (item.offerStore || item.store || 'Beliebig').trim() || 'Beliebig';
-      const bucket = groups.get(storeName) ?? { store: storeName, items: [], subtotal: 0 };
-      bucket.items.push(item);
-      if (typeof item.offerPrice === 'number' && item.offerPrice > 0) {
-        bucket.subtotal = Math.round((bucket.subtotal + item.offerPrice) * 100) / 100;
+      if (shopGroupMode === 'buy_date') {
+        const buyMeta = resolveMobileShoppingBuyMeta(item);
+        const label = buyMeta.label ? `Einkauf: ${buyMeta.label}` : 'Ohne Einkaufstag';
+        const key = buyMeta.dateIso ? `d:${buyMeta.dateIso}` : `l:${label}`;
+        const sortKey = buyMeta.dateIso || (buyMeta.label ? `8-${buyMeta.label}` : '9-ohne');
+        const bucket = groups.get(key) ?? { key, store: label, items: [], subtotal: 0, sortKey };
+        bucket.items.push(item);
+        if (typeof item.offerPrice === 'number' && item.offerPrice > 0) {
+          bucket.subtotal = Math.round((bucket.subtotal + item.offerPrice) * 100) / 100;
+        }
+        groups.set(key, bucket);
+      } else {
+        const storeName = (item.offerStore || item.store || 'Beliebig').trim() || 'Beliebig';
+        const bucket = groups.get(storeName) ?? {
+          key: storeName,
+          store: storeName,
+          items: [],
+          subtotal: 0,
+          sortKey: storeName,
+        };
+        bucket.items.push(item);
+        if (typeof item.offerPrice === 'number' && item.offerPrice > 0) {
+          bucket.subtotal = Math.round((bucket.subtotal + item.offerPrice) * 100) / 100;
+        }
+        groups.set(storeName, bucket);
       }
-      groups.set(storeName, bucket);
     }
-    return Array.from(groups.values()).sort(
-      (a, b) => b.items.length - a.items.length || a.store.localeCompare(b.store, 'de')
+    return Array.from(groups.values()).sort((a, b) =>
+      shopGroupMode === 'buy_date'
+        ? a.sortKey.localeCompare(b.sortKey, 'de')
+        : b.items.length - a.items.length || a.store.localeCompare(b.store, 'de')
     );
-  }, [openShopping]);
+  }, [openShopping, shopGroupMode]);
 
   const matchedStoresByRawStore = useMemo(() => {
     const cache = new Map<string, string[]>();
@@ -4027,8 +4082,34 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         ...(mealPlan.offerOverrides ?? {}),
                         ...mobileStagedOfferOverrides,
                       };
+                      const shoppingTrips: PlannedShoppingTrip[] = mealPlan.shoppingTrips ?? [];
+                      const activeSchedule: ShoppingScheduleConfig =
+                        mealPlan.shoppingSchedule ??
+                        preferences?.shoppingSchedule ?? {
+                          mode: 'auto_fresh',
+                          preferredWeekdays: ['1', '4'],
+                          customTripDates: [],
+                        };
+                      const activeTripFilter =
+                        mobileTripFilter !== 'all' &&
+                        shoppingTrips.some((t) => t.id === mobileTripFilter)
+                          ? mobileTripFilter
+                          : 'all';
+                      const visiblePlannedItems =
+                        activeTripFilter === 'all'
+                          ? plannedItems
+                          : plannedItems.filter(
+                              (entry) =>
+                                entry.plannedTripId === activeTripFilter ||
+                                (entry.plannedBuyDate &&
+                                  shoppingTrips.find((t) => t.id === activeTripFilter)?.dateIso ===
+                                    entry.plannedBuyDate)
+                            );
+                      const resolveEntryOverride = (entry: PlannedShoppingItem) =>
+                        effectiveOverrides[entry.key] ??
+                        (entry.baseKey ? effectiveOverrides[entry.baseKey] : undefined);
                       const pendingCounts = countPlannedItemsPendingForShopping(
-                        plannedItems,
+                        visiblePlannedItems,
                         shoppingList,
                         effectiveOverrides
                       );
@@ -4053,7 +4134,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         const needPrefix = entry.totalNeededLabel ? `Bedarf ${entry.totalNeededLabel} · ` : '';
                         const mealsNote = entry.usedInMeals.slice(0, 3).join(', ');
                         const body = `${qtyPrefix}${needPrefix}${mealsNote}`.trim();
-                        return body ? `Wochenplan (${body})` : 'Wochenplan';
+                        const buyTag = entry.plannedBuyLabel ? ` · Einkauf ${entry.plannedBuyLabel}` : '';
+                        return body ? `Wochenplan${buyTag} (${body})` : `Wochenplan${buyTag}`;
                       };
                       const toggleMobileRowAction = (key: string, action: PlannedShoppingRowAction) => {
                         setMobileStagedPlanActions((prev) => {
@@ -4083,7 +4165,10 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                             if (!item) continue;
                             if (act === 'add' && onAddShoppingItem) {
                               const cleanedProd = cleanOfferDisplayName(item.productLabel || item.name);
-                              if (matchPlannedItemToShoppingList(item, shoppingList, cleanedProd).status === 'exact') {
+                              if (
+                                matchPlannedItemToShoppingList(item, shoppingList, cleanedProd)
+                                  .status === 'exact'
+                              ) {
                                 continue;
                               }
                               onAddShoppingItem(cleanedProd, item.store || fallbackStore, {
@@ -4091,6 +4176,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                 offerProduct: item.productLabel ? cleanedProd : undefined,
                                 offerPrice: item.priceEur,
                                 note: buildMobilePlannedNote(item),
+                                plannedBuyDate: item.plannedBuyDate,
+                                plannedBuyLabel: item.plannedBuyLabel,
                               });
                             } else if (act === 'exclude_always' && onAddExclusion) {
                               onAddExclusion({ itemName: item.name, mode: 'never' });
@@ -4111,28 +4198,185 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         });
                       };
 
+                      const addTripItemsToMobileList = (trip: PlannedShoppingTrip) => {
+                        if (!onAddShoppingItem) return;
+                        const items = plannedItems.filter(
+                          (it) => it.plannedTripId === trip.id || it.plannedBuyDate === trip.dateIso
+                        );
+                        let added = 0;
+                        for (const entry of items) {
+                          const staged = mobileStagedPlanActions[entry.key];
+                          if (
+                            staged === 'skip_once' ||
+                            staged === 'exclude_always' ||
+                            staged === 'snooze' ||
+                            staged === 'have'
+                          ) {
+                            continue;
+                          }
+                          const ov = resolveEntryOverride(entry);
+                          const targetProd = cleanOfferDisplayName(
+                            ov?.productLabel || entry.productLabel || entry.name
+                          );
+                          if (
+                            matchPlannedItemToShoppingList(entry, shoppingList, targetProd)
+                              .status === 'exact'
+                          ) {
+                            continue;
+                          }
+                          onAddShoppingItem(targetProd, ov?.store || entry.store || fallbackStore, {
+                            offerStore: (ov ? ov.isOffer : entry.isOffer)
+                              ? ov?.store || entry.store
+                              : undefined,
+                            offerProduct: ov?.productLabel || entry.productLabel ? targetProd : undefined,
+                            offerPrice: ov?.priceEur ?? entry.priceEur,
+                            note: buildMobilePlannedNote(entry),
+                            plannedBuyDate: entry.plannedBuyDate,
+                            plannedBuyLabel: entry.plannedBuyLabel,
+                          });
+                          added += 1;
+                        }
+                        setFeedback({
+                          tone: 'ok',
+                          text:
+                            added > 0
+                              ? `${added} Artikel für Einkauf ${trip.dayLabel} auf Liste gesetzt.`
+                              : `Einkauf ${trip.dayLabel} ist bereits vollständig auf der Liste.`,
+                        });
+                      };
+
                       return (
+                        <div className="space-y-3">
+                          {(shoppingTrips.length > 0 || (plannedItems.length > 0 && onUpdateShoppingSchedule)) && (
+                            <div className="rounded-xl bg-[#1D1620] border border-[#90C2F0]/25 p-3 space-y-2.5 text-xs">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5">
+                                    <ShoppingCart className="w-3.5 h-3.5 text-[#90C2F0]" />
+                                    Einkaufstage ({shoppingTrips.length})
+                                  </p>
+                                  <p className="text-[10px] text-[#A896A3]">
+                                    Frische Zutaten werden zeitnah vor dem Kochtag gekauft.
+                                  </p>
+                                </div>
+                                {onUpdateShoppingSchedule && (
+                                  <div className="inline-flex rounded-lg bg-[#140F17] border border-[#F5EFF3]/10 p-0.5 text-[10px]">
+                                    {(
+                                      [
+                                        ['auto_fresh', 'Auto'],
+                                        ['twice_weekly', '2×/Wo'],
+                                        ['weekly_once', '1×/Wo'],
+                                      ] as Array<[ShoppingCadenceMode, string]>
+                                    ).map(([mode, lbl]) => (
+                                      <button
+                                        key={mode}
+                                        type="button"
+                                        onClick={() =>
+                                          onUpdateShoppingSchedule({
+                                            ...activeSchedule,
+                                            mode,
+                                          })
+                                        }
+                                        className={`px-2 py-1 rounded font-medium ${
+                                          activeSchedule.mode === mode
+                                            ? 'bg-[#6D214F] text-[#F5EFF3]'
+                                            : 'text-[#A896A3]'
+                                        }`}
+                                      >
+                                        {lbl}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+
+                              {shoppingTrips.length > 0 && (
+                                <div className="space-y-1.5">
+                                  {shoppingTrips.map((trip, tripIdx) => {
+                                    const isTripSelected = activeTripFilter === trip.id;
+                                    return (
+                                      <div
+                                        key={trip.id}
+                                        className={`rounded-lg border p-2.5 space-y-1.5 ${
+                                          isTripSelected
+                                            ? 'bg-[#6D214F]/25 border-[#DE6B9C]/60'
+                                            : 'bg-[#140F17] border-[#F5EFF3]/10'
+                                        }`}
+                                      >
+                                        <div className="flex items-center justify-between gap-2">
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setMobileTripFilter((prev) => (prev === trip.id ? 'all' : trip.id))
+                                            }
+                                            className="min-w-0 flex-1 text-left"
+                                          >
+                                            <p className="font-semibold text-[#F5EFF3]">
+                                              Einkauf {tripIdx + 1} ·{' '}
+                                              <span className="text-[#90C2F0]">{trip.dayLabel}</span>
+                                              {trip.stores.length > 0 && (
+                                                <span className="text-[#A896A3] font-normal">
+                                                  {' '}
+                                                  · {trip.stores.join(', ')}
+                                                </span>
+                                              )}
+                                            </p>
+                                            <p className="text-[10px] text-[#CFC1CB] tabular-nums">
+                                              {trip.itemKeys.length} Art. ({trip.freshCount} frisch
+                                              {trip.pantryCount > 0 ? `, ${trip.pantryCount} Vorrat/TK` : ''}) ·{' '}
+                                              {trip.reason}
+                                            </p>
+                                          </button>
+                                          <div className="text-right shrink-0 space-y-1">
+                                            <span className="block text-[11px] font-semibold text-[#6EC494] tabular-nums">
+                                              {formatEur(trip.estimatedEur)}
+                                            </span>
+                                            {onAddShoppingItem && trip.itemKeys.length > 0 && (
+                                              <button
+                                                type="button"
+                                                onClick={() => addTripItemsToMobileList(trip)}
+                                                className="px-2 py-0.5 rounded bg-[#241B28] border border-[#6EC494]/40 text-[10px] font-semibold text-[#6EC494]"
+                                              >
+                                                + Einkauf
+                                              </button>
+                                            )}
+                                          </div>
+                                        </div>
+                                        {trip.freshnessWarning && (
+                                          <p className="text-[10px] text-[#E4B45C]">
+                                            {trip.freshnessWarning}
+                                          </p>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
                         <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3 space-y-2.5 text-xs">
                           <div className="flex flex-wrap items-start justify-between gap-2">
                             <div className="min-w-0">
                               <div>
                                 <span className="font-semibold text-[#F5EFF3]">
-                                  Einkaufsvorschau ({plannedItems.length})
+                                  Einkaufsvorschau ({visiblePlannedItems.length}
+                                  {activeTripFilter !== 'all' ? ` / ${plannedItems.length}` : ''})
                                 </span>
                                 <span className="ml-2 text-[#6EC494] font-semibold tabular-nums">
                                   {formatEur(mealPlan.estimatedTotalEur)}
                                 </span>
                               </div>
                               <p className="text-[10px] text-[#A896A3] mt-0.5">
-                                Gesamtbedarf inkl. Packungsanzahl &amp; Rezept-Zuordnung. Per „+ Liste“ oder „+ Alle“ sofort auf Liste.
+                                Mit Frische-Zeitfenster &amp; Rezept-Zuordnung. Per „+ Liste“ oder „+ Alle“ sofort auf Liste.
                               </p>
                             </div>
-                            {onAddShoppingItem && plannedItems.length > 0 && (
+                            {onAddShoppingItem && visiblePlannedItems.length > 0 && (
                               <button
                                 type="button"
                                 onClick={() => {
                                   let addedCount = 0;
-                                  for (const entry of plannedItems) {
+                                  for (const entry of visiblePlannedItems) {
                                     const staged = mobileStagedPlanActions[entry.key];
                                     if (
                                       staged === 'skip_once' ||
@@ -4142,11 +4386,17 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                     ) {
                                       continue;
                                     }
-                                    const ov = effectiveOverrides[entry.key];
+                                    const ov = resolveEntryOverride(entry);
                                     const targetProd = cleanOfferDisplayName(
                                       ov?.productLabel || entry.productLabel || entry.name
                                     );
-                                    if (matchPlannedItemToShoppingList(entry, shoppingList, targetProd).status === 'exact') {
+                                    if (
+                                      matchPlannedItemToShoppingList(
+                                        entry,
+                                        shoppingList,
+                                        targetProd
+                                      ).status === 'exact'
+                                    ) {
                                       continue;
                                     }
                                     onAddShoppingItem(
@@ -4159,6 +4409,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                         offerProduct: ov?.productLabel || entry.productLabel ? targetProd : undefined,
                                         offerPrice: ov?.priceEur ?? entry.priceEur,
                                         note: buildMobilePlannedNote(entry),
+                                        plannedBuyDate: entry.plannedBuyDate,
+                                        plannedBuyLabel: entry.plannedBuyLabel,
                                       }
                                     );
                                     addedCount += 1;
@@ -4181,6 +4433,38 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               </button>
                             )}
                           </div>
+
+                          {shoppingTrips.length > 1 && (
+                            <div className="flex flex-wrap gap-1">
+                              <button
+                                type="button"
+                                onClick={() => setMobileTripFilter('all')}
+                                className={`px-2 py-0.5 rounded-full text-[10px] border ${
+                                  activeTripFilter === 'all'
+                                    ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                                    : 'bg-[#140F17] border-[#F5EFF3]/10 text-[#A896A3]'
+                                }`}
+                              >
+                                Alle ({plannedItems.length})
+                              </button>
+                              {shoppingTrips.map((trip, idx) => (
+                                <button
+                                  key={trip.id}
+                                  type="button"
+                                  onClick={() =>
+                                    setMobileTripFilter((prev) => (prev === trip.id ? 'all' : trip.id))
+                                  }
+                                  className={`px-2 py-0.5 rounded-full text-[10px] border ${
+                                    activeTripFilter === trip.id
+                                      ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                                      : 'bg-[#140F17] border-[#F5EFF3]/10 text-[#CFC1CB]'
+                                  }`}
+                                >
+                                  Einkauf {idx + 1} · {trip.dayLabel} ({trip.itemKeys.length})
+                                </button>
+                              ))}
+                            </div>
+                          )}
 
                           {hasStaged && (
                             <div className="rounded-lg bg-[#241B28] border border-[#C94B82]/45 p-2.5 space-y-2">
@@ -4218,22 +4502,26 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                             </div>
                           )}
 
-                          {plannedItems.length === 0 ? (
+                          {visiblePlannedItems.length === 0 ? (
                             <p className="text-[11px] text-[#6EC494]">
                               ✓ Komplette Woche aus dem Vorrat oder übersprungenen Artikeln gedeckt (0,00 €).
                             </p>
                           ) : (
                             <ul className="divide-y divide-[#F5EFF3]/[0.07] border-t border-[#F5EFF3]/[0.08] text-[11px] tabular-nums">
-                              {plannedItems.map((entry) => {
+                              {visiblePlannedItems.map((entry) => {
                                 const stagedAct = mobileStagedPlanActions[entry.key];
-                                const activeOv = effectiveOverrides[entry.key];
+                                const activeOv = resolveEntryOverride(entry);
                                 const effProduct = cleanOfferDisplayName(
                                   activeOv?.productLabel || entry.productLabel || entry.name
                                 );
                                 const effStore = activeOv?.store || entry.store;
                                 const effPrice = activeOv?.priceEur ?? entry.priceEur;
                                 const effIsOffer = activeOv ? activeOv.isOffer : entry.isOffer;
-                                const listMatch = matchPlannedItemToShoppingList(entry, shoppingList, effProduct);
+                                const listMatch = matchPlannedItemToShoppingList(
+                                  entry,
+                                  shoppingList,
+                                  effProduct
+                                );
                                 const isPlanListed = listMatch.status === 'exact' && listMatch.matchSource === 'plan';
                                 const isManualListed = listMatch.status === 'exact' && listMatch.matchSource === 'other';
                                 const similarMatchItem = listMatch.status === 'similar' ? listMatch.matchedItem : undefined;
@@ -4280,6 +4568,33 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                             <span className="ml-1 text-[#6EC494]">· Angebot</span>
                                           )}
                                         </p>
+                                        {(entry.plannedBuyLabel || entry.freshnessLabel) && (
+                                          <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px]">
+                                            {entry.plannedBuyLabel && (
+                                              <span className="text-[#90C2F0] font-medium">
+                                                Kaufen: {entry.plannedBuyLabel}
+                                              </span>
+                                            )}
+                                            {entry.freshnessLabel && (
+                                              <span
+                                                className={
+                                                  entry.freshnessTier === 'ultra_fresh'
+                                                    ? 'text-[#E4B45C]'
+                                                    : entry.freshnessTier === 'fresh_chilled'
+                                                      ? 'text-[#6EC494]'
+                                                      : 'text-[#A896A3]'
+                                                }
+                                              >
+                                                · {entry.freshnessLabel}
+                                              </span>
+                                            )}
+                                          </p>
+                                        )}
+                                        {entry.freshnessWarning && (
+                                          <p className="text-[10px] text-[#E4B45C] mt-0.5">
+                                            {entry.freshnessWarning}
+                                          </p>
+                                        )}
                                         {isManualListed && listMatch.matchedItem && (
                                           <p className="text-[10px] text-[#7DD3FC]">
                                             Schon manuell auf Liste: „{listMatch.matchedItem.item}“
@@ -4413,6 +4728,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                   activeOv?.productLabel || entry.productLabel ? effProduct : undefined,
                                                 offerPrice: effPrice,
                                                 note: buildMobilePlannedNote(entry),
+                                                plannedBuyDate: entry.plannedBuyDate,
+                                                plannedBuyLabel: entry.plannedBuyLabel,
                                               });
                                               setFeedback({
                                                 tone: 'ok',
@@ -4622,6 +4939,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               </button>
                             </div>
                           )}
+                        </div>
                         </div>
                       );
                     })()}
@@ -6817,18 +7135,36 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         </button>
                       )}
                       {openShopping.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => setShopGroupedByStore((v) => !v)}
-                          aria-pressed={shopGroupedByStore}
-                          className={`min-h-[36px] px-3 rounded-lg border text-xs font-medium ${
-                            shopGroupedByStore
-                              ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
-                              : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
-                          }`}
-                        >
-                          {shopGroupedByStore ? 'Nach Markt ✓' : 'Nach Markt'}
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setShopGroupMode((prev) => (prev === 'store' ? 'none' : 'store'))
+                            }
+                            aria-pressed={shopGroupMode === 'store'}
+                            className={`min-h-[36px] px-3 rounded-lg border text-xs font-medium ${
+                              shopGroupMode === 'store'
+                                ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                                : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                            }`}
+                          >
+                            {shopGroupMode === 'store' ? 'Nach Markt ✓' : 'Nach Markt'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setShopGroupMode((prev) => (prev === 'buy_date' ? 'none' : 'buy_date'))
+                            }
+                            aria-pressed={shopGroupMode === 'buy_date'}
+                            className={`min-h-[36px] px-3 rounded-lg border text-xs font-medium ${
+                              shopGroupMode === 'buy_date'
+                                ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                                : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                            }`}
+                          >
+                            {shopGroupMode === 'buy_date' ? 'Einkaufstag ✓' : 'Einkaufstag'}
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>
@@ -6987,11 +7323,13 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-6 text-center text-sm text-[#CFC1CB]">
                 Alles erledigt — keine offenen Artikel.
               </div>
-            ) : shopGroupedByStore ? (
+            ) : shopGroupMode !== 'none' ? (
               <div className="space-y-3">
-                <p className="text-[11px] text-[#A896A3]">Nach Markt sortiert · Tippen oder rechts wischen zum Abhaken</p>
+                <p className="text-[11px] text-[#A896A3]">
+                  {shopGroupMode === 'buy_date' ? 'Nach Einkaufstag sortiert' : 'Nach Markt sortiert'} · Tippen oder rechts wischen zum Abhaken
+                </p>
                 {groupedOpenShopping.map((grp) => (
-                  <div key={grp.store} className="space-y-1">
+                  <div key={grp.key} className="space-y-1">
                     <div className="flex items-center justify-between px-1 text-xs">
                       <span className="font-semibold text-[#F5EFF3]">
                         {grp.store} ({grp.items.length})
@@ -7005,6 +7343,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     <ul className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07] overflow-hidden">
                       {grp.items.map((item) => {
                         const match = shoppingCostSummary.cheaperMatches.find((m) => m.shoppingItemId === item.id);
+                        const buyMeta = resolveMobileShoppingBuyMeta(item);
                         return (
                           <li key={item.id}>
                             <SwipeRow
@@ -7020,7 +7359,18 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                   <span className="w-5 h-5 rounded-md border border-[#F5EFF3]/30 shrink-0" />
                                   <div className="flex-1 min-w-0">
                                     <p className="text-sm font-medium text-[#F5EFF3] line-clamp-2">{item.item}</p>
-                                    {item.note && <p className="text-xs text-[#A896A3] truncate">{item.note}</p>}
+                                    {(buyMeta.label || item.note || shopGroupMode === 'buy_date') && (
+                                      <p className="text-xs text-[#A896A3] truncate">
+                                        {shopGroupMode === 'buy_date'
+                                          ? item.offerStore || item.store
+                                          : buyMeta.label
+                                            ? `Kaufen ${buyMeta.label}`
+                                            : ''}
+                                        {item.note
+                                          ? `${shopGroupMode === 'buy_date' || buyMeta.label ? ' · ' : ''}${item.note}`
+                                          : ''}
+                                      </p>
+                                    )}
                                   </div>
                                   {typeof item.offerPrice === 'number' && (
                                     <span className="text-xs font-semibold text-[#6EC494] tabular-nums whitespace-nowrap shrink-0">
@@ -7062,6 +7412,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                 <ul className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07] overflow-hidden">
                   {openShopping.map((item) => {
                     const match = shoppingCostSummary.cheaperMatches.find((m) => m.shoppingItemId === item.id);
+                    const buyMeta = resolveMobileShoppingBuyMeta(item);
                     return (
                       <li key={item.id}>
                         <SwipeRow
@@ -7079,6 +7430,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                 <p className="text-sm font-medium text-[#F5EFF3] line-clamp-2">{item.item}</p>
                                 <p className="text-xs text-[#A896A3] truncate">
                                   {item.offerStore || item.store}
+                                  {buyMeta.label && (
+                                    <span className="text-[#90C2F0]"> · Einkauf {buyMeta.label}</span>
+                                  )}
                                   {item.note ? ` · ${item.note}` : ''}
                                 </p>
                               </div>

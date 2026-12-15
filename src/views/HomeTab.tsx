@@ -232,6 +232,11 @@ export const HomeTab: React.FC<HomeTabProps> = memo(({
         : null,
     [todayCalendar, cookedComponents]
   );
+  const nextShoppingTrip = useMemo(() => {
+    const trips = mealPlan?.shoppingTrips ?? [];
+    if (trips.length === 0) return null;
+    return trips.find((t) => t.dateIso >= todayIso) ?? trips[0];
+  }, [mealPlan, todayIso]);
 
   const inventorySummary = useMemo(() => {
     let critical = 0;
@@ -371,6 +376,7 @@ export const HomeTab: React.FC<HomeTabProps> = memo(({
 
   const hasTodayCalendarBar = Boolean(
     nextThaw ||
+      nextShoppingTrip ||
       (todayCalendar &&
         (todayCalendar.dayMode !== 'normal' ||
           todayCalendar.hasShopping ||
@@ -663,6 +669,24 @@ export const HomeTab: React.FC<HomeTabProps> = memo(({
                         : `Am ${formatShortDate(nextThaw.thawOnIso)} auftauen:`}
                     </span>
                     <span className="text-[#F5EFF3]">{nextThaw.component.name}</span>
+                  </button>
+                )}
+                {nextShoppingTrip && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('wochenplan')}
+                    className="inline-flex flex-wrap items-center gap-1.5 text-xs text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                  >
+                    <ShoppingCart className="w-3.5 h-3.5 text-[#90C2F0] shrink-0" />
+                    <span className="font-medium text-[#90C2F0]">
+                      {nextShoppingTrip.dateIso === todayIso
+                        ? 'Heute einkaufen:'
+                        : `Einkauf ${nextShoppingTrip.dayLabel}:`}
+                    </span>
+                    <span className="tabular-nums text-[#F5EFF3]">
+                      {nextShoppingTrip.itemKeys.length} Art. ({nextShoppingTrip.freshCount} frisch
+                      {nextShoppingTrip.estimatedEur > 0 ? ` · ${formatMaybeMasked(nextShoppingTrip.estimatedEur)}` : ''})
+                    </span>
                   </button>
                 )}
               </div>

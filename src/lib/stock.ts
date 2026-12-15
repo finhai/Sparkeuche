@@ -8,6 +8,7 @@ import {
 } from './domain';
 import type {
   FillLevelTag,
+  FreshnessTier,
   InventoryCategory,
   InventoryItem,
   ItemStock,
@@ -15,6 +16,7 @@ import type {
   PackagingKind,
   StockUnit,
   StorageLocation,
+  StorageProfile,
   UrgencyStatus,
 } from './types';
 
@@ -620,6 +622,152 @@ export function suggestShelfLifeProfile(
     resolvedPackaging: detectedPkg,
     reason: `${parts.join(' · ')}: ca. ${shelfLifeDays} T. (offen ${Math.min(shelfLifeDays, afterOpenDays)} T.)`,
   };
+}
+
+export interface PlannedIngredientFreshness {
+  tier: FreshnessTier;
+  shelfLifeDays: number;
+  afterOpenDays: number;
+  label: string;
+  freezeable: boolean;
+}
+
+const PLANNED_FRESHNESS_CACHE = new Map<string, PlannedIngredientFreshness>();
+
+/**
+ * Schätzt die reale Frische-Haltbarkeit einer Einkaufszutat ab Einkaufstag bis Kochtag
+ * (inkl. angebrochenem Zustand & kleinem Kühlschrank).
+ */
+export function estimatePlannedIngredientFreshness(
+  ingredientName: string,
+  productLabel?: string,
+  storageProfile?: StorageProfile
+): PlannedIngredientFreshness {
+  const combined = `${ingredientName || ''} ${productLabel || ''}`.trim();
+  const fridgeKey = storageProfile?.fridge ?? 'medium';
+  const cacheKey = `${combined.toLowerCase()}::${fridgeKey}`;
+  const cached = PLANNED_FRESHNESS_CACHE.get(cacheKey);
+  if (cached) return cached;
+
+  const low = combined.toLowerCase();
+  const tinyFridge = fridgeKey === 'small';
+
+  let result: PlannedIngredientFreshness;
+
+  if (/\b(?:tk|tiefkühl|frozen)\b|rahmspinat|tk-/.test(low)) {
+    result = {
+      tier: 'frozen',
+      shelfLifeDays: 90,
+      afterOpenDays: 60,
+      label: 'Tiefkühl',
+      freezeable: false,
+    };
+  } else if (
+    !/\b(?:dose|dosen|konserve|glas|mark|sauce|soße|ketchup|pesto|pulver|chips|getrocknet|tk)\b|kräuter(?:butter|quark|frischkäse|salz)/.test(
+      low
+    ) &&
+    /(?:\blachs(?:filet)?\b|\bfisch\b|\bforelle\b|\bkabeljau\b|\bseelachs\b|\bgarnelen\b|\bscampi\b|hackfleisch|rinderhack|hähnchen|hühnchen|\bpute\b|putenbrust|geschnetzeltes|babyspinat|blattspinat|\bspinat\b|\brucola\b|feldsalat|\bromana\b|salatherz|kopfsalat|eisbergsalat|\bkräuter\b|basilikum|petersilie|koriander|schnittlauch|\bdill\b|himbeer|erdbeer|blaubeer|heidelbeer|\bbeeren\b|\bsprossen\b)/.test(
+      low
+    )
+  ) {
+    const isVeryFragile = /(?:\blachs|\bfisch|\bforelle|\bkabeljau|\bseelachs|\bgarnelen|\bscampi|hackfleisch|rinderhack|himbeer|erdbeer|\bbeeren\b|babyspinat|\bspinat\b)/.test(
+      low
+    );
+    const baseDays = isVeryFragile ? 2 : 3;
+    const adjustedDays = tinyFridge ? Math.max(2, baseDays - 1) : baseDays;
+    result = {
+      tier: 'ultra_fresh',
+      shelfLifeDays: adjustedDays,
+      afterOpenDays: Math.min(2, adjustedDays),
+      label: `sehr frisch · ~${adjustedDays} T.`,
+      freezeable: /(?:\blachs|\bfisch|\bforelle|\bkabeljau|\bseelachs|\bgarnelen|hackfleisch|hähnchen|pute|fleisch|\bbeeren\b)/.test(
+        low
+      ),
+    };
+  } else if (
+    isDryShelfStableFoodItem({ name: combined, amount: '', category: 'Trocken & Konserven' }) ||
+    isSmallDoseCondiment(combined) ||
+    /\b(?:dose|dosen|passata|pesto|tomatenmark|kokosmilch|linsen|kichererbsen|bohnen|mais|nudeln|spaghetti|penne|fusilli|tagliatelle|rigatoni|udon|reisnudeln|basmati(?:reis)?|jasmin(?:reis)?|vollkornreis|\breis\b|haferflocken|mehl|grieß|couscous|quinoa|bulgur|hafermilch|haferdrink|sojamilch|mandelmilch|h-milch|sojasauce|sojasoße|teriyaki|currypaste|miso(?:paste)?|tahini|honig|sirup|marmelade|konfitüre|nutella|erdnussbutter|olivenöl|sesamöl|rapsöl|speiseöl|\böl\b|essig|gewürz|brühe|senf|mayo|mayonnaise|ketchup|thunfisch)\b/.test(
+      low
+    )
+  ) {
+    result = {
+      tier: 'pantry',
+      shelfLifeDays: 180,
+      afterOpenDays: 30,
+      label: 'Vorrat · haltbar',
+      freezeable: false,
+    };
+  } else if (
+    /(?:champignons?|pfifferlinge|kräuterseitlinge|\bpilze?\b|(?:rispen|cherry|strauch|cocktail)?tomaten?|salatgurke|\bgurken?\b|(?:spitz|gemüse)?paprika|\bzucchini\b|\bbrokkoli\b|\bblumenkohl\b|\bauberginen?\b|pak\s*choi|\bavocados?\b|frühlingszwiebeln?|lauchzwiebeln?|\bporree\b|\blauch\b|\bspargel\b|vollkornbrot|mischbrot|\bbrot\b|\btoast(?:brot)?\b|ciabatta|baguette|\bbrötchen\b|\bwraps?\b|\btortillas?\b|frischmilch|vollmilch|weidemilch|\bmilch\b|schlagsahne|\bsahne\b|\bschmand\b|crème\s*fraîche|kochcreme|\bspeck\b|\bbacon\b|\bschinken\b|\bbananen?\b|\btrauben\b|\bbirnen?\b)/.test(
+      low
+    )
+  ) {
+    const isMushroomOrWrap = /(?:champignons?|\bpilze?\b|\bbrot\b|\btoast|\bbrötchen|\bavocados?|\bbananen?)/.test(low);
+    const baseDays = isMushroomOrWrap ? 5 : 6;
+    const adjustedDays = tinyFridge ? Math.max(4, baseDays - 1) : baseDays;
+    result = {
+      tier: 'fresh_chilled',
+      shelfLifeDays: adjustedDays,
+      afterOpenDays: Math.min(4, adjustedDays),
+      label: `frisch · ~${adjustedDays} T.`,
+      freezeable: /(?:brot|toast|ciabatta|baguette|brötchen|wraps?)/.test(low),
+    };
+  } else if (
+    /(?:joghurt|skyr|quark|kefir|frischkäse|mozzarella|feta|ricotta|halloumi|gouda|cheddar|emmental(?:er)?|bergkäse|parmesan|grana|pecorino|räuchertofu|\btofu\b|tempeh|\beier\b|\bbutter\b|margarine|süßkartoffeln?|speisekartoffeln?|kartoffeln?|drillinge|\bkarotten?\b|\bmöhren?\b|gemüsezwiebeln?|speisezwiebeln?|schalotten?|\bzwiebeln?\b|\bknoblauch\b|\bingwer\b|\bäpfel\b|\bapfel\b|\bzitronen?\b|\blimetten?\b|\borangen?\b|weißkohl|rotkohl|spitzkohl|\bkohl\b|\bkürbis\b)/.test(
+      low
+    )
+  ) {
+    const isShortDairyOrTofu = /(?:joghurt|skyr|quark|kefir|mozzarella|ricotta|\btofu\b|tempeh)/.test(low);
+    const baseDays = isShortDairyOrTofu ? 9 : 14;
+    const adjustedDays = tinyFridge && isShortDairyOrTofu ? 7 : baseDays;
+    result = {
+      tier: 'hardy_produce',
+      shelfLifeDays: adjustedDays,
+      afterOpenDays: isShortDairyOrTofu ? (tinyFridge ? 4 : 5) : 12,
+      label: `robust · ~${adjustedDays} T.`,
+      freezeable: false,
+    };
+  } else {
+    const fallback = suggestShelfLifeProfile(combined, 'Frisch & Gemüse', 'auto');
+    if (fallback.shelfLifeDays >= 60) {
+      result = {
+        tier: 'pantry',
+        shelfLifeDays: fallback.shelfLifeDays,
+        afterOpenDays: fallback.afterOpenDays,
+        label: 'Vorrat · haltbar',
+        freezeable: false,
+      };
+    } else if (fallback.shelfLifeDays >= 10) {
+      result = {
+        tier: 'hardy_produce',
+        shelfLifeDays: fallback.shelfLifeDays,
+        afterOpenDays: fallback.afterOpenDays,
+        label: `robust · ~${fallback.shelfLifeDays} T.`,
+        freezeable: false,
+      };
+    } else if (fallback.shelfLifeDays <= 3) {
+      result = {
+        tier: 'ultra_fresh',
+        shelfLifeDays: fallback.shelfLifeDays,
+        afterOpenDays: Math.min(2, fallback.afterOpenDays),
+        label: `sehr frisch · ~${fallback.shelfLifeDays} T.`,
+        freezeable: false,
+      };
+    } else {
+      result = {
+        tier: 'fresh_chilled',
+        shelfLifeDays: fallback.shelfLifeDays,
+        afterOpenDays: fallback.afterOpenDays,
+        label: `frisch · ~${fallback.shelfLifeDays} T.`,
+        freezeable: false,
+      };
+    }
+  }
+
+  if (PLANNED_FRESHNESS_CACHE.size >= 3000) PLANNED_FRESHNESS_CACHE.clear();
+  PLANNED_FRESHNESS_CACHE.set(cacheKey, result);
+  return result;
 }
 
 function makeOpenUnitId(): string {

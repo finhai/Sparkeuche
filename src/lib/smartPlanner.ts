@@ -16,7 +16,12 @@ import {
   scaleAmountText,
 } from './plannerLogic';
 import { QUICK_SNACK_PRESETS, RECIPE_CATALOG, type QuickSnackPreset } from './seedData';
-import { computeStockMetrics, isItemUrgentOrCriticalFood, isShelfStableNonCriticalItem } from './stock';
+import {
+  computeStockMetrics,
+  estimatePlannedIngredientFreshness,
+  isItemUrgentOrCriticalFood,
+  isShelfStableNonCriticalItem,
+} from './stock';
 import {
   buildRecipeSearchFallbackUrl,
   findMatchingExclusions,
@@ -28,6 +33,7 @@ import type {
   DailyNutrientSummary,
   DayScheduleType,
   ExcludedRule,
+  FreshnessTier,
   InventoryItem,
   MealIngredientDetail,
   MealPlan,
@@ -41,11 +47,13 @@ import type {
   PlanConstraintReport,
   PlannedMealSlot,
   PlannedShoppingItem,
+  PlannedShoppingTrip,
   PlannedShoppingUsage,
   PlanScenarioKey,
   PlanStapleAdvisory,
   RecipeCard,
   ShoppingItem,
+  ShoppingScheduleConfig,
   StapleRule,
   StorePlaceMeta,
   UserPreferences,
@@ -1110,6 +1118,8 @@ export interface PurchasedPackageEntry {
   packSize?: number;
   priceEur: number;
   store: string;
+  purchasedDateIso?: string;
+  expiresOnIso?: string;
 }
 
 export function canonicalBuyKey(ingredientName: string): string {
@@ -1844,6 +1854,7 @@ export interface AnalyzeRecipeOptions {
   skippedBuyKeys?: Set<string>;
   skipDisplayMetadata?: boolean;
   targetServings?: number;
+  cookDateIso?: string;
 }
 
 export interface AnalyzedPurchaseEntry {
@@ -1923,7 +1934,7 @@ function normalizeShoppingMatchText(value: string | undefined): string {
 }
 
 export function matchPlannedItemToShoppingList(
-  entry: Pick<PlannedShoppingItem, 'name' | 'productLabel'>,
+  entry: Pick<PlannedShoppingItem, 'name' | 'productLabel' | 'plannedBuyDate'>,
   shoppingList: ShoppingItem[],
   effectiveProductOverride?: string
 ): ShoppingListMatchResult {
@@ -1934,7 +1945,15 @@ export function matchPlannedItemToShoppingList(
   const normName = normalizeShoppingMatchText(entry.name);
   const normProduct = normalizeShoppingMatchText(targetProduct);
 
+  const isTripCompatible = (row: ShoppingItem): boolean => {
+    if (entry.plannedBuyDate && row.plannedBuyDate) {
+      return row.plannedBuyDate === entry.plannedBuyDate;
+    }
+    return true;
+  };
+
   const isExactRow = (row: ShoppingItem): boolean => {
+    if (!isTripCompatible(row)) return false;
     const rowItem = normalizeShoppingMatchText(cleanOfferDisplayName(row.item));
     const rowOffer = normalizeShoppingMatchText(cleanOfferDisplayName(row.offerProduct || ''));
     const isFromPlan = isPlanShoppingNote(row.note);
@@ -1967,9 +1986,10 @@ export function matchPlannedItemToShoppingList(
 
   const similarHit = active.find(
     (row) =>
-      matchesWithSynonyms(entry.name, row.item) ||
-      matchesWithSynonyms(entry.name, row.baseItem) ||
-      (targetProduct ? matchesWithSynonyms(targetProduct, row.item) : false)
+      isTripCompatible(row) &&
+      (matchesWithSynonyms(entry.name, row.item) ||
+        matchesWithSynonyms(entry.name, row.baseItem) ||
+        (targetProduct ? matchesWithSynonyms(targetProduct, row.item) : false))
   );
   if (similarHit) return { status: 'similar', matchedItem: similarHit };
 
@@ -2178,9 +2198,21 @@ function appendPlannedAnalysisToLedger(
     servings: number;
     analysis: ReturnType<typeof analyzeRecipeIngredients>;
     finalDetails: MealIngredientDetail[];
+    storageProfile?: UserPreferences['storageProfile'];
+    activeBatchKeyByBuyKey?: Map<string, string>;
   }
 ) {
-  const { dateIso, dayLabel, slotLabel, recipeTitle, servings, analysis, finalDetails } = params;
+  const {
+    dateIso,
+    dayLabel,
+    slotLabel,
+    recipeTitle,
+    servings,
+    analysis,
+    finalDetails,
+    storageProfile,
+    activeBatchKeyByBuyKey,
+  } = params;
   const mealLabel = slotLabel ? `${dayLabel} · ${slotLabel}` : dayLabel;
 
   for (const np of analysis.newPurchases) {
@@ -2196,8 +2228,24 @@ function appendPlannedAnalysisToLedger(
       reusedPack: false,
     };
     const cleanedLabel = np.productLabel ? cleanOfferDisplayName(np.productLabel) : undefined;
-    const existing = shoppingLedger.get(np.buyKey);
+    const freshness = estimatePlannedIngredientFreshness(np.name, cleanedLabel, storageProfile);
+    const currentKey = activeBatchKeyByBuyKey?.get(np.buyKey) ?? np.buyKey;
+    const existing = shoppingLedger.get(currentKey);
+
+    let shouldSplitFreshBatch = false;
     if (existing) {
+      const anchorIso = existing.firstUseDateIso || existing.usages?.[0]?.dateIso || dateIso;
+      const spanDays = Math.abs(diffDaysIso(dateIso, anchorIso) ?? 0);
+      const isPerishable =
+        freshness.tier === 'ultra_fresh' ||
+        freshness.tier === 'fresh_chilled' ||
+        freshness.tier === 'hardy_produce';
+      if (isPerishable && spanDays > Math.max(1, freshness.afterOpenDays)) {
+        shouldSplitFreshBatch = true;
+      }
+    }
+
+    if (existing && !shouldSplitFreshBatch) {
       existing.quantity = (existing.quantity ?? 1) + addQty;
       existing.priceEur = Math.round((existing.priceEur + np.priceEur) * 100) / 100;
       if (!existing.usedInMeals.includes(mealLabel)) existing.usedInMeals.push(mealLabel);
@@ -2207,9 +2255,21 @@ function appendPlannedAnalysisToLedger(
       }
       if (!existing.usages) existing.usages = [];
       existing.usages.push(usage);
+      if (!existing.firstUseDateIso || dateIso < existing.firstUseDateIso) existing.firstUseDateIso = dateIso;
+      if (!existing.lastUseDateIso || dateIso > existing.lastUseDateIso) existing.lastUseDateIso = dateIso;
+      activeBatchKeyByBuyKey?.set(np.buyKey, existing.key);
     } else {
-      shoppingLedger.set(np.buyKey, {
-        key: np.buyKey,
+      let targetKey = np.buyKey;
+      if (existing && shouldSplitFreshBatch) {
+        let batchIdx = 2;
+        while (shoppingLedger.has(`${np.buyKey}__b${batchIdx}`)) {
+          batchIdx += 1;
+        }
+        targetKey = `${np.buyKey}__b${batchIdx}`;
+      }
+      shoppingLedger.set(targetKey, {
+        key: targetKey,
+        baseKey: np.buyKey,
         name: np.name,
         ...(cleanedLabel ? { productLabel: cleanedLabel } : {}),
         ...(np.offerUnit ? { offerUnit: np.offerUnit } : {}),
@@ -2219,8 +2279,14 @@ function appendPlannedAnalysisToLedger(
         isOffer: np.isOffer,
         usedInMeals: [mealLabel],
         usages: [usage],
+        freshnessTier: freshness.tier,
+        freshnessDays: freshness.shelfLifeDays,
+        freshnessLabel: freshness.label,
+        firstUseDateIso: dateIso,
+        lastUseDateIso: dateIso,
         ...(np.estimatedPackUses > 1 ? { estimatedPackUses: np.estimatedPackUses } : {}),
       });
+      activeBatchKeyByBuyKey?.set(np.buyKey, targetKey);
     }
   }
 
@@ -2230,7 +2296,8 @@ function appendPlannedAnalysisToLedger(
       : analysis.reusedPurchases.map((buyKey) => ({ buyKey, detailIndex: -1 }));
 
   for (const rp of reusedEntries) {
-    const existing = shoppingLedger.get(rp.buyKey);
+    const targetKey = activeBatchKeyByBuyKey?.get(rp.buyKey) ?? rp.buyKey;
+    const existing = shoppingLedger.get(targetKey) ?? shoppingLedger.get(rp.buyKey);
     if (!existing) continue;
     if (!existing.usedInMeals.includes(mealLabel)) {
       existing.usedInMeals.push(mealLabel);
@@ -2249,6 +2316,8 @@ function appendPlannedAnalysisToLedger(
       servings,
       reusedPack: true,
     });
+    if (!existing.firstUseDateIso || dateIso < existing.firstUseDateIso) existing.firstUseDateIso = dateIso;
+    if (!existing.lastUseDateIso || dateIso > existing.lastUseDateIso) existing.lastUseDateIso = dateIso;
   }
 }
 
@@ -2381,7 +2450,14 @@ export function analyzeRecipeIngredients(
       continue;
     }
 
-    const openPack = purchasedPackages?.get(buyKey);
+    const rawOpenPack = purchasedPackages?.get(buyKey);
+    const isOpenPackFreshOnCookDate = Boolean(
+      rawOpenPack &&
+        (!rawOpenPack.expiresOnIso ||
+          !options?.cookDateIso ||
+          options.cookDateIso <= rawOpenPack.expiresOnIso)
+    );
+    const openPack = isOpenPackFreshOnCookDate ? rawOpenPack : undefined;
     const previewUsed = previewConsumedPackCounts?.get(buyKey) ?? 0;
     const neededInOpenCap =
       openPack?.capacityKind !== undefined
@@ -2574,6 +2650,17 @@ export function analyzeRecipeIngredients(
     });
 
     if (consumeLedger && purchasedPackages) {
+      const packFreshness = estimatePlannedIngredientFreshness(
+        ing.name,
+        overrideOffer ? cleanOfferDisplayName(overrideOffer.productLabel) : cleanedOfferProduct,
+        preferences.storageProfile
+      );
+      const anchorCookDate = options?.cookDateIso;
+      const expiresOnIso =
+        anchorCookDate && packFreshness.shelfLifeDays < 180
+          ? addDaysIso(anchorCookDate, Math.max(1, packFreshness.afterOpenDays))
+          : undefined;
+
       if (packCap && packCap.size > 0) {
         const capUsed =
           neededInNewPack !== null && neededInNewPack > 0
@@ -2590,6 +2677,8 @@ export function analyzeRecipeIngredients(
             packSize: packCap.size,
             priceEur: pkgPrice,
             store: pkgStore,
+            ...(anchorCookDate ? { purchasedDateIso: anchorCookDate } : {}),
+            ...(expiresOnIso ? { expiresOnIso } : {}),
           });
         } else {
           purchasedPackages.delete(buyKey);
@@ -2601,6 +2690,8 @@ export function analyzeRecipeIngredients(
           remainingUses: fallbackYieldUses - 1,
           priceEur: pkgPrice,
           store: pkgStore,
+          ...(anchorCookDate ? { purchasedDateIso: anchorCookDate } : {}),
+          ...(expiresOnIso ? { expiresOnIso } : {}),
         });
       }
     }
@@ -3139,6 +3230,508 @@ export interface GuidedPlanInput {
   skippedBuyKeys?: string[];
   /** Manuell gewählte Alternativ-Angebote je Artikel-Key. */
   offerOverrides?: Record<string, MealPlanOfferOverride>;
+  /** Gewünschter Einkaufs-Rhythmus und bevorzugte/gepinnte Einkaufstage. */
+  shoppingSchedule?: ShoppingScheduleConfig;
+}
+
+function formatShortGermanTripDate(dateIso: string): string {
+  const dt = new Date(`${dateIso}T12:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return dateIso;
+  const wd = GERMAN_WEEKDAYS[dt.getUTCDay()]?.slice(0, 2) || '';
+  return `${wd} ${dateIso.slice(8, 10)}.${dateIso.slice(5, 7)}.`.trim();
+}
+
+function isoWeekdayNumberString(dateIso: string): string {
+  const dt = new Date(`${dateIso}T12:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return '1';
+  const dow = dt.getUTCDay();
+  return String(dow === 0 ? 7 : dow);
+}
+
+export interface ScheduleShoppingTripsParams {
+  days: MealPlanDay[];
+  plannedShoppingList: PlannedShoppingItem[];
+  preferences: UserPreferences;
+  calendarDays?: CalendarDayEntry[];
+  offers?: WeeklyOffer[];
+  shoppingSchedule?: ShoppingScheduleConfig;
+}
+
+/**
+ * Optimiert realistische Einkaufstage über den Planungszeitraum (z. B. 7–14 Tage),
+ * damit frische/leicht verderbliche Zutaten nicht Tage zu früh gekauft werden
+ * und haltbare Vorratsartikel auf gemeinsame Einkäufe gebündelt werden.
+ */
+export function scheduleShoppingTripsForPlan(params: ScheduleShoppingTripsParams): {
+  plannedShoppingList: PlannedShoppingItem[];
+  shoppingTrips: PlannedShoppingTrip[];
+  shoppingSchedule: ShoppingScheduleConfig;
+} {
+  const {
+    days,
+    plannedShoppingList,
+    preferences,
+    calendarDays = [],
+    offers = [],
+    shoppingSchedule: rawSchedule,
+  } = params;
+
+  const schedule: ShoppingScheduleConfig = {
+    mode: rawSchedule?.mode ?? preferences.shoppingSchedule?.mode ?? 'auto_fresh',
+    ...(rawSchedule?.preferredWeekdays?.length
+      ? { preferredWeekdays: Array.from(new Set(rawSchedule.preferredWeekdays)) }
+      : preferences.shoppingSchedule?.preferredWeekdays?.length
+        ? { preferredWeekdays: Array.from(new Set(preferences.shoppingSchedule.preferredWeekdays)) }
+        : {}),
+    ...(rawSchedule?.customTripDates?.length
+      ? { customTripDates: Array.from(new Set(rawSchedule.customTripDates)).sort() }
+      : preferences.shoppingSchedule?.customTripDates?.length
+        ? { customTripDates: Array.from(new Set(preferences.shoppingSchedule.customTripDates)).sort() }
+        : {}),
+  };
+
+  const orderedPlanDates = days
+    .map((d) => d.dateIso)
+    .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+    .sort();
+  if (orderedPlanDates.length === 0) {
+    return { plannedShoppingList, shoppingTrips: [], shoppingSchedule: schedule };
+  }
+  const planStartIso = orderedPlanDates[0]!;
+  const planEndIso = orderedPlanDates[orderedPlanDates.length - 1]!;
+  const calByDate = new Map(calendarDays.map((c) => [c.dateIso, c]));
+  const pinnedDateSet = new Set(
+    (schedule.customTripDates ?? []).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+  );
+  const preferredWeekdaySet = new Set(schedule.preferredWeekdays ?? []);
+  const workSchedule = preferences.workSchedule;
+
+  const offerValidUntilByProduct = new Map<string, string>();
+  for (const off of offers) {
+    if (off.validUntil && /^\d{4}-\d{2}-\d{2}$/.test(off.validUntil)) {
+      const k = cleanOfferDisplayName(off.product).toLowerCase();
+      if (!offerValidUntilByProduct.has(k)) {
+        offerValidUntilByProduct.set(k, off.validUntil);
+      }
+    }
+  }
+
+  // Enrich items with freshness windows
+  interface ItemWindow {
+    item: PlannedShoppingItem;
+    freshnessTier: FreshnessTier;
+    freshnessDays: number;
+    freshnessLabel: string;
+    freezeable: boolean;
+    firstUseDateIso: string;
+    lastUseDateIso: string;
+    earliestBuyIso: string;
+    latestBuyIso: string;
+    offerValidUntil?: string;
+  }
+
+  const enrichedItems: ItemWindow[] = plannedShoppingList.map((item) => {
+    const fresh = estimatePlannedIngredientFreshness(
+      item.name,
+      item.productLabel,
+      preferences.storageProfile
+    );
+    const tier = item.freshnessTier ?? fresh.tier;
+    const daysFresh = item.freshnessDays ?? fresh.shelfLifeDays;
+    const labelFresh = item.freshnessLabel ?? fresh.label;
+    const usageDates = (item.usages ?? [])
+      .map((u) => u.dateIso)
+      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+      .sort();
+    const firstUse = item.firstUseDateIso || usageDates[0] || planStartIso;
+    const lastUse = item.lastUseDateIso || usageDates[usageDates.length - 1] || firstUse;
+    const earliestFresh =
+      tier === 'pantry' || tier === 'frozen'
+        ? planStartIso
+        : addDaysIso(lastUse, -Math.max(1, daysFresh));
+    const earliestBuyIso = earliestFresh > firstUse ? firstUse : earliestFresh < planStartIso ? planStartIso : earliestFresh;
+    const prodKey = item.productLabel ? cleanOfferDisplayName(item.productLabel).toLowerCase() : '';
+    const offerValidUntil = prodKey ? offerValidUntilByProduct.get(prodKey) : undefined;
+    return {
+      item: {
+        ...item,
+        baseKey: item.baseKey || item.key.replace(/__b\d+$/, ''),
+        freshnessTier: tier,
+        freshnessDays: daysFresh,
+        freshnessLabel: labelFresh,
+        firstUseDateIso: firstUse,
+        lastUseDateIso: lastUse,
+      },
+      freshnessTier: tier,
+      freshnessDays: daysFresh,
+      freshnessLabel: labelFresh,
+      freezeable: fresh.freezeable,
+      firstUseDateIso: firstUse,
+      lastUseDateIso: lastUse,
+      earliestBuyIso,
+      latestBuyIso: firstUse,
+      offerValidUntil,
+    };
+  });
+
+  if (enrichedItems.length === 0 && pinnedDateSet.size === 0) {
+    return { plannedShoppingList: [], shoppingTrips: [], shoppingSchedule: schedule };
+  }
+
+  const candidateDatesSet = new Set<string>(orderedPlanDates);
+  for (const pd of pinnedDateSet) {
+    if (pd >= addDaysIso(planStartIso, -2) && pd <= planEndIso) {
+      candidateDatesSet.add(pd);
+    }
+  }
+  const candidateDates = Array.from(candidateDatesSet).sort();
+
+  const scoreDateConvenience = (dateIso: string): number => {
+    const cal = calByDate.get(dateIso);
+    const awayMode = workSchedule?.dateAwayModes?.[dateIso];
+    let score = 0;
+    if (pinnedDateSet.has(dateIso)) score += 120;
+    if (cal?.dayMode === 'shopping') score += 85;
+    if (awayMode || cal?.dayMode === 'away' || cal?.dayMode === 'eating_out' || cal?.skipStorageConsumption) {
+      score -= 120;
+    }
+    const schedType = resolveDayScheduleType(dateIso, workSchedule, cal?.dayScheduleType);
+    if (schedType === 'free') score += 16;
+    else if (schedType === 'flexible_focus') score += 14;
+    else if (schedType === 'homeoffice') score += 11;
+    else if (schedType === 'workday') score += 5;
+    else if (schedType === 'shift_busy') score -= 10;
+
+    if (preferredWeekdaySet.has(isoWeekdayNumberString(dateIso))) {
+      score += 28;
+    }
+    if (dateIso === planStartIso) {
+      score += 6;
+    }
+    return score;
+  };
+
+  const selectedDateSet = new Set<string>();
+  // Include explicitly pinned dates or calendar shopping-mode days
+  for (const d of candidateDates) {
+    if (pinnedDateSet.has(d) || calByDate.get(d)?.dayMode === 'shopping') {
+      selectedDateSet.add(d);
+    }
+  }
+
+  if (schedule.mode === 'custom_days') {
+    if (pinnedDateSet.size === 0) {
+      const targetWeekdays =
+        preferredWeekdaySet.size > 0 ? preferredWeekdaySet : new Set(['1', '4']);
+      for (const d of orderedPlanDates) {
+        if (targetWeekdays.has(isoWeekdayNumberString(d))) {
+          selectedDateSet.add(d);
+        }
+      }
+    }
+    if (selectedDateSet.size === 0) {
+      selectedDateSet.add(planStartIso);
+    }
+  } else if (schedule.mode === 'weekly_once') {
+    for (let blockStart = 0; blockStart < orderedPlanDates.length; blockStart += 7) {
+      const blockDates = orderedPlanDates.slice(blockStart, blockStart + 7);
+      if (blockDates.length === 0) continue;
+      const blockEnd = blockDates[blockDates.length - 1]!;
+      const blockFirstNeed = enrichedItems
+        .filter((iw) => iw.firstUseDateIso >= blockDates[0]! && iw.firstUseDateIso <= blockEnd)
+        .map((iw) => iw.firstUseDateIso)
+        .sort()[0];
+      if (!blockFirstNeed && selectedDateSet.size > 0) continue;
+      const eligible = blockDates.filter((d) => !blockFirstNeed || d <= blockFirstNeed);
+      const pool = eligible.length > 0 ? eligible : blockDates;
+      const hasAlreadyInBlock = blockDates.some((d) => selectedDateSet.has(d));
+      if (!hasAlreadyInBlock) {
+        const best = [...pool].sort(
+          (a, b) => scoreDateConvenience(b) - scoreDateConvenience(a) || a.localeCompare(b)
+        )[0];
+        if (best) selectedDateSet.add(best);
+      }
+    }
+    if (selectedDateSet.size === 0) selectedDateSet.add(planStartIso);
+  } else if (schedule.mode === 'twice_weekly') {
+    for (let blockStart = 0; blockStart < orderedPlanDates.length; blockStart += 7) {
+      const blockDates = orderedPlanDates.slice(blockStart, blockStart + 7);
+      const firstHalf = blockDates.slice(0, Math.min(3, blockDates.length));
+      const secondHalf = blockDates.slice(Math.min(3, blockDates.length));
+      for (const half of [firstHalf, secondHalf]) {
+        if (half.length === 0) continue;
+        if (half.some((d) => selectedDateSet.has(d))) continue;
+        const halfStart = half[0]!;
+        const halfEnd = half[half.length - 1]!;
+        const halfNeeds = enrichedItems.filter(
+          (iw) => iw.firstUseDateIso >= halfStart && iw.firstUseDateIso <= addDaysIso(halfEnd, 2)
+        );
+        if (halfNeeds.length === 0 && half !== firstHalf) continue;
+        const best = [...half].sort(
+          (a, b) => scoreDateConvenience(b) - scoreDateConvenience(a) || a.localeCompare(b)
+        )[0];
+        if (best) selectedDateSet.add(best);
+      }
+    }
+    if (selectedDateSet.size === 0) selectedDateSet.add(planStartIso);
+  } else {
+    // 'auto_fresh': greedy interval covering over item windows [earliestBuyIso, latestBuyIso]
+    const pendingWindows = [...enrichedItems].sort(
+      (a, b) =>
+        a.latestBuyIso.localeCompare(b.latestBuyIso) ||
+        a.earliestBuyIso.localeCompare(b.earliestBuyIso)
+    );
+
+    const isCovered = (iw: ItemWindow): boolean =>
+      Array.from(selectedDateSet).some(
+        (d) => d >= iw.earliestBuyIso && d <= iw.latestBuyIso
+      );
+
+    for (const iw of pendingWindows) {
+      if (isCovered(iw)) continue;
+      const feasible = candidateDates.filter(
+        (d) => d >= iw.earliestBuyIso && d <= iw.latestBuyIso
+      );
+      if (feasible.length === 0) {
+        const beforeOrEqual = candidateDates.filter((d) => d <= iw.latestBuyIso);
+        const fallback = beforeOrEqual[beforeOrEqual.length - 1] ?? planStartIso;
+        selectedDateSet.add(fallback);
+        continue;
+      }
+      // Score each feasible date by how many uncovered upcoming items it satisfies + day convenience
+      const ranked = feasible.map((candDate) => {
+        const newlyCovered = pendingWindows.filter(
+          (other) =>
+            !isCovered(other) &&
+            candDate >= other.earliestBuyIso &&
+            candDate <= other.latestBuyIso
+        );
+        const perishableCovered = newlyCovered.filter(
+          (o) => o.freshnessTier === 'ultra_fresh' || o.freshnessTier === 'fresh_chilled'
+        ).length;
+        const offerHitBonus = newlyCovered.filter(
+          (o) => o.offerValidUntil && candDate <= o.offerValidUntil
+        ).length;
+        const conv = scoreDateConvenience(candDate);
+        // Slightly prefer buying closer to perishable use dates within the feasible window unless Day 1 fits all
+        const proximityBonus =
+          iw.freshnessTier === 'ultra_fresh' || iw.freshnessTier === 'fresh_chilled'
+            ? -Math.abs(diffDaysIso(iw.latestBuyIso, candDate) ?? 0) * 2
+            : 0;
+        return {
+          candDate,
+          score:
+            newlyCovered.length * 14 +
+            perishableCovered * 10 +
+            offerHitBonus * 5 +
+            conv +
+            proximityBonus,
+        };
+      });
+      ranked.sort((a, b) => b.score - a.score || a.candDate.localeCompare(b.candDate));
+      if (ranked[0]) selectedDateSet.add(ranked[0].candDate);
+    }
+    if (selectedDateSet.size === 0 && enrichedItems.length > 0) {
+      selectedDateSet.add(planStartIso);
+    }
+  }
+
+  const tripDates = Array.from(selectedDateSet).sort();
+  if (tripDates.length === 0) {
+    return {
+      plannedShoppingList: enrichedItems.map((iw) => iw.item),
+      shoppingTrips: [],
+      shoppingSchedule: schedule,
+    };
+  }
+
+  // Assign each PlannedShoppingItem to the optimal trip date
+  const assignedByTripDate = new Map<string, PlannedShoppingItem[]>();
+  for (const td of tripDates) {
+    assignedByTripDate.set(td, []);
+  }
+
+  const updatedItems: PlannedShoppingItem[] = enrichedItems.map((iw) => {
+    const onOrBeforeUse = tripDates.filter((td) => td <= iw.firstUseDateIso);
+    const inFreshWindow = onOrBeforeUse.filter((td) => td >= iw.earliestBuyIso);
+
+    let chosenTripDate: string;
+    if (inFreshWindow.length > 0) {
+      if (iw.freshnessTier === 'pantry' || iw.freshnessTier === 'frozen') {
+        // Consolidate shelf-stable & frozen items onto earliest valid trip (preferably offer-aligned)
+        const offerTrips = iw.offerValidUntil
+          ? inFreshWindow.filter((td) => td <= iw.offerValidUntil!)
+          : [];
+        chosenTripDate = offerTrips[0] ?? inFreshWindow[0]!;
+      } else {
+        // Maximize freshness for chilled / produce items by buying on the latest trip before cooking
+        chosenTripDate = inFreshWindow[inFreshWindow.length - 1]!;
+      }
+    } else if (onOrBeforeUse.length > 0) {
+      chosenTripDate = onOrBeforeUse[onOrBeforeUse.length - 1]!;
+    } else {
+      chosenTripDate = tripDates[0]!;
+    }
+
+    const tripIdx = tripDates.indexOf(chosenTripDate);
+    const tripId = `trip-${chosenTripDate}`;
+    const chosenLabel = formatShortGermanTripDate(chosenTripDate);
+
+    let freshnessWarning: string | undefined;
+    if (chosenTripDate > iw.firstUseDateIso) {
+      freshnessWarning = `Wird schon am ${formatShortGermanTripDate(iw.firstUseDateIso)} benötigt — vor dem Einkauf am ${chosenLabel}.`;
+    } else if (iw.freshnessTier !== 'pantry' && iw.freshnessTier !== 'frozen') {
+      const storageSpan = diffDaysIso(iw.lastUseDateIso, chosenTripDate) ?? 0;
+      if (storageSpan > iw.freshnessDays) {
+        freshnessWarning = iw.freezeable
+          ? `Hält gekühlt ca. ${iw.freshnessDays} T. (${storageSpan} T. bis zum Kochen am ${formatShortGermanTripDate(iw.lastUseDateIso)}). Tipp: Teilmenge einfrieren oder Zwischeneinkauf einplanen.`
+          : `Hält frisch ca. ${iw.freshnessDays} T. (${storageSpan} T. bis zum Einsatz am ${formatShortGermanTripDate(iw.lastUseDateIso)}). Lieber näher am Kochtag einkaufen.`;
+      }
+    }
+
+    const { freshnessWarning: _prevFreshnessWarning, ...baseItem } = iw.item;
+    const updatedItem: PlannedShoppingItem = {
+      ...baseItem,
+      plannedBuyDate: chosenTripDate,
+      plannedBuyLabel: `Einkauf ${chosenLabel}`,
+      plannedTripId: tripId,
+      ...(freshnessWarning ? { freshnessWarning } : {}),
+    };
+    const bucket = assignedByTripDate.get(chosenTripDate);
+    if (bucket) bucket.push(updatedItem);
+    else assignedByTripDate.set(chosenTripDate, [updatedItem]);
+
+    if (tripIdx < 0) {
+      assignedByTripDate.set(chosenTripDate, [updatedItem]);
+    }
+    return updatedItem;
+  });
+
+  // Build trip summaries, omitting empty unpinned trips
+  const nonEmptyTripDates = tripDates.filter(
+    (td) =>
+      (assignedByTripDate.get(td)?.length ?? 0) > 0 ||
+      pinnedDateSet.has(td) ||
+      calByDate.get(td)?.dayMode === 'shopping'
+  );
+
+  const shoppingTrips: PlannedShoppingTrip[] = nonEmptyTripDates.map((td, idx) => {
+    const itemsInTrip = assignedByTripDate.get(td) ?? [];
+    const storeCounts = new Map<string, number>();
+    let freshCount = 0;
+    let pantryCount = 0;
+    let estimatedEur = 0;
+    let coversFromIso = td;
+    let coversToIso = td;
+    const warningItems: PlannedShoppingItem[] = [];
+
+    for (const it of itemsInTrip) {
+      estimatedEur += it.priceEur || 0;
+      if (it.store && it.store !== 'Beliebig') {
+        storeCounts.set(it.store, (storeCounts.get(it.store) ?? 0) + 1);
+      }
+      if (it.freshnessTier === 'ultra_fresh' || it.freshnessTier === 'fresh_chilled') {
+        freshCount += 1;
+      } else {
+        pantryCount += 1;
+      }
+      if (it.firstUseDateIso && (itemsInTrip[0] === it || it.firstUseDateIso < coversFromIso)) {
+        coversFromIso = it.firstUseDateIso;
+      }
+      if (it.lastUseDateIso && (itemsInTrip[0] === it || it.lastUseDateIso > coversToIso)) {
+        coversToIso = it.lastUseDateIso;
+      }
+      if (it.freshnessWarning) warningItems.push(it);
+    }
+
+    const stores = Array.from(storeCounts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'de'))
+      .map(([st]) => st);
+
+    const dayIdxInPlan = Math.max(0, diffDaysIso(td, planStartIso) ?? 0);
+    const weekNumber = Math.floor(dayIdxInPlan / 7) + 1;
+    const weekPrefix = orderedPlanDates.length > 7 ? `Woche ${weekNumber} · ` : '';
+    const isPinned = pinnedDateSet.has(td) || calByDate.get(td)?.dayMode === 'shopping';
+    let reason = `${weekPrefix}Frische-Nachkauf`;
+    if (idx === 0) {
+      reason =
+        pantryCount > 0 && freshCount > 0
+          ? `${weekPrefix}Starteinkauf & Vorrat`
+          : pantryCount > 0
+            ? `${weekPrefix}Vorrats- & Wocheneinkauf`
+            : `${weekPrefix}Frischestart`;
+    } else if (isPinned && itemsInTrip.length === 0) {
+      reason = `${weekPrefix}Vorgemerkter Einkaufstag`;
+    } else if (freshCount > 0 && pantryCount === 0) {
+      reason = `${weekPrefix}Frische-Nachkauf (${freshCount}× frisch)`;
+    } else if (dayIdxInPlan >= 7 && idx > 0) {
+      const prevTd = nonEmptyTripDates[idx - 1];
+      const prevWeek = prevTd ? Math.floor(Math.max(0, diffDaysIso(prevTd, planStartIso) ?? 0) / 7) + 1 : 1;
+      reason = prevWeek < weekNumber ? `${weekPrefix}Frischestart` : `${weekPrefix}Frische-Nachkauf`;
+    }
+
+    const hasOfferItems = itemsInTrip.some((it) => it.isOffer);
+    const freshnessWarning =
+      warningItems.length > 0
+        ? `${warningItems.length} Zutat${warningItems.length === 1 ? '' : 'en'} (${warningItems
+            .slice(0, 2)
+            .map((w) => w.name)
+            .join(', ')}${warningItems.length > 2 ? ' …' : ''}) liegt über der idealen Frische-Dauer.`
+        : undefined;
+
+    return {
+      id: `trip-${td}`,
+      tripIndex: idx + 1,
+      dateIso: td,
+      dayLabel: formatShortGermanTripDate(td),
+      reason,
+      stores,
+      itemKeys: itemsInTrip.map((it) => it.key),
+      estimatedEur: Math.round(estimatedEur * 100) / 100,
+      freshCount,
+      pantryCount,
+      coversFromIso: itemsInTrip.length > 0 ? coversFromIso : td,
+      coversToIso: itemsInTrip.length > 0 ? coversToIso : td,
+      ...(hasOfferItems ? { isOfferAligned: true } : {}),
+      ...(isPinned ? { isUserPinned: true } : {}),
+      ...(freshnessWarning ? { freshnessWarning } : {}),
+    };
+  });
+
+  // Update trip index in item.plannedBuyLabel if helpful (clean label stays `Einkauf Mo 14.12.`)
+  return {
+    plannedShoppingList: updatedItems,
+    shoppingTrips,
+    shoppingSchedule: schedule,
+  };
+}
+
+/**
+ * Berechnet die Einkaufstage eines bestehenden Plans ohne Rezept-Änderung sofort neu
+ * (z. B. wenn der Nutzer den Einkaufs-Rhythmus oder ein Datum verschiebt).
+ */
+export function rescheduleMealPlanShoppingTrips(params: {
+  mealPlan: MealPlan;
+  preferences: UserPreferences;
+  calendarDays?: CalendarDayEntry[];
+  offers?: WeeklyOffer[];
+  shoppingSchedule: ShoppingScheduleConfig;
+}): MealPlan {
+  const { mealPlan, preferences, calendarDays = [], offers = [], shoppingSchedule } = params;
+  const scheduled = scheduleShoppingTripsForPlan({
+    days: mealPlan.days,
+    plannedShoppingList: mealPlan.plannedShoppingList ?? [],
+    preferences: { ...preferences, shoppingSchedule },
+    calendarDays,
+    offers,
+    shoppingSchedule,
+  });
+  return {
+    ...mealPlan,
+    plannedShoppingList: scheduled.plannedShoppingList,
+    shoppingTrips: scheduled.shoppingTrips,
+    shoppingSchedule: scheduled.shoppingSchedule,
+  };
 }
 
 export function sanitizeMealPlan(
@@ -3226,6 +3819,10 @@ export function sanitizeMealPlan(
     estimatedTotalEur: totalEur,
     days,
     plannedShoppingList: Array.isArray(plan.plannedShoppingList) ? plan.plannedShoppingList : [],
+    ...(Array.isArray(plan.shoppingTrips) ? { shoppingTrips: plan.shoppingTrips } : {}),
+    ...(plan.shoppingSchedule && typeof plan.shoppingSchedule === 'object'
+      ? { shoppingSchedule: plan.shoppingSchedule }
+      : {}),
     ...(Array.isArray(plan.skippedBuyKeys) ? { skippedBuyKeys: plan.skippedBuyKeys } : {}),
     ...(Array.isArray(plan.mustIncludePantryIds) ? { mustIncludePantryIds: plan.mustIncludePantryIds } : {}),
     ...(plan.offerOverrides && typeof plan.offerOverrides === 'object'
@@ -3477,6 +4074,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     const remainingUses = buildInventoryUsesLedger(input.inventory);
     const purchasedPackages = new Map<string, PurchasedPackageEntry>();
     const shoppingLedger = new Map<string, PlannedShoppingItem>();
+    const activeBatchKeyByBuyKey = new Map<string, string>();
     let totalUsedOffers = 0;
     let hasStaleDistances = false;
     let hasStaleOffersUsed = false;
@@ -3531,6 +4129,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             offerOverrides,
             skippedBuyKeys: skippedBuyKeySet,
             skipDisplayMetadata,
+            cookDateIso: day.dateIso,
             ...(matched ? { targetServings: targetSlotServings } : {}),
           }
         );
@@ -3557,6 +4156,8 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
           servings: targetSlotServings,
           analysis,
           finalDetails,
+          storageProfile: input.preferences.storageProfile,
+          activeBatchKeyByBuyKey,
         });
         return {
           ...slot,
@@ -3729,6 +4330,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
               offerOverrides,
               skippedBuyKeys: skippedBuyKeySet,
               targetServings: servings,
+              cookDateIso: dateIso,
             }
           );
           let score = 0;
@@ -4067,6 +4669,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             offerOverrides,
             skippedBuyKeys: skippedBuyKeySet,
             targetServings: servings,
+            cookDateIso: dateIso,
           }
         );
         const rec = winner.rec;
@@ -5011,6 +5614,23 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     notes: constraintNotes,
   };
 
+  const scheduledTrips = scheduleShoppingTripsForPlan({
+    days,
+    plannedShoppingList,
+    preferences: input.preferences,
+    calendarDays: input.calendarDays,
+    offers: input.offers,
+    shoppingSchedule: input.shoppingSchedule ?? input.preferences.shoppingSchedule,
+  });
+
+  if (scheduledTrips.shoppingTrips.length > 1) {
+    constraintNotes.push(
+      `${scheduledTrips.shoppingTrips.length} Einkaufstage eingeplant (${scheduledTrips.shoppingTrips
+        .map((t) => t.dayLabel)
+        .join(', ')}), passend zur Frische.`
+    );
+  }
+
   return {
     weekKey: input.startDateIso.slice(0, 10),
     weekSummary: `${daysCount}-Tage-Plan${scenarioLabel ? ` (${scenarioLabel})` : ''} (${days.filter((d) => d.slots && d.slots.length > 0).length} aktive Tage · ${slotConfigs.length} Essenszeiten) — reine Einkaufsliste ${totalCost.toFixed(2).replace('.', ',')} € von ${planBudgetEur.toFixed(0)} € Budget (Vorrat 0,00 €).${waitingStapleNames.length > 0 ? ` ${waitingStapleNames.length} Grundzutat(en) warten auf ein Angebot.` : ''}`,
@@ -5019,7 +5639,9 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       'Alle eingeplanten Angebote stammen aus deinen aktiven Märkten.',
     estimatedTotalEur: totalCost,
     days,
-    plannedShoppingList,
+    plannedShoppingList: scheduledTrips.plannedShoppingList,
+    shoppingTrips: scheduledTrips.shoppingTrips,
+    shoppingSchedule: scheduledTrips.shoppingSchedule,
     ...(skippedBuyKeys.length > 0 ? { skippedBuyKeys } : {}),
     ...(mustIncludeIds.length > 0 ? { mustIncludePantryIds: mustIncludeIds } : {}),
     ...(offerOverrides && Object.keys(offerOverrides).length > 0 ? { offerOverrides } : {}),
@@ -5069,6 +5691,7 @@ export function refreshMealPlanWithLiveData(
   const remainingUses = buildInventoryUsesLedger(inventory);
   const purchasedPackages = new Map<string, PurchasedPackageEntry>();
   const shoppingLedger = new Map<string, PlannedShoppingItem>();
+  const activeBatchKeyByBuyKey = new Map<string, string>();
   const lookupCache = createPlannerLookupCache(inventory, offers, preferences, todayIso);
   const skippedBuyKeySet = new Set(mealPlan.skippedBuyKeys ?? []);
   const offerOverrides = mealPlan.offerOverrides;
@@ -5092,6 +5715,8 @@ export function refreshMealPlanWithLiveData(
       servings,
       analysis,
       finalDetails,
+      storageProfile: preferences.storageProfile,
+      activeBatchKeyByBuyKey,
     });
   };
 
@@ -5201,6 +5826,7 @@ export function refreshMealPlanWithLiveData(
             lookupCache,
             offerOverrides,
             skippedBuyKeys: skippedBuyKeySet,
+            cookDateIso: day.dateIso,
             ...(matchedRecipe ? { targetServings: targetSlotServings } : {}),
           }
         );
@@ -5249,6 +5875,7 @@ export function refreshMealPlanWithLiveData(
         offerOverrides,
         skippedBuyKeys: skippedBuyKeySet,
         targetServings: targetDayServings,
+        cookDateIso: day.dateIso,
       }
     );
     const scaledDetails = analysis.details;
@@ -5300,11 +5927,22 @@ export function refreshMealPlanWithLiveData(
       }
     : undefined;
 
+  const rawPlannedList = finalizePlannedShoppingLedger(shoppingLedger);
+  const scheduled = scheduleShoppingTripsForPlan({
+    days: updatedDays,
+    plannedShoppingList: rawPlannedList,
+    preferences,
+    offers,
+    shoppingSchedule: mealPlan.shoppingSchedule ?? preferences.shoppingSchedule,
+  });
+
   return {
     ...mealPlan,
     weekSummary: syncedSummary,
     days: updatedDays,
-    plannedShoppingList: finalizePlannedShoppingLedger(shoppingLedger),
+    plannedShoppingList: scheduled.plannedShoppingList,
+    shoppingTrips: scheduled.shoppingTrips,
+    shoppingSchedule: scheduled.shoppingSchedule,
     ...(mealPlan.skippedBuyKeys && mealPlan.skippedBuyKeys.length > 0
       ? { skippedBuyKeys: mealPlan.skippedBuyKeys }
       : { skippedBuyKeys: undefined }),
@@ -5803,9 +6441,15 @@ export function applyMealPlanToCalendarDays(
   const map = new Map<string, CalendarDayEntry>(
     existingCalendarDays.map((c) => [c.dateIso, { ...c }])
   );
+  const hasExplicitTrips = Array.isArray(mealPlan.shoppingTrips);
+  const tripsByDate = new Map(
+    (mealPlan.shoppingTrips ?? []).map((t) => [t.dateIso, t])
+  );
+
   for (const day of mealPlan.days) {
     if (!day.dateIso) continue;
     const prev = map.get(day.dateIso);
+    const trip = tripsByDate.get(day.dateIso);
     const scheduleAway = workSchedule?.dateAwayModes?.[day.dateIso];
     if (scheduleAway) {
       map.set(day.dateIso, {
@@ -5818,7 +6462,8 @@ export function applyMealPlanToCalendarDays(
         plannedTitle: '',
         mealSlots: [],
         disabledSlotIds: day.disabledSlotIds ?? prev?.disabledSlotIds,
-        hasShopping: prev?.hasShopping ?? false,
+        hasShopping: Boolean(trip || prev?.dayMode === 'shopping'),
+        ...(trip ? { shoppingStore: trip.stores.slice(0, 2).join(' / ') || prev?.shoppingStore } : {}),
         note: day.note || (scheduleAway === 'eating_out' ? 'Auswärts geplant' : 'Kein Kochen geplant'),
       });
       continue;
@@ -5833,6 +6478,17 @@ export function applyMealPlanToCalendarDays(
       day.slots?.find((s) => s.slotType === 'lunch') ??
       day.slots?.[0];
 
+    const resolvedHasShopping = hasExplicitTrips
+      ? Boolean(trip || prev?.dayMode === 'shopping')
+      : prev?.hasShopping ?? (day.buyItems.length > 0 && day.storeHint !== 'Vorrat');
+    const resolvedShoppingStore = trip
+      ? trip.stores.slice(0, 2).join(' / ') || prev?.shoppingStore || 'Supermarkt'
+      : prev?.dayMode === 'shopping'
+        ? prev.shoppingStore
+        : hasExplicitTrips
+          ? undefined
+          : prev?.shoppingStore || (day.storeHint !== 'Vorrat' ? day.storeHint.split(' / ')[0] : undefined);
+
     map.set(day.dateIso, {
       dateIso: day.dateIso,
       dayMode: prev?.dayMode ?? 'normal',
@@ -5846,8 +6502,8 @@ export function applyMealPlanToCalendarDays(
       cookTime: mainSlot?.time || prev?.cookTime || '18:30',
       mealSlots: day.slots ? day.slots.map((s) => ({ ...s })) : prev?.mealSlots,
       disabledSlotIds: day.disabledSlotIds ?? prev?.disabledSlotIds,
-      hasShopping: prev?.hasShopping ?? (day.buyItems.length > 0 && day.storeHint !== 'Vorrat'),
-      shoppingStore: prev?.shoppingStore || (day.storeHint !== 'Vorrat' ? day.storeHint.split(' / ')[0] : undefined),
+      hasShopping: resolvedHasShopping,
+      shoppingStore: resolvedShoppingStore,
       shoppingTime: prev?.shoppingTime,
       needsThawReminder: prev?.needsThawReminder,
       note: day.dailyNutrientSummary?.summaryText || day.note || prev?.note,
@@ -6772,6 +7428,7 @@ export function reworkMealPlanAfterShoppingUpdate(params: {
     planBudgetEur: currentPlan.planBudgetEur ?? 45,
     slotConfigs: currentPlan.slotConfigs ?? preferences.mealSlots,
     workSchedule: preferences.workSchedule,
+    shoppingSchedule: currentPlan.shoppingSchedule ?? preferences.shoppingSchedule,
     calendarDays,
     inventory,
     offers,

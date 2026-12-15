@@ -93,6 +93,7 @@ import {
   refreshMealPlanWithLiveData,
   replaceSingleSlotWithRecipe,
   replanSingleDay,
+  rescheduleMealPlanShoppingTrips,
   reworkMealPlanAfterShoppingUpdate,
   syncMealPlanDefaultServings,
   toggleMealSlotOnDay,
@@ -196,6 +197,7 @@ import type {
   ScopeMode,
   ShoppingAction,
   ShoppingPriority,
+  ShoppingScheduleConfig,
   StagedScanEntry,
   StapleRule,
   StorePlaceMeta,
@@ -3820,6 +3822,8 @@ export default function App() {
     offerProduct?: string;
     offerPrice?: number;
     scope?: ScopeMode;
+    plannedBuyDate?: string;
+    plannedBuyLabel?: string;
   }) {
     const clean = payload.item.trim();
     if (!clean) return;
@@ -3843,6 +3847,8 @@ export default function App() {
             offerProduct: payload.offerProduct,
             offerPrice: payload.offerPrice,
             scope: payload.scope,
+            plannedBuyDate: payload.plannedBuyDate,
+            plannedBuyLabel: payload.plannedBuyLabel,
           },
         ],
         []
@@ -3858,6 +3864,8 @@ export default function App() {
         offerStore: payload.offerStore,
         offerProduct: payload.offerProduct,
         offerPrice: payload.offerPrice,
+        plannedBuyDate: payload.plannedBuyDate,
+        plannedBuyLabel: payload.plannedBuyLabel,
       };
       void runServerMutation(() => api.createShoppingItem(requestPayload), {
         onNetworkUnavailable: () =>
@@ -4102,6 +4110,7 @@ export default function App() {
       defaultPlanDays: number;
       storePlaces: Record<string, StorePlaceMeta>;
       servings?: number;
+      shoppingSchedule?: ShoppingScheduleConfig;
     }
   ) {
     const draftPlan: MealPlan = { ...nextPlan, reviewStatus: 'draft' };
@@ -4109,6 +4118,8 @@ export default function App() {
       1,
       Math.round(options.servings ?? stateRef.current.preferences.servings ?? 1)
     );
+    const effectiveShoppingSchedule =
+      options.shoppingSchedule ?? draftPlan.shoppingSchedule ?? stateRef.current.preferences.shoppingSchedule;
     const syncedCalendar = options.syncToCalendar
       ? applyMealPlanToCalendarDays(
           draftPlan,
@@ -4126,11 +4137,12 @@ export default function App() {
         servings: effectiveDefaultServings,
         mealSlots: options.mealSlots,
         workSchedule: options.workSchedule,
+        ...(effectiveShoppingSchedule ? { shoppingSchedule: effectiveShoppingSchedule } : {}),
         defaultPlanDays: options.defaultPlanDays,
         storePlaces: options.storePlaces,
         strictBudgetEnforcement: Boolean(draftPlan.constraintReport?.strictBudgetEnforced),
       },
-      replanNotice: `${draftPlan.days.length}-Tage-Entwurf (${draftPlan.estimatedTotalEur.toFixed(2).replace('.', ',')} € · Standard ${effectiveDefaultServings} P.)${options.syncToCalendar ? ' erstellt & im Kalender vorgemerkt' : ' erstellt'} — Gerichte prüfen und bestätigen (Einkaufsliste noch unverändert).`,
+      replanNotice: `${draftPlan.days.length}-Tage-Entwurf (${draftPlan.estimatedTotalEur.toFixed(2).replace('.', ',')} € · ${draftPlan.shoppingTrips?.length ?? 1} Einkäufe · Standard ${effectiveDefaultServings} P.)${options.syncToCalendar ? ' erstellt & im Kalender vorgemerkt' : ' erstellt'} — Gerichte prüfen und bestätigen (Einkaufsliste noch unverändert).`,
     }));
     if (serverMode) {
       const planDates = new Set(draftPlan.days.map((d) => d.dateIso));
@@ -4144,10 +4156,61 @@ export default function App() {
             servings: effectiveDefaultServings,
             mealSlots: options.mealSlots,
             workSchedule: options.workSchedule,
+            ...(effectiveShoppingSchedule ? { shoppingSchedule: effectiveShoppingSchedule } : {}),
             defaultPlanDays: options.defaultPlanDays,
             storePlaces: options.storePlaces,
             strictBudgetEnforcement: Boolean(draftPlan.constraintReport?.strictBudgetEnforced),
           });
+          await runBounded(daysToSync, 6, async (calDay) => {
+            await api.upsertCalendarDay(calDay.dateIso, calDay);
+          });
+        },
+        { refresh: false }
+      ).catch(() => {});
+    }
+  }
+
+  function handleUpdateMealPlanShoppingSchedule(nextSchedule: ShoppingScheduleConfig) {
+    const prev = stateRef.current;
+    const nextPrefs: UserPreferences = {
+      ...prev.preferences,
+      shoppingSchedule: nextSchedule,
+    };
+    const updatedPlan = rescheduleMealPlanShoppingTrips({
+      mealPlan: prev.mealPlan,
+      calendarDays: prev.calendarDays,
+      offers: prev.offers,
+      preferences: nextPrefs,
+      shoppingSchedule: nextSchedule,
+    });
+    const planDates = new Set(updatedPlan.days.map((d) => d.dateIso));
+    const hasSyncedCal = prev.calendarDays.some((c) => planDates.has(c.dateIso));
+    const syncedCalendar = hasSyncedCal
+      ? applyMealPlanToCalendarDays(
+          updatedPlan,
+          prev.calendarDays,
+          nextPrefs.workSchedule,
+          nextPrefs.servings
+        )
+      : prev.calendarDays;
+    setState((cur) => ({
+      ...cur,
+      mealPlan: updatedPlan,
+      calendarDays: syncedCalendar,
+      preferences: {
+        ...cur.preferences,
+        shoppingSchedule: nextSchedule,
+      },
+      replanNotice: `Einkaufstage-Plan aktualisiert: ${updatedPlan.shoppingTrips?.length ?? 1} Einkaufstermin(e) mit Frische-Zuordnung.`,
+    }));
+    if (serverMode) {
+      const daysToSync = hasSyncedCal
+        ? syncedCalendar.filter((calDay) => planDates.has(calDay.dateIso))
+        : [];
+      void runServerMutation(
+        async () => {
+          await api.saveMealPlan(updatedPlan);
+          await api.patchPreferences({ shoppingSchedule: nextSchedule });
           await runBounded(daysToSync, 6, async (calDay) => {
             await api.upsertCalendarDay(calDay.dateIso, calDay);
           });
@@ -4188,12 +4251,14 @@ export default function App() {
       offerProduct?: string;
       offerPrice?: number;
       note: string;
+      plannedBuyDate?: string;
+      plannedBuyLabel?: string;
     }> = [];
     if (options.addMissingToShopping) {
       const activeOverrides = livePlan.offerOverrides ?? {};
       for (const entry of livePlan.plannedShoppingList ?? []) {
         const cleanName = entry.name.trim();
-        const ov = activeOverrides[entry.key];
+        const ov = activeOverrides[entry.key] ?? (entry.baseKey ? activeOverrides[entry.baseKey] : undefined);
         const rawProd = ov?.productLabel || entry.productLabel;
         const cleanProd = rawProd ? cleanOfferDisplayName(rawProd) : undefined;
         const effStore =
@@ -4211,7 +4276,16 @@ export default function App() {
         const qtyPrefix = qty > 1 ? `${qty}× · ` : '';
         const needPrefix = entry.totalNeededLabel ? `Bedarf ${entry.totalNeededLabel} · ` : '';
         const mealsNote = entry.usedInMeals.slice(0, 2).join(', ');
+        const buyTag = entry.plannedBuyLabel ? `Einkauf ${entry.plannedBuyLabel}` : '';
         const noteBody = `${qtyPrefix}${needPrefix}${mealsNote}`.trim();
+        const formattedNote =
+          buyTag && noteBody
+            ? `Wochenplan · ${buyTag} (${noteBody})`
+            : buyTag
+              ? `Wochenplan · ${buyTag}`
+              : noteBody
+                ? `Wochenplan (${noteBody})`
+                : 'Wochenplan';
         toAdd.push({
           item: cleanProd || cleanName,
           store: effStore,
@@ -4219,7 +4293,9 @@ export default function App() {
           offerStore: effIsOffer ? effStore : undefined,
           offerProduct: cleanProd,
           offerPrice: effPrice > 0 ? effPrice : undefined,
-          note: noteBody ? `Wochenplan (${noteBody})` : 'Wochenplan',
+          note: formattedNote,
+          plannedBuyDate: entry.plannedBuyDate,
+          plannedBuyLabel: entry.plannedBuyLabel,
         });
       }
     }
@@ -4231,7 +4307,7 @@ export default function App() {
       shoppingList: toAdd.length > 0 ? mergeShoppingItems(cur.shoppingList, toAdd, []) : cur.shoppingList,
       replanNotice: options.addMissingToShopping
         ? toAdd.length > 0
-          ? `Wochenplan bestätigt — ${toAdd.length} fehlende Zutat(en) in die Einkaufsliste übernommen.`
+          ? `Wochenplan bestätigt — ${toAdd.length} fehlende Zutat(en) nach Einkaufstagen auf die Einkaufsliste übernommen.`
           : 'Wochenplan bestätigt — alle fehlenden Zutaten stehen bereits auf deiner Einkaufsliste.'
         : 'Wochenplan bestätigt (Einkaufsliste unverändert).',
     }));
@@ -4867,6 +4943,8 @@ export default function App() {
       offerProduct?: string;
       offerPrice?: number;
       note?: string;
+      plannedBuyDate?: string;
+      plannedBuyLabel?: string;
     }> = [];
     const nextPreferredFoods = new Set(prev.preferences.preferredFoods ?? []);
     const nextDislikesSet = new Set(
@@ -4942,8 +5020,9 @@ export default function App() {
     for (const [key, action] of Object.entries(payload.actions)) {
       const entry = byKey.get(key);
       if (!entry) continue;
+      const baseSkipKey = entry.baseKey || key.replace(/__b\d+$/, '');
       if (action === 'add') {
-        const ov = nextOfferOverrides[key];
+        const ov = nextOfferOverrides[key] ?? nextOfferOverrides[baseSkipKey];
         const effStore = ov?.store || entry.store || prev.preferences.selectedStores[0] || 'Supermarkt';
         const effPrice = ov?.priceEur ?? entry.priceEur;
         const effIsOffer = ov ? ov.isOffer : entry.isOffer;
@@ -4953,23 +5032,35 @@ export default function App() {
         const qtyPrefix = qty > 1 ? `${qty}× · ` : '';
         const needPrefix = entry.totalNeededLabel ? `Bedarf ${entry.totalNeededLabel} · ` : '';
         const mealsNote = entry.usedInMeals.slice(0, 3).join(', ');
+        const buyTag = entry.plannedBuyLabel ? `Einkauf ${entry.plannedBuyLabel}` : '';
         const noteBody = `${qtyPrefix}${needPrefix}${mealsNote}`.trim();
+        const formattedNote =
+          buyTag && noteBody
+            ? `Wochenplan · ${buyTag} (${noteBody})`
+            : buyTag
+              ? `Wochenplan · ${buyTag}`
+              : noteBody
+                ? `Wochenplan (${noteBody})`
+                : 'Wochenplan';
         shoppingItemsToAdd.push({
           item: cleanProd || entry.name,
           store: effStore,
           offerStore: effIsOffer ? effStore : undefined,
           offerProduct: cleanProd,
           offerPrice: effPrice,
-          note: noteBody ? `Wochenplan (${noteBody})` : 'Wochenplan',
+          note: formattedNote,
+          plannedBuyDate: entry.plannedBuyDate,
+          plannedBuyLabel: entry.plannedBuyLabel,
         });
         addedCount += 1;
       } else if (action === 'skip_once') {
-        nextSkippedSet.add(key);
+        nextSkippedSet.add(baseSkipKey);
         skippedCount += 1;
       } else if (action === 'exclude_always') {
         needsPlanRework = true;
         excludedCount += 1;
         nextSkippedSet.delete(key);
+        nextSkippedSet.delete(baseSkipKey);
         const ruleName = entry.name.trim();
         nextDislikesSet.add(ruleName);
         nextExcludedRules = nextExcludedRules.filter(
@@ -5653,6 +5744,7 @@ export default function App() {
       onReplanWeek={handleReplanWeek}
       onApplyPlannedShoppingUpdates={handleApplyPlannedShoppingUpdates}
       onApplyGuidedPlan={handleApplyGuidedPlan}
+      onUpdateShoppingSchedule={handleUpdateMealPlanShoppingSchedule}
       onConfirmWeekPlan={handleConfirmWeekPlan}
       onRemovePlanShoppingItems={handleRemovePlanShoppingItems}
       onSyncPlanToCalendar={handleSyncPlanToCalendar}
@@ -5687,6 +5779,8 @@ export default function App() {
                 offerStore: extra?.offerStore,
                 offerProduct: extra?.offerProduct,
                 offerPrice: extra?.offerPrice,
+                plannedBuyDate: extra?.plannedBuyDate,
+                plannedBuyLabel: extra?.plannedBuyLabel,
               },
             ],
             []
@@ -5703,6 +5797,8 @@ export default function App() {
               offerPrice: extra?.offerPrice,
               priority: extra?.priority,
               note: extra?.note,
+              plannedBuyDate: extra?.plannedBuyDate,
+              plannedBuyLabel: extra?.plannedBuyLabel,
             })
           ).catch(() => {});
         }
@@ -6312,6 +6408,8 @@ export default function App() {
                 offerProduct: extra?.offerProduct,
                 offerPrice: extra?.offerPrice,
                 scope: extra?.scope,
+                plannedBuyDate: extra?.plannedBuyDate,
+                plannedBuyLabel: extra?.plannedBuyLabel,
               });
             }}
             onRemoveShoppingItem={handleRemoveShoppingItemById}
@@ -6424,6 +6522,7 @@ export default function App() {
             onUpdateDayServings={handleUpdateDayServings}
             onCopyDayOrSlot={handleCopyDayOrSlot}
             onMarkSlotCooked={handleMarkPlannedSlotCooked}
+            onUpdateShoppingSchedule={handleUpdateMealPlanShoppingSchedule}
             onUpdateStorePlace={handleUpdateStorePlace}
             onPlanRecipe={handlePlanRecipe}
             onAddExclusion={handleAddExclusion}

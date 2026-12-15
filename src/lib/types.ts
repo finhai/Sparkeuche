@@ -553,6 +553,41 @@ export interface PlanConstraintReport {
   notes: string[];
 }
 
+export type ShoppingCadenceMode = 'auto_fresh' | 'twice_weekly' | 'weekly_once' | 'custom_days';
+
+export interface ShoppingScheduleConfig {
+  mode: ShoppingCadenceMode;
+  /** Bevorzugte Wochentage ('1' = Mo .. '7' = So) für feste Einkaufstage. */
+  preferredWeekdays?: string[];
+  /** Vom Nutzer manuell gesetzte Einkaufsdaten ('YYYY-MM-DD'). */
+  customTripDates?: string[];
+}
+
+export type FreshnessTier =
+  | 'ultra_fresh'
+  | 'fresh_chilled'
+  | 'hardy_produce'
+  | 'frozen'
+  | 'pantry';
+
+export interface PlannedShoppingTrip {
+  id: string;
+  tripIndex: number;
+  dateIso: string;
+  dayLabel: string;
+  reason: string;
+  stores: string[];
+  itemKeys: string[];
+  estimatedEur: number;
+  freshCount: number;
+  pantryCount: number;
+  coversFromIso: string;
+  coversToIso: string;
+  isOfferAligned?: boolean;
+  isUserPinned?: boolean;
+  freshnessWarning?: string;
+}
+
 export interface PlannedShoppingUsage {
   dateIso: string;
   dayLabel: string;
@@ -565,6 +600,7 @@ export interface PlannedShoppingUsage {
 
 export interface PlannedShoppingItem {
   key: string;
+  baseKey?: string;
   name: string;
   productLabel?: string;
   offerUnit?: string;
@@ -577,6 +613,15 @@ export interface PlannedShoppingItem {
   estimatedPackUses?: number;
   totalNeededLabel?: string;
   packCoverageNote?: string;
+  freshnessTier?: FreshnessTier;
+  freshnessDays?: number;
+  freshnessLabel?: string;
+  plannedBuyDate?: string;
+  plannedBuyLabel?: string;
+  plannedTripId?: string;
+  firstUseDateIso?: string;
+  lastUseDateIso?: string;
+  freshnessWarning?: string;
 }
 
 export interface MealPlanOfferOverride {
@@ -601,6 +646,8 @@ export interface MealPlan {
   estimatedTotalEur: number;
   days: MealPlanDay[];
   plannedShoppingList?: PlannedShoppingItem[];
+  shoppingTrips?: PlannedShoppingTrip[];
+  shoppingSchedule?: ShoppingScheduleConfig;
   skippedBuyKeys?: string[];
   mustIncludePantryIds?: string[];
   offerOverrides?: Record<string, MealPlanOfferOverride>;
@@ -648,6 +695,8 @@ export interface ShoppingItem {
   offerPrice?: number;
   priority?: ShoppingPriority;
   note?: string;
+  plannedBuyDate?: string;
+  plannedBuyLabel?: string;
   checked: boolean;
   iconKey?: string;
   imageUrl?: string;
@@ -1119,6 +1168,7 @@ export interface UserPreferences {
   display?: DisplayPreferences;
   mealSlots?: MealSlotConfig[];
   workSchedule?: WorkScheduleConfig;
+  shoppingSchedule?: ShoppingScheduleConfig;
   storePlaces?: Record<string, StorePlaceMeta>;
   offersStaleAfterDays?: number;
   defaultPlanDays?: number;
