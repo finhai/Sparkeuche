@@ -5150,7 +5150,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
           // Lifestyle & convenience heat-only boost on busy/simple days
           if (rec.isConvenienceMeal) {
             if (passOpts.frugalBias >= 3 && strictBudgetEnforced && daysCount >= 10 && planBudgetEur <= daysCount * 1.15) {
-              score -= 78;
+              score -= convenienceMode === 'always' ? 0 : 12;
             } else if (convenienceMode === 'busy_only') {
               if (scheduleType === 'workday' || scheduleType === 'shift_busy' || scenario === 'simple_basic') {
                 score += 14;
@@ -5534,7 +5534,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       return { reconciled: buildReconciledWeek(bestRec.days, false), adjustedCount };
     }
 
-    const swapDeadlineMs = Date.now() + (strictBudgetEnforced ? 1200 : 450);
+    const swapDeadlineMs = Date.now() + (strictBudgetEnforced ? 2400 : 600);
     const maxIterations = Math.min(20, Math.max(8, daysCount + 4));
 
     const cleanBatchBaseTitle = (title: string): string =>
@@ -5573,6 +5573,8 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       const recBase = inferRecipeCoreBase(rec);
       if (recBase === 'gemischt') return 0;
       let penalty = 0;
+      const sameDayPen = strictUltraTightSwap ? 0.08 : 0.35;
+      const adjDayPen = strictUltraTightSwap ? 0.02 : 0.18;
       for (const checkIdx of [dayIdx - 1, dayIdx, dayIdx + 1]) {
         const d = planDays[checkIdx];
         if (!d) continue;
@@ -5580,7 +5582,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
           if (sl.slotType === 'breakfast' || isBatchLeftoverSlot(sl)) continue;
           const slRec = fullPoolLookup.get(sl.title.trim().toLowerCase());
           if (slRec && inferRecipeCoreBase(slRec) === recBase) {
-            penalty += checkIdx === dayIdx ? 0.35 : 0.18;
+            penalty += checkIdx === dayIdx ? sameDayPen : adjDayPen;
           }
         }
       }
@@ -5831,94 +5833,25 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
 
     const baselineMustCount = getCoveredMustIds(workingDays).size;
 
-    // Step A: Targeted elimination of costliest shared shopping items (dropping all slots needing that item together)
-    for (let itemIter = 0; itemIter < 12; itemIter += 1) {
-      if (bestRec.totalCost <= planBudgetEur || Date.now() >= swapDeadlineMs) break;
-      const expensiveBuys = [...bestRec.plannedShoppingList]
-        .filter((b) => b.priceEur > 0)
-        .sort((a, b) => b.priceEur - a.priceEur)
-        .slice(0, 8);
-
-      let itemDropped = false;
-      for (const buyItem of expensiveBuys) {
-        if (Date.now() >= swapDeadlineMs) break;
-        const matchingRefs: Array<{ dayIdx: number; slotIdx: number; key: string }> = [];
-        workingDays.forEach((d, dayIdx) => {
-          (d.slots ?? []).forEach((sl, slotIdx) => {
-            if (sl.storeHint === 'Vorrat (Meal-Prep)' || sl.storeHint === 'Vorrat (Batch-Rest)') return;
-            const usesBuy =
-              sl.buyItems.some((bi) => matchesWithSynonyms(bi, buyItem.name)) ||
-              (sl.ingredientDetails ?? []).some(
-                (det) =>
-                  (det.status === 'fehlt' || det.alreadyInWeekShopping) &&
-                  (canonicalBuyKey(det.name) === buyItem.key || matchesWithSynonyms(det.name, buyItem.name))
-              );
-            if (usesBuy) {
-              matchingRefs.push({ dayIdx, slotIdx, key: `${d.dateIso}::${sl.slotId}` });
-            }
-          });
-        });
-        if (matchingRefs.length === 0 || matchingRefs.length > Math.max(6, daysCount)) continue;
-
-        const existingBuyNames = bestRec.plannedShoppingList
-          .filter((b) => b.key !== buyItem.key)
-          .map((b) => b.name);
-        let trialDays: MealPlanDay[] = workingDays.map((d) => ({ ...d, slots: d.slots ? [...d.slots] : undefined }));
-        let replacedAll = true;
-        for (const ref of matchingRefs) {
-          const day = trialDays[ref.dayIdx];
-          const curSlot = day?.slots?.[ref.slotIdx];
-          if (!day || !curSlot) {
-            replacedAll = false;
-            break;
-          }
-          const sameDayOtherTitles = new Set(
-            (day.slots ?? [])
-              .filter((_, idx) => idx !== ref.slotIdx)
-              .map((s) => s.title.trim().toLowerCase())
-          );
-          const alts = (passResult.daySlotAlternates.get(ref.key) ?? [])
-            .filter((rec) => {
-              const lowTitle = rec.title.trim().toLowerCase();
-              if (lowTitle === curSlot.title.trim().toLowerCase()) return false;
-              if (!isMainRecipeAllowedForSwap(trialDays, ref.dayIdx, curSlot.slotType, lowTitle, sameDayOtherTitles)) {
-                return false;
-              }
-              const stillNeedsBuy = rec.ingredients.some(
-                (ing) =>
-                  ing.status !== 'optional_weggelassen' &&
-                  (canonicalBuyKey(ing.name) === buyItem.key || matchesWithSynonyms(ing.name, buyItem.name))
-              );
-              return !stillNeedsBuy;
-            })
-            .map((rec) => ({
-              rec,
-              sortScore: getLiveRecipeCost(rec, bestRec) + getBaseDiversityTieBreakerEur(rec, ref.dayIdx, trialDays),
-            }))
-            .sort((a, b) => a.sortScore - b.sortScore);
-          const pick = alts[0]?.rec;
-          if (!pick) {
-            replacedAll = false;
-            break;
-          }
-          trialDays[ref.dayIdx]!.slots![ref.slotIdx] = buildSwappedSlot(curSlot, pick);
-        }
-
-        if (replacedAll) {
-          trialDays = reconcileBatchLeftovers(trialDays);
-          if (getCoveredMustIds(trialDays).size < baselineMustCount) continue;
-          const trialRec = buildReconciledWeek(trialDays, true);
-          if (trialRec.totalCost + 0.005 < bestRec.totalCost) {
-            workingDays = trialRec.days;
-            bestRec = trialRec;
-            adjustedCount += matchingRefs.length;
-            itemDropped = true;
-            break;
-          }
+    const aggregateExpensiveBuysByBaseKey = (
+      shoppingList: PlannedShoppingItem[],
+      limit = 16
+    ): Array<{ baseKey: string; name: string; priceEur: number }> => {
+      const grouped = new Map<string, { baseKey: string; name: string; priceEur: number }>();
+      for (const b of shoppingList) {
+        if (b.priceEur <= 0) continue;
+        const aggKey = b.baseKey ?? b.key;
+        const prev = grouped.get(aggKey);
+        if (prev) {
+          prev.priceEur = Math.round((prev.priceEur + b.priceEur) * 100) / 100;
+        } else {
+          grouped.set(aggKey, { baseKey: aggKey, name: b.name, priceEur: b.priceEur });
         }
       }
-      if (!itemDropped) break;
-    }
+      return Array.from(grouped.values())
+        .sort((a, b) => b.priceEur - a.priceEur)
+        .slice(0, limit);
+    };
 
     const cheapBreakfastPool = poolBase
       .filter((r) => (r.mealTypes ?? []).includes('breakfast'))
@@ -5952,8 +5885,10 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       dayIdx: number,
       curSlot: PlannedMealSlot,
       sameDayOtherTitles: Set<string>,
-      avoidBuyKey?: string,
-      avoidBuyName?: string
+      avoidBuyKey?: string | Set<string>,
+      avoidBuyName?: string | Set<string>,
+      snapshotRemaining?: Map<string, number>,
+      snapshotPackages?: Map<string, PurchasedPackageEntry>
     ) => {
       const cookDateIso = trialPlanDays[dayIdx]!.dateIso;
       const slotKey = `${cookDateIso}::${curSlot.slotId}`;
@@ -5970,9 +5905,13 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
               (r.mealTypes ?? []).includes('breakfast') &&
               !(r.mealTypes ?? []).includes(curSlot.slotType)
           );
-        const poolExtra = allAreBreakfast ? cheapBreakfastPool : cheapMainPoolByType[curSlot.slotType];
+        const poolExtra = allAreBreakfast
+          ? cheapBreakfastPool
+          : cheapMainPoolByType[curSlot.slotType === 'lunch' ? 'lunch' : 'dinner'];
         for (const rec of poolExtra) mergedMap.set(rec.id, rec);
       }
+      const remUses = snapshotRemaining ?? bestRec.remainingUses;
+      const pkgMap = snapshotPackages ?? bestRec.purchasedPackages;
       return Array.from(mergedMap.values())
         .filter((rec) => {
           const lowTitle = rec.title.trim().toLowerCase();
@@ -5981,24 +5920,200 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             return false;
           }
           if (avoidBuyKey && avoidBuyName) {
-            return !rec.ingredients.some(
-              (ing) =>
-                ing.status !== 'optional_weggelassen' &&
-                (canonicalBuyKey(ing.name) === avoidBuyKey || matchesWithSynonyms(ing.name, avoidBuyName))
-            );
+            const keySet = typeof avoidBuyKey === 'string' ? null : avoidBuyKey;
+            const nameSet = typeof avoidBuyName === 'string' ? null : avoidBuyName;
+            return !rec.ingredients.some((ing) => {
+              if (ing.status === 'optional_weggelassen') return false;
+              const ck = canonicalBuyKey(ing.name);
+              if (keySet ? keySet.has(ck) : ck === avoidBuyKey) return true;
+              if (nameSet) {
+                for (const nm of nameSet) {
+                  if (matchesWithSynonyms(ing.name, nm)) return true;
+                }
+                return false;
+              }
+              return matchesWithSynonyms(ing.name, avoidBuyName as string);
+            });
           }
           return true;
         })
         .map((rec) => {
-          const liveCost = getLiveRecipeCost(rec, bestRec, cookDateIso);
+          const analysis = analyzeRecipeIngredients(
+            rec,
+            input.inventory,
+            input.offers,
+            input.preferences,
+            input.todayIso,
+            {
+              remainingUses: remUses,
+              purchasedPackages: pkgMap,
+              consumeLedger: false,
+              lookupCache,
+              offerOverrides,
+              skippedBuyKeys: skippedBuyKeySet,
+              skipDisplayMetadata: true,
+              cookDateIso,
+            }
+          );
+          const liveCost = analysis.estimatedExtraCostEur;
+          let multiUseBonus = 0;
+          if (strictBudgetEnforced && analysis.newPurchases.length > 0) {
+            for (const np of analysis.newPurchases) {
+              if (np.estimatedPackUses >= 4) {
+                multiUseBonus += 0.12;
+              }
+            }
+          }
           return {
             rec,
             liveCost,
-            sortScore: liveCost + getBaseDiversityTieBreakerEur(rec, dayIdx, trialPlanDays),
+            sortScore: liveCost - multiUseBonus + getBaseDiversityTieBreakerEur(rec, dayIdx, trialPlanDays),
           };
         })
         .sort((a, b) => a.sortScore - b.sortScore);
     };
+
+    const clonePurchasedPackages = (
+      src: Map<string, PurchasedPackageEntry>
+    ): Map<string, PurchasedPackageEntry> => {
+      const cloned = new Map<string, PurchasedPackageEntry>();
+      for (const [k, v] of src.entries()) {
+        cloned.set(k, { ...v });
+      }
+      return cloned;
+    };
+
+    // Step A: Targeted elimination of costliest shared shopping items & split freshness batches
+    const runStepAElimination = (maxIters: number, deadlineMs: number) => {
+      for (let itemIter = 0; itemIter < maxIters; itemIter += 1) {
+        if (bestRec.totalCost <= planBudgetEur || Date.now() >= deadlineMs) break;
+        const groupedBuys = aggregateExpensiveBuysByBaseKey(bestRec.plannedShoppingList, 16).map((g) => ({
+          baseKey: g.baseKey,
+          name: g.name,
+          priceEur: g.priceEur,
+          batchDateSet: null as Set<string> | null,
+          batchTitleSet: null as Set<string> | null,
+        }));
+        const splitBatchTargets = bestRec.plannedShoppingList
+          .filter((b) => b.key.includes('__b') && b.priceEur > 0 && (b.usages?.length ?? 0) > 0)
+          .map((b) => ({
+            baseKey: b.baseKey ?? b.key,
+            name: b.name,
+            priceEur: b.priceEur,
+            batchDateSet: new Set(b.usages!.map((u) => u.dateIso)),
+            batchTitleSet: new Set(b.usages!.map((u) => u.recipeTitle.trim().toLowerCase())),
+          }));
+        const expensiveBuys = [...splitBatchTargets, ...groupedBuys].sort((a, b) => b.priceEur - a.priceEur);
+
+        let itemDropped = false;
+        for (const buyItem of expensiveBuys) {
+          if (Date.now() >= deadlineMs) break;
+          const matchingRefs: Array<{ dayIdx: number; slotIdx: number }> = [];
+          workingDays.forEach((d, dayIdx) => {
+            if (buyItem.batchDateSet && !buyItem.batchDateSet.has(d.dateIso)) return;
+            (d.slots ?? []).forEach((sl, slotIdx) => {
+              if (sl.storeHint === 'Vorrat (Meal-Prep)' || sl.storeHint === 'Vorrat (Batch-Rest)') return;
+              if (buyItem.batchTitleSet && !buyItem.batchTitleSet.has(sl.title.trim().toLowerCase())) return;
+              const usesBuy =
+                sl.buyItems.some((bi) => matchesWithSynonyms(bi, buyItem.name)) ||
+                (sl.ingredientDetails ?? []).some(
+                  (det) =>
+                    (det.status === 'fehlt' || det.alreadyInWeekShopping) &&
+                    (canonicalBuyKey(det.name) === buyItem.baseKey || matchesWithSynonyms(det.name, buyItem.name))
+                );
+              if (usesBuy) {
+                matchingRefs.push({ dayIdx, slotIdx });
+              }
+            });
+          });
+          if (matchingRefs.length === 0 || matchingRefs.length > Math.max(8, daysCount)) continue;
+
+          // Build a vacated snapshot so freed pantry reserves & packages are visible across all Step A swaps
+          const vacatedDays: MealPlanDay[] = workingDays.map((d) => ({ ...d, slots: d.slots ? [...d.slots] : undefined }));
+          for (const ref of matchingRefs) {
+            const cur = vacatedDays[ref.dayIdx]?.slots?.[ref.slotIdx];
+            if (cur) {
+              vacatedDays[ref.dayIdx]!.slots![ref.slotIdx] = {
+                ...cur,
+                title: '__vacated__',
+                ingredientDetails: [],
+                usedFromPantry: [],
+                buyItems: [],
+                estimatedCostEur: 0,
+              };
+            }
+          }
+          const vacatedRec = buildReconciledWeek(vacatedDays, true);
+          const simRemUses = new Map(vacatedRec.remainingUses);
+          const simPackages = clonePurchasedPackages(vacatedRec.purchasedPackages);
+
+          const trialDays: MealPlanDay[] = workingDays.map((d) => ({ ...d, slots: d.slots ? [...d.slots] : undefined }));
+          let replacedAll = true;
+          for (const ref of matchingRefs) {
+            const day = trialDays[ref.dayIdx];
+            const curSlot = day?.slots?.[ref.slotIdx];
+            if (!day || !curSlot) {
+              replacedAll = false;
+              break;
+            }
+            const sameDayOtherTitles = new Set(
+              (day.slots ?? [])
+                .filter((_, idx) => idx !== ref.slotIdx)
+                .map((s) => s.title.trim().toLowerCase())
+            );
+            const alts = buildFallbackCandidates(
+              trialDays,
+              ref.dayIdx,
+              curSlot,
+              sameDayOtherTitles,
+              buyItem.baseKey,
+              buyItem.name,
+              simRemUses,
+              simPackages
+            );
+            const pick = alts[0]?.rec;
+            if (!pick) {
+              replacedAll = false;
+              break;
+            }
+            analyzeRecipeIngredients(
+              pick,
+              input.inventory,
+              input.offers,
+              input.preferences,
+              input.todayIso,
+              {
+                remainingUses: simRemUses,
+                purchasedPackages: simPackages,
+                consumeLedger: true,
+                lookupCache,
+                offerOverrides,
+                skippedBuyKeys: skippedBuyKeySet,
+                skipDisplayMetadata: true,
+                cookDateIso: day.dateIso,
+              }
+            );
+            trialDays[ref.dayIdx]!.slots![ref.slotIdx] = buildSwappedSlot(curSlot, pick);
+          }
+
+          if (replacedAll) {
+            const syncedTrialDays = reconcileBatchLeftovers(trialDays, buyItem.name);
+            if (getCoveredMustIds(syncedTrialDays).size < baselineMustCount) continue;
+            const trialRec = buildReconciledWeek(syncedTrialDays, true);
+            if (trialRec.totalCost + 0.005 < bestRec.totalCost) {
+              workingDays = trialRec.days;
+              bestRec = trialRec;
+              adjustedCount += matchingRefs.length;
+              itemDropped = true;
+              break;
+            }
+          }
+        }
+        if (!itemDropped) break;
+      }
+    };
+
+    runStepAElimination(8, swapDeadlineMs);
 
     const runStepBSwaps = (itersLimit: number, deadlineMs: number) => {
       for (let iter = 0; iter < itersLimit; iter += 1) {
@@ -6025,7 +6140,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
         costlyRefs.sort((a, b) => b.cost - a.cost);
 
         let improved = false;
-        for (const ref of costlyRefs.slice(0, strictBudgetEnforced ? 10 : 4)) {
+        for (const ref of costlyRefs.slice(0, strictBudgetEnforced ? 6 : 4)) {
           if (Date.now() >= deadlineMs) break;
           const day = workingDays[ref.dayIdx];
           const curSlot = day?.slots?.[ref.slotIdx];
@@ -6038,7 +6153,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
           );
 
           const sortedAlts = buildFallbackCandidates(workingDays, ref.dayIdx, curSlot, sameDayOtherTitles)
-            .slice(0, 5)
+            .slice(0, 3)
             .map((x) => x.rec);
 
           let bestCandidateSwap: { nextDays: MealPlanDay[]; recResult: ReturnType<typeof buildReconciledWeek> } | null = null;
@@ -6182,26 +6297,15 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       };
 
       if (bestRec.totalCost > planBudgetEur) {
-        for (let bPass = 0; bPass < 8 && bestRec.totalCost > planBudgetEur; bPass += 1) {
-          // Aggregate spend by canonical buyKey across the entire plan (e.g., multiple packs of Speisequark across weeks)
-          const aggregatedBuys = new Map<string, { key: string; name: string; priceEur: number }>();
-          for (const b of bestRec.plannedShoppingList) {
-            if (b.priceEur <= 0) continue;
-            const prev = aggregatedBuys.get(b.key);
-            if (prev) {
-              prev.priceEur += b.priceEur;
-            } else {
-              aggregatedBuys.set(b.key, { key: b.key, name: b.name, priceEur: b.priceEur });
-            }
-          }
-          const costlyDinBuys = Array.from(aggregatedBuys.values())
-            .sort((a, b) => b.priceEur - a.priceEur)
-            .slice(0, 8);
+        const stepCDeadlineMs = Date.now() + 1800;
+        for (let bPass = 0; bPass < 8 && bestRec.totalCost > planBudgetEur && Date.now() < stepCDeadlineMs; bPass += 1) {
+          const costlyDinBuys = aggregateExpensiveBuysByBaseKey(bestRec.plannedShoppingList, 16);
           let bestBuySwap: {
             trialRec: ReturnType<typeof buildReconciledWeek>;
             refCount: number;
           } | null = null;
           for (const buyItem of costlyDinBuys) {
+            if (Date.now() >= stepCDeadlineMs) break;
             const refs: Array<{ dayIdx: number; slotIdx: number }> = [];
             workingDays.forEach((d, dayIdx) => {
               (d.slots ?? []).forEach((sl, slotIdx) => {
@@ -6213,7 +6317,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
                   (sl.ingredientDetails ?? []).some(
                     (det) =>
                       (det.status === 'fehlt' || det.alreadyInWeekShopping) &&
-                      (canonicalBuyKey(det.name) === buyItem.key || matchesWithSynonyms(det.name, buyItem.name))
+                      (canonicalBuyKey(det.name) === buyItem.baseKey || matchesWithSynonyms(det.name, buyItem.name))
                   );
                 if (usesBuy) {
                   refs.push({ dayIdx, slotIdx });
@@ -6221,6 +6325,24 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
               });
             });
             if (refs.length === 0 || refs.length > 12) continue;
+
+            const vacatedDaysC: MealPlanDay[] = workingDays.map((d) => ({ ...d, slots: d.slots ? [...d.slots] : undefined }));
+            for (const { dayIdx, slotIdx } of refs) {
+              const cur = vacatedDaysC[dayIdx]?.slots?.[slotIdx];
+              if (cur) {
+                vacatedDaysC[dayIdx]!.slots![slotIdx] = {
+                  ...cur,
+                  title: '__vacated__',
+                  ingredientDetails: [],
+                  usedFromPantry: [],
+                  buyItems: [],
+                  estimatedCostEur: 0,
+                };
+              }
+            }
+            const vacatedRecC = buildReconciledWeek(vacatedDaysC, true);
+            const simRemC = new Map(vacatedRecC.remainingUses);
+            const simPkgC = clonePurchasedPackages(vacatedRecC.purchasedPackages);
 
             const rawTrialDays = workingDays.map((d) => ({ ...d, slots: d.slots ? [...d.slots] : undefined }));
             let allReplaced = true;
@@ -6257,14 +6379,33 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
                   dayIdx,
                   curSlot,
                   sameDayOtherTitles,
-                  buyItem.key,
-                  buyItem.name
+                  buyItem.baseKey,
+                  buyItem.name,
+                  simRemC,
+                  simPkgC
                 );
                 const fallbackPick = fallbackAlts[0]?.rec;
                 if (!fallbackPick) {
                   allReplaced = false;
                   break;
                 }
+                analyzeRecipeIngredients(
+                  fallbackPick,
+                  input.inventory,
+                  input.offers,
+                  input.preferences,
+                  input.todayIso,
+                  {
+                    remainingUses: simRemC,
+                    purchasedPackages: simPkgC,
+                    consumeLedger: true,
+                    lookupCache,
+                    offerOverrides,
+                    skippedBuyKeys: skippedBuyKeySet,
+                    skipDisplayMetadata: true,
+                    cookDateIso: rawTrialDays[dayIdx]!.dateIso,
+                  }
+                );
                 rawTrialDays[dayIdx]!.slots![slotIdx] = buildSwappedSlot(curSlot, fallbackPick);
                 continue;
               }
@@ -6366,14 +6507,22 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             if (!usesExpensiveExtra && sl.estimatedCostEur <= 0.8) return null;
             return baseBf;
           });
-          if (bestRec.totalCost > planBudgetEur && bIdx + 1 < cheapBreakfastPool.length) {
-            const altBf = cheapBreakfastPool[bIdx + 1]!;
+          for (
+            let altIdx = bIdx + 1;
+            altIdx < Math.min(cheapBreakfastPool.length, bIdx + 5) && bestRec.totalCost > planBudgetEur;
+            altIdx += 1
+          ) {
+            const altBf = cheapBreakfastPool[altIdx]!;
             const candidateSplits = Array.from(
               new Set([
-                Math.min(8, Math.max(5, Math.floor(workingDays.length / 2))),
-                Math.min(workingDays.length - 1, 6),
-                Math.min(workingDays.length - 1, 8),
-              ])
+                3,
+                4,
+                5,
+                6,
+                Math.min(10, Math.max(7, Math.floor(workingDays.length / 2))),
+                Math.max(1, workingDays.length - 4),
+                Math.max(1, workingDays.length - 3),
+              ].filter((d) => d > 0 && d < workingDays.length))
             );
             for (const splitDay of candidateSplits) {
               if (bestRec.totalCost <= planBudgetEur) break;
@@ -6390,7 +6539,139 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       }
 
       if (bestRec.totalCost > planBudgetEur) {
-        runStepBSwaps(6, Date.now() + 700);
+        runStepAElimination(6, Date.now() + 900);
+      }
+      if (bestRec.totalCost > planBudgetEur) {
+        runStepBSwaps(8, Date.now() + 700);
+      }
+      if (bestRec.totalCost > planBudgetEur) {
+        const runPairConsolidation = (deadlineMs: number) => {
+          for (let round = 0; round < 3 && bestRec.totalCost > planBudgetEur && Date.now() < deadlineMs; round += 1) {
+            const lowUseBuys = bestRec.plannedShoppingList
+              .filter((b) => b.priceEur >= 0.65 && (b.usages?.length ?? 0) > 0 && (b.usages?.length ?? 0) <= 3)
+              .map((b) => ({
+                baseKey: b.baseKey ?? b.key,
+                name: b.name,
+                priceEur: b.priceEur,
+                useCount: b.usages?.length ?? 1,
+                unitCost: b.priceEur / Math.max(1, b.usages?.length ?? 1),
+              }))
+              .sort((a, b) => b.unitCost - a.unitCost || b.priceEur - a.priceEur)
+              .slice(0, 5);
+            if (lowUseBuys.length < 2) break;
+            let pairImproved = false;
+            for (let i = 0; i < lowUseBuys.length && !pairImproved && Date.now() < deadlineMs; i += 1) {
+              for (let j = i + 1; j < lowUseBuys.length && !pairImproved && Date.now() < deadlineMs; j += 1) {
+                const a = lowUseBuys[i]!;
+                const b = lowUseBuys[j]!;
+                if (a.baseKey === b.baseKey) continue;
+                const avoidKeys = new Set([a.baseKey, b.baseKey]);
+                const avoidNames = new Set([a.name, b.name]);
+                const refs: Array<{ dayIdx: number; slotIdx: number }> = [];
+                workingDays.forEach((d, dayIdx) => {
+                  (d.slots ?? []).forEach((sl, slotIdx) => {
+                    if (isBatchLeftoverSlot(sl) || sl.storeHint === 'Vorrat (Meal-Prep)') return;
+                    const usesEither =
+                      sl.buyItems.some((bi) => matchesWithSynonyms(bi, a.name) || matchesWithSynonyms(bi, b.name)) ||
+                      (sl.ingredientDetails ?? []).some(
+                        (det) =>
+                          (det.status === 'fehlt' || det.alreadyInWeekShopping) &&
+                          (avoidKeys.has(canonicalBuyKey(det.name)) ||
+                            matchesWithSynonyms(det.name, a.name) ||
+                            matchesWithSynonyms(det.name, b.name))
+                      );
+                    if (usesEither) refs.push({ dayIdx, slotIdx });
+                  });
+                });
+                if (refs.length === 0 || refs.length > 6) continue;
+                const vacatedDaysP: MealPlanDay[] = workingDays.map((d) => ({
+                  ...d,
+                  slots: d.slots ? [...d.slots] : undefined,
+                }));
+                for (const ref of refs) {
+                  const cur = vacatedDaysP[ref.dayIdx]?.slots?.[ref.slotIdx];
+                  if (cur) {
+                    vacatedDaysP[ref.dayIdx]!.slots![ref.slotIdx] = {
+                      ...cur,
+                      title: '__vacated__',
+                      ingredientDetails: [],
+                      usedFromPantry: [],
+                      buyItems: [],
+                      estimatedCostEur: 0,
+                    };
+                  }
+                }
+                const vacatedRecP = buildReconciledWeek(vacatedDaysP, true);
+                const simRemP = new Map(vacatedRecP.remainingUses);
+                const simPkgP = clonePurchasedPackages(vacatedRecP.purchasedPackages);
+                const trialDays: MealPlanDay[] = workingDays.map((d) => ({
+                  ...d,
+                  slots: d.slots ? [...d.slots] : undefined,
+                }));
+                let okAll = true;
+                for (const ref of refs) {
+                  const day = trialDays[ref.dayIdx];
+                  const curSlot = day?.slots?.[ref.slotIdx];
+                  if (!day || !curSlot) {
+                    okAll = false;
+                    break;
+                  }
+                  const sameDayOtherTitles = new Set(
+                    (day.slots ?? [])
+                      .filter((_, idx) => idx !== ref.slotIdx)
+                      .map((s) => s.title.trim().toLowerCase())
+                  );
+                  const alts = buildFallbackCandidates(
+                    trialDays,
+                    ref.dayIdx,
+                    curSlot,
+                    sameDayOtherTitles,
+                    avoidKeys,
+                    avoidNames,
+                    simRemP,
+                    simPkgP
+                  );
+                  const pick = alts[0]?.rec;
+                  if (!pick) {
+                    okAll = false;
+                    break;
+                  }
+                  analyzeRecipeIngredients(
+                    pick,
+                    input.inventory,
+                    input.offers,
+                    input.preferences,
+                    input.todayIso,
+                    {
+                      remainingUses: simRemP,
+                      purchasedPackages: simPkgP,
+                      consumeLedger: true,
+                      lookupCache,
+                      offerOverrides,
+                      skippedBuyKeys: skippedBuyKeySet,
+                      skipDisplayMetadata: true,
+                      cookDateIso: day.dateIso,
+                    }
+                  );
+                  trialDays[ref.dayIdx]!.slots![ref.slotIdx] = buildSwappedSlot(curSlot, pick);
+                }
+                if (okAll) {
+                  const synced = reconcileBatchLeftovers(trialDays);
+                  if (getCoveredMustIds(synced).size < baselineMustCount) continue;
+                  const trialRec = buildReconciledWeek(synced, true);
+                  if (trialRec.totalCost + 0.005 < bestRec.totalCost) {
+                    workingDays = trialRec.days;
+                    bestRec = trialRec;
+                    adjustedCount += refs.length;
+                    pairImproved = true;
+                  }
+                }
+              }
+            }
+            if (!pairImproved) break;
+          }
+        };
+        runPairConsolidation(Date.now() + 700);
       }
     }
 
@@ -8671,7 +8952,9 @@ export function removeExcludedIngredientsFromMealPlan(params: {
       enabled: true,
       iconKey: slot.iconKey,
       workdayRule: 'quick',
-      freeDayRule: 'balanced',
+      freeDayRule: 'normal',
+      maxWorkdayMinutes: 15,
+      maxFreeDayMinutes: 30,
     };
     const sameDayTitles = new Set(
       (daysSnapshot[dayIdx]?.slots ?? []).map((s) =>

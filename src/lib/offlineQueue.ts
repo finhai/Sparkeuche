@@ -20,7 +20,10 @@ export type OfflineMutation =
         priority?: ShoppingPriority;
         note?: string;
         offerStore?: string;
+        offerProduct?: string;
         offerPrice?: number;
+        plannedBuyDate?: string;
+        plannedBuyLabel?: string;
       };
     }
   | {
@@ -53,7 +56,10 @@ export type NewOfflineMutation =
         priority?: ShoppingPriority;
         note?: string;
         offerStore?: string;
+        offerProduct?: string;
         offerPrice?: number;
+        plannedBuyDate?: string;
+        plannedBuyLabel?: string;
       };
     }
   | { kind: 'clear_checked_shopping'; payload: Record<string, never> }

@@ -59,8 +59,10 @@ from server_helpers import (
     parse_positive_int_id,
     resolve_client_ip,
     sanitize_display_preferences,
+    sanitize_favorite_dishes,
     sanitize_item_stock,
     sanitize_queue_status,
+    sanitize_shopping_schedule,
     sanitize_storage_location,
     sanitize_string_list,
     serialize_catalog_row,
@@ -696,8 +698,11 @@ def _build_app_state(uid: int) -> dict[str, Any]:
     if raw_nutr in ("balanced", "high_protein", "veggie_rich", "low_carb", "budget_comfort"):
         preferences_payload["nutritionFocus"] = raw_nutr
     raw_morn = preferences_repo.get_pref("morning_habit", "", user_id=uid).strip()
-    if raw_morn in ("quick_sweet", "savory_eggs", "coffee_only", "flexible"):
+    if raw_morn in ("quick_sweet", "savory_protein", "porridge_oats", "savory_eggs", "coffee_only", "flexible"):
         preferences_payload["morningHabit"] = raw_morn
+    raw_conv = preferences_repo.get_pref("convenience_mode", "", user_id=uid).strip()
+    if raw_conv in ("busy_only", "always", "off"):
+        preferences_payload["convenienceMode"] = raw_conv
     raw_strict_bud = preferences_repo.get_pref("strict_budget_enforcement", "", user_id=uid).strip()
     if raw_strict_bud in ("0", "1"):
         preferences_payload["strictBudgetEnforcement"] = raw_strict_bud == "1"
@@ -760,6 +765,24 @@ def _build_app_state(uid: int) -> dict[str, Any]:
             parsed_ws = json.loads(raw_work_schedule)
             if isinstance(parsed_ws, dict):
                 preferences_payload["workSchedule"] = parsed_ws
+        except ValueError:
+            pass
+
+    raw_shopping_sched = preferences_repo.get_pref("shopping_schedule_json", "", user_id=uid)
+    if raw_shopping_sched:
+        try:
+            clean_ss = sanitize_shopping_schedule(json.loads(raw_shopping_sched))
+            if clean_ss is not None:
+                preferences_payload["shoppingSchedule"] = clean_ss
+        except ValueError:
+            pass
+
+    raw_fav_dishes = preferences_repo.get_pref("favorite_dishes_json", "", user_id=uid)
+    if raw_fav_dishes:
+        try:
+            parsed_favs = json.loads(raw_fav_dishes)
+            if isinstance(parsed_favs, list):
+                preferences_payload["favoriteDishes"] = sanitize_favorite_dishes(parsed_favs)
         except ValueError:
             pass
 
@@ -1143,6 +1166,8 @@ class MealPlanSaveBody(BaseModel):
     estimatedTotalEur: float = 0.0
     days: list[dict[str, Any]] = Field(default_factory=list)
     plannedShoppingList: list[dict[str, Any]] | None = None
+    shoppingTrips: list[dict[str, Any]] | None = None
+    shoppingSchedule: dict[str, Any] | None = None
     planDaysCount: int | None = None
     planBudgetEur: float | None = None
     slotConfigs: list[dict[str, Any]] | None = None
@@ -1175,6 +1200,8 @@ class ShoppingCreateBody(BaseModel):
     offerPrice: float = 0.0
     priority: str = ""
     note: str = ""
+    plannedBuyDate: str = ""
+    plannedBuyLabel: str = ""
 
 
 class ShoppingPatchBody(BaseModel):
@@ -1258,15 +1285,18 @@ class PreferencesPatchBody(BaseModel):
     dishwashingTolerance: str | None = None
     nutritionFocus: str | None = None
     morningHabit: str | None = None
+    convenienceMode: str | None = None
     strictBudgetEnforcement: bool | None = None
     weeklyRepeatLimit: int | None = None
     offerExclusions: dict[str, Any] | None = None
     mealPlanChat: list[dict[str, Any]] | None = None
     mealSlots: list[dict[str, Any]] | None = None
     workSchedule: dict[str, Any] | None = None
+    shoppingSchedule: dict[str, Any] | None = None
     storePlaces: dict[str, Any] | None = None
     offersStaleAfterDays: int | None = None
     defaultPlanDays: int | None = None
+    favoriteDishes: list[dict[str, Any]] | None = None
 
 
 class CalendarDayPutBody(BaseModel):
@@ -3421,8 +3451,14 @@ def api_meal_plan_save(body: MealPlanSaveBody, user: dict[str, Any] = Depends(re
         for day_entry in structured["days"]:
             if isinstance(day_entry, dict) and isinstance(day_entry.get("slots"), list):
                 day_entry["slots"] = sanitize_meal_slots(day_entry["slots"])
+    if "shoppingSchedule" in structured:
+        clean_sched = sanitize_shopping_schedule(structured.get("shoppingSchedule"))
+        if clean_sched is not None:
+            structured["shoppingSchedule"] = clean_sched
+        else:
+            structured.pop("shoppingSchedule", None)
     encoded = json.dumps(structured, ensure_ascii=False)
-    if len(encoded.encode("utf-8")) > 524288:
+    if len(encoded.encode("utf-8")) > 1048576:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Wochenplan ist zu groß zum Speichern.")
     offers_repo.save_meal_plan(str(body.weekSummary or "")[:400], structured, user_id=uid)
     _notify_user_state_changed(uid, "planner")
@@ -3442,6 +3478,8 @@ def api_shopping_create(body: ShoppingCreateBody, user: dict[str, Any] = Depends
         offer_price=body.offerPrice,
         priority=body.priority.strip()[:16],
         note=body.note.strip()[:240],
+        planned_buy_date=body.plannedBuyDate.strip()[:10],
+        planned_buy_label=body.plannedBuyLabel.strip()[:48],
     )
     _notify_user_state_changed(uid, "shopping")
     return {"id": str(new_id) if new_id is not None else None}
@@ -3704,23 +3742,36 @@ def api_preferences_patch(body: PreferencesPatchBody, user: dict[str, Any] = Dep
         cleaned_cheese = sanitize_string_list(body.favoriteCheeses, max_items=30, max_len=60)
         preferences_repo.set_pref("favorite_cheeses", json.dumps(cleaned_cheese, ensure_ascii=False), user_id=uid)
     if body.occasionRules is not None:
-        clean_occ = [
-            {
+        clean_occ: list[dict[str, Any]] = []
+        for r in body.occasionRules[:40]:
+            if not isinstance(r, dict) or not r.get("product") or not r.get("occasion"):
+                continue
+            occ_entry: dict[str, Any] = {
                 "id": str(r.get("id") or "")[:64],
                 "product": str(r.get("product") or "")[:64],
                 "occasion": str(r.get("occasion") or "")[:80],
                 "enabled": bool(r.get("enabled", True)),
             }
-            for r in body.occasionRules[:40]
-            if isinstance(r, dict) and r.get("product") and r.get("occasion")
-        ]
+            cat = str(r.get("category") or "").strip()[:40]
+            if cat:
+                occ_entry["category"] = cat
+            clean_occ.append(occ_entry)
         preferences_repo.set_pref("occasion_rules_json", json.dumps(clean_occ, ensure_ascii=False), user_id=uid)
     if body.dishwashingTolerance is not None and body.dishwashingTolerance.strip() in ("low_effort", "balanced", "any"):
         preferences_repo.set_pref("dishwashing_tolerance", body.dishwashingTolerance.strip(), user_id=uid)
     if body.nutritionFocus is not None and body.nutritionFocus.strip() in ("balanced", "high_protein", "veggie_rich", "low_carb", "budget_comfort"):
         preferences_repo.set_pref("nutrition_focus", body.nutritionFocus.strip(), user_id=uid)
-    if body.morningHabit is not None and body.morningHabit.strip() in ("quick_sweet", "savory_eggs", "coffee_only", "flexible"):
+    if body.morningHabit is not None and body.morningHabit.strip() in (
+        "quick_sweet",
+        "savory_protein",
+        "porridge_oats",
+        "savory_eggs",
+        "coffee_only",
+        "flexible",
+    ):
         preferences_repo.set_pref("morning_habit", body.morningHabit.strip(), user_id=uid)
+    if body.convenienceMode is not None and body.convenienceMode.strip() in ("busy_only", "always", "off"):
+        preferences_repo.set_pref("convenience_mode", body.convenienceMode.strip(), user_id=uid)
     if body.strictBudgetEnforcement is not None:
         preferences_repo.set_pref("strict_budget_enforcement", "1" if body.strictBudgetEnforcement else "0", user_id=uid)
     if body.weeklyRepeatLimit is not None:
@@ -3775,8 +3826,19 @@ def api_preferences_patch(body: PreferencesPatchBody, user: dict[str, Any] = Dep
             preferences_repo.set_pref("meal_slots_json", encoded_slots, user_id=uid)
     if body.workSchedule is not None and isinstance(body.workSchedule, dict):
         encoded_ws = json.dumps(body.workSchedule, ensure_ascii=False)
-        if len(encoded_ws.encode("utf-8")) <= 16384:
+        if len(encoded_ws.encode("utf-8")) <= 32768:
             preferences_repo.set_pref("work_schedule_json", encoded_ws, user_id=uid)
+    if body.shoppingSchedule is not None:
+        clean_ss = sanitize_shopping_schedule(body.shoppingSchedule)
+        if clean_ss is not None:
+            encoded_ss = json.dumps(clean_ss, ensure_ascii=False)
+            if len(encoded_ss.encode("utf-8")) <= 8192:
+                preferences_repo.set_pref("shopping_schedule_json", encoded_ss, user_id=uid)
+    if body.favoriteDishes is not None:
+        clean_favs = sanitize_favorite_dishes(body.favoriteDishes)
+        encoded_favs = json.dumps(clean_favs, ensure_ascii=False)
+        if len(encoded_favs.encode("utf-8")) <= 65536:
+            preferences_repo.set_pref("favorite_dishes_json", encoded_favs, user_id=uid)
     if body.storePlaces is not None and isinstance(body.storePlaces, dict):
         encoded_sp = json.dumps(body.storePlaces, ensure_ascii=False)
         if len(encoded_sp.encode("utf-8")) <= 32768:

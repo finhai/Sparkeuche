@@ -714,14 +714,22 @@ export function estimatePlannedIngredientFreshness(
   } else if (
     isDryShelfStableFoodItem({ name: combined, amount: '', category: 'Trocken & Konserven' }) ||
     isSmallDoseCondiment(combined) ||
-    /\b(?:dose|dosen|passata|pesto|tomatenmark|kokosmilch|linsen|kichererbsen|bohnen|mais|nudeln|spaghetti|penne|fusilli|tagliatelle|rigatoni|udon|reisnudeln|basmati(?:reis)?|jasmin(?:reis)?|vollkornreis|\breis\b|haferflocken|mehl|grieß|couscous|quinoa|bulgur|hafermilch|haferdrink|sojamilch|mandelmilch|h-milch|sojasauce|sojasoße|teriyaki|currypaste|miso(?:paste)?|tahini|honig|sirup|marmelade|konfitüre|nutella|erdnussbutter|olivenöl|sesamöl|rapsöl|speiseöl|\böl\b|essig|gewürz|brühe|senf|mayo|mayonnaise|ketchup|thunfisch)\b/.test(
+    /\b(?:dose|dosen|passata|passierte\s*tomaten|tomatenpassata|dosentomaten|stückige\s*tomaten|gehackte\s*tomaten|geschälte\s*tomaten|pesto|tomatenmark|kokosmilch|linsen|kichererbsen|bohnen|mais|nudeln|spaghetti|penne|fusilli|tagliatelle|rigatoni|udon|reisnudeln|basmati(?:reis)?|jasmin(?:reis)?|vollkornreis|\breis\b|haferflocken|mehl|grieß|couscous|quinoa|bulgur|hafermilch|haferdrink|sojamilch|mandelmilch|h-milch|sojasauce|sojasoße|teriyaki|currypaste|miso(?:paste)?|tahini|honig|sirup|marmelade|konfitüre|nutella|erdnussbutter|olivenöl|sesamöl|rapsöl|speiseöl|\böl\b|essig|gewürz|brühe|senf|mayo|mayonnaise|ketchup|thunfisch)\b/.test(
       low
     )
   ) {
+    const wetOpenedDays =
+      /(?:passata|passierte\s*tomaten|tomatenpassata|dosentomaten|stückige\s*tomaten|gehackte\s*tomaten|geschälte\s*tomaten|kokosmilch)/.test(
+        low
+      )
+        ? 5
+        : /pesto/.test(low)
+          ? 14
+          : 30;
     result = {
       tier: 'pantry',
       shelfLifeDays: 180,
-      afterOpenDays: 30,
+      afterOpenDays: wetOpenedDays,
       label: 'Vorrat · haltbar',
       freezeable: false,
     };

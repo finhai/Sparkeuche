@@ -232,6 +232,8 @@ def add_shopping_item(
     image_url: str = "",
     priority: str = "",
     note: str = "",
+    planned_buy_date: str = "",
+    planned_buy_label: str = "",
     pantry_names: set[str] | None = None,
     db_path: str | Path | None = None,
 ) -> int | None:
@@ -243,21 +245,43 @@ def add_shopping_item(
         return None
     clean_priority = priority if priority in ("hoch", "normal", "niedrig") else ""
     clean_note = (note or "").strip()[:240]
+    raw_buy_date = (planned_buy_date or "").strip()[:10]
+    clean_buy_date = raw_buy_date if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_buy_date) else ""
+    clean_buy_label = (planned_buy_label or "").strip()[:48]
     uid = int(user_id)
     with get_connection(db_path) as conn:
         existing = conn.execute(
-            "SELECT id FROM shopping_list WHERE user_id = ? AND lower(base_item) = ? AND checked = 0 LIMIT 1",
+            "SELECT id, planned_buy_date, planned_buy_label, offer_product FROM shopping_list WHERE user_id = ? AND lower(base_item) = ? AND checked = 0 LIMIT 1",
             (uid, base),
         ).fetchone()
         if existing:
-            return int(existing["id"])
+            eid = int(existing["id"])
+            updates: list[str] = []
+            params: list[object] = []
+            if clean_buy_date and clean_buy_date != str(existing["planned_buy_date"] or ""):
+                updates.append("planned_buy_date = ?")
+                params.append(clean_buy_date)
+            if clean_buy_label and clean_buy_label != str(existing["planned_buy_label"] or ""):
+                updates.append("planned_buy_label = ?")
+                params.append(clean_buy_label)
+            if offer_product and not str(existing["offer_product"] or "").strip():
+                updates.append("offer_product = ?")
+                params.append(offer_product.strip()[:120])
+            if updates:
+                params.extend([eid, uid])
+                conn.execute(
+                    f"UPDATE shopping_list SET {', '.join(updates)} WHERE id = ? AND user_id = ?",
+                    params,
+                )
+            return eid
         cur = conn.execute(
             """
             INSERT INTO shopping_list (
                 user_id, item, base_item, store, category, offer_store,
-                offer_product, offer_price, image_url, priority, note, checked, created_at
+                offer_product, offer_price, image_url, priority, note,
+                planned_buy_date, planned_buy_label, checked, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, datetime('now', 'localtime'))
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, datetime('now', 'localtime'))
             """,
             (
                 uid,
@@ -271,6 +295,8 @@ def add_shopping_item(
                 image_url,
                 clean_priority,
                 clean_note,
+                clean_buy_date,
+                clean_buy_label,
             ),
         )
         return int(cur.lastrowid)

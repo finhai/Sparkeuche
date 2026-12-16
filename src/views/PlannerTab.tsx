@@ -715,11 +715,11 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
 
   const resolveShoppingRowBuyMeta = (item: ShoppingItem): { dateIso: string; label: string } | null => {
     if (item.plannedBuyDate) {
-      const label =
+      const rawLabel =
         item.plannedBuyLabel ||
         displayMealPlan.shoppingTrips?.find((t) => t.dateIso === item.plannedBuyDate)?.dayLabel ||
         `${item.plannedBuyDate.slice(8, 10)}.${item.plannedBuyDate.slice(5, 7)}.`;
-      return { dateIso: item.plannedBuyDate, label };
+      return { dateIso: item.plannedBuyDate, label: rawLabel.replace(/^Einkauf\s+/i, '').trim() };
     }
     const noteMatch = (item.note || '').match(/Einkauf\s+([A-Za-zÄÖÜäöüß]{2}\s+\d{2}\.\d{2}\.)/i);
     if (noteMatch) {
@@ -728,7 +728,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
       );
       return {
         dateIso: matchedTrip?.dateIso || noteMatch[1]!,
-        label: matchedTrip?.dayLabel || noteMatch[1]!,
+        label: (matchedTrip?.dayLabel || noteMatch[1]!).replace(/^Einkauf\s+/i, '').trim(),
       };
     }
     return null;
@@ -1814,10 +1814,10 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                             <span className="font-semibold text-[#F5EFF3] whitespace-nowrap">{shortDate}</span>
                             {dayTrip && (
                               <span
-                                className="rounded bg-[#C94B82]/20 border border-[#C94B82]/40 px-1 py-0.2 text-[9px] text-[#DE6B9C] font-semibold whitespace-nowrap"
+                                className="text-[10px] text-[#DE6B9C] font-semibold whitespace-nowrap"
                                 title={`Einkaufstag (${dayTrip.itemKeys.length} Art.)`}
                               >
-                                Einkauf · {dayTrip.itemKeys.length}
+                                Einkauf ({dayTrip.itemKeys.length})
                               </span>
                             )}
                             <span className="text-[#6EC494] whitespace-nowrap">
@@ -1855,14 +1855,18 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
               selectedTripFilter !== 'all' && shoppingTrips.some((t) => t.id === selectedTripFilter)
                 ? selectedTripFilter
                 : 'all';
-            const filteredPlannedItems =
-              activeTripFilter === 'all'
-                ? plannedItems
-                : plannedItems.filter((p) => p.plannedTripId === activeTripFilter);
             const activeTripMeta =
               activeTripFilter === 'all'
                 ? undefined
                 : shoppingTrips.find((t) => t.id === activeTripFilter);
+            const filteredPlannedItems =
+              activeTripFilter === 'all'
+                ? plannedItems
+                : plannedItems.filter(
+                    (p) =>
+                      p.plannedTripId === activeTripFilter ||
+                      (activeTripMeta && p.plannedBuyDate === activeTripMeta.dateIso)
+                  );
 
             const skippedKeys = displayMealPlan.skippedBuyKeys ?? [];
             const isItemFavorite = (name: string) =>
@@ -1913,7 +1917,8 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
               const qtyPrefix = qtyVal > 1 ? `${qtyVal}× · ` : '';
               const needPrefix = entry.totalNeededLabel ? `Bedarf ${entry.totalNeededLabel} · ` : '';
               const mealsNote = entry.usedInMeals.slice(0, 3).join(', ');
-              const buyTag = entry.plannedBuyLabel ? `Einkauf ${entry.plannedBuyLabel}` : '';
+              const cleanBuy = entry.plannedBuyLabel ? entry.plannedBuyLabel.replace(/^Einkauf\s+/i, '').trim() : '';
+              const buyTag = cleanBuy ? `Einkauf ${cleanBuy}` : '';
               const body = `${qtyPrefix}${needPrefix}${mealsNote}`.trim();
               if (buyTag && body) return `Wochenplan · ${buyTag} (${body})`;
               if (buyTag) return `Wochenplan · ${buyTag}`;
@@ -2029,6 +2034,35 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
               });
             };
 
+            const handleAddCustomTripDate = (newDateIso: string) => {
+              if (!onUpdateShoppingSchedule || !/^\d{4}-\d{2}-\d{2}$/.test(newDateIso)) return;
+              const baseDates =
+                (activeSchedule.customTripDates?.length ?? 0) > 0
+                  ? activeSchedule.customTripDates!
+                  : shoppingTrips.map((t) => t.dateIso);
+              const uniqueSorted = Array.from(new Set([...baseDates, newDateIso])).sort();
+              onUpdateShoppingSchedule({
+                ...activeSchedule,
+                mode: 'custom_days',
+                customTripDates: uniqueSorted,
+              });
+            };
+
+            const handleRemoveCustomTripDate = (dateIso: string) => {
+              if (!onUpdateShoppingSchedule) return;
+              const baseDates =
+                (activeSchedule.customTripDates?.length ?? 0) > 0
+                  ? activeSchedule.customTripDates!
+                  : shoppingTrips.map((t) => t.dateIso);
+              const nextDates = baseDates.filter((d) => d !== dateIso);
+              if (nextDates.length === 0) return;
+              onUpdateShoppingSchedule({
+                ...activeSchedule,
+                mode: 'custom_days',
+                customTripDates: nextDates,
+              });
+            };
+
             const planFirstIso = displayMealPlan.days[0]?.dateIso;
             const planLastIso = displayMealPlan.days[displayMealPlan.days.length - 1]?.dateIso;
             const minTripDate = planFirstIso ? addDaysIso(-2, new Date(`${planFirstIso}T12:00:00Z`)) : undefined;
@@ -2094,36 +2128,57 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                   </div>
 
                   {onUpdateShoppingSchedule && (
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                      <span className="text-[#A896A3] mr-1">Wunsch-Einkaufstage:</span>
-                      {(
-                        [
-                          ['1', 'Mo'],
-                          ['2', 'Di'],
-                          ['3', 'Mi'],
-                          ['4', 'Do'],
-                          ['5', 'Fr'],
-                          ['6', 'Sa'],
-                          ['7', 'So'],
-                        ] as const
-                      ).map(([wd, lbl]) => {
-                        const active = (activeSchedule.preferredWeekdays ?? []).includes(wd);
-                        return (
-                          <button
-                            key={wd}
-                            type="button"
-                            onClick={() => handleWeekdayToggle(wd)}
-                            aria-pressed={active}
-                            className={`h-6 w-7 rounded border font-medium cursor-pointer ${
-                              active
-                                ? 'bg-[#6D214F]/80 border-[#C94B82] text-[#F5EFF3]'
-                                : 'bg-[#18121B] border-[#F5EFF3]/10 text-[#A896A3] hover:text-[#F5EFF3]'
-                            }`}
-                          >
-                            {lbl}
-                          </button>
-                        );
-                      })}
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[#A896A3] mr-1">Wunsch-Einkaufstage:</span>
+                        {(
+                          [
+                            ['1', 'Mo'],
+                            ['2', 'Di'],
+                            ['3', 'Mi'],
+                            ['4', 'Do'],
+                            ['5', 'Fr'],
+                            ['6', 'Sa'],
+                            ['7', 'So'],
+                          ] as const
+                        ).map(([wd, lbl]) => {
+                          const active = (activeSchedule.preferredWeekdays ?? []).includes(wd);
+                          return (
+                            <button
+                              key={wd}
+                              type="button"
+                              onClick={() => handleWeekdayToggle(wd)}
+                              aria-pressed={active}
+                              className={`h-6 w-7 rounded border font-medium cursor-pointer ${
+                                active
+                                  ? 'bg-[#6D214F]/80 border-[#C94B82] text-[#F5EFF3]'
+                                  : 'bg-[#18121B] border-[#F5EFF3]/10 text-[#A896A3] hover:text-[#F5EFF3]'
+                              }`}
+                            >
+                              {lbl}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {planFirstIso && (
+                        <label className="inline-flex items-center gap-1.5 text-[#A896A3]">
+                          <span>+ Einkaufstag:</span>
+                          <input
+                            type="date"
+                            aria-label="Zusätzlichen Einkaufstag hinzufügen"
+                            defaultValue=""
+                            min={minTripDate}
+                            max={maxTripDate}
+                            onChange={(e) => {
+                              if (e.target.value) {
+                                handleAddCustomTripDate(e.target.value);
+                                e.target.value = '';
+                              }
+                            }}
+                            className="h-6 rounded bg-[#241B28] border border-[#F5EFF3]/15 px-1.5 text-[11px] text-[#F5EFF3]"
+                          />
+                        </label>
+                      )}
                     </div>
                   )}
 
@@ -2172,18 +2227,30 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                 </p>
                               )}
                               {onUpdateShoppingSchedule && (
-                                <label className="flex items-center gap-1.5 text-[11px] text-[#A896A3] pt-0.5">
-                                  <span>Verschieben:</span>
-                                  <input
-                                    type="date"
-                                    aria-label={`Einkaufsdatum für Einkauf ${tripIdx + 1} ändern`}
-                                    value={trip.dateIso}
-                                    min={minTripDate}
-                                    max={maxTripDate}
-                                    onChange={(e) => handleTripDateMove(trip.dateIso, e.target.value)}
-                                    className="h-6 rounded bg-[#241B28] border border-[#F5EFF3]/15 px-1.5 text-[11px] text-[#F5EFF3]"
-                                  />
-                                </label>
+                                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                                  <label className="flex items-center gap-1.5 text-[11px] text-[#A896A3]">
+                                    <span>Verschieben:</span>
+                                    <input
+                                      type="date"
+                                      aria-label={`Einkaufsdatum für Einkauf ${tripIdx + 1} ändern`}
+                                      value={trip.dateIso}
+                                      min={minTripDate}
+                                      max={maxTripDate}
+                                      onChange={(e) => handleTripDateMove(trip.dateIso, e.target.value)}
+                                      className="h-6 rounded bg-[#241B28] border border-[#F5EFF3]/15 px-1.5 text-[11px] text-[#F5EFF3]"
+                                    />
+                                  </label>
+                                  {shoppingTrips.length > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveCustomTripDate(trip.dateIso)}
+                                      title="Diesen Einkaufstag entfernen und Artikel auf verbleibende Tage legen"
+                                      className="text-[11px] text-[#A896A3] hover:text-[#E66A6A] cursor-pointer whitespace-nowrap"
+                                    >
+                                      Entfernen
+                                    </button>
+                                  )}
+                                </div>
                               )}
                               {trip.freshnessWarning && (
                                 <p className="text-[11px] text-[#E4B45C] flex items-start gap-1 pt-0.5">
@@ -2419,7 +2486,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                 )}
                                 {entry.plannedBuyLabel && (
                                   <span className="text-[11px] text-[#90C2F0] font-medium">
-                                    · Kaufen: {entry.plannedBuyLabel}
+                                    · Kaufen: {entry.plannedBuyLabel.replace(/^Einkauf\s+/i, '')}
                                   </span>
                                 )}
                                 {entry.freshnessLabel && (

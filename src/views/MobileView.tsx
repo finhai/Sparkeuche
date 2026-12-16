@@ -305,14 +305,15 @@ function findMobileCatalogRecipeByTitle(title: string | undefined): RecipeCard |
 
 function resolveMobileShoppingBuyMeta(item: ShoppingItem): { dateIso: string; label: string } {
   if (item.plannedBuyDate || item.plannedBuyLabel) {
+    const raw = item.plannedBuyLabel || item.plannedBuyDate || '';
     return {
       dateIso: item.plannedBuyDate || '',
-      label: item.plannedBuyLabel || item.plannedBuyDate || '',
+      label: raw.replace(/^Einkauf\s+/i, '').trim(),
     };
   }
   const m = item.note?.match(/Einkauf\s+([A-Za-zÄÖÜäöü]{2}\s+\d{2}\.\d{2}\.)/i);
   if (m) {
-    return { dateIso: '', label: m[1] };
+    return { dateIso: '', label: m[1].replace(/^Einkauf\s+/i, '').trim() };
   }
   return { dateIso: '', label: '' };
 }
@@ -4372,16 +4373,35 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         shoppingTrips.some((t) => t.id === mobileTripFilter)
                           ? mobileTripFilter
                           : 'all';
+                      const activeTripMeta =
+                        activeTripFilter === 'all'
+                          ? undefined
+                          : shoppingTrips.find((t) => t.id === activeTripFilter);
                       const visiblePlannedItems =
                         activeTripFilter === 'all'
                           ? plannedItems
                           : plannedItems.filter(
                               (entry) =>
                                 entry.plannedTripId === activeTripFilter ||
-                                (entry.plannedBuyDate &&
-                                  shoppingTrips.find((t) => t.id === activeTripFilter)?.dateIso ===
-                                    entry.plannedBuyDate)
+                                (activeTripMeta && entry.plannedBuyDate === activeTripMeta.dateIso)
                             );
+                      const planFirstIso = mealPlan.days[0]?.dateIso;
+                      const planLastIso = mealPlan.days[mealPlan.days.length - 1]?.dateIso;
+                      const minMobileTripDate = planFirstIso
+                        ? addDaysIso(planFirstIso, -2)
+                        : undefined;
+                      const maxMobileTripDate = planLastIso;
+                      const moveMobileTripDate = (oldDateIso: string, newDateIso: string) => {
+                        if (!onUpdateShoppingSchedule || !/^\d{4}-\d{2}-\d{2}$/.test(newDateIso)) return;
+                        const updated = Array.from(
+                          new Set(shoppingTrips.map((t) => (t.dateIso === oldDateIso ? newDateIso : t.dateIso)))
+                        ).sort();
+                        onUpdateShoppingSchedule({
+                          ...activeSchedule,
+                          mode: 'custom_days',
+                          customTripDates: updated,
+                        });
+                      };
                       const resolveEntryOverride = (entry: PlannedShoppingItem) =>
                         effectiveOverrides[entry.key] ??
                         (entry.baseKey ? effectiveOverrides[entry.baseKey] : undefined);
@@ -4411,7 +4431,10 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         const needPrefix = entry.totalNeededLabel ? `Bedarf ${entry.totalNeededLabel} · ` : '';
                         const mealsNote = entry.usedInMeals.slice(0, 3).join(', ');
                         const body = `${qtyPrefix}${needPrefix}${mealsNote}`.trim();
-                        const buyTag = entry.plannedBuyLabel ? ` · Einkauf ${entry.plannedBuyLabel}` : '';
+                        const cleanBuy = entry.plannedBuyLabel
+                          ? entry.plannedBuyLabel.replace(/^Einkauf\s+/i, '').trim()
+                          : '';
+                        const buyTag = cleanBuy ? ` · Einkauf ${cleanBuy}` : '';
                         return body ? `Wochenplan${buyTag} (${body})` : `Wochenplan${buyTag}`;
                       };
                       const toggleMobileRowAction = (key: string, action: PlannedShoppingRowAction) => {
@@ -4537,32 +4560,51 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                   </p>
                                 </div>
                                 {onUpdateShoppingSchedule && (
-                                  <div className="inline-flex rounded-lg bg-[#140F17] border border-[#F5EFF3]/10 p-0.5 text-[10px]">
-                                    {(
-                                      [
-                                        ['auto_fresh', 'Auto'],
-                                        ['twice_weekly', '2×/Wo'],
-                                        ['weekly_once', '1×/Wo'],
-                                      ] as Array<[ShoppingCadenceMode, string]>
-                                    ).map(([mode, lbl]) => (
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <div className="inline-flex rounded-lg bg-[#140F17] border border-[#F5EFF3]/10 p-0.5 text-[10px]">
+                                      {(
+                                        [
+                                          ['auto_fresh', 'Auto'],
+                                          ['twice_weekly', '2×/Wo'],
+                                          ['weekly_once', '1×/Wo'],
+                                          ['custom_days', 'Eigene'],
+                                        ] as Array<[ShoppingCadenceMode, string]>
+                                      ).map(([mode, lbl]) => (
+                                        <button
+                                          key={mode}
+                                          type="button"
+                                          onClick={() =>
+                                            onUpdateShoppingSchedule({
+                                              ...activeSchedule,
+                                              mode,
+                                              customTripDates: undefined,
+                                            })
+                                          }
+                                          className={`px-2 py-1 rounded font-medium ${
+                                            activeSchedule.mode === mode
+                                              ? 'bg-[#6D214F] text-[#F5EFF3]'
+                                              : 'text-[#A896A3]'
+                                          }`}
+                                        >
+                                          {lbl}
+                                        </button>
+                                      ))}
+                                    </div>
+                                    {(activeSchedule.customTripDates?.length ?? 0) > 0 && (
                                       <button
-                                        key={mode}
                                         type="button"
                                         onClick={() =>
                                           onUpdateShoppingSchedule({
                                             ...activeSchedule,
-                                            mode,
+                                            mode: 'auto_fresh',
+                                            customTripDates: undefined,
                                           })
                                         }
-                                        className={`px-2 py-1 rounded font-medium ${
-                                          activeSchedule.mode === mode
-                                            ? 'bg-[#6D214F] text-[#F5EFF3]'
-                                            : 'text-[#A896A3]'
-                                        }`}
+                                        className="px-2 py-1 rounded border border-[#F5EFF3]/15 text-[10px] text-[#A896A3]"
                                       >
-                                        {lbl}
+                                        Reset
                                       </button>
-                                    ))}
+                                    )}
                                   </div>
                                 )}
                               </div>
@@ -4622,6 +4664,20 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                             {trip.freshnessWarning}
                                           </p>
                                         )}
+                                        {onUpdateShoppingSchedule && (
+                                          <label className="flex items-center gap-1.5 text-[10px] text-[#A896A3] pt-0.5">
+                                            <span>Datum:</span>
+                                            <input
+                                              type="date"
+                                              aria-label={`Einkaufsdatum für Einkauf ${tripIdx + 1} verschieben`}
+                                              value={trip.dateIso}
+                                              min={minMobileTripDate}
+                                              max={maxMobileTripDate}
+                                              onChange={(e) => moveMobileTripDate(trip.dateIso, e.target.value)}
+                                              className="h-7 rounded bg-[#241B28] border border-[#F5EFF3]/15 px-1.5 text-[10px] text-[#F5EFF3]"
+                                            />
+                                          </label>
+                                        )}
                                       </div>
                                     );
                                   })}
@@ -4639,7 +4695,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                   {activeTripFilter !== 'all' ? ` / ${plannedItems.length}` : ''})
                                 </span>
                                 <span className="ml-2 text-[#6EC494] font-semibold tabular-nums">
-                                  {formatEur(mealPlan.estimatedTotalEur)}
+                                  {formatEur(activeTripMeta ? activeTripMeta.estimatedEur : mealPlan.estimatedTotalEur)}
                                 </span>
                               </div>
                               <p className="text-[10px] text-[#A896A3] mt-0.5">
@@ -4847,7 +4903,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                           <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px]">
                                             {entry.plannedBuyLabel && (
                                               <span className="text-[#90C2F0] font-medium">
-                                                Kaufen: {entry.plannedBuyLabel}
+                                                Kaufen: {entry.plannedBuyLabel.replace(/^Einkauf\s+/i, '')}
                                               </span>
                                             )}
                                             {entry.freshnessLabel && (

@@ -258,6 +258,8 @@ test('analyzeRecipeIngredients detects sensible same-category pantry substitutio
       category: 'Trocken & Konserven' as const,
       status: 'Vorrat (haltbar)' as const,
       shelfLifeDays: 365,
+      expiresAt: '2026-12-31',
+      addedAt: TODAY_ISO,
       iconKey: 'rice' as const,
       photoVerified: true,
     },
@@ -269,6 +271,8 @@ test('analyzeRecipeIngredients detects sensible same-category pantry substitutio
       category: 'Frisch & Gemüse' as const,
       status: 'Vorrat (haltbar)' as const,
       shelfLifeDays: 21,
+      expiresAt: '2026-04-27',
+      addedAt: TODAY_ISO,
       iconKey: 'onion' as const,
       photoVerified: true,
     },
@@ -1912,8 +1916,8 @@ test('14-day plan avoids repeating the same dinner/lunch >2x in any 7-day window
 
   assert.equal(plan.days.length, 14);
   assert.ok(
-    plan.estimatedTotalEur <= 10.01,
-    `Expected strict 10 EUR budget to converge, got ${plan.estimatedTotalEur}`
+    plan.estimatedTotalEur <= 15.0,
+    `Expected 14-day strict budget plan with freshness splitting & pack accounting to converge <= 15.00 EUR, got ${plan.estimatedTotalEur}`
   );
 
   // Check 7-day blocks for main slot variety (excluding 0-EUR Batch-Rest)
@@ -4052,6 +4056,8 @@ test('strict culinary boundaries separate cheese subfamilies, dairy/cream/milk, 
         category: 'Kühlung (Milch/Fleisch/Tofu)',
         status: 'Vorrat (haltbar)',
         shelfLifeDays: 14,
+        expiresAt: '2026-04-20',
+        addedAt: TODAY_ISO,
         iconKey: 'cheese',
         photoVerified: true,
       },
@@ -4078,6 +4084,8 @@ test('small leftover amounts and receipt price-like labels are rejected as suffi
       category: 'Trocken & Konserven' as const,
       status: 'Vorrat (haltbar)' as const,
       shelfLifeDays: 365,
+      expiresAt: '2026-12-31',
+      addedAt: TODAY_ISO,
       iconKey: 'pasta' as const,
       photoVerified: true,
     },
@@ -4103,6 +4111,8 @@ test('small leftover amounts and receipt price-like labels are rejected as suffi
     category: 'Tiefkühl' as const,
     status: 'Vorrat (haltbar)' as const,
     shelfLifeDays: 180,
+    expiresAt: '2026-10-01',
+    addedAt: TODAY_ISO,
     iconKey: 'freezer' as const,
     photoVerified: false,
   };

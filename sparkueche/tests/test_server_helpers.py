@@ -1255,3 +1255,112 @@ def test_planner_engine_ingredient_matching_and_plan_metadata_serialization() ->
     assert meta_plan["mustIncludePantryIds"] == ["p-spinach"]
     assert meta_plan["offerOverrides"]["linsen"]["store"] == "Penny"
 
+
+def test_migration_shopping_trips_and_sanitizers(tmp_path) -> None:
+    import sqlite3
+    from pathlib import Path
+
+    from db import offers_repo
+    from db.connection import init_db
+    from server_helpers import (
+        sanitize_favorite_dishes,
+        sanitize_shopping_schedule,
+        serialize_shopping_row,
+    )
+
+    sched = sanitize_shopping_schedule(
+        {
+            "mode": "twice_weekly",
+            "preferredWeekdays": ["2", "5", "9", "2"],
+            "customTripDates": ["2026-12-18", "invalid", "2026-12-15"],
+        }
+    )
+    assert sched == {
+        "mode": "twice_weekly",
+        "preferredWeekdays": ["2", "5"],
+        "customTripDates": ["2026-12-15", "2026-12-18"],
+    }
+
+    favs = sanitize_favorite_dishes(
+        [
+            {
+                "id": "fav-1",
+                "title": "TK-Pizza Margherita",
+                "isQuickOrFrozen": True,
+                "prepMinutes": 15,
+                "preferredSlotType": "dinner",
+                "ingredients": [{"name": "Rucola", "amount": "30 g"}],
+            },
+            {"title": ""},
+        ]
+    )
+    assert len(favs) == 1
+    assert favs[0]["isQuickOrFrozen"] is True
+    assert favs[0]["preferredSlotType"] == "dinner"
+    assert favs[0]["ingredients"] == [{"name": "Rucola", "amount": "30 g"}]
+
+    plan_with_trips = serialize_meal_plan_row(
+        {
+            "structured": {
+                "weekKey": "2026-W51",
+                "shoppingSchedule": {"mode": "auto_fresh", "preferredWeekdays": ["1", "4"]},
+                "shoppingTrips": [{"id": "trip-1", "tripIndex": 1, "dateIso": "2026-12-14", "label": "Einkauf 1"}],
+                "days": [{"day": "Montag", "dateIso": "2026-12-14", "mealTitle": "Pasta", "slots": []}],
+            }
+        },
+        week_key="2026-W51",
+        today=date(2026, 12, 14),
+    )
+    assert plan_with_trips["shoppingSchedule"] == {"mode": "auto_fresh", "preferredWeekdays": ["1", "4"]}
+    assert plan_with_trips["shoppingTrips"][0]["id"] == "trip-1"
+
+    legacy_db = Path(tmp_path) / "legacy.db"
+    conn = sqlite3.connect(legacy_db)
+    conn.execute(
+        """
+        CREATE TABLE shopping_list (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL DEFAULT 1,
+            item TEXT NOT NULL,
+            base_item TEXT NOT NULL DEFAULT '',
+            store TEXT NOT NULL DEFAULT 'Beliebig',
+            category TEXT NOT NULL DEFAULT 'Trocken & Konserven',
+            offer_store TEXT NOT NULL DEFAULT '',
+            offer_product TEXT NOT NULL DEFAULT '',
+            offer_price REAL NOT NULL DEFAULT 0.0,
+            priority TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            image_url TEXT NOT NULL DEFAULT '',
+            checked INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO shopping_list (user_id, item, store, created_at) VALUES (1, 'Alte Hafermilch', 'Rewe', '2026-12-10')"
+    )
+    conn.commit()
+    conn.close()
+
+    init_db(db_path=legacy_db)
+    offers_repo.add_shopping_item(
+        "Frischer Babyspinat",
+        db_path=legacy_db,
+        user_id=1,
+        store="Aldi Süd",
+        category="Obst & Gemüse",
+        offer_store="Aldi Süd",
+        offer_product="Bio Babyspinat 125g",
+        offer_price=1.29,
+        planned_buy_date="2026-12-17",
+        planned_buy_label="Einkauf 2 · Do 17.12.",
+    )
+    rows = offers_repo.list_shopping_list(db_path=legacy_db, user_id=1)
+    serialized = [serialize_shopping_row(r) for r in rows]
+    by_item = {row["item"]: row for row in serialized}
+    assert "Alte Hafermilch" in by_item
+    spinat = by_item["Frischer Babyspinat"]
+    assert spinat["offerProduct"] == "Bio Babyspinat 125g"
+    assert spinat["plannedBuyDate"] == "2026-12-17"
+    assert spinat["plannedBuyLabel"] == "Einkauf 2 · Do 17.12."
+

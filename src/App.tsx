@@ -586,9 +586,9 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
         ? incoming.preferences.mealSlots
         : (base.preferences.mealSlots ?? DEFAULT_MEAL_SLOTS.map((s) => ({ ...s }))),
     workSchedule: (() => {
-      const rawDisabled =
-        incoming.preferences?.workSchedule?.weekdayDisabledSlots ??
-        base.preferences.workSchedule?.weekdayDisabledSlots;
+      const incomingWs = incoming.preferences?.workSchedule;
+      const baseWs = base.preferences.workSchedule;
+      const rawDisabled = incomingWs?.weekdayDisabledSlots ?? baseWs?.weekdayDisabledSlots;
       const clonedDisabled = rawDisabled
         ? Object.fromEntries(
             Object.entries(rawDisabled)
@@ -596,21 +596,75 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
               .map(([k, ids]) => [k, [...ids]])
           )
         : undefined;
+      const rawDateTypes = incomingWs?.dateScheduleTypes ?? baseWs?.dateScheduleTypes;
+      const clonedDateTypes =
+        rawDateTypes && Object.keys(rawDateTypes).length > 0 ? { ...rawDateTypes } : undefined;
+      const rawDateDisabled = incomingWs?.dateDisabledSlots ?? baseWs?.dateDisabledSlots;
+      const clonedDateDisabled = rawDateDisabled
+        ? Object.fromEntries(
+            Object.entries(rawDateDisabled)
+              .filter(([, ids]) => Array.isArray(ids))
+              .map(([k, ids]) => [k, [...ids]])
+          )
+        : undefined;
+      const rawDateAway = incomingWs?.dateAwayModes ?? baseWs?.dateAwayModes;
+      const clonedDateAway =
+        rawDateAway && Object.keys(rawDateAway).length > 0 ? { ...rawDateAway } : undefined;
+      const rawDateServings = incomingWs?.dateServings ?? baseWs?.dateServings;
+      const clonedDateServings =
+        rawDateServings && Object.keys(rawDateServings).length > 0 ? { ...rawDateServings } : undefined;
       return {
-        preset:
-          incoming.preferences?.workSchedule?.preset ??
-          base.preferences.workSchedule?.preset ??
-          DEFAULT_WORK_SCHEDULE.preset,
+        preset: incomingWs?.preset ?? baseWs?.preset ?? DEFAULT_WORK_SCHEDULE.preset,
         weekdayTypes: {
           ...DEFAULT_WORK_SCHEDULE.weekdayTypes,
-          ...(base.preferences.workSchedule?.weekdayTypes ?? {}),
-          ...(incoming.preferences?.workSchedule?.weekdayTypes ?? {}),
+          ...(baseWs?.weekdayTypes ?? {}),
+          ...(incomingWs?.weekdayTypes ?? {}),
         },
         ...(clonedDisabled && Object.keys(clonedDisabled).length > 0
           ? { weekdayDisabledSlots: clonedDisabled }
           : {}),
+        ...(clonedDateTypes ? { dateScheduleTypes: clonedDateTypes } : {}),
+        ...(clonedDateDisabled && Object.keys(clonedDateDisabled).length > 0
+          ? { dateDisabledSlots: clonedDateDisabled }
+          : {}),
+        ...(clonedDateAway ? { dateAwayModes: clonedDateAway } : {}),
+        ...(clonedDateServings ? { dateServings: clonedDateServings } : {}),
       };
     })(),
+    ...(incoming.preferences?.shoppingSchedule || base.preferences.shoppingSchedule
+      ? {
+          shoppingSchedule: {
+            mode:
+              incoming.preferences?.shoppingSchedule?.mode ??
+              base.preferences.shoppingSchedule?.mode ??
+              'auto_fresh',
+            ...(Array.isArray(
+              incoming.preferences?.shoppingSchedule?.preferredWeekdays ??
+                base.preferences.shoppingSchedule?.preferredWeekdays
+            )
+              ? {
+                  preferredWeekdays: [
+                    ...(incoming.preferences?.shoppingSchedule?.preferredWeekdays ??
+                      base.preferences.shoppingSchedule?.preferredWeekdays ??
+                      []),
+                  ],
+                }
+              : {}),
+            ...(Array.isArray(
+              incoming.preferences?.shoppingSchedule?.customTripDates ??
+                base.preferences.shoppingSchedule?.customTripDates
+            )
+              ? {
+                  customTripDates: [
+                    ...(incoming.preferences?.shoppingSchedule?.customTripDates ??
+                      base.preferences.shoppingSchedule?.customTripDates ??
+                      []),
+                  ],
+                }
+              : {}),
+          },
+        }
+      : {}),
     storePlaces: {
       ...buildDefaultStorePlaces(mergedStores),
       ...(base.preferences.storePlaces ?? {}),
@@ -983,7 +1037,10 @@ export default function App() {
               priority: mutation.payload.priority,
               note: mutation.payload.note,
               offerStore: mutation.payload.offerStore,
+              offerProduct: mutation.payload.offerProduct,
               offerPrice: mutation.payload.offerPrice,
+              plannedBuyDate: mutation.payload.plannedBuyDate,
+              plannedBuyLabel: mutation.payload.plannedBuyLabel,
             });
             break;
           case 'clear_checked_shopping':

@@ -124,9 +124,9 @@ echo "Frontend gebaut ($(find "${REPO_ROOT}/sparkueche/frontend_dist" -type f | 
 RSYNC_EXCLUDES=(
   --exclude='.git/'
   --exclude='.git'
+  --include='.env.example'
   --exclude='.env'
   --exclude='.env.*'
-  --exclude='!.env.example'
   --exclude='.venv/'
   --exclude='__pycache__/'
   --exclude='.pytest_cache/'

@@ -334,3 +334,91 @@ def test_calendar_ics_feed_and_rate_limit(phase5_client, monkeypatch: pytest.Mon
     limited_feed = client.get(feed_path)
     assert limited_feed.status_code == 429
     assert int(limited_feed.headers.get("Retry-After", "0")) >= 1
+
+
+def test_migration_roundtrip_preferences_shopping_and_meal_plan(phase5_client) -> None:
+    client, _, _, _, _ = phase5_client
+    hdr = {"X-Requested-With": "SparKueche"}
+    setup = client.post(
+        "/api/auth/setup",
+        json={"username": "alice", "password": "AlicePasswort123!", "displayName": "Alice"},
+        headers=hdr,
+    )
+    assert setup.status_code in (200, 201)
+
+    pref_res = client.patch(
+        "/api/preferences",
+        json={
+            "morningHabit": "savory_protein",
+            "convenienceMode": "busy_only",
+            "shoppingSchedule": {"mode": "twice_weekly", "preferredWeekdays": ["1", "4"]},
+            "favoriteDishes": [
+                {
+                    "id": "fav-tk-1",
+                    "title": "TK-Gemüsepfanne",
+                    "isQuickOrFrozen": True,
+                    "prepMinutes": 12,
+                    "preferredSlotType": "dinner",
+                }
+            ],
+            "occasionRules": [
+                {
+                    "id": "occ-1",
+                    "product": "Espresso",
+                    "occasion": "morgens",
+                    "category": "Kaffee & Frühstück",
+                    "enabled": True,
+                }
+            ],
+        },
+        headers=hdr,
+    )
+    assert pref_res.status_code == 200
+
+    shop_res = client.post(
+        "/api/shopping",
+        json={
+            "item": "Frischer Spinat",
+            "store": "Aldi Süd",
+            "category": "Obst & Gemüse",
+            "offerStore": "Aldi Süd",
+            "offerProduct": "Bio Babyspinat 125g",
+            "offerPrice": 1.29,
+            "plannedBuyDate": "2026-12-17",
+            "plannedBuyLabel": "Einkauf 2 · Do 17.12.",
+        },
+        headers=hdr,
+    )
+    assert shop_res.status_code == 200
+
+    plan_res = client.put(
+        "/api/meal-plan",
+        json={
+            "weekKey": "2026-W51",
+            "weekSummary": "14-Tage-Plan",
+            "shoppingSchedule": {"mode": "twice_weekly", "preferredWeekdays": ["1", "4"]},
+            "shoppingTrips": [{"id": "trip-1", "tripIndex": 1, "dateIso": "2026-12-14", "label": "Einkauf 1"}],
+            "days": [{"day": "Montag", "dateIso": "2026-12-14", "mealTitle": "Spinat-Pasta", "slots": []}],
+        },
+        headers=hdr,
+    )
+    assert plan_res.status_code == 200
+
+    state_res = client.get("/api/state")
+    assert state_res.status_code == 200
+    state = state_res.json()
+    prefs = state["preferences"]
+    assert prefs["morningHabit"] == "savory_protein"
+    assert prefs["convenienceMode"] == "busy_only"
+    assert prefs["shoppingSchedule"] == {"mode": "twice_weekly", "preferredWeekdays": ["1", "4"]}
+    assert prefs["favoriteDishes"][0]["title"] == "TK-Gemüsepfanne"
+    assert prefs["occasionRules"][0]["category"] == "Kaffee & Frühstück"
+
+    spinat = next(it for it in state["shoppingList"] if it["item"] == "Frischer Spinat")
+    assert spinat["offerProduct"] == "Bio Babyspinat 125g"
+    assert spinat["plannedBuyDate"] == "2026-12-17"
+    assert spinat["plannedBuyLabel"] == "Einkauf 2 · Do 17.12."
+
+    assert state["mealPlan"]["shoppingTrips"][0]["id"] == "trip-1"
+    assert state["mealPlan"]["shoppingSchedule"] == {"mode": "twice_weekly", "preferredWeekdays": ["1", "4"]}
+

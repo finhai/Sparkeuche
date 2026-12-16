@@ -274,6 +274,8 @@ CREATE TABLE IF NOT EXISTS shopping_list (
     image_url TEXT NOT NULL DEFAULT '',
     priority TEXT NOT NULL DEFAULT '',
     note TEXT NOT NULL DEFAULT '',
+    planned_buy_date TEXT NOT NULL DEFAULT '',
+    planned_buy_label TEXT NOT NULL DEFAULT '',
     checked INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
@@ -611,6 +613,8 @@ def _migrate_legacy_tables(conn: sqlite3.Connection) -> None:
         ("offers", "week_key", "TEXT NOT NULL DEFAULT ''"),
         ("shopping_list", "priority", "TEXT NOT NULL DEFAULT ''"),
         ("shopping_list", "note", "TEXT NOT NULL DEFAULT ''"),
+        ("shopping_list", "planned_buy_date", "TEXT NOT NULL DEFAULT ''"),
+        ("shopping_list", "planned_buy_label", "TEXT NOT NULL DEFAULT ''"),
         ("inventory", "barcode", "TEXT NOT NULL DEFAULT ''"),
         ("calendar_days", "day_schedule_type", "TEXT NOT NULL DEFAULT ''"),
         ("calendar_days", "disabled_slots_json", "TEXT NOT NULL DEFAULT ''"),

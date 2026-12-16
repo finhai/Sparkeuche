@@ -357,6 +357,91 @@ def sanitize_string_list(raw: Any, *, max_items: int = 40, max_len: int = 48) ->
     return out
 
 
+_SHOPPING_CADENCE_MODES: frozenset[str] = frozenset({"auto_fresh", "twice_weekly", "weekly_once", "custom_days"})
+_DATE_ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_WEEKDAY_NUMS: frozenset[str] = frozenset({"1", "2", "3", "4", "5", "6", "7"})
+_FAV_SLOT_TYPES: frozenset[str] = frozenset({"breakfast", "lunch", "dinner", "snack", "custom"})
+
+
+def sanitize_shopping_schedule(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    mode = str(raw.get("mode") or "auto_fresh").strip()
+    if mode not in _SHOPPING_CADENCE_MODES:
+        mode = "auto_fresh"
+    out: dict[str, Any] = {"mode": mode}
+    raw_weekdays = raw.get("preferredWeekdays")
+    if isinstance(raw_weekdays, list):
+        weekdays: list[str] = []
+        seen_wd: set[str] = set()
+        for entry in raw_weekdays[:7]:
+            val = str(entry or "").strip()
+            if val in _WEEKDAY_NUMS and val not in seen_wd:
+                seen_wd.add(val)
+                weekdays.append(val)
+        if weekdays:
+            out["preferredWeekdays"] = weekdays
+    raw_dates = raw.get("customTripDates")
+    if isinstance(raw_dates, list):
+        dates: list[str] = []
+        seen_dt: set[str] = set()
+        for entry in raw_dates[:14]:
+            val = str(entry or "").strip()[:10]
+            if _DATE_ISO_RE.match(val) and val not in seen_dt:
+                seen_dt.add(val)
+                dates.append(val)
+        if dates:
+            out["customTripDates"] = sorted(dates)
+    return out
+
+
+def sanitize_favorite_dishes(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for idx, entry in enumerate(raw[:60]):
+        if not isinstance(entry, dict):
+            continue
+        title = str(entry.get("title") or "").strip()[:120]
+        if not title:
+            continue
+        dish_id = str(entry.get("id") or f"fav-{idx + 1}").strip()[:64] or f"fav-{idx + 1}"
+        if dish_id in seen_ids:
+            dish_id = f"{dish_id[:56]}-{idx + 1}"
+        seen_ids.add(dish_id)
+        item: dict[str, Any] = {"id": dish_id, "title": title}
+        if "isQuickOrFrozen" in entry and entry.get("isQuickOrFrozen") is not None:
+            item["isQuickOrFrozen"] = bool(entry.get("isQuickOrFrozen"))
+        if entry.get("prepMinutes") is not None:
+            try:
+                mins = max(1, min(360, int(entry["prepMinutes"])))
+                item["prepMinutes"] = mins
+            except (TypeError, ValueError):
+                pass
+        slot_type = str(entry.get("preferredSlotType") or "").strip()
+        if slot_type in _FAV_SLOT_TYPES:
+            item["preferredSlotType"] = slot_type
+        raw_ings = entry.get("ingredients")
+        if isinstance(raw_ings, list):
+            ings: list[dict[str, str]] = []
+            for ing in raw_ings[:30]:
+                if not isinstance(ing, dict):
+                    continue
+                name = str(ing.get("name") or "").strip()[:80]
+                if not name:
+                    continue
+                ing_obj: dict[str, str] = {"name": name}
+                amt = str(ing.get("amount") or "").strip()[:48]
+                if amt:
+                    ing_obj["amount"] = amt
+                ings.append(ing_obj)
+            if ings:
+                item["ingredients"] = ings
+        out.append(item)
+    return out
+
+
 def sanitize_item_stock(raw: Any) -> dict[str, Any] | None:
     """Validiert und begrenzt das strukturierte Mehrfachpackungs-/Anbruch-Objekt."""
     if not isinstance(raw, dict):
@@ -678,6 +763,9 @@ def serialize_shopping_row(
     offer_store = str(row.get("offer_store") or "").strip()
     if offer_store:
         item["offerStore"] = offer_store
+    offer_product = str(row.get("offer_product") or "").strip()
+    if offer_product:
+        item["offerProduct"] = offer_product
     offer_price = float(row.get("offer_price") or 0.0)
     if offer_price > 0:
         item["offerPrice"] = round(offer_price, 2)
@@ -687,6 +775,12 @@ def serialize_shopping_row(
     note = str(row.get("note") or "").strip()
     if note:
         item["note"] = note
+    planned_buy_date = str(row.get("planned_buy_date") or "").strip()[:10]
+    if _DATE_ISO_RE.match(planned_buy_date):
+        item["plannedBuyDate"] = planned_buy_date
+    planned_buy_label = str(row.get("planned_buy_label") or "").strip()[:48]
+    if planned_buy_label:
+        item["plannedBuyLabel"] = planned_buy_label
     return item
 
 
@@ -982,6 +1076,8 @@ def serialize_meal_plan_row(row: dict[str, Any] | None, *, week_key: str, today:
     }
     for opt_key in (
         "plannedShoppingList",
+        "shoppingTrips",
+        "shoppingSchedule",
         "planDaysCount",
         "planBudgetEur",
         "slotConfigs",
@@ -1005,7 +1101,12 @@ def serialize_meal_plan_row(row: dict[str, Any] | None, *, week_key: str, today:
         "offerOverrides",
     ):
         if opt_key in structured and structured[opt_key] is not None:
-            out[opt_key] = structured[opt_key]
+            if opt_key == "shoppingSchedule":
+                clean_sched = sanitize_shopping_schedule(structured[opt_key])
+                if clean_sched is not None:
+                    out["shoppingSchedule"] = clean_sched
+            else:
+                out[opt_key] = structured[opt_key]
     return out
 
 
