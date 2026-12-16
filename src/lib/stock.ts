@@ -4,6 +4,7 @@ import {
   extractFillTag,
   getPackagingLabel,
   normalizeAmountWithFillTag,
+  sanitizeAmountLabel,
   statusFromExpiry,
 } from './domain';
 import type {
@@ -1561,11 +1562,13 @@ export function computeStockMetrics(item: InventoryItem): StockMetrics {
   } else if (openCount > 1) {
     compactLabel = `${openCount} offen (${openSummaryLabel})`;
   } else if (sealedCount > 0) {
-    compactLabel = packLabel ? `${sealedCount} × ${packLabel}` : item.amount ? `${sealedCount} × ${item.amount}` : `${sealedCount} Stk.`;
+    const cleanAmt = item.amount ? sanitizeAmountLabel(item.amount, item.name) : '';
+    compactLabel = packLabel ? `${sealedCount} × ${packLabel}` : cleanAmt ? `${sealedCount} × ${cleanAmt}` : `${sealedCount} Stk.`;
   } else if (stock.looseAmount && stock.looseUnit) {
     compactLabel = `${formatUnitValue(stock.looseAmount, stock.looseUnit)} lose`;
   } else {
-    compactLabel = item.amount ? `${item.quantity} × ${item.amount}` : `${item.quantity} Stk.`;
+    const cleanAmt = item.amount ? sanitizeAmountLabel(item.amount, item.name) : '';
+    compactLabel = cleanAmt ? `${item.quantity} × ${cleanAmt}` : `${item.quantity} Stk.`;
   }
 
   if (stock.looseAmount && stock.looseUnit && totalUnits > 0) {

@@ -90,6 +90,7 @@ import {
   generatePlanFromFavoriteDishes,
   recomputeDayFromSlots,
   refreshMealPlanWithLiveData,
+  removeExcludedIngredientsFromMealPlan,
   replaceSingleSlotWithRecipe,
   replanSingleDay,
   rescheduleMealPlanShoppingTrips,
@@ -3585,16 +3586,64 @@ export default function App() {
       ...rule,
       itemName: cleanedName,
     };
+    const prev = stateRef.current;
+    const low = cleanedName.toLowerCase();
+    const newRuleWithId: ExcludedRule = { ...normalizedRule, id: `excl-${Date.now()}` };
+    const nextRules = [
+      newRuleWithId,
+      ...prev.excludedRules.filter((r) => r.itemName.trim().toLowerCase() !== low),
+    ];
+
+    let nextPlan = prev.mealPlan;
+    let planChanged = false;
+    let replanNotice = prev.replanNotice;
+    if (normalizedRule.mode !== 'max_per_week' && prev.mealPlan.days.length > 0) {
+      const cleanup = removeExcludedIngredientsFromMealPlan({
+        mealPlan: prev.mealPlan,
+        inventory: prev.inventory,
+        offers: prev.offers,
+        preferences: prev.preferences,
+        excludedRules: nextRules,
+        calendarDays: prev.calendarDays,
+        cookedComponents: prev.cookedComponents,
+        stapleRules: prev.stapleRules ?? [],
+        equipment: prev.equipment,
+        todayIso,
+      });
+      if (cleanup.updatedDayCount > 0) {
+        nextPlan = cleanup.mealPlan;
+        planChanged = true;
+        replanNotice = `„${cleanedName}“ gemieden — ${cleanup.updatedDayCount} Tag(e) im Wochenplan automatisch angepasst.`;
+      }
+    }
+
     if (serverMode) {
-      void runServerMutation(() => api.createExclusion(normalizedRule)).catch(() => {});
+      if (planChanged) {
+        setState((cur) => ({
+          ...cur,
+          excludedRules: [newRuleWithId, ...cur.excludedRules.filter((r) => r.itemName.trim().toLowerCase() !== low)],
+          mealPlan: nextPlan,
+          replanNotice,
+        }));
+        void runServerMutation(
+          async () => {
+            await api.createExclusion(normalizedRule);
+            await api.saveMealPlan(nextPlan);
+          },
+          { refresh: false }
+        ).catch(() => {});
+      } else {
+        void runServerMutation(() => api.createExclusion(normalizedRule)).catch(() => {});
+      }
       return;
     }
-    setState((prev) => {
-      const low = cleanedName.toLowerCase();
-      const withoutDup = prev.excludedRules.filter((r) => r.itemName.trim().toLowerCase() !== low);
+
+    setState((cur) => {
+      const curWithoutDup = cur.excludedRules.filter((r) => r.itemName.trim().toLowerCase() !== low);
       const nextBase: AppState = {
-        ...prev,
-        excludedRules: [{ ...normalizedRule, id: `excl-${Date.now()}` }, ...withoutDup],
+        ...cur,
+        excludedRules: [newRuleWithId, ...curWithoutDup],
+        ...(planChanged ? { mealPlan: nextPlan, replanNotice } : {}),
       };
       if (normalizedRule.mode === 'snooze') {
         const learned = recordLocalTasteSignal(
@@ -3659,6 +3708,24 @@ export default function App() {
         replanNotice = `${replanNotice} ${res.replacedDay.day} wurde auf „${res.replacedDay.mealTitle}“ umgeplant.`;
       } else {
         replanNotice = `${replanNotice} Keine passende Alternative ohne ausgeschlossene Zutaten gefunden.`;
+      }
+    }
+    if (nextPlan.days.length > 0) {
+      const planCleanup = removeExcludedIngredientsFromMealPlan({
+        mealPlan: nextPlan,
+        inventory: prev.inventory,
+        offers: prev.offers,
+        preferences: prev.preferences,
+        excludedRules: nextRules,
+        calendarDays: prev.calendarDays,
+        cookedComponents: prev.cookedComponents,
+        stapleRules: prev.stapleRules ?? [],
+        equipment: prev.equipment,
+        todayIso,
+      });
+      if (planCleanup.updatedDayCount > 0) {
+        nextPlan = planCleanup.mealPlan;
+        replanNotice = `${replanNotice} Weitere betroffene Tage (${planCleanup.updatedDayCount}) wurden ebenfalls angepasst.`;
       }
     }
     setState((cur) => {

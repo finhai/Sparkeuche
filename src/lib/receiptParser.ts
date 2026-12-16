@@ -303,7 +303,7 @@ export function parseGermanReceiptText(
         // Multiplier line appeared right below the item (common on Edeka/Rewe thermal printers)
         prev.quantity = qtySpec.quantity;
         if (qtySpec.amountHint && prev.amount === '1 Stk.') {
-          prev.amount = qtySpec.amountHint;
+          prev.amount = sanitizeAmountLabel(qtySpec.amountHint, prev.name) || prev.amount;
         }
       } else {
         pendingQty = qtySpec;

@@ -19,6 +19,7 @@ import {
   rankOfferCandidatesForIngredient,
   recomputeDayFromSlots,
   refreshMealPlanWithLiveData,
+  removeExcludedIngredientsFromMealPlan,
   replaceSingleSlotWithRecipe,
   replanSingleDay,
   rescheduleMealPlanShoppingTrips,
@@ -228,26 +229,66 @@ test('quick-add snacks and whole-day nutrient compensation adjust dinner coverag
   assert.ok(recomputed.dailyNutrientSummary?.missingCoveredByDinner.includes('Gemüse & Ballaststoffe'));
 });
 
-test('analyzeRecipeIngredients detects sensible pantry substitutions and optional items', () => {
+test('analyzeRecipeIngredients detects sensible same-category pantry substitutions and rejects cross-category swaps', () => {
   const initial = createInitialState();
   const tofuRecipe = RECIPE_CATALOG.find((r) => r.id === 'rec-tofu-pakchoi-pfanne')!;
-  // initial.inventory has Zwiebeln (substitutes Frühlingszwiebeln), plus Räuchertofu, Jasminreis, Sojasauce
-  const analysis = analyzeRecipeIngredients(
+  // Spaghetti and Knoblauch alone must NOT substitute Jasminreis or Frühlingszwiebeln
+  const noSameCategoryAnalysis = analyzeRecipeIngredients(
     tofuRecipe,
     initial.inventory,
     initial.offers,
     initial.preferences,
     TODAY_ISO
   );
+  const crossRiceSub = noSameCategoryAnalysis.details.find((d) => /reis/i.test(d.name) && d.status === 'ersetzt');
+  assert.equal(crossRiceSub, undefined, 'Spaghetti must never substitute Jasminreis');
+  const crossOnionSub = noSameCategoryAnalysis.details.find(
+    (d) => /frühlingszwiebel/i.test(d.name) && d.status === 'ersetzt'
+  );
+  assert.equal(crossOnionSub, undefined, 'Knoblauch must never substitute Frühlingszwiebeln');
+
+  // With Basmatireis & Zwiebeln in pantry, same-category substitution works cleanly
+  const compatibleInventory = [
+    ...initial.inventory,
+    {
+      id: 'inv-basmati-sub',
+      name: 'Basmatireis',
+      quantity: 1,
+      amount: '500 g',
+      category: 'Trocken & Konserven' as const,
+      status: 'Vorrat (haltbar)' as const,
+      shelfLifeDays: 365,
+      iconKey: 'rice' as const,
+      photoVerified: true,
+    },
+    {
+      id: 'inv-zwiebeln-sub',
+      name: 'Zwiebeln',
+      quantity: 1,
+      amount: '500 g',
+      category: 'Frisch & Gemüse' as const,
+      status: 'Vorrat (haltbar)' as const,
+      shelfLifeDays: 21,
+      iconKey: 'onion' as const,
+      photoVerified: true,
+    },
+  ];
+  const analysis = analyzeRecipeIngredients(
+    tofuRecipe,
+    compatibleInventory,
+    initial.offers,
+    initial.preferences,
+    TODAY_ISO
+  );
 
   const subs = analysis.details.filter((d) => d.status === 'ersetzt');
-  assert.ok(subs.length >= 1, 'Expected sensible pantry substitutions');
+  assert.ok(subs.length >= 2, 'Expected same-category pantry substitutions');
   const riceSub = subs.find((d) => /reis/i.test(d.name));
-  assert.ok(riceSub, 'Expected Jasminreis to be substituted with Pasta/Spaghetti from pantry');
-  assert.match(riceSub.substituteWith || '', /Spaghetti/i);
+  assert.ok(riceSub, 'Expected Jasminreis to be substituted with Basmatireis from pantry');
+  assert.match(riceSub.substituteWith || '', /Basmati/i);
   const onionSub = subs.find((d) => /frühlingszwiebel/i.test(d.name));
-  assert.ok(onionSub, 'Expected Frühlingszwiebeln to be substituted with Zwiebel/Knoblauch from pantry');
-  assert.match(onionSub.substituteWith || '', /Zwiebel|Knoblauch/i);
+  assert.ok(onionSub, 'Expected Frühlingszwiebeln to be substituted with Zwiebeln from pantry');
+  assert.match(onionSub.substituteWith || '', /Zwiebel/i);
 
   const pastaRecipe = RECIPE_CATALOG.find((r) => r.id === 'rec-tomaten-frischkaese-pasta')!;
   const noCheeseInventory = initial.inventory.filter(
@@ -3960,4 +4001,249 @@ test('14-day strict-budget 10 EUR plan delivers broad dish variety, bounded Batc
     `Expected >= 12 distinct fresh main dishes in balanced 14-day plan, got ${balancedDistinct.size}`
   );
 });
+
+test('strict culinary boundaries separate cheese subfamilies, dairy/cream/milk, tomato forms, rice types, and oils symmetrically', () => {
+  // Cheese families never cross
+  assert.equal(matchesWithSynonyms('Parmesan', 'Müller Mozzarella'), false);
+  assert.equal(matchesWithSynonyms('Müller Mozzarella', 'Parmesan'), false);
+  assert.equal(matchesWithSynonyms('Parmesan', 'Gouda jung'), false);
+  assert.equal(matchesWithSynonyms('Feta', 'Exquisa Frischkäse Natur'), false);
+  assert.equal(matchesWithSynonyms('Gouda', 'Feta Hirtenkäse'), false);
+  assert.equal(matchesWithSynonyms('Mascarpone', 'Quark Magerstufe'), false);
+  assert.equal(matchesWithSynonyms('Hüttenkäse', 'Frischkäse'), false);
+  assert.equal(matchesWithSynonyms('Ziegenkäse', 'Mozzarella'), false);
+  // Compatible cheese within same subfamily allowed
+  assert.equal(matchesWithSynonyms('Parmesan', 'Grana Padano gerieben'), true);
+  assert.equal(matchesWithSynonyms('Gouda', 'Emmentaler in Scheiben'), true);
+  // Generic ban "Käse" still matches specific cheeses
+  assert.equal(matchesWithSynonyms('Käse', 'Müller Mozzarella'), true);
+  assert.equal(matchesWithSynonyms('Käse', 'Parmesan'), true);
+
+  // Dairy milk vs creme fraiche vs cream vs yogurt vs coconut milk
+  assert.equal(matchesWithSynonyms('Vollmilch', 'Crème fraîche'), false);
+  assert.equal(matchesWithSynonyms('Crème fraîche', 'Vollmilch'), false);
+  assert.equal(matchesWithSynonyms('Crème fraîche', 'Schlagsahne'), false);
+  assert.equal(matchesWithSynonyms('Schlagsahne', 'Naturjoghurt'), false);
+  assert.equal(matchesWithSynonyms('Frischkäse', 'Crème fraîche'), false);
+  assert.equal(matchesWithSynonyms('Hafermilch', 'Kokosmilch'), false);
+
+  // Tomato products & rice subfamilies & oils
+  assert.equal(matchesWithSynonyms('Passierte Tomaten', 'San Fabio Tomatenmark'), false);
+  assert.equal(matchesWithSynonyms('San Fabio Tomatenmark', 'Passierte Tomaten'), false);
+  assert.equal(matchesWithSynonyms('Jasminreis', 'Sushi-Reis'), false);
+  assert.equal(matchesWithSynonyms('Jasminreis', 'Risottoreis'), false);
+  assert.equal(matchesWithSynonyms('Jasminreis', 'Spaghetti'), false);
+  assert.equal(matchesWithSynonyms('Sesamöl', 'Olivenöl'), false);
+  assert.equal(matchesWithSynonyms('Olivenöl', 'Sesamöl'), false);
+  assert.equal(matchesWithSynonyms('Babyspinat', 'Romana-Salatherz'), false);
+
+  // Integration check on pasta recipe with Mozzarella in pantry: Parmesan must stay optional, not replaced by Mozzarella
+  const pastaRecipe = RECIPE_CATALOG.find((r) => r.id === 'rec-tomaten-frischkaese-pasta')!;
+  const initial = createInitialState();
+  const analysis = analyzeRecipeIngredients(
+    pastaRecipe,
+    [
+      ...initial.inventory,
+      {
+        id: 'inv-moz',
+        name: 'Müller Mozzarella',
+        quantity: 1,
+        amount: '125 g',
+        category: 'Kühlung (Milch/Fleisch/Tofu)',
+        status: 'Vorrat (haltbar)',
+        shelfLifeDays: 14,
+        iconKey: 'cheese',
+        photoVerified: true,
+      },
+    ],
+    initial.offers,
+    initial.preferences,
+    TODAY_ISO
+  );
+  const parmDetail = analysis.details.find((d) => /parmesan/i.test(d.name));
+  assert.ok(parmDetail);
+  assert.notEqual(parmDetail.status, 'ersetzt', 'Mozzarella must never replace Parmesan');
+});
+
+test('small leftover amounts and receipt price-like labels are rejected as sufficient full-portion pantry matches', () => {
+  const initial = createInitialState();
+  const pastaRecipe = RECIPE_CATALOG.find((r) => r.id === 'rec-tomaten-frischkaese-pasta')!; // needs 220g Spaghetti for 2 servings or 110g for 1
+  const tinyPastaInventory = [
+    ...initial.inventory.filter((i) => !/spaghetti/i.test(i.name)),
+    {
+      id: 'inv-tiny-spag',
+      name: 'Spaghetti',
+      quantity: 1,
+      amount: '150 g (¼ voll)', // ~38g effective mass
+      category: 'Trocken & Konserven' as const,
+      status: 'Vorrat (haltbar)' as const,
+      shelfLifeDays: 365,
+      iconKey: 'pasta' as const,
+      photoVerified: true,
+    },
+  ];
+  const tinyAnalysis = analyzeRecipeIngredients(
+    pastaRecipe,
+    tinyPastaInventory,
+    initial.offers,
+    initial.preferences,
+    TODAY_ISO,
+    { targetServings: 1 }
+  );
+  const spagDetail = tinyAnalysis.details.find((d) => /spaghetti/i.test(d.name));
+  assert.ok(spagDetail);
+  assert.notEqual(spagDetail.status, 'vorrat', '38g leftover pasta must not cover a 110g pasta portion');
+
+  // Price-like receipt amount string must not leak into pantryAvailableAmount
+  const legacyPriceItem = {
+    id: 'inv-price-leak',
+    name: 'TK-Pizza Margherita',
+    quantity: 1,
+    amount: '1 × 6.99 A',
+    category: 'Tiefkühl' as const,
+    status: 'Vorrat (haltbar)' as const,
+    shelfLifeDays: 180,
+    iconKey: 'freezer' as const,
+    photoVerified: false,
+  };
+  const pizzaAnalysis = analyzeRecipeIngredients(
+    {
+      id: 'test-pizza',
+      title: 'TK-Pizza Margherita',
+      cuisine: 'Italienisch',
+      prepTime: '14 Min.',
+      prepMinutes: 14,
+      servings: 1,
+      estimatedExtraCostEur: 0,
+      dietTags: ['Alles (ausgewogen & günstig)'],
+      mealTypes: ['dinner'],
+      summary: 'Test',
+      ingredients: [{ name: 'TK-Pizza Margherita', amount: '1 Stk.', amountNoScale: '1 Stk.', status: 'fehlt' }],
+      steps: [],
+      usedIngredients: [],
+      missingIngredients: [],
+      requiredEquipment: [],
+      equipmentNotes: '',
+      sourceTitle: 'SparKüche',
+      sourceUrl: '',
+    },
+    [legacyPriceItem],
+    [],
+    initial.preferences,
+    TODAY_ISO
+  );
+  const pizzaDet = pizzaAnalysis.details[0];
+  assert.ok(pizzaDet);
+  assert.doesNotMatch(pizzaDet.pantryAvailableAmount || '', /6\.99\s*A/i);
+});
+
+test('removeExcludedIngredientsFromMealPlan cleans every conflicting slot and syncs dependent Batch-Rest slots', () => {
+  const initial = createInitialState();
+  const basePlan = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 7,
+    planBudgetEur: 25,
+    calendarDays: [],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+
+  // Ensure a Batch-Rest slot depends on a tofu dish if present, or inject a reproducible source+batch pair
+  const tofuRecipe = RECIPE_CATALOG.find((r) => r.id === 'rec-kokos-tofu-curry')!;
+  let injectedPlan = replaceSingleSlotWithRecipe({
+    mealPlan: basePlan,
+    dayIndex: 1,
+    slotEntryId: basePlan.days[1]!.slots!.find((s) => s.slotType === 'dinner')!.id,
+    recipe: tofuRecipe,
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    todayIso: TODAY_ISO,
+  });
+  const day2LunchIdx = injectedPlan.days[2]!.slots!.findIndex((s) => s.slotType === 'lunch');
+  injectedPlan = {
+    ...injectedPlan,
+    days: injectedPlan.days.map((d, dIdx) => {
+      if (dIdx !== 2 || day2LunchIdx < 0) return d;
+      const nextSlots = [...(d.slots ?? [])];
+      nextSlots[day2LunchIdx] = {
+        ...nextSlots[day2LunchIdx]!,
+        title: `${tofuRecipe.title} (Batch-Rest von gestern)`,
+        storeHint: 'Vorrat (Batch-Rest)',
+        isBatchLeftover: true,
+        estimatedCostEur: 0,
+        usedFromPantry: ['Räuchertofu', 'Karotten'],
+        buyItems: [],
+        ingredientDetails: [
+          { name: 'Räuchertofu', amount: 'bereits vorgekocht', status: 'vorrat', necessary: true },
+        ],
+      };
+      return recomputeDayFromSlots({ ...d, slots: nextSlots });
+    }),
+  };
+
+  const cleaned = removeExcludedIngredientsFromMealPlan({
+    mealPlan: injectedPlan,
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    excludedRules: [{ id: 'excl-tofu-now', itemName: 'tofu', mode: 'never' }],
+    todayIso: TODAY_ISO,
+  });
+
+  assert.ok(cleaned.updatedDayCount >= 2, 'Both source day and dependent Batch-Rest day should be cleaned');
+  for (const d of cleaned.mealPlan.days) {
+    for (const sl of d.slots ?? []) {
+      assert.doesNotMatch(sl.title, /tofu/i, `Conflicting title remained on ${d.dateIso}: ${sl.title}`);
+      assert.ok(
+        !(sl.ingredientDetails ?? []).some((det) => /tofu/i.test(det.name)),
+        `Conflicting ingredient remained on ${d.dateIso} slot ${sl.title}`
+      );
+    }
+  }
+});
+
+test('14-day plan avoids repeating the same main dish base within a single day and limits Batch-Rest to at most 1 per day', () => {
+  const initial = createInitialState();
+  const plan14 = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 14,
+    planBudgetEur: 35,
+    calendarDays: [],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: initial.preferences,
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+
+  let sameDayDuplicateBases = 0;
+  for (const day of plan14.days) {
+    const batchCount = (day.slots ?? []).filter(
+      (s) => s.isBatchLeftover || s.storeHint === 'Vorrat (Batch-Rest)' || /\(Batch-Rest/i.test(s.title)
+    ).length;
+    assert.ok(batchCount <= 1, `Day ${day.dateIso} had ${batchCount} Batch-Rest slots`);
+
+    const mainTitles = (day.slots ?? [])
+      .filter((s) => s.slotType === 'lunch' || s.slotType === 'dinner')
+      .filter((s) => !s.isBatchLeftover)
+      .map((s) => s.title.toLowerCase());
+    if (
+      mainTitles.length === 2 &&
+      mainTitles.every((t) => /spaghetti|pasta/.test(t))
+    ) {
+      sameDayDuplicateBases += 1;
+    }
+  }
+  assert.ok(
+    sameDayDuplicateBases <= 1,
+    `Expected strong same-day pasta/base diversity across 14 days, saw ${sameDayDuplicateBases} same-day pairs`
+  );
+});
+
 

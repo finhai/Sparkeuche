@@ -1,5 +1,5 @@
 import { inferStapleGroup, PLAN_SCENARIO_META } from './catalogs';
-import { cleanOfferDisplayName, detectKnownBrands, diffDaysIso, storeMatches } from './domain';
+import { cleanOfferDisplayName, detectKnownBrands, diffDaysIso, sanitizeAmountLabel, storeMatches } from './domain';
 import { parseOfferComparableRange } from './offerDedup';
 import {
   addDaysIso,
@@ -103,13 +103,13 @@ export const SUBSTITUTION_RULES: SubstitutionRule[] = [
   },
   {
     target: /\b(?:naturjoghurt|joghurt|griechischer\s+joghurt)\b/i,
-    substitutes: ['naturjoghurt', 'joghurt', 'griechischer joghurt', 'skyr'],
-    note: 'Naturjoghurt oder Skyr aus dem Vorrat nutzen',
+    substitutes: ['naturjoghurt', 'joghurt', 'griechischer joghurt'],
+    note: 'Naturjoghurt oder griechischen Joghurt aus dem Vorrat nutzen',
   },
   {
     target: /frühlingszwiebel|lauchzwiebel|\blauch\b|\bporree\b/i,
-    substitutes: ['zwiebeln', 'zwiebel', 'schalotte', 'knoblauch'],
-    note: 'Normale Zwiebel, Schalotte oder Knoblauch fein würfeln',
+    substitutes: ['zwiebeln', 'zwiebel', 'schalotte'],
+    note: 'Normale Zwiebel oder Schalotte fein würfeln',
   },
   {
     target: /\bzwiebeln?\b/i,
@@ -123,8 +123,8 @@ export const SUBSTITUTION_RULES: SubstitutionRule[] = [
   },
   {
     target: /\b(?:jasminreis|basmati(?:reis)?|vollkornreis|langkornreis|naturreis)\b/i,
-    substitutes: ['jasminreis', 'basmati', 'basmatireis', 'langkornreis', 'vollkornreis', 'naturreis', 'spaghetti', 'nudeln', 'pasta', 'kartoffeln', 'couscous'],
-    note: 'Vorhandene Langkorn-/Duftreis-Sorte oder Sättigungsbeilage aus dem Vorrat nutzen',
+    substitutes: ['jasminreis', 'basmati', 'basmatireis', 'langkornreis', 'vollkornreis', 'naturreis'],
+    note: 'Vorhandene Langkorn- oder Duftreis-Sorte aus dem Vorrat nutzen',
   },
   {
     target: /\b(?:spaghetti|tagliatelle|linguine|penne|fusilli|rigatoni|farfalle|makkaroni|orecchiette)\b/i,
@@ -168,7 +168,7 @@ export const SUBSTITUTION_RULES: SubstitutionRule[] = [
   },
   {
     target: /romana|salatherz|römersalat|rucola|feldsalat|eisberg/i,
-    substitutes: ['romana', 'salatherz', 'rucola', 'feldsalat', 'eisberg', 'babyspinat'],
+    substitutes: ['romana', 'salatherz', 'rucola', 'feldsalat', 'eisberg'],
     note: 'Frischen Blattsalat aus dem Vorrat nutzen',
   },
   {
@@ -780,6 +780,223 @@ export function matchesWithSynonyms(targetName: string, candidateText: string): 
   return res;
 }
 
+type CulinaryDomain = 'dairy' | 'rice' | 'tomato' | 'oil' | 'greens' | 'allium' | 'protein';
+
+interface CulinaryExclusionProfile {
+  dairy: Set<string>;
+  rice: Set<string>;
+  tomato: Set<string>;
+  oil: Set<string>;
+  greens: Set<string>;
+  allium: Set<string>;
+  protein: Set<string>;
+}
+
+const CULINARY_GROUP_CACHE = new Map<string, CulinaryExclusionProfile>();
+
+function getCulinaryExclusionGroups(text: string): CulinaryExclusionProfile {
+  let norm = (text || '').toLowerCase().trim();
+  const cached = CULINARY_GROUP_CACHE.get(norm);
+  if (cached) return cached;
+  const rawKey = norm;
+  const profile: CulinaryExclusionProfile = {
+    dairy: new Set<string>(),
+    rice: new Set<string>(),
+    tomato: new Set<string>(),
+    oil: new Set<string>(),
+    greens: new Set<string>(),
+    allium: new Set<string>(),
+    protein: new Set<string>(),
+  };
+  if (!norm) return profile;
+
+  // 1) Dairy / cheeses / milks / fats (compound-first stripping prevents sub-token false positives)
+  if (/\b(?:kokosmilch|kokosnuss[-\s]?milch)\b/i.test(norm)) {
+    profile.dairy.add('coconut_milk');
+    norm = norm.replace(/\b(?:kokosmilch|kokosnuss[-\s]?milch)\b/gi, ' ');
+  }
+  if (/\b(?:buttermilch|kondensmilch)\b/i.test(norm)) {
+    profile.dairy.add('buttermilk');
+    norm = norm.replace(/\b(?:buttermilch|kondensmilch)\b/gi, ' ');
+  }
+  if (/\bbutterkäse\b/i.test(norm)) {
+    profile.dairy.add('cheese_sliced');
+    norm = norm.replace(/\bbutterkäse\b/gi, ' ');
+  }
+  // Strip nut butters and chocolate milk before milk/butter checks
+  norm = norm.replace(/\b(?:erdnussbutter|erdnussmus|mandelbutter|kakaobutter|sheabutter|schoko[-\s]?milch|schokoladenmilch)\b/gi, ' ');
+
+  if (/\b(?:körniger?\s+frischkäse|hüttenkäse)\b/i.test(norm)) {
+    profile.dairy.add('cheese_cottage');
+    norm = norm.replace(/\b(?:körniger?\s+frischkäse|hüttenkäse)\b/gi, ' ');
+  }
+  if (/\b(?:ziegenfrischkäse|ziegenkäse|ziegenrolle)\b/i.test(norm)) {
+    profile.dairy.add('cheese_goat');
+    norm = norm.replace(/\b(?:ziegenfrischkäse|ziegenkäse|ziegenrolle)\b/gi, ' ');
+  }
+  if (/\bmascarpone\b/i.test(norm)) {
+    profile.dairy.add('cheese_mascarpone');
+    norm = norm.replace(/\bmascarpone\b/gi, ' ');
+  }
+  if (/\b(?:frischkäsezubereitung|frischkäse|ricotta)\b/i.test(norm)) {
+    profile.dairy.add('cheese_fresh');
+    norm = norm.replace(/\b(?:frischkäsezubereitung|frischkäse|ricotta)\b/gi, ' ');
+  }
+  if (/\b(?:parmesan|grana\s*padano|pecorino|hartkäse)\b/i.test(norm)) {
+    profile.dairy.add('cheese_parmesan');
+  }
+  if (/\b(?:mozzarella|burrata)\b/i.test(norm)) {
+    profile.dairy.add('cheese_mozzarella');
+  }
+  if (/\b(?:feta|hirtenkäse|schafskäse)\b/i.test(norm)) {
+    profile.dairy.add('cheese_feta');
+  }
+  if (/\bhalloumi\b/i.test(norm)) {
+    profile.dairy.add('cheese_halloumi');
+  }
+  if (/\b(?:camembert|brie|gorgonzola|weichkäse)\b/i.test(norm)) {
+    profile.dairy.add('cheese_soft');
+  }
+  if (/\b(?:gouda|emmentaler|bergkäse|cheddar|edamer|tilsiter|schnittkäse|raclette|gratinkäse|reibekäse|streukäse)\b/i.test(norm)) {
+    profile.dairy.add('cheese_sliced');
+  }
+  if (/\b(?:speisequark|quark|skyr)\b/i.test(norm)) {
+    profile.dairy.add('cheese_quark');
+  }
+  if (/\b(?:cr[eè]me\s*fra[iî]che|creme\s*fraiche|schmand|saure\s+sahne|sauerrahm)\b/i.test(norm)) {
+    profile.dairy.add('cultured_cream');
+    norm = norm.replace(/\b(?:cr[eè]me\s*fra[iî]che|creme\s*fraiche|schmand|saure\s+sahne|sauerrahm)\b/gi, ' ');
+  }
+  if (/\b(?:schlagsahne|kochsahne|hafersahne|sojasahne|rama\s*cremefine|cremefine|sahne)\b/i.test(norm)) {
+    profile.dairy.add('cream');
+  }
+  if (/\b(?:naturjoghurt|griechischer?\s+joghurt|joghurt)\b/i.test(norm)) {
+    profile.dairy.add('yogurt');
+  }
+  if (/\b(?:butter|kräuterbutter|margarine)\b/i.test(norm)) {
+    profile.dairy.add('butter');
+  }
+
+  // 2) Rice subfamilies vs rice derivatives
+  if (/\b(?:sushi[-\s]?reis|milchreis|klebreis)\b/i.test(norm)) {
+    profile.rice.add('sushi');
+    norm = norm.replace(/\b(?:sushi[-\s]?reis|milchreis|klebreis)\b/gi, ' ');
+  }
+  if (/\b(?:risottoreis|risotto[-\s]?reis|arborio|carnaroli)\b/i.test(norm)) {
+    profile.rice.add('risotto');
+    norm = norm.replace(/\b(?:risottoreis|risotto[-\s]?reis|arborio|carnaroli)\b/gi, ' ');
+  }
+  if (/\b(?:reispapier|reiswaffel|reisnudel|reisessig|reisdrink|reismilch|reismehl|reissirup)\b/i.test(norm)) {
+    profile.rice.add('derivative');
+    norm = norm.replace(/\b(?:reispapier|reiswaffel|reisnudel|reisessig|reisdrink|reismilch|reismehl|reissirup)\b/gi, ' ');
+  }
+  if (/\b(?:jasminreis|basmati(?:reis)?|vollkornreis|langkornreis|naturreis|nasi[-\s]?reis|parboiled\s*reis|reis)\b/i.test(norm)) {
+    profile.rice.add('long');
+  }
+
+  if (
+    /\b(?:vollmilch|fettarme\s+milch|h-milch|laktosefreie\s+milch|kuhmilch|hafermilch|haferdrink|sojamilch|sojadrink|mandelmilch|mandeldrink|milch)\b/i.test(
+      norm
+    )
+  ) {
+    profile.dairy.add('milk');
+  }
+
+  // 3) Tomato products
+  if (/\b(?:tomatenketchup|ketchup)\b/i.test(norm)) {
+    profile.tomato.add('ketchup');
+    norm = norm.replace(/\b(?:tomatenketchup|ketchup)\b/gi, ' ');
+  }
+  if (/\btomatenmark\b/i.test(norm)) {
+    profile.tomato.add('paste');
+    norm = norm.replace(/\btomatenmark\b/gi, ' ');
+  }
+  if (/\bgetrocknete\s+tomaten?\b/i.test(norm)) {
+    profile.tomato.add('dried');
+    norm = norm.replace(/\bgetrocknete\s+tomaten?\b/gi, ' ');
+  }
+  if (
+    /\b(?:passierte\s+tomaten|passata|dosentomaten|stückige\s+tomaten|geschälte\s+tomaten|gehackte\s+tomaten|tomatensauce|tomatensoße|tomatenpüree)\b/i.test(
+      norm
+    )
+  ) {
+    profile.tomato.add('sauce');
+    norm = norm.replace(
+      /\b(?:passierte\s+tomaten|passata|dosentomaten|stückige\s+tomaten|geschälte\s+tomaten|gehackte\s+tomaten|tomatensauce|tomatensoße|tomatenpüree)\b/gi,
+      ' '
+    );
+  }
+  if (
+    /\b(?:cherrytomaten?|cocktailtomaten?|rispentomaten?|strauchtomaten?|romatomaten?|fleischtomaten?|tomaten?)\b/i.test(
+      norm
+    )
+  ) {
+    profile.tomato.add('fresh');
+  }
+
+  // 4) Oils
+  if (/\b(?:sesamöl|chiliöl|trüffelöl|kokosöl|walnussöl|kürbiskernöl|leinöl)\b/i.test(norm)) {
+    profile.oil.add('finishing');
+  }
+  if (/\b(?:olivenöl|rapsöl|sonnenblumenöl|speiseöl|pflanzenöl|bratöl)\b/i.test(norm)) {
+    profile.oil.add('cooking');
+  }
+
+  // 5) Greens
+  if (/\b(?:babyspinat|blattspinat|spinat)\b/i.test(norm)) {
+    profile.greens.add('spinach');
+  }
+  if (/\b(?:romana|salatherz|römersalat|rucola|feldsalat|eisberg|eisbergsalat|blattsalat|kopfsalat)\b/i.test(norm)) {
+    profile.greens.add('lettuce');
+  }
+
+  // 6) Alliums (garlic vs onions/spring onions/leeks)
+  if (/\bknoblauch(?:zehen?)?\b/i.test(norm)) {
+    profile.allium.add('garlic');
+  }
+  if (/\b(?:frühlingszwiebel(?:n)?|lauchzwiebel(?:n)?|schalotte(?:n)?|zwiebel(?:n)?|\blauch\b|\bporree\b)\b/i.test(norm)) {
+    profile.allium.add('onion');
+  }
+
+  // 7) Proteins
+  if (/\b(?:lachs|lachsfilet|räucherlachs)\b/i.test(norm)) profile.protein.add('salmon');
+  if (/\bthunfisch\b/i.test(norm)) profile.protein.add('tuna');
+  if (/\b(?:hähnchen|hühnchen|hühner|pute|putenbrust|hähnchenbrust|hähnchenschenkel)\b/i.test(norm)) {
+    profile.protein.add('poultry');
+  }
+  if (/\b(?:gourmetschinken|kochschinken|rohschinken|prosciutto|serrano|schinken|bacon|frühstücksspeck|schinkenwürfel|speck)\b/i.test(norm)) {
+    profile.protein.add('cured_pork');
+  }
+  if (/\bhackfleisch\b/i.test(norm)) profile.protein.add('minced');
+  if (/\b(?:räuchertofu|seidentofu|tofu)\b/i.test(norm)) profile.protein.add('tofu');
+
+  if (CULINARY_GROUP_CACHE.size >= 8000) CULINARY_GROUP_CACHE.clear();
+  CULINARY_GROUP_CACHE.set(rawKey, profile);
+  return profile;
+}
+
+const CULINARY_DOMAINS: CulinaryDomain[] = ['dairy', 'rice', 'tomato', 'oil', 'greens', 'allium', 'protein'];
+
+function haveMutuallyExclusiveFoodGroup(textA: string, textB: string): boolean {
+  const a = getCulinaryExclusionGroups(textA);
+  const b = getCulinaryExclusionGroups(textB);
+  for (const domain of CULINARY_DOMAINS) {
+    const setA = a[domain];
+    const setB = b[domain];
+    if (setA.size > 0 && setB.size > 0) {
+      let overlaps = false;
+      for (const tag of setA) {
+        if (setB.has(tag)) {
+          overlaps = true;
+          break;
+        }
+      }
+      if (!overlaps) return true;
+    }
+  }
+  return false;
+}
+
 function computeMatchesWithSynonyms(targetName: string, candidateText: string): boolean {
   const ingLow = (targetName || '')
     .toLowerCase()
@@ -789,55 +1006,23 @@ function computeMatchesWithSynonyms(targetName: string, candidateText: string): 
   const candLow = (candidateText || '').toLowerCase().trim();
   if (!ingLow || !candLow) return false;
 
-  // Prevent dairy milk or plant drinks from matching coconut milk, creams, yogurt, butter, or cheese spreads
-  if (
-    /\bmilch\b|vollmilch|fettarme\s+milch|h-milch|laktosefreie\s+milch|kuhmilch|hafermilch|haferdrink/i.test(ingLow) &&
-    !/kokos/i.test(ingLow) &&
-    /(?:kokosmilch|kokosnuss|cr[eè]me\s*fra[iî]che|creme\s*fraiche|schmand|saure\s+sahne|schlagsahne|kochsahne|\bsahne\b|buttermilch|milchreis|joghurt|quark|frischkäse|butter|schoko)/i.test(
-      candLow
-    )
-  ) {
+  // Symmetric culinary boundary check across dairy/cheeses, creams, milks, oils, rice, tomatoes, greens, alliums, and proteins
+  if (haveMutuallyExclusiveFoodGroup(ingLow, candLow)) {
     return false;
   }
 
-  // Strict cheese family separation: never conflate Parmesan, Mozzarella, Feta, Cream Cheese, or Sliced Cheese
-  if (
-    /\b(?:parmesan|grana\s*padano|pecorino)\b/i.test(ingLow) &&
-    /(?:mozzarella|burrata|feta|hirtenkäse|schafskäse|frischkäse|ricotta|mascarpone|gouda|cheddar|emmentaler|bergkäse|edamer|tilsiter|halloumi|quark)/i.test(candLow)
-  ) {
-    return false;
-  }
-  if (
-    /\b(?:mozzarella|burrata)\b/i.test(ingLow) &&
-    /(?:parmesan|grana\s*padano|pecorino|feta|hirtenkäse|schafskäse|frischkäse|ricotta|mascarpone|gouda|cheddar|emmentaler|bergkäse|edamer|halloumi|quark)/i.test(candLow)
-  ) {
-    return false;
-  }
-  if (
-    /\b(?:feta|hirtenkäse|schafskäse)\b/i.test(ingLow) &&
-    /(?:parmesan|grana\s*padano|pecorino|mozzarella|burrata|frischkäse|ricotta|mascarpone|gouda|cheddar|emmentaler|bergkäse|edamer|quark)/i.test(candLow)
-  ) {
-    return false;
-  }
-  if (
-    /\b(?:frischkäse|ricotta|mascarpone)\b/i.test(ingLow) &&
-    /(?:parmesan|grana\s*padano|pecorino|mozzarella|burrata|feta|hirtenkäse|schafskäse|gouda|cheddar|emmentaler|bergkäse|joghurt|quark|\bsahne\b|cr[eè]me|schmand|\bmilch\b)/i.test(
-      candLow
-    )
-  ) {
-    return false;
-  }
-  if (
-    /\b(?:cr[eè]me\s*fra[iî]che|creme\s*fraiche|schmand|saure\s+sahne|sauerrahm|kochsahne|schlagsahne|\bsahne\b)\b/i.test(ingLow) &&
-    /(?:vollmilch|fettarme\s*milch|h-milch|hafermilch|haferdrink|\bmilch\b|joghurt|quark|skyr|frischkäse|butter|kokosmilch)/i.test(candLow)
-  ) {
-    return false;
+  // Generic "Käse" (e.g. user ban/search) matches every real cheese subfamily without cross-matching non-cheese items
+  if (/^käse$/i.test(ingLow) && !/käsekuchen|leberkäse|käsespätzle/i.test(candLow)) {
+    const candProfile = getCulinaryExclusionGroups(candLow);
+    for (const tag of candProfile.dairy) {
+      if (tag.startsWith('cheese_')) return true;
+    }
   }
 
-  // Keep Asian finishing oils separate from cooking olive/rapeseed oils
+  // Keep scallions (Frühlingszwiebel / Lauchzwiebel) distinct from regular onions in direct pantry matches so Zwiebeln shows as a substitute ("ersetzt")
   if (
-    /\b(?:olivenöl|rapsöl|sonnenblumenöl|speiseöl|pflanzenöl)\b/i.test(ingLow) &&
-    /(?:sesamöl|chiliöl|trüffelöl|kokosöl)/i.test(candLow)
+    /\b(?:frühlingszwiebel|lauchzwiebel)/i.test(ingLow) &&
+    !/frühlingszwiebel|lauchzwiebel/i.test(candLow)
   ) {
     return false;
   }
@@ -863,17 +1048,11 @@ function computeMatchesWithSynonyms(targetName: string, candidateText: string): 
     return false;
   }
 
-  // Guard whole rice vs rice paper, rice waffles, milk rice, or rice noodles, AND keep Sushi/Risotto rice separate from Jasmin/Basmati
+  // Prevent whole rice and pasta from crossing even if one side omits specific variety modifiers
   if (
-    /\b(?:jasminreis|basmati|vollkornreis|langkornreis|risottoreis|naturreis|reis)\b/i.test(ingLow) &&
-    !/(?:reispapier|reiswaffel|milchreis|reisnudel|reisessig|reisdrink|reismilch|reismehl|reissirup)/i.test(ingLow) &&
-    /(?:reispapier|reiswaffel|milchreis|reisnudel|reisessig|reisdrink|reismilch|reismehl|reissirup)/i.test(candLow)
-  ) {
-    return false;
-  }
-  if (
-    /\b(?:jasminreis|basmati(?:reis)?|langkornreis)\b/i.test(ingLow) &&
-    /(?:sushi[-\s]?reis|milchreis|risottoreis|arborio)/i.test(candLow)
+    /\b(?:spaghetti|pasta|penne|fusilli|tagliatelle|nudeln|kartoffel|kartoffeln|couscous|bulgur)\b/i.test(ingLow) &&
+    !/\breis\b/i.test(ingLow) &&
+    /\b(?:jasminreis|basmati|vollkornreis|langkornreis|naturreis|reis)\b/i.test(candLow)
   ) {
     return false;
   }
@@ -1102,47 +1281,52 @@ function estimateItemRecipeUses(item: InventoryItem): number {
   if (qty <= 0) return 0;
   const combined = `${item.name} ${item.amount || ''}`.toLowerCase();
   const fillFactor = parseFillFactor(item.amount || '', qty);
+  const metrics = getCachedItemStockMetrics(item);
+  const effectiveGrams = metrics.totalMassG ?? metrics.totalVolumeMl ?? 0;
 
   if (CONDIMENT_OR_LONG_PANTRY_RE.test(combined)) {
     if (/(tomatenmark|tomatenpüree)/i.test(combined)) {
+      if (effectiveGrams > 0) return Math.max(2, Math.floor(effectiveGrams / 25));
       return Math.max(6, Math.round(qty * 7 * fillFactor));
     }
     if (/pesto/i.test(combined)) {
+      if (effectiveGrams > 0) return Math.max(2, Math.floor(effectiveGrams / 45));
       return Math.max(4, Math.round(qty * 4 * fillFactor));
+    }
+    if (/(erdnussbutter|erdnussmus|nutella|honig|marmelade|nuss[-\s]?nougat)/i.test(combined) && effectiveGrams > 0) {
+      return Math.max(2, Math.floor(effectiveGrams / 15));
     }
     return Math.max(6, Math.ceil(qty * 10 * fillFactor));
   }
 
   if (/knoblauch/i.test(combined) && !/zehe/i.test(combined)) {
-    return Math.max(5, Math.round(qty * 6 * fillFactor));
+    return Math.max(5, Math.round(qty * 8 * fillFactor));
   }
 
-  const gramMatch = (item.amount || '').match(/(\d+(?:[.,]\d+)?)\s*(kg|g|l|ml)/i);
-  if (gramMatch) {
-    const rawNum = Number.parseFloat(gramMatch[1].replace(',', '.'));
-    const unit = gramMatch[2].toLowerCase();
-    const baseGrams = unit === 'kg' || unit === 'l' ? rawNum * 1000 : rawNum;
-    const effectiveGrams = baseGrams * qty * fillFactor;
-
+  if (effectiveGrams > 0) {
     if (BULK_DRY_RE.test(combined)) {
       if (effectiveGrams < 55) return 0;
-      return Math.max(1, Math.round(effectiveGrams / 130));
+      return Math.max(1, Math.round(effectiveGrams / 120));
     }
     if (DAIRY_SPREAD_CHEESE_RE.test(combined)) {
       const perUse = /(quark|speisequark|skyr|joghurt|mozzarella|feta|hirtenkäse|ricotta|schmand|sahne)/i.test(combined)
         ? 100
         : 50;
-      return Math.max(2, Math.round(effectiveGrams / perUse));
+      return Math.max(1, Math.floor(effectiveGrams / perUse));
     }
     if (MILK_DRINK_RE.test(combined)) {
-      return Math.max(2, Math.round(effectiveGrams / 200));
+      return Math.max(1, Math.floor(effectiveGrams / 180));
+    }
+    if (/karotte|möhre/i.test(combined)) {
+      return Math.max(1, Math.floor(effectiveGrams / 90));
     }
     if (effectiveGrams >= 380) {
-      return Math.max(2, Math.round(effectiveGrams / 200));
+      return Math.max(2, Math.round(effectiveGrams / 180));
     }
-    if (effectiveGrams >= 190) {
-      return Math.max(1, Math.round(effectiveGrams / 150));
+    if (effectiveGrams >= 150) {
+      return Math.max(1, Math.round(effectiveGrams / 140));
     }
+    if (effectiveGrams < 40) return 0;
   }
   const stkMatch = (item.amount || '').match(/(\d+)\s*(?:stk|stück|eier|scheiben)/i);
   if (stkMatch) {
@@ -1183,16 +1367,28 @@ function pantryItemHasSufficientAmount(
 ): boolean {
   if (!neededMeasure || neededMeasure.value <= 0) return true;
   const metrics = getCachedItemStockMetrics(item);
-  const thresholdRatio = 0.55;
-  if (neededMeasure.kind === 'weight_g' && neededMeasure.value >= 30 && metrics.totalMassG != null && metrics.totalMassG > 0) {
+  const thresholdRatio = 0.85;
+  if (neededMeasure.kind === 'weight_g' && metrics.totalMassG != null && metrics.totalMassG > 0) {
     return metrics.totalMassG + 0.5 >= neededMeasure.value * thresholdRatio;
   }
-  if (neededMeasure.kind === 'volume_ml' && neededMeasure.value >= 30 && metrics.totalVolumeMl != null && metrics.totalVolumeMl > 0) {
+  if (neededMeasure.kind === 'volume_ml' && metrics.totalVolumeMl != null && metrics.totalVolumeMl > 0) {
     return metrics.totalVolumeMl + 0.5 >= neededMeasure.value * thresholdRatio;
   }
+  if (neededMeasure.kind === 'spoon_ml') {
+    if (metrics.totalVolumeMl != null && metrics.totalVolumeMl > 0) {
+      return metrics.totalVolumeMl + 0.5 >= neededMeasure.value * thresholdRatio;
+    }
+    if (metrics.totalMassG != null && metrics.totalMassG > 0) {
+      return metrics.totalMassG + 0.5 >= neededMeasure.value * thresholdRatio;
+    }
+  }
+  const isBulkCountPack = /\b(?:knolle|bund|kopf|netz|beutel|sack|packung|pkg|dose|glas|flasche|tube)\b/i.test(
+    item.amount || ''
+  );
   if (
     neededMeasure.kind === 'count_stk' &&
     neededMeasure.value >= 1 &&
+    !isBulkCountPack &&
     metrics.totalMassG == null &&
     metrics.totalVolumeMl == null &&
     metrics.sortableTotalAmount > 0
@@ -1285,19 +1481,32 @@ function computeCanonicalBuyKey(ingredientName: string): string {
   if (/\b(haferflocken|porridge)\b/.test(clean)) return 'haferflocken';
   if (/\b(cornflakes|müsli|granola)\b/.test(clean)) return 'cerealien';
   if (/\b(passierte tomaten|passata)\b/.test(clean)) return 'passata';
-  if (/\b(dosentomaten|stückige tomaten|geschälte tomaten)\b/.test(clean)) return 'dosentomaten';
+  if (/\b(dosentomaten|stückige tomaten|geschälte tomaten|gehackte tomaten)\b/.test(clean)) return 'dosentomaten';
+  if (/\b(tomatenketchup|ketchup)\b/.test(clean)) return 'ketchup';
   if (/\b(tomatenmark)\b/.test(clean)) return 'tomatenmark';
   if (/\b(spaghetti|pasta|penne|fusilli|tagliatelle|nudeln)\b/.test(clean) && !/(udon|reis|mie|glas)/.test(clean)) {
     return 'pasta';
   }
-  if (/\b(jasminreis|basmati|reis)\b/.test(clean) && !/reisnudel/.test(clean)) return 'reis';
+  if (/\b(sushi reis|sushireis)\b/.test(clean)) return 'sushireis';
+  if (/\b(milchreis)\b/.test(clean)) return 'milchreis';
+  if (/\b(risottoreis|risotto reis|arborio)\b/.test(clean)) return 'risottoreis';
+  if (/\b(jasminreis|basmati|basmatireis|langkornreis|vollkornreis|naturreis|reis)\b/.test(clean) && !/reisnudel|reispapier|reiswaffel/.test(clean)) {
+    return 'reis';
+  }
   if (/\b(speisekartoffel|speisekartoffeln|kartoffel|kartoffeln|süßkartoffel)\b/.test(clean)) {
     return /süß/.test(clean) ? 'suesskartoffel' : 'kartoffeln';
   }
   if (/\b(freilandeier|eier|ei)\b/.test(clean)) return 'eier';
   if (/\b(feta|hirtenkäse|schafskäse)\b/.test(clean)) return 'feta';
   if (/\b(parmesan|grana padano|pecorino)\b/.test(clean)) return 'parmesan';
-  if (/\b(gouda|bergkäse|emmentaler|cheddar|schnittkäse)\b/.test(clean)) return 'schnittkaese';
+  if (/\b(körniger frischkäse|hüttenkäse)\b/.test(clean)) return 'huettenkaese';
+  if (/\b(ziegenfrischkäse|ziegenkäse)\b/.test(clean)) return 'ziegenkaese';
+  if (/\b(mascarpone)\b/.test(clean)) return 'mascarpone';
+  if (/\b(camembert|brie|gorgonzola|weichkäse)\b/.test(clean)) return 'weichkaese';
+  if (/\b(halloumi)\b/.test(clean)) return 'halloumi';
+  if (/\b(gouda|bergkäse|emmentaler|cheddar|edamer|tilsiter|butterkäse|gratinkäse|schnittkäse)\b/.test(clean)) {
+    return 'schnittkaese';
+  }
   if (/\b(mozzarella|burrata)\b/.test(clean)) return 'mozzarella';
   if (/\b(frischkäse|ricotta)\b/.test(clean)) return 'frischkaese';
   if (/\b(crème fraîche|creme fraiche|schmand|saure sahne|sauerrahm)\b/.test(clean)) return 'creme_fraiche';
@@ -1319,6 +1528,7 @@ function computeCanonicalBuyKey(ingredientName: string): string {
   if (/\b(knoblauch|knoblauchzehe)\b/.test(clean)) return 'knoblauch';
   if (/\b(babyspinat|spinat)\b/.test(clean)) return 'spinat';
   if (/\b(romana|salatherz|römersalat)\b/.test(clean)) return 'romana';
+  if (/\b(rucola|feldsalat|eisberg|eisbergsalat|blattsalat)\b/.test(clean)) return 'blattsalat';
   if (/\b(pak choi|chinakohl)\b/.test(clean)) return 'pakchoi';
   if (/\b(karotte|karotten|möhre|möhren)\b/.test(clean)) return 'karotten';
 
@@ -1861,6 +2071,9 @@ function isDisqualifiedPantrySubstitute(candLower: string, targetLower: string):
   ) {
     return true;
   }
+  if (haveMutuallyExclusiveFoodGroup(targetLower, candLower)) {
+    return true;
+  }
   return false;
 }
 
@@ -1951,7 +2164,7 @@ function findPantrySubstitution(
 }
 
 const BASIC_ASSUMED_PANTRY_RE =
-  /^(salz|pfeffer|salz\s*&\s*pfeffer|wasser|speiseöl|pflanzenöl|essig|brühe|gemüsebrühe|zucker|muskat|paprikapulver(?:\s+edelsüß)?|oregano|thymian|basilikum|rosmarin|chiliflocken|currypulver|kurkuma|kreuzkümmel|zimt|backpulver|speisestärke)$/i;
+  /^(salz|pfeffer|salz\s*(?:&|und|\/)\s*pfeffer|pfeffer\s*(?:&|und|\/)\s*salz|wasser|speiseöl|pflanzenöl|essig|brühe|gemüsebrühe|zucker|muskat|paprikapulver(?:\s+edelsüß)?|oregano|thymian|basilikum|rosmarin|chiliflocken(?:\s*\/\s*pfeffer)?|currypulver|kurkuma|kreuzkümmel|zimt|backpulver|speisestärke)$/i;
 
 export function recipeMatchesOccasion(recipe: RecipeCard, occasion: string): boolean {
   const occ = occasion.trim().toLowerCase();
@@ -2010,8 +2223,9 @@ const PANTRY_AVAIL_LABEL_CACHE = new WeakMap<InventoryItem, string>();
 function getCachedPantryAvailableLabel(item: InventoryItem): string | undefined {
   let cached = PANTRY_AVAIL_LABEL_CACHE.get(item);
   if (cached === undefined) {
-    const metrics = computeStockMetrics(item);
-    cached = metrics.compactLabel || metrics.totalLabel || item.amount || '';
+    const metrics = getCachedItemStockMetrics(item);
+    const sanitizedFallback = sanitizeAmountLabel(item.amount || '', item.name);
+    cached = metrics.compactLabel || metrics.totalLabel || sanitizedFallback || '';
     PANTRY_AVAIL_LABEL_CACHE.set(item, cached);
   }
   return cached || undefined;
@@ -3944,6 +4158,150 @@ export function rescheduleMealPlanShoppingTrips(params: {
   };
 }
 
+function extractSlotBatchRestIngredients(sourceSlot: PlannedMealSlot): string[] {
+  const fromUsed = sourceSlot.usedFromPantry.filter(
+    (n) => Boolean(n && n.trim().length > 0 && !/\(übersprungen\)/i.test(n))
+  );
+  if (fromUsed.length > 0) return fromUsed.slice(0, 3);
+  const fromDetails = (sourceSlot.ingredientDetails ?? [])
+    .filter((d) => d.necessary && d.status !== 'optional')
+    .map((d) => d.pantryMatchName || d.name)
+    .filter((n) => Boolean(n && n.trim().length > 0));
+  return fromDetails.slice(0, 3);
+}
+
+function refreshSlotWhyGoodForSummary(
+  currentText: string | undefined,
+  usedFromPantry: string[],
+  matchedOffers: OfferRankResult[]
+): string | undefined {
+  if (!currentText) return currentText;
+  const parts = currentText
+    .split(' · ')
+    .map((p) => p.trim())
+    .filter((p) => p && !/^nutzt Vorrat\b/i.test(p) && !/^Angebot\b/i.test(p));
+  if (usedFromPantry.length > 0) {
+    parts.push(`nutzt Vorrat (${usedFromPantry.slice(0, 2).join(', ')})`);
+  }
+  if (matchedOffers.length > 0) {
+    const top = matchedOffers[0];
+    const flags: string[] = [];
+    if (top.isFavoriteStore) flags.push('★ Favorit');
+    if (typeof top.distanceKm === 'number') {
+      flags.push(`${top.distanceKm.toFixed(1).replace('.', ',')} km${top.distanceIsStale ? ' ~' : ''}`);
+    }
+    if (top.isStaleOffer) flags.push('älteres Angebot');
+    parts.push(
+      `Angebot ${top.offer.store} (${top.offer.price.toFixed(2).replace('.', ',')} €${flags.length ? `, ${flags.join(' · ')}` : ''})`
+    );
+  }
+  return parts.join(' · ');
+}
+
+function syncBatchRestSlotsInDays(
+  days: MealPlanDay[],
+  options?: { allowFallbackToPrevMain?: boolean }
+): MealPlanDay[] {
+  const nextDays = [...days];
+  for (let dIdx = 0; dIdx < nextDays.length; dIdx += 1) {
+    const day = nextDays[dIdx];
+    if (!day?.slots || day.slots.length === 0) continue;
+    let dayDirty = false;
+    const syncedSlots = day.slots.map((slot, slotIdx) => {
+      const isBatch = Boolean(
+        slot.isBatchLeftover ||
+          slot.storeHint === 'Vorrat (Batch-Rest)' ||
+          /\(Batch-Rest/i.test(slot.title)
+      );
+      if (!isBatch) return slot;
+      const baseTitleLow = slot.title
+        .replace(/\s*\((?:Batch-Rest|Rest(?:e)?(?: von .*)?)\)\s*$/i, '')
+        .trim()
+        .toLowerCase();
+      const sameDayOtherTitles = new Set(
+        day.slots!
+          .filter((_, idx) => idx !== slotIdx)
+          .map((s) => s.title.replace(/\s*\((?:Batch-Rest|Rest(?:e)?(?: von .*)?)\)\s*$/i, '').trim().toLowerCase())
+      );
+      const candidates: Array<{ src: PlannedMealSlot; dayIdx: number; dayLabel: string }> = [];
+      for (const backOffset of [1, 2]) {
+        const pIdx = dIdx - backOffset;
+        if (pIdx < 0) continue;
+        const prevDay = nextDays[pIdx];
+        if (!prevDay?.slots) continue;
+        const orderedPrev = [
+          ...prevDay.slots.filter((s) => s.slotType === 'dinner'),
+          ...prevDay.slots.filter((s) => s.slotType === 'lunch'),
+        ];
+        for (const ps of orderedPrev) {
+          if (
+            ps.isBatchLeftover ||
+            ps.storeHint === 'Vorrat (Batch-Rest)' ||
+            ps.storeHint === 'Vorrat (Meal-Prep)' ||
+            /\(Batch-Rest/i.test(ps.title)
+          ) {
+            continue;
+          }
+          if (!isBatchReheatableDish(ps.title, ps.prepMinutes, ps.slotType, ps.isQuickAdd)) continue;
+          candidates.push({ src: ps, dayIdx: pIdx, dayLabel: prevDay.day });
+        }
+      }
+      const matchedExact =
+        candidates.find(
+          (c) =>
+            c.src.title.replace(/\s*\((?:Batch-Rest|Rest(?:e)?(?: von .*)?)\)\s*$/i, '').trim().toLowerCase() ===
+              baseTitleLow &&
+            (!/von gestern/i.test(slot.title) || c.dayIdx === dIdx - 1)
+        ) ??
+        candidates.find(
+          (c) =>
+            c.src.title.replace(/\s*\((?:Batch-Rest|Rest(?:e)?(?: von .*)?)\)\s*$/i, '').trim().toLowerCase() ===
+            baseTitleLow
+        );
+      const matchedSource =
+        matchedExact ??
+        (options?.allowFallbackToPrevMain
+          ? candidates.find(
+              (c) =>
+                !sameDayOtherTitles.has(
+                  c.src.title.replace(/\s*\((?:Batch-Rest|Rest(?:e)?(?: von .*)?)\)\s*$/i, '').trim().toLowerCase()
+                )
+            ) ?? candidates[0]
+          : undefined);
+      if (!matchedSource) return slot;
+      const srcIngs = extractSlotBatchRestIngredients(matchedSource.src);
+      dayDirty = true;
+      const cleanSrc = matchedSource.src.title
+        .replace(/\s*\((?:Batch-Rest|Rest(?:e)?(?: von .*)?)\)\s*$/i, '')
+        .trim();
+      const fromLabel = matchedSource.dayIdx === dIdx - 1 ? 'gestern' : matchedSource.dayLabel.slice(0, 2);
+      return {
+        ...slot,
+        title: `${cleanSrc} (Batch-Rest von ${fromLabel})`,
+        estimatedCostEur: 0,
+        storeHint: 'Vorrat (Batch-Rest)',
+        isBatchLeftover: true,
+        buyItems: [],
+        usedFromPantry: srcIngs,
+        ingredientDetails: srcIngs.map((n) => ({
+          name: n,
+          amount: 'bereits vorgekocht',
+          status: 'vorrat' as const,
+          necessary: true,
+        })),
+        steps: [`Portion „${cleanSrc}“ schonend in Pfanne oder Topf erwärmen.`],
+        sourceTitle: matchedSource.src.sourceTitle,
+        sourceUrl: matchedSource.src.sourceUrl,
+        nutrients: matchedSource.src.nutrients,
+      };
+    });
+    if (dayDirty) {
+      nextDays[dIdx] = recomputeDayFromSlots({ ...day, slots: syncedSlots });
+    }
+  }
+  return nextDays;
+}
+
 export function sanitizeMealPlan(
   plan: MealPlan | undefined | null,
   fallbackTodayIso?: string,
@@ -4102,6 +4460,7 @@ function inferRecipeCoreBase(rec: RecipeCard): string {
   if (/lachs|fisch|thunfisch|hähnchen|pute|schinken|hackfleisch|wurst|speck|bacon/.test(hay)) return 'fleisch_fisch';
   if (/tofu|edamame|kichererbse/.test(hay)) return 'huelsen_tofu';
   if (/porridge|hafer|müsli|quark|joghurt/.test(hay)) return 'hafer_joghurt';
+  if (rec.isConvenienceMeal || /tiefkühlpizza|tk-pizza|flammkuchen|tk-lasagne|tk-gemüse/i.test(hay)) return 'fertiggericht';
   return 'gemischt';
 }
 
@@ -4425,88 +4784,11 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       return recomputeDayFromSlots({ ...day, slots: updatedSlots });
     });
 
-    // Post-pass: sync every (Batch-Rest) slot with its finalized cooked source slot so ingredients never show stale Pass-1 items
-    for (let dIdx = 0; dIdx < nextDays.length; dIdx += 1) {
-      const day = nextDays[dIdx];
-      if (!day?.slots || day.slots.length === 0) continue;
-      let dayDirty = false;
-      const syncedSlots = day.slots.map((slot, slotIdx) => {
-        const isBatch = Boolean(
-          slot.isBatchLeftover ||
-            slot.storeHint === 'Vorrat (Batch-Rest)' ||
-            /\(Batch-Rest/i.test(slot.title)
-        );
-        if (!isBatch) return slot;
-        const baseTitleLow = slot.title.replace(/\s*\((?:Batch-Rest|Rest(?:e)?(?: von .*)?)\)\s*$/i, '').trim().toLowerCase();
-        const candidates: Array<{ src: PlannedMealSlot; dayIdx: number; dayLabel: string }> = [];
-        for (const backOffset of [1, 2]) {
-          const pIdx = dIdx - backOffset;
-          if (pIdx < 0) continue;
-          const prevDay = nextDays[pIdx];
-          if (!prevDay?.slots) continue;
-          const orderedPrev = [
-            ...prevDay.slots.filter((s) => s.slotType === 'dinner'),
-            ...prevDay.slots.filter((s) => s.slotType === 'lunch'),
-          ];
-          for (const ps of orderedPrev) {
-            if (
-              ps.isBatchLeftover ||
-              ps.storeHint === 'Vorrat (Batch-Rest)' ||
-              ps.storeHint === 'Vorrat (Meal-Prep)' ||
-              /\(Batch-Rest/i.test(ps.title)
-            ) {
-              continue;
-            }
-            candidates.push({ src: ps, dayIdx: pIdx, dayLabel: prevDay.day });
-          }
-        }
-        const matchedSource =
-          candidates.find(
-            (c) =>
-              c.src.title.replace(/\s*\((?:Batch-Rest|Rest(?:e)?(?: von .*)?)\)\s*$/i, '').trim().toLowerCase() ===
-                baseTitleLow &&
-              (!/von gestern/i.test(slot.title) || c.dayIdx === dIdx - 1)
-          ) ??
-          candidates.find(
-            (c) =>
-              c.src.title.replace(/\s*\((?:Batch-Rest|Rest(?:e)?(?: von .*)?)\)\s*$/i, '').trim().toLowerCase() ===
-              baseTitleLow
-          );
-        if (!matchedSource) return slot;
-        const srcIngs = extractBatchRestIngredients(matchedSource.src);
-        dayDirty = true;
-        const cleanSrc = matchedSource.src.title
-          .replace(/\s*\((?:Batch-Rest|Rest(?:e)?(?: von .*)?)\)\s*$/i, '')
-          .trim();
-        const fromLabel =
-          matchedSource.dayIdx === dIdx - 1 ? 'gestern' : matchedSource.dayLabel.slice(0, 2);
-        return {
-          ...slot,
-          title: `${cleanSrc} (Batch-Rest von ${fromLabel})`,
-          estimatedCostEur: 0,
-          storeHint: 'Vorrat (Batch-Rest)',
-          isBatchLeftover: true,
-          buyItems: [],
-          usedFromPantry: srcIngs,
-          ingredientDetails: srcIngs.map((n) => ({
-            name: n,
-            amount: 'bereits vorgekocht',
-            status: 'vorrat' as const,
-            necessary: true,
-          })),
-          sourceTitle: matchedSource.src.sourceTitle,
-          sourceUrl: matchedSource.src.sourceUrl,
-          nutrients: matchedSource.src.nutrients,
-        };
-      });
-      if (dayDirty) {
-        nextDays[dIdx] = recomputeDayFromSlots({ ...day, slots: syncedSlots });
-      }
-    }
+    const syncedDays = syncBatchRestSlotsInDays(nextDays, { allowFallbackToPrevMain: false });
 
-    const totalCost = Math.round(nextDays.reduce((s, d) => s + d.estimatedCostEur, 0) * 100) / 100;
+    const totalCost = Math.round(syncedDays.reduce((s, d) => s + d.estimatedCostEur, 0) * 100) / 100;
     return {
-      days: nextDays,
+      days: syncedDays,
       plannedShoppingList: finalizePlannedShoppingLedger(shoppingLedger),
       totalCost,
       totalUsedOffers,
@@ -4866,11 +5148,15 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
           }
 
           // Lifestyle & convenience heat-only boost on busy/simple days
-          if (rec.isConvenienceMeal && convenienceMode === 'busy_only') {
-            if (scheduleType === 'workday' || scheduleType === 'shift_busy' || scenario === 'simple_basic') {
-              score += 14;
-            } else if (scheduleType === 'free' || scheduleType === 'flexible_focus') {
-              score -= 12;
+          if (rec.isConvenienceMeal) {
+            if (passOpts.frugalBias >= 3 && strictBudgetEnforced && daysCount >= 10 && planBudgetEur <= daysCount * 1.15) {
+              score -= 78;
+            } else if (convenienceMode === 'busy_only') {
+              if (scheduleType === 'workday' || scheduleType === 'shift_busy' || scenario === 'simple_basic') {
+                score += 14;
+              } else if (scheduleType === 'free' || scheduleType === 'flexible_focus') {
+                score -= 12;
+              }
             }
           }
 
@@ -4885,12 +5171,12 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
 
             if (recBase !== 'gemischt') {
               if (lastOverallBase === recBase) {
-                score -= 125;
+                score -= 145;
               } else if (prevDayMainBases.has(recBase) || prevSlotBase === recBase) {
-                score -= 105;
+                score -= 120;
               }
               if (dayMainBases.has(recBase)) {
-                score -= 115;
+                score -= passOpts.frugalBias >= 3 ? 210 : 340;
               }
               if (recentWindowCount >= 2) {
                 score -= 140;
@@ -4920,8 +5206,10 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
               ? Math.min(weeklyRepeatLimit, 1)
               : weeklyRepeatLimit;
           const scaledMaxUses =
-            daysCount >= 7 && !strictUltraTight14d && slot.slotType !== 'breakfast' && weekCandidates.length >= 10
-              ? Math.max(1, Math.min(2, Math.ceil(daysCount / 7)))
+            daysCount >= 7 && slot.slotType !== 'breakfast' && weekCandidates.length >= 10
+              ? strictUltraTight14d
+                ? Math.min(3, Math.ceil(daysCount / 7) * weeklyRepeatLimit)
+                : Math.max(1, Math.min(2, Math.ceil(daysCount / 7)))
               : Math.max(weeklyRepeatLimit, Math.ceil(daysCount / 7) * weeklyRepeatLimit);
           const relaxFrugalBreakfastRepeat =
             passOpts.frugalBias >= 3 && slot.slotType === 'breakfast' && marginalCost <= 1.5;
@@ -4987,8 +5275,11 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
         const weekBatchUsed = batchRestPerWeek.get(currentWeekIdx) ?? 0;
         const maxBatchPerWeek = goals.focusBatchMode ? 5 : 2;
         const batchCooldownOk = goals.focusBatchMode || i - lastBatchRestDayIdx >= 2;
+        const deferBatchToOptimizer =
+          strictBudgetEnforced && daysCount >= 10 && !goals.focusBatchMode;
         const useCarriedBatch = Boolean(
-          !isBreakfastAtLunchSlot &&
+          !deferBatchToOptimizer &&
+            !isBreakfastAtLunchSlot &&
             !useSavedComponent &&
             carriedBatchMeal &&
             slot.slotType === 'lunch' &&
@@ -5273,8 +5564,10 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     const effectiveMainWeeklyLimit =
       daysCount >= 7 && !strictUltraTightSwap && poolBase.length >= 10 ? Math.min(weeklyRepeatLimit, 1) : weeklyRepeatLimit;
     const maxTotalMainRepeats =
-      daysCount >= 7 && !strictUltraTightSwap && poolBase.length >= 10
-        ? Math.max(1, Math.min(2, Math.ceil(daysCount / 7)))
+      daysCount >= 7 && poolBase.length >= 10
+        ? strictUltraTightSwap
+          ? Math.min(3, Math.ceil(daysCount / 7) * weeklyRepeatLimit)
+          : Math.max(1, Math.min(2, Math.ceil(daysCount / 7)))
         : Math.max(weeklyRepeatLimit, Math.ceil(daysCount / 7) * weeklyRepeatLimit);
     const getBaseDiversityTieBreakerEur = (rec: RecipeCard, dayIdx: number, planDays: MealPlanDay[]): number => {
       const recBase = inferRecipeCoreBase(rec);
@@ -5407,7 +5700,11 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       baseRecipeCostCache.set(rec.id, cost);
       return cost;
     };
-    const getLiveRecipeCost = (rec: RecipeCard, recSnapshot: ReturnType<typeof buildReconciledWeek>): number =>
+    const getLiveRecipeCost = (
+      rec: RecipeCard,
+      recSnapshot: ReturnType<typeof buildReconciledWeek>,
+      cookDateIso?: string
+    ): number =>
       analyzeRecipeIngredients(
         rec,
         input.inventory,
@@ -5421,6 +5718,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
           lookupCache,
           offerOverrides,
           skippedBuyKeys: skippedBuyKeySet,
+          ...(cookDateIso ? { cookDateIso } : {}),
         }
       ).estimatedExtraCostEur;
 
@@ -5622,92 +5920,164 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       if (!itemDropped) break;
     }
 
-    // Step B: Single-slot cost swaps
-    for (let iter = 0; iter < maxIterations; iter += 1) {
-      if (bestRec.totalCost <= planBudgetEur || Date.now() >= swapDeadlineMs) break;
+    const cheapBreakfastPool = poolBase
+      .filter((r) => (r.mealTypes ?? []).includes('breakfast'))
+      .map((r) => ({
+        rec: r,
+        cost: getBaseRecipeCost(r),
+      }))
+      .sort((a, b) => a.cost - b.cost)
+      .slice(0, 6)
+      .map((x) => x.rec);
 
-      const costlyRefs: Array<{ dayIdx: number; slotIdx: number; cost: number; key: string }> = [];
-      workingDays.forEach((d, dayIdx) => {
-        (d.slots ?? []).forEach((sl, slotIdx) => {
-          if (
-            sl.estimatedCostEur > 0 &&
-            sl.storeHint !== 'Vorrat (Meal-Prep)' &&
-            sl.storeHint !== 'Vorrat (Batch-Rest)'
-          ) {
-            costlyRefs.push({
-              dayIdx,
-              slotIdx,
-              cost: sl.estimatedCostEur,
-              key: `${d.dateIso}::${sl.slotId}`,
-            });
-          }
-        });
-      });
-      if (costlyRefs.length === 0) break;
-      costlyRefs.sort((a, b) => b.cost - a.cost);
+    const cheapMainPoolByType = {
+      lunch: poolBase
+        .filter((r) => (r.mealTypes ?? []).includes('lunch'))
+        .map((r) => ({ rec: r, cost: getBaseRecipeCost(r) }))
+        .filter((x) => x.cost <= 2.6)
+        .sort((a, b) => a.cost - b.cost)
+        .slice(0, 18)
+        .map((x) => x.rec),
+      dinner: poolBase
+        .filter((r) => (r.mealTypes ?? []).includes('dinner'))
+        .map((r) => ({ rec: r, cost: getBaseRecipeCost(r) }))
+        .filter((x) => x.cost <= 2.6)
+        .sort((a, b) => a.cost - b.cost)
+        .slice(0, 18)
+        .map((x) => x.rec),
+    };
 
-      let improved = false;
-      for (const ref of costlyRefs.slice(0, strictBudgetEnforced ? 8 : 4)) {
-        if (Date.now() >= swapDeadlineMs) break;
-        const day = workingDays[ref.dayIdx];
-        const curSlot = day?.slots?.[ref.slotIdx];
-        if (!day || !curSlot) continue;
-
-        const sameDayOtherTitles = new Set(
-          (day.slots ?? [])
-            .filter((_, idx) => idx !== ref.slotIdx)
-            .map((s) => s.title.trim().toLowerCase())
-        );
-
-        const alts = passResult.daySlotAlternates.get(ref.key) ?? [];
-        const sortedAlts = alts
-          .filter((rec) => {
-            const lowTitle = rec.title.trim().toLowerCase();
-            if (lowTitle === curSlot.title.trim().toLowerCase()) return false;
-            return isMainRecipeAllowedForSwap(workingDays, ref.dayIdx, curSlot.slotType, lowTitle, sameDayOtherTitles);
-          })
-          .slice(0, 14)
-          .map((rec) => ({
-            rec,
-            sortScore: getLiveRecipeCost(rec, bestRec) + getBaseDiversityTieBreakerEur(rec, ref.dayIdx, workingDays),
-          }))
-          .sort((a, b) => a.sortScore - b.sortScore)
-          .slice(0, 4)
-          .map((x) => x.rec);
-
-        let bestCandidateSwap: { nextDays: MealPlanDay[]; recResult: ReturnType<typeof buildReconciledWeek> } | null = null;
-
-        for (const cand of sortedAlts) {
-          if (Date.now() >= swapDeadlineMs) break;
-          const testSlot = buildSwappedSlot(curSlot, cand);
-          const rawTrialDays = workingDays.map((d, dIdx) => {
-            if (dIdx !== ref.dayIdx) return d;
-            const nextSlots = [...(d.slots ?? [])];
-            nextSlots[ref.slotIdx] = testSlot;
-            return { ...d, slots: nextSlots };
-          });
-          const trialDays = reconcileBatchLeftovers(rawTrialDays);
-          if (getCoveredMustIds(trialDays).size < baselineMustCount) continue;
-          const trialRec = buildReconciledWeek(trialDays, true);
-          if (
-            trialRec.totalCost + 0.005 <
-            (bestCandidateSwap ? bestCandidateSwap.recResult.totalCost : bestRec.totalCost)
-          ) {
-            bestCandidateSwap = { nextDays: trialRec.days, recResult: trialRec };
-          }
-        }
-
-        if (bestCandidateSwap) {
-          workingDays = bestCandidateSwap.nextDays;
-          bestRec = bestCandidateSwap.recResult;
-          adjustedCount += 1;
-          improved = true;
-          break;
-        }
+    const buildFallbackCandidates = (
+      trialPlanDays: MealPlanDay[],
+      dayIdx: number,
+      curSlot: PlannedMealSlot,
+      sameDayOtherTitles: Set<string>,
+      avoidBuyKey?: string,
+      avoidBuyName?: string
+    ) => {
+      const cookDateIso = trialPlanDays[dayIdx]!.dateIso;
+      const slotKey = `${cookDateIso}::${curSlot.slotId}`;
+      const slotAlts = passResult.daySlotAlternates.get(slotKey) ?? [];
+      const mergedMap = new Map<string, RecipeCard>();
+      for (const rec of slotAlts) mergedMap.set(rec.id, rec);
+      if (curSlot.slotType === 'breakfast') {
+        for (const rec of cheapBreakfastPool) mergedMap.set(rec.id, rec);
+      } else {
+        const allAreBreakfast =
+          slotAlts.length > 0 &&
+          slotAlts.every(
+            (r) =>
+              (r.mealTypes ?? []).includes('breakfast') &&
+              !(r.mealTypes ?? []).includes(curSlot.slotType)
+          );
+        const poolExtra = allAreBreakfast ? cheapBreakfastPool : cheapMainPoolByType[curSlot.slotType];
+        for (const rec of poolExtra) mergedMap.set(rec.id, rec);
       }
+      return Array.from(mergedMap.values())
+        .filter((rec) => {
+          const lowTitle = rec.title.trim().toLowerCase();
+          if (lowTitle === curSlot.title.trim().toLowerCase()) return false;
+          if (!isMainRecipeAllowedForSwap(trialPlanDays, dayIdx, curSlot.slotType, lowTitle, sameDayOtherTitles)) {
+            return false;
+          }
+          if (avoidBuyKey && avoidBuyName) {
+            return !rec.ingredients.some(
+              (ing) =>
+                ing.status !== 'optional_weggelassen' &&
+                (canonicalBuyKey(ing.name) === avoidBuyKey || matchesWithSynonyms(ing.name, avoidBuyName))
+            );
+          }
+          return true;
+        })
+        .map((rec) => {
+          const liveCost = getLiveRecipeCost(rec, bestRec, cookDateIso);
+          return {
+            rec,
+            liveCost,
+            sortScore: liveCost + getBaseDiversityTieBreakerEur(rec, dayIdx, trialPlanDays),
+          };
+        })
+        .sort((a, b) => a.sortScore - b.sortScore);
+    };
 
-      if (!improved) break;
-    }
+    const runStepBSwaps = (itersLimit: number, deadlineMs: number) => {
+      for (let iter = 0; iter < itersLimit; iter += 1) {
+        if (bestRec.totalCost <= planBudgetEur || Date.now() >= deadlineMs) break;
+
+        const costlyRefs: Array<{ dayIdx: number; slotIdx: number; cost: number; key: string }> = [];
+        workingDays.forEach((d, dayIdx) => {
+          (d.slots ?? []).forEach((sl, slotIdx) => {
+            if (
+              sl.estimatedCostEur > 0 &&
+              sl.storeHint !== 'Vorrat (Meal-Prep)' &&
+              sl.storeHint !== 'Vorrat (Batch-Rest)'
+            ) {
+              costlyRefs.push({
+                dayIdx,
+                slotIdx,
+                cost: sl.estimatedCostEur,
+                key: `${d.dateIso}::${sl.slotId}`,
+              });
+            }
+          });
+        });
+        if (costlyRefs.length === 0) break;
+        costlyRefs.sort((a, b) => b.cost - a.cost);
+
+        let improved = false;
+        for (const ref of costlyRefs.slice(0, strictBudgetEnforced ? 10 : 4)) {
+          if (Date.now() >= deadlineMs) break;
+          const day = workingDays[ref.dayIdx];
+          const curSlot = day?.slots?.[ref.slotIdx];
+          if (!day || !curSlot) continue;
+
+          const sameDayOtherTitles = new Set(
+            (day.slots ?? [])
+              .filter((_, idx) => idx !== ref.slotIdx)
+              .map((s) => s.title.trim().toLowerCase())
+          );
+
+          const sortedAlts = buildFallbackCandidates(workingDays, ref.dayIdx, curSlot, sameDayOtherTitles)
+            .slice(0, 5)
+            .map((x) => x.rec);
+
+          let bestCandidateSwap: { nextDays: MealPlanDay[]; recResult: ReturnType<typeof buildReconciledWeek> } | null = null;
+
+          for (const cand of sortedAlts) {
+            if (Date.now() >= deadlineMs) break;
+            const testSlot = buildSwappedSlot(curSlot, cand);
+            const rawTrialDays = workingDays.map((d, dIdx) => {
+              if (dIdx !== ref.dayIdx) return d;
+              const nextSlots = [...(d.slots ?? [])];
+              nextSlots[ref.slotIdx] = testSlot;
+              return { ...d, slots: nextSlots };
+            });
+            const trialDays = reconcileBatchLeftovers(rawTrialDays);
+            if (getCoveredMustIds(trialDays).size < baselineMustCount) continue;
+            const trialRec = buildReconciledWeek(trialDays, true);
+            if (
+              trialRec.totalCost + 0.005 <
+              (bestCandidateSwap ? bestCandidateSwap.recResult.totalCost : bestRec.totalCost)
+            ) {
+              bestCandidateSwap = { nextDays: trialRec.days, recResult: trialRec };
+            }
+          }
+
+          if (bestCandidateSwap) {
+            workingDays = bestCandidateSwap.nextDays;
+            bestRec = bestCandidateSwap.recResult;
+            adjustedCount += 1;
+            improved = true;
+            break;
+          }
+        }
+
+        if (!improved) break;
+      }
+    };
+
+    // Step B: Single-slot cost swaps
+    runStepBSwaps(maxIterations, swapDeadlineMs);
 
     // Step C: Strict budget safeguard — convert costliest lunches (and if still over strict budget, secondary dinners) to 0-EUR Batch-Rest from yesterday's cooked meal
     const canCarryInFridge = String(input.preferences.storageProfile?.fridge ?? 'medium') !== 'tiny';
@@ -5718,6 +6088,10 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
         srcSlot: PlannedMealSlot,
         srcDay: string
       ) => {
+        const dayHasBatch = (workingDays[dayIdx]?.slots ?? []).some(
+          (s, idx) => idx !== slotIdx && isBatchLeftoverSlot(s)
+        );
+        if (dayHasBatch) return;
         const cleanTitle = cleanBatchBaseTitle(srcSlot.title);
         const srcPantry = extractBatchRestIngredients(srcSlot);
         const rawTrialDays = workingDays.map((d, dIdx) => {
@@ -5771,6 +6145,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       const collectBatchCandidates = (targetSlotType: 'lunch' | 'dinner') => {
         const list: Array<{ dayIdx: number; slotIdx: number; cost: number; srcSlot: PlannedMealSlot; srcDay: string }> = [];
         for (let dIdx = 1; dIdx < workingDays.length; dIdx += 1) {
+          if ((workingDays[dIdx]?.slots ?? []).some((s) => isBatchLeftoverSlot(s))) continue;
           const sameDayOtherTitles = new Set(
             (workingDays[dIdx]?.slots ?? [])
               .filter((s) => s.slotType !== targetSlotType)
@@ -5806,22 +6181,28 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
         return list;
       };
 
-      for (const bc of collectBatchCandidates('lunch')) {
-        if (bestRec.totalCost <= planBudgetEur) break;
-        if (!goals.focusBatchMode && countWeekBatchRests(workingDays, bc.dayIdx) >= stepCMaxBatchPerWeek) continue;
-        if (!goals.focusBatchMode && hasAdjacentBatchDay(workingDays, bc.dayIdx)) continue;
-        convertSlotToBatchRest(bc.dayIdx, bc.slotIdx, bc.srcSlot, bc.srcDay);
-      }
-
       if (bestRec.totalCost > planBudgetEur) {
-        for (let bPass = 0; bPass < 6 && bestRec.totalCost > planBudgetEur; bPass += 1) {
-          const costlyDinBuys = [...bestRec.plannedShoppingList]
-            .filter((b) => b.priceEur > 0)
-            .sort((a, b) => b.priceEur - a.priceEur);
-          let convertedGroup = false;
+        for (let bPass = 0; bPass < 8 && bestRec.totalCost > planBudgetEur; bPass += 1) {
+          // Aggregate spend by canonical buyKey across the entire plan (e.g., multiple packs of Speisequark across weeks)
+          const aggregatedBuys = new Map<string, { key: string; name: string; priceEur: number }>();
+          for (const b of bestRec.plannedShoppingList) {
+            if (b.priceEur <= 0) continue;
+            const prev = aggregatedBuys.get(b.key);
+            if (prev) {
+              prev.priceEur += b.priceEur;
+            } else {
+              aggregatedBuys.set(b.key, { key: b.key, name: b.name, priceEur: b.priceEur });
+            }
+          }
+          const costlyDinBuys = Array.from(aggregatedBuys.values())
+            .sort((a, b) => b.priceEur - a.priceEur)
+            .slice(0, 8);
+          let bestBuySwap: {
+            trialRec: ReturnType<typeof buildReconciledWeek>;
+            refCount: number;
+          } | null = null;
           for (const buyItem of costlyDinBuys) {
             const refs: Array<{ dayIdx: number; slotIdx: number }> = [];
-            let blockedByNonDinner = false;
             workingDays.forEach((d, dayIdx) => {
               (d.slots ?? []).forEach((sl, slotIdx) => {
                 if (isBatchLeftoverSlot(sl) || sl.storeHint === 'Vorrat (Meal-Prep)') {
@@ -5835,19 +6216,12 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
                       (canonicalBuyKey(det.name) === buyItem.key || matchesWithSynonyms(det.name, buyItem.name))
                   );
                 if (usesBuy) {
-                  if (sl.slotType !== 'dinner' || dayIdx === 0) {
-                    blockedByNonDinner = true;
-                  } else {
-                    refs.push({ dayIdx, slotIdx });
-                  }
+                  refs.push({ dayIdx, slotIdx });
                 }
               });
             });
-            if (blockedByNonDinner || refs.length === 0 || refs.length > 6) continue;
+            if (refs.length === 0 || refs.length > 12) continue;
 
-            const existingBuyNamesC = bestRec.plannedShoppingList
-              .filter((b) => b.key !== buyItem.key)
-              .map((b) => b.name);
             const rawTrialDays = workingDays.map((d) => ({ ...d, slots: d.slots ? [...d.slots] : undefined }));
             let allReplaced = true;
             for (const { dayIdx, slotIdx } of refs) {
@@ -5859,8 +6233,10 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
               );
               const dayAlreadyHasBatch = (rawTrialDays[dayIdx]?.slots ?? []).some((s) => isBatchLeftoverSlot(s));
               const canConvertToBatchHere =
-                goals.focusBatchMode ||
-                (!dayAlreadyHasBatch && countWeekBatchRests(rawTrialDays, dayIdx) < stepCMaxBatchPerWeek + 1);
+                curSlot.slotType !== 'breakfast' &&
+                dayIdx > 0 &&
+                (goals.focusBatchMode ||
+                  (!dayAlreadyHasBatch && countWeekBatchRests(rawTrialDays, dayIdx) < stepCMaxBatchPerWeek + 1));
               let prevEntry: { s: PlannedMealSlot; dayLabel: string } | undefined;
               if (canConvertToBatchHere) {
                 for (let lookBack = dayIdx - 1; lookBack >= Math.max(0, dayIdx - 2); lookBack -= 1) {
@@ -5876,26 +6252,14 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
                 }
               }
               if (!prevEntry) {
-                const slotKey = `${rawTrialDays[dayIdx]!.dateIso}::${curSlot.slotId}`;
-                const fallbackAlts = (passResult.daySlotAlternates.get(slotKey) ?? [])
-                  .filter((rec) => {
-                    const lowTitle = rec.title.trim().toLowerCase();
-                    if (lowTitle === curSlot.title.trim().toLowerCase()) return false;
-                    if (!isMainRecipeAllowedForSwap(rawTrialDays, dayIdx, curSlot.slotType, lowTitle, sameDayOtherTitles)) {
-                      return false;
-                    }
-                    return !rec.ingredients.some(
-                      (ing) =>
-                        ing.status !== 'optional_weggelassen' &&
-                        (canonicalBuyKey(ing.name) === buyItem.key ||
-                          matchesWithSynonyms(ing.name, buyItem.name))
-                    );
-                  })
-                  .map((rec) => ({
-                    rec,
-                    sortScore: getLiveRecipeCost(rec, bestRec) + getBaseDiversityTieBreakerEur(rec, dayIdx, rawTrialDays),
-                  }))
-                  .sort((a, b) => a.sortScore - b.sortScore);
+                const fallbackAlts = buildFallbackCandidates(
+                  rawTrialDays,
+                  dayIdx,
+                  curSlot,
+                  sameDayOtherTitles,
+                  buyItem.key,
+                  buyItem.name
+                );
                 const fallbackPick = fallbackAlts[0]?.rec;
                 if (!fallbackPick) {
                   allReplaced = false;
@@ -5931,21 +6295,31 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
               const trialDays = reconcileBatchLeftovers(rawTrialDays, buyItem.name);
               if (getCoveredMustIds(trialDays).size < baselineMustCount) continue;
               const trialRec = buildReconciledWeek(trialDays, true);
-              if (trialRec.totalCost + 0.005 < bestRec.totalCost) {
-                workingDays = trialRec.days;
-                bestRec = trialRec;
-                adjustedCount += refs.length;
-                convertedGroup = true;
-                break;
+              const currentBestTotal = bestBuySwap ? bestBuySwap.trialRec.totalCost : bestRec.totalCost;
+              if (trialRec.totalCost + 0.005 < currentBestTotal) {
+                bestBuySwap = { trialRec, refCount: refs.length };
               }
             }
           }
-          if (!convertedGroup) break;
+          if (!bestBuySwap) break;
+          workingDays = bestBuySwap.trialRec.days;
+          bestRec = bestBuySwap.trialRec;
+          adjustedCount += bestBuySwap.refCount;
         }
       }
 
+      for (const bc of collectBatchCandidates('lunch')) {
+        if (bestRec.totalCost <= planBudgetEur) break;
+        if (!goals.focusBatchMode && countWeekBatchRests(workingDays, bc.dayIdx) >= stepCMaxBatchPerWeek) continue;
+        if (!goals.focusBatchMode && hasAdjacentBatchDay(workingDays, bc.dayIdx)) continue;
+        convertSlotToBatchRest(bc.dayIdx, bc.slotIdx, bc.srcSlot, bc.srcDay);
+      }
+
       if (bestRec.totalCost > planBudgetEur) {
-        for (const bc of collectBatchCandidates('dinner')) {
+        const rankedBatchTargets = [...collectBatchCandidates('lunch'), ...collectBatchCandidates('dinner')].sort(
+          (a, b) => b.cost - a.cost
+        );
+        for (const bc of rankedBatchTargets) {
           if (bestRec.totalCost <= planBudgetEur) break;
           if (!goals.focusBatchMode && countWeekBatchRests(workingDays, bc.dayIdx) >= stepCMaxBatchPerWeek + 1) {
             continue;
@@ -5954,53 +6328,69 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
         }
       }
 
-      // If strict budget is still exceeded, consolidate expensive breakfast variety onto the 1-2 cheapest pantry-backed breakfasts
-      if (bestRec.totalCost > planBudgetEur) {
-        const cheapBreakfastPool = poolBase
-          .filter((r) => (r.mealTypes ?? []).includes('breakfast'))
-          .map((r) => ({
-            rec: r,
-            cost: analyzeRecipeIngredients(r, input.inventory, input.offers, input.preferences, input.todayIso, {
-              lookupCache,
-              offerOverrides,
-              skippedBuyKeys: skippedBuyKeySet,
-            }).estimatedExtraCostEur,
-          }))
-          .sort((a, b) => a.cost - b.cost)
-          .slice(0, 3)
-          .map((x) => x.rec);
-
-        for (const baseBf of cheapBreakfastPool) {
-          if (bestRec.totalCost <= planBudgetEur) break;
-          // Try swapping breakfasts that use expensive spread/milk/cereal onto this ultra-cheap base breakfast
-          const rawTrialDays = workingDays.map((d) => ({
+      // If strict budget is still exceeded, consolidate expensive breakfast variety onto the cheapest pantry-backed breakfasts (single or alternating/split pairs)
+      if (bestRec.totalCost > planBudgetEur && cheapBreakfastPool.length > 0) {
+        const tryBreakfastAssignment = (pickBreakfast: (dayIdx: number, sl: PlannedMealSlot) => RecipeCard | null) => {
+          const rawTrialDays = workingDays.map((d, dIdx) => ({
             ...d,
             slots: d.slots?.map((sl) => {
               if (sl.slotType !== 'breakfast') return sl;
-              const usesExpensiveExtra =
-                sl.buyItems.some((bi) =>
-                  /(nutella|hafermilch|milch|bacon|avocado|speisequark|cornflakes|eier|bauernbrot|vollkornbrot|toastbrot|frischkäse|schinken)/i.test(bi)
-                ) ||
-                (sl.ingredientDetails ?? []).some(
-                  (det) =>
-                    (det.status === 'fehlt' || det.alreadyInWeekShopping) &&
-                    /(nutella|hafermilch|milch|bacon|avocado|speisequark|cornflakes|eier|bauernbrot|vollkornbrot|toastbrot|frischkäse|schinken)/i.test(
-                      `${det.name} ${det.offerMatch?.product ?? ''}`
-                    )
-                );
-              if (!usesExpensiveExtra && sl.estimatedCostEur <= 0.8) return sl;
-              return buildSwappedSlot(sl, baseBf);
+              const picked = pickBreakfast(dIdx, sl);
+              return picked ? buildSwappedSlot(sl, picked) : sl;
             }),
           }));
           const trialDays = reconcileBatchLeftovers(rawTrialDays);
-          if (getCoveredMustIds(trialDays).size < baselineMustCount) continue;
+          if (getCoveredMustIds(trialDays).size < baselineMustCount) return;
           const trialRec = buildReconciledWeek(trialDays, true);
           if (trialRec.totalCost + 0.005 < bestRec.totalCost) {
             workingDays = trialRec.days;
             bestRec = trialRec;
             adjustedCount += 1;
           }
+        };
+
+        for (let bIdx = 0; bIdx < Math.min(3, cheapBreakfastPool.length) && bestRec.totalCost > planBudgetEur; bIdx += 1) {
+          const baseBf = cheapBreakfastPool[bIdx]!;
+          tryBreakfastAssignment((_, sl) => {
+            const usesExpensiveExtra =
+              sl.buyItems.some((bi) =>
+                /(nutella|hafermilch|milch|bacon|avocado|speisequark|cornflakes|eier|bauernbrot|vollkornbrot|toastbrot|frischkäse|schinken|erdnussbutter)/i.test(bi)
+              ) ||
+              (sl.ingredientDetails ?? []).some(
+                (det) =>
+                  (det.status === 'fehlt' || det.alreadyInWeekShopping) &&
+                  /(nutella|hafermilch|milch|bacon|avocado|speisequark|cornflakes|eier|bauernbrot|vollkornbrot|toastbrot|frischkäse|schinken|erdnussbutter)/i.test(
+                    `${det.name} ${det.offerMatch?.product ?? ''}`
+                  )
+              );
+            if (!usesExpensiveExtra && sl.estimatedCostEur <= 0.8) return null;
+            return baseBf;
+          });
+          if (bestRec.totalCost > planBudgetEur && bIdx + 1 < cheapBreakfastPool.length) {
+            const altBf = cheapBreakfastPool[bIdx + 1]!;
+            const candidateSplits = Array.from(
+              new Set([
+                Math.min(8, Math.max(5, Math.floor(workingDays.length / 2))),
+                Math.min(workingDays.length - 1, 6),
+                Math.min(workingDays.length - 1, 8),
+              ])
+            );
+            for (const splitDay of candidateSplits) {
+              if (bestRec.totalCost <= planBudgetEur) break;
+              tryBreakfastAssignment((dIdx) => (dIdx < splitDay ? altBf : baseBf));
+              if (bestRec.totalCost > planBudgetEur) {
+                tryBreakfastAssignment((dIdx) => (dIdx < workingDays.length - splitDay ? baseBf : altBf));
+              }
+            }
+            if (bestRec.totalCost > planBudgetEur) {
+              tryBreakfastAssignment((dIdx) => (dIdx % 2 === 0 ? baseBf : altBf));
+            }
+          }
         }
+      }
+
+      if (bestRec.totalCost > planBudgetEur) {
+        runStepBSwaps(6, Date.now() + 700);
       }
     }
 
@@ -6364,6 +6754,15 @@ export function refreshMealPlanWithLiveData(
           usedFromPantry: analysis.usedFromPantry,
           buyItems: analysis.buyItems,
           ingredientDetails: finalDetails,
+          ...(slot.whyGoodForSlot
+            ? {
+                whyGoodForSlot: refreshSlotWhyGoodForSummary(
+                  slot.whyGoodForSlot,
+                  analysis.usedFromPantry,
+                  analysis.matchedOffers
+                ),
+              }
+            : {}),
         };
       });
 
@@ -6412,11 +6811,12 @@ export function refreshMealPlanWithLiveData(
     };
   });
 
-  const estimatedTotalEur = Math.round(updatedDays.reduce((s, d) => s + d.estimatedCostEur, 0) * 100) / 100;
-  const zeroCostDays = updatedDays.filter(
+  const syncedDays = syncBatchRestSlotsInDays(updatedDays, { allowFallbackToPrevMain: true });
+  const finalEstimatedTotalEur = Math.round(syncedDays.reduce((s, d) => s + d.estimatedCostEur, 0) * 100) / 100;
+  const finalZeroCostDays = syncedDays.filter(
     (d) => Boolean(d.mealTitle || (d.slots && d.slots.length > 0)) && d.estimatedCostEur <= 0.01
   ).length;
-  const formattedTotal = estimatedTotalEur.toFixed(2).replace('.', ',');
+  const formattedTotal = finalEstimatedTotalEur.toFixed(2).replace('.', ',');
   let syncedSummary = mealPlan.weekSummary || '';
   if (syncedSummary.includes('reine Einkaufsliste ')) {
     syncedSummary = syncedSummary.replace(
@@ -6428,13 +6828,13 @@ export function refreshMealPlanWithLiveData(
   const updatedConstraintReport = mealPlan.constraintReport
     ? {
         ...mealPlan.constraintReport,
-        pantryZeroCostDays: zeroCostDays,
+        pantryZeroCostDays: finalZeroCostDays,
         offersMatchedCount: totalOffersUsed,
         ...(typeof budgetCap === 'number' && budgetCap > 0
           ? {
-              budgetRespected: estimatedTotalEur <= budgetCap + 0.01,
+              budgetRespected: finalEstimatedTotalEur <= budgetCap + 0.01,
               budgetOverrunEur:
-                estimatedTotalEur > budgetCap ? Math.round((estimatedTotalEur - budgetCap) * 100) / 100 : 0,
+                finalEstimatedTotalEur > budgetCap ? Math.round((finalEstimatedTotalEur - budgetCap) * 100) / 100 : 0,
             }
           : {}),
       }
@@ -6442,7 +6842,7 @@ export function refreshMealPlanWithLiveData(
 
   const rawPlannedList = finalizePlannedShoppingLedger(shoppingLedger);
   const scheduled = scheduleShoppingTripsForPlan({
-    days: updatedDays,
+    days: syncedDays,
     plannedShoppingList: rawPlannedList,
     preferences,
     offers,
@@ -6452,7 +6852,7 @@ export function refreshMealPlanWithLiveData(
   return {
     ...mealPlan,
     weekSummary: syncedSummary,
-    days: updatedDays,
+    days: syncedDays,
     plannedShoppingList: scheduled.plannedShoppingList,
     shoppingTrips: scheduled.shoppingTrips,
     shoppingSchedule: scheduled.shoppingSchedule,
@@ -6465,7 +6865,7 @@ export function refreshMealPlanWithLiveData(
     ...(mealPlan.offerOverrides && Object.keys(mealPlan.offerOverrides).length > 0
       ? { offerOverrides: mealPlan.offerOverrides }
       : { offerOverrides: undefined }),
-    estimatedTotalEur,
+    estimatedTotalEur: finalEstimatedTotalEur,
     usedOfferCount: totalOffersUsed,
     pantrySnapshotSignature: computeInventorySignature(inventory),
     appliedOccasionRules: Array.from(appliedOccasions),
@@ -8147,6 +8547,297 @@ export function reworkMealPlanAfterShoppingUpdate(params: {
     ...(currentPlan.reviewStatus === 'confirmed'
       ? { reviewStatus: 'confirmed' as const, confirmedAt: currentPlan.confirmedAt }
       : {}),
+  };
+}
+
+/**
+ * Replaces every slot across an existing MealPlan that conflicts with active ingredient exclusions
+ * (or dislikes), updates dependent (Batch-Rest) slots, and refreshes live pantry/offer/trip data.
+ */
+export function removeExcludedIngredientsFromMealPlan(params: {
+  mealPlan: MealPlan;
+  inventory: InventoryItem[];
+  offers: WeeklyOffer[];
+  preferences: UserPreferences;
+  excludedRules: ExcludedRule[];
+  calendarDays?: CalendarDayEntry[];
+  cookedComponents?: CookedComponent[];
+  stapleRules?: StapleRule[];
+  equipment?: Record<string, boolean>;
+  todayIso: string;
+}): { mealPlan: MealPlan; replacedCount: number; updatedDayCount: number } {
+  const {
+    mealPlan,
+    inventory,
+    offers,
+    preferences,
+    excludedRules,
+    equipment,
+    todayIso,
+  } = params;
+  const safeToday = normalizeIsoDate(todayIso);
+  const hardExclusions = excludedRules.filter(
+    (r) => r.mode !== 'max_per_week' && isExclusionActiveOn(r, safeToday)
+  );
+  const dislikeTerms = (preferences.dislikes || '')
+    .split(/[,;\n/]+/)
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => s.length >= 2);
+
+  if (hardExclusions.length === 0 && dislikeTerms.length === 0) {
+    return { mealPlan, replacedCount: 0, updatedDayCount: 0 };
+  }
+
+  const slotConflictsWithExclusions = (slot: PlannedMealSlot): boolean => {
+    if (slot.consumptionStatus === 'skipped' || slot.consumptionStatus === 'ate_other') {
+      return false;
+    }
+    const terms = [
+      slot.title,
+      ...slot.usedFromPantry,
+      ...slot.buyItems,
+      ...(slot.ingredientDetails ?? []).map((d) => `${d.name} ${d.pantryMatchName || ''} ${d.substituteWith || ''}`.trim()),
+      ...(slot.customIngredients ?? []).map((c) => c.name),
+    ].filter(Boolean);
+    if (findMatchingExclusions(terms, hardExclusions, safeToday).length > 0) return true;
+    for (const rule of hardExclusions) {
+      if (terms.some((t) => matchesWithSynonyms(rule.itemName, t))) return true;
+    }
+    for (const dTerm of dislikeTerms) {
+      if (terms.some((t) => t.toLowerCase().includes(dTerm) || matchesWithSynonyms(dTerm, t))) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const recipeConflictsWithExclusions = (rec: RecipeCard): boolean => {
+    const terms = [rec.title, rec.summary, ...rec.ingredients.map((i) => i.name)];
+    if (findMatchingExclusions(terms, hardExclusions, safeToday).length > 0) return true;
+    if (hardExclusions.some((rule) => rec.ingredients.some((ing) => matchesWithSynonyms(rule.itemName, ing.name)))) {
+      return true;
+    }
+    if (
+      dislikeTerms.some(
+        (term) =>
+          terms.some((t) => t.toLowerCase().includes(term)) ||
+          rec.ingredients.some((ing) => matchesWithSynonyms(term, ing.name))
+      )
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const convenienceMode = preferences.convenienceMode ?? 'busy_only';
+  const cleanPool = RECIPE_CATALOG.filter((rec) => {
+    if (convenienceMode === 'off' && rec.isConvenienceMeal) return false;
+    if (!recipeMatchesDiet(rec, preferences.diet)) return false;
+    if (!recipeMatchesDietaryTags(rec, preferences.dietaryTags)) return false;
+    if (!recipeMatchesEquipment(rec, equipment)) return false;
+    if (recipeConflictsWithExclusions(rec)) return false;
+    return true;
+  });
+  const fallbackCleanPool =
+    cleanPool.length > 0
+      ? cleanPool
+      : RECIPE_CATALOG.filter(
+          (rec) =>
+            recipeMatchesDiet(rec, preferences.diet) &&
+            recipeMatchesDietaryTags(rec, preferences.dietaryTags) &&
+            !recipeConflictsWithExclusions(rec)
+        );
+
+  const lookupCache = createPlannerLookupCache(inventory, offers, preferences, safeToday);
+  const slotConfigById = new Map<string, MealSlotConfig>(
+    (mealPlan.slotConfigs ?? preferences.mealSlots ?? DEFAULT_MEAL_SLOTS).map((s) => [s.id, s])
+  );
+  const remainingUses = buildInventoryUsesLedger(inventory);
+
+  let replacedCount = 0;
+  const updatedDayIndices = new Set<number>();
+
+  const pickReplacementRecipe = (
+    dayIdx: number,
+    slot: PlannedMealSlot,
+    daysSnapshot: MealPlanDay[],
+    servings: number
+  ): RecipeCard | null => {
+    const slotCfg: MealSlotConfig = slotConfigById.get(slot.slotId) ?? {
+      id: slot.slotId,
+      label: slot.label,
+      time: slot.time,
+      slotType: slot.slotType,
+      enabled: true,
+      iconKey: slot.iconKey,
+      workdayRule: 'quick',
+      freeDayRule: 'balanced',
+    };
+    const sameDayTitles = new Set(
+      (daysSnapshot[dayIdx]?.slots ?? []).map((s) =>
+        s.title.replace(/\s*\((?:Batch-Rest|Rest(?:e)?(?: von .*)?)\)\s*$/i, '').trim().toLowerCase()
+      )
+    );
+    const adjTitles = new Set(
+      [daysSnapshot[dayIdx - 1], daysSnapshot[dayIdx + 1]]
+        .flatMap((d) => (d?.slots ?? []).map((s) => s.title.replace(/\s*\((?:Batch-Rest|Rest(?:e)?(?: von .*)?)\)\s*$/i, '').trim().toLowerCase()))
+    );
+    const sameDayBases = new Set(
+      (daysSnapshot[dayIdx]?.slots ?? [])
+        .filter((s) => s.id !== slot.id && s.slotType !== 'breakfast')
+        .map((s) => getRecipeCatalogByTitle().get(s.title.trim().toLowerCase()))
+        .filter((r): r is RecipeCard => Boolean(r))
+        .map((r) => inferRecipeCoreBase(r))
+    );
+
+    const slotCandidates = fallbackCleanPool.filter((r) => recipeMatchesSlot(r, slotCfg));
+    const candidates = slotCandidates.length > 0 ? slotCandidates : fallbackCleanPool;
+    if (candidates.length === 0) return null;
+
+    const ranked = candidates
+      .map((rec) => {
+        const analysis = analyzeRecipeIngredients(rec, inventory, offers, preferences, safeToday, {
+          remainingUses,
+          consumeLedger: false,
+          lookupCache,
+          targetServings: servings,
+          cookDateIso: daysSnapshot[dayIdx]?.dateIso,
+        });
+        let score = analysis.usedFromPantry.length * 14 - analysis.estimatedExtraCostEur * 16;
+        if (sameDayTitles.has(rec.title.trim().toLowerCase())) score -= 500;
+        if (adjTitles.has(rec.title.trim().toLowerCase())) score -= 220;
+        const base = inferRecipeCoreBase(rec);
+        if (slot.slotType !== 'breakfast' && base !== 'gemischt' && sameDayBases.has(base)) score -= 180;
+        if (rec.prepMinutes <= 20) score += 8;
+        return { rec, score };
+      })
+      .sort((a, b) => b.score - a.score);
+
+    return ranked[0]?.rec ?? null;
+  };
+
+  // Pass 1: replace conflicting primary (non-Batch-Rest) slots first
+  const workingDays: MealPlanDay[] = mealPlan.days.map((d) => ({
+    ...d,
+    slots: d.slots ? [...d.slots] : undefined,
+  }));
+
+  for (let dIdx = 0; dIdx < workingDays.length; dIdx += 1) {
+    const day = workingDays[dIdx];
+    if (!day.slots || day.slots.length === 0) continue;
+    const servings = Math.max(1, day.servings || preferences.servings || 1);
+    for (let sIdx = 0; sIdx < day.slots.length; sIdx += 1) {
+      const slot = day.slots[sIdx]!;
+      const isBatch = Boolean(
+        slot.isBatchLeftover || slot.storeHint === 'Vorrat (Batch-Rest)' || /\(Batch-Rest/i.test(slot.title)
+      );
+      if (isBatch) continue;
+      if (!slotConflictsWithExclusions(slot)) continue;
+      const replacement = pickReplacementRecipe(dIdx, slot, workingDays, servings);
+      if (!replacement) continue;
+      const analysis = analyzeRecipeIngredients(replacement, inventory, offers, preferences, safeToday, {
+        remainingUses,
+        consumeLedger: true,
+        lookupCache,
+        targetServings: servings,
+        cookDateIso: day.dateIso,
+      });
+      day.slots[sIdx] = {
+        ...slot,
+        title: replacement.title,
+        prepTime: replacement.prepTime,
+        prepMinutes: replacement.prepMinutes,
+        servings,
+        estimatedCostEur: analysis.estimatedExtraCostEur,
+        storeHint: analysis.bestStoreHint,
+        isBatchLeftover: false,
+        customIngredients: undefined,
+        whyGoodForSlot:
+          replacement.whyGoodHint ||
+          `${slot.label}: automatisch ohne gemiedene Zutat neu geplant (${replacement.prepTime}).`,
+        usedFromPantry: analysis.usedFromPantry,
+        buyItems: analysis.buyItems,
+        ingredientDetails: analysis.details,
+        steps: replacement.steps,
+        sourceTitle: replacement.sourceTitle,
+        sourceUrl: replacement.sourceUrl,
+        nutrients: replacement.nutrients,
+        isQuickAdd: Boolean(replacement.isQuickSnack),
+      };
+      replacedCount += 1;
+      updatedDayIndices.add(dIdx);
+    }
+  }
+
+  // Pass 2: sync Batch-Rest slots to their updated cooked sources, then replace any remaining conflicting Batch-Rest slots
+  const syncedAfterPrimary = syncBatchRestSlotsInDays(workingDays, { allowFallbackToPrevMain: true });
+  for (let dIdx = 0; dIdx < syncedAfterPrimary.length; dIdx += 1) {
+    const day = syncedAfterPrimary[dIdx];
+    if (!day.slots || day.slots.length === 0) continue;
+    const origDay = mealPlan.days[dIdx];
+    for (let sIdx = 0; sIdx < day.slots.length; sIdx += 1) {
+      const slot = day.slots[sIdx]!;
+      if (origDay?.slots?.[sIdx]?.title !== slot.title) {
+        updatedDayIndices.add(dIdx);
+      }
+      if (!slotConflictsWithExclusions(slot)) continue;
+      const servings = Math.max(1, day.servings || preferences.servings || 1);
+      const replacement = pickReplacementRecipe(dIdx, slot, syncedAfterPrimary, servings);
+      if (!replacement) continue;
+      const analysis = analyzeRecipeIngredients(replacement, inventory, offers, preferences, safeToday, {
+        remainingUses,
+        consumeLedger: true,
+        lookupCache,
+        targetServings: servings,
+        cookDateIso: day.dateIso,
+      });
+      day.slots[sIdx] = {
+        ...slot,
+        title: replacement.title,
+        prepTime: replacement.prepTime,
+        prepMinutes: replacement.prepMinutes,
+        servings,
+        estimatedCostEur: analysis.estimatedExtraCostEur,
+        storeHint: analysis.bestStoreHint,
+        isBatchLeftover: false,
+        customIngredients: undefined,
+        whyGoodForSlot:
+          replacement.whyGoodHint ||
+          `${slot.label}: automatisch ohne gemiedene Zutat neu geplant (${replacement.prepTime}).`,
+        usedFromPantry: analysis.usedFromPantry,
+        buyItems: analysis.buyItems,
+        ingredientDetails: analysis.details,
+        steps: replacement.steps,
+        sourceTitle: replacement.sourceTitle,
+        sourceUrl: replacement.sourceUrl,
+        nutrients: replacement.nutrients,
+        isQuickAdd: Boolean(replacement.isQuickSnack),
+      };
+      replacedCount += 1;
+      updatedDayIndices.add(dIdx);
+    }
+    if (updatedDayIndices.has(dIdx)) {
+      syncedAfterPrimary[dIdx] = recomputeDayFromSlots({ ...day, slots: day.slots });
+    }
+  }
+
+  if (updatedDayIndices.size === 0) {
+    return { mealPlan, replacedCount: 0, updatedDayCount: 0 };
+  }
+
+  const refreshed = refreshMealPlanWithLiveData(
+    {
+      ...mealPlan,
+      days: syncedAfterPrimary,
+      pantrySnapshotSignature: computeInventorySignature(inventory),
+    },
+    { inventory, offers, preferences, todayIso: safeToday }
+  );
+
+  return {
+    mealPlan: refreshed,
+    replacedCount,
+    updatedDayCount: updatedDayIndices.size,
   };
 }
 

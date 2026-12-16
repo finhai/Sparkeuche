@@ -1813,7 +1813,12 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                           <div className="flex items-center justify-between gap-1 text-[10px] tabular-nums">
                             <span className="font-semibold text-[#F5EFF3] whitespace-nowrap">{shortDate}</span>
                             {dayTrip && (
-                              <span className="text-[#DE6B9C] font-medium whitespace-nowrap">Einkauf</span>
+                              <span
+                                className="rounded bg-[#C94B82]/20 border border-[#C94B82]/40 px-1 py-0.2 text-[9px] text-[#DE6B9C] font-semibold whitespace-nowrap"
+                                title={`Einkaufstag (${dayTrip.itemKeys.length} Art.)`}
+                              >
+                                Einkauf · {dayTrip.itemKeys.length}
+                              </span>
                             )}
                             <span className="text-[#6EC494] whitespace-nowrap">
                               {d.estimatedCostEur > 0 ? formatEur(d.estimatedCostEur) : '0 €'}
@@ -3375,6 +3380,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
             {sortedDays.map(({ day, origIdx }) => {
               const cal = calendarByDate.get(day.dateIso);
               const calMeta = cal ? getDayModeMeta(cal.dayMode) : null;
+              const dayTrip = shoppingTripByDate.get(day.dateIso);
               const conflicts = mealMatchesExclusion(day, activeExclusions);
               const activeMenuForDay = openTokenMenu?.dateIso === day.dateIso ? openTokenMenu.label : null;
               const resolvedSchedule =
@@ -3554,6 +3560,21 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                           )
                         )}
 
+                        {dayTrip && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedTripFilter(dayTrip.id);
+                              setActiveSubTab('preview');
+                            }}
+                            title="Einkaufstour für diesen Tag öffnen"
+                            className="inline-flex items-center gap-1 rounded-md border border-[#C94B82]/45 bg-[#2A1922] hover:bg-[#3A202F] px-2 py-0.5 text-[11px] font-medium text-[#F092BA] whitespace-nowrap cursor-pointer"
+                          >
+                            <ShoppingCart className="w-3 h-3" />
+                            Einkaufstag ({dayTrip.itemKeys.length} Art.
+                            {dayTrip.stores.length > 0 ? ` · ${dayTrip.stores.slice(0, 2).join(', ')}` : ''})
+                          </button>
+                        )}
                         {cal && cal.dayMode !== 'normal' && calMeta && !isNoCookDay && (
                           <span className={`font-medium ${calMeta.toneClass}`}>· {calMeta.shortLabel}</span>
                         )}
@@ -3615,9 +3636,29 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                               day.storeHint && day.storeHint !== 'Vorrat'
                                 ? day.storeHint.split(' / ')[0]
                                 : (storeOptions[0] ?? 'Beliebig');
+                            const allPlanBuys = displayMealPlan.plannedShoppingList ?? [];
                             for (const buyItem of day.buyItems) {
-                              onAddShoppingItem(buyItem, targetStore, {
+                              const buyCanon = canonicalBuyKey(buyItem);
+                              const matchedPlanBuy =
+                                allPlanBuys.find(
+                                  (p) =>
+                                    (p.key === buyCanon ||
+                                      matchesWithSynonyms(buyItem, p.name) ||
+                                      (p.productLabel ? matchesWithSynonyms(buyItem, p.productLabel) : false)) &&
+                                    p.usages?.some((u) => u.dateIso === day.dateIso)
+                                ) ??
+                                plannedBuyByKey.get(buyCanon) ??
+                                allPlanBuys.find(
+                                  (p) =>
+                                    matchesWithSynonyms(buyItem, p.name) ||
+                                    (p.productLabel ? matchesWithSynonyms(buyItem, p.productLabel) : false)
+                                );
+                              onAddShoppingItem(buyItem, matchedPlanBuy?.store || targetStore, {
                                 note: `${day.day}: ${day.mealTitle}`,
+                                plannedBuyDate: matchedPlanBuy?.plannedBuyDate ?? dayTrip?.dateIso,
+                                plannedBuyLabel:
+                                  matchedPlanBuy?.plannedBuyLabel ??
+                                  (dayTrip ? `Einkauf ${dayTrip.dayLabel}` : undefined),
                               });
                             }
                             markDayAdded(`day-${day.dateIso}`);
@@ -4298,9 +4339,18 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                               <div className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.07] divide-y divide-[#F5EFF3]/[0.06] text-xs tabular-nums">
                                 {slot.ingredientDetails.map((d, idx) => {
                                   const isBuyIng = d.alreadyInWeekShopping || d.status === 'fehlt';
+                                  const allPlanBuys = displayMealPlan.plannedShoppingList ?? [];
+                                  const ingCanon = canonicalBuyKey(d.name);
                                   const matchedPlanBuy = isBuyIng
-                                    ? plannedBuyByKey.get(canonicalBuyKey(d.name)) ??
-                                      (displayMealPlan.plannedShoppingList ?? []).find(
+                                    ? allPlanBuys.find(
+                                        (p) =>
+                                          (p.key === ingCanon ||
+                                            matchesWithSynonyms(d.name, p.name) ||
+                                            (p.productLabel ? matchesWithSynonyms(d.name, p.productLabel) : false)) &&
+                                          p.usages?.some((u) => u.dateIso === day.dateIso)
+                                      ) ??
+                                      plannedBuyByKey.get(ingCanon) ??
+                                      allPlanBuys.find(
                                         (p) =>
                                           matchesWithSynonyms(d.name, p.name) ||
                                           (p.productLabel ? matchesWithSynonyms(d.name, p.productLabel) : false)
@@ -4440,6 +4490,8 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                                   : undefined,
                                                 offerPrice: d.offerMatch?.price,
                                                 note: `Wochenplan (${day.day} · ${slot.label}: ${slot.title})`,
+                                                plannedBuyDate: matchedPlanBuy?.plannedBuyDate,
+                                                plannedBuyLabel: matchedPlanBuy?.plannedBuyLabel,
                                               });
                                             }}
                                             className="h-5 px-1.5 rounded border border-[#F5EFF3]/15 bg-[#241B28] hover:border-[#6EC494]/60 text-[10px] text-[#CFC1CB] hover:text-[#6EC494] whitespace-nowrap cursor-pointer"

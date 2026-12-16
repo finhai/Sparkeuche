@@ -2153,6 +2153,8 @@ export function extractPackAmountFromName(name: string): string {
   return `${m[1]} ${unit}`;
 }
 
+const PRICE_LIKE_AMOUNT_RE = /^(?:\d+\s*[x×*]\s*)?\d{1,4}[.,]\d{1,3}(?:\s*[AB12*]{1,2})?$/i;
+
 export function sanitizeAmountLabel(amount: string, fallbackName = ''): string {
   const existing = extractFillTag(amount || '');
   let base = (amount || '')
@@ -2166,8 +2168,8 @@ export function sanitizeAmountLabel(amount: string, fallbackName = ''): string {
     .replace(/(\d)\s*(G|KG|ML|L)\b/g, (_, d: string, u: string) => `${d} ${u.toLowerCase()}`)
     .replace(/(\d)(g|kg|ml|l)\b/g, '$1 $2');
 
-  // Einheitslose Dezimalzahl wie "1.78" oder "2,38" ist ein durchgerutschter Kassenbon-Preis -> ersetzen
-  if (/^\d{1,4}[.,]\d{1,3}$/.test(base)) {
+  // Einheitslose Dezimalzahl / Bon-Preis wie "1.78", "6.99 A" oder "1 × 6.99 A" -> durch echte Menge ersetzen
+  if (PRICE_LIKE_AMOUNT_RE.test(base)) {
     base = extractPackAmountFromName(fallbackName) || (existing ? '' : '1 Stk.');
   }
 
@@ -2192,7 +2194,7 @@ export function normalizeAmountWithFillTag(
     .replace(/(\d)\s*(G|KG|ML|L)\b/g, (_, d: string, u: string) => `${d} ${u.toLowerCase()}`)
     .replace(/(\d)(g|kg|ml|l)\b/g, '$1 $2');
   const tag = nextFill === undefined ? existing : nextFill;
-  if (/^\d{1,4}[.,]\d{1,3}$/.test(base)) {
+  if (PRICE_LIKE_AMOUNT_RE.test(base)) {
     base = extractPackAmountFromName(fallbackName) || (tag ? '' : '1 Stk.');
   }
   if (base && tag) return `${base} (${tag})`;
