@@ -351,6 +351,8 @@ export interface MealIngredientDetail {
 export interface MealSlotConfig {
   id: string;
   slotType: MealSlotType;
+  /** Optionaler Filter, welche Rezept-Kategorien in diesem Slot zulässig sind (z. B. Frühstück im Mittagsslot). */
+  allowedMealTypes?: MealSlotType[];
   label: string;
   time: string;
   iconKey: MealSlotIconKey;
@@ -446,6 +448,8 @@ export interface RecipeCard {
   tags?: string[];
   mealTypes?: MealSlotType[];
   isQuickSnack?: boolean;
+  /** Kennzeichnet Fertig-/TK-/Aufwärmgerichte (z. B. TK-Pizza, Flammkuchen, TK-Pfanne). */
+  isConvenienceMeal?: boolean;
   nutrients?: NutrientProfile;
   whyGoodHint?: string;
   requiredEquipment: string[];
@@ -1144,6 +1148,7 @@ export interface UserPreferences {
   dishwashingTolerance?: DishwashingTolerance;
   nutritionFocus?: NutritionFocus;
   morningHabit?: MorningHabit;
+  convenienceMode?: 'busy_only' | 'always' | 'off';
   strictBudgetEnforcement?: boolean;
   weeklyRepeatLimit?: number;
   spiceLevel?: SpiceLevel;

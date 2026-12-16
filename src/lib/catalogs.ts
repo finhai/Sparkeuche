@@ -352,6 +352,7 @@ export const REGIONAL_CUISINE_OPTIONS: readonly string[] = [
 
 export const COOKING_STYLE_OPTIONS: readonly string[] = [
   'Express (< 15 Min)',
+  'Fertig & Schnell (Aufwärmen)',
   'Schnelle Feierabendküche (< 25 Min)',
   'One-Pot / Pfannengerichte',
   'Wok & Stir-Fry',

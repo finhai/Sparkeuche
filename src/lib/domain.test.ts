@@ -1676,4 +1676,105 @@ test('cleanOfferDisplayName collapses duplicated brand and product tokens case-i
   assert.equal(cleanOfferDisplayName('Speisekartoffeln Drillinge'), 'Speisekartoffeln Drillinge');
 });
 
+test('dry mixes like Pfanni Kartoffelpüree, Fix packets, preserves, spice rack, and open freezer packs are never marked urgent', () => {
+  const todayIso = '2026-12-14';
+  const kartoffelPueree: InventoryItem = {
+    id: 'pueree-1',
+    name: 'Pfanni Kartoffelpüree Das Komplette',
+    category: 'Frisch & Gemüse',
+    storageLocation: 'Vorratsschrank',
+    quantity: 1,
+    amount: '3x3 Portionen (offen)',
+    status: 'Bald (diese Woche)',
+    expiresAt: '2027-06-01',
+    shelfLifeDays: 365,
+    iconKey: 'potato',
+    photoVerified: false,
+    stock: {
+      packSize: 285,
+      packUnit: 'g',
+      sealedCount: 0,
+      openUnits: [{ id: 'o-1', fillPercent: 66, openedAt: todayIso }],
+      shelfLifeAfterOpenDays: 5,
+    },
+    addedAt: todayIso,
+  };
+  const maggiFix: InventoryItem = {
+    id: 'fix-1',
+    name: 'Maggi Fix für Bratensoße',
+    category: 'Trocken & Konserven',
+    storageLocation: 'Vorratsschrank',
+    quantity: 1,
+    amount: '30 g (offen)',
+    status: 'Kritisch (1-2 Tage)',
+    expiresAt: '2027-01-01',
+    shelfLifeDays: 365,
+    iconKey: 'spice',
+    photoVerified: false,
+    addedAt: todayIso,
+  };
+  const essiggurken: InventoryItem = {
+    id: 'gurken-1',
+    name: 'Spreewälder Gewürzgurken Glas',
+    category: 'Trocken & Konserven',
+    storageLocation: 'Vorratsschrank',
+    quantity: 1,
+    amount: '360 g',
+    status: 'Vorrat (haltbar)',
+    expiresAt: '2027-10-01',
+    shelfLifeDays: 365,
+    iconKey: 'jar',
+    photoVerified: false,
+    stock: {
+      packSize: 360,
+      packUnit: 'g',
+      sealedCount: 0,
+      openUnits: [{ id: 'o-g1', fillPercent: 75, openedAt: todayIso, expiresAt: '2027-03-01' }],
+    },
+    addedAt: todayIso,
+  };
+  const openFrozenPeas: InventoryItem = {
+    id: 'tk-erbsen',
+    name: 'TK-Erbsen jung',
+    category: 'Tiefkühl',
+    storageLocation: 'Gefrierfach',
+    quantity: 1,
+    amount: '450 g (½ voll)',
+    status: 'Vorrat (haltbar)',
+    expiresAt: '2027-05-01',
+    shelfLifeDays: 180,
+    iconKey: 'frozen',
+    photoVerified: false,
+    stock: {
+      packSize: 450,
+      packUnit: 'g',
+      sealedCount: 0,
+      openUnits: [{ id: 'o-tk1', fillPercent: 50, openedAt: todayIso, expiresAt: '2027-02-15' }],
+      shelfLifeAfterOpenDays: 60,
+    },
+    addedAt: todayIso,
+  };
+  const openBacon: InventoryItem = {
+    id: 'bacon-1',
+    name: 'Müller Bacon',
+    category: 'Kühlung (Milch/Fleisch/Tofu)',
+    storageLocation: 'Kühlschrank',
+    quantity: 1,
+    amount: '125 g (offen)',
+    status: 'Bald (diese Woche)',
+    expiresAt: '2026-12-18',
+    shelfLifeDays: 7,
+    iconKey: 'meat',
+    photoVerified: false,
+    addedAt: todayIso,
+  };
 
+  for (const item of [kartoffelPueree, maggiFix, essiggurken, openFrozenPeas]) {
+    assert.equal(
+      isItemUrgentOrCriticalFood(item, { refIso: todayIso }),
+      false,
+      `${item.name} must not trigger urgent alert`
+    );
+  }
+  assert.equal(isItemUrgentOrCriticalFood(openBacon, { refIso: todayIso }), true);
+});

@@ -4137,6 +4137,7 @@ export default function App() {
       storePlaces: Record<string, StorePlaceMeta>;
       servings?: number;
       shoppingSchedule?: ShoppingScheduleConfig;
+      convenienceMode?: 'busy_only' | 'always' | 'off';
     }
   ) {
     const draftPlan: MealPlan = { ...nextPlan, reviewStatus: 'draft' };
@@ -4164,6 +4165,7 @@ export default function App() {
         mealSlots: options.mealSlots,
         workSchedule: options.workSchedule,
         ...(effectiveShoppingSchedule ? { shoppingSchedule: effectiveShoppingSchedule } : {}),
+        ...(options.convenienceMode ? { convenienceMode: options.convenienceMode } : {}),
         defaultPlanDays: options.defaultPlanDays,
         storePlaces: options.storePlaces,
         strictBudgetEnforcement: Boolean(draftPlan.constraintReport?.strictBudgetEnforced),
@@ -4183,6 +4185,7 @@ export default function App() {
             mealSlots: options.mealSlots,
             workSchedule: options.workSchedule,
             ...(effectiveShoppingSchedule ? { shoppingSchedule: effectiveShoppingSchedule } : {}),
+            ...(options.convenienceMode ? { convenienceMode: options.convenienceMode } : {}),
             defaultPlanDays: options.defaultPlanDays,
             storePlaces: options.storePlaces,
             strictBudgetEnforcement: Boolean(draftPlan.constraintReport?.strictBudgetEnforced),

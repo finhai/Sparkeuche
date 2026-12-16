@@ -16,6 +16,7 @@ import {
   MapPin,
   MessageSquare,
   Minus,
+  MoreHorizontal,
   Plus,
   RefreshCw,
   Search,
@@ -127,7 +128,7 @@ import type {
   WorkScheduleConfig,
 } from '../lib/types';
 
-type PlannerSubTab = 'week' | 'shopping' | 'compare';
+type PlannerSubTab = 'week' | 'preview' | 'shopping' | 'compare';
 type BasketSortKey = 'subtotal' | 'store' | 'count';
 type MatchSortKey = 'savings' | 'price' | 'store' | 'item';
 type DaySortKey = 'date' | 'prep_time' | 'cost' | 'title' | 'store' | 'buy_count';
@@ -252,6 +253,7 @@ interface PlannerTabProps {
       storePlaces: Record<string, StorePlaceMeta>;
       servings?: number;
       shoppingSchedule?: ShoppingScheduleConfig;
+      convenienceMode?: 'busy_only' | 'always' | 'off';
     }
   ) => void;
   onUpdateShoppingSchedule?: (next: ShoppingScheduleConfig) => void;
@@ -491,7 +493,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   const [stapleWatchFilter, setStapleWatchFilter] = useState<'all' | 'kueche' | 'household' | 'liked'>('all');
 
   const liveStapleAdvisories = useMemo(() => {
-    if (activeSubTab !== 'week') return [];
+    if (activeSubTab !== 'week' && activeSubTab !== 'preview') return [];
     if (stapleRules.length > 0 && livePlanningPrefs) {
       return evaluatePlanStapleAdvisories({
         stapleRules,
@@ -545,6 +547,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   const [highlightedDayIso, setHighlightedDayIso] = useState<string | null>(null);
   const [slotPickerTarget, setSlotPickerTarget] = useState<{ dayIndex: number; slotId: string } | null>(null);
   const [slotPickerQuery, setSlotPickerQuery] = useState('');
+  const [slotPickerFilterMode, setSlotPickerFilterMode] = useState<'all' | 'quick_frozen'>('all');
   const [copyTarget, setCopyTarget] = useState<{ dayIndex: number; slotId?: string; label: string } | null>(null);
   const [copyAsBatch, setCopyAsBatch] = useState(true);
 
@@ -863,11 +866,15 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
       equipment,
       todayIso,
       searchQuery: slotPickerQuery,
+      filterMode: slotPickerFilterMode,
       limit: 8,
     });
-  }, [slotPickerTarget, slotPickerQuery, displayMealPlan, inventory, offers, livePlanningPrefs, excludedRules, equipment, todayIso]);
+  }, [slotPickerTarget, slotPickerQuery, slotPickerFilterMode, displayMealPlan, inventory, offers, livePlanningPrefs, excludedRules, equipment, todayIso]);
 
   function jumpToPlanDay(dateIso: string, origIdx: number) {
+    if (activeSubTab !== 'week') {
+      setActiveSubTab('week');
+    }
     if (isMultiWeek && effectiveWeekFilter !== 'all') {
       const targetWeek: 'w1' | 'w2' | 'w3' | 'w4' =
         origIdx < 7 ? 'w1' : origIdx < 14 ? 'w2' : origIdx < 21 ? 'w3' : 'w4';
@@ -877,7 +884,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
     window.setTimeout(() => {
       const el = document.getElementById(`plan-day-${dateIso}`);
       if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }, 30);
+    }, 50);
     window.setTimeout(() => {
       setHighlightedDayIso((cur) => (cur === dateIso ? null : cur));
     }, 2000);
@@ -1153,6 +1160,12 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
         onChange={setActiveSubTab}
         items={[
           { key: 'week', label: 'Wochenplan', icon: <Utensils className="w-3.5 h-3.5" />, badge: displayMealPlan.days.length },
+          {
+            key: 'preview',
+            label: 'Einkaufsvorschau & Termine',
+            icon: <CalendarDays className="w-3.5 h-3.5" />,
+            badge: (displayMealPlan.plannedShoppingList?.length ?? 0) > 0 ? displayMealPlan.plannedShoppingList?.length : undefined,
+          },
           {
             key: 'shopping',
             label: 'Einkaufsliste',
@@ -1501,124 +1514,9 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
             );
           })()}
 
-          {displayMealPlan.reviewStatus === 'draft' && onConfirmWeekPlan && displayMealPlan.days.length > 0 && (() => {
-            const draftPlannedItems = displayMealPlan.plannedShoppingList ?? [];
-            const effectiveOverrides = {
-              ...(displayMealPlan.offerOverrides ?? {}),
-              ...stagedOfferOverrides,
-            };
-            const draftCounts = countPlannedItemsPendingForShopping(
-              draftPlannedItems,
-              shoppingList,
-              effectiveOverrides
-            );
-            const activeDaysPlanned = displayMealPlan.days.filter(
-              (d) => Boolean(d.mealTitle) || (d.slots && d.slots.length > 0)
-            ).length;
-            return (
-              <div className="rounded-xl bg-[#241B28] border border-[#C94B82]/45 px-4 py-3 space-y-2.5 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="space-y-0.5 min-w-0">
-                    <p className="font-semibold text-[#F5EFF3]">
-                      Entwurf — deine aktive Einkaufsliste bleibt bis zur Bestätigung unverändert
-                    </p>
-                    <p className="text-[#CFC1CB] tabular-nums">
-                      {activeDaysPlanned} Tage geplant (Standard: {defaultHouseholdServings}{' '}
-                      {defaultHouseholdServings === 1 ? 'Person' : 'Personen'}) ·{' '}
-                      {draftCounts.total} benötigte Einkaufszutat(en) (
-                      {formatEur(displayMealPlan.estimatedTotalEur)})
-                      {draftCounts.planListedCount > 0
-                        ? ` · ${draftCounts.planListedCount} bereits vom Plan übernommen`
-                        : ''}
-                      {draftCounts.otherListedCount > 0
-                        ? ` · ${draftCounts.otherListedCount} ähnlich/manuell schon auf deiner Liste`
-                        : ''}
-                      .
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => onConfirmWeekPlan({ addMissingToShopping: true, syncToCalendar: true })}
-                      className="h-8 px-3 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5 text-[#6EC494]" />
-                      {draftCounts.pendingNewCount > 0
-                        ? `Gerichte bestätigen & Einkaufsliste füllen (${draftCounts.pendingNewCount})`
-                        : 'Gerichte bestätigen (Liste abgleichen)'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onConfirmWeekPlan({ addMissingToShopping: false, syncToCalendar: true })}
-                      className="h-8 px-2.5 rounded-lg border border-[#F5EFF3]/15 bg-[#1D1620] hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
-                    >
-                      Nur Gerichte bestätigen
-                    </button>
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-2 border-t border-[#F5EFF3]/10 text-[11px] text-[#A896A3]">
-                  <span className="text-[#F5EFF3] font-medium">So geht’s weiter:</span>
-                  <span>1. Gerichte &amp; Portionen unten prüfen</span>
-                  <span>2. Gesamtmengen &amp; Vorrat vergleichen</span>
-                  <span>3. Liste füllen &amp; im Koch-Modus loslegen</span>
-                </div>
-              </div>
-            );
-          })()}
-
-          {displayMealPlan.reviewStatus === 'confirmed' && onConfirmWeekPlan && (displayMealPlan.plannedShoppingList?.length ?? 0) > 0 && (
-            <div className="rounded-xl bg-[#1D1620] border border-[#6EC494]/30 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="text-[#CFC1CB] inline-flex items-center gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5 text-[#6EC494]" />
-                <span>
-                  Gerichte bestätigt{displayMealPlan.confirmedAt ? ` (${displayMealPlan.confirmedAt})` : ''} · {(displayMealPlan.plannedShoppingList ?? []).length} Einkaufszutat(en) aus Plan ermittelt.
-                </span>
-              </span>
-              <button
-                type="button"
-                onClick={() => onConfirmWeekPlan({ addMissingToShopping: true, syncToCalendar: false })}
-                className="h-7 px-2.5 rounded-md border border-[#6EC494]/40 text-[11px] font-medium text-[#6EC494] hover:bg-[#6EC494]/10 cursor-pointer"
-              >
-                Fehlende Zutaten in Einkaufsliste abgleichen
-              </button>
-            </div>
-          )}
-
-          {chatContext && onAppendChatMessages && onResetChat && onApplyProposedDays && (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <button
-                  type="button"
-                  onClick={() => setShowChatAdvisor((v) => !v)}
-                  className="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/45 text-xs text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
-                >
-                  <MessageSquare className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                  {showChatAdvisor ? 'Chat-Feinschliff ausblenden' : 'Optional: Feinschliff per Planer-Chat'}
-                </button>
-              </div>
-              {showChatAdvisor && (
-                <Suspense
-                  fallback={
-                    <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 text-xs text-[#A896A3]">
-                      Planer-Chat wird geladen …
-                    </div>
-                  }
-                >
-                  <WeekPlanChatPanel
-                    messages={chatMessages}
-                    context={chatContext}
-                    onAppendMessages={onAppendChatMessages}
-                    onResetChat={onResetChat}
-                    onApplyProposedDays={onApplyProposedDays}
-                  />
-                </Suspense>
-              )}
-            </div>
-          )}
-
           <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3">
             <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
+              <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                   <h2 className="text-sm font-semibold text-[#F5EFF3]">
                     {displayMealPlan.days.length}-Tage-Plan
@@ -1632,6 +1530,12 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                       · {PLAN_SCENARIO_META.find((m) => m.key === displayMealPlan.scenario)?.shortLabel ?? displayMealPlan.scenario}
                     </span>
                   )}
+                  {displayMealPlan.reviewStatus === 'draft' && (
+                    <span className="text-xs text-[#E4B45C] font-medium">· Entwurf</span>
+                  )}
+                  {displayMealPlan.reviewStatus === 'confirmed' && (
+                    <span className="text-xs text-[#6EC494] font-medium">· Bestätigt</span>
+                  )}
                 </div>
                 <p className="text-xs text-[#A896A3] mt-1">
                   {formatCleanSummary(
@@ -1640,14 +1544,91 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                   )}
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-3 text-xs text-[#CFC1CB]">
-                {activeMealSlots.map((sl) => (
-                  <span key={sl.id} className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                    <MealSlotIconBadge iconKey={sl.iconKey} size="sm" title={sl.label} />
-                    <span>{sl.label}</span>
-                  </span>
-                ))}
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {displayMealPlan.reviewStatus === 'draft' && onConfirmWeekPlan && displayMealPlan.days.length > 0 && (() => {
+                  const draftCounts = countPlannedItemsPendingForShopping(
+                    displayMealPlan.plannedShoppingList ?? [],
+                    shoppingList,
+                    { ...(displayMealPlan.offerOverrides ?? {}), ...stagedOfferOverrides }
+                  );
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onConfirmWeekPlan({ addMissingToShopping: true, syncToCalendar: true })}
+                        className="h-8 px-3 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5 text-[#6EC494]" />
+                        {draftCounts.pendingNewCount > 0
+                          ? `Bestätigen & Liste füllen (${draftCounts.pendingNewCount})`
+                          : 'Plan bestätigen'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onConfirmWeekPlan({ addMissingToShopping: false, syncToCalendar: true })}
+                        className="h-8 px-2.5 rounded-lg border border-[#F5EFF3]/15 bg-[#18121B] hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer whitespace-nowrap"
+                      >
+                        Nur bestätigen
+                      </button>
+                    </>
+                  );
+                })()}
+                {displayMealPlan.reviewStatus === 'confirmed' && onConfirmWeekPlan && (displayMealPlan.plannedShoppingList?.length ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onConfirmWeekPlan({ addMissingToShopping: true, syncToCalendar: false })}
+                    className="h-8 px-2.5 rounded-lg border border-[#6EC494]/40 text-xs font-medium text-[#6EC494] hover:bg-[#6EC494]/10 cursor-pointer whitespace-nowrap"
+                  >
+                    Liste abgleichen
+                  </button>
+                )}
+                {(displayMealPlan.plannedShoppingList?.length ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveSubTab('preview')}
+                    className="h-8 px-2.5 rounded-lg bg-[#18121B] border border-[#F5EFF3]/12 hover:border-[#F5EFF3]/30 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer whitespace-nowrap tabular-nums"
+                  >
+                    Vorschau ({displayMealPlan.plannedShoppingList?.length}) →
+                  </button>
+                )}
+                {chatContext && onAppendChatMessages && onResetChat && onApplyProposedDays && (
+                  <button
+                    type="button"
+                    onClick={() => setShowChatAdvisor((v) => !v)}
+                    className="h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg bg-[#18121B] border border-[#F5EFF3]/12 hover:border-[#C94B82]/45 text-xs text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer whitespace-nowrap"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                    Planer-Chat
+                  </button>
+                )}
               </div>
+            </div>
+
+            {chatContext && onAppendChatMessages && onResetChat && onApplyProposedDays && showChatAdvisor && (
+              <Suspense
+                fallback={
+                  <div className="rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 p-3 text-xs text-[#A896A3]">
+                    Planer-Chat wird geladen …
+                  </div>
+                }
+              >
+                <WeekPlanChatPanel
+                  messages={chatMessages}
+                  context={chatContext}
+                  onAppendMessages={onAppendChatMessages}
+                  onResetChat={onResetChat}
+                  onApplyProposedDays={onApplyProposedDays}
+                />
+              </Suspense>
+            )}
+
+            <div className="flex flex-wrap items-center gap-3 text-xs text-[#CFC1CB]">
+              {activeMealSlots.map((sl) => (
+                <span key={sl.id} className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                  <MealSlotIconBadge iconKey={sl.iconKey} size="sm" title={sl.label} />
+                  <span>{sl.label}</span>
+                </span>
+              ))}
             </div>
             {(displayMealPlan.constraintReport ||
               (displayMealPlan.appliedOccasionRules && displayMealPlan.appliedOccasionRules.length > 0)) && (
@@ -1801,7 +1782,11 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
               </div>
             )}
           </div>
+        </section>
+      )}
 
+      {activeSubTab === 'preview' && (
+        <section className="space-y-4">
           {(() => {
             const plannedItems = displayMealPlan.plannedShoppingList ?? [];
             const shoppingTrips = displayMealPlan.shoppingTrips ?? [];
@@ -2006,8 +1991,8 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                           {shoppingTrips.length === 1 ? 'Einkauf' : 'Einkäufe'} · Frische-Schutz)
                         </h2>
                         {displayMealPlan.days.length > 7 && (
-                          <span className="text-[11px] font-medium text-[#6EC494] bg-[#6EC494]/10 border border-[#6EC494]/25 rounded px-1.5 py-0.5">
-                            {displayMealPlan.days.length}-Tage-Frischeplanung
+                          <span className="text-xs text-[#6EC494] font-medium">
+                            · {displayMealPlan.days.length}-Tage-Frischeplanung
                           </span>
                         )}
                       </div>
@@ -2087,7 +2072,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                   )}
 
                   {shoppingTrips.length > 0 && (
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/[0.08] overflow-hidden grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-[#F5EFF3]/[0.08]">
                       {shoppingTrips.map((trip, tripIdx) => {
                         const tripItems = plannedItems.filter(
                           (p) => p.plannedTripId === trip.id || p.plannedBuyDate === trip.dateIso
@@ -2103,10 +2088,8 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                         return (
                           <div
                             key={trip.id}
-                            className={`rounded-lg border p-3 flex flex-col justify-between gap-2.5 transition-colors ${
-                              isFiltered
-                                ? 'bg-[#2B1D2C] border-[#C94B82]'
-                                : 'bg-[#18121B] border-[#F5EFF3]/10'
+                            className={`p-3.5 flex flex-col justify-between gap-2.5 transition-colors ${
+                              isFiltered ? 'bg-[#2B1D2C]/55' : ''
                             }`}
                           >
                             <div className="space-y-1.5">
@@ -2154,7 +2137,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                               )}
                             </div>
 
-                            <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#F5EFF3]/[0.06]">
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-[#F5EFF3]/[0.06]">
                               <button
                                 type="button"
                                 onClick={() =>
@@ -2379,22 +2362,39 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                   </span>
                                 )}
                                 {entry.plannedBuyLabel && (
-                                  <span className="text-[11px] font-medium text-[#DE6B9C] bg-[#6D214F]/35 border border-[#C94B82]/35 rounded px-1.5 py-0.2">
-                                    Kaufen: {entry.plannedBuyLabel}
+                                  <span className="text-[11px] text-[#90C2F0] font-medium">
+                                    · Kaufen: {entry.plannedBuyLabel}
                                   </span>
                                 )}
                                 {entry.freshnessLabel && (
                                   <span
-                                    className={`text-[11px] rounded px-1.5 py-0.2 border ${
+                                    className={`text-[11px] ${
                                       entry.freshnessTier === 'ultra_fresh'
-                                        ? 'text-[#F5D99B] bg-[#E4B45C]/10 border-[#E4B45C]/30'
+                                        ? 'text-[#E4B45C]'
                                         : entry.freshnessTier === 'fresh_chilled'
-                                          ? 'text-[#7DD3FC] bg-[#7DD3FC]/10 border-[#7DD3FC]/25'
-                                          : 'text-[#A896A3] bg-[#241B28] border-[#F5EFF3]/10'
+                                          ? 'text-[#7DD3FC]'
+                                          : 'text-[#A896A3]'
                                     }`}
                                   >
-                                    {entry.freshnessLabel}
+                                    · {entry.freshnessLabel}
                                   </span>
+                                )}
+                                {effectiveFav && (
+                                  <span className="text-[11px] text-[#DE6B9C] inline-flex items-center gap-0.5">
+                                    · <Heart className="w-3 h-3 fill-current" /> Favorit
+                                  </span>
+                                )}
+                                {stagedAct === 'skip_once' && (
+                                  <span className="text-[11px] text-[#E4B45C]">· Diesmal übersprungen</span>
+                                )}
+                                {stagedAct === 'exclude_always' && (
+                                  <span className="text-[11px] text-[#E66A6A]">· Ausgeschlossen</span>
+                                )}
+                                {stagedAct === 'have' && (
+                                  <span className="text-[11px] text-[#6EC494]">· Schon im Vorrat</span>
+                                )}
+                                {stagedAct === 'snooze' && (
+                                  <span className="text-[11px] text-[#E4B45C]">· Pausiert</span>
                                 )}
                                 {similarMatchItem && stagedAct !== 'add' && !isPlanListed && !isManualListed && (
                                   <span
@@ -2588,80 +2588,70 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                 </button>
                               )}
 
-                              <button
-                                type="button"
-                                onClick={() => toggleRowAction(entry.key, 'skip_once')}
-                                title="Für diesen Einkauf überspringen (nicht aus zukünftigen Plänen verbannen)"
-                                className={`h-7 px-2 rounded-md border text-[11px] font-medium whitespace-nowrap cursor-pointer ${
-                                  stagedAct === 'skip_once'
-                                    ? 'bg-[#E4B45C]/20 border-[#E4B45C]/65 text-[#F5D99B]'
-                                    : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#E4B45C]/50 text-[#CFC1CB] hover:text-[#F5EFF3]'
-                                }`}
-                              >
-                                Diesmal überspr.
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => toggleRowAction(entry.key, 'exclude_always')}
-                                title="Mag ich nicht — dauerhaft ausschließen & Plan ohne diese Zutat neu berechnen"
-                                className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer ${
-                                  stagedAct === 'exclude_always'
-                                    ? 'bg-[#E66A6A]/20 border-[#E66A6A]/65 text-[#F7B2B2]'
-                                    : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#E66A6A]/55 text-[#CFC1CB] hover:text-[#E66A6A]'
-                                }`}
-                              >
-                                <Ban className="w-3 h-3" />
-                                <span>Immer ausschl.</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                aria-pressed={effectiveFav}
-                                title={effectiveFav ? 'Favorit entfernen' : 'Als Favorit markieren'}
-                                onClick={() => {
-                                  setStagedFavorites((prev) => {
-                                    if (prev[entry.key]) {
-                                      const next = { ...prev };
-                                      delete next[entry.key];
-                                      return next;
-                                    }
-                                    return { ...prev, [entry.key]: entry.name };
-                                  });
-                                }}
-                                className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer ${
-                                  effectiveFav
-                                    ? 'bg-[#6D214F]/45 border-[#DE6B9C]/70 text-[#DE6B9C]'
-                                    : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#DE6B9C]/55 text-[#CFC1CB] hover:text-[#DE6B9C]'
-                                }`}
-                              >
-                                <Heart className={`w-3 h-3 ${effectiveFav ? 'fill-current' : ''}`} />
-                                <span className="hidden sm:inline">Favorit</span>
-                              </button>
-
                               <div className="relative">
                                 <button
                                   type="button"
+                                  aria-label={`Weitere Aktionen für ${effectiveProduct}`}
                                   aria-expanded={isOtherOpen}
                                   onClick={() => {
                                     setOpenOtherMenuKey(isOtherOpen ? null : entry.key);
                                     if (offerPickerKey && offerPickerKey !== entry.key) setOfferPickerKey(null);
                                   }}
-                                  className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer ${
-                                    stagedAct === 'have' ||
-                                    stagedAct === 'snooze' ||
+                                  className={`h-7 w-7 rounded-md border inline-flex items-center justify-center cursor-pointer ${
+                                    stagedAct ||
+                                    effectiveFav ||
                                     stagedWatchItems[entry.key] ||
                                     activeOverride
                                       ? 'bg-[#6D214F]/35 border-[#C94B82]/60 text-[#F5EFF3]'
                                       : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#F5EFF3]/30 text-[#CFC1CB] hover:text-[#F5EFF3]'
                                   }`}
                                 >
-                                  <span>Sonstiges</span>
-                                  <ChevronDown className="w-3 h-3" />
+                                  <MoreHorizontal className="w-3.5 h-3.5" />
                                 </button>
 
                                 {isOtherOpen && (
-                                  <div className="absolute right-0 mt-1 w-56 rounded-lg bg-[#18121B] border border-[#F5EFF3]/15 shadow-xl z-30 py-1 text-left">
+                                  <div className="absolute right-0 mt-1 w-60 rounded-lg bg-[#18121B] border border-[#F5EFF3]/15 shadow-xl z-30 py-1 text-left">
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleRowAction(entry.key, 'skip_once')}
+                                      className="w-full px-3 py-1.5 text-[11px] text-[#CFC1CB] hover:bg-[#241B28] hover:text-[#E4B45C] flex items-center justify-between cursor-pointer"
+                                    >
+                                      <span>Diesmal überspringen</span>
+                                      {stagedAct === 'skip_once' && <Check className="w-3 h-3 text-[#E4B45C]" />}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleRowAction(entry.key, 'exclude_always')}
+                                      className="w-full px-3 py-1.5 text-[11px] text-[#CFC1CB] hover:bg-[#241B28] hover:text-[#E66A6A] flex items-center justify-between cursor-pointer"
+                                    >
+                                      <span className="inline-flex items-center gap-1.5">
+                                        <Ban className="w-3 h-3 text-[#E66A6A]" />
+                                        Immer ausschließen
+                                      </span>
+                                      {stagedAct === 'exclude_always' && <Check className="w-3 h-3 text-[#E66A6A]" />}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setStagedFavorites((prev) => {
+                                          if (prev[entry.key]) {
+                                            const next = { ...prev };
+                                            delete next[entry.key];
+                                            return next;
+                                          }
+                                          return { ...prev, [entry.key]: entry.name };
+                                        });
+                                        setOpenOtherMenuKey(null);
+                                      }}
+                                      className="w-full px-3 py-1.5 text-[11px] text-[#CFC1CB] hover:bg-[#241B28] hover:text-[#DE6B9C] flex items-center justify-between cursor-pointer"
+                                    >
+                                      <span className="inline-flex items-center gap-1.5">
+                                        <Heart className={`w-3 h-3 text-[#DE6B9C] ${effectiveFav ? 'fill-current' : ''}`} />
+                                        {effectiveFav ? 'Favorit entfernen' : 'Als Favorit merken'}
+                                      </span>
+                                      {effectiveFav && <Check className="w-3 h-3 text-[#DE6B9C]" />}
+                                    </button>
+                                    <div className="my-1 border-t border-[#F5EFF3]/[0.08]" />
                                     <button
                                       type="button"
                                       onClick={() => toggleRowAction(entry.key, 'have')}
@@ -3206,7 +3196,11 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
               </div>
             );
           })()}
+        </section>
+      )}
 
+      {activeSubTab === 'week' && (
+        <section className="space-y-4">
           {swapSource && (
             <div className="sticky top-2 z-20 rounded-xl bg-[#6D214F] border border-[#F092BA]/60 px-4 py-2.5 flex items-center justify-between gap-3 text-xs shadow-lg">
               <div className="min-w-0">
@@ -4165,15 +4159,41 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                     Schließen
                                   </button>
                                 </div>
-                                <div className="relative">
-                                  <Search className="w-3.5 h-3.5 text-[#A896A3] absolute left-2.5 top-1/2 -translate-y-1/2" />
-                                  <input
-                                    type="text"
-                                    value={slotPickerQuery}
-                                    onChange={(e) => setSlotPickerQuery(e.target.value)}
-                                    placeholder="Rezepte durchsuchen (z. B. Pasta, Reis, Tofu, schnell) …"
-                                    className="w-full h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 pl-8 pr-3 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
-                                  />
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <div className="relative flex-1 min-w-[200px]">
+                                    <Search className="w-3.5 h-3.5 text-[#A896A3] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                                    <input
+                                      type="text"
+                                      value={slotPickerQuery}
+                                      onChange={(e) => setSlotPickerQuery(e.target.value)}
+                                      placeholder="Rezepte durchsuchen (z. B. Pizza, Pasta, Reis, schnell) …"
+                                      className="w-full h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 pl-8 pr-3 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
+                                    />
+                                  </div>
+                                  <div className="inline-flex rounded-md bg-[#241B28] border border-[#F5EFF3]/12 p-0.5 text-[11px] shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => setSlotPickerFilterMode('all')}
+                                      className={`h-7 px-2 rounded cursor-pointer font-medium ${
+                                        slotPickerFilterMode === 'all'
+                                          ? 'bg-[#6D214F] text-[#F5EFF3]'
+                                          : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
+                                      }`}
+                                    >
+                                      Alle
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setSlotPickerFilterMode('quick_frozen')}
+                                      className={`h-7 px-2 rounded cursor-pointer font-medium whitespace-nowrap ${
+                                        slotPickerFilterMode === 'quick_frozen'
+                                          ? 'bg-[#6D214F] text-[#F5EFF3]'
+                                          : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
+                                      }`}
+                                    >
+                                      TK &amp; Aufwärmen
+                                    </button>
+                                  </div>
                                 </div>
                                 {slotAlternatives.length === 0 ? (
                                   <p className="text-[11px] text-[#A896A3]">

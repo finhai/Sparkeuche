@@ -34,6 +34,7 @@ import {
   updateSlotCustomIngredients,
 } from './smartPlanner';
 import {
+  buildMealSlotsForRhythm,
   buildPlanDateDescriptors,
   buildWorkScheduleForPreset,
   copyWeek1OverridesToWeek2,
@@ -3539,3 +3540,183 @@ test('28-day multi-week planner supports custom dish sub-slots, consumption chec
     'Ate-other slot ingredients must remain excluded from plannedShoppingList'
   );
 });
+
+test('14-day strict-budget plan avoids consecutive-day identical main meals and excludes dry powders from urgent pantry alerts', () => {
+  const base = createInitialState();
+  const pfanni: InventoryItem = {
+    id: 'pfanni-pueree',
+    name: 'Pfanni Kartoffelpüree Das Komplette',
+    category: 'Frisch & Gemüse',
+    storageLocation: 'Vorratsschrank',
+    quantity: 1,
+    amount: '285 g (offen)',
+    status: 'Bald (diese Woche)',
+    expiresAt: '2027-06-01',
+    shelfLifeDays: 365,
+    iconKey: 'potato',
+    photoVerified: false,
+    stock: {
+      sealedCount: 0,
+      openUnits: [{ id: 'pfanni-open', fillPercent: 60, openedAt: TODAY_ISO }],
+      shelfLifeAfterOpenDays: 7,
+    },
+    addedAt: TODAY_ISO,
+  };
+  const urgentWithDry = findUnscheduledUrgentPantryItems([pfanni, ...base.inventory], []);
+  assert.equal(
+    urgentWithDry.some((i) => i.id === 'pfanni-pueree'),
+    false,
+    'Pfanni Kartoffelpüree Das Komplette should not appear in urgent pantry list'
+  );
+
+  const strictPlan14 = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 14,
+    planBudgetEur: 10,
+    scenario: 'strict_budget',
+    calendarDays: [],
+    inventory: base.inventory,
+    offers: base.offers,
+    preferences: {
+      ...base.preferences,
+      strictBudgetEnforcement: true,
+      weeklyRepeatLimit: 2,
+    },
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+
+  // Verify no two consecutive days repeat the exact same non-leftover main meal
+  const getMainTitles = (dIdx: number) =>
+    (strictPlan14.days[dIdx]?.slots ?? [])
+      .filter((s) => s.slotType !== 'breakfast' && !s.isBatchLeftover && s.storeHint !== 'Vorrat (Batch-Rest)')
+      .map((s) => s.title.trim().toLowerCase());
+
+  for (let d = 1; d < strictPlan14.days.length; d += 1) {
+    const prevTitles = new Set(getMainTitles(d - 1));
+    for (const t of getMainTitles(d)) {
+      assert.equal(
+        prevTitles.has(t),
+        false,
+        `Day ${d} should not repeat consecutive main meal "${t}" from day ${d - 1}`
+      );
+    }
+  }
+  const uniqueMainMeals = new Set(
+    strictPlan14.days.flatMap((_, dIdx) => getMainTitles(dIdx))
+  );
+  assert.ok(uniqueMainMeals.size >= 5, `Expected >= 5 distinct main meals in 14d plan, got ${uniqueMainMeals.size}`);
+});
+
+test('convenienceMode and late_breakfast rhythm support heat-only fast foods and breakfast at lunchtime', () => {
+  const base = createInitialState();
+
+  // 1. convenienceMode: 'always' includes heat-only / TK meals and quick_frozen filter returns them
+  const conveniencePlan = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 7,
+    planBudgetEur: 35,
+    scenario: 'balanced_pantry',
+    calendarDays: [],
+    inventory: base.inventory,
+    offers: base.offers,
+    preferences: {
+      ...base.preferences,
+      convenienceMode: 'always',
+    },
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+  const convenienceTitles = conveniencePlan.days
+    .flatMap((d) => d.slots ?? [])
+    .map((s) => s.title);
+  assert.ok(
+    convenienceTitles.some((t) => /Tiefkühlpizza|Flammkuchen|Maultaschen|Tortellini|Gyoza|TK-/i.test(t)),
+    `Expected convenience/heat-only meal when convenienceMode='always', got: ${convenienceTitles.join(', ')}`
+  );
+
+  // 2. convenienceMode: 'off' keeps fast foods out of generated plan
+  const scratchPlan = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 7,
+    planBudgetEur: 35,
+    scenario: 'balanced_pantry',
+    calendarDays: [],
+    inventory: base.inventory,
+    offers: base.offers,
+    preferences: {
+      ...base.preferences,
+      convenienceMode: 'off',
+    },
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+  const scratchTitles = scratchPlan.days
+    .flatMap((d) => d.slots ?? [])
+    .map((s) => s.title);
+  assert.equal(
+    scratchTitles.some((t) => /Tiefkühlpizza|Flammkuchen|TK-Lasagne|TK-Gemüsepfanne|TK-Gyoza|Backofen-Pommes/i.test(t)),
+    false,
+    'convenienceMode="off" should exclude TK convenience dishes'
+  );
+
+  // 3. quick_frozen filter in slot picker returns heat-only dishes
+  const dinnerSlot = conveniencePlan.days[0].slots?.find((s) => s.slotType === 'dinner') ?? conveniencePlan.days[0].slots![0]!;
+  const quickAlts = getSlotRecipeAlternatives({
+    mealPlan: conveniencePlan,
+    dayIndex: 0,
+    slotEntryId: dinnerSlot.id,
+    inventory: base.inventory,
+    offers: base.offers,
+    preferences: base.preferences,
+    excludedRules: [],
+    todayIso: TODAY_ISO,
+    filterMode: 'quick_frozen',
+    limit: 12,
+  });
+  assert.ok(
+    quickAlts.some((alt) => Boolean(alt.recipe.isConvenienceMeal)),
+    'quick_frozen filter should surface convenience/heat-only dishes'
+  );
+
+  // 4. late_breakfast eating rhythm removes early breakfast slot and enables breakfast dishes at 12:00 lunch
+  const lateSlots = buildMealSlotsForRhythm('late_breakfast', DEFAULT_MEAL_SLOTS);
+  assert.equal(lateSlots.find((s) => s.id === 'breakfast')?.enabled, false);
+  const lunchCfg = lateSlots.find((s) => s.id === 'lunch');
+  assert.ok(lunchCfg?.allowedMealTypes?.includes('breakfast'));
+
+  const lateBreakfastPlan = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 7,
+    planBudgetEur: 30,
+    scenario: 'balanced_pantry',
+    calendarDays: [],
+    inventory: base.inventory,
+    offers: base.offers,
+    preferences: {
+      ...base.preferences,
+      mealSlots: lateSlots,
+      morningHabit: 'savory_protein',
+    },
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+  assert.equal(
+    lateBreakfastPlan.days.some((d) => (d.slots ?? []).some((s) => s.slotId === 'breakfast')),
+    false,
+    'Early breakfast slot should stay disabled under late_breakfast rhythm'
+  );
+  const lunchTitles = lateBreakfastPlan.days
+    .map((d) => (d.slots ?? []).find((s) => s.slotId === 'lunch')?.title ?? '')
+    .filter(Boolean);
+  assert.ok(lunchTitles.length >= 5, 'Should schedule lunch/brunch meals across the week');
+  assert.ok(
+    lunchTitles.some((t) => /Toast|Rührei|Porridge|Omelette|Joghurt|Stulle|Brot|Cornflakes/i.test(t)),
+    `Expected breakfast dish scheduled at lunchtime under late_breakfast, got: ${lunchTitles.join(', ')}`
+  );
+});
+

@@ -124,6 +124,95 @@ export const DEFAULT_MEAL_SLOTS: MealSlotConfig[] = [
   },
 ];
 
+export type EatingRhythmPreset = 'classic_3' | 'late_breakfast' | 'two_meals_flex';
+
+export const EATING_RHYTHM_META: Array<{
+  id: EatingRhythmPreset;
+  label: string;
+  hint: string;
+}> = [
+  {
+    id: 'classic_3',
+    label: 'Klassisch (Frühstück · Mittag · Abend)',
+    hint: '3 geregelte Mahlzeiten ab morgens.',
+  },
+  {
+    id: 'late_breakfast',
+    label: 'Frühstück erst mittags (Brunch / 16:8)',
+    hint: 'Morgens nur Kaffee/frei; um 12:00 Uhr sind sowohl Frühstücks- als auch schnelle Mittagsgerichte möglich.',
+  },
+  {
+    id: 'two_meals_flex',
+    label: '2 Hauptmahlzeiten (Mittag + Abend flexibel)',
+    hint: 'Kein separates Früh-Frühstück; mittags auf Wunsch auch Frühstücksgerichte oder Warmes.',
+  },
+];
+
+export function buildMealSlotsForRhythm(
+  rhythm: EatingRhythmPreset,
+  existingSlots?: MealSlotConfig[]
+): MealSlotConfig[] {
+  const base = (existingSlots && existingSlots.length > 0 ? existingSlots : DEFAULT_MEAL_SLOTS).map((slot) => ({
+    ...slot,
+    allowedMealTypes: slot.allowedMealTypes ? [...slot.allowedMealTypes] : undefined,
+  }));
+
+  if (rhythm === 'classic_3') {
+    return base.map((slot) => {
+      if (slot.id === 'breakfast' || slot.slotType === 'breakfast') {
+        return { ...slot, enabled: true, time: slot.time === '12:00' ? '07:30' : slot.time };
+      }
+      if (slot.id === 'lunch' || slot.slotType === 'lunch') {
+        const cleaned = slot.allowedMealTypes?.filter((t) => t !== 'breakfast');
+        return {
+          ...slot,
+          enabled: true,
+          label: slot.label === 'Mittag / Brunch' ? 'Mittagessen' : slot.label,
+          allowedMealTypes: cleaned && cleaned.length > 0 ? cleaned : undefined,
+        };
+      }
+      return { ...slot, enabled: true };
+    });
+  }
+
+  if (rhythm === 'late_breakfast') {
+    return base.map((slot) => {
+      if (slot.id === 'breakfast' || slot.slotType === 'breakfast') {
+        return { ...slot, enabled: false };
+      }
+      if (slot.id === 'lunch' || slot.slotType === 'lunch') {
+        return {
+          ...slot,
+          enabled: true,
+          label: 'Brunch / spätes Frühstück',
+          time: '12:00',
+          iconKey: 'coffee',
+          workdayRule: 'simple',
+          freeDayRule: 'normal',
+          allowedMealTypes: ['breakfast'],
+        };
+      }
+      return { ...slot, enabled: true };
+    });
+  }
+
+  // two_meals_flex
+  return base.map((slot) => {
+    if (slot.id === 'breakfast' || slot.slotType === 'breakfast') {
+      return { ...slot, enabled: false };
+    }
+    if (slot.id === 'lunch' || slot.slotType === 'lunch') {
+      return {
+        ...slot,
+        enabled: true,
+        label: slot.label === 'Mittag / Brunch' ? 'Mittagessen' : slot.label,
+        allowedMealTypes: ['lunch', 'breakfast'],
+      };
+    }
+    return { ...slot, enabled: true };
+  });
+}
+
 export const SHIFT_PRESET_META: Array<{
   preset: ShiftPreset;
   label: string;

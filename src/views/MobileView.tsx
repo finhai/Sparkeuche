@@ -39,6 +39,7 @@ import {
   MessageSquare,
   Minus,
   Monitor,
+  MoreHorizontal,
   Package,
   PackageOpen,
   Palette,
@@ -482,6 +483,9 @@ interface MobileViewProps {
       workSchedule: import('../lib/types').WorkScheduleConfig;
       defaultPlanDays: number;
       storePlaces: Record<string, import('../lib/types').StorePlaceMeta>;
+      servings?: number;
+      shoppingSchedule?: import('../lib/types').ShoppingScheduleConfig;
+      convenienceMode?: 'busy_only' | 'always' | 'off';
     }
   ) => void;
   onSyncPlanToCalendar?: () => void;
@@ -1249,6 +1253,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   const longPressFiredRef = useRef(false);
   const [mobileSlotPicker, setMobileSlotPicker] = useState<{ dayIndex: number; slotId: string } | null>(null);
   const [mobileSlotQuery, setMobileSlotQuery] = useState('');
+  const [mobileSlotFilterMode, setMobileSlotFilterMode] = useState<'all' | 'quick_frozen'>('all');
   const [mobileCopyTarget, setMobileCopyTarget] = useState<{ dayIndex: number; slotId?: string; label: string } | null>(null);
   const [mobileCopyBatch, setMobileCopyBatch] = useState(true);
   const [liveRescueRecipes, setLiveRescueRecipes] = useState<RecipeCard[] | null>(null);
@@ -3926,7 +3931,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                           {excludedRules.length > 0 ? ` · ${excludedRules.length} Ausschlüsse` : ''}
                         </p>
                       </div>
-                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 w-full max-w-full min-w-0">
                         {shoppingCostSummary.byStore.length > 0 && (
                           <button
                             type="button"
@@ -4562,16 +4567,14 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               </div>
 
                               {shoppingTrips.length > 0 && (
-                                <div className="space-y-1.5">
+                                <div className="rounded-lg bg-[#140F17] border border-[#F5EFF3]/[0.08] overflow-hidden divide-y divide-[#F5EFF3]/[0.08]">
                                   {shoppingTrips.map((trip, tripIdx) => {
                                     const isTripSelected = activeTripFilter === trip.id;
                                     return (
                                       <div
                                         key={trip.id}
-                                        className={`rounded-lg border p-2.5 space-y-1.5 ${
-                                          isTripSelected
-                                            ? 'bg-[#6D214F]/25 border-[#DE6B9C]/60'
-                                            : 'bg-[#140F17] border-[#F5EFF3]/10'
+                                        className={`p-2.5 space-y-1.5 transition-colors ${
+                                          isTripSelected ? 'bg-[#2B1D2C]/55' : ''
                                         }`}
                                       >
                                         <div className="flex items-center justify-between gap-2">
@@ -4710,7 +4713,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               <button
                                 type="button"
                                 onClick={() => setMobileTripFilter('all')}
-                                className={`px-2 py-0.5 rounded-full text-[10px] border ${
+                                className={`px-2 py-1 rounded-md text-[10px] border ${
                                   activeTripFilter === 'all'
                                     ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
                                     : 'bg-[#140F17] border-[#F5EFF3]/10 text-[#A896A3]'
@@ -4725,7 +4728,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                   onClick={() =>
                                     setMobileTripFilter((prev) => (prev === trip.id ? 'all' : trip.id))
                                   }
-                                  className={`px-2 py-0.5 rounded-full text-[10px] border ${
+                                  className={`px-2 py-1 rounded-md text-[10px] border ${
                                     activeTripFilter === trip.id
                                       ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
                                       : 'bg-[#140F17] border-[#F5EFF3]/10 text-[#CFC1CB]'
@@ -4839,8 +4842,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                             <span className="ml-1 text-[#6EC494]">· Angebot</span>
                                           )}
                                         </p>
-                                        {(entry.plannedBuyLabel || entry.freshnessLabel) && (
-                                          <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px]">
+                                        {(entry.plannedBuyLabel || entry.freshnessLabel || effFav || stagedAct) && (
+                                          <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px]">
                                             {entry.plannedBuyLabel && (
                                               <span className="text-[#90C2F0] font-medium">
                                                 Kaufen: {entry.plannedBuyLabel}
@@ -4856,8 +4859,26 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                       : 'text-[#A896A3]'
                                                 }
                                               >
-                                                · {entry.freshnessLabel}
+                                                {entry.plannedBuyLabel ? '· ' : ''}
+                                                {entry.freshnessLabel}
                                               </span>
+                                            )}
+                                            {effFav && (
+                                              <span className="text-[#DE6B9C] inline-flex items-center gap-0.5">
+                                                · <Heart className="w-2.5 h-2.5 fill-current" /> Favorit
+                                              </span>
+                                            )}
+                                            {stagedAct === 'skip_once' && (
+                                              <span className="text-[#E4B45C]">· Übersprungen</span>
+                                            )}
+                                            {stagedAct === 'exclude_always' && (
+                                              <span className="text-[#E66A6A]">· Ausgeschlossen</span>
+                                            )}
+                                            {stagedAct === 'have' && (
+                                              <span className="text-[#6EC494]">· Im Vorrat</span>
+                                            )}
+                                            {stagedAct === 'snooze' && (
+                                              <span className="text-[#E4B45C]">· Pausiert</span>
                                             )}
                                           </p>
                                         )}
@@ -5015,50 +5036,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                       )}
                                       <button
                                         type="button"
-                                        onClick={() => toggleMobileRowAction(entry.key, 'skip_once')}
-                                        className={`min-h-[26px] px-2 rounded border text-[10px] font-medium ${
-                                          stagedAct === 'skip_once'
-                                            ? 'bg-[#E4B45C]/20 border-[#E4B45C]/65 text-[#F5D99B]'
-                                            : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
-                                        }`}
-                                      >
-                                        Diesmal überspr.
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => toggleMobileRowAction(entry.key, 'exclude_always')}
-                                        className={`min-h-[26px] px-2 rounded border text-[10px] font-medium inline-flex items-center gap-1 ${
-                                          stagedAct === 'exclude_always'
-                                            ? 'bg-[#E66A6A]/20 border-[#E66A6A]/65 text-[#F7B2B2]'
-                                            : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
-                                        }`}
-                                      >
-                                        <Ban className="w-2.5 h-2.5" />
-                                        <span>Immer ausschl.</span>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        aria-pressed={effFav}
-                                        onClick={() =>
-                                          setMobileStagedFavorites((prev) => {
-                                            if (prev[entry.key]) {
-                                              const next = { ...prev };
-                                              delete next[entry.key];
-                                              return next;
-                                            }
-                                            return { ...prev, [entry.key]: entry.name };
-                                          })
-                                        }
-                                        className={`min-h-[26px] px-2 rounded border text-[10px] font-medium inline-flex items-center gap-1 ${
-                                          effFav
-                                            ? 'bg-[#6D214F]/45 border-[#DE6B9C]/70 text-[#DE6B9C]'
-                                            : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
-                                        }`}
-                                      >
-                                        <Heart className={`w-2.5 h-2.5 ${effFav ? 'fill-current' : ''}`} />
-                                      </button>
-                                      <button
-                                        type="button"
+                                        aria-label={`Weitere Aktionen für ${effProduct}`}
                                         aria-expanded={isOtherOpen}
                                         onClick={() => {
                                           setMobileOpenOtherKey(isOtherOpen ? null : entry.key);
@@ -5066,22 +5044,67 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                             setMobileOfferPickerKey(null);
                                           }
                                         }}
-                                        className={`min-h-[26px] px-2 rounded border text-[10px] font-medium inline-flex items-center gap-0.5 ${
-                                          stagedAct === 'have' ||
-                                          stagedAct === 'snooze' ||
+                                        className={`min-h-[26px] min-w-[30px] px-2 rounded border text-[10px] font-medium inline-flex items-center justify-center ${
+                                          stagedAct ||
+                                          effFav ||
                                           mobileStagedWatchItems[entry.key] ||
                                           activeOv
                                             ? 'bg-[#6D214F]/35 border-[#C94B82]/60 text-[#F5EFF3]'
                                             : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
                                         }`}
                                       >
-                                        <span>Sonstiges</span>
-                                        <ChevronDown className="w-2.5 h-2.5" />
+                                        <MoreHorizontal className="w-3.5 h-3.5" />
                                       </button>
                                     </div>
 
                                     {isOtherOpen && (
                                       <div className="rounded-lg bg-[#140F17] border border-[#F5EFF3]/12 p-1.5 flex flex-wrap gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => toggleMobileRowAction(entry.key, 'skip_once')}
+                                          className={`px-2 py-1 rounded text-[10px] border ${
+                                            stagedAct === 'skip_once'
+                                              ? 'border-[#E4B45C]/65 text-[#F5D99B] bg-[#E4B45C]/15'
+                                              : 'border-[#F5EFF3]/10 text-[#CFC1CB]'
+                                          }`}
+                                        >
+                                          Diesmal überspr.
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => toggleMobileRowAction(entry.key, 'exclude_always')}
+                                          className={`px-2 py-1 rounded text-[10px] border inline-flex items-center gap-1 ${
+                                            stagedAct === 'exclude_always'
+                                              ? 'border-[#E66A6A]/65 text-[#F7B2B2] bg-[#E66A6A]/15'
+                                              : 'border-[#F5EFF3]/10 text-[#CFC1CB]'
+                                          }`}
+                                        >
+                                          <Ban className="w-2.5 h-2.5" />
+                                          <span>Immer ausschl.</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          aria-pressed={effFav}
+                                          onClick={() => {
+                                            setMobileStagedFavorites((prev) => {
+                                              if (prev[entry.key]) {
+                                                const next = { ...prev };
+                                                delete next[entry.key];
+                                                return next;
+                                              }
+                                              return { ...prev, [entry.key]: entry.name };
+                                            });
+                                            setMobileOpenOtherKey(null);
+                                          }}
+                                          className={`px-2 py-1 rounded text-[10px] border inline-flex items-center gap-1 ${
+                                            effFav
+                                              ? 'border-[#DE6B9C]/70 text-[#DE6B9C] bg-[#6D214F]/35'
+                                              : 'border-[#F5EFF3]/10 text-[#CFC1CB]'
+                                          }`}
+                                        >
+                                          <Heart className={`w-2.5 h-2.5 ${effFav ? 'fill-current' : ''}`} />
+                                          <span>{effFav ? 'Favorit ✓' : 'Favorit'}</span>
+                                        </button>
                                         <button
                                           type="button"
                                           onClick={() => toggleMobileRowAction(entry.key, 'have')}
@@ -5229,17 +5252,17 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       }
                       return (
                         <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3 space-y-2 text-xs">
-                          <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
                             <span className="font-semibold text-[#F5EFF3]">Vorrats- &amp; Haushalts-Wache</span>
-                            <div className="flex items-center gap-2">
-                              <span className="text-[11px] text-[#A896A3] tabular-nums">
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="text-[11px] text-[#A896A3] tabular-nums whitespace-nowrap">
                                 {offerStaples.length} sofort/Angebot · {waitingStaples.length} wartend
                               </span>
                               {onUpsertStapleRule && (
                                 <button
                                   type="button"
                                   onClick={() => setShowMobileStapleAdd((v) => !v)}
-                                  className="h-7 px-2 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 text-[11px] text-[#DE6B9C] font-medium"
+                                  className="h-7 px-2.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 text-[11px] text-[#DE6B9C] font-medium whitespace-nowrap shrink-0"
                                 >
                                   + Merken
                                 </button>
@@ -5533,7 +5556,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                           </div>
                         )}
 
-                        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 max-w-full min-w-0">
                           {visibleDays.map(({ d, origIdx }) => (
                             <button
                               key={`mob-jump-${d.dateIso}-${origIdx}`}
@@ -5870,6 +5893,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                 equipment,
                                                 todayIso,
                                                 searchQuery: mobileSlotQuery,
+                                                filterMode: mobileSlotFilterMode,
                                                 limit: 6,
                                               })
                                             : [];
@@ -6465,15 +6489,30 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
 
                                           {pickerOpen && onReplaceSlotRecipe && (
                                             <div className="rounded-lg bg-[#161119] border border-[#C94B82]/40 p-2 space-y-2 text-[11px]">
-                                              <div className="relative">
-                                                <Search className="w-3 h-3 text-[#A896A3] absolute left-2.5 top-1/2 -translate-y-1/2" />
-                                                <input
-                                                  type="text"
-                                                  value={mobileSlotQuery}
-                                                  onChange={(e) => setMobileSlotQuery(e.target.value)}
-                                                  placeholder="Rezept suchen (z. B. Pasta, Reis) …"
-                                                  className="w-full h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 pl-7 pr-2 text-xs text-[#F5EFF3]"
-                                                />
+                                              <div className="flex items-center gap-1.5">
+                                                <div className="relative flex-1 min-w-0">
+                                                  <Search className="w-3 h-3 text-[#A896A3] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                                                  <input
+                                                    type="text"
+                                                    value={mobileSlotQuery}
+                                                    onChange={(e) => setMobileSlotQuery(e.target.value)}
+                                                    placeholder="Rezept suchen (Pizza, Pasta …)"
+                                                    className="w-full h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 pl-7 pr-2 text-xs text-[#F5EFF3]"
+                                                  />
+                                                </div>
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    setMobileSlotFilterMode((m) => (m === 'quick_frozen' ? 'all' : 'quick_frozen'))
+                                                  }
+                                                  className={`h-8 px-2 rounded-md border text-[10px] font-medium whitespace-nowrap shrink-0 ${
+                                                    mobileSlotFilterMode === 'quick_frozen'
+                                                      ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                                                      : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                                                  }`}
+                                                >
+                                                  TK &amp; Aufwärmen
+                                                </button>
                                               </div>
                                               <div className="divide-y divide-[#F5EFF3]/[0.08] max-h-48 overflow-y-auto">
                                                 {slotAlts.map((alt) => (
@@ -7826,7 +7865,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         )}
                       </p>
                     </div>
-                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1.5 w-full max-w-full min-w-0">
                       {onOpenLinkedDevices && (
                         <button
                           type="button"
@@ -8320,7 +8359,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       Passend zu deinem Vorrat — dringende &amp; angebrochene Zutaten zuerst.
                     </p>
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <div className="flex flex-wrap items-center gap-1.5 w-full max-w-full min-w-0">
                     {onGenerateRescueLive && (
                       <button
                         type="button"

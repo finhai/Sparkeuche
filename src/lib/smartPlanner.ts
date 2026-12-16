@@ -630,7 +630,7 @@ export function matchesPreferredVariant(variant: string, candidateText: string):
 }
 
 const LONG_LIFE_CONDIMENT_RE =
-  /(?:^|[\s(/\-]|(?:bio|asia|wok|chili|soja|kräuter|balsamico|apfel|weißwein|rotwein|reis|oliven|raps|sesam|curry|miso|würz|brüh|knoblauch|grill|steak|bbq)[-\s]?)(?:sriracha|mayo|mayonnaise|currypaste|wasabi|senf|ketchup|sojasauce|sojasoße|chiliöl|misopaste|gochujang|fischsauce|fischsoße|essig|olivenöl|rapsöl|sesamöl|honig|marmelade|konfitüre|gewürz(?:mischung|salz|pulver)?|salz|pfeffer|chilisauce|chilisoße|chili-sauce|sweet chili|teriyaki(?:sauce|soße)?|worcester|tabasco|pesto|würzpaste|sambal|tahini|balsamico|oyster\s*sauce|austernsauce|austernsoße|hoisin(?:sauce|soße)?|gemüsefond|soßenbinder|saucenbinder|speisestärke|aioli|chutney|kapern)\b/i;
+  /(?:^|[\s(/\-]|(?:bio|asia|wok|chili|soja|kräuter|balsamico|apfel|weißwein|rotwein|reis|oliven|raps|sesam|curry|miso|würz|brüh|knoblauch|grill|steak|bbq)[-\s]?)(?:sriracha|mayo|mayonnaise|currypaste|wasabi|senf|ketchup|sojasauce|sojasoße|chiliöl|misopaste|gochujang|fischsauce|fischsoße|essig|olivenöl|rapsöl|sesamöl|honig|marmelade|konfitüre|gewürz(?:mischung|salz|pulver)?|salz|pfeffer|chilisauce|chilisoße|chili-sauce|sweet chili|teriyaki(?:sauce|soße)?|worcester|tabasco|pesto|würzpaste|sambal|tahini|balsamico|oyster\s*sauce|austernsauce|austernsoße|hoisin(?:sauce|soße)?|gemüsefond|soßenbinder|saucenbinder|speisestärke|aioli|chutney|kapern|kartoffelpüree|kartoffelbrei|püreepulver|soßenpulver|saucenpulver|backmischung|puddingpulver|essiggurken|gewürzgurken|cornichons|silberzwiebeln|preiselbeeren|apfelmus|speisewürze)\b/i;
 
 const PANTRY_MATCH_GENERIC_WORDS = new Set([
   'scharfe',
@@ -3014,6 +3014,20 @@ function slotMaxMinutes(
 
 function recipeMatchesSlot(recipe: RecipeCard, slot: MealSlotConfig): boolean {
   const types = recipe.mealTypes ?? ['lunch', 'dinner'];
+  if (slot.allowedMealTypes && slot.allowedMealTypes.length > 0) {
+    return slot.allowedMealTypes.some((allowed) => {
+      if (allowed === 'breakfast') {
+        return types.includes('breakfast') || Boolean(recipe.isQuickSnack);
+      }
+      if (allowed === 'snack') {
+        return types.includes('snack') || Boolean(recipe.isQuickSnack) || recipe.prepMinutes <= 12;
+      }
+      if (allowed === 'custom') {
+        return true;
+      }
+      return types.includes(allowed);
+    });
+  }
   if (slot.slotType === 'breakfast') {
     return types.includes('breakfast') || Boolean(recipe.isQuickSnack);
   }
@@ -3116,8 +3130,10 @@ function scorePreferenceFit(
     if (recipe.estimatedExtraCostEur <= 1.5) bonus += 10;
   }
 
-  // Morning habit on breakfast slot
-  if (slot.slotType === 'breakfast') {
+  // Morning habit on breakfast slot OR lunch slot when breakfast-at-lunchtime is enabled
+  const slotAllowsBreakfast = (slot.allowedMealTypes ?? [slot.slotType]).includes('breakfast');
+  const isBreakfastDish = (recipe.mealTypes ?? []).includes('breakfast') || Boolean(recipe.isQuickSnack);
+  if (slotAllowsBreakfast && isBreakfastDish) {
     if (morningHabit === 'savory_protein') {
       if (recipe.nutrients?.protein === 'high' || /(ei|rührei|omelette|schinken|avocado)/i.test(hay)) {
         bonus += 16;
@@ -3129,6 +3145,13 @@ function scorePreferenceFit(
     } else if (morningHabit === 'coffee_only') {
       if (recipe.prepMinutes <= 5) bonus += 14;
     }
+  }
+
+  // Convenience / TK / heat-only preference scoring
+  const convMode = preferences.convenienceMode ?? 'busy_only';
+  if (recipe.isConvenienceMeal) {
+    if (convMode === 'always') bonus += 62;
+    else if (convMode === 'off') bonus -= 60;
   }
 
   return bonus;
@@ -3978,16 +4001,12 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
 
   const urgentSet = new Set(
     input.inventory
-      .filter(
-        (i) =>
-          !isShelfStableNonCriticalItem(i) &&
-          (i.status === 'Kritisch (1-2 Tage)' || (i.stock?.openUnits?.length ?? 0) > 0)
-      )
+      .filter((i) => !isLongLifeCondimentItem(i) && isItemUrgentOrCriticalFood(i, { refIso: safeTodayIso }))
       .map((i) => i.name.toLowerCase())
   );
   const soonSet = new Set(
     input.inventory
-      .filter((i) => !isShelfStableNonCriticalItem(i) && i.status === 'Bald (diese Woche)')
+      .filter((i) => !isLongLifeCondimentItem(i) && !isShelfStableNonCriticalItem(i) && i.status === 'Bald (diese Woche)')
       .map((i) => i.name.toLowerCase())
   );
 
@@ -4031,7 +4050,9 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     return false;
   };
 
+  const convenienceMode = input.preferences.convenienceMode ?? 'busy_only';
   const strictPool = fullCatalog.filter((rec) => {
+    if (convenienceMode === 'off' && rec.isConvenienceMeal) return false;
     if (!recipeMatchesDiet(rec, input.preferences.diet)) return false;
     if (!recipeMatchesDietaryTags(rec, input.preferences.dietaryTags)) return false;
     if (!recipeMatchesEquipment(rec, input.equipment)) return false;
@@ -4041,6 +4062,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
 
   // Fallback if user disabled almost everything: relax equipment first, keep diet + allergies + bans!
   const dietSafeFallback = fullCatalog.filter((rec) => {
+    if (convenienceMode === 'off' && rec.isConvenienceMeal) return false;
     if (!recipeMatchesDiet(rec, input.preferences.diet)) return false;
     if (!recipeMatchesDietaryTags(rec, input.preferences.dietaryTags)) return false;
     if (matchesHardExclusionOrDislike(rec)) return false;
@@ -4233,6 +4255,9 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     const scheduledMustIds = new Set<string>();
     const scheduledUrgentNames = new Set<string>();
     const recentRecipeIds: string[] = [];
+    let prevDayMainRecipeIds = new Set<string>();
+    let twoDaysAgoMainRecipeIds = new Set<string>();
+    const prevSlotMainRecipeId: Partial<Record<MealSlotType, string>> = {};
     const recentBasesBySlotType: Record<MealSlotType, string[]> = {
       breakfast: [],
       lunch: [],
@@ -4309,11 +4334,14 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
           dailyNutrientSummary: computeDailyNutrientSummary([]),
         });
         carriedBatchMeal = null;
+        twoDaysAgoMainRecipeIds = prevDayMainRecipeIds;
+        prevDayMainRecipeIds = new Set<string>();
         continue;
       }
 
       const pickedSlotsById = new Map<string, PlannedMealSlot>();
       const dayUsedRecipeIds = new Set<string>();
+      const dayMainRecipeIds = new Set<string>();
       let dayProteinSum = 0;
       let dayVeggieSum = 0;
       let dayCarbsSum = 0;
@@ -4345,9 +4373,14 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
                 return true;
               });
         const weekCandidates = maxFiltered.length > 0 ? maxFiltered : baseCandidates;
-        // Enforce hard same-day uniqueness across slots whenever >1 option exists
+        // Enforce hard same-day uniqueness AND prevent consecutive-day identical main meals
         const dayUnique = weekCandidates.filter((r) => !dayUsedRecipeIds.has(r.id));
-        const candidates = dayUnique.length > 0 ? dayUnique : weekCandidates;
+        const poolAfterDay = dayUnique.length > 0 ? dayUnique : weekCandidates;
+        const noConsecutiveMain =
+          slot.slotType === 'lunch' || slot.slotType === 'dinner'
+            ? poolAfterDay.filter((r) => !prevDayMainRecipeIds.has(r.id))
+            : [];
+        const candidates = noConsecutiveMain.length > 0 ? noConsecutiveMain : poolAfterDay;
 
         const needProtein = goals.balanceDailyNutrients && slot.slotType === 'dinner' && dayProteinSum <= 3;
         const needVeggies = goals.balanceDailyNutrients && slot.slotType === 'dinner' && dayVeggieSum <= 3;
@@ -4547,18 +4580,34 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             }
           }
 
-          // Consecutive-day base/protein diversity for lunch & dinner (skipped in extreme Pass 2 strict-budget survival)
-          if (passOpts.frugalBias < 3 && (slot.slotType === 'dinner' || slot.slotType === 'lunch')) {
+          // Lifestyle & convenience heat-only boost on busy/simple days
+          if (rec.isConvenienceMeal && convenienceMode === 'busy_only') {
+            if (scheduleType === 'workday' || scheduleType === 'shift_busy' || scenario === 'simple_basic') {
+              score += 14;
+            } else if (scheduleType === 'free' || scheduleType === 'flexible_focus') {
+              score -= 12;
+            }
+          }
+
+          // Consecutive-day base/protein diversity for lunch & dinner (keep light guardrail even under frugalBias)
+          if (slot.slotType === 'dinner' || slot.slotType === 'lunch') {
             const recBase = inferRecipeCoreBase(rec);
             const recentBases = recentBasesBySlotType[slot.slotType];
             const prevBase = recentBases[recentBases.length - 1];
+            const prevPenalty = passOpts.frugalBias >= 3 ? 28 : 42;
+            const clusterPenalty = passOpts.frugalBias >= 3 ? 18 : 28;
             if (recBase !== 'gemischt' && prevBase === recBase) {
-              score -= 42;
+              score -= prevPenalty;
             } else if (
               recBase !== 'gemischt' &&
               recentBases.slice(-3).filter((b) => b === recBase).length >= 2
             ) {
-              score -= 28;
+              score -= clusterPenalty;
+            }
+            if (prevSlotMainRecipeId[slot.slotType] === rec.id) {
+              score -= 480;
+            } else if (twoDaysAgoMainRecipeIds.has(rec.id)) {
+              score -= 220;
             }
           }
 
@@ -4570,11 +4619,11 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
           const relaxFrugalBreakfastRepeat =
             passOpts.frugalBias >= 3 && slot.slotType === 'breakfast' && marginalCost <= 1.5;
           if (weekBlockUses >= weeklyRepeatLimit) {
-            score -= relaxFrugalBreakfastRepeat ? 25 : 260;
+            score -= relaxFrugalBreakfastRepeat ? 25 : 620;
           } else if (totalUses >= scaledMaxUses) {
-            score -= relaxFrugalBreakfastRepeat ? 35 : passOpts.frugalBias >= 3 ? 260 : 300;
+            score -= relaxFrugalBreakfastRepeat ? 35 : 580;
           } else if (totalUses >= 1 && weekCandidates.length >= 4) {
-            score -= (relaxFrugalBreakfastRepeat ? 6 : passOpts.frugalBias >= 3 ? 14 : 32) * totalUses;
+            score -= (relaxFrugalBreakfastRepeat ? 6 : passOpts.frugalBias >= 3 ? 24 : 36) * totalUses;
           }
           const recentIdx = recentRecipeIds.lastIndexOf(rec.id);
           if (recentIdx >= 0) {
@@ -4583,15 +4632,15 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
               if (dist <= 2) score -= 20;
               else if (dist <= 4) score -= 10;
             } else if (passOpts.frugalBias >= 3) {
-              if (dist <= 2) score -= 180;
-              else if (dist <= 4) score -= 65;
-              else if (dist <= 7) score -= 30;
-              else if (dist <= 10) score -= 12;
+              if (dist <= 3) score -= 220;
+              else if (dist <= 6) score -= 95;
+              else if (dist <= 9) score -= 42;
+              else if (dist <= 12) score -= 18;
             } else {
-              if (dist <= 2) score -= 240;
-              else if (dist <= 4) score -= 130;
-              else if (dist <= 7) score -= 65;
-              else if (dist <= 10) score -= 28;
+              if (dist <= 3) score -= 260;
+              else if (dist <= 6) score -= 140;
+              else if (dist <= 9) score -= 70;
+              else if (dist <= 12) score -= 30;
             }
           }
           if (
@@ -4615,8 +4664,11 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
         );
 
         // Check whether this lunch slot turns into a 0 € Meal-Prep / Fridge Batch-Rest BEFORE committing fresh ingredients
+        const isBreakfastAtLunchSlot =
+          slot.allowedMealTypes?.[0] === 'breakfast' && slot.allowedMealTypes.length === 1;
         const useSavedComponent = Boolean(
-          usableComponent &&
+          !isBreakfastAtLunchSlot &&
+            usableComponent &&
             slot.slotType === 'lunch' &&
             (scheduleType === 'workday' ||
               scheduleType === 'shift_busy' ||
@@ -4624,7 +4676,13 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
               (scheduleType === 'flexible_focus' && goals.focusBatchMode)) &&
             i === 0
         );
-        const useCarriedBatch = Boolean(!useSavedComponent && carriedBatchMeal && slot.slotType === 'lunch' && i > 0);
+        const useCarriedBatch = Boolean(
+          !isBreakfastAtLunchSlot &&
+            !useSavedComponent &&
+            carriedBatchMeal &&
+            slot.slotType === 'lunch' &&
+            i > 0
+        );
 
         if (useSavedComponent && usableComponent) {
           const base = usableComponent.suggestedBases[0] || 'Reis oder Pasta';
@@ -4713,6 +4771,10 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
         const rec = winner.rec;
 
         dayUsedRecipeIds.add(rec.id);
+        if (slot.slotType === 'lunch' || slot.slotType === 'dinner') {
+          dayMainRecipeIds.add(rec.id);
+          prevSlotMainRecipeId[slot.slotType] = rec.id;
+        }
         recentRecipeIds.push(rec.id);
         recentBasesBySlotType[slot.slotType].push(inferRecipeCoreBase(rec));
         recipeUseCount.set(rec.id, (recipeUseCount.get(rec.id) ?? 0) + 1);
@@ -4834,6 +4896,8 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
         ...(dayDisabledSlotIds.length > 0 ? { disabledSlotIds: dayDisabledSlotIds } : {}),
         dailyNutrientSummary: summary,
       });
+      twoDaysAgoMainRecipeIds = prevDayMainRecipeIds;
+      prevDayMainRecipeIds = dayMainRecipeIds;
     }
 
     const reconciled = buildReconciledWeek(days, strictBudgetEnforced || goals.tightBudgetMode);
@@ -4866,6 +4930,59 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
 
     const isBatchLeftoverSlot = (s: PlannedMealSlot): boolean =>
       Boolean(s.isBatchLeftover || s.storeHint === 'Vorrat (Batch-Rest)' || /\(Batch-Rest/i.test(s.title));
+
+    const maxTotalMainRepeats = Math.max(weeklyRepeatLimit, Math.ceil(daysCount / 7) * weeklyRepeatLimit);
+    const isMainRecipeAllowedForSwap = (
+      planDays: MealPlanDay[],
+      dayIdx: number,
+      slotType: MealSlotType,
+      lowTitle: string,
+      sameDayOtherTitles: Set<string>
+    ): boolean => {
+      if (sameDayOtherTitles.has(lowTitle)) return false;
+      if (slotType === 'breakfast') return true;
+      for (const adjIdx of [dayIdx - 1, dayIdx + 1]) {
+        const adjDay = planDays[adjIdx];
+        if (!adjDay) continue;
+        for (const adjSlot of adjDay.slots ?? []) {
+          if (
+            adjSlot.slotId !== 'breakfast' &&
+            !isBatchLeftoverSlot(adjSlot) &&
+            adjSlot.title.trim().toLowerCase() === lowTitle
+          ) {
+            return false;
+          }
+        }
+      }
+      const blockStart = Math.floor(dayIdx / 7) * 7;
+      const blockDays = planDays.slice(blockStart, blockStart + 7);
+      let blockUses = 0;
+      for (const bd of blockDays) {
+        for (const bs of bd.slots ?? []) {
+          if (
+            bs.slotId !== 'breakfast' &&
+            !isBatchLeftoverSlot(bs) &&
+            bs.title.trim().toLowerCase() === lowTitle
+          ) {
+            blockUses += 1;
+          }
+        }
+      }
+      if (blockUses >= weeklyRepeatLimit) return false;
+      let totalUses = 0;
+      for (const pd of planDays) {
+        for (const ps of pd.slots ?? []) {
+          if (
+            ps.slotId !== 'breakfast' &&
+            !isBatchLeftoverSlot(ps) &&
+            ps.title.trim().toLowerCase() === lowTitle
+          ) {
+            totalUses += 1;
+          }
+        }
+      }
+      return totalUses < maxTotalMainRepeats;
+    };
 
     const getCoveredMustIds = (planDays: MealPlanDay[]): Set<string> => {
       const covered = new Set<string>();
@@ -5022,24 +5139,9 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             };
           } else {
             const slotKey = `${day.dateIso}::${curSlot.slotId}`;
-            const blockStart = Math.floor(dIdx / 7) * 7;
-            const blockDays = nextDays.slice(blockStart, blockStart + 7);
             const candidates = (passResult.daySlotAlternates.get(slotKey) ?? []).filter((rec) => {
               const lowTitle = rec.title.trim().toLowerCase();
-              if (sameDayOtherTitles.has(lowTitle)) return false;
-              let blockUses = 0;
-              for (const bd of blockDays) {
-                for (const bs of bd.slots ?? []) {
-                  if (
-                    bs.slotId !== 'breakfast' &&
-                    !isBatchLeftoverSlot(bs) &&
-                    bs.title.trim().toLowerCase() === lowTitle
-                  ) {
-                    blockUses += 1;
-                  }
-                }
-              }
-              return blockUses < 2;
+              return isMainRecipeAllowedForSwap(nextDays, dIdx, curSlot.slotType, lowTitle, sameDayOtherTitles);
             });
             const usesAvoided = (rec: RecipeCard): boolean =>
               Boolean(
@@ -5116,27 +5218,12 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
               .filter((_, idx) => idx !== ref.slotIdx)
               .map((s) => s.title.trim().toLowerCase())
           );
-          const blockStart = Math.floor(ref.dayIdx / 7) * 7;
-          const blockDays = trialDays.slice(blockStart, blockStart + 7);
           const alts = (passResult.daySlotAlternates.get(ref.key) ?? [])
             .filter((rec) => {
               const lowTitle = rec.title.trim().toLowerCase();
               if (lowTitle === curSlot.title.trim().toLowerCase()) return false;
-              if (sameDayOtherTitles.has(lowTitle)) return false;
-              if (curSlot.slotType !== 'breakfast') {
-                let blockUses = 0;
-                for (const bd of blockDays) {
-                  for (const bs of bd.slots ?? []) {
-                    if (
-                      bs.slotId !== 'breakfast' &&
-                      !isBatchLeftoverSlot(bs) &&
-                      bs.title.trim().toLowerCase() === lowTitle
-                    ) {
-                      blockUses += 1;
-                    }
-                  }
-                }
-                if (blockUses >= 2) return false;
+              if (!isMainRecipeAllowedForSwap(trialDays, ref.dayIdx, curSlot.slotType, lowTitle, sameDayOtherTitles)) {
+                return false;
               }
               const stillNeedsBuy = rec.ingredients.some(
                 (ing) =>
@@ -5207,30 +5294,12 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             .map((s) => s.title.trim().toLowerCase())
         );
 
-        const blockStart = Math.floor(ref.dayIdx / 7) * 7;
-        const blockDays = workingDays.slice(blockStart, blockStart + 7);
         const alts = passResult.daySlotAlternates.get(ref.key) ?? [];
         const sortedAlts = alts
           .filter((rec) => {
             const lowTitle = rec.title.trim().toLowerCase();
             if (lowTitle === curSlot.title.trim().toLowerCase()) return false;
-            if (sameDayOtherTitles.has(lowTitle)) return false;
-            if (curSlot.slotType !== 'breakfast') {
-              let blockUses = 0;
-              for (const bd of blockDays) {
-                for (const bs of bd.slots ?? []) {
-                  if (
-                    bs.slotId !== 'breakfast' &&
-                    !isBatchLeftoverSlot(bs) &&
-                    bs.title.trim().toLowerCase() === lowTitle
-                  ) {
-                    blockUses += 1;
-                  }
-                }
-              }
-              if (blockUses >= 2) return false;
-            }
-            return true;
+            return isMainRecipeAllowedForSwap(workingDays, ref.dayIdx, curSlot.slotType, lowTitle, sameDayOtherTitles);
           })
           .sort((a, b) => getLiveRecipeCost(a, bestRec) - getLiveRecipeCost(b, bestRec))
           .slice(0, 4);
@@ -5418,26 +5487,13 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
               }
               if (!prevEntry) {
                 const slotKey = `${rawTrialDays[dayIdx]!.dateIso}::${curSlot.slotId}`;
-                const blockStart = Math.floor(dayIdx / 7) * 7;
-                const blockDays = rawTrialDays.slice(blockStart, blockStart + 7);
                 const fallbackAlts = (passResult.daySlotAlternates.get(slotKey) ?? [])
                   .filter((rec) => {
                     const lowTitle = rec.title.trim().toLowerCase();
                     if (lowTitle === curSlot.title.trim().toLowerCase()) return false;
-                    if (sameDayOtherTitles.has(lowTitle)) return false;
-                    let blockUses = 0;
-                    for (const bd of blockDays) {
-                      for (const bs of bd.slots ?? []) {
-                        if (
-                          bs.slotId !== 'breakfast' &&
-                          !isBatchLeftoverSlot(bs) &&
-                          bs.title.trim().toLowerCase() === lowTitle
-                        ) {
-                          blockUses += 1;
-                        }
-                      }
+                    if (!isMainRecipeAllowedForSwap(rawTrialDays, dayIdx, curSlot.slotType, lowTitle, sameDayOtherTitles)) {
+                      return false;
                     }
-                    if (blockUses >= 2) return false;
                     return !rec.ingredients.some(
                       (ing) =>
                         ing.status !== 'optional_weggelassen' &&
@@ -6991,6 +7047,7 @@ export function getSlotRecipeAlternatives(params: {
   equipment?: Record<string, boolean>;
   todayIso: string;
   searchQuery?: string;
+  filterMode?: 'all' | 'quick_frozen';
   limit?: number;
 }): SlotRecipeAlternative[] {
   const {
@@ -7004,6 +7061,7 @@ export function getSlotRecipeAlternatives(params: {
     equipment,
     todayIso,
     searchQuery = '',
+    filterMode = 'all',
     limit = 10,
   } = params;
 
@@ -7068,21 +7126,37 @@ export function getSlotRecipeAlternatives(params: {
   const basePool = safePool.length > 0 ? safePool : RECIPE_CATALOG;
 
   const trimmedQuery = searchQuery.trim().toLowerCase();
+  const quickFrozenMatches =
+    filterMode === 'quick_frozen'
+      ? basePool.filter((rec) => Boolean(rec.isConvenienceMeal) || Boolean(rec.isQuickSnack))
+      : [];
+  const modeFilteredPool =
+    filterMode === 'quick_frozen'
+      ? quickFrozenMatches.length >= 3
+        ? quickFrozenMatches
+        : basePool.filter(
+            (rec) => Boolean(rec.isConvenienceMeal) || Boolean(rec.isQuickSnack) || rec.prepMinutes <= 15
+          )
+      : basePool;
+  const effectivePool = modeFilteredPool.length > 0 ? modeFilteredPool : basePool;
+
   const queryMatches = trimmedQuery
-    ? basePool.filter((rec) => {
+    ? effectivePool.filter((rec) => {
         const hay = [rec.title, rec.cuisine, rec.summary, ...rec.ingredients.map((i) => i.name)]
           .join(' ')
           .toLowerCase();
         return hay.includes(trimmedQuery);
       })
-    : basePool.filter((rec) => recipeMatchesSlot(rec, slotCfg));
+    : filterMode === 'quick_frozen'
+      ? effectivePool
+      : effectivePool.filter((rec) => recipeMatchesSlot(rec, slotCfg));
 
   const candidates =
     queryMatches.length > 0
       ? queryMatches
       : trimmedQuery
         ? []
-        : basePool;
+        : effectivePool;
 
   const lookupCache = createPlannerLookupCache(inventory, offers, preferences, todayIso);
   const currentTitleLow = targetSlot.title.trim().toLowerCase();
@@ -7118,6 +7192,10 @@ export function getSlotRecipeAlternatives(params: {
     else score -= (rec.prepMinutes - maxMin) * 1.2;
 
     if (recipeMatchesSlot(rec, slotCfg)) score += 12;
+    if (filterMode === 'quick_frozen') {
+      if (rec.isConvenienceMeal) score += 65;
+      else if (rec.isQuickSnack) score += 20;
+    }
     score += scorePreferenceFit(rec, slotCfg, preferences, nutritionFocus, dishwashing, morningHabit);
     score += analysis.usedFromPantry.length * 8;
     score += analysis.matchedOffers.length * 8;
