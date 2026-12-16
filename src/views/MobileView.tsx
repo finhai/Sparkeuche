@@ -191,6 +191,7 @@ import {
   type QuickSnackPreset,
 } from '../lib/seedData';
 import {
+  canonicalBuyKey,
   countPlannedItemsPendingForShopping,
   evaluatePlanStapleAdvisories,
   findUnscheduledUrgentPantryItems,
@@ -5557,24 +5558,28 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         )}
 
                         <div className="flex items-center gap-1.5 overflow-x-auto pb-1 max-w-full min-w-0">
-                          {visibleDays.map(({ d, origIdx }) => (
-                            <button
-                              key={`mob-jump-${d.dateIso}-${origIdx}`}
-                              type="button"
-                              onClick={() => {
-                                const el = document.getElementById(`mob-plan-day-${d.dateIso}`);
-                                if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                              }}
-                              className="min-h-[40px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 text-left shrink-0 tabular-nums"
-                            >
-                              <span className="block text-[10px] font-semibold text-[#F5EFF3] whitespace-nowrap">
-                                {d.day.slice(0, 2)} {d.dateIso.slice(8, 10)}.{d.dateIso.slice(5, 7)}.
-                              </span>
-                              <span className="block text-[10px] text-[#6EC494] whitespace-nowrap">
-                                {d.estimatedCostEur > 0 ? formatEur(d.estimatedCostEur) : '0 €'}
-                              </span>
-                            </button>
-                          ))}
+                          {visibleDays.map(({ d, origIdx }) => {
+                            const hasTripOnDay = (mealPlan.shoppingTrips ?? []).some((t) => t.dateIso === d.dateIso);
+                            return (
+                              <button
+                                key={`mob-jump-${d.dateIso}-${origIdx}`}
+                                type="button"
+                                onClick={() => {
+                                  const el = document.getElementById(`mob-plan-day-${d.dateIso}`);
+                                  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                }}
+                                className="min-h-[40px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 text-left shrink-0 tabular-nums"
+                              >
+                                <span className="flex items-center gap-1.5 text-[10px] font-semibold text-[#F5EFF3] whitespace-nowrap">
+                                  <span>{d.day.slice(0, 2)} {d.dateIso.slice(8, 10)}.{d.dateIso.slice(5, 7)}.</span>
+                                  {hasTripOnDay && <span className="text-[#DE6B9C] font-medium">· Einkauf</span>}
+                                </span>
+                                <span className="block text-[10px] text-[#6EC494] whitespace-nowrap">
+                                  {d.estimatedCostEur > 0 ? formatEur(d.estimatedCostEur) : '0 €'}
+                                </span>
+                              </button>
+                            );
+                          })}
                         </div>
 
                         <div className="space-y-2.5">
@@ -6256,6 +6261,29 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                   <div className="rounded-md bg-[#161119] border border-[#F5EFF3]/[0.07] divide-y divide-[#F5EFF3]/[0.06] text-[10px] tabular-nums">
                                                     {slotDetails.map((det, detIdx) => {
                                                       const isBuyIng = det.alreadyInWeekShopping || det.status === 'fehlt';
+                                                      const matchedPlanBuy = isBuyIng
+                                                        ? (mealPlan.plannedShoppingList ?? []).find(
+                                                            (p) =>
+                                                              p.key === canonicalBuyKey(det.name) ||
+                                                              matchesWithSynonyms(det.name, p.name) ||
+                                                              (p.productLabel
+                                                                ? matchesWithSynonyms(det.name, p.productLabel)
+                                                                : false)
+                                                          )
+                                                        : undefined;
+                                                      const buyDayLabel = matchedPlanBuy
+                                                        ? (matchedPlanBuy.plannedTripId
+                                                            ? (mealPlan.shoppingTrips ?? []).find(
+                                                                (t) => t.id === matchedPlanBuy.plannedTripId
+                                                              )?.dayLabel
+                                                            : undefined) ??
+                                                          (matchedPlanBuy.plannedBuyDate
+                                                            ? (mealPlan.shoppingTrips ?? []).find(
+                                                                (t) => t.dateIso === matchedPlanBuy.plannedBuyDate
+                                                              )?.dayLabel ??
+                                                              `${matchedPlanBuy.plannedBuyDate.slice(8, 10)}.${matchedPlanBuy.plannedBuyDate.slice(5, 7)}.`
+                                                            : undefined)
+                                                        : undefined;
                                                       const activeListMatch = isBuyIng
                                                         ? matchPlannedItemToShoppingList(
                                                             { name: det.name, productLabel: det.offerMatch?.product },
@@ -6274,16 +6302,31 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                               : det.status === 'optional'
                                                                 ? 'text-[#A896A3]'
                                                                 : 'text-[#F092BA]';
+                                                      const hasDistinctPantryMatch = Boolean(
+                                                        det.pantryMatchName &&
+                                                          det.pantryMatchName.trim().toLowerCase() !==
+                                                            det.name.trim().toLowerCase()
+                                                      );
                                                       const stLabel = onActiveList && activeListMatch?.matchedItem
                                                         ? activeListMatch.matchSource === 'plan'
                                                           ? '✓ Vom Plan auf Liste'
                                                           : '✓ Schon auf Liste'
                                                         : det.alreadyInWeekShopping
-                                                          ? det.substituteNote || 'Im Plan-Einkauf'
+                                                          ? det.substituteNote
+                                                            ? buyDayLabel && det.substituteNote.includes('Aus Wocheneinkauf')
+                                                              ? det.substituteNote.replace('Aus Wocheneinkauf', `Aus Einkauf ${buyDayLabel}`)
+                                                              : buyDayLabel
+                                                                ? `${det.substituteNote} · ${buyDayLabel}`
+                                                                : det.substituteNote
+                                                            : buyDayLabel
+                                                              ? `Aus Einkauf ${buyDayLabel}`
+                                                              : 'Im Plan-Einkauf'
                                                           : det.status === 'vorrat'
-                                                            ? det.pantryAvailableAmount
-                                                              ? `✓ Vorrat (da: ${det.pantryAvailableAmount})`
-                                                              : det.substituteNote || '✓ Vorrat'
+                                                            ? hasDistinctPantryMatch
+                                                              ? `✓ Vorrat: ${det.pantryMatchName}${det.pantryAvailableAmount ? ` (${det.pantryAvailableAmount})` : ''}`
+                                                              : det.pantryAvailableAmount
+                                                                ? `✓ Vorrat (da: ${det.pantryAvailableAmount})`
+                                                                : det.substituteNote || '✓ Vorrat'
                                                             : det.status === 'ersetzt'
                                                               ? `⇄ ${det.substituteWith}${
                                                                   det.pantryAvailableAmount ? ` (${det.pantryAvailableAmount})` : ''
@@ -6291,8 +6334,10 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                               : det.status === 'optional'
                                                                 ? '○ Optional'
                                                                 : det.offerMatch
-                                                                  ? `${det.offerMatch.store} ${formatEur(det.offerMatch.price)}`
-                                                                  : 'Einkauf nötig';
+                                                                  ? `${buyDayLabel ? `${buyDayLabel} · ` : ''}${det.offerMatch.store} ${formatEur(det.offerMatch.price)}`
+                                                                  : buyDayLabel
+                                                                    ? `Einkauf ${buyDayLabel}`
+                                                                    : 'Einkauf nötig';
                                                       return (
                                                         <div
                                                           key={`mob-ing-${slotIngKey}-${detIdx}`}

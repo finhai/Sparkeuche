@@ -745,12 +745,15 @@ export function estimatePlannedIngredientFreshness(
     )
   ) {
     const isShortDairyOrTofu = /(?:joghurt|skyr|quark|kefir|mozzarella|ricotta|\btofu\b|tempeh)/.test(low);
-    const baseDays = isShortDairyOrTofu ? 9 : 14;
+    const isLongHardyBulbRoot = /(?:süßkartoffeln?|speisekartoffeln?|kartoffeln?|drillinge|gemüsezwiebeln?|speisezwiebeln?|schalotten?|\bzwiebeln?\b|\bknoblauch\b|\bkarotten?\b|\bmöhren?\b|\bkürbis\b)/.test(
+      low
+    );
+    const baseDays = isShortDairyOrTofu ? 9 : isLongHardyBulbRoot ? 21 : 14;
     const adjustedDays = tinyFridge && isShortDairyOrTofu ? 7 : baseDays;
     result = {
       tier: 'hardy_produce',
       shelfLifeDays: adjustedDays,
-      afterOpenDays: isShortDairyOrTofu ? (tinyFridge ? 4 : 5) : 12,
+      afterOpenDays: isShortDairyOrTofu ? (tinyFridge ? 4 : 5) : isLongHardyBulbRoot ? 16 : 12,
       label: `robust · ~${adjustedDays} T.`,
       freezeable: false,
     };

@@ -3720,3 +3720,244 @@ test('convenienceMode and late_breakfast rhythm support heat-only fast foods and
   );
 });
 
+test('culinary categories are never swapped incompatibly and tiny 38 g pasta leftovers do not cover full 110 g portions', () => {
+  const base = createInitialState();
+
+  // Direct synonym barriers
+  assert.equal(matchesWithSynonyms('Parmesan', 'Müller Mozzarella'), false);
+  assert.equal(matchesWithSynonyms('Crème fraîche', 'Vollmilch 1,5%'), false);
+  assert.equal(matchesWithSynonyms('Frischkäse', 'Naturjoghurt'), false);
+  assert.equal(matchesWithSynonyms('Kokosmilch', 'Schlagsahne'), false);
+  assert.equal(matchesWithSynonyms('Passierte Tomaten', 'Tomatenmark'), false);
+  assert.equal(matchesWithSynonyms('Spaghetti', 'De Cecco Conchiglioni Rigati'), false);
+  assert.equal(matchesWithSynonyms('Jasminreis', 'Sushi-Reis'), false);
+
+  const onlyIncompatiblePantry: InventoryItem[] = [
+    {
+      id: 'pan-mozz',
+      name: 'Müller Mozzarella',
+      category: 'Kühlung (Milch/Fleisch/Tofu)',
+      storageLocation: 'Kühlschrank',
+      quantity: 1,
+      amount: '125 g',
+      status: 'Bald (diese Woche)',
+      expiresAt: '2026-12-20',
+      shelfLifeDays: 14,
+      iconKey: 'cheese',
+      photoVerified: true,
+      addedAt: TODAY_ISO,
+    },
+    {
+      id: 'pan-mark',
+      name: 'San Fabio Tomatenmark',
+      category: 'Trocken & Konserven',
+      storageLocation: 'Vorratsschrank',
+      quantity: 1,
+      amount: '100 g',
+      status: 'Vorrat (haltbar)',
+      expiresAt: '2027-06-01',
+      shelfLifeDays: 365,
+      iconKey: 'jar',
+      photoVerified: true,
+      addedAt: TODAY_ISO,
+    },
+    {
+      id: 'pan-milk',
+      name: 'Haltbare Vollmilch 3,5%',
+      category: 'Kühlung (Milch/Fleisch/Tofu)',
+      storageLocation: 'Kühlschrank',
+      quantity: 1,
+      amount: '1 L',
+      status: 'Bald (diese Woche)',
+      expiresAt: '2026-12-22',
+      shelfLifeDays: 14,
+      iconKey: 'milk',
+      photoVerified: true,
+      addedAt: TODAY_ISO,
+    },
+    {
+      id: 'pan-tiny-pasta',
+      name: 'Spaghetti',
+      category: 'Trocken & Konserven',
+      storageLocation: 'Vorratsschrank',
+      quantity: 1,
+      amount: 'Offen · 38 g (¼ voll)',
+      status: 'Bald (diese Woche)',
+      expiresAt: '2027-06-01',
+      shelfLifeDays: 365,
+      iconKey: 'pasta',
+      photoVerified: true,
+      stock: {
+        sealedCount: 0,
+        openUnits: [{ id: 'open-38', fillPercent: 10, openedAt: TODAY_ISO, remainingAmount: 38, unit: 'g' }],
+        packSize: 500,
+        packUnit: 'g',
+      },
+      addedAt: TODAY_ISO,
+    },
+    {
+      id: 'pan-full-pasta',
+      name: 'Spaghetti Classico',
+      category: 'Trocken & Konserven',
+      storageLocation: 'Vorratsschrank',
+      quantity: 1,
+      amount: '500 g',
+      status: 'Vorrat (haltbar)',
+      expiresAt: '2027-08-01',
+      shelfLifeDays: 365,
+      iconKey: 'pasta',
+      photoVerified: true,
+      addedAt: TODAY_ISO,
+    },
+  ];
+
+  const mockPastaRecipe = {
+    id: 'test-strict-pasta',
+    title: 'Tomaten-Sahne-Spaghetti Test',
+    cuisine: 'Italienisch',
+    prepTime: '15 Min.',
+    prepMinutes: 15,
+    servings: 1,
+    estimatedExtraCostEur: 3.5,
+    dietTags: ['Vegetarisch'],
+    mealTypes: ['dinner' as const],
+    summary: 'Testgericht',
+    ingredients: [
+      { name: 'Spaghetti', amount: '110 g', amountNoScale: '110 g', status: 'fehlt' as const },
+      { name: 'Passierte Tomaten', amount: '200 g', amountNoScale: '200 g', status: 'fehlt' as const },
+      { name: 'Crème fraîche', amount: '100 g', amountNoScale: '100 g', status: 'fehlt' as const },
+      { name: 'Parmesan', amount: '20 g', amountNoScale: '20 g', status: 'fehlt' as const },
+    ],
+    steps: ['Kochen'],
+    usedIngredients: [],
+    missingIngredients: [],
+    requiredEquipment: [],
+    equipmentNotes: '',
+    sourceTitle: 'Test',
+    sourceUrl: 'https://example.com',
+  };
+
+  const analysis = analyzeRecipeIngredients(
+    mockPastaRecipe,
+    onlyIncompatiblePantry,
+    base.offers,
+    base.preferences,
+    TODAY_ISO
+  );
+
+  const spaghettiDet = analysis.details.find((d) => d.name === 'Spaghetti');
+  assert.equal(spaghettiDet?.status, 'vorrat');
+  assert.equal(
+    spaghettiDet?.pantryMatchName,
+    'Spaghetti Classico',
+    '38 g tiny leftover must be skipped in favor of full 500 g pack'
+  );
+
+  // Without the 500 g pack, 38 g alone must NOT claim to cover 110 g Spaghetti
+  const analysisWithoutFull = analyzeRecipeIngredients(
+    mockPastaRecipe,
+    onlyIncompatiblePantry.filter((i) => i.id !== 'pan-full-pasta'),
+    base.offers,
+    base.preferences,
+    TODAY_ISO
+  );
+  assert.equal(analysisWithoutFull.details.find((d) => d.name === 'Spaghetti')?.status, 'fehlt');
+
+  // Incompatible dairy/cheese/tomato items must remain fehlt rather than cross-substituting
+  assert.equal(analysis.details.find((d) => d.name === 'Passierte Tomaten')?.status, 'fehlt');
+  assert.equal(analysis.details.find((d) => d.name === 'Crème fraîche')?.status, 'fehlt');
+  assert.equal(analysis.details.find((d) => d.name === 'Parmesan')?.status, 'fehlt');
+});
+
+test('14-day strict-budget 10 EUR plan delivers broad dish variety, bounded Batch-Rests, and synced non-title Batch-Rest ingredients', () => {
+  const base = createInitialState();
+  const plan14 = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 14,
+    planBudgetEur: 10,
+    scenario: 'strict_budget',
+    calendarDays: [],
+    inventory: base.inventory,
+    offers: base.offers,
+    preferences: {
+      ...base.preferences,
+      strictBudgetEnforcement: true,
+      weeklyRepeatLimit: 2,
+    },
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+
+  const mainSlots = plan14.days.flatMap((d) =>
+    (d.slots ?? []).filter((s) => s.slotType !== 'breakfast')
+  );
+  const freshMainSlots = mainSlots.filter(
+    (s) => !s.isBatchLeftover && s.storeHint !== 'Vorrat (Batch-Rest)'
+  );
+  const batchSlots = mainSlots.filter(
+    (s) => s.isBatchLeftover || s.storeHint === 'Vorrat (Batch-Rest)'
+  );
+
+  const distinctFreshTitles = new Set(freshMainSlots.map((s) => s.title.trim().toLowerCase()));
+  assert.ok(
+    distinctFreshTitles.size >= 8,
+    `Expected >= 8 unique fresh main recipes across 14 days, got ${distinctFreshTitles.size}: ${Array.from(distinctFreshTitles).join(', ')}`
+  );
+
+  // Max 2x per 7-day block under strict 10 EUR survival budget
+  for (const blockStart of [0, 7]) {
+    const counts = new Map<string, number>();
+    for (const d of plan14.days.slice(blockStart, blockStart + 7)) {
+      for (const s of d.slots ?? []) {
+        if (s.slotType === 'breakfast' || s.isBatchLeftover || s.storeHint === 'Vorrat (Batch-Rest)') continue;
+        const k = s.title.trim().toLowerCase();
+        counts.set(k, (counts.get(k) ?? 0) + 1);
+      }
+    }
+    for (const [title, cnt] of counts.entries()) {
+      assert.ok(cnt <= 2, `Recipe "${title}" appeared ${cnt} times in week starting day ${blockStart + 1}`);
+    }
+  }
+
+  // Batch-Rests should not flood all 14 days
+  assert.ok(batchSlots.length <= 6, `Expected <= 6 Batch-Rest slots in 14 days, got ${batchSlots.length}`);
+
+  // No Batch-Rest slot may list its own dish title as an ingredient
+  for (const bs of batchSlots) {
+    const cleanTitle = bs.title.replace(/\s*\((?:Batch-Rest|Rest(?:e)?(?: von .*)?)\)\s*$/i, '').trim().toLowerCase();
+    for (const det of bs.ingredientDetails ?? []) {
+      assert.notEqual(
+        det.name.trim().toLowerCase(),
+        cleanTitle,
+        `Batch-Rest slot "${bs.title}" leaked its dish title as an ingredient`
+      );
+    }
+  }
+
+  // Balanced 35 EUR 14-day plan guarantees >= 12 unique fresh main recipes (max 1x per 7-day block)
+  const balanced14 = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 14,
+    planBudgetEur: 35,
+    scenario: 'balanced_pantry',
+    calendarDays: [],
+    inventory: base.inventory,
+    offers: base.offers,
+    preferences: { ...base.preferences, weeklyRepeatLimit: 2 },
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+  const balancedFresh = balanced14.days.flatMap((d) =>
+    (d.slots ?? []).filter(
+      (s) => s.slotType !== 'breakfast' && !s.isBatchLeftover && s.storeHint !== 'Vorrat (Batch-Rest)'
+    )
+  );
+  const balancedDistinct = new Set(balancedFresh.map((s) => s.title.trim().toLowerCase()));
+  assert.ok(
+    balancedDistinct.size >= 12,
+    `Expected >= 12 distinct fresh main dishes in balanced 14-day plan, got ${balancedDistinct.size}`
+  );
+});
+
