@@ -236,7 +236,7 @@ def split_tall_receipt(
         return [img]
     if (h / w) < aspect_threshold and h < 1900:
         return [img]
-    target_strip_h = max(900, int(round(w * 1.15)))
+    target_strip_h = max(720, int(round(w * 0.78)))
     num_strips = min(max_strips, max(2, math.ceil(h / target_strip_h)))
     overlap = int(round((h / num_strips) * 0.20))
     step = (h - overlap) / num_strips
@@ -254,9 +254,10 @@ def _fit_strip_dimensions(w: int, h: int, *, max_side: int, max_pixels: int = 2_
     if w <= 0 or h <= 0:
         return max(1, w), max(1, h)
     scale = 1.0
-    longest = max(w, h)
-    if longest > max_side:
-        scale = min(scale, max_side / float(longest))
+    if w > max_side:
+        scale = min(scale, max_side / float(w))
+    elif h > max_side * 1.45:
+        scale = min(scale, (max_side * 1.45) / float(h))
     elif w < 920 and h < 1600:
         scale = min(1.5, 1080.0 / float(w))
     scaled_pixels = (w * scale) * (h * scale)
