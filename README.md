@@ -73,6 +73,7 @@ For **home-server deployment** with FastAPI, SQLite WAL backups, Caddy TLS, and 
 ├── server.ts               # Express + Vite middleware / production server
 ├── sparkueche/             # Self-hosted FastAPI + SQLite + Ollama backend & systemd/Caddy configs
 ├── guide.md                # Full illustrated User & First-Setup Guide (English)
+├── AGENTS.md               # Canonical home-server directory layout & agent context
 ├── ROADMAP.md              # Project roadmap & release milestones
 └── MIGRATION.md            # Self-hosted Linux server update & migration guide
 ```
@@ -81,6 +82,7 @@ For **home-server deployment** with FastAPI, SQLite WAL backups, Caddy TLS, and 
 
 ## Documentation
 
+- **[Server Layout & Agent Context (`AGENTS.md`)](./AGENTS.md)** — Canonical server paths (`~/Sparkueche-src` vs. `/home/faule/Sparkueche` vs. `/home/faule/Sparkueche_backups`), update flow, and relocation checklist.
 - **[Benutzerhandbuch Desktop (`docs/BENUTZERHANDBUCH_DESKTOP.md`)](./docs/BENUTZERHANDBUCH_DESKTOP.md)** — Vollständige deutsche Anleitung für die `PC-Ansicht` (Ersteinrichtung, alle 9 Tabs, Live-Wochenplan, Anlass-Regeln, Backups & Sync).
 - **[Benutzerhandbuch Mobil (`docs/BENUTZERHANDBUCH_MOBIL.md`)](./docs/BENUTZERHANDBUCH_MOBIL.md)** — Vollständige deutsche Anleitung für den `Handy-Modus` (Kamera, Barcode, Wischgesten, Wake-Lock, Offline-Modus & Vollfunktions-Hub).
 - **[User & First-Setup Guide (`guide.md`)](./guide.md)** — English walkthrough of the 5-step onboarding wizard, themes, device sync, Desktop tabs, and Mobile parity views.

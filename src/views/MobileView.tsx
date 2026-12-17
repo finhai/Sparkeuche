@@ -2318,9 +2318,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     try {
       const compactFiles = await prepareClientUploadImages(optInVisionPayload.files, {
         maxFiles: optInVisionPayload.scanType === 'receipt' ? 2 : 1,
-        maxSide: 960,
-        quality: 0.78,
-        enhanceReceipt: optInVisionPayload.scanType === 'receipt',
+        maxSide: optInVisionPayload.scanType === 'receipt' ? RECEIPT_MAX_SIDE : 960,
+        quality: optInVisionPayload.scanType === 'receipt' ? 0.86 : 0.78,
+        enhanceReceipt: false,
         rotation: optInVisionPayload.rotation,
       });
       setOcrProgressText('Sende kompakte Bilddaten an Server-KI …');
@@ -2392,9 +2392,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       setOcrProgressText('Bereite speicherschonende Übertragung vor …');
       const compactFiles = await prepareClientUploadImages(rawFiles, {
         maxFiles: targetType === 'receipt' ? 2 : 1,
-        maxSide: 960,
-        quality: 0.78,
-        enhanceReceipt: targetType === 'receipt',
+        maxSide: targetType === 'receipt' ? RECEIPT_MAX_SIDE : 960,
+        quality: targetType === 'receipt' ? 0.86 : 0.78,
+        enhanceReceipt: false,
         rotation: unbakedRotation,
       });
       setOcrProgressText('Sende kompakte Bilddaten an Server-KI …');

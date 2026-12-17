@@ -244,18 +244,19 @@ function extractTrailingPriceLine(line: string): {
   priceEur: number;
   inlineQty?: number;
 } | null {
-  // Strip optional German tax flags A, B, 1, 2, *, EUR at the very end
+  // Strip optional German tax flags A, B, 1, 2, *, €, EUR at the very end
   const cleaned = line
-    .replace(/\s+(?:eur|euro)\s*$/i, '')
-    .replace(/\s+[AB12*]{1,2}\s*$/i, '')
+    .replace(/\s*(?:€|eur|euro)\s*$/i, '')
+    .replace(/(?:\s+|(?<=\d))[AB12*]{1,2}\s*$/i, '')
+    .replace(/\s*(?:€|eur|euro)\s*$/i, '')
     .trim();
 
-  // Match trailing price like " 1,49" or " -1,00" or " 12.99"
-  const match = cleaned.match(/^(.+?)\s+(-?\d{1,4}[.,]\d{2})\s*$/);
+  // Match trailing price like " 1,49" or " -1,00" or noisy OCR " 1, 49"
+  const match = cleaned.match(/^(.+?)\s+(-?\d{1,4}\s*[.,]\s*\d{2})\s*$/);
   if (!match) return null;
 
   let itemText = match[1].trim();
-  const priceEur = parseGermanNumber(match[2]);
+  const priceEur = parseGermanNumber(match[2].replace(/\s+/g, ''));
   if (!itemText || itemText.length < 2) return null;
 
   // Check inline leading qty: "2x GUT&GÜNSTIG MILCH" or "2 GUT&GÜNSTIG MILCH"

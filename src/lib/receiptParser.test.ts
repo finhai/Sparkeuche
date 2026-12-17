@@ -383,4 +383,21 @@ test('hasReceiptTextCues detects blurry receipts even without parsed items and a
   assert.equal(hasReceiptTextCues('Oatly Barista Edition\nHaferdrink 1 Liter'), false);
 });
 
+test('parseGermanReceiptText handles trailing euro symbols, unspaced tax codes, and OCR-spaced decimals', () => {
+  const raw = [
+    'REWE Markt GmbH',
+    'JA! Vollmilch 3,5% 1,19A',
+    'Bio Bananen 2,49 € *',
+    'Kerrygold Butter 1, 29 B',
+    'SUMME EUR 4,97',
+  ].join('\n');
+
+  const parsed = parseGermanReceiptText(raw);
+  assert.equal(parsed.store, 'Rewe');
+  assert.equal(parsed.printedTotalEur, 4.97);
+  assert.equal(parsed.items.length, 3);
+  assert.equal(parsed.items[0]?.priceEur, 1.19);
+  assert.equal(parsed.items[1]?.priceEur, 2.49);
+  assert.equal(parsed.items[2]?.priceEur, 1.29);
+});
 

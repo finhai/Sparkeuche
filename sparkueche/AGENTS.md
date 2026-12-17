@@ -1,7 +1,11 @@
 # SparKüche — Repository-Leitfaden
 
 ## Überblick
-100 % lokales, mehrbenutzerfähiges Küchen-, Vorrats-, Angebots-, Wochenplan- und Budgetsystem für den Linux-Heimserver `192.168.2.38` (`sparkueche.local`) im Pfad `/home/faule/Sparkueche`.
+100 % lokales, mehrbenutzerfähiges Küchen-, Vorrats-, Angebots-, Wochenplan- und Budgetsystem für den Linux-Heimserver `192.168.2.38` (`sparkueche.local`).
+- **Git-Quell-Repository:** `/home/faule/Sparkueche-src` (`~/Sparkueche-src`, Klon von `finhai/Sparkeuche`)
+- **Geschütztes Laufzeitverzeichnis (`systemd`):** `/home/faule/Sparkueche` (`~/Sparkueche`, enthält `server_app.py`, `.venv/`, `.env`, `spar_kueche.db`, `data/`)
+- **Automatische DB-Backups:** `/home/faule/Sparkueche_backups` (`~/Sparkueche_backups`)
+Siehe auch die Stamm-Datei [`../AGENTS.md`](../AGENTS.md) und [`../MIGRATION.md`](../MIGRATION.md).
 
 ## Nicht verhandelbare Regeln
 - **Nur lokale KI & Fair-Queuing (serverseitig gesperrt):** Sämtliche LLM- und Vision-Aufrufe laufen über `ollama.service` (`http://127.0.0.1:11434`, Loopback erzwungen) und die Fair-Queuing-/RAM-Offload-Warteschlange in `services/llm_queue.py` (Round-Robin pro Benutzerkonto, Starvation-Schutz `90 s`, Konto-Limit via `SPARKUECHE_MAX_LLM_PER_USER`, HTTP `429`/`503` mit `Retry-After` über `LLMOverloadError`, sicheres `ramMinFreeMb >= 4096` via `config.get_server_llm_profile()`). Endnutzer haben keinen Zugriff auf Modell- oder Dual-LLM-Einstellungen. Keine externen KI-SDKs oder Cloud-Fallbacks (geprüft durch `tests/test_local_only.py`).
@@ -12,13 +16,14 @@
 
 ## Einrichtung & Migration auf den Server
 ```bash
-# Im geklonten Repository-Stamm (lokal auf dem Server oder per SSH auf faule@sparkueche.local):
-chmod +x scripts/migrate_to_local_server.sh sparkueche/scripts/*.sh sparkueche/.githooks/pre-commit
-./scripts/migrate_to_local_server.sh                # direkt auf dem Server
-# oder von deinem PC/Laptop per SSH:
+# Im Git-Quell-Klon ~/Sparkueche-src (Standard-Update inkl. git pull, Frontend-Build, WAL-Backup & deploy_server.sh):
+cd ~/Sparkueche-src
+bash ./scripts/migrate_to_local_server.sh --pull
+
+# Oder von deinem PC/Laptop per SSH auf faule@sparkueche.local:
 ./scripts/migrate_to_local_server.sh faule@sparkueche.local
 ```
-Für bestehende Installationen direkt in `/home/faule/Sparkueche`:
+Für bestehende Installationen direkt in `/home/faule/Sparkueche` (ohne Git-Pull):
 ```bash
 cd /home/faule/Sparkueche
 cp -n .env.example .env && chmod 600 .env

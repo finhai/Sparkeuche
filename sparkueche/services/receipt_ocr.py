@@ -748,9 +748,10 @@ def _parse_qty_multiplier_line(line: str) -> dict[str, Any] | None:
 
 
 def _extract_trailing_price_line(line: str) -> dict[str, Any] | None:
-    cleaned = re.sub(r"\s+(?:eur|euro)\s*$", "", line, flags=re.IGNORECASE)
-    cleaned = re.sub(r"\s+[AB12*]{1,2}\s*$", "", cleaned, flags=re.IGNORECASE).strip()
-    m = re.match(r"^(.+?)\s+(-?\d{1,4}[.,]\d{2})\s*$", cleaned)
+    cleaned = re.sub(r"\s*(?:€|eur|euro)\s*$", "", line, flags=re.IGNORECASE)
+    cleaned = re.sub(r"(?:\s+|(?<=\d))[AB12*]{1,2}\s*$", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s*(?:€|eur|euro)\s*$", "", cleaned, flags=re.IGNORECASE).strip()
+    m = re.match(r"^(.+?)\s+(-?\d{1,4}\s*[.,]\s*\d{2})\s*$", cleaned)
     if not m:
         return None
     item_text = m.group(1).strip()
@@ -1100,6 +1101,21 @@ def _run_rapidocr_inprocess(prepared_images: list[bytes]) -> str:
         return ""
 
 
+def _score_tesseract_receipt_candidate(raw_text: str) -> int:
+    parsed = parse_german_receipt_text(raw_text, engine="tesseract_deu")
+    score = len(parsed.get("items") or []) * 100
+    if parsed.get("is_payment_slip_only"):
+        score += 60
+    if parsed.get("printed_total_eur"):
+        score += 35
+    if parsed.get("confidence") == "high":
+        score += 45
+    elif parsed.get("confidence") == "medium":
+        score += 20
+    score += min(20, len(raw_text.strip()) // 20)
+    return score
+
+
 def _run_local_tesseract_cli(prepared_images: list[bytes]) -> str:
     tess_bin = shutil.which("tesseract")
     if not tess_bin:
@@ -1108,14 +1124,27 @@ def _run_local_tesseract_cli(prepared_images: list[bytes]) -> str:
     for blob in prepared_images[:4]:
         if not blob:
             continue
-        matched = False
+        best_out = ""
+        best_score = -1
         for lang in ("deu", "eng"):
-            if matched:
+            if lang == "eng" and best_score >= 100:
                 break
-            for psm in ("4", "6"):
+            for psm in ("4", "6", "3"):
                 try:
                     proc = subprocess.run(
-                        [tess_bin, "stdin", "stdout", "-l", lang, "--psm", psm],
+                        [
+                            tess_bin,
+                            "stdin",
+                            "stdout",
+                            "-l",
+                            lang,
+                            "--psm",
+                            psm,
+                            "--dpi",
+                            "300",
+                            "-c",
+                            "preserve_interword_spaces=1",
+                        ],
                         input=blob,
                         capture_output=True,
                         timeout=18,
@@ -1123,13 +1152,31 @@ def _run_local_tesseract_cli(prepared_images: list[bytes]) -> str:
                     )
                     if proc.returncode == 0:
                         out = proc.stdout.decode("utf-8", errors="replace").strip()
-                        if len(out) >= 24:
-                            texts.append(out)
-                            matched = True
-                            break
-                except Exception:
+                        if len(out) >= 16:
+                            score = _score_tesseract_receipt_candidate(out)
+                            if score > best_score:
+                                best_score = score
+                                best_out = out
+                            if score >= 265:
+                                break
+                    elif proc.stderr:
+                        logger.debug(
+                            "Tesseract CLI (%s psm=%s) rc=%s: %s",
+                            lang,
+                            psm,
+                            proc.returncode,
+                            proc.stderr.decode("utf-8", errors="replace")[:160],
+                        )
+                except Exception as exc:
+                    logger.debug("Tesseract CLI Fehler (%s psm=%s): %s", lang, psm, exc)
                     continue
-    return "\n".join(texts).strip()
+            if best_score >= 265:
+                break
+        if best_out:
+            texts.append(best_out)
+    joined = "\n".join(texts).strip()
+    logger.info("Lokaler Tesseract-CLI-Lauf abgeschlossen (%d Zeichen aus %d Bild(ern))", len(joined), len(prepared_images[:4]))
+    return joined
 
 
 def extract_text_via_local_ocr(prepared_images: list[bytes]) -> tuple[str, str]:

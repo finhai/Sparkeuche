@@ -578,6 +578,8 @@ class LocalKitchenClient:
         else:
             prepared_bytes = prepare_receipt_images(images[:2], max_side=1280, quality=82, max_total_frames=2)
             confident_ocr, partial_ocr = run_ocr_receipt_with_fallback(prepared_bytes, hint_store=hint_store)
+            if confident_ocr is None and partial_ocr is None and images:
+                confident_ocr, partial_ocr = run_ocr_receipt_with_fallback(images[:2], hint_store=hint_store)
         if confident_ocr is not None:
             self.last_used_model = f"ocr/{confident_ocr.get('engine') or 'local'}"
             return ReceiptScanResult.model_validate(confident_ocr)
@@ -786,6 +788,11 @@ class LocalKitchenClient:
             confident_ocr, partial_ocr_hit, _raw_ocr, ocr_cued = run_ocr_receipt_with_cues(
                 quick_prepared, hint_store=hint_store
             )
+            if confident_ocr is None and partial_ocr_hit is None:
+                confident_ocr, partial_ocr_hit, _raw_ocr, raw_cued = run_ocr_receipt_with_cues(
+                    images[:2], hint_store=hint_store
+                )
+                ocr_cued = bool(ocr_cued or raw_cued)
             if confident_ocr is not None and (
                 len(confident_ocr.get("items") or []) >= 2 or confident_ocr.get("is_payment_slip_only")
             ):
@@ -823,14 +830,21 @@ class LocalKitchenClient:
 
         if partial_has_receipt_cues or geom_looks_like_receipt:
             if allow_vision:
-                self._ensure_vision_ram_guard("Auto-Scan")
-                result = self.scan_receipt(
-                    images[:2],
-                    hint_store=hint_store,
-                    allow_vision=allow_vision,
-                    precomputed_ocr=(quick_prepared, confident_ocr, partial_ocr_hit),
-                    **kw,
-                )
+                try:
+                    self._ensure_vision_ram_guard("Auto-Scan")
+                    result = self.scan_receipt(
+                        images[:2],
+                        hint_store=hint_store,
+                        allow_vision=allow_vision,
+                        precomputed_ocr=(quick_prepared, confident_ocr, partial_ocr_hit),
+                        **kw,
+                    )
+                except LLMOverloadError:
+                    if partial_ocr_hit is not None:
+                        self.last_used_model = f"ocr/{partial_ocr_hit.get('engine') or 'local'}"
+                        result = ReceiptScanResult.model_validate(partial_ocr_hit)
+                    else:
+                        raise
             elif partial_ocr_hit is not None:
                 self.last_used_model = f"ocr/{partial_ocr_hit.get('engine') or 'local'}"
                 result = ReceiptScanResult.model_validate(partial_ocr_hit)

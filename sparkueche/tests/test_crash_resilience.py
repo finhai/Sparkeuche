@@ -171,3 +171,67 @@ def test_unload_other_ollama_models_evicts_competing_models(monkeypatch) -> None
     local_llm._unload_other_ollama_models("http://127.0.0.1:11434", "sparkueche-scanner:latest")
     assert unloaded == ["qwen3:8b"]
 
+
+def test_parse_german_receipt_text_handles_unspaced_tax_flags_euro_and_spaced_decimals() -> None:
+    from services.receipt_ocr import parse_german_receipt_text
+
+    raw = "\n".join(
+        [
+            "REWE Markt GmbH",
+            "JA! Vollmilch 3,5% 1,19A",
+            "Bio Bananen 2,49 € *",
+            "Kerrygold Butter 1, 29 B",
+            "SUMME EUR 4,97",
+        ]
+    )
+    parsed = parse_german_receipt_text(raw, engine="tesseract_deu")
+    assert parsed["store"] == "Rewe"
+    assert len(parsed["items"]) == 3
+    assert [it["price_eur"] for it in parsed["items"]] == [1.19, 2.49, 1.29]
+
+
+def test_scan_auto_and_scan_receipt_retry_unenhanced_images_when_vision_disabled(monkeypatch) -> None:
+    from services import local_llm, receipt_enhance, receipt_ocr
+    from services.local_llm import LLMOverloadError
+
+    client = local_llm.LocalKitchenClient()
+    monkeypatch.setattr(
+        client,
+        "_ensure_vision_ram_guard",
+        lambda *_a, **_kw: (_ for _ in ()).throw(LLMOverloadError("Vision deaktiviert", status_code=503)),
+    )
+    monkeypatch.setattr(receipt_enhance, "prepare_receipt_images", lambda _imgs, **_kw: [b"enhanced-blank"])
+
+    def _mock_ocr(imgs, **_kw):
+        if imgs == [b"raw-readable"]:
+            hit = {
+                "store": "Edeka",
+                "source_label": "Edeka",
+                "is_payment_slip_only": False,
+                "items": [{"name": "Haferdrink", "quantity": 1.0, "amount": "1 l", "price_eur": 1.49}],
+                "cooking_total_eur": 1.49,
+                "snacks_total_eur": 0.0,
+                "other_food_total_eur": 0.0,
+                "excluded_note": "",
+                "engine": "tesseract_deu",
+            }
+            return None, hit, "EDEKA\nHaferdrink 1,49A", True
+        return None, None, "EDEKA", True
+
+    monkeypatch.setattr(receipt_ocr, "run_ocr_receipt_with_cues", _mock_ocr)
+    monkeypatch.setattr(
+        receipt_ocr,
+        "run_ocr_receipt_with_fallback",
+        lambda imgs, **kw: _mock_ocr(imgs, **kw)[:2],
+    )
+
+    detected_type, auto_res, _, store = client.scan_auto([b"raw-readable"], hint_store="", allow_vision=True)
+    assert detected_type == "receipt"
+    assert store == "Edeka"
+    assert len(auto_res.items) == 1
+
+    receipt_res = client.scan_receipt([b"raw-readable"], hint_store="", allow_vision=False)
+    assert len(receipt_res.items) == 1
+    assert receipt_res.items[0].price_eur == 1.49
+
+

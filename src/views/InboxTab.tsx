@@ -266,9 +266,9 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
       setFeedback(statusText);
       const compact = await prepareClientUploadImages(sourceFiles, {
         maxFiles: targetType === 'receipt' ? 2 : 1,
-        maxSide: 960,
-        quality: 0.78,
-        enhanceReceipt: targetType === 'receipt',
+        maxSide: targetType === 'receipt' ? 1600 : 960,
+        quality: targetType === 'receipt' ? 0.86 : 0.78,
+        enhanceReceipt: false,
       });
       const res = await onUploadScanFiles(targetType, compact, ebonStore, 0, true);
       setOptInVisionFiles(null);
