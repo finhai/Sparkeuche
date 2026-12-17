@@ -31,6 +31,7 @@ from services.llm_queue import (
     classify_task_kind,
     emit_progress,
     get_available_ram_mb,
+    get_effective_free_ram_mb,
     resolve_dual_llm_route,
 )
 
@@ -216,6 +217,29 @@ def _unload_model_best_effort(base_url: str, model_name: str) -> None:
         return
 
 
+def _unload_other_ollama_models(base_url: str, keep_model: str) -> None:
+    """Entlädt andere aktuell geladene Ollama-Modelle über /api/ps, um RAM/VRAM-OOM zu verhindern."""
+    target = strip_ollama_prefix(keep_model).lower()
+    try:
+        import httpx
+
+        resp = httpx.get(f"{base_url}/api/ps", timeout=2.5)
+        if resp.status_code != 200:
+            return
+        models = (resp.json() or {}).get("models") or []
+    except Exception:
+        return
+    for entry in models:
+        if not isinstance(entry, dict):
+            continue
+        loaded_name = str(entry.get("name") or entry.get("model") or "").strip()
+        if not loaded_name:
+            continue
+        if strip_ollama_prefix(loaded_name).lower() == target:
+            continue
+        _unload_model_best_effort(base_url, loaded_name)
+
+
 def _resolve_num_thread(num_thread: int | None) -> int | None:
     raw = num_thread
     if raw is None:
@@ -258,7 +282,11 @@ def ollama_chat_text(
     ollama_model = strip_ollama_prefix(prefixed_model)
     default_ctx = int(os.getenv("SPARKUECHE_OLLAMA_CTX") or "8192")
     resolved_ctx = max(1024, min(default_ctx, int(num_ctx))) if num_ctx is not None else default_ctx
-    keep_alive = (os.getenv("SPARKUECHE_OLLAMA_KEEP_ALIVE") or "5m").strip()
+    resolved_kind = classify_task_kind(task_label)
+    if resolved_kind == "vision":
+        keep_alive = (os.getenv("SPARKUECHE_VISION_KEEP_ALIVE") or "90s").strip()
+    else:
+        keep_alive = (os.getenv("SPARKUECHE_OLLAMA_KEEP_ALIVE") or "5m").strip()
     options: dict[str, Any] = {"num_ctx": resolved_ctx, "temperature": temperature}
     resolved_threads = _resolve_num_thread(num_thread)
     if resolved_threads is not None:
@@ -290,11 +318,18 @@ def ollama_chat_text(
         progress_cb=progress_cb,
         cancel_check=cancel_check,
     ) as slot:
-        if slot.lane == "vram" and slot.previous_model and slot.previous_model != prefixed_model:
-            avail = get_available_ram_mb()
-            if avail is not None and avail < 3800:
-                emit_progress(progress_cb, f"Entlade vorheriges Modell ({slot.previous_model}) …", phase="switching")
-                _unload_model_best_effort(resolved_url, slot.previous_model)
+        if slot.lane == "vram":
+            avail = get_effective_free_ram_mb()
+            should_unload_others = (
+                resolved_kind == "vision"
+                or (avail is not None and avail < 5200)
+                or (slot.previous_model and slot.previous_model != prefixed_model)
+            )
+            if should_unload_others:
+                emit_progress(progress_cb, "Gebe Modell-Speicher für Anfrage frei …", phase="switching")
+                _unload_other_ollama_models(resolved_url, ollama_model)
+                if slot.previous_model and slot.previous_model != prefixed_model and (avail is not None and avail < 3800):
+                    _unload_model_best_effort(resolved_url, slot.previous_model)
 
         chunks: list[str] = []
         last_emit = 0.0
@@ -489,7 +524,7 @@ class LocalKitchenClient:
                 retry_after=30,
             )
         min_ram = self._vision_min_free_ram_mb()
-        avail_ram = get_available_ram_mb()
+        avail_ram = get_effective_free_ram_mb()
         if avail_ram is not None and avail_ram < min_ram:
             raise LLMOverloadError(
                 f"Serverschutz aktiv ({task_label}): Nur {avail_ram:.0f} MB freier RAM verfügbar "
@@ -498,14 +533,51 @@ class LocalKitchenClient:
                 retry_after=25,
             )
 
-    def scan_receipt(self, images: list[bytes], *, hint_store: str = "", allow_vision: bool = True, **kw: Any):
+    @staticmethod
+    def _image_looks_like_receipt(images: list[bytes]) -> bool:
+        """Erkennt Kassenbon-Geometrie (Hochformat) oder Blue4est-Thermopapier ohne LLM-Aufruf."""
+        if not images:
+            return False
+        try:
+            from PIL import Image, ImageOps
+
+            from services.receipt_enhance import _ENHANCE_LOCK, _MAX_SAFE_IMAGE_PIXELS, is_blue_thermal_paper
+
+            if getattr(Image, "MAX_IMAGE_PIXELS", None) is None or Image.MAX_IMAGE_PIXELS > _MAX_SAFE_IMAGE_PIXELS:
+                Image.MAX_IMAGE_PIXELS = _MAX_SAFE_IMAGE_PIXELS
+
+            with _ENHANCE_LOCK:
+                with Image.open(io.BytesIO(images[0])) as img:
+                    upright = ImageOps.exif_transpose(img)
+                    try:
+                        w, h = upright.size
+                        if w > 0 and (h / float(w)) >= 1.38:
+                            return True
+                        return is_blue_thermal_paper(upright)
+                    finally:
+                        upright.close()
+        except Exception:
+            return False
+
+    def scan_receipt(
+        self,
+        images: list[bytes],
+        *,
+        hint_store: str = "",
+        allow_vision: bool = True,
+        precomputed_ocr: tuple[list[bytes], dict[str, Any] | None, dict[str, Any] | None] | None = None,
+        **kw: Any,
+    ):
         from schemas import ReceiptScanResult
         from services.prompts import build_receipt_prompt
         from services.receipt_enhance import prepare_receipt_images, sanitize_receipt_store
         from services.receipt_ocr import run_ocr_receipt_with_fallback
 
-        prepared_bytes = prepare_receipt_images(images[:2], max_side=1280, quality=82, max_total_frames=2)
-        confident_ocr, partial_ocr = run_ocr_receipt_with_fallback(prepared_bytes, hint_store=hint_store)
+        if precomputed_ocr is not None:
+            prepared_bytes, confident_ocr, partial_ocr = precomputed_ocr
+        else:
+            prepared_bytes = prepare_receipt_images(images[:2], max_side=1280, quality=82, max_total_frames=2)
+            confident_ocr, partial_ocr = run_ocr_receipt_with_fallback(prepared_bytes, hint_store=hint_store)
         if confident_ocr is not None:
             self.last_used_model = f"ocr/{confident_ocr.get('engine') or 'local'}"
             return ReceiptScanResult.model_validate(confident_ocr)
@@ -564,7 +636,7 @@ class LocalKitchenClient:
                         model=self.vision_model,
                         task_label="Kassenbon-Scan",
                         retries=1,
-                        num_ctx=4096,
+                        num_ctx=3072,
                         min_ram_mb=2400,
                         **kw,
                     )
@@ -631,7 +703,7 @@ class LocalKitchenClient:
                 model=self.vision_model,
                 task_label="Produktfoto-Scan",
                 retries=1,
-                num_ctx=4096,
+                num_ctx=3072,
                 min_ram_mb=2400,
                 **kw,
             )
@@ -659,7 +731,7 @@ class LocalKitchenClient:
                 model=self.vision_model,
                 task_label="Prospekt-Scan",
                 retries=1,
-                num_ctx=4096,
+                num_ctx=3072,
                 min_ram_mb=2400,
                 **kw,
             )
@@ -688,19 +760,10 @@ class LocalKitchenClient:
                 messages,
                 model=self.vision_model,
                 task_label="Motiv erkennen",
-                retries=1,
-                num_ctx=3072,
+                retries=0,
+                num_ctx=2048,
                 min_ram_mb=2400,
                 **kw,
-            )
-        except (JobCancelledError, LLMOverloadError):
-            raise
-        except Exception:
-            return ScanClassification(
-                scan_type="product",
-                detected_store="",
-                confidence=0.0,
-                reason="Standard-Auswertung als Vorratsfoto",
             )
         finally:
             encoded.clear()
@@ -711,13 +774,18 @@ class LocalKitchenClient:
         from schemas import ReceiptScanResult, ScanClassification
         from services.offer_fetcher import normalize_store_name
         from services.receipt_enhance import prepare_receipt_images, sanitize_receipt_store
-        from services.receipt_ocr import run_ocr_receipt_with_fallback
+        from services.receipt_ocr import run_ocr_receipt_with_cues
 
         # Zuerst lokal/deterministisch per Non-LLM-OCR prüfen: vermeidet Vision-Aufrufe bei Bons vollständig
+        quick_prepared: list[bytes] = []
+        confident_ocr: dict[str, Any] | None = None
         partial_ocr_hit: dict[str, Any] | None = None
+        ocr_cued = False
         if images:
             quick_prepared = prepare_receipt_images(images[:2], max_side=1280, quality=82, max_total_frames=2)
-            confident_ocr, partial_ocr_hit = run_ocr_receipt_with_fallback(quick_prepared, hint_store=hint_store)
+            confident_ocr, partial_ocr_hit, _raw_ocr, ocr_cued = run_ocr_receipt_with_cues(
+                quick_prepared, hint_store=hint_store
+            )
             if confident_ocr is not None and (
                 len(confident_ocr.get("items") or []) >= 2 or confident_ocr.get("is_payment_slip_only")
             ):
@@ -738,23 +806,40 @@ class LocalKitchenClient:
                 return "receipt", res_obj, cls, clean_store
 
         partial_has_receipt_cues = bool(
-            partial_ocr_hit
-            and (
-                len(partial_ocr_hit.get("items") or []) >= 1
-                or partial_ocr_hit.get("is_payment_slip_only")
-                or float(partial_ocr_hit.get("cooking_total_eur") or 0.0)
-                + float(partial_ocr_hit.get("snacks_total_eur") or 0.0)
-                + float(partial_ocr_hit.get("other_food_total_eur") or 0.0)
-                > 0
+            ocr_cued
+            or (
+                partial_ocr_hit
+                and (
+                    len(partial_ocr_hit.get("items") or []) >= 1
+                    or partial_ocr_hit.get("is_payment_slip_only")
+                    or float(partial_ocr_hit.get("cooking_total_eur") or 0.0)
+                    + float(partial_ocr_hit.get("snacks_total_eur") or 0.0)
+                    + float(partial_ocr_hit.get("other_food_total_eur") or 0.0)
+                    > 0
+                )
             )
         )
-        if partial_has_receipt_cues and partial_ocr_hit is not None:
+        geom_looks_like_receipt = self._image_looks_like_receipt(images[:1])
+
+        if partial_has_receipt_cues or geom_looks_like_receipt:
             if allow_vision:
                 self._ensure_vision_ram_guard("Auto-Scan")
-                result = self.scan_receipt(images[:2], hint_store=hint_store, allow_vision=allow_vision, **kw)
-            else:
+                result = self.scan_receipt(
+                    images[:2],
+                    hint_store=hint_store,
+                    allow_vision=allow_vision,
+                    precomputed_ocr=(quick_prepared, confident_ocr, partial_ocr_hit),
+                    **kw,
+                )
+            elif partial_ocr_hit is not None:
                 self.last_used_model = f"ocr/{partial_ocr_hit.get('engine') or 'local'}"
                 result = ReceiptScanResult.model_validate(partial_ocr_hit)
+            else:
+                raise LLMOverloadError(
+                    "Auto-Vision wurde zum Serverschutz übersprungen. Bitte wähle direkt Kassenbon, PDF-eBon oder Barcode.",
+                    status_code=503,
+                    retry_after=15,
+                )
             clean_store = sanitize_receipt_store(
                 str(getattr(result, "store", "") or ""),
                 hint_store,
@@ -764,8 +849,8 @@ class LocalKitchenClient:
             cls = ScanClassification(
                 scan_type="receipt",
                 detected_store=clean_store,
-                confidence=0.85,
-                reason="Kassenbon per Vorab-Texterkennung erkannt",
+                confidence=0.88 if partial_has_receipt_cues else 0.78,
+                reason="Kassenbon per Vorab-Analyse erkannt",
             )
             return "receipt", result, cls, clean_store
 
@@ -783,7 +868,13 @@ class LocalKitchenClient:
         resolved_store = normalize_store_name(raw_store) if raw_store else ""
 
         if detected_type == "receipt":
-            result = self.scan_receipt(images[:2], hint_store=resolved_store or hint_store, allow_vision=allow_vision, **kw)
+            result = self.scan_receipt(
+                images[:2],
+                hint_store=resolved_store or hint_store,
+                allow_vision=allow_vision,
+                precomputed_ocr=(quick_prepared, confident_ocr, partial_ocr_hit),
+                **kw,
+            )
             clean_store = sanitize_receipt_store(
                 str(getattr(result, "store", "") or ""),
                 resolved_store,

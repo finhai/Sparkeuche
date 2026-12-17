@@ -39,6 +39,18 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
+type AsyncRouteHandler = (
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+) => Promise<unknown>;
+
+function asyncHandler(fn: AsyncRouteHandler): express.RequestHandler {
+  return (req, res, next) => {
+    Promise.resolve(fn(req, res, next)).catch(next);
+  };
+}
+
 interface ChatHistoryTurn {
   role: 'user' | 'assistant';
   text: string;
@@ -327,27 +339,32 @@ async function createServer() {
 
   app.get('/api/health', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ ok: true, mode: 'preview', port: PORT });
+    res.json({ ok: true, mode: 'preview', port: PORT, uptimeSec: Math.round(process.uptime()) });
   });
 
-  app.get('/api/photo-proxy', async (req, res) => {
-    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
-    const result = await fetchProxiedPhoto(rawUrl);
-    if (!result.ok || !result.body || !result.contentType) {
-      res.status(result.status).json({ error: result.error || 'photo_proxy_failed' });
-      return;
-    }
-    res.setHeader('Content-Type', result.contentType);
-    res.setHeader('Cache-Control', 'public, max-age=86400');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.status(200).send(Buffer.from(result.body));
-  });
+  app.get(
+    '/api/photo-proxy',
+    asyncHandler(async (req, res) => {
+      const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+      const result = await fetchProxiedPhoto(rawUrl);
+      if (!result.ok || !result.body || !result.contentType) {
+        res.status(result.status).json({ error: result.error || 'photo_proxy_failed' });
+        return;
+      }
+      res.setHeader('Content-Type', result.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.status(200).send(Buffer.from(result.body));
+    })
+  );
 
   const photoSearchCache = new Map<string, { ts: number; candidates: PhotoCandidate[] }>();
   const photoSearchInflight = new Map<string, Promise<PhotoCandidate[]>>();
   const PHOTO_SEARCH_CACHE_TTL_MS = 30 * 60_000;
 
-  app.get('/api/photos/search', async (req, res) => {
+  app.get(
+    '/api/photos/search',
+    asyncHandler(async (req, res) => {
     const rawQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     const rawEan = typeof req.query.ean === 'string' ? req.query.ean.trim() : '';
     const packagingRaw = typeof req.query.packaging === 'string' ? req.query.packaging.trim() : 'auto';
@@ -425,7 +442,8 @@ async function createServer() {
     } catch {
       res.json({ ok: false, candidates: [] });
     }
-  });
+    })
+  );
 
   const LOCAL_OCR_ASSET_FILES: Record<string, { relPath: string; contentType: string }> = {
     'worker.min.js': {
@@ -508,7 +526,9 @@ async function createServer() {
     res.json({ parsed, rawText: text });
   });
 
-  app.post('/api/receipts/parse-pdf', async (req, res) => {
+  app.post(
+    '/api/receipts/parse-pdf',
+    asyncHandler(async (req, res) => {
     const body = (req.body || {}) as { dataBase64?: unknown; store?: unknown };
     const rawB64 = typeof body.dataBase64 === 'string' ? body.dataBase64.trim() : '';
     if (!rawB64) {
@@ -548,9 +568,12 @@ async function createServer() {
       const detail = err instanceof Error ? err.message : 'PDF konnte nicht gelesen werden.';
       res.status(422).json({ error: 'pdf_parse_failed', detail });
     }
-  });
+    })
+  );
 
-  app.post('/api/receipts/ocr', async (req, res) => {
+  app.post(
+    '/api/receipts/ocr',
+    asyncHandler(async (req, res) => {
     const body = (req.body || {}) as {
       images?: Array<{ name?: unknown; dataUrl?: unknown }>;
       store?: unknown;
@@ -594,9 +617,12 @@ async function createServer() {
       console.warn('External OCR API fallback to browser tesseract:', detail);
       res.json({ handled: false, reason: detail });
     }
-  });
+    })
+  );
 
-  app.get('/api/llm/status', async (_req, res) => {
+  app.get(
+    '/api/llm/status',
+    asyncHandler(async (_req, res) => {
     const localOllama = resolveLocalOllamaEndpoint();
     if (!localOllama) {
       res.json({
@@ -622,9 +648,12 @@ async function createServer() {
         model: '',
       });
     }
-  });
+    })
+  );
 
-  app.post('/api/meal-plan/chat', async (req, res) => {
+  app.post(
+    '/api/meal-plan/chat',
+    asyncHandler(async (req, res) => {
     const localOllama = resolveLocalOllamaEndpoint();
     if (!localOllama) {
       res.status(503).json({
@@ -741,9 +770,12 @@ async function createServer() {
       console.error('Local Ollama meal-plan chat error:', detail);
       res.status(502).json({ error: 'local_ollama_failed', detail });
     }
-  });
+    })
+  );
 
-  app.post('/api/offers/fetch-direct', async (req, res) => {
+  app.post(
+    '/api/offers/fetch-direct',
+    asyncHandler(async (req, res) => {
     const body = (req.body || {}) as {
       stores?: unknown;
       postalCode?: unknown;
@@ -803,9 +835,12 @@ async function createServer() {
     } finally {
       res.off('close', onClose);
     }
-  });
+    })
+  );
 
-  app.post('/api/offers/probe', async (req, res) => {
+  app.post(
+    '/api/offers/probe',
+    asyncHandler(async (req, res) => {
     const body = (req.body || {}) as {
       store?: unknown;
       flyerUrl?: unknown;
@@ -849,30 +884,41 @@ async function createServer() {
     } finally {
       res.off('close', onClose);
     }
-  });
+    })
+  );
 
-  app.get('/api/location/lookup', async (req, res) => {
-    const plz = typeof req.query.plz === 'string' ? req.query.plz.trim() : '';
-    try {
-      const result = await lookupPostalCodePreview(plz);
-      res.json(result);
-    } catch (err) {
-      const detail = err instanceof Error ? err.message : 'PLZ-Abfrage fehlgeschlagen.';
-      const status = /postleitzahl|plz/i.test(detail) ? 400 : 502;
-      res.status(status).json({ error: status === 400 ? 'invalid_postal_code' : 'location_lookup_failed', detail });
-    }
-  });
+  app.get(
+    '/api/location/lookup',
+    asyncHandler(async (req, res) => {
+      const plz = typeof req.query.plz === 'string' ? req.query.plz.trim() : '';
+      try {
+        const result = await lookupPostalCodePreview(plz);
+        res.json(result);
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : 'PLZ-Abfrage fehlgeschlagen.';
+        const status = /postleitzahl|plz/i.test(detail) ? 400 : 502;
+        res.status(status).json({ error: status === 400 ? 'invalid_postal_code' : 'location_lookup_failed', detail });
+      }
+    })
+  );
 
-  app.get('/api/catalog/barcode/:ean', async (req, res) => {
-    const ean = typeof req.params.ean === 'string' ? req.params.ean.trim() : '';
-    try {
-      const result = await lookupBarcodePreview(ean);
-      res.json(result);
-    } catch (err) {
-      const detail = err instanceof Error ? err.message : 'Barcode-Abfrage fehlgeschlagen.';
-      const status = /barcode|ziffern/i.test(detail) ? 400 : 502;
-      res.status(status).json({ error: status === 400 ? 'invalid_barcode' : 'barcode_lookup_failed', detail });
-    }
+  app.get(
+    '/api/catalog/barcode/:ean',
+    asyncHandler(async (req, res) => {
+      const ean = typeof req.params.ean === 'string' ? req.params.ean.trim() : '';
+      try {
+        const result = await lookupBarcodePreview(ean);
+        res.json(result);
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : 'Barcode-Abfrage fehlgeschlagen.';
+        const status = /barcode|ziffern/i.test(detail) ? 400 : 502;
+        res.status(status).json({ error: status === 400 ? 'invalid_barcode' : 'barcode_lookup_failed', detail });
+      }
+    })
+  );
+
+  app.use('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'api_not_found', detail: 'API-Route nicht gefunden.' });
   });
 
   if (!isProduction) {
@@ -902,9 +948,72 @@ async function createServer() {
     });
   }
 
+  // Express global error middleware: handles malformed JSON bodies & unexpected async exceptions cleanly
+  app.use(
+    (
+      err: unknown,
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (res.headersSent) {
+        next(err);
+        return;
+      }
+      const errObj = err as { type?: string; status?: number; statusCode?: number; message?: string };
+      if (errObj?.type === 'entity.parse.failed' || (err instanceof SyntaxError && errObj?.status === 400)) {
+        res.status(400).json({ error: 'invalid_json', detail: 'Ungültiges JSON in der Anfrage.' });
+        return;
+      }
+      if (errObj?.type === 'entity.too.large' || errObj?.status === 413) {
+        res.status(413).json({ error: 'payload_too_large', detail: 'Anfrage überschreitet das Größenlimit.' });
+        return;
+      }
+      console.error(`[server] Unhandled error on ${req.method} ${req.originalUrl}:`, err);
+      const status = typeof errObj?.statusCode === 'number' && errObj.statusCode >= 400 ? errObj.statusCode : 500;
+      res.status(status).json({
+        error: 'internal_server_error',
+        detail: 'Unerwarteter Serverfehler. Bitte kurz erneut versuchen.',
+      });
+    }
+  );
+
+  httpServer.requestTimeout = 180_000;
+  httpServer.headersTimeout = 60_000;
+
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[server] ${signal} received, closing HTTP server gracefully...`);
+    const forceTimer = setTimeout(() => {
+      process.exit(0);
+    }, 5000);
+    forceTimer.unref();
+    httpServer.close(() => {
+      clearTimeout(forceTimer);
+      process.exit(0);
+    });
+  };
+
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
+
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`SparKüche server listening on http://0.0.0.0:${PORT}`);
   });
 }
 
-void createServer();
+process.on('unhandledRejection', (reason) => {
+  console.error('[server] Unhandled promise rejection:', reason);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('[server] Uncaught exception:', err);
+  setTimeout(() => process.exit(1), 250).unref();
+});
+
+createServer().catch((err) => {
+  console.error('[server] Fatal startup error:', err);
+  process.exit(1);
+});

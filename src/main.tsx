@@ -2,11 +2,22 @@ import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import { AppErrorBoundary } from './components/AppErrorBoundary.tsx';
+import { installGlobalErrorHandlers, recordCrashEvent } from './lib/crashRecovery.ts';
 import './index.css';
 
 if (typeof window !== 'undefined') {
+  installGlobalErrorHandlers();
   if (import.meta.env.PROD) {
-    registerSW({ immediate: true });
+    try {
+      registerSW({
+        immediate: true,
+        onRegisterError(err) {
+          recordCrashEvent('sw.register', err);
+        },
+      });
+    } catch (err) {
+      recordCrashEvent('sw.init', err);
+    }
   } else if ('serviceWorker' in navigator) {
     void navigator.serviceWorker
       .getRegistrations()
@@ -15,7 +26,16 @@ if (typeof window !== 'undefined') {
   }
 }
 
-createRoot(document.getElementById('root')!).render(
+const rootEl =
+  document.getElementById('root') ??
+  (() => {
+    const fallback = document.createElement('div');
+    fallback.id = 'root';
+    document.body.appendChild(fallback);
+    return fallback;
+  })();
+
+createRoot(rootEl).render(
   <AppErrorBoundary>
     <App />
   </AppErrorBoundary>

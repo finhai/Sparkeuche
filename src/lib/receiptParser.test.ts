@@ -24,7 +24,7 @@ import {
   shouldTryServerReceiptOcr,
   withTimeout,
 } from './receiptOcrClient';
-import { parseGermanReceiptText } from './receiptParser';
+import { hasReceiptTextCues, parseGermanReceiptText } from './receiptParser';
 import { prepareOptimizedPlanContext, validateProposedPlanDays } from './plannerContext';
 import { createInitialState, REFERENCE_TODAY_ISO } from './seedData';
 
@@ -372,4 +372,15 @@ test('pickBetterReceiptOcrCandidate selects candidate with more parsed items ove
       scoreParsedReceiptQuality(weakLong, 'x'.repeat(300))
   );
 });
+
+test('hasReceiptTextCues detects blurry receipts even without parsed items and avoids false positives on product labels', () => {
+  assert.equal(hasReceiptTextCues('EDEKA Markt\nVollmilch\nButter\nSUMME EUR\nMwSt 7%'), true);
+  assert.equal(hasReceiptTextCues('G&G Haferdrink 1,49 A\nTomatenmark 0,89 A'), true);
+  assert.equal(hasReceiptTextCues('Kasse 2\nBeleg-Nr 4123\nPfand 0,25'), true);
+
+  assert.equal(hasReceiptTextCues('ZEWA Wisch & Weg\nSaugstarke Küchentücher 4x45 Blatt'), false);
+  assert.equal(hasReceiptTextCues('Barilla Spaghetti Nr. 5\n500 g Hartweizengrieß'), false);
+  assert.equal(hasReceiptTextCues('Oatly Barista Edition\nHaferdrink 1 Liter'), false);
+});
+
 

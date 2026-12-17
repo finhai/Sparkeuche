@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   getRedirectResult,
   onAuthStateChanged,
@@ -12,6 +12,7 @@ import { AppErrorBoundary } from './components/AppErrorBoundary';
 import type { IntroSetupSavePayload } from './components/IntroSetupModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { ApiError, api, getLocalTodayIso, isServerMode, type AuthUser, type QueueResponse } from './lib/api';
+import { lazyWithRetry, writeLocalStorageWithQuotaRecovery } from './lib/crashRecovery';
 import {
   enqueueOfflineMutation,
   flushOfflineQueue,
@@ -221,43 +222,43 @@ import type {
 } from './lib/types';
 import type { MobileParitySection, MobileTab } from './views/MobileView';
 
-const IntroSetupModal = lazy(() =>
+const IntroSetupModal = lazyWithRetry(() =>
   import('./components/IntroSetupModal').then((m) => ({ default: m.IntroSetupModal }))
 );
-const LinkedDevicesModal = lazy(() =>
+const LinkedDevicesModal = lazyWithRetry(() =>
   import('./components/LinkedDevicesModal').then((m) => ({ default: m.LinkedDevicesModal }))
 );
-const AuthScreen = lazy(() =>
+const AuthScreen = lazyWithRetry(() =>
   import('./views/AuthScreen').then((m) => ({ default: m.AuthScreen }))
 );
-const BudgetTab = lazy(() =>
+const BudgetTab = lazyWithRetry(() =>
   import('./views/BudgetTab').then((m) => ({ default: m.BudgetTab }))
 );
-const CalendarTab = lazy(() =>
+const CalendarTab = lazyWithRetry(() =>
   import('./views/CalendarTab').then((m) => ({ default: m.CalendarTab }))
 );
-const CookingTab = lazy(() =>
+const CookingTab = lazyWithRetry(() =>
   import('./views/CookingTab').then((m) => ({ default: m.CookingTab }))
 );
-const HomeTab = lazy(() =>
+const HomeTab = lazyWithRetry(() =>
   import('./views/HomeTab').then((m) => ({ default: m.HomeTab }))
 );
-const InboxTab = lazy(() =>
+const InboxTab = lazyWithRetry(() =>
   import('./views/InboxTab').then((m) => ({ default: m.InboxTab }))
 );
-const InventoryTab = lazy(() =>
+const InventoryTab = lazyWithRetry(() =>
   import('./views/InventoryTab').then((m) => ({ default: m.InventoryTab }))
 );
-const MobileView = lazy(() =>
+const MobileView = lazyWithRetry(() =>
   import('./views/MobileView').then((m) => ({ default: m.MobileView }))
 );
-const OffersTab = lazy(() =>
+const OffersTab = lazyWithRetry(() =>
   import('./views/OffersTab').then((m) => ({ default: m.OffersTab }))
 );
-const PlannerTab = lazy(() =>
+const PlannerTab = lazyWithRetry(() =>
   import('./views/PlannerTab').then((m) => ({ default: m.PlannerTab }))
 );
-const SettingsTab = lazy(() =>
+const SettingsTab = lazyWithRetry(() =>
   import('./views/SettingsTab').then((m) => ({ default: m.SettingsTab }))
 );
 
@@ -348,9 +349,9 @@ function saveServerSnapshot(
         serverSlim: opts.lowDeviceStorage !== false,
       }),
     };
-    window.localStorage.setItem(SERVER_SNAPSHOT_STORAGE_KEY, JSON.stringify(payload));
+    writeLocalStorageWithQuotaRecovery(SERVER_SNAPSHOT_STORAGE_KEY, JSON.stringify(payload));
   } catch {
-    // Ignore storage quota errors
+    // Ignore storage serialization errors
   }
   return savedAt;
 }
@@ -497,12 +498,12 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
       : incoming.preferences
         ? true
         : Boolean(base.preferences.onboardingCompleted);
-  const cleanedInventory = Array.isArray(incoming.inventory)
-    ? incoming.inventory.map((it) => repairInventoryItem(it))
-    : base.inventory.map((it) => repairInventoryItem(it));
-  const mergedOffers = (Array.isArray(incoming.offers) ? incoming.offers : base.offers).map((offer) =>
-    repairCachedOffer(offer)
-  );
+  const cleanedInventory = (Array.isArray(incoming.inventory) ? incoming.inventory : base.inventory)
+    .filter((it): it is InventoryItem => Boolean(it && typeof it === 'object'))
+    .map((it) => repairInventoryItem(it));
+  const mergedOffers = (Array.isArray(incoming.offers) ? incoming.offers : base.offers)
+    .filter((offer): offer is WeeklyOffer => Boolean(offer && typeof offer === 'object'))
+    .map((offer) => repairCachedOffer(offer));
   const rawServings = Number(incoming.preferences?.servings ?? base.preferences.servings);
   const resolvedDefaultServings = Number.isFinite(rawServings) && rawServings >= 1 ? Math.round(rawServings) : 1;
   const normalizedMealPlan =
@@ -701,6 +702,17 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
   return {
     ...base,
     ...incoming,
+    inbox: Array.isArray(incoming.inbox) ? incoming.inbox : base.inbox,
+    shoppingList: Array.isArray(incoming.shoppingList) ? incoming.shoppingList : base.shoppingList,
+    expenses: Array.isArray(incoming.expenses) ? incoming.expenses : base.expenses,
+    receipts: Array.isArray(incoming.receipts) ? incoming.receipts : base.receipts,
+    excludedRules: Array.isArray(incoming.excludedRules) ? incoming.excludedRules : base.excludedRules,
+    cookedRecipes: Array.isArray(incoming.cookedRecipes) ? incoming.cookedRecipes : base.cookedRecipes,
+    plannedRecipes: Array.isArray(incoming.plannedRecipes) ? incoming.plannedRecipes : base.plannedRecipes,
+    checkedCookSteps:
+      incoming.checkedCookSteps && typeof incoming.checkedCookSteps === 'object'
+        ? incoming.checkedCookSteps
+        : base.checkedCookSteps,
     offers: dedupedOffers,
     mealPlan: liveRefreshedMealPlan,
     inventory: cleanedInventory,
@@ -1155,22 +1167,52 @@ export default function App() {
     if (!serverMode || !currentUser) return;
     void replayOfflineQueue();
 
+    let disposed = false;
     let sseDebounce: number | null = null;
+    let sseReconnectTimer: number | null = null;
+    let sseRetryCount = 0;
     let eventSource: EventSource | null = null;
-    if (typeof EventSource !== 'undefined') {
-      eventSource = new EventSource('/api/events');
-      const onStateChanged = () => {
+
+    const connectEventSource = () => {
+      if (disposed || typeof EventSource === 'undefined') return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      eventSource?.close();
+      const es = new EventSource('/api/events');
+      eventSource = es;
+      es.addEventListener('ready', () => {
+        sseRetryCount = 0;
+      });
+      es.addEventListener('state_changed', () => {
+        sseRetryCount = 0;
         if (sseDebounce !== null) window.clearTimeout(sseDebounce);
         sseDebounce = window.setTimeout(() => {
           if (serverBusyRef.current === 0 && !syncingRef.current && getOfflineQueueCount() === 0) {
             void refreshServerState({ silent: true });
           }
         }, 250);
+      });
+      es.onerror = () => {
+        es.close();
+        if (eventSource === es) eventSource = null;
+        if (disposed) return;
+        sseRetryCount += 1;
+        if (sseRetryCount > 6) return;
+        const delayMs = Math.min(30_000, 2000 * 2 ** (sseRetryCount - 1));
+        if (sseReconnectTimer !== null) window.clearTimeout(sseReconnectTimer);
+        sseReconnectTimer = window.setTimeout(() => {
+          sseReconnectTimer = null;
+          if (!disposed && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
+            connectEventSource();
+          }
+        }, delayMs);
       };
-      eventSource.addEventListener('state_changed', onStateChanged);
-    }
+    };
+
+    connectEventSource();
 
     const onOnline = () => {
+      sseRetryCount = 0;
+      if (!eventSource) connectEventSource();
       void replayOfflineQueue().then(() => {
         if (getOfflineQueueCount() === 0 && serverBusyRef.current === 0 && !syncingRef.current) {
           void refreshServerState({ silent: true });
@@ -1179,6 +1221,10 @@ export default function App() {
     };
     const onFocusOrVisible = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (!eventSource) {
+        sseRetryCount = 0;
+        connectEventSource();
+      }
       const now = Date.now();
       if (now - lastFocusRefreshAtRef.current < 2500) return;
       lastFocusRefreshAtRef.current = now;
@@ -1201,8 +1247,11 @@ export default function App() {
     window.addEventListener('focus', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
     return () => {
+      disposed = true;
       if (sseDebounce !== null) window.clearTimeout(sseDebounce);
+      if (sseReconnectTimer !== null) window.clearTimeout(sseReconnectTimer);
       eventSource?.close();
+      eventSource = null;
       window.clearInterval(timer);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('focus', onFocusOrVisible);
@@ -1343,9 +1392,13 @@ export default function App() {
               : lowDeviceStorage
                 ? compactStateForDeviceCache(latest, { serverSlim: false })
                 : latest;
-          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(toStore));
+          const res = writeLocalStorageWithQuotaRecovery(STORAGE_KEY, JSON.stringify(toStore));
+          if (!res.ok) {
+            const slimmed = compactStateForDeviceCache(latest, { serverSlim: true });
+            writeLocalStorageWithQuotaRecovery(STORAGE_KEY, JSON.stringify(slimmed));
+          }
         } catch {
-          // Ignore storage quota errors
+          // Ignore serialization errors
         }
       };
       const timer = window.setTimeout(() => {
@@ -1403,9 +1456,13 @@ export default function App() {
             : lowDeviceStorage
               ? compactStateForDeviceCache(latest, { serverSlim: false })
               : latest;
-        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(toStore));
+        const res = writeLocalStorageWithQuotaRecovery(STORAGE_KEY, JSON.stringify(toStore));
+        if (!res.ok) {
+          const slimmed = compactStateForDeviceCache(latest, { serverSlim: true });
+          writeLocalStorageWithQuotaRecovery(STORAGE_KEY, JSON.stringify(slimmed));
+        }
       } catch {
-        // Ignore storage quota errors
+        // Ignore serialization errors
       }
     };
     window.addEventListener('pagehide', handlePageHide);
@@ -3559,38 +3616,40 @@ export default function App() {
 
   if (serverMode && !currentUser && !offlineFallbackMode) {
     return (
-      <Suspense
-        fallback={
-          <div className="min-h-screen bg-[#120F14] text-[#CFC1CB] flex items-center justify-center text-sm">
-            SparKüche wird geladen …
-          </div>
-        }
-      >
-        <AuthScreen
-          needsSetup={needsSetup}
-          initialInviteToken={persistedInviteToken}
-          initialResetToken={persistedResetToken}
-          onResetComplete={() => {
-            try {
-              window.sessionStorage.removeItem(PENDING_RESET_STORAGE_KEY);
-            } catch {
-              // Ignore
-            }
-          }}
-          onAuthenticated={(user) => {
-            try {
-              window.sessionStorage.removeItem(PENDING_INVITE_STORAGE_KEY);
-              window.sessionStorage.removeItem(PENDING_RESET_STORAGE_KEY);
-            } catch {
-              // Ignore
-            }
-            setNeedsSetup(false);
-            setOfflineFallbackMode(false);
-            setCurrentUser(user);
-            void refreshServerState();
-          }}
-        />
-      </Suspense>
+      <AppErrorBoundary sectionTitle="Anmeldung">
+        <Suspense
+          fallback={
+            <div className="min-h-screen bg-[#120F14] text-[#CFC1CB] flex items-center justify-center text-sm">
+              SparKüche wird geladen …
+            </div>
+          }
+        >
+          <AuthScreen
+            needsSetup={needsSetup}
+            initialInviteToken={persistedInviteToken}
+            initialResetToken={persistedResetToken}
+            onResetComplete={() => {
+              try {
+                window.sessionStorage.removeItem(PENDING_RESET_STORAGE_KEY);
+              } catch {
+                // Ignore
+              }
+            }}
+            onAuthenticated={(user) => {
+              try {
+                window.sessionStorage.removeItem(PENDING_INVITE_STORAGE_KEY);
+                window.sessionStorage.removeItem(PENDING_RESET_STORAGE_KEY);
+              } catch {
+                // Ignore
+              }
+              setNeedsSetup(false);
+              setOfflineFallbackMode(false);
+              setCurrentUser(user);
+              void refreshServerState();
+            }}
+          />
+        </Suspense>
+      </AppErrorBoundary>
     );
   }
 
@@ -6695,6 +6754,17 @@ export default function App() {
   );
 
   const renderMobileParitySection = (section: MobileParitySection): React.ReactNode => {
+    const sectionTitles: Record<MobileParitySection, string> = {
+      home: 'Übersicht',
+      planner: 'Wochenplan',
+      inbox: 'Inbox',
+      offers: 'Angebote',
+      calendar: 'Kalender',
+      budget: 'Budget',
+      cooking_full: 'Kochen',
+      inventory_full: 'Vorrat',
+      settings: 'Einstellungen',
+    };
     const content = (() => {
       switch (section) {
         case 'home':
@@ -6717,7 +6787,11 @@ export default function App() {
           return renderSettingsTab();
       }
     })();
-    return <Suspense fallback={VIEW_SUSPENSE_FALLBACK}>{content}</Suspense>;
+    return (
+      <AppErrorBoundary key={`mobile-parity-${section}`} sectionTitle={sectionTitles[section]}>
+        <Suspense fallback={VIEW_SUSPENSE_FALLBACK}>{content}</Suspense>
+      </AppErrorBoundary>
+    );
   };
 
   return (
@@ -6919,6 +6993,11 @@ export default function App() {
       <main className={viewMode === 'mobile' ? '' : 'max-w-[1320px] mx-auto px-4 sm:px-6 py-6 sm:py-8'}>
         <Suspense fallback={VIEW_SUSPENSE_FALLBACK}>
           {viewMode === 'mobile' ? (
+            <AppErrorBoundary
+              key="mobile-view-root"
+              sectionTitle="Handy-Ansicht"
+              onFallbackNavigate={() => setViewMode('desktop')}
+            >
             <MobileView
             initialTab={computeInitialMobileTab()}
             explicitInitialTab={initialQuery.explicitTab}
@@ -7140,24 +7219,31 @@ export default function App() {
             renderParitySection={renderMobileParitySection}
             onOpenIntroSetup={handleOpenIntroSetup}
           />
-        ) : activeTab === 'home' ? (
-          renderHomeTab()
-        ) : activeTab === 'vorrat' ? (
-          renderInventoryTab()
-        ) : activeTab === 'inbox' ? (
-          renderInboxTab()
-        ) : activeTab === 'kochen' ? (
-          renderCookingTab()
-        ) : activeTab === 'angebote' ? (
-          renderOffersTab()
-        ) : activeTab === 'wochenplan' ? (
-          renderPlannerTab()
-        ) : activeTab === 'kalender' ? (
-          renderCalendarTab()
-        ) : activeTab === 'budget' ? (
-          renderBudgetTab()
+          </AppErrorBoundary>
         ) : (
-          renderSettingsTab()
+          <AppErrorBoundary
+            key={`desktop-tab-${activeTab}`}
+            sectionTitle={TABS.find((t) => t.key === activeTab)?.label ?? 'Bereich'}
+            onFallbackNavigate={() => handleSelectTab('home')}
+          >
+            {activeTab === 'home'
+              ? renderHomeTab()
+              : activeTab === 'vorrat'
+                ? renderInventoryTab()
+                : activeTab === 'inbox'
+                  ? renderInboxTab()
+                  : activeTab === 'kochen'
+                    ? renderCookingTab()
+                    : activeTab === 'angebote'
+                      ? renderOffersTab()
+                      : activeTab === 'wochenplan'
+                        ? renderPlannerTab()
+                        : activeTab === 'kalender'
+                          ? renderCalendarTab()
+                          : activeTab === 'budget'
+                            ? renderBudgetTab()
+                            : renderSettingsTab()}
+          </AppErrorBoundary>
         )}
         </Suspense>
       </main>
@@ -7175,6 +7261,7 @@ export default function App() {
       <OfflineIndicator />
 
       {devicesModalOpen && (
+        <AppErrorBoundary sectionTitle="Verknüpfte Geräte" onReset={() => setDevicesModalOpen(false)}>
         <Suspense fallback={null}>
           <LinkedDevicesModal
             open={devicesModalOpen}
@@ -7313,9 +7400,11 @@ export default function App() {
             }}
           />
         </Suspense>
+        </AppErrorBoundary>
       )}
 
       {setupModalOpen && (
+        <AppErrorBoundary sectionTitle="Einrichtungs-Assistent" onReset={() => setSetupModalOpen(false)}>
         <Suspense fallback={null}>
           <IntroSetupModal
             key={setupModalNonce}
@@ -7328,6 +7417,7 @@ export default function App() {
             onSkip={handleSkipIntroSetup}
           />
         </Suspense>
+        </AppErrorBoundary>
       )}
     </div>
     </PhotoEnrichmentContext.Provider>

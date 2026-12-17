@@ -11,10 +11,11 @@ from schemas import UserPreferences
 def build_scan_classify_prompt() -> str:
     return (
         "Du klassifizierst ein Handyfoto für eine deutsche Küchen-App in genau einen von drei Typen:\n"
-        "- 'receipt': Kassenbon, Kassenzettel, Rechnung oder digitaler Einkaufsbeleg mit Zeilenartikeln und Preisen.\n"
+        "- 'receipt': Jeder Kassenbon, Kassenzettel, Thermobeleg (auch weiß/blau, geknickt, unscharf oder quer), "
+        "Rechnung oder digitaler Einkaufsbeleg mit Textzeilen und/oder Preisen.\n"
         "- 'flyer': Werbeprospekt, Angebotsblatt, Handzettel, Rabattplakat oder Sale-Screenshot mit Aktionspreisen/Rabatten.\n"
-        "- 'product': Kühlschrank, Vorratsschrank, Einkaufstüte, einzelne oder mehrere Lebensmittel/Packungen, "
-        "Obst/Gemüse, angebrochene Reste, Gewürze, Haushaltsartikel oder jedes andere Foto aus dem Haushalt.\n"
+        "- 'product': Foto eines Kühlschranks, Vorratsregals, einzelner Lebensmittel, Obst/Gemüse oder Produktverpackungen "
+        "(KEIN bedruckter Papier-Kassenbon).\n"
         "Wenn ein Supermarkt-, Discounter-, Drogerie- oder Asiamarkt-Name erkennbar ist "
         "(z. B. Go Asia, Rewe, Aldi Süd, Aldi Nord, Lidl, Penny, Edeka, Kaufland, Netto, dm, Rossmann, Norma), "
         "trage ihn kurz in 'detected_store' ein, sonst leerer String.\n"

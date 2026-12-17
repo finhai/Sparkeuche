@@ -125,6 +125,39 @@ def get_total_ram_mb() -> float | None:
     return None
 
 
+def get_cgroup_available_ram_mb() -> float | None:
+    """Liest verbleibendes RAM-Limit im systemd/Container-cgroup (v2/v1), falls begrenzt."""
+    candidates = (
+        ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"),
+        ("/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes"),
+    )
+    for max_path, cur_path in candidates:
+        try:
+            with open(max_path, encoding="utf-8") as fh:
+                raw_max = fh.read().strip()
+            if not raw_max or raw_max == "max":
+                continue
+            limit_bytes = int(raw_max)
+            # Ignoriere unrealistische Sentinel-Werte bei cgroup v1 (z. B. PAGE_COUNTER_MAX)
+            if limit_bytes <= 0 or limit_bytes > (1 << 50):
+                continue
+            with open(cur_path, encoding="utf-8") as fh:
+                cur_bytes = int(fh.read().strip())
+            return round(max(0.0, (limit_bytes - cur_bytes) / (1024.0 * 1024.0)), 1)
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def get_effective_free_ram_mb() -> float | None:
+    """Gibt das Minimum aus System-MemAvailable und cgroup-Restlimit (in MB) zurück."""
+    sys_avail = get_available_ram_mb()
+    cg_avail = get_cgroup_available_ram_mb()
+    if sys_avail is not None and cg_avail is not None:
+        return round(min(sys_avail, cg_avail), 1)
+    return cg_avail if cg_avail is not None else sys_avail
+
+
 def emit_progress(progress_cb: Callable[..., Any] | None, message: str = "", **kwargs: Any) -> None:
     """Ruft sowohl Callable[[str], None] als auch Keyword-Callbacks sicher ohne TypeError auf."""
     if progress_cb is None:
@@ -286,7 +319,7 @@ def _check_ram_guard(min_ram_mb: float, cancel_check: Callable[[], bool] | None,
         return
     deadline = time.monotonic() + 4.0
     while True:
-        avail = get_available_ram_mb()
+        avail = get_effective_free_ram_mb()
         if avail is None or avail >= min_ram_mb:
             return
         if cancel_check and cancel_check():

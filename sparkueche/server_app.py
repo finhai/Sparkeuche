@@ -7,12 +7,14 @@ Start (zwingend mit --workers 1, damit die In-Process-FIFO-Queue GPU-Aufträge s
 from __future__ import annotations
 
 import asyncio
+import gc
 import hashlib
 import json
 import logging
 import os
 import re
 import shutil
+import sqlite3
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -40,7 +42,7 @@ from db import (
     stores_repo,
     taste_repo,
 )
-from db.connection import init_db
+from db.connection import check_db_health, init_db
 from db.governance_repo import QuotaExceededError, StorageLimitError
 from schemas import UserPreferences
 from server_helpers import (
@@ -182,6 +184,8 @@ _ACTIVE_OFFER_JOB_LOCK = threading.Lock()
 _ACTIVE_OFFER_JOB_ID: str | None = None
 _SSE_SUBSCRIBERS: dict[int, set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[str]]]] = {}
 _MAX_SSE_PER_USER = 16
+_MAX_SSE_TOTAL = 128
+_SSE_CLOSE_SENTINEL = "__close__"
 
 
 def _notify_user_state_changed(user_id: int, topic: str = "state") -> None:
@@ -228,6 +232,53 @@ async def _lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="SparKüche", docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
+
+
+@app.exception_handler(sqlite3.Error)
+async def handle_sqlite_error(request: Request, exc: sqlite3.Error) -> JSONResponse:
+    msg = str(exc).lower()
+    if "locked" in msg or "busy" in msg:
+        logger.warning("SQLite kurzzeitig belegt bei %s %s: %s", request.method, request.url.path, exc)
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"detail": "Datenbank ist kurzzeitig ausgelastet. Bitte kurz erneut versuchen."},
+            headers={"Retry-After": "2"},
+        )
+    logger.exception("SQLite-Fehler bei %s %s", request.method, request.url.path)
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={"detail": "Datenbankfehler beim Verarbeiten der Anfrage."},
+    )
+
+
+@app.exception_handler(MemoryError)
+async def handle_memory_error(request: Request, _exc: MemoryError) -> JSONResponse:
+    logger.error("MemoryError bei %s %s — erzwinge Speicherbereinigung", request.method, request.url.path)
+    gc.collect()
+    trim_process_heap()
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={"detail": "Arbeitsspeicher vorübergehend ausgelastet. Bitte gleich erneut versuchen."},
+        headers={"Retry-After": "5"},
+    )
+
+
+@app.exception_handler(TimeoutError)
+async def handle_timeout_error(request: Request, exc: TimeoutError) -> JSONResponse:
+    logger.warning("Timeout bei %s %s: %s", request.method, request.url.path, exc)
+    return JSONResponse(
+        status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+        content={"detail": str(exc) or "Zeitüberschreitung bei der Verarbeitung."},
+    )
+
+
+@app.exception_handler(Exception)
+async def handle_unexpected_error(request: Request, _exc: Exception) -> JSONResponse:
+    logger.exception("Unerwarteter Serverfehler bei %s %s", request.method, request.url.path)
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={"detail": "Interner Serverfehler. Bitte kurz erneut versuchen."},
+    )
 
 
 @app.middleware("http")
@@ -398,27 +449,33 @@ async def _read_validated_images(files: list[UploadFile]) -> list[tuple[str, byt
         )
     loaded: list[tuple[str, bytes]] = []
     for upload in files:
-        chunks: list[bytes] = []
-        total = 0
-        while True:
-            chunk = await upload.read(65536)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > MAX_UPLOAD_BYTES:
+        try:
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = await upload.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail="Ein Bild überschreitet das Limit von 15 MB.",
+                    )
+                chunks.append(chunk)
+            raw = b"".join(chunks)
+            safe_name = Path(upload.filename or "upload.jpg").name
+            if not is_allowed_image_bytes(raw, safe_name):
                 raise HTTPException(
-                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                    detail="Ein Bild überschreitet das Limit von 15 MB.",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Nicht unterstütztes Bildformat ({safe_name}). Erlaubt sind JPG, PNG, WEBP, GIF und HEIC.",
                 )
-            chunks.append(chunk)
-        raw = b"".join(chunks)
-        safe_name = Path(upload.filename or "upload.jpg").name
-        if not is_allowed_image_bytes(raw, safe_name):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Nicht unterstütztes Bildformat ({safe_name}). Erlaubt sind JPG, PNG, WEBP, GIF und HEIC.",
-            )
-        loaded.append((safe_name, raw))
+            loaded.append((safe_name, raw))
+        finally:
+            try:
+                await upload.close()
+            except Exception:
+                pass
     return loaded
 
 
@@ -1382,7 +1439,10 @@ class ExclusionCreateBody(BaseModel):
 
 
 @app.get("/api/health")
-def api_health() -> dict[str, str]:
+def api_health(response: Response) -> dict[str, str]:
+    if not check_db_health():
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        return {"status": "degraded"}
     return {"status": "ok"}
 
 
@@ -1888,11 +1948,26 @@ async def api_events(request: Request, user: dict[str, Any] = Depends(require_us
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[str] = asyncio.Queue(maxsize=32)
     entry = (loop, queue)
+    evicted: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[str]]] = []
     with _SSE_LOCK:
+        total_subs = sum(len(b) for b in _SSE_SUBSCRIBERS.values())
+        if total_subs >= _MAX_SSE_TOTAL:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Zu viele aktive Live-Verbindungen. Bitte kurz erneut verbinden.",
+                headers={"Retry-After": "3"},
+            )
         bucket = _SSE_SUBSCRIBERS.setdefault(uid, set())
-        if len(bucket) >= _MAX_SSE_PER_USER:
-            bucket.pop()
+        while len(bucket) >= _MAX_SSE_PER_USER:
+            evicted.append(bucket.pop())
         bucket.add(entry)
+
+    for ev_loop, ev_queue in evicted:
+        if not ev_loop.is_closed():
+            try:
+                ev_loop.call_soon_threadsafe(_enqueue_sse_topic, ev_queue, _SSE_CLOSE_SENTINEL)
+            except RuntimeError:
+                pass
 
     async def event_stream():
         try:
@@ -1902,6 +1977,8 @@ async def api_events(request: Request, user: dict[str, Any] = Depends(require_us
                     break
                 try:
                     topic = await asyncio.wait_for(queue.get(), timeout=25.0)
+                    if topic == _SSE_CLOSE_SENTINEL:
+                        break
                     yield f"event: state_changed\ndata: {json.dumps({'topic': topic})}\n\n"
                 except TimeoutError:
                     yield ": keepalive\n\n"
@@ -2522,26 +2599,32 @@ def api_scan_receipt_text(
 
 
 async def _read_single_pdf_upload(upload: UploadFile) -> bytes:
-    chunks: list[bytes] = []
-    total = 0
-    while True:
-        chunk = await upload.read(65536)
-        if not chunk:
-            break
-        total += len(chunk)
-        if total > MAX_UPLOAD_BYTES:
+    try:
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = await upload.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_UPLOAD_BYTES:
+                raise HTTPException(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    detail="Die PDF-Datei überschreitet das Limit von 15 MB.",
+                )
+            chunks.append(chunk)
+        raw = b"".join(chunks)
+        if len(raw) < 32 or b"%PDF-" not in raw[:128]:
             raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                detail="Die PDF-Datei überschreitet das Limit von 15 MB.",
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Bitte eine gültige PDF-eBon-Datei (.pdf) hochladen.",
             )
-        chunks.append(chunk)
-    raw = b"".join(chunks)
-    if len(raw) < 32 or b"%PDF-" not in raw[:128]:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Bitte eine gültige PDF-eBon-Datei (.pdf) hochladen.",
-        )
-    return raw
+        return raw
+    finally:
+        try:
+            await upload.close()
+        except Exception:
+            pass
 
 
 @app.post("/api/scans/receipt-pdf")
@@ -2705,6 +2788,9 @@ async def api_run_scan(
     rotate_deg = normalize_quarter_turn(rotation)
     loaded = await _read_validated_images(files[:2])
     raw_images = [blob for _, blob in loaded]
+    first_name = loaded[0][0]
+    suffix = f" (+{len(loaded) - 1} weitere)" if len(loaded) > 1 else ""
+    del loaded
     if rotate_deg:
         try:
             raw_images = await run_in_threadpool(lambda: [rotate_image_bytes(blob, rotate_deg) for blob in raw_images])
@@ -2714,8 +2800,6 @@ async def api_run_scan(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Hochgeladenes Bild konnte nicht gedreht oder gelesen werden.",
             ) from exc
-    first_name = loaded[0][0]
-    suffix = f" (+{len(loaded) - 1} weitere)" if len(loaded) > 1 else ""
     hint_store = (store or "").strip()[:40]
     uid = int(user["id"])
     client = _make_llm_client(user)
@@ -2829,6 +2913,8 @@ async def api_run_scan(
         _raise_for_llm_or_overload(exc, "Scan konnte vom lokalen Vision-Modell nicht ausgewertet werden.")
     finally:
         raw_images.clear()
+        gc.collect()
+        trim_process_heap()
     return {
         "id": str(entry_id),
         "detectedType": resolved_type,

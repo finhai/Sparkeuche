@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import uuid
 from collections.abc import Callable
 from typing import Any
 
 from services.job_progress import JobCancelledError, progress_registry
+
+logger = logging.getLogger("sparkueche.bg_jobs")
 
 _LOCK = threading.Lock()
 _RESULTS: dict[str, Any] = {}
@@ -19,12 +22,16 @@ def submit_background_job(label: str, fn: Callable[..., Any]) -> str:
     progress_registry.start(job_id, label)
 
     def _progress(message: str = "", **kwargs: Any) -> None:
-        progress_registry.update(job_id, message, **kwargs)
+        try:
+            progress_registry.update(job_id, message, **kwargs)
+        except Exception:
+            logger.debug("Fortschritts-Update fehlgeschlagen für Job %s", job_id, exc_info=True)
 
     def _is_cancelled() -> bool:
         return progress_registry.is_cancelled(job_id)
 
     def _runner() -> None:
+        finished = False
         try:
             result = fn(progress_cb=_progress, cancel_check=_is_cancelled)
             with _LOCK:
@@ -33,10 +40,22 @@ def submit_background_job(label: str, fn: Callable[..., Any]) -> str:
                     oldest = next(iter(_RESULTS))
                     _RESULTS.pop(oldest, None)
             progress_registry.finish(job_id)
+            finished = True
         except JobCancelledError:
             progress_registry.finish(job_id, error="Abgebrochen")
+            finished = True
         except Exception as exc:
-            progress_registry.finish(job_id, error=str(exc))
+            logger.exception("Hintergrund-Job %s (%s) fehlgeschlagen", job_id, label)
+            progress_registry.finish(job_id, error=str(exc) or "Unbekannter Hintergrundfehler")
+            finished = True
+        except BaseException as exc:
+            logger.exception("Kritischer Abbruch in Hintergrund-Job %s (%s)", job_id, label)
+            progress_registry.finish(job_id, error=str(exc) or type(exc).__name__)
+            finished = True
+            raise
+        finally:
+            if not finished:
+                progress_registry.finish(job_id, error="Unerwarteter Abbruch im Hintergrund-Job")
 
     thread = threading.Thread(target=_runner, name=f"sparkueche-job-{job_id}", daemon=True)
     thread.start()

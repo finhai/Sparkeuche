@@ -1042,6 +1042,21 @@ def _get_rapidocr_engine() -> Any:
 
 
 def _run_rapidocr_inprocess(prepared_images: list[bytes]) -> str:
+    if _RAPIDOCR_ENGINE is None:
+        try:
+            from services.llm_queue import get_available_ram_mb, get_cgroup_available_ram_mb
+
+            cg_free = get_cgroup_available_ram_mb()
+            sys_free = get_available_ram_mb()
+            if (cg_free is not None and cg_free < 900.0) or (sys_free is not None and sys_free < 1400.0):
+                logger.info(
+                    "Überspringe In-Process RapidOCR zum Speicherschutz (sys=%.0f MB, cgroup=%s MB)",
+                    sys_free or -1,
+                    f"{cg_free:.0f}" if cg_free is not None else "n/a",
+                )
+                return ""
+        except Exception:
+            pass
     try:
         engine = _get_rapidocr_engine()
     except ImportError:
@@ -1137,21 +1152,64 @@ def extract_text_via_local_ocr(prepared_images: list[bytes]) -> tuple[str, str]:
     return "", ""
 
 
+_RECEIPT_CUE_STORE_RE = re.compile(
+    r"\b(?:edeka|rewe|aldi(?:\s*s[uü]d|\s*nord)?|lidl|penny|kaufland|netto(?:\s*marken[-\s]*discount)?|"
+    r"norma|marktkauf|tegut|globus|alnatura|go[\s_-]?asia|rossmann|dm[-\s]*drogerie|g\s*&\s*g|gut\s*&\s*g[uü]nstig|k-?classic|milbona|san\s+fabio)\b",
+    re.IGNORECASE,
+)
+_RECEIPT_META_CUE_RE = re.compile(
+    r"\b(?:summe|gesamtbetrag|zu\s+zahlen|endbetrag|zwischensumme|mwst|ust[-\s]*id|kasse\s*\d|"
+    r"beleg[-\s]*nr|bon[-\s]*nr|tse|r[uü]ckgeld|wechselgeld|geg\.?\s*bar|girocard|kartenzahlung|"
+    r"ec[-\s]*beleg|kunden[-\s]*beleg|pfand|leergut|tragetasche)\b",
+    re.IGNORECASE,
+)
+_RECEIPT_PRICE_LINE_RE = re.compile(r"(?:^|\s)-?\d{1,3}[.,]\d{2}(?:\s*(?:€|eur|[ab12*]{1,2}))?\s*$", re.IGNORECASE)
+
+
+def has_receipt_text_cues(raw_text: str) -> bool:
+    """Erkennt Kassenbon-typische Textmerkmale auch bei schwach lesbarer Preisschrift."""
+    lines = [re.sub(r"\s+", " ", line).strip() for line in (raw_text or "").replace("\r", "\n").split("\n")]
+    lines = [line for line in lines if line]
+    if not lines:
+        return False
+    joined = "\n".join(lines)
+    if _PAYMENT_SLIP_RE.search(joined) or _TOTAL_LINE_RE.search(joined) or _TAX_OR_CHANGE_RE.search(joined):
+        return True
+    price_lines = sum(1 for line in lines if _RECEIPT_PRICE_LINE_RE.search(line))
+    meta_cues = sum(1 for line in lines if _RECEIPT_META_CUE_RE.search(line))
+    if price_lines >= 2 or meta_cues >= 2:
+        return True
+    if _RECEIPT_CUE_STORE_RE.search(joined) and (price_lines >= 1 or meta_cues >= 1 or len(lines) >= 4):
+        return True
+    if _EXCLUDED_DEPOSIT_OR_FEE_RE.search(joined) and (price_lines >= 1 or len(lines) >= 3):
+        return True
+    return False
+
+
+def run_ocr_receipt_with_cues(
+    prepared_images: list[bytes], *, hint_store: str = ""
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, str, bool]:
+    """Führt lokale OCR aus und liefert (sicher, partiell, Rohtext, Kassenbon_Hinweise)."""
+    raw_text, ocr_engine = extract_text_via_local_ocr(prepared_images)
+    if not raw_text:
+        return None, None, "", False
+    cued = has_receipt_text_cues(raw_text)
+    parsed = parse_german_receipt_text(raw_text, hint_store=hint_store, engine=ocr_engine)
+    if parsed["is_payment_slip_only"]:
+        return parsed, parsed, raw_text, True
+    if parsed["items"] and parsed["confidence"] in ("high", "medium"):
+        return parsed, parsed, raw_text, True
+    if parsed["items"] or parsed.get("printed_total_eur") is not None:
+        return None, parsed, raw_text, True
+    return None, None, raw_text, cued
+
+
 def run_ocr_receipt_with_fallback(
     prepared_images: list[bytes], *, hint_store: str = ""
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """Führt lokale OCR aus und liefert (sicheres_Ergebnis, partielles_Fallback_Ergebnis)."""
-    raw_text, ocr_engine = extract_text_via_local_ocr(prepared_images)
-    if not raw_text:
-        return None, None
-    parsed = parse_german_receipt_text(raw_text, hint_store=hint_store, engine=ocr_engine)
-    if parsed["is_payment_slip_only"]:
-        return parsed, parsed
-    if parsed["items"] and parsed["confidence"] in ("high", "medium"):
-        return parsed, parsed
-    if parsed["items"] or parsed.get("printed_total_eur") is not None:
-        return None, parsed
-    return None, None
+    confident, partial, _, _ = run_ocr_receipt_with_cues(prepared_images, hint_store=hint_store)
+    return confident, partial
 
 
 def try_ocr_receipt_result(prepared_images: list[bytes], *, hint_store: str = "") -> dict[str, Any] | None:
@@ -1216,12 +1274,16 @@ def extract_text_from_pdf_bytes(pdf_bytes: bytes, *, max_pages: int = 8) -> str:
         raise ValueError(f"PDF konnte nicht gelesen werden: {exc}") from exc
 
     # Reiner Stdlib-Fallback falls pypdf noch nicht installiert ist (z. B. FlateDecode oder unkomprimiert)
+    max_stream_bytes = 8 * 1024 * 1024
     extracted_lines: list[str] = []
     for match in re.finditer(rb"stream\r?\n(.*?)\r?\n?endstream", pdf_bytes, flags=re.DOTALL):
         raw_stream = match.group(1)
+        if len(raw_stream) > max_stream_bytes:
+            continue
         decoded_text = ""
         try:
-            decoded_bytes = zlib.decompress(raw_stream)
+            decomp = zlib.decompressobj()
+            decoded_bytes = decomp.decompress(raw_stream, max_stream_bytes)
             decoded_text = decoded_bytes.decode("latin-1", errors="ignore")
         except zlib.error:
             decoded_text = raw_stream.decode("latin-1", errors="ignore")

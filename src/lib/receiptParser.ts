@@ -104,6 +104,50 @@ const EXCLUDED_DEPOSIT_OR_FEE_RE =
 
 const NON_FOOD_EXCLUDE_RE = NON_FOOD_RECEIPT_EXCLUDE_RE;
 
+const RECEIPT_CUE_STORE_RE =
+  /\b(?:edeka|rewe|aldi(?:\s*s[uü]d|\s*nord)?|lidl|penny|kaufland|netto(?:\s*marken[-\s]*discount)?|norma|marktkauf|tegut|globus|alnatura|go[\s_-]?asia|rossmann|dm[-\s]*drogerie|g\s*&\s*g|gut\s*&\s*g[uü]nstig|k-?classic|milbona|san\s+fabio)\b/i;
+
+const RECEIPT_META_CUE_RE =
+  /\b(?:summe|gesamtbetrag|zu\s+zahlen|endbetrag|zwischensumme|mwst|ust[-\s]*id|kasse\s*\d|beleg[-\s]*nr|bon[-\s]*nr|tse|rückgeld|wechselgeld|geg\.?\s*bar|girocard|kartenzahlung|ec[-\s]*beleg|kunden[-\s]*beleg|pfand|leergut|tragetasche)\b/i;
+
+const RECEIPT_PRICE_LINE_RE = /(?:^|\s)-?\d{1,3}[.,]\d{2}(?:\s*(?:€|eur|[ab12*]{1,2}))?\s*$/i;
+
+/**
+ * Detects whether OCR text from a camera photo represents a German supermarket receipt
+ * rather than a single pantry product package, even when thermal print contrast made some prices blurry.
+ */
+export function hasReceiptTextCues(rawText: string): boolean {
+  const lines = (rawText || '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  if (lines.length === 0) return false;
+
+  const joined = lines.join('\n');
+  if (PAYMENT_SLIP_MARKER_RE.test(joined) || TOTAL_LINE_RE.test(joined) || TAX_OR_CHANGE_RE.test(joined)) {
+    return true;
+  }
+
+  let priceLineCount = 0;
+  let metaCueCount = 0;
+  for (const line of lines) {
+    if (RECEIPT_PRICE_LINE_RE.test(line)) priceLineCount += 1;
+    if (RECEIPT_META_CUE_RE.test(line)) metaCueCount += 1;
+  }
+
+  if (priceLineCount >= 2 || metaCueCount >= 2) {
+    return true;
+  }
+  if (RECEIPT_CUE_STORE_RE.test(joined) && (priceLineCount >= 1 || metaCueCount >= 1 || lines.length >= 4)) {
+    return true;
+  }
+  if (EXCLUDED_DEPOSIT_OR_FEE_RE.test(joined) && (priceLineCount >= 1 || lines.length >= 3)) {
+    return true;
+  }
+  return false;
+}
+
 function parseGermanNumber(raw: string): number {
   const cleaned = raw.replace(/\s+/g, '').replace(',', '.');
   const n = Number.parseFloat(cleaned);

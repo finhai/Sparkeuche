@@ -1,14 +1,25 @@
 import React from 'react';
+import {
+  extractErrorMessage,
+  isChunkLoadError,
+  recordCrashEvent,
+  repairCorruptedLocalStorage,
+  resetAllLocalRecoveryCaches,
+  tryRecoverFromChunkError,
+} from '../lib/crashRecovery';
 
 interface AppErrorBoundaryState {
   hasError: boolean;
   message: string;
+  isChunkError: boolean;
+  repairMessage: string;
 }
 
 interface AppErrorBoundaryProps {
   children: React.ReactNode;
   sectionTitle?: string;
   onReset?: () => void;
+  onFallbackNavigate?: () => void;
 }
 
 export class AppErrorBoundary extends React.Component<
@@ -17,14 +28,31 @@ export class AppErrorBoundary extends React.Component<
 > {
   constructor(props: AppErrorBoundaryProps) {
     super(props);
-    this.state = { hasError: false, message: '' };
+    this.state = {
+      hasError: false,
+      message: '',
+      isChunkError: false,
+      repairMessage: '',
+    };
   }
 
-  static getDerivedStateFromError(error: Error): AppErrorBoundaryState {
+  static getDerivedStateFromError(error: Error): Partial<AppErrorBoundaryState> {
+    const chunk = isChunkLoadError(error);
     return {
       hasError: true,
-      message: error.message || 'Unbekannter Anwendungsfehler.',
+      isChunkError: chunk,
+      message: chunk
+        ? 'Ein Bereich der App wurde aktualisiert und muss kurz neu geladen werden.'
+        : extractErrorMessage(error, 'Unbekannter Anwendungsfehler.'),
+      repairMessage: '',
     };
+  }
+
+  componentDidCatch(error: Error, info: React.ErrorInfo): void {
+    const scope = this.props.sectionTitle ? `boundary:${this.props.sectionTitle}` : 'boundary:root';
+    recordCrashEvent(scope, error);
+    console.error(`[SparKüche ${scope}]`, error, info.componentStack);
+    tryRecoverFromChunkError(error);
   }
 
   render() {
@@ -42,13 +70,25 @@ export class AppErrorBoundary extends React.Component<
               <button
                 type="button"
                 onClick={() => {
-                  this.setState({ hasError: false, message: '' });
+                  this.setState({ hasError: false, message: '', isChunkError: false, repairMessage: '' });
                   this.props.onReset?.();
                 }}
                 className="h-8 px-3.5 rounded-lg bg-[#C94B82] text-xs font-semibold text-white hover:bg-[#B63E73] cursor-pointer"
               >
                 Erneut versuchen
               </button>
+              {this.props.onFallbackNavigate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    this.setState({ hasError: false, message: '', isChunkError: false, repairMessage: '' });
+                    this.props.onFallbackNavigate?.();
+                  }}
+                  className="h-8 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 text-xs text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                >
+                  Zur Übersicht
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => window.location.reload()}
@@ -70,13 +110,36 @@ export class AppErrorBoundary extends React.Component<
             <p className="text-xs text-[#CFC1CB] break-words">
               {this.state.message}
             </p>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="w-full rounded-lg bg-[#C94B82] py-2.5 text-xs font-semibold text-white hover:bg-[#B63E73]"
-            >
-              Neu laden
-            </button>
+            {this.state.repairMessage && (
+              <p className="text-xs text-[#6EC494]">{this.state.repairMessage}</p>
+            )}
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="w-full rounded-lg bg-[#C94B82] py-2.5 text-xs font-semibold text-white hover:bg-[#B63E73] cursor-pointer"
+              >
+                Neu laden
+              </button>
+              {!this.state.isChunkError && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const { removed } = repairCorruptedLocalStorage();
+                    if (removed.length === 0) {
+                      resetAllLocalRecoveryCaches();
+                    }
+                    this.setState({
+                      repairMessage: 'Lokaler Zwischenspeicher repariert. Lade neu …',
+                    });
+                    window.setTimeout(() => window.location.reload(), 200);
+                  }}
+                  className="w-full rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 py-2 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                >
+                  Lokalen Cache reparieren &amp; neu starten
+                </button>
+              )}
+            </div>
           </div>
         </div>
       );

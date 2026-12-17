@@ -30,14 +30,36 @@ class JobProgressState:
     error: str = ""
 
 
+_FINISHED_TTL_S = 3600.0
+_MAX_FINISHED_JOBS = 64
+
+
 class JobProgressRegistry:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._jobs: dict[str, JobProgressState] = {}
 
+    def _prune_finished_locked(self, now: float | None = None) -> None:
+        ts = time.monotonic() if now is None else now
+        expired = [
+            jid
+            for jid, st in self._jobs.items()
+            if st.done and (ts - st.updated_at) > _FINISHED_TTL_S
+        ]
+        for jid in expired:
+            self._jobs.pop(jid, None)
+
+        finished = [(jid, st.updated_at) for jid, st in self._jobs.items() if st.done]
+        if len(finished) > _MAX_FINISHED_JOBS:
+            finished.sort(key=lambda item: item[1])
+            to_drop = len(finished) - _MAX_FINISHED_JOBS
+            for jid, _ in finished[:to_drop]:
+                self._jobs.pop(jid, None)
+
     def start(self, job_id: str, label: str) -> JobProgressState:
         state = JobProgressState(job_id=job_id, label=label)
         with self._lock:
+            self._prune_finished_locked(state.started_at)
             self._jobs[job_id] = state
         return state
 
@@ -71,10 +93,12 @@ class JobProgressRegistry:
             state = self._jobs.get(job_id)
             if not state:
                 return
+            now = time.monotonic()
             state.done = True
             state.error = error
             state.phase = "error" if error else ("cancelled" if state.cancelled else "done")
-            state.updated_at = time.monotonic()
+            state.updated_at = now
+            self._prune_finished_locked(now)
 
     def get(self, job_id: str) -> dict[str, Any] | None:
         with self._lock:

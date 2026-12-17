@@ -677,6 +677,24 @@ def resolve_db_path(db_path: str | Path | None = None) -> Path:
     return Path(db_path if db_path is not None else config.DB_PATH).expanduser().resolve()
 
 
+def run_with_db_retry(fn, *, retries: int = 3, base_delay_s: float = 0.08):
+    """Wiederholt kurze SQLite-Sperrfehler ('database is locked') mit Backoff."""
+    last_exc: sqlite3.OperationalError | None = None
+    attempts = max(1, int(retries))
+    for attempt in range(attempts):
+        try:
+            return fn()
+        except sqlite3.OperationalError as exc:
+            msg = str(exc).lower()
+            if ("locked" in msg or "busy" in msg) and attempt + 1 < attempts:
+                last_exc = exc
+                time.sleep(base_delay_s * (2**attempt))
+                continue
+            raise
+    if last_exc is not None:
+        raise last_exc
+
+
 @contextmanager
 def get_connection(db_path: str | Path | None = None) -> Iterator[sqlite3.Connection]:
     path = resolve_db_path(db_path)
@@ -686,14 +704,31 @@ def get_connection(db_path: str | Path | None = None) -> Iterator[sqlite3.Connec
     try:
         conn.execute("PRAGMA busy_timeout = 15000;")
         conn.execute("PRAGMA synchronous = NORMAL;")
+        conn.execute("PRAGMA temp_store = MEMORY;")
         conn.execute("PRAGMA foreign_keys = ON;")
         yield conn
         conn.commit()
     except Exception:
-        conn.rollback()
+        try:
+            conn.rollback()
+        except sqlite3.Error:
+            pass
         raise
     finally:
-        conn.close()
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass
+
+
+def check_db_health(db_path: str | Path | None = None) -> bool:
+    """Prüft mit minimaler Abfrage, ob SQLite lesbar und ansprechbar ist."""
+    try:
+        with get_connection(db_path) as conn:
+            row = conn.execute("SELECT 1").fetchone()
+            return bool(row and row[0] == 1)
+    except Exception:
+        return False
 
 
 def init_db(db_path: str | Path | None = None, *, force: bool = False) -> Path:
@@ -708,12 +743,16 @@ def init_db(db_path: str | Path | None = None, *, force: bool = False) -> Path:
             config.PRODUCT_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
             config.CATALOG_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
             _best_effort_chmod(config.DATA_DIR, 0o700)
-            with get_connection(path) as conn:
-                conn.execute("PRAGMA journal_mode = WAL;")
-                conn.executescript(_SCHEMA_SQL)
-                _migrate_legacy_tables(conn)
-                conn.executescript(_INDEX_SQL)
-                seed_user_defaults(1, conn)
+
+            def _apply_schema() -> None:
+                with get_connection(path) as conn:
+                    conn.execute("PRAGMA journal_mode = WAL;")
+                    conn.executescript(_SCHEMA_SQL)
+                    _migrate_legacy_tables(conn)
+                    conn.executescript(_INDEX_SQL)
+                    seed_user_defaults(1, conn)
+
+            run_with_db_retry(_apply_schema, retries=3)
             _best_effort_chmod(path, 0o600)
             _SCHEMA_INIT_PATHS.add(key)
     maybe_refresh_freshness(path)
@@ -727,6 +766,9 @@ def maybe_refresh_freshness(db_path: Path, *, force: bool = False) -> int:
     last = _LAST_FRESHNESS_REFRESH.get(key, 0.0)
     if not force and (now - last) < _FRESHNESS_INTERVAL_S:
         return 0
+    if len(_LAST_FRESHNESS_REFRESH) >= 64 and key not in _LAST_FRESHNESS_REFRESH:
+        oldest_key = min(_LAST_FRESHNESS_REFRESH, key=_LAST_FRESHNESS_REFRESH.__getitem__)
+        _LAST_FRESHNESS_REFRESH.pop(oldest_key, None)
     _LAST_FRESHNESS_REFRESH[key] = now
     from db.inventory_repo import refresh_freshness_statuses
 

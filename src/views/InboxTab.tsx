@@ -323,6 +323,7 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
                 ? `${serverErr.message} — du kannst „Mit Server-KI nachlesen“ erneut versuchen.`
                 : 'Server-KI wegen Speicherschutz abgelehnt.'
             );
+            return;
           }
         }
         const shelfProfile = suggestShelfLifeProfile(cand.name, cand.category, 'auto');

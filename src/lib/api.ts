@@ -273,7 +273,11 @@ export function buildApiError(
     typeof (payload as { detail: unknown }).detail === 'string'
       ? (payload as { detail: string }).detail.trim()
       : '';
-  let message = rawDetail || `Serverfehler (HTTP ${status}).`;
+  const fallbackByStatus =
+    status === 502 || status === 503 || status === 504
+      ? `Server vorübergehend nicht erreichbar (HTTP ${status}).`
+      : `Serverfehler (HTTP ${status}).`;
+  let message = rawDetail || fallbackByStatus;
   if (parsedRetry && parsedRetry > 0) {
     const mentionsWait = /sekund|min\.?|minute|retry|wartezeit/i.test(message);
     if (!mentionsWait) {
@@ -289,14 +293,30 @@ async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  const res = await fetch(url, {
-    ...init,
-    headers,
-    credentials: 'same-origin',
-    cache: 'no-store',
-  });
+  const signal =
+    init.signal ??
+    (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(45_000)
+      : undefined);
+
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...init,
+      headers,
+      signal,
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'TimeoutError') {
+      throw new ApiError(504, 'Zeitüberschreitung bei der Server-Antwort. Bitte kurz erneut versuchen.');
+    }
+    throw err;
+  }
+
   let payload: unknown = null;
-  const ct = res.headers.get('content-type') || '';
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
   if (ct.includes('application/json')) {
     try {
       payload = await res.json();
@@ -306,6 +326,12 @@ async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
   }
   if (!res.ok) {
     throw buildApiError(res.status, payload, res.headers.get('Retry-After'));
+  }
+  if (payload === null && (ct.includes('text/html') || !ct.includes('application/json'))) {
+    if (res.status === 204) {
+      return {} as T;
+    }
+    throw new ApiError(502, 'Unerwartete Server-Antwort (kein gültiges JSON).');
   }
   return payload as T;
 }
@@ -891,7 +917,11 @@ export const api = {
         '/api/offers/fetch-direct',
         {
           method: 'POST',
-          signal: options.signal,
+          signal:
+            options.signal ??
+            (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+              ? AbortSignal.timeout(90_000)
+              : undefined),
           body: JSON.stringify({
             stores: chunk.length > 0 ? chunk : undefined,
             postalCode: options.postalCode || '85635',

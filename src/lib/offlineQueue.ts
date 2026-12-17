@@ -71,13 +71,30 @@ type QueueListener = (snapshot: { count: number; syncing: boolean }) => void;
 const listeners = new Set<QueueListener>();
 let isFlushing = false;
 
+const VALID_MUTATION_KINDS = new Set([
+  'toggle_shopping',
+  'create_shopping',
+  'clear_checked_shopping',
+  'patch_inventory',
+  'delete_inventory',
+]);
+
+function isValidMutationRecord(raw: unknown): raw is OfflineMutation {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const rec = raw as { kind?: unknown; payload?: unknown };
+  if (typeof rec.kind !== 'string' || !VALID_MUTATION_KINDS.has(rec.kind)) return false;
+  if (!rec.payload || typeof rec.payload !== 'object' || Array.isArray(rec.payload)) return false;
+  return true;
+}
+
 function readRawQueue(): OfflineMutation[] {
   if (typeof window === 'undefined') return [];
   try {
     const raw = window.localStorage.getItem(OFFLINE_QUEUE_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as OfflineMutation[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(isValidMutationRecord);
   } catch {
     return [];
   }
@@ -100,16 +117,28 @@ function writeRawQueue(items: OfflineMutation[]): void {
 function notifyListeners(count = readRawQueue().length): void {
   const snap = { count, syncing: isFlushing };
   for (const listener of listeners) {
-    listener(snap);
+    try {
+      listener(snap);
+    } catch {
+      // Never allow one broken subscriber to prevent others from updating
+    }
   }
 }
 
 export function subscribeOfflineQueue(listener: QueueListener): () => void {
   listeners.add(listener);
-  listener({ count: readRawQueue().length, syncing: isFlushing });
+  try {
+    listener({ count: readRawQueue().length, syncing: isFlushing });
+  } catch {
+    // Ignore listener error on initial notify
+  }
   const onStorage = (e: StorageEvent) => {
     if (e.key === OFFLINE_QUEUE_STORAGE_KEY) {
-      listener({ count: readRawQueue().length, syncing: isFlushing });
+      try {
+        listener({ count: readRawQueue().length, syncing: isFlushing });
+      } catch {
+        // Ignore listener error
+      }
     }
   };
   if (typeof window !== 'undefined') {

@@ -186,7 +186,7 @@ import {
   resolveDayDisabledSlotIds,
   resolveDayScheduleType,
 } from '../lib/plannerLogic';
-import { buildStagedEntryFromParsedReceipt, parseGermanReceiptText } from '../lib/receiptParser';
+import { buildStagedEntryFromParsedReceipt, hasReceiptTextCues, parseGermanReceiptText } from '../lib/receiptParser';
 import { isPdfFile } from '../lib/pdfReceipt';
 import {
   importPdfReceiptFile,
@@ -1411,7 +1411,6 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      try {
         const snapshot: MobileSessionSnapshot = {
           tab,
           shoppingSubTab,
@@ -1427,10 +1426,21 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
           timerEndAtMs,
           savedAt: new Date().toISOString(),
         };
-        window.localStorage.setItem(MOBILE_SESSION_STORAGE_KEY, JSON.stringify(snapshot));
-      } catch {
-        // Ignore storage quota restrictions
-      }
+        const rawSnapshot = JSON.stringify(snapshot);
+        try {
+          window.localStorage.setItem(MOBILE_SESSION_STORAGE_KEY, rawSnapshot);
+        } catch {
+          // Prune secondary caches if quota is exhausted, never crash render
+          for (const k of ['sparkueche_photo_cache_v1', 'sparkueche_local_catalog_v1']) {
+            try {
+              window.localStorage.removeItem(k);
+              window.localStorage.setItem(MOBILE_SESSION_STORAGE_KEY, rawSnapshot);
+              break;
+            } catch {
+              // Continue
+            }
+          }
+        }
     }, 250);
     return () => window.clearTimeout(timer);
   }, [
@@ -2371,7 +2381,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       scanMode === 'receipt' ||
       guessed.scanType === 'receipt' ||
       Boolean(first.detectedBluePaper) ||
-      (first.width > 0 && first.height / first.width >= 1.28);
+      (scanMode === 'auto' && queue.length > 1) ||
+      (first.width > 0 && first.height / first.width >= 1.22);
 
     let serverAttempted = false;
     const tryCompactServerScan = async (targetType: ScanUploadType, statusMessage: string): Promise<boolean> => {
@@ -2401,74 +2412,83 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       return true;
     };
 
-    try {
-      // 1. Receipt path (Server Mode & Preview Mode): ALWAYS run Edge OCR first, send ONLY tiny JSON (< 10 KB)!
-      if (looksLikeReceipt) {
-        const ocrOut = await recognizeReceiptSmart(files.slice(0, 3), {
-          rawFiles,
-          hintStore: effectiveStoreHint || guessed.detectedStore,
-          rotation: unbakedRotation,
-          alreadyEnhancedFlags: queue.slice(0, 3).map((q) => q.enhanced && q.bakedRotation),
-          onProgress: (p) => setOcrProgressText(`${p.message} (${p.progressPct} %)`),
+    const runReceiptOcrPipeline = async (fallbackType: ScanUploadType): Promise<void> => {
+      const ocrOut = await recognizeReceiptSmart(files.slice(0, 3), {
+        rawFiles,
+        hintStore: effectiveStoreHint || guessed.detectedStore,
+        rotation: unbakedRotation,
+        alreadyEnhancedFlags: queue.slice(0, 3).map((q) => q.enhanced && q.bakedRotation),
+        onProgress: (p) => setOcrProgressText(`${p.message} (${p.progressPct} %)`),
+      });
+      setOcrProgressText('');
+      if (ocrOut.parsed.isPaymentSlipOnly) {
+        setFeedback({
+          tone: 'err',
+          text: 'Das Foto zeigt nur einen EC-/Kartenbeleg ohne Artikelzeilen. Bitte den eigentlichen Kassenbon fotografieren oder den PDF-eBon nutzen.',
         });
-        setOcrProgressText('');
-        if (ocrOut.parsed.isPaymentSlipOnly) {
+        return;
+      }
+      const draftEntry = buildStagedEntryFromParsedReceipt(
+        ocrOut.parsed,
+        todayIso,
+        ocrOut.previewDataUrl || first.previewUrl
+      );
+      const hasReadableReceipt =
+        draftEntry.items.length > 0 ||
+        draftEntry.cookingTotalEur + draftEntry.snacksTotalEur + draftEntry.otherFoodTotalEur > 0;
+
+      if (!hasReadableReceipt && onUploadScanFiles) {
+        try {
+          const handled = await tryCompactServerScan(
+            fallbackType,
+            'Im Browser war kaum Text lesbar — sende kompakte Bilddaten an Server-KI …'
+          );
+          if (handled) return;
+        } catch (serverErr) {
+          setOcrProgressText('');
+          setOptInVisionPayload({
+            scanType: fallbackType,
+            files: rawFiles.slice(0, 2),
+            store: effectiveStoreHint,
+            rotation: unbakedRotation,
+          });
+          clearQueue();
+          setReviewEntry(draftEntry);
           setFeedback({
             tone: 'err',
-            text: 'Das Foto zeigt nur einen EC-/Kartenbeleg ohne Artikelzeilen. Bitte den eigentlichen Kassenbon fotografieren oder den PDF-eBon nutzen.',
+            text:
+              serverErr instanceof Error
+                ? serverErr.message
+                : 'Server-KI konnte das Bild wegen Serverschutz nicht auswerten — du kannst unten erneut versuchen oder manuell ergänzen.',
           });
           return;
         }
-        const draftEntry = buildStagedEntryFromParsedReceipt(
-          ocrOut.parsed,
-          todayIso,
-          ocrOut.previewDataUrl || first.previewUrl
-        );
-        const hasReadableReceipt =
-          draftEntry.items.length > 0 ||
-          draftEntry.cookingTotalEur + draftEntry.snacksTotalEur + draftEntry.otherFoodTotalEur > 0;
+      }
 
-        if (!hasReadableReceipt && onUploadScanFiles) {
-          const visionType: ScanUploadType = scanMode === 'auto' ? 'auto' : 'receipt';
-          try {
-            const handled = await tryCompactServerScan(
-              visionType,
-              'Im Browser war kaum Text lesbar — sende kompakte Bilddaten an Server-KI …'
-            );
-            if (handled) return;
-          } catch (serverErr) {
-            setOcrProgressText('');
-            setOptInVisionPayload({
-              scanType: visionType,
-              files: rawFiles.slice(0, 2),
-              store: effectiveStoreHint,
-              rotation: unbakedRotation,
-            });
-            clearQueue();
-            setReviewEntry(draftEntry);
-            setFeedback({
-              tone: 'err',
-              text:
-                serverErr instanceof Error
-                  ? serverErr.message
-                  : 'Server-KI konnte das Bild wegen Serverschutz nicht auswerten — du kannst unten erneut versuchen oder manuell ergänzen.',
-            });
-            return;
-          }
-        }
+      const staged = hasReadableReceipt
+        ? await stageEntrySafe(draftEntry, 'Kassenbon (Edge-OCR)')
+        : draftEntry;
+      clearQueue();
+      setReviewEntry(staged);
+      setFeedback({
+        tone: staged.items.length > 0 ? 'ok' : 'info',
+        text:
+          staged.items.length > 0
+            ? `Ohne Server-Last ausgelesen: ${staged.items.length} Artikel (${staged.sourceLabel}) — direkt prüfen & übernehmen.`
+            : 'Im Foto war nur wenig Text lesbar. Bitte kurz ergänzen oder PDF-eBon laden.',
+      });
+    };
 
-        const staged = hasReadableReceipt
-          ? await stageEntrySafe(draftEntry, 'Kassenbon (Edge-OCR)')
-          : draftEntry;
-        clearQueue();
-        setReviewEntry(staged);
-        setFeedback({
-          tone: staged.items.length > 0 ? 'ok' : 'info',
-          text:
-            staged.items.length > 0
-              ? `Ohne Server-Last ausgelesen: ${staged.items.length} Artikel (${staged.sourceLabel}) — direkt prüfen & übernehmen.`
-              : 'Im Foto war nur wenig Text lesbar. Bitte kurz ergänzen oder PDF-eBon laden.',
-        });
+    try {
+      // 1. Receipt path (Server Mode & Preview Mode): ALWAYS run Edge OCR first, send ONLY tiny JSON (< 10 KB)!
+      if (looksLikeReceipt) {
+        const visionType: ScanUploadType =
+          scanMode === 'receipt' || guessed.scanType === 'receipt' || Boolean(first.detectedBluePaper)
+            ? 'receipt'
+            : scanMode === 'auto'
+              ? 'auto'
+              : 'receipt';
+        await runReceiptOcrPipeline(visionType);
         return;
       }
 
@@ -2519,8 +2539,13 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       });
       setOcrProgressText('');
 
-      if (scanMode === 'auto' && recognized.ocrText) {
-        const recheckReceipt = parseGermanReceiptText(recognized.ocrText, {
+      if (scanMode === 'auto' && recognized.candidate.matchedSource !== 'barcode') {
+        const ocrRaw = recognized.ocrText || '';
+        const nonEmptyLineCount = ocrRaw
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter((l) => l.length >= 3).length;
+        const recheckReceipt = parseGermanReceiptText(ocrRaw, {
           hintStore: effectiveStoreHint || guessed.detectedStore,
         });
         if (recheckReceipt.isPaymentSlipOnly) {
@@ -2530,19 +2555,32 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
           });
           return;
         }
-        if (recheckReceipt.items.length >= 1 || (recheckReceipt.printedTotalEur ?? 0) > 0) {
-          const draftReceipt = buildStagedEntryFromParsedReceipt(
-            recheckReceipt,
-            todayIso,
-            recognized.previewUrl || first.previewUrl
-          );
-          const stagedReceipt = await stageEntrySafe(draftReceipt, 'Kassenbon (Edge-OCR)');
-          clearQueue();
-          setReviewEntry(stagedReceipt);
+        const detectedReceiptSignals =
+          recheckReceipt.items.length >= 1 ||
+          (recheckReceipt.printedTotalEur ?? 0) > 0 ||
+          hasReceiptTextCues(ocrRaw) ||
+          (recognized.candidate.matchedSource === 'ocr_text' && nonEmptyLineCount >= 6);
+        if (detectedReceiptSignals) {
+          if (recheckReceipt.items.length >= 2) {
+            const draftReceipt = buildStagedEntryFromParsedReceipt(
+              recheckReceipt,
+              todayIso,
+              recognized.previewUrl || first.previewUrl
+            );
+            const stagedReceipt = await stageEntrySafe(draftReceipt, 'Kassenbon (Edge-OCR)');
+            clearQueue();
+            setReviewEntry(stagedReceipt);
+            setFeedback({
+              tone: 'ok',
+              text: `Ohne Server-Last als Kassenbon erkannt: ${stagedReceipt.items.length} Artikel (${stagedReceipt.sourceLabel}) — direkt prüfen & übernehmen.`,
+            });
+            return;
+          }
           setFeedback({
-            tone: 'ok',
-            text: `Ohne Server-Last als Kassenbon erkannt: ${stagedReceipt.items.length} Artikel (${stagedReceipt.sourceLabel}) — direkt prüfen & übernehmen.`,
+            tone: 'info',
+            text: 'Kassenbon erkannt — lese Artikelzeilen mit Kontrastfilter aus …',
           });
+          await runReceiptOcrPipeline('receipt');
           return;
         }
       }

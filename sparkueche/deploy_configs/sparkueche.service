@@ -2,6 +2,8 @@
 Description=SparKüche — Lokale Küchen- & Budget-App (FastAPI + React PWA)
 After=network-online.target ollama.service
 Wants=network-online.target ollama.service
+StartLimitIntervalSec=120
+StartLimitBurst=10
 
 [Service]
 Type=simple
@@ -9,11 +11,14 @@ User=faule
 Group=faule
 WorkingDirectory=/home/faule/Sparkueche
 Environment=HOME=/home/faule/Sparkueche
+Environment=PYTHONFAULTHANDLER=1
 EnvironmentFile=-/home/faule/Sparkueche/.env
 UMask=0077
 ExecStart=/home/faule/Sparkueche/.venv/bin/uvicorn server_app:app --host 127.0.0.1 --port 8502 --workers 1 --proxy-headers --forwarded-allow-ips=127.0.0.1
 Restart=on-failure
 RestartSec=4
+TimeoutStopSec=15
+LimitNOFILE=8192
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
