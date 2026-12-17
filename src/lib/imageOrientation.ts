@@ -198,12 +198,20 @@ function isAlreadyMonochromeReceipt(data: Uint8ClampedArray, width: number, heig
   return nearGray / total >= 0.94 && extremeBw / total >= 0.72;
 }
 
+export function computeEnhancedThermalLum(norm: number): number {
+  if (!Number.isFinite(norm) || norm >= 0.92) return 255;
+  if (norm <= 0.56) return 0;
+  const t = (norm - 0.56) / 0.36;
+  const out = Math.round(Math.pow(t, 1.75) * 232);
+  return out < 0 ? 0 : out > 255 ? 255 : out;
+}
+
 /**
  * Enhances low-contrast thermal receipts — especially EDEKA/Netto Blue4est®
  * writable blue-grey eco-thermal paper — using pure Canvas 2D:
  * 1) Red/Green-weighted grayscale (suppresses blue paper tint)
  * 2) Integral-image local flat-field illumination correction (removes shadows/creases)
- * 3) Ink-darkening gamma + light background clamp + subtle 3x3 unsharp mask
+ * 3) Ink-darkening contrast stretch + light background clamp + subtle 3x3 unsharp mask
  */
 export function enhanceReceiptCanvas(canvas: HTMLCanvasElement): { detectedBluePaper: boolean } {
   const ctx = canvas.getContext('2d');
@@ -260,15 +268,9 @@ export function enhanceReceiptCanvas(canvas: HTMLCanvasElement): { detectedBlueP
       const x1 = Math.min(w - 1, x + radius);
       const area = (x1 - x0 + 1) * (y1 - y0 + 1);
       const localSum = sat[satBot + x1 + 1] - sat[satTop + x1 + 1] - sat[satBot + x0] + sat[satTop + x0];
-      const localBg = Math.max(46, (localSum / area) * 1.07);
-      const norm = Math.min(1, (lum[rowOff + x] * 0.99) / localBg);
-      let out: number;
-      if (norm >= 0.91) {
-        out = 255;
-      } else {
-        out = Math.round(Math.pow(norm / 0.91, 1.38) * 242);
-      }
-      flat[rowOff + x] = out < 0 ? 0 : out > 255 ? 255 : out;
+      const localBg = Math.max(46, (localSum / area) * 1.04);
+      const norm = Math.min(1, lum[rowOff + x] / localBg);
+      flat[rowOff + x] = computeEnhancedThermalLum(norm);
     }
   }
 
@@ -293,7 +295,7 @@ export function enhanceReceiptCanvas(canvas: HTMLCanvasElement): { detectedBlueP
           flat[yDn * w + xR]) /
         9;
       let sharp = Math.round(center + 0.38 * (center - blur));
-      if (sharp > 236) sharp = 255;
+      if (sharp > 240) sharp = 255;
       if (sharp < 0) sharp = 0;
       const p = (rowOff + x) * 4;
       data[p] = sharp;
@@ -681,7 +683,7 @@ export function classifyPreviewScan(
   if (PRODUCT_NAME_RE.test(fileName)) {
     return { scanType: 'product', detectedStore };
   }
-  if (width > 0 && height > 0 && height / width >= 1.65) {
+  if (width > 0 && height > 0 && height / width >= 1.28) {
     return { scanType: 'receipt', detectedStore };
   }
   return { scanType: 'product', detectedStore };

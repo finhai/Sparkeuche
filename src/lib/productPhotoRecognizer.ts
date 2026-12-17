@@ -419,12 +419,13 @@ export async function recognizeProductFromPhoto(
   opts: {
     inventory?: InventoryItem[];
     offers?: WeeklyOffer[];
+    rotation?: import('./types').QuarterTurn;
     onLookupBarcode?: (ean: string) => Promise<BarcodeLookupResult>;
     onStatus?: (msg: string) => void;
   }
-): Promise<{ candidate: ProductPhotoCandidate; previewUrl: string }> {
+): Promise<{ candidate: ProductPhotoCandidate; previewUrl: string; ocrText: string; ocrError?: string }> {
   opts.onStatus?.('Bereite Produktfoto vor …');
-  const prepared = await normalizeAndRotateImageFile(file, 0, 1400, 0.9, false);
+  const prepared = await normalizeAndRotateImageFile(file, opts.rotation ?? 0, 1400, 0.9, false);
 
   // Step 1: Try reading an EAN barcode first (fastest & most accurate if visible)
   opts.onStatus?.('Prüfe Barcode auf der Packung …');
@@ -436,6 +437,7 @@ export async function recognizeProductFromPhoto(
         const clean = lookup.name.trim();
         return {
           previewUrl: prepared.previewUrl,
+          ocrText: '',
           candidate: {
             name: clean,
             category: lookup.category || guessCategoryFromName(clean),
@@ -456,18 +458,34 @@ export async function recognizeProductFromPhoto(
   // Step 2: Run local self-hosted Tesseract OCR (deu) on product packaging text
   opts.onStatus?.('Lese Produktbeschriftung lokal …');
   let ocrText = '';
+  let ocrError: string | undefined;
   let worker: Awaited<ReturnType<typeof createLocalTesseractWorker>> | null = null;
   try {
     const { PSM } = await import('tesseract.js');
-    worker = await createLocalTesseractWorker({ psm: PSM.AUTO, timeoutMs: 18_000 });
+    worker = await createLocalTesseractWorker({ psm: PSM.AUTO, timeoutMs: 28_000 });
     const result = await withTimeout(
       worker.recognize(prepared.file),
-      20_000,
+      26_000,
       'Produkt-Texterkennung dauerte zu lange.'
     );
     ocrText = (result?.data?.text || '').trim();
-  } catch {
-    // Leave ocrText empty so user gets editable prompt + quick presets
+    if (ocrText.length < 15) {
+      await worker.setParameters({
+        tessedit_pageseg_mode: PSM.SPARSE_TEXT,
+        preserve_interword_spaces: '1',
+      });
+      const sparseRes = await withTimeout(
+        worker.recognize(prepared.file),
+        22_000,
+        'Zweitprüfung Produktfoto dauerte zu lange.'
+      );
+      const sparseTxt = (sparseRes?.data?.text || '').trim();
+      if (sparseTxt.length > ocrText.length) {
+        ocrText = sparseTxt;
+      }
+    }
+  } catch (err) {
+    ocrError = err instanceof Error ? err.message : 'Lokale Texterkennung fehlgeschlagen.';
   } finally {
     await terminateWorkerSafely(worker);
   }
@@ -481,6 +499,8 @@ export async function recognizeProductFromPhoto(
 
   return {
     previewUrl: prepared.previewUrl,
+    ocrText,
+    ocrError,
     candidate: ean ? { ...candidate, ean } : candidate,
   };
 }

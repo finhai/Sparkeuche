@@ -17,8 +17,8 @@ export interface ReceiptOcrProgress {
 const MAX_OCR_API_IMAGES = 4;
 const MAX_OCR_API_PAYLOAD_CHARS = 8_500_000;
 const MAX_PDF_EBON_BYTES = 15 * 1024 * 1024;
-const OCR_WORKER_INIT_TIMEOUT_MS = 22_000;
-const OCR_RECOGNIZE_TIMEOUT_MS = 28_000;
+const OCR_WORKER_INIT_TIMEOUT_MS = 30_000;
+const OCR_RECOGNIZE_TIMEOUT_MS = 35_000;
 
 let serverOcrUnavailableCached = false;
 
@@ -149,6 +149,7 @@ export async function createLocalTesseractWorker(opts?: {
                   corePath: '/ocr',
                   langPath: '/ocr',
                   workerBlobURL: false,
+                  cacheMethod: 'none',
                 }
               : {}),
             logger: (m: { status?: string; progress?: number }) => {
@@ -216,10 +217,103 @@ export async function prepareClientUploadImages(
   return out;
 }
 
+export function scoreParsedReceiptQuality(parsed: ParsedReceiptResult, rawText = ''): number {
+  let score = parsed.items.length * 100;
+  if (parsed.isPaymentSlipOnly) score += 60;
+  if (parsed.printedTotalEur !== null && parsed.printedTotalEur > 0) score += 35;
+  if (parsed.confidence === 'high') score += 45;
+  else if (parsed.confidence === 'medium') score += 20;
+  score += Math.min(20, Math.floor((rawText || '').trim().length / 20));
+  return score;
+}
+
+export function pickBetterReceiptOcrCandidate(
+  candidates: Array<{ parsed: ParsedReceiptResult; rawText: string }>
+): { parsed: ParsedReceiptResult; rawText: string } {
+  let best = candidates[0];
+  let bestScore = scoreParsedReceiptQuality(best.parsed, best.rawText);
+  for (let i = 1; i < candidates.length; i += 1) {
+    const candidate = candidates[i];
+    const s = scoreParsedReceiptQuality(candidate.parsed, candidate.rawText);
+    if (s > bestScore) {
+      best = candidate;
+      bestScore = s;
+    }
+  }
+  return best;
+}
+
+async function recognizeSinglePass(
+  worker: Awaited<ReturnType<typeof import('tesseract.js')['createWorker']>>,
+  bounded: File[],
+  psm: import('tesseract.js').PSM,
+  hintStore?: string,
+  extraPsmsOnLowItems: Array<import('tesseract.js').PSM> = []
+): Promise<{ parsed: ParsedReceiptResult; rawText: string }> {
+  await worker.setParameters({
+    tessedit_pageseg_mode: psm,
+    preserve_interword_spaces: '1',
+  });
+  const pageTexts: string[] = [];
+  for (let i = 0; i < bounded.length; i += 1) {
+    const result = await withTimeout(
+      worker.recognize(bounded[i]),
+      OCR_RECOGNIZE_TIMEOUT_MS,
+      `Texterkennung für Bon-Abschnitt ${i + 1} dauerte zu lange.`
+    );
+    const txt = (result?.data?.text || '').trim();
+    if (txt) pageTexts.push(txt);
+  }
+  const primaryText = mergeMultiPhotoOcrTexts(pageTexts);
+  const primaryParsed = parseGermanReceiptText(primaryText, {
+    hintStore,
+    engine: 'ocr_deterministic',
+  });
+  const candidates: Array<{ parsed: ParsedReceiptResult; rawText: string }> = [
+    { parsed: primaryParsed, rawText: primaryText },
+  ];
+
+  if (
+    primaryParsed.items.length < 2 &&
+    !primaryParsed.isPaymentSlipOnly &&
+    extraPsmsOnLowItems.length > 0 &&
+    bounded.length > 0
+  ) {
+    for (const altPsm of extraPsmsOnLowItems) {
+      await worker.setParameters({
+        tessedit_pageseg_mode: altPsm,
+        preserve_interword_spaces: '1',
+      });
+      const altPages: string[] = [];
+      for (let i = 0; i < bounded.length; i += 1) {
+        const retryRes = await withTimeout(
+          worker.recognize(bounded[i]),
+          OCR_RECOGNIZE_TIMEOUT_MS,
+          `Zweitprüfung für Kassenbon (Abschnitt ${i + 1}) dauerte zu lange.`
+        );
+        const retryTxt = (retryRes?.data?.text || '').trim();
+        if (retryTxt) altPages.push(retryTxt);
+      }
+      const altText = mergeMultiPhotoOcrTexts(altPages);
+      const altParsed = parseGermanReceiptText(altText, {
+        hintStore,
+        engine: 'ocr_deterministic',
+      });
+      candidates.push({ parsed: altParsed, rawText: altText });
+      if (altParsed.items.length >= 2 && altParsed.confidence === 'high') {
+        break;
+      }
+    }
+  }
+
+  return pickBetterReceiptOcrCandidate(candidates);
+}
+
 async function runTesseractOnPreparedFiles(
   preparedFiles: File[],
   opts?: {
     hintStore?: string;
+    rawFallbackFiles?: File[];
     onProgress?: (p: ReceiptOcrProgress) => void;
   }
 ): Promise<{ parsed: ParsedReceiptResult; rawText: string }> {
@@ -230,7 +324,6 @@ async function runTesseractOnPreparedFiles(
   });
 
   let worker: Awaited<ReturnType<typeof import('tesseract.js')['createWorker']>> | null = null;
-  const pageTexts: string[] = [];
   const bounded = preparedFiles.slice(0, MAX_OCR_API_IMAGES);
 
   try {
@@ -246,30 +339,47 @@ async function runTesseractOnPreparedFiles(
       },
     });
 
-    for (let i = 0; i < bounded.length; i += 1) {
-      const result = await withTimeout(
-        worker.recognize(bounded[i]),
-        OCR_RECOGNIZE_TIMEOUT_MS,
-        `Texterkennung für Bon-Abschnitt ${i + 1} dauerte zu lange.`
+    const enhancedResult = await recognizeSinglePass(
+      worker,
+      bounded,
+      PSM.SINGLE_BLOCK,
+      opts?.hintStore,
+      [PSM.SINGLE_COLUMN, PSM.AUTO]
+    );
+
+    const rawCandidates = (opts?.rawFallbackFiles ?? []).slice(0, MAX_OCR_API_IMAGES);
+    if (
+      enhancedResult.parsed.items.length < 2 &&
+      !enhancedResult.parsed.isPaymentSlipOnly &&
+      rawCandidates.length > 0
+    ) {
+      opts?.onProgress?.({
+        stage: 'ocr',
+        progressPct: 84,
+        message: 'Prüfe Originalaufnahme ohne Kontrastfilter …',
+      });
+      const rawPass = await recognizeSinglePass(
+        worker,
+        rawCandidates,
+        PSM.AUTO,
+        opts?.hintStore,
+        [PSM.SINGLE_BLOCK]
       );
-      let txt = (result?.data?.text || '').trim();
-      if (i === 0 && txt.length < 20) {
-        await worker.setParameters({
-          tessedit_pageseg_mode: PSM.SINGLE_COLUMN,
-          preserve_interword_spaces: '1',
-        });
-        const retryRes = await withTimeout(
-          worker.recognize(bounded[i]),
-          OCR_RECOGNIZE_TIMEOUT_MS,
-          'Zweitprüfung für Kassenbon dauerte zu lange.'
-        );
-        const retryTxt = (retryRes?.data?.text || '').trim();
-        if (retryTxt.length > txt.length) {
-          txt = retryTxt;
-        }
-      }
-      if (txt) pageTexts.push(txt);
+      const best = pickBetterReceiptOcrCandidate([enhancedResult, rawPass]);
+      opts?.onProgress?.({
+        stage: 'parsing',
+        progressPct: 95,
+        message: 'Werte Positionen, Mengen & Summe aus …',
+      });
+      return best;
     }
+
+    opts?.onProgress?.({
+      stage: 'parsing',
+      progressPct: 95,
+      message: 'Werte Positionen, Mengen & Summe aus …',
+    });
+    return enhancedResult;
   } catch (err) {
     const detail = err instanceof Error ? err.message : '';
     throw new Error(
@@ -280,20 +390,6 @@ async function runTesseractOnPreparedFiles(
   } finally {
     await terminateWorkerSafely(worker);
   }
-
-  opts?.onProgress?.({
-    stage: 'parsing',
-    progressPct: 95,
-    message: 'Werte Positionen, Mengen & Summe aus …',
-  });
-
-  const rawText = mergeMultiPhotoOcrTexts(pageTexts);
-  const parsed = parseGermanReceiptText(rawText, {
-    hintStore: opts?.hintStore,
-    engine: 'ocr_deterministic',
-  });
-
-  return { parsed, rawText };
 }
 
 /**
@@ -353,6 +449,7 @@ export async function recognizeReceiptSmart(
     hintStore?: string;
     rotation?: QuarterTurn;
     alreadyEnhancedFlags?: boolean[];
+    rawFiles?: File[];
     onProgress?: (p: ReceiptOcrProgress) => void;
   }
 ): Promise<{ parsed: ParsedReceiptResult; rawText: string; detectedBluePaper: boolean; previewDataUrl?: string }> {
@@ -372,13 +469,27 @@ export async function recognizeReceiptSmart(
   }
 
   const enhancedFiles: File[] = [];
+  const rawFallbackFiles: File[] = [];
   let detectedBluePaper = false;
   for (let idx = 0; idx < boundedFiles.length; idx += 1) {
     const rawFile = boundedFiles[idx];
     if (opts?.alreadyEnhancedFlags?.[idx]) {
       enhancedFiles.push(rawFile);
+      if (opts?.rawFiles?.[idx]) {
+        rawFallbackFiles.push(opts.rawFiles[idx]);
+      }
       continue;
     }
+    const rawNormalized = await normalizeAndRotateImageFile(
+      rawFile,
+      opts?.rotation ?? 0,
+      RECEIPT_MAX_SIDE,
+      0.88,
+      false
+    );
+    rawFallbackFiles.push(rawNormalized.file);
+    URL.revokeObjectURL(rawNormalized.previewUrl);
+
     const enhanced = await normalizeAndRotateImageFile(
       rawFile,
       opts?.rotation ?? 0,
@@ -450,7 +561,11 @@ export async function recognizeReceiptSmart(
     }
   }
 
-  const { parsed, rawText } = await runTesseractOnPreparedFiles(enhancedFiles, opts);
+  const { parsed, rawText } = await runTesseractOnPreparedFiles(enhancedFiles, {
+    hintStore: opts?.hintStore,
+    rawFallbackFiles,
+    onProgress: opts?.onProgress,
+  });
   return {
     parsed,
     rawText,

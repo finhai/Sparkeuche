@@ -254,12 +254,37 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
     if (files.length === 0 || ebonImporting) return;
     setEbonImporting(true);
     setOptInVisionFiles(null);
+
+    let serverAttempted = false;
+    const tryDesktopServerFallback = async (
+      targetType: ScanUploadType,
+      sourceFiles: File[],
+      statusText: string
+    ): Promise<boolean> => {
+      if (!onUploadScanFiles) return false;
+      serverAttempted = true;
+      setFeedback(statusText);
+      const compact = await prepareClientUploadImages(sourceFiles, {
+        maxFiles: targetType === 'receipt' ? 2 : 1,
+        maxSide: 960,
+        quality: 0.78,
+        enhanceReceipt: targetType === 'receipt',
+      });
+      const res = await onUploadScanFiles(targetType, compact, ebonStore, 0, true);
+      setOptInVisionFiles(null);
+      setFeedback(
+        `Server-KI abgeschlossen${res.detectedStore ? ` (${res.detectedStore})` : ''} — liegt in der Inbox.`
+      );
+      return true;
+    };
+
     try {
       if (desktopPhotoMode === 'flyer') {
         if (!onUploadScanFiles) {
           setFeedback('Prospekt-Fotoerkennung benötigt Server-Modus. Im Tab „Angebote“ findest du Live-Angebote.');
           return;
         }
+        serverAttempted = true;
         setFeedback('Komprimiere Prospektfoto für Server-Auswertung …');
         const compact = await prepareClientUploadImages(files, {
           maxFiles: 1,
@@ -283,6 +308,23 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
           onStatus: (msg) => setFeedback(msg),
         });
         const cand = out.candidate;
+        if (cand.confidence === 'low' && onUploadScanFiles) {
+          try {
+            const handled = await tryDesktopServerFallback(
+              'product',
+              files.slice(0, 1),
+              'Etikett/Barcode nicht eindeutig — sende kompaktes Foto an Server-KI …'
+            );
+            if (handled) return;
+          } catch (serverErr) {
+            setOptInVisionFiles(files.slice(0, 1));
+            setFeedback(
+              serverErr instanceof Error
+                ? `${serverErr.message} — du kannst „Mit Server-KI nachlesen“ erneut versuchen.`
+                : 'Server-KI wegen Speicherschutz abgelehnt.'
+            );
+          }
+        }
         const shelfProfile = suggestShelfLifeProfile(cand.name, cand.category, 'auto');
         const entry = buildStagedProductScanEntry(
           [
@@ -301,7 +343,9 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
           out.previewUrl
         );
         await stageStructuredDesktop(entry, 'Vorrat (Browser-Scan)');
-        setFeedback(`Vorratseintrag „${entry.items[0]?.name}“ in die Inbox gelegt.`);
+        if (!serverAttempted) {
+          setFeedback(`Vorratseintrag „${entry.items[0]?.name}“ in die Inbox gelegt.`);
+        }
         return;
       }
 
@@ -327,13 +371,45 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
         setFeedback(
           `Kassenbon (${staged.sourceLabel}): ${staged.items.length} Artikel lokal ausgelesen — unten in der Inbox prüfen.`
         );
+      } else if (onUploadScanFiles) {
+        try {
+          const handled = await tryDesktopServerFallback(
+            'receipt',
+            files.slice(0, 2),
+            'Auf dem Kassenbon war lokal kaum Text lesbar — sende kompaktes Foto an Server-KI …'
+          );
+          if (handled) return;
+        } catch (serverErr) {
+          setOptInVisionFiles(files.slice(0, 2));
+          setFeedback(
+            serverErr instanceof Error
+              ? serverErr.message
+              : 'Server-KI konnte das Bild nicht auswerten. Du kannst unten erneut „Mit Server-KI nachlesen“ klicken.'
+          );
+        }
       } else {
-        setOptInVisionFiles(onUploadScanFiles ? files.slice(0, 2) : null);
+        setOptInVisionFiles(null);
         setFeedback(
-          'Auf dem Kassenbon war per Browser-OCR kaum Text lesbar. Lade den PDF-eBon hoch oder nutze optional „Mit Server-KI nachlesen“.'
+          'Auf dem Kassenbon war per Browser-OCR kaum Text lesbar. Lade bitte den PDF-eBon hoch oder prüfe die Foto-Ausrichtung.'
         );
       }
     } catch (err) {
+      if (onUploadScanFiles && !serverAttempted && desktopPhotoMode !== 'flyer') {
+        try {
+          const handled = await tryDesktopServerFallback(
+            desktopPhotoMode,
+            files.slice(0, 2),
+            'Browser-OCR fehlgeschlagen — sende kompaktes Foto an Server-KI …'
+          );
+          if (handled) return;
+        } catch (serverErr) {
+          setOptInVisionFiles(files.slice(0, 2));
+          setFeedback(
+            serverErr instanceof Error ? serverErr.message : 'Foto konnte nicht ausgewertet werden.'
+          );
+          return;
+        }
+      }
       setFeedback(err instanceof Error ? err.message : 'Foto konnte nicht ausgewertet werden.');
     } finally {
       setEbonImporting(false);

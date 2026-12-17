@@ -1364,3 +1364,95 @@ def test_migration_shopping_trips_and_sanitizers(tmp_path) -> None:
     assert spinat["plannedBuyDate"] == "2026-12-17"
     assert spinat["plannedBuyLabel"] == "Einkauf 2 · Do 17.12."
 
+
+def test_scanner_vision_json_and_gamma_hardening() -> None:
+    import json
+    from unittest.mock import patch
+
+    import httpx
+
+    from services import local_llm
+    from services.receipt_enhance import _GAMMA_LUT
+
+    # 1. _GAMMA_LUT preserves dark ink for mid-gray thermal pixels while whitening paper >= 230
+    assert _GAMMA_LUT[230] == 255
+    assert _GAMMA_LUT[95] == 25
+    assert _GAMMA_LUT[150] <= 90
+    assert _GAMMA_LUT[180] <= 135
+
+    # 2. extract_json_payload strips <think> blocks and repairs trailing commas
+    raw = '<think>internal reasoning</think>```json\n{"store": "Edeka", "items": [{"name": "Milch", "price_eur": 1.19,},],}\n```'
+    parsed = local_llm.extract_json_payload(raw)
+    assert parsed["store"] == "Edeka"
+    assert parsed["items"][0]["name"] == "Milch"
+
+    # 3. ollama_chat_text sends think=False when expect_json=True and retries without think on HTTP 400
+    seen_payloads: list[dict[str, object]] = []
+
+    class FakeStreamResponse:
+        def __init__(self, status_code: int, lines: list[str]) -> None:
+            self.status_code = status_code
+            self._lines = lines
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                req = httpx.Request("POST", "http://127.0.0.1:11434/api/chat")
+                resp = httpx.Response(self.status_code, request=req)
+                raise httpx.HTTPStatusError("HTTP error", request=req, response=resp)
+
+        def iter_lines(self):
+            return iter(self._lines)
+
+    class FakeClient:
+        def __init__(self, **_kw) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def stream(self, _method: str, _url: str, *, json: dict[str, object]):
+            seen_payloads.append(dict(json))
+            if len(seen_payloads) == 1:
+                return FakeStreamResponse(400, [])
+            return FakeStreamResponse(
+                200,
+                [
+                    '{"message":{"content":"{\\"ok\\":true}"},"done":false}',
+                    '{"message":{"content":""},"done":true}',
+                ],
+            )
+
+    class DummySlot:
+        lane = "vram"
+        previous_model = ""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    with (
+        patch.object(local_llm, "acquire_llm_slot", return_value=DummySlot()),
+        patch.object(httpx, "Client", FakeClient),
+    ):
+        out = local_llm.ollama_chat_text(
+            [{"role": "user", "content": "test"}],
+            model="ollama/sparkueche-scanner",
+            expect_json=True,
+            num_ctx=4096,
+        )
+
+    assert len(seen_payloads) == 2
+    assert seen_payloads[0].get("think") is False
+    assert "think" not in seen_payloads[1]
+    assert json.loads(out) == {"ok": True}

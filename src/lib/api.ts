@@ -588,6 +588,7 @@ export const api = {
       method: 'POST',
       headers: CSRF_HEADER,
       body: form,
+      signal: AbortSignal.timeout(150_000),
     });
   },
   stageStructuredScan: (payload: {
@@ -610,6 +611,7 @@ export const api = {
     }>('/api/scans/staged', {
       method: 'POST',
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(30_000),
     }),
   uploadReceiptText: (text: string, store = '') =>
     requestJson<{
@@ -622,6 +624,7 @@ export const api = {
     }>('/api/scans/receipt-text', {
       method: 'POST',
       body: JSON.stringify({ text, store }),
+      signal: AbortSignal.timeout(30_000),
     }),
   uploadReceiptPdf: (file: File, store = '') => {
     const form = new FormData();
@@ -638,6 +641,7 @@ export const api = {
       method: 'POST',
       headers: CSRF_HEADER,
       body: form,
+      signal: AbortSignal.timeout(45_000),
     });
   },
   commitInbox: (entry: StagedScanEntry) =>

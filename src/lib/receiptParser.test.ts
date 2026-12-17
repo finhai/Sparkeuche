@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { computeBoundedCanvasSize, RECEIPT_MAX_PIXELS, RECEIPT_MAX_SIDE } from './imageOrientation';
+import {
+  classifyPreviewScan,
+  computeBoundedCanvasSize,
+  computeEnhancedThermalLum,
+  RECEIPT_MAX_PIXELS,
+  RECEIPT_MAX_SIDE,
+} from './imageOrientation';
 import {
   extractReceiptTextFromPdfBytes,
   hasPdfHeader,
@@ -12,7 +18,9 @@ import {
   formatWorkerErrorMessage,
   isOcrPayloadWithinLimit,
   mergeMultiPhotoOcrTexts,
+  pickBetterReceiptOcrCandidate,
   resetServerOcrCacheForTests,
+  scoreParsedReceiptQuality,
   shouldTryServerReceiptOcr,
   withTimeout,
 } from './receiptOcrClient';
@@ -335,5 +343,33 @@ test('shouldTryServerReceiptOcr skips legacy /api/receipts/ocr in serverMode and
   assert.match(formatWorkerErrorMessage(null), /Worker-Start fehlgeschlagen/);
 });
 
+test('computeEnhancedThermalLum darkens faint Blue4est ink while keeping paper background white', () => {
+  assert.equal(computeEnhancedThermalLum(0.95), 255);
+  assert.equal(computeEnhancedThermalLum(0.5), 0);
+  const faintInk = computeEnhancedThermalLum(0.78);
+  assert.ok(faintInk > 0 && faintInk < 110, `expected darkened ink < 110, got ${faintInk}`);
+});
 
+test('classifyPreviewScan classifies standard 3:4 mobile portrait capture as receipt', () => {
+  const portrait3by4 = classifyPreviewScan('IMG_4021.jpg', 900, 1200, '');
+  assert.equal(portrait3by4.scanType, 'receipt');
+
+  const landscapeShot = classifyPreviewScan('IMG_4022.jpg', 1200, 900, '');
+  assert.equal(landscapeShot.scanType, 'product');
+});
+
+test('pickBetterReceiptOcrCandidate selects candidate with more parsed items over noisy longer raw text', () => {
+  const weakLong = parseGermanReceiptText('Kasse 1 Terminal XY\nGirocard\nAutorisierung\nBeleg');
+  const richClean = parseGermanReceiptText('REWE\nVollmilch 1L 1,19 A\nButter 250g 1,99 A\nSUMME EUR 3,18');
+
+  const picked = pickBetterReceiptOcrCandidate([
+    { parsed: weakLong, rawText: 'x'.repeat(300) },
+    { parsed: richClean, rawText: 'REWE Vollmilch Butter' },
+  ]);
+  assert.equal(picked.parsed.items.length, 2);
+  assert.ok(
+    scoreParsedReceiptQuality(picked.parsed, picked.rawText) >
+      scoreParsedReceiptQuality(weakLong, 'x'.repeat(300))
+  );
+});
 

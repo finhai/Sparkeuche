@@ -2140,7 +2140,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
             scanMode === 'auto' &&
             contrastBoost &&
             (classifyPreviewScan(raw.name, w, h, storeHint).scanType === 'receipt' ||
-              (w > 0 && h / w >= 1.55)),
+              (w > 0 && h / w >= 1.28)),
         });
         if (pair.active.detectedBluePaper) foundBluePaper = true;
         added.push({
@@ -2357,25 +2357,55 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     });
 
     const files = queue.map((q) => q.file);
+    const rawFiles = queue.slice(0, 3).map((q) => q.rawFile);
     const first = queue[0];
     const unbakedRotation: QuarterTurn = queue.every((q) => q.bakedRotation) ? 0 : first.rotation;
     const effectiveStoreHint = storeHint.trim();
 
+    const guessed =
+      scanMode === 'auto'
+        ? classifyPreviewScan(first.file.name, first.width, first.height, storeHint)
+        : { scanType: scanMode as DetectedScanType, detectedStore: effectiveStoreHint };
+
+    const looksLikeReceipt =
+      scanMode === 'receipt' ||
+      guessed.scanType === 'receipt' ||
+      Boolean(first.detectedBluePaper) ||
+      (first.width > 0 && first.height / first.width >= 1.28);
+
+    let serverAttempted = false;
+    const tryCompactServerScan = async (targetType: ScanUploadType, statusMessage: string): Promise<boolean> => {
+      if (!onUploadScanFiles) return false;
+      serverAttempted = true;
+      setFeedback({ tone: 'info', text: statusMessage });
+      setOcrProgressText('Bereite speicherschonende Übertragung vor …');
+      const compactFiles = await prepareClientUploadImages(rawFiles, {
+        maxFiles: targetType === 'receipt' ? 2 : 1,
+        maxSide: 960,
+        quality: 0.78,
+        enhanceReceipt: targetType === 'receipt',
+        rotation: unbakedRotation,
+      });
+      setOcrProgressText('Sende kompakte Bilddaten an Server-KI …');
+      const res = await onUploadScanFiles(targetType, compactFiles, effectiveStoreHint, 0, true);
+      const typeText = formatDetectedScanLabel(res.detectedType);
+      const storeSuffix = res.detectedStore ? ` (${res.detectedStore})` : '';
+      setOcrProgressText('');
+      setOptInVisionPayload(null);
+      setReviewEntry(null);
+      clearQueue();
+      setFeedback({
+        tone: 'ok',
+        text: `Server-KI abgeschlossen: ${typeText}${storeSuffix} — liegt in deiner Inbox.`,
+      });
+      return true;
+    };
+
     try {
-      const guessed =
-        scanMode === 'auto'
-          ? classifyPreviewScan(first.file.name, first.width, first.height, storeHint)
-          : { scanType: scanMode as DetectedScanType, detectedStore: effectiveStoreHint };
-
-      const looksLikeReceipt =
-        scanMode === 'receipt' ||
-        guessed.scanType === 'receipt' ||
-        Boolean(first.detectedBluePaper) ||
-        (first.width > 0 && first.height / first.width >= 1.45);
-
       // 1. Receipt path (Server Mode & Preview Mode): ALWAYS run Edge OCR first, send ONLY tiny JSON (< 10 KB)!
       if (looksLikeReceipt) {
         const ocrOut = await recognizeReceiptSmart(files.slice(0, 3), {
+          rawFiles,
           hintStore: effectiveStoreHint || guessed.detectedStore,
           rotation: unbakedRotation,
           alreadyEnhancedFlags: queue.slice(0, 3).map((q) => q.enhanced && q.bakedRotation),
@@ -2399,12 +2429,32 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
           draftEntry.cookingTotalEur + draftEntry.snacksTotalEur + draftEntry.otherFoodTotalEur > 0;
 
         if (!hasReadableReceipt && onUploadScanFiles) {
-          setOptInVisionPayload({
-            scanType: 'receipt',
-            files: files.slice(0, 2),
-            store: effectiveStoreHint,
-            rotation: unbakedRotation,
-          });
+          const visionType: ScanUploadType = scanMode === 'auto' ? 'auto' : 'receipt';
+          try {
+            const handled = await tryCompactServerScan(
+              visionType,
+              'Im Browser war kaum Text lesbar — sende kompakte Bilddaten an Server-KI …'
+            );
+            if (handled) return;
+          } catch (serverErr) {
+            setOcrProgressText('');
+            setOptInVisionPayload({
+              scanType: visionType,
+              files: rawFiles.slice(0, 2),
+              store: effectiveStoreHint,
+              rotation: unbakedRotation,
+            });
+            clearQueue();
+            setReviewEntry(draftEntry);
+            setFeedback({
+              tone: 'err',
+              text:
+                serverErr instanceof Error
+                  ? serverErr.message
+                  : 'Server-KI konnte das Bild wegen Serverschutz nicht auswerten — du kannst unten erneut versuchen oder manuell ergänzen.',
+            });
+            return;
+          }
         }
 
         const staged = hasReadableReceipt
@@ -2417,7 +2467,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
           text:
             staged.items.length > 0
               ? `Ohne Server-Last ausgelesen: ${staged.items.length} Artikel (${staged.sourceLabel}) — direkt prüfen & übernehmen.`
-              : 'Im Foto war nur wenig Text lesbar. Bitte kurz ergänzen, PDF-eBon laden oder optional Server-KI nachfordern.',
+              : 'Im Foto war nur wenig Text lesbar. Bitte kurz ergänzen oder PDF-eBon laden.',
         });
         return;
       }
@@ -2425,6 +2475,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       // 2. Flyer path: requires Vision or direct App offer fetch -> strictly compress to max 1 <= 1024px image!
       if (scanMode === 'flyer' || guessed.scanType === 'flyer') {
         if (onUploadScanFiles) {
+          serverAttempted = true;
           const compactFlyer = await prepareClientUploadImages(files, {
             maxFiles: 1,
             maxSide: 1024,
@@ -2458,14 +2509,43 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
         return;
       }
 
-      // 3. Product / Pantry photo path: Edge Barcode + /ocr/ label matcher FIRST! Never auto-trigger Vision LLM!
-      const recognized = await recognizeProductFromPhoto(first.file, {
+      // 3. Product / Pantry photo path: Edge Barcode + /ocr/ label matcher FIRST!
+      const recognized = await recognizeProductFromPhoto(first.rawFile || first.file, {
         inventory,
         offers,
+        rotation: first.bakedRotation ? 0 : first.rotation,
         onLookupBarcode: effectiveBarcodeLookup,
         onStatus: (msg) => setOcrProgressText(msg),
       });
       setOcrProgressText('');
+
+      if (scanMode === 'auto' && recognized.ocrText) {
+        const recheckReceipt = parseGermanReceiptText(recognized.ocrText, {
+          hintStore: effectiveStoreHint || guessed.detectedStore,
+        });
+        if (recheckReceipt.isPaymentSlipOnly) {
+          setFeedback({
+            tone: 'err',
+            text: 'Das Foto zeigt nur einen EC-/Kartenbeleg ohne Artikelzeilen. Bitte den eigentlichen Kassenbon fotografieren oder den PDF-eBon nutzen.',
+          });
+          return;
+        }
+        if (recheckReceipt.items.length >= 1 || (recheckReceipt.printedTotalEur ?? 0) > 0) {
+          const draftReceipt = buildStagedEntryFromParsedReceipt(
+            recheckReceipt,
+            todayIso,
+            recognized.previewUrl || first.previewUrl
+          );
+          const stagedReceipt = await stageEntrySafe(draftReceipt, 'Kassenbon (Edge-OCR)');
+          clearQueue();
+          setReviewEntry(stagedReceipt);
+          setFeedback({
+            tone: 'ok',
+            text: `Ohne Server-Last als Kassenbon erkannt: ${stagedReceipt.items.length} Artikel (${stagedReceipt.sourceLabel}) — direkt prüfen & übernehmen.`,
+          });
+          return;
+        }
+      }
 
       const cand = recognized.candidate;
       const shelfProfile = suggestShelfLifeProfile(cand.name, cand.category, 'auto');
@@ -2487,12 +2567,32 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       );
 
       if (onUploadScanFiles && cand.confidence === 'low') {
-        setOptInVisionPayload({
-          scanType: 'product',
-          files: files.slice(0, 1),
-          store: effectiveStoreHint,
-          rotation: unbakedRotation,
-        });
+        const fallbackType: ScanUploadType = scanMode === 'auto' ? 'auto' : 'product';
+        try {
+          const handled = await tryCompactServerScan(
+            fallbackType,
+            'Barcode/Etikett nicht eindeutig — sende kompaktes Foto an Server-KI …'
+          );
+          if (handled) return;
+        } catch (serverErr) {
+          setOcrProgressText('');
+          setOptInVisionPayload({
+            scanType: fallbackType,
+            files: rawFiles.slice(0, 1),
+            store: effectiveStoreHint,
+            rotation: unbakedRotation,
+          });
+          clearQueue();
+          setReviewEntry(prodEntry);
+          setFeedback({
+            tone: 'err',
+            text:
+              serverErr instanceof Error
+                ? serverErr.message
+                : 'Server-KI konnte das Foto nicht auswerten — du kannst unten erneut versuchen oder manuell ergänzen.',
+          });
+          return;
+        }
       }
 
       const stagedProd =
@@ -2509,6 +2609,35 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       });
     } catch (err) {
       setOcrProgressText('');
+      if (onUploadScanFiles && !serverAttempted) {
+        const fallbackType: ScanUploadType = looksLikeReceipt
+          ? scanMode === 'auto'
+            ? 'auto'
+            : 'receipt'
+          : scanMode === 'auto'
+            ? 'auto'
+            : (scanMode as ScanUploadType);
+        try {
+          const handled = await tryCompactServerScan(
+            fallbackType,
+            'Browser-Scan unterbrochen — sende kompaktes Foto an Server-KI …'
+          );
+          if (handled) return;
+        } catch (serverErr) {
+          setOcrProgressText('');
+          setOptInVisionPayload({
+            scanType: fallbackType,
+            files: rawFiles.slice(0, fallbackType === 'receipt' ? 2 : 1),
+            store: effectiveStoreHint,
+            rotation: unbakedRotation,
+          });
+          setFeedback({
+            tone: 'err',
+            text: serverErr instanceof Error ? serverErr.message : 'Scan fehlgeschlagen.',
+          });
+          return;
+        }
+      }
       setFeedback({
         tone: 'err',
         text: err instanceof Error ? err.message : 'Scan fehlgeschlagen.',
@@ -3038,6 +3167,22 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               >
                 {feedback.text}
               </p>
+            )}
+
+            {!reviewEntry && optInVisionPayload && onUploadScanFiles && (
+              <div className="rounded-xl bg-[#241B28] border border-[#E4B45C]/35 p-2.5 flex items-center justify-between gap-2">
+                <span className="text-[11px] text-[#CFC1CB] leading-snug">
+                  Mit kompakter Bildgröße erneut an Server-KI senden?
+                </span>
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={() => void handleOptInServerVision()}
+                  className="min-h-[36px] px-2.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] disabled:opacity-50 text-[11px] font-semibold text-[#F5EFF3] shrink-0"
+                >
+                  {uploading ? 'Sende …' : 'Mit Server-KI nachlesen'}
+                </button>
+              </div>
             )}
 
             <input

@@ -12,7 +12,13 @@ _ENHANCE_LOCK = threading.Lock()
 _MAX_SAFE_IMAGE_PIXELS = 25_000_000
 
 _GAMMA_LUT: list[int] = [
-    255 if i >= 232 else min(255, max(0, int(round(((i / 232.0) ** 1.38) * 242))))
+    255
+    if i >= 230
+    else (
+        min(255, max(0, int(round((i / 95.0) * 25))))
+        if i < 95
+        else min(255, max(25, int(round(25 + (((i - 95) / 135.0) ** 1.45) * 200))))
+    )
     for i in range(256)
 ]
 

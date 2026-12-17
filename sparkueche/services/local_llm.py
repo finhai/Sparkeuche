@@ -48,20 +48,31 @@ def strip_think_blocks(text: str) -> str:
     return cleaned.strip()
 
 
+_TRAILING_COMMA_RE = re.compile(r",\s*([}\]])")
+
+
+def _loads_relaxed_json(text: str) -> Any:
+    try:
+        return json.loads(text)
+    except ValueError:
+        repaired = _TRAILING_COMMA_RE.sub(r"\1", text)
+        return json.loads(repaired)
+
+
 def extract_json_payload(raw_text: str) -> Any:
     """Extrahiert JSON-Objekte oder -Arrays robust aus Text- oder Markdown-Codeblöcken."""
     cleaned = strip_think_blocks(raw_text)
     if not cleaned:
         raise ValueError("Leere Antwort vom lokalen Modell.")
     try:
-        return json.loads(cleaned)
+        return _loads_relaxed_json(cleaned)
     except ValueError:
         pass
 
     for match in _FENCE_RE.finditer(cleaned):
         candidate = match.group(1).strip()
         try:
-            return json.loads(candidate)
+            return _loads_relaxed_json(candidate)
         except ValueError:
             continue
 
@@ -75,7 +86,7 @@ def extract_json_payload(raw_text: str) -> Any:
         if end > start:
             snippet = cleaned[start : end + 1]
             try:
-                return json.loads(snippet)
+                return _loads_relaxed_json(snippet)
             except ValueError:
                 continue
     raise ValueError("Antwort enthielt kein gültiges JSON.")
@@ -226,6 +237,7 @@ def ollama_chat_text(
     task_label: str = "Lokale Anfrage",
     user_label: str = "Lokal",
     expect_json: bool = False,
+    think: bool | None = None,
     temperature: float = 0.25,
     base_url: str | None = None,
     num_thread: int | None = None,
@@ -263,6 +275,9 @@ def ollama_chat_text(
     }
     if expect_json:
         payload["format"] = "json"
+    resolved_think = False if (expect_json and think is None) else think
+    if resolved_think is not None:
+        payload["think"] = bool(resolved_think)
 
     with acquire_llm_slot(
         task_label=task_label,
@@ -284,33 +299,39 @@ def ollama_chat_text(
         chunks: list[str] = []
         last_emit = 0.0
         with httpx.Client(timeout=httpx.Timeout(connect=10.0, read=180.0, write=30.0, pool=10.0)) as client:
-            with client.stream("POST", f"{resolved_url}/api/chat", json=payload) as resp:
-                resp.raise_for_status()
-                for line in resp.iter_lines():
-                    if cancel_check and cancel_check():
-                        raise JobCancelledError(f"'{task_label}' während der Generierung abgebrochen.")
-                    if not line:
+            for send_attempt in range(2):
+                chunks.clear()
+                with client.stream("POST", f"{resolved_url}/api/chat", json=payload) as resp:
+                    if resp.status_code == 400 and "think" in payload and send_attempt == 0:
+                        payload.pop("think", None)
                         continue
-                    frame = json.loads(line)
-                    if frame.get("error"):
-                        raise RuntimeError(f"Ollama-Fehler: {frame['error']}")
-                    delta = ((frame.get("message") or {}).get("content")) or ""
-                    if delta:
-                        chunks.append(delta)
-                    now = time.monotonic()
-                    if progress_cb and (now - last_emit) >= 0.45:
-                        joined = "".join(chunks)
-                        emit_progress(
-                            progress_cb,
-                            f"{task_label} läuft ({len(joined)} Zeichen) …",
-                            phase="streaming",
-                            active_model=prefixed_model,
-                            live_chars=len(joined),
-                            live_snippet=joined[-160:].strip(),
-                        )
-                        last_emit = now
-                    if frame.get("done"):
-                        break
+                    resp.raise_for_status()
+                    for line in resp.iter_lines():
+                        if cancel_check and cancel_check():
+                            raise JobCancelledError(f"'{task_label}' während der Generierung abgebrochen.")
+                        if not line:
+                            continue
+                        frame = json.loads(line)
+                        if frame.get("error"):
+                            raise RuntimeError(f"Ollama-Fehler: {frame['error']}")
+                        delta = ((frame.get("message") or {}).get("content")) or ""
+                        if delta:
+                            chunks.append(delta)
+                        now = time.monotonic()
+                        if progress_cb and (now - last_emit) >= 0.45:
+                            joined = "".join(chunks)
+                            emit_progress(
+                                progress_cb,
+                                f"{task_label} läuft ({len(joined)} Zeichen) …",
+                                phase="streaming",
+                                active_model=prefixed_model,
+                                live_chars=len(joined),
+                                live_snippet=joined[-160:].strip(),
+                            )
+                            last_emit = now
+                        if frame.get("done"):
+                            break
+                break
         return strip_think_blocks("".join(chunks))
 
 
@@ -322,6 +343,7 @@ def ollama_chat_json(
     user_label: str = "Lokal",
     retries: int = 2,
     temperature: float = 0.15,
+    think: bool | None = False,
     base_url: str | None = None,
     num_thread: int | None = None,
     num_gpu: int | None = None,
@@ -343,6 +365,7 @@ def ollama_chat_json(
                 task_label=task_label,
                 user_label=user_label,
                 expect_json=True,
+                think=think,
                 temperature=temperature,
                 base_url=base_url,
                 num_thread=num_thread,
@@ -506,8 +529,7 @@ class LocalKitchenClient:
                 return ReceiptScanResult.model_validate(partial_ocr)
             raise
 
-        # Vision-Fallback streng speicherschonend: maximal 2 Abschnitte (max. 896 px),
-        # Kontext 2048 und 0 Retries + RAM-Prüfung pro Frame, um OOM-Abstürze zu verhindern.
+        # Vision-Fallback speicherschonend mit ausreichendem Kontext für Bild-Tokens + deutsches JSON
         vision_source = prepared_bytes[:2]
         system_prompt = build_receipt_prompt(hint_store=hint_store)
         merged_items: list[Any] = []
@@ -541,8 +563,8 @@ class LocalKitchenClient:
                         messages,
                         model=self.vision_model,
                         task_label="Kassenbon-Scan",
-                        retries=0,
-                        num_ctx=2048,
+                        retries=1,
+                        num_ctx=4096,
                         min_ram_mb=2400,
                         **kw,
                     )
@@ -608,8 +630,8 @@ class LocalKitchenClient:
                 messages,
                 model=self.vision_model,
                 task_label="Produktfoto-Scan",
-                retries=0,
-                num_ctx=2048,
+                retries=1,
+                num_ctx=4096,
                 min_ram_mb=2400,
                 **kw,
             )
@@ -636,8 +658,8 @@ class LocalKitchenClient:
                 messages,
                 model=self.vision_model,
                 task_label="Prospekt-Scan",
-                retries=0,
-                num_ctx=2048,
+                retries=1,
+                num_ctx=4096,
                 min_ram_mb=2400,
                 **kw,
             )
@@ -666,8 +688,8 @@ class LocalKitchenClient:
                 messages,
                 model=self.vision_model,
                 task_label="Motiv erkennen",
-                retries=0,
-                num_ctx=1536,
+                retries=1,
+                num_ctx=3072,
                 min_ram_mb=2400,
                 **kw,
             )
@@ -689,15 +711,18 @@ class LocalKitchenClient:
         from schemas import ReceiptScanResult, ScanClassification
         from services.offer_fetcher import normalize_store_name
         from services.receipt_enhance import prepare_receipt_images, sanitize_receipt_store
-        from services.receipt_ocr import try_ocr_receipt_result
+        from services.receipt_ocr import run_ocr_receipt_with_fallback
 
         # Zuerst lokal/deterministisch per Non-LLM-OCR prüfen: vermeidet Vision-Aufrufe bei Bons vollständig
+        partial_ocr_hit: dict[str, Any] | None = None
         if images:
             quick_prepared = prepare_receipt_images(images[:2], max_side=1280, quality=82, max_total_frames=2)
-            ocr_hit = try_ocr_receipt_result(quick_prepared, hint_store=hint_store)
-            if ocr_hit is not None and (len(ocr_hit.get("items") or []) >= 2 or ocr_hit.get("is_payment_slip_only")):
-                self.last_used_model = f"ocr/{ocr_hit.get('engine') or 'local'}"
-                res_obj = ReceiptScanResult.model_validate(ocr_hit)
+            confident_ocr, partial_ocr_hit = run_ocr_receipt_with_fallback(quick_prepared, hint_store=hint_store)
+            if confident_ocr is not None and (
+                len(confident_ocr.get("items") or []) >= 2 or confident_ocr.get("is_payment_slip_only")
+            ):
+                self.last_used_model = f"ocr/{confident_ocr.get('engine') or 'local'}"
+                res_obj = ReceiptScanResult.model_validate(confident_ocr)
                 clean_store = sanitize_receipt_store(
                     str(getattr(res_obj, "store", "") or ""),
                     hint_store,
@@ -711,6 +736,38 @@ class LocalKitchenClient:
                     reason="Kassenbon direkt per lokaler Texterkennung ausgelesen",
                 )
                 return "receipt", res_obj, cls, clean_store
+
+        partial_has_receipt_cues = bool(
+            partial_ocr_hit
+            and (
+                len(partial_ocr_hit.get("items") or []) >= 1
+                or partial_ocr_hit.get("is_payment_slip_only")
+                or float(partial_ocr_hit.get("cooking_total_eur") or 0.0)
+                + float(partial_ocr_hit.get("snacks_total_eur") or 0.0)
+                + float(partial_ocr_hit.get("other_food_total_eur") or 0.0)
+                > 0
+            )
+        )
+        if partial_has_receipt_cues and partial_ocr_hit is not None:
+            if allow_vision:
+                self._ensure_vision_ram_guard("Auto-Scan")
+                result = self.scan_receipt(images[:2], hint_store=hint_store, allow_vision=allow_vision, **kw)
+            else:
+                self.last_used_model = f"ocr/{partial_ocr_hit.get('engine') or 'local'}"
+                result = ReceiptScanResult.model_validate(partial_ocr_hit)
+            clean_store = sanitize_receipt_store(
+                str(getattr(result, "store", "") or ""),
+                hint_store,
+                hint_store=hint_store,
+                items=list(getattr(result, "items", []) or []),
+            )
+            cls = ScanClassification(
+                scan_type="receipt",
+                detected_store=clean_store,
+                confidence=0.85,
+                reason="Kassenbon per Vorab-Texterkennung erkannt",
+            )
+            return "receipt", result, cls, clean_store
 
         if not allow_vision:
             raise LLMOverloadError(
@@ -726,7 +783,7 @@ class LocalKitchenClient:
         resolved_store = normalize_store_name(raw_store) if raw_store else ""
 
         if detected_type == "receipt":
-            result = self.scan_receipt(images[:1], hint_store=resolved_store or hint_store, allow_vision=allow_vision, **kw)
+            result = self.scan_receipt(images[:2], hint_store=resolved_store or hint_store, allow_vision=allow_vision, **kw)
             clean_store = sanitize_receipt_store(
                 str(getattr(result, "store", "") or ""),
                 resolved_store,

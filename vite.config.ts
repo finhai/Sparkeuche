@@ -64,6 +64,7 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,ico,png,svg,jpg,webp,woff,woff2}'],
+          globIgnores: ['**/ocr/**'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           cleanupOutdatedCaches: true,
           navigateFallback: null,
@@ -78,10 +79,9 @@ export default defineConfig(() => {
             },
             {
               urlPattern: ({ url }) => url.pathname.startsWith('/ocr/'),
-              handler: 'NetworkFirst',
+              handler: 'CacheFirst',
               options: {
-                cacheName: 'sparkueche-local-ocr-v2',
-                networkTimeoutSeconds: 4,
+                cacheName: 'sparkueche-local-ocr-v3',
                 cacheableResponse: {
                   statuses: [200],
                 },
