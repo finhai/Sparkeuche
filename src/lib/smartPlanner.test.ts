@@ -19,6 +19,7 @@ import {
   rankOfferCandidatesForIngredient,
   recomputeDayFromSlots,
   refreshMealPlanWithLiveData,
+  refreshSlotWhyGoodForSummary,
   removeExcludedIngredientsFromMealPlan,
   replaceSingleSlotWithRecipe,
   replanSingleDay,
@@ -41,6 +42,7 @@ import {
   copyWeek1OverridesToWeek2,
   DEFAULT_MEAL_SLOTS,
   evaluateCheapOffer,
+  formatPlanDateRangeLabel,
   normalizeIsoDate,
   resolveDayDisabledSlotIds,
   setDateAwayOverride,
@@ -4256,4 +4258,88 @@ test('14-day plan avoids repeating the same main dish base within a single day a
   );
 });
 
+test('totalNeededLabel formats whole count units as Stk. (never Stk,) and refreshSlotWhyGoodForSummary drops no orphan offer fragments', () => {
+  const initial = createInitialState();
+  const plan = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 7,
+    planBudgetEur: 96,
+    calendarDays: [],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: { ...initial.preferences, servings: 1 },
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
 
+  for (const item of plan.plannedShoppingList ?? []) {
+    if (item.totalNeededLabel) {
+      assert.doesNotMatch(
+        item.totalNeededLabel,
+        /Stk,/i,
+        `Unexpected comma after Stk in "${item.totalNeededLabel}" for ${item.name}`
+      );
+    }
+  }
+
+  for (const day of plan.days) {
+    for (const slot of day.slots ?? []) {
+      if (slot.whyGoodForSlot) {
+        assert.doesNotMatch(
+          slot.whyGoodForSlot,
+          /(?:^|·\s*)älteres Angebot\)/i,
+          `Orphan fragment in whyGoodForSlot on ${day.dateIso}: ${slot.whyGoodForSlot}`
+        );
+      }
+    }
+  }
+
+  const staleOffer = initial.offers[0]!;
+  const refreshed = refreshSlotWhyGoodForSummary(
+    'Viel grünes Blattgemüse · älteres Angebot) · nutzt Vorrat (Spinat) · Angebot Go Asia (2,29 €, 8,2 km ~ · älteres Angebot)',
+    ['Räuchertofu'],
+    [
+      {
+        offer: staleOffer,
+        score: 10,
+        isFavoriteStore: false,
+        distanceKm: 8.2,
+        distanceIsStale: true,
+        isStaleOffer: true,
+      },
+    ]
+  );
+  assert.ok(refreshed, 'Expected non-empty refreshed whyGood string');
+  assert.doesNotMatch(refreshed!, /(?:^|·\s*)älteres Angebot\)/i);
+  assert.match(refreshed!, /nutzt Vorrat \(Räuchertofu\)/);
+  assert.match(refreshed!, /älteres Angebot\)$/);
+});
+
+test('mid-week plan starts on generation day and formatPlanDateRangeLabel shows rolling range', () => {
+  const initial = createInitialState();
+  const midWeekToday = '2026-12-17'; // Thursday
+  const plan = generateGuidedMealPlan({
+    startDateIso: midWeekToday,
+    planDaysCount: 7,
+    planBudgetEur: 60,
+    calendarDays: [],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: { ...initial.preferences, servings: 2 },
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: midWeekToday,
+  });
+
+  assert.equal(plan.days.length, 7);
+  assert.equal(plan.days[0]?.dateIso, '2026-12-17');
+  assert.equal(plan.days[0]?.day, 'Donnerstag');
+  assert.equal(plan.days[6]?.dateIso, '2026-12-23');
+  assert.equal(plan.days[6]?.day, 'Mittwoch');
+  assert.equal(formatPlanDateRangeLabel(plan.days, midWeekToday), 'Ab Heute · Do 17.12. – Mi 23.12.');
+  assert.equal(
+    formatPlanDateRangeLabel(plan.days, midWeekToday, { compact: true }),
+    'Ab Heute · 17.12.–23.12.'
+  );
+});

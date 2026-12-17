@@ -396,7 +396,12 @@ function readInitialQuery(): {
       ? rawQuickCal
       : null;
   const rawSetup = params.get('setup');
-  const setup: '1' | '0' | null = rawSetup === '1' || rawSetup === '0' ? rawSetup : null;
+  const setup: '1' | '0' | null =
+    rawSetup === '1' || rawSetup === '0'
+      ? rawSetup
+      : params.get('autostart') === '1'
+        ? '0'
+        : null;
   return { tab, view, explicitTab, explicitView, pairCode, inviteToken, resetToken, quickCal, setup };
 }
 
@@ -466,7 +471,7 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
   const photoMode: PhotoMode =
     rawPhotoMode === 'all' || rawPhotoMode === 'icons_only' || rawPhotoMode === 'real_only'
       ? rawPhotoMode
-      : 'real_only';
+      : base.preferences.photoMode ?? 'all';
   const rawMobileStart = incoming.preferences?.mobileStartTab;
   const mobileStartTab: MobileStartTab =
     rawMobileStart === 'shopping' ||
@@ -2767,8 +2772,8 @@ export default function App() {
     };
     const nextPhotoMode: PhotoMode =
       stateRef.current.preferences.photoMode === 'icons_only'
-        ? 'real_only'
-        : stateRef.current.preferences.photoMode ?? 'real_only';
+        ? 'all'
+        : stateRef.current.preferences.photoMode ?? 'all';
     handleUpdatePreferences({ privacy: nextPrivacy, photoMode: nextPhotoMode });
     return handleEnrichImages(scope, { forceRefresh: true, allowExternalOverride: true });
   }
@@ -5279,9 +5284,16 @@ export default function App() {
         ? opts.mustIncludePantryIds
         : findUnscheduledUrgentPantryItems(prev.inventory, prev.mealPlan.days, undefined, 12).map((i) => i.id);
 
+    const prevFirstIso = prev.mealPlan.days[0]?.dateIso;
+    const hasPlannedMeals = prev.mealPlan.days.some(
+      (d) => Boolean(d.mealTitle) || (d.slots?.length ?? 0) > 0
+    );
+    const effectiveStartDateIso =
+      hasPlannedMeals && prevFirstIso && prevFirstIso >= todayIso ? prevFirstIso : todayIso;
+
     const nextPlan = generateGuidedMealPlan({
       todayIso,
-      startDateIso: prev.mealPlan.days[0]?.dateIso ?? todayIso,
+      startDateIso: effectiveStartDateIso,
       planDaysCount: prev.mealPlan.days.length || prev.preferences.defaultPlanDays || 7,
       planBudgetEur: prev.mealPlan.planBudgetEur ?? cookingPacing.weeklyTarget,
       slotConfigs: prev.mealPlan.slotConfigs ?? prev.preferences.mealSlots,
@@ -6053,7 +6065,7 @@ export default function App() {
       offers={state.offers}
       customStores={state.customStores ?? []}
       lastFetchReport={state.lastOfferFetchReport ?? null}
-      photoMode={state.preferences.photoMode ?? 'real_only'}
+      photoMode={state.preferences.photoMode ?? 'all'}
       onChangePhotoMode={handleChangePhotoMode}
       locationHint={state.preferences.locationHint}
       selectedStores={state.preferences.selectedStores}
@@ -6584,16 +6596,16 @@ export default function App() {
   };
 
   return (
-    <PhotoModeContext.Provider value={state.preferences.photoMode ?? 'real_only'}>
+    <PhotoModeContext.Provider value={state.preferences.photoMode ?? 'all'}>
     <PhotoEnrichmentContext.Provider value={photoEnrichmentValue}>
     <div className="min-h-screen bg-[#120F14] text-[#F5EFF3]">
       {viewMode === 'desktop' && (
         <header className="border-b border-[#F5EFF3]/10 bg-[#161119]">
-          <div className="max-w-[1320px] mx-auto px-4 sm:px-6 pt-3 pb-2 flex flex-wrap items-center justify-between gap-4">
+          <div className="max-w-[1320px] mx-auto px-4 sm:px-6 pt-2.5 pb-2 flex flex-wrap items-center justify-between gap-4">
             <button
               type="button"
               onClick={() => handleSelectTab('home')}
-              className="font-serif text-xl sm:text-2xl font-semibold tracking-tight text-[#F5EFF3] hover:text-[#DE6B9C] transition-colors whitespace-nowrap shrink-0"
+              className="font-serif text-xl sm:text-2xl font-semibold tracking-tight text-[#F5EFF3] hover:text-[#DE6B9C] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               SparKüche
             </button>
@@ -6617,7 +6629,7 @@ export default function App() {
                   type="button"
                   onClick={() => setViewMode('mobile')}
                   aria-pressed={false}
-                  className="h-8 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 text-[#CFC1CB] hover:text-[#F5EFF3] transition-colors whitespace-nowrap shrink-0"
+                  className="h-8 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 text-[#CFC1CB] hover:text-[#F5EFF3] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Smartphone className="w-3.5 h-3.5" />
                   <span>Handy</span>
@@ -6628,7 +6640,7 @@ export default function App() {
                 type="button"
                 onClick={() => setDevicesModalOpen(true)}
                 aria-label="Verknüpfte Geräte & Live-Sync"
-                className="h-9 px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                className="h-9 px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Link2 className="w-3.5 h-3.5 text-[#DE6B9C]" />
                 <span className="hidden sm:inline">Geräte</span>
@@ -6642,7 +6654,7 @@ export default function App() {
                 type="button"
                 onClick={() => void handleRefreshSync()}
                 aria-label="Ansicht synchronisieren"
-                className="h-9 px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                className="h-9 px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${syncing || cloudSyncing ? 'animate-spin' : ''}`} />
                 <span className="hidden sm:inline">Sync</span>
@@ -6652,7 +6664,7 @@ export default function App() {
                   type="button"
                   onClick={() => void handleLogout()}
                   aria-label={`Abmelden (${currentUser.username})`}
-                  className="h-9 px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#E66A6A]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  className="h-9 px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#E66A6A]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">Abmelden</span>
@@ -6661,11 +6673,11 @@ export default function App() {
             </div>
           </div>
 
-          <div className="max-w-[1320px] mx-auto px-4 sm:px-6 overflow-x-auto scrollbar-none md:overflow-visible">
+          <div className="max-w-[1320px] mx-auto px-4 sm:px-6 overflow-x-auto scrollbar-none lg:overflow-visible">
             <nav
               role="tablist"
               aria-label="Hauptnavigation"
-              className="flex items-center md:flex-wrap gap-1 border-t border-[#F5EFF3]/[0.06] py-1.5"
+              className="flex items-center lg:flex-wrap gap-1 border-t border-[#F5EFF3]/[0.06]"
             >
               {TABS.map((tab) => {
                 const selected = activeTab === tab.key;
@@ -6677,10 +6689,10 @@ export default function App() {
                     role="tab"
                     aria-selected={selected}
                     onClick={() => handleSelectTab(tab.key)}
-                    className={`h-8 px-3 rounded-md text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 transition-colors tabular-nums ${
+                    className={`h-10 px-3 -mb-px border-b-2 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 transition-colors tabular-nums cursor-pointer ${
                       selected
-                        ? 'bg-[#6D214F] text-[#F5EFF3]'
-                        : 'text-[#CFC1CB] hover:text-[#F5EFF3] hover:bg-[#1D1620]'
+                        ? 'border-[#DE6B9C] text-[#F5EFF3]'
+                        : 'border-transparent text-[#CFC1CB] hover:text-[#F5EFF3] hover:border-[#F5EFF3]/20'
                     }`}
                   >
                     {tab.label}

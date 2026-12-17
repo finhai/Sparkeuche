@@ -1118,7 +1118,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
       {/* SUB-TAB 1: Oberfläche & Ansicht */}
       {activeSubTab === 'display' && (
         <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-5">
-        <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/[0.08] p-4 space-y-3">
+        <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
@@ -1126,7 +1126,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
                 Farbthema &amp; Erscheinungsbild
               </h2>
               <p className="text-xs text-[#A896A3] mt-0.5">
-                Wähle dein Farbdesign für PC &amp; Handy oder starte die geführte Ersteinrichtung erneut.
+                Farbdesign für PC &amp; Handy wählen oder Ersteinrichtung starten.
               </p>
             </div>
             {onOpenIntroSetup && (
@@ -1152,7 +1152,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
                   className={`rounded-lg border p-2.5 text-left transition-colors flex items-center gap-2.5 cursor-pointer ${
                     activeTheme
                       ? 'border-[#C94B82] bg-[#6D214F]/25'
-                      : 'border-[#F5EFF3]/10 bg-[#1D1620] hover:border-[#C94B82]/45'
+                      : 'border-[#F5EFF3]/10 bg-[#18121B] hover:border-[#C94B82]/45'
                   }`}
                 >
                   <span
@@ -1174,14 +1174,14 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#F5EFF3]/[0.08] pt-4">
           <div>
             <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
               <Eye className="w-4 h-4 text-[#DE6B9C]" />
               Anzeige &amp; Informationsdichte
             </h2>
             <p className="text-xs text-[#A896A3] mt-0.5">
-              Lege fest, wie viele Details du in Listen siehst. Du kannst jedes Feld auch direkt im jeweiligen Tab über „Anzeige“ umschalten.
+              Detailtiefe in Listen wählen — einzelne Felder sind auch direkt im Tab über „Anzeige“ umschaltbar.
             </p>
           </div>
           <div className="inline-flex rounded-lg bg-[#120F14] p-1 border border-[#F5EFF3]/10">
@@ -1192,7 +1192,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
                 title={opt.hint}
                 onClick={() => onUpdatePreferences({ display: structuredClone(DISPLAY_PRESETS[opt.key]) })}
                 aria-pressed={display.density === opt.key}
-                className={`h-8 px-3 rounded-md text-xs font-medium transition-colors ${
+                className={`h-8 px-3 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                   display.density === opt.key
                     ? 'bg-[#6D214F] text-[#F5EFF3]'
                     : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
@@ -1204,23 +1204,23 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-          <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/[0.08] p-3.5 space-y-2">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4 border-t border-[#F5EFF3]/[0.08] pt-4">
+          <div className="space-y-2">
             <div>
               <p className="text-xs font-semibold text-[#F5EFF3]">Produktbilder-Modus</p>
               <p className="text-[11px] text-[#A896A3] mt-0.5">
-                Lädt automatisch echte, artikelgenaue Produktfotos ohne sich wiederholende Platzhalter oder abstrakte Grafiken.
+                Steuert Produktfotos und lokale Studio-Aufnahmen.
               </p>
             </div>
             <div className="inline-flex flex-wrap rounded-lg bg-[#120F14] p-1 border border-[#F5EFF3]/10 gap-0.5">
               {(
                 [
-                  { key: 'real_only', label: 'Echte Produktfotos' },
                   { key: 'all', label: 'Echte + passende Studiofotos' },
+                  { key: 'real_only', label: 'Nur echte Produktfotos' },
                   { key: 'icons_only', label: 'Nur Symbole' },
                 ] as const
               ).map((opt) => {
-                const active = (preferences.photoMode ?? 'real_only') === opt.key;
+                const active = (preferences.photoMode ?? 'all') === opt.key;
                 return (
                   <button
                     key={opt.key}
@@ -1238,12 +1238,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
             </div>
           </div>
 
-          <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/[0.08] p-3.5 flex flex-col justify-between gap-2.5">
+          <div className="flex flex-col justify-between gap-2">
             <label className="flex items-start justify-between gap-3 cursor-pointer">
               <div>
                 <p className="text-xs font-semibold text-[#F5EFF3]">Mitlernende Vorlieben</p>
                 <p className="text-[11px] text-[#A896A3] mt-0.5">
-                  Merkt sich lokal, was du oft kochst, pausierst oder tauschst, und fragt gelegentlich ruhig nach, ob eine Vorliebe gespeichert werden soll.
+                  Merkt sich lokal, was du oft kochst, pausierst oder tauschst.
                 </p>
               </div>
               <input
@@ -1266,11 +1266,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
             )}
           </div>
 
-          <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/[0.08] p-3.5 space-y-2">
+          <div className="space-y-2 border-t border-[#F5EFF3]/[0.06] pt-3.5">
             <div>
               <p className="text-xs font-semibold text-[#F5EFF3]">Handy-Startansicht</p>
               <p className="text-[11px] text-[#A896A3] mt-0.5">
-                Startet die Smartphone-Ansicht automatisch auf deiner wichtigsten Seite — ohne ungefragt die Kamera zu öffnen.
+                Startet die Smartphone-Ansicht automatisch auf deiner wichtigsten Seite.
               </p>
             </div>
             <div className="inline-flex flex-wrap rounded-lg bg-[#120F14] p-1 border border-[#F5EFF3]/10 gap-0.5">
@@ -1300,13 +1300,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
             </div>
           </div>
 
-          <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/[0.08] p-3.5 space-y-2">
+          <div className="space-y-2 border-t border-[#F5EFF3]/[0.06] pt-3.5">
             <div>
               <label htmlFor="pref-default-store" className="text-xs font-semibold text-[#F5EFF3] block">
                 Standard-Markt für Schnell-Einkäufe
               </label>
               <p className="text-[11px] text-[#A896A3] mt-0.5">
-                Wird vorausgewählt, wenn du Zutaten aus Rezepten, Vorrat oder Startseite auf die Einkaufsliste setzt.
+                Vorausgewählt beim Übernehmen von Zutaten auf die Einkaufsliste.
               </p>
             </div>
             <select
@@ -1328,7 +1328,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
           </div>
         </div>
 
-        <details className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/[0.08] px-3.5 py-2.5">
+        <details className="border-t border-[#F5EFF3]/[0.08] pt-3.5">
           <summary className="text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer">
             Einzelne Felder pro Bereich anpassen
           </summary>
@@ -4251,12 +4251,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
               </p>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-              <label className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.08] p-3.5 flex items-start justify-between gap-3 cursor-pointer">
+            <div className="rounded-lg border border-[#F5EFF3]/[0.07] bg-[#161119]/60 divide-y divide-[#F5EFF3]/[0.07] text-xs">
+              <label className="px-3.5 py-3 flex items-start justify-between gap-3 cursor-pointer">
                 <div>
                   <p className="font-semibold text-[#F5EFF3]">Euro-Beträge auf Übersicht verbergen</p>
                   <p className="text-[11px] text-[#A896A3] mt-0.5">
-                    Maskiert Budget- und Ersparniszahlen auf der Startseite („••• €“), ideal bei geteilten Bildschirmen.
+                    Maskiert Budget- und Ersparniszahlen auf der Startseite („••• €“).
                   </p>
                 </div>
                 <input
@@ -4267,11 +4267,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
                 />
               </label>
 
-              <label className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.08] p-3.5 flex items-start justify-between gap-3 cursor-pointer">
+              <label className="px-3.5 py-3 flex items-start justify-between gap-3 cursor-pointer">
                 <div>
                   <p className="font-semibold text-[#F5EFF3]">Notizen im Ausgabenbuch ausblenden</p>
                   <p className="text-[11px] text-[#A896A3] mt-0.5">
-                    Zeigt nur Markt, Kategorie und Betrag, ohne persönliche Bemerkungen direkt einzublenden.
+                    Zeigt nur Markt, Kategorie und Betrag ohne persönliche Bemerkungen.
                   </p>
                 </div>
                 <input
@@ -4282,11 +4282,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
                 />
               </label>
 
-              <label className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.08] p-3.5 flex items-start justify-between gap-3 cursor-pointer">
+              <label className="px-3.5 py-3 flex items-start justify-between gap-3 cursor-pointer">
                 <div>
                   <p className="font-semibold text-[#F5EFF3]">Strikter Lokal-Modus (keine externen Bildabrufe)</p>
                   <p className="text-[11px] text-[#A896A3] mt-0.5">
-                    Nutzt ausschließlich lokale Studio-Fotos, eigene Uploads und lokale Katalogdaten ohne externe Bildsuchen.
+                    Nutzt ausschließlich lokale Studio-Fotos, eigene Uploads und lokale Katalogdaten.
                   </p>
                 </div>
                 <input
@@ -4302,9 +4302,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
                 />
               </label>
 
-              <div className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.08] p-3.5 space-y-2">
+              <div className="px-3.5 py-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-[#F5EFF3]">Standard-Bereich für neue Einträge</span>
+                  <span className="font-semibold text-[#F5EFF3]">Standard-Bereich</span>
                   <select
                     aria-label="Standard-Bereich"
                     value={privacy.defaultScope}
@@ -4332,15 +4332,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
                 </div>
               </div>
 
-              <label className="md:col-span-2 rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.08] p-3.5 flex items-start justify-between gap-3 cursor-pointer">
+              <label className="px-3.5 py-3 flex items-start justify-between gap-3 cursor-pointer">
                 <div className="space-y-1">
                   <p className="font-semibold text-[#F5EFF3]">
                     Gerätespeicher minimal halten (Server-First Thin Client)
                   </p>
                   <p className="text-[11px] text-[#A896A3]">
-                    Verlauf, Kassenbons, Angebots-Feeds, Chat &amp; Bildcaches verbleiben ausschließlich auf deinem
-                    Server bzw. Konto. Auf diesem Gerät liegt nur ein kompakter Offline-Kern (Vorrat, Einkaufsliste,
-                    aktueller Wochenplan).
+                    Verlauf, Bons, Feeds &amp; Bildcaches bleiben auf deinem Server; lokal liegt nur der Offline-Kern.
                   </p>
                   <div className="pt-1 flex flex-wrap items-center gap-3 text-[11px] text-[#CFC1CB] tabular-nums">
                     <span>
@@ -4355,7 +4353,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
                         e.preventDefault();
                         handleClearLocalDeviceCaches();
                       }}
-                      className="px-2.5 py-1 rounded-md border border-[#F5EFF3]/15 bg-[#241B28] hover:border-[#C94B82]/50 text-[#F5EFF3]"
+                      className="px-2.5 py-1 rounded-md border border-[#F5EFF3]/15 bg-[#241B28] hover:border-[#C94B82]/50 text-[#F5EFF3] cursor-pointer"
                     >
                       Geräte-Cache leeren
                     </button>

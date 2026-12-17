@@ -438,7 +438,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#F5EFF3]/10 pb-4">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-[#F5EFF3]">Küchenkalender &amp; Chargen</h1>
+          <h1 className="text-xl font-semibold tracking-tight text-[#F5EFF3]">Küchenkalender &amp; Vorkochen</h1>
           <p className="mt-1 text-xs text-[#A896A3] tabular-nums">
             {usage.totalUsed}/{usage.totalOwned} Dosen belegt ({usage.primaryVolumeMl} ml) · Gefrierfach{' '}
             <span className={freezerNearFull ? 'text-[#E66A6A]' : 'text-[#CFC1CB]'}>
@@ -953,12 +953,12 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
               ).filter((s) => !disabledSet.has(s.slotId));
 
               return (
-                <div className="space-y-2 rounded-lg border border-[#F5EFF3]/10 bg-[#161119] p-2.5">
+                <div className="space-y-2.5 border-t border-[#F5EFF3]/10 pt-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-semibold text-[#F5EFF3]">
                       Essenszeiten für diesen Tag
                     </span>
-                    <span className="text-[10px] text-[#A896A3]">
+                    <span className="text-[10px] text-[#A896A3] tabular-nums">
                       {configuredSlots.length - disabledSet.size}/{configuredSlots.length} aktiv
                     </span>
                   </div>
@@ -1000,11 +1000,11 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
                   )}
 
                   {visiblePlannedSlots.length > 0 && (
-                    <div className="space-y-1.5 pt-1 border-t border-[#F5EFF3]/8">
+                    <div className="divide-y divide-[#F5EFF3]/[0.07] border-t border-[#F5EFF3]/[0.08] pt-1">
                       {visiblePlannedSlots.map((slot) => (
                         <div
                           key={slot.id}
-                          className="flex items-start justify-between gap-2 rounded-md border border-[#F5EFF3]/8 bg-[#120F14] px-2.5 py-2"
+                          className="flex items-start justify-between gap-2 py-2"
                         >
                           <div className="flex items-start gap-2 min-w-0">
                             <MealSlotIconBadge iconKey={slot.iconKey} size="sm" />
@@ -1042,7 +1042,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
                                 }))
                               }
                               aria-label={`${slot.title} entfernen`}
-                              className="p-1 text-[#A896A3] hover:text-[#E66A6A] shrink-0"
+                              className="p-1 text-[#A896A3] hover:text-[#E66A6A] shrink-0 cursor-pointer"
                             >
                               <X className="h-3 w-3" />
                             </button>
@@ -1310,7 +1310,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
         <section className="rounded-xl border border-[#F5EFF3]/10 bg-[#1D1620] p-4">
           <div className="flex items-center justify-between gap-2 border-b border-[#F5EFF3]/10 pb-3">
             <div>
-              <h2 className="text-sm font-semibold text-[#F5EFF3]">Vorgekochte Chargen & Dosen</h2>
+              <h2 className="text-sm font-semibold text-[#F5EFF3]">Vorgekochte Gerichte &amp; Dosen</h2>
               <p className="mt-0.5 text-xs text-[#A896A3] tabular-nums">
                 Kühlschrank {usage.fridgeUsed}/{usage.fridgeMax} · Gefrierfach{' '}
                 <span className={freezerNearFull ? 'text-[#E66A6A]' : undefined}>
@@ -1325,12 +1325,12 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
               className="inline-flex items-center gap-1 rounded-lg border border-[#F5EFF3]/12 bg-[#161119] px-3 py-1.5 text-xs font-medium text-[#F5EFF3] hover:border-[#DE6B9C]/50"
             >
               <Plus className="h-3.5 w-3.5" />
-              Neue Charge
+              Vorkochen eintragen
             </button>
           </div>
 
           {showNewBatch && (
-            <form onSubmit={handleCreateBatch} className="mt-3 space-y-2.5 rounded-lg border border-[#F5EFF3]/10 bg-[#161119] p-3">
+            <form onSubmit={handleCreateBatch} className="mt-3 space-y-2.5 border-t border-[#F5EFF3]/10 pt-3">
               <div className="grid grid-cols-2 gap-2">
                 <input
                   type="text"

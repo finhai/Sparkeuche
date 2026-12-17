@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import {
   applyInventoryCleanup,
   applyPackagingTagToName,
+  buildBlankWeekMealPlan,
   buildPhotoCandidatesForQuery,
   calculateBudgetPacing,
   calculateShoppingCostSummary,
@@ -559,8 +560,16 @@ test('wipeHistoryKeepInventoryState clears all cooking/budget/plan history while
   assert.equal(wiped.calendarDays.length, 0);
   assert.equal(wiped.cookedComponents.length, 0);
   assert.equal(wiped.mealPlan.days.length, 7);
+  assert.equal(wiped.mealPlan.days[0]?.dateIso, REFERENCE_TODAY_ISO);
   assert.ok(wiped.mealPlan.days.every((d) => d.mealTitle === ''));
   assert.equal(wiped.historyResetVersion, 1);
+
+  const thursdayBlank = buildBlankWeekMealPlan('2026-12-17', 2);
+  assert.equal(thursdayBlank.days[0]?.dateIso, '2026-12-17');
+  assert.equal(thursdayBlank.days[0]?.day, 'Donnerstag');
+  assert.equal(thursdayBlank.days[6]?.dateIso, '2026-12-23');
+  assert.equal(thursdayBlank.days[6]?.day, 'Mittwoch');
+  assert.equal(thursdayBlank.days[0]?.servings, 2);
 });
 
 test('evaluateOfferExclusion filters pet food, respects word boundaries and skips plant-based meat substitutes', () => {

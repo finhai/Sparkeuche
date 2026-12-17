@@ -16,6 +16,8 @@ import {
   CheckCircle2,
   ChefHat,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ClipboardList,
   Clock,
   Copy,
@@ -177,6 +179,7 @@ import {
 import {
   addDaysIso,
   DEFAULT_MEAL_SLOTS,
+  formatPlanDateRangeLabel,
   previewIdentifyAppliance,
   resolveDayDisabledSlotIds,
   resolveDayScheduleType,
@@ -1053,7 +1056,11 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       : 'list'
   );
   const [cookSubTab, setCookSubTab] = useState<'guide' | 'recipes'>(() =>
-    initialSession.cookSubTab === 'recipes' ? 'recipes' : 'guide'
+    initialSession.cookSubTab === 'recipes' || initialSession.cookSubTab === 'guide'
+      ? initialSession.cookSubTab
+      : activePlanned
+        ? 'guide'
+        : 'recipes'
   );
   const [invViewMode, setInvViewMode] = useState<'quick' | 'full'>(() =>
     initialSession.invViewMode === 'full' ? 'full' : 'quick'
@@ -1153,6 +1160,13 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     setMobileInvLimit(MOBILE_INV_PAGE_SIZE);
   }, [deferredInvSearch, invFilter, invLocFilter, invCatFilter, invScopeFilter, invSort]);
   const [invFeedback, setInvFeedback] = useState('');
+  const [showMobileInvOptions, setShowMobileInvOptions] = useState(false);
+  const [showMobileInvFilters, setShowMobileInvFilters] = useState(false);
+  const [expandedInvRowId, setExpandedInvRowId] = useState<string | null>(null);
+  const [expandedOfferRowId, setExpandedOfferRowId] = useState<string | null>(null);
+  const [expandedRecipeExtrasId, setExpandedRecipeExtrasId] = useState<string | null>(null);
+  const [showMobileShopAddExtras, setShowMobileShopAddExtras] = useState(false);
+  const [showMobileOfferTools, setShowMobileOfferTools] = useState(false);
   const [invEnrichBusy, setInvEnrichBusy] = useState(false);
   const [showMobileAddInv, setShowMobileAddInv] = useState(false);
   const [addInvName, setAddInvName] = useState('');
@@ -1208,6 +1222,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   const [showMobileOfferReport, setShowMobileOfferReport] = useState(false);
   const [reloadingOfferId, setReloadingOfferId] = useState<string | null>(null);
   const [showPlannerBasketCompare, setShowPlannerBasketCompare] = useState(false);
+  const [showPlannerMoreActions, setShowPlannerMoreActions] = useState(false);
   const [showMobileWizard, setShowMobileWizard] = useState(false);
   const [mobileDismissedUrgentIds, setMobileDismissedUrgentIds] = useState<Record<string, boolean>>({});
   const [mobileDeselectedUrgentIds, setMobileDeselectedUrgentIds] = useState<Record<string, boolean>>({});
@@ -1233,6 +1248,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   const [mobileQuickIngName, setMobileQuickIngName] = useState('');
   const [mobileQuickIngAmt, setMobileQuickIngAmt] = useState('');
   const [mobileWeekFilter, setMobileWeekFilter] = useState<'all' | 'w1' | 'w2' | 'w3' | 'w4'>('all');
+  const [mobilePlannerSection, setMobilePlannerSection] = useState<'days' | 'shopping'>('days');
+  const [mobilePlannerViewMode, setMobilePlannerViewMode] = useState<'focus' | 'all'>('focus');
+  const [mobileSelectedDayIso, setMobileSelectedDayIso] = useState<string>('');
   const [mobileMarketsOpen, setMobileMarketsOpen] = useState(false);
   const [productPhotoModalOpen, setProductPhotoModalOpen] = useState(false);
   const [showFavoritesPanel, setShowFavoritesPanel] = useState(false);
@@ -1324,7 +1342,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   );
 
   const effectiveDisplay = display ?? preferences?.display ?? DEFAULT_DISPLAY_PREFERENCES;
-  const activePhotoMode: PhotoMode = preferences?.photoMode ?? 'real_only';
+  const activePhotoMode: PhotoMode = preferences?.photoMode ?? 'all';
   const externalPhotosBlocked = Boolean(
     preferences?.privacy?.localOnlyStrict || preferences?.privacy?.excludeExternalImageEnrichment
   );
@@ -1603,6 +1621,15 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     if (tab !== 'shopping' || shoppingSubTab !== 'planner' || !mealPlan) return [];
     return findUnscheduledUrgentPantryItems(inventory, mealPlan.days, mobileDismissedUrgentIds, 12);
   }, [tab, shoppingSubTab, inventory, mealPlan, mobileDismissedUrgentIds]);
+
+  const effectiveMobileSelectedDayIso = useMemo(() => {
+    const days = mealPlan?.days ?? [];
+    if (days.length === 0) return todayIso;
+    if (mobileSelectedDayIso && days.some((d) => d.dateIso === mobileSelectedDayIso)) {
+      return mobileSelectedDayIso;
+    }
+    return days.find((d) => d.dateIso === todayIso)?.dateIso ?? days[0].dateIso;
+  }, [mealPlan, mobileSelectedDayIso, todayIso]);
 
   const groupedOpenShopping = useMemo(() => {
     const groups = new Map<
@@ -2406,10 +2433,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                 aria-label="Verknüpfte Geräte öffnen"
                 className="min-h-[44px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5"
               >
-                <span
-                  className={`h-2 w-2 rounded-full ${syncConnected ? 'bg-[#6EC494]' : 'bg-[#7F6E7B]'}`}
-                />
-                <Link2 className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                <Link2 className={`w-3.5 h-3.5 ${syncConnected ? 'text-[#6EC494]' : 'text-[#DE6B9C]'}`} />
                 {linkedDeviceCount > 0 && (
                   <span className="tabular-nums text-[11px]">{linkedDeviceCount}</span>
                 )}
@@ -2467,7 +2491,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     setReconnecting(false);
                   }
                 }}
-                className="min-h-[36px] px-2.5 rounded-lg bg-[#241B28] border border-[#E4B45C]/45 text-[11px] font-semibold text-[#F5EFF3] shrink-0"
+                className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#E4B45C]/45 text-xs font-semibold text-[#F5EFF3] shrink-0"
               >
                 {reconnecting ? 'Prüfe …' : 'Verbinden'}
               </button>
@@ -2477,6 +2501,12 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
 
         {tab === 'camera' && (
           <section className="space-y-3" aria-label="Einhand-Kamera mit Kassenbon- und Kontrastmodus">
+            <div className="space-y-0.5">
+              <h1 className="font-serif text-2xl font-medium text-[#F5EFF3]">Scannen &amp; Bon erfassen</h1>
+              <p className="text-xs text-[#A896A3]">
+                Kassenbon, Vorratsartikel oder Prospekt wählen und abfotografieren.
+              </p>
+            </div>
             <div className="flex items-center justify-center gap-1.5 flex-wrap" role="group" aria-label="Scan-Typ wählen">
               {(
                 [
@@ -2493,7 +2523,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     setScanMode(opt.id);
                     if (opt.id === 'receipt') setContrastBoost(true);
                   }}
-                  className={`min-h-[36px] px-3 rounded-lg border text-xs font-medium transition-colors ${
+                  className={`min-h-[44px] px-3 rounded-lg border text-xs font-medium transition-colors ${
                     scanMode === opt.id
                       ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
                       : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
@@ -2512,14 +2542,14 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     void toggleShotContrast(selectedShot.id);
                   }
                 }}
-                className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                className={`min-h-[44px] px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
                   contrastBoost
                     ? 'bg-[#241B28] border-[#6EC494]/50 text-[#6EC494]'
                     : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#A896A3]'
                 }`}
               >
                 <Receipt className="w-3.5 h-3.5" />
-                Kontrast-Bon (Blau)
+                Kontrast erhöhen
               </button>
             </div>
 
@@ -2780,12 +2810,12 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5">
                     <FileText className="w-3.5 h-3.5 text-[#6EC494]" />
-                    Digitaler eBon / Text (0 % KI)
+                    Digitaler eBon / Text einfügen
                   </span>
                   <button
                     type="button"
                     onClick={() => setShowMobileEbonInput((v) => !v)}
-                    className="min-h-[34px] px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#CFC1CB]"
+                    className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#CFC1CB] shrink-0"
                   >
                     {showMobileEbonInput ? 'Schließen' : 'Text einfügen'}
                   </button>
@@ -2944,7 +2974,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     <button
                       type="button"
                       onClick={() => setInvViewMode((m) => (m === 'quick' ? 'full' : 'quick'))}
-                      className={`min-h-[40px] px-2.5 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors ${
+                      className={`min-h-[44px] px-2.5 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors ${
                         invViewMode === 'full'
                           ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
                           : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
@@ -2957,7 +2987,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     <button
                       type="button"
                       onClick={() => setShowMobileAddInv((v) => !v)}
-                      className="min-h-[40px] px-3 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1 whitespace-nowrap"
+                      className="min-h-[44px] px-3 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1 whitespace-nowrap"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       Artikel
@@ -2967,87 +2997,106 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               </div>
 
               {invViewMode === 'quick' && (
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <button
-                    type="button"
-                    onClick={() => setBarcodeOpen(true)}
-                    className="min-h-[38px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5"
-                  >
-                    <ScanBarcode className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                    <span>Barcode</span>
-                  </button>
-                  {onListCatalog && onUploadCatalogPhoto && onDeleteCatalogEntry && (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-1.5 flex-wrap">
                     <button
                       type="button"
-                      onClick={() => setCatalogModalOpen(true)}
-                      className="min-h-[38px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5"
+                      onClick={() => setBarcodeOpen(true)}
+                      className="min-h-[44px] px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5"
                     >
-                      <BookMarked className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                      <span>Katalog</span>
+                      <ScanBarcode className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                      <span>Barcode</span>
                     </button>
-                  )}
-                  {onEnrichInventoryImages && (
                     <button
                       type="button"
-                      disabled={invEnrichBusy}
-                      onClick={async () => {
-                        setInvEnrichBusy(true);
-                        try {
-                          const msg = await onEnrichInventoryImages({ forceRefresh: true });
-                          setInvFeedback(msg || 'Produktfotos neu geladen.');
-                        } finally {
-                          setInvEnrichBusy(false);
-                        }
-                      }}
-                      className="min-h-[38px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5 disabled:opacity-50"
-                    >
-                      {invEnrichBusy ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#DE6B9C]" />
-                      ) : (
-                        <ImageDown className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                      )}
-                      <span>{invEnrichBusy ? 'Lade …' : 'Bilder neu laden'}</span>
-                    </button>
-                  )}
-                  {onUpdateInventoryItems && (
-                    <button
-                      type="button"
-                      aria-pressed={invBulkMode}
-                      onClick={() => {
-                        setInvBulkMode((v) => !v);
-                        setInvSelectedIds({});
-                      }}
-                      className={`min-h-[38px] px-2.5 rounded-lg border text-xs font-medium ${
-                        invBulkMode
-                          ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                      aria-expanded={showMobileInvOptions}
+                      onClick={() => setShowMobileInvOptions((v) => !v)}
+                      className={`min-h-[44px] px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 ${
+                        showMobileInvOptions || invBulkMode
+                          ? 'bg-[#6D214F]/40 border-[#C94B82] text-[#F5EFF3]'
                           : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
                       }`}
                     >
-                      Auswahl
+                      <MoreHorizontal className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                      <span>Optionen</span>
                     </button>
-                  )}
-                  {onChangeDisplay && (
-                    <DisplayOptionsMenu
-                      section="inventory"
-                      display={effectiveDisplay}
-                      onChangeDisplay={onChangeDisplay}
-                    />
-                  )}
-                  {(onChangePhotoMode || onUpdatePreferences) && (
-                    <select
-                      aria-label="Foto-Modus im Vorrat"
-                      value={activePhotoMode}
-                      onChange={(e) => {
-                        const next = e.target.value as PhotoMode;
-                        if (onChangePhotoMode) onChangePhotoMode(next);
-                        else onUpdatePreferences?.({ photoMode: next });
-                      }}
-                      className="min-h-[38px] rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 px-2 text-xs text-[#CFC1CB]"
-                    >
-                      <option value="real_only">Echte Fotos</option>
-                      <option value="all">Echte + Studio</option>
-                      <option value="icons_only">Nur Symbole</option>
-                    </select>
+                  </div>
+                  {showMobileInvOptions && (
+                    <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-2.5 flex items-center gap-1.5 flex-wrap">
+                      {onListCatalog && onUploadCatalogPhoto && onDeleteCatalogEntry && (
+                        <button
+                          type="button"
+                          onClick={() => setCatalogModalOpen(true)}
+                          className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5"
+                        >
+                          <BookMarked className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                          <span>Katalog</span>
+                        </button>
+                      )}
+                      {onEnrichInventoryImages && (
+                        <button
+                          type="button"
+                          disabled={invEnrichBusy}
+                          onClick={async () => {
+                            setInvEnrichBusy(true);
+                            try {
+                              const msg = await onEnrichInventoryImages({ forceRefresh: true });
+                              setInvFeedback(msg || 'Produktfotos neu geladen.');
+                            } finally {
+                              setInvEnrichBusy(false);
+                            }
+                          }}
+                          className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          {invEnrichBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#DE6B9C]" />
+                          ) : (
+                            <ImageDown className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                          )}
+                          <span>{invEnrichBusy ? 'Lade …' : 'Bilder neu laden'}</span>
+                        </button>
+                      )}
+                      {onUpdateInventoryItems && (
+                        <button
+                          type="button"
+                          aria-pressed={invBulkMode}
+                          onClick={() => {
+                            setInvBulkMode((v) => !v);
+                            setInvSelectedIds({});
+                          }}
+                          className={`min-h-[44px] px-3 rounded-lg border text-xs font-medium ${
+                            invBulkMode
+                              ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                              : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                          }`}
+                        >
+                          Auswahl
+                        </button>
+                      )}
+                      {onChangeDisplay && (
+                        <DisplayOptionsMenu
+                          section="inventory"
+                          display={effectiveDisplay}
+                          onChangeDisplay={onChangeDisplay}
+                        />
+                      )}
+                      {(onChangePhotoMode || onUpdatePreferences) && (
+                        <select
+                          aria-label="Foto-Modus im Vorrat"
+                          value={activePhotoMode}
+                          onChange={(e) => {
+                            const next = e.target.value as PhotoMode;
+                            if (onChangePhotoMode) onChangePhotoMode(next);
+                            else onUpdatePreferences?.({ photoMode: next });
+                          }}
+                          className="min-h-[44px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#CFC1CB]"
+                        >
+                          <option value="all">Fotos + Studio</option>
+                          <option value="real_only">Nur echte Fotos</option>
+                          <option value="icons_only">Nur Symbole</option>
+                        </select>
+                      )}
+                    </div>
                   )}
                 </div>
               )}
@@ -3057,12 +3106,10 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               <div className="pt-1">{renderParitySection('inventory_full')}</div>
             ) : (
               <>
-                {(externalPhotosBlocked || activePhotoMode === 'icons_only') && (
+                {externalPhotosBlocked && activePhotoMode === 'real_only' && (
                   <div className="rounded-xl bg-[#1D1620] border border-[#E4B45C]/35 px-3 py-2.5 text-xs space-y-2">
                     <p className="text-[#CFC1CB] leading-relaxed">
-                      {activePhotoMode === 'icons_only'
-                        ? 'Aktuell werden nur Produkt-Symbole angezeigt.'
-                        : 'Externe Produktfoto-Suche ist im Lokal-Datenschutz pausiert — daher siehst du aktuell vor allem Kürzel.'}
+                      Externe Produktfoto-Suche ist im Lokal-Datenschutz pausiert — nutze lokale Studio-Fotos oder erlaube externe Fotos.
                     </p>
                     <div className="flex flex-wrap gap-1.5">
                       {externalPhotosBlocked && onEnableExternalPhotosAndEnrich && (
@@ -3083,7 +3130,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                           Externe Fotos aktivieren &amp; laden
                         </button>
                       )}
-                      {(onChangePhotoMode || onUpdatePreferences) && activePhotoMode !== 'all' && (
+                      {(onChangePhotoMode || onUpdatePreferences) && (
                         <button
                           type="button"
                           onClick={() => {
@@ -3348,82 +3395,96 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   </select>
                 </div>
 
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(
-                    [
-                      { id: 'all', label: 'Alle' },
-                      { id: 'urgent', label: 'Bald fällig' },
-                      { id: 'open', label: 'Angebrochen' },
-                    ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setInvFilter(opt.id)}
-                      className={`min-h-[36px] px-2 rounded-lg border text-xs font-medium text-center transition-colors ${
-                        invFilter === opt.id
-                          ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
-                          : 'bg-[#1D1620] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex items-center gap-2 flex-wrap">
-                  <div className="inline-flex items-center gap-1 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 p-0.5 text-[11px]">
+                <div className="flex items-center gap-1.5">
+                  <div className="flex-1 min-w-0 flex items-center gap-1.5">
                     {(
                       [
-                        { id: 'all', label: 'Alle Bereiche' },
-                        { id: 'household', label: 'Haushalt' },
-                        { id: 'private', label: 'Privat' },
+                        { id: 'all', label: 'Alle' },
+                        { id: 'urgent', label: 'Bald fällig' },
+                        { id: 'open', label: 'Angebrochen' },
                       ] as const
-                    ).map((sc) => (
+                    ).map((opt) => (
                       <button
-                        key={sc.id}
+                        key={opt.id}
                         type="button"
-                        onClick={() => setInvScopeFilter(sc.id)}
-                        className={`px-2 py-1 rounded-md font-medium whitespace-nowrap ${
-                          invScopeFilter === sc.id ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#A896A3]'
+                        onClick={() => setInvFilter(opt.id)}
+                        className={`${opt.id === 'all' ? 'px-3 shrink-0' : 'flex-1 px-2'} min-h-[44px] rounded-lg border text-xs font-medium text-center whitespace-nowrap transition-colors ${
+                          invFilter === opt.id
+                            ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                            : 'bg-[#1D1620] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
                         }`}
                       >
-                        {sc.label}
+                        {opt.label}
                       </button>
                     ))}
                   </div>
-                  <select
-                    value={invCatFilter}
-                    onChange={(e) => setInvCatFilter(e.target.value)}
-                    aria-label="Kategorie filtern"
-                    className="flex-1 min-w-[140px] min-h-[36px] rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 px-2.5 text-xs text-[#CFC1CB]"
+                  <button
+                    type="button"
+                    aria-expanded={showMobileInvFilters}
+                    onClick={() => setShowMobileInvFilters((v) => !v)}
+                    className={`min-h-[44px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 shrink-0 ${
+                      showMobileInvFilters || invCatFilter !== 'Alle' || invLocFilter !== 'Alle' || invScopeFilter !== 'all'
+                        ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
+                        : 'bg-[#1D1620] border-[#F5EFF3]/10 text-[#CFC1CB]'
+                    }`}
                   >
-                    <option value="Alle">Alle Kategorien</option>
-                    {INVENTORY_CATEGORIES.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
+                    <Filter className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                    <span>Filter</span>
+                  </button>
                 </div>
 
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {(['Alle', ...STORAGE_LOCATIONS] as const).map((loc) => (
-                    <button
-                      key={loc}
-                      type="button"
-                      onClick={() => setInvLocFilter(loc)}
-                      className={`min-h-[32px] px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 ${
-                        invLocFilter === loc
-                          ? 'bg-[#241B28] border-[#C94B82] text-[#F5EFF3]'
-                          : 'bg-[#161119] border-[#F5EFF3]/10 text-[#A896A3]'
-                      }`}
-                    >
-                      <MapPin className="w-3 h-3 text-[#DE6B9C] shrink-0" />
-                      <span>{loc}</span>
-                    </button>
-                  ))}
-                </div>
+                {showMobileInvFilters && (
+                  <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-2.5 space-y-2">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <select
+                        value={invCatFilter}
+                        onChange={(e) => setInvCatFilter(e.target.value)}
+                        aria-label="Kategorie filtern"
+                        className="min-h-[44px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 px-2.5 text-xs text-[#CFC1CB]"
+                      >
+                        <option value="Alle">Alle Kategorien</option>
+                        {INVENTORY_CATEGORIES.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={invLocFilter}
+                        onChange={(e) => setInvLocFilter(e.target.value)}
+                        aria-label="Lagerort filtern"
+                        className="min-h-[44px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 px-2.5 text-xs text-[#CFC1CB]"
+                      >
+                        <option value="Alle">Alle Lagerorte</option>
+                        {STORAGE_LOCATIONS.map((loc) => (
+                          <option key={loc} value={loc}>
+                            {loc}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1 rounded-lg bg-[#161119] border border-[#F5EFF3]/10 p-1 text-xs">
+                      {(
+                        [
+                          { id: 'all', label: 'Alle Bereiche' },
+                          { id: 'household', label: 'Haushalt' },
+                          { id: 'private', label: 'Privat' },
+                        ] as const
+                      ).map((sc) => (
+                        <button
+                          key={sc.id}
+                          type="button"
+                          onClick={() => setInvScopeFilter(sc.id)}
+                          className={`min-h-[38px] px-2 rounded-md font-medium whitespace-nowrap ${
+                            invScopeFilter === sc.id ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#A896A3]'
+                          }`}
+                        >
+                          {sc.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {invBulkMode && onUpdateInventoryItems && (
                   <div className="rounded-xl bg-[#241B28] border border-[#C94B82]/45 p-3 space-y-2 text-xs">
@@ -3550,10 +3611,6 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   </div>
                 )}
 
-                <p className="text-[11px] text-[#A896A3]">
-                  Antippen = bearbeiten · Links = −1 · Rechts = Anbruch
-                </p>
-
                 {invFeedback && (
                   <div
                     role="status"
@@ -3564,7 +3621,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       type="button"
                       onClick={() => setInvFeedback('')}
                       aria-label="Hinweis schließen"
-                      className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center"
+                      className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -3584,6 +3641,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       const rawExpiry = formatExpiryLabel(m.effectiveExpiry, todayIso);
                       const expiry = shelfStable ? { ...rawExpiry, tone: 'stock' as const } : rawExpiry;
                       const checked = Boolean(invSelectedIds[item.id]);
+                      const rowExpanded = expandedInvRowId === item.id;
                       return (
                         <li key={item.id}>
                           <SwipeRow
@@ -3596,7 +3654,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                 : undefined
                             }
                           >
-                            <div className="px-3.5 py-3 space-y-2.5">
+                            <div className="px-3.5 py-3 space-y-2">
                               <div className="flex items-start gap-2.5">
                                 {invBulkMode && (
                                   <input
@@ -3622,7 +3680,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                 <button
                                   type="button"
                                   onClick={() => setEditingInvId(item.id)}
-                                  className="flex-1 min-w-0 text-left space-y-0.5"
+                                  className="flex-1 min-w-0 min-h-[44px] text-left space-y-0.5"
                                 >
                                   <div className="flex items-start justify-between gap-2">
                                     <p className="text-sm font-medium text-[#F5EFF3] leading-snug line-clamp-2">
@@ -3671,8 +3729,70 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                 </button>
                               </div>
 
-                              <div className="flex items-center justify-between gap-1.5 pt-0.5">
-                                <div className="flex items-center gap-1.5 flex-wrap">
+                              <div className="flex items-center justify-end gap-1.5">
+                                {onUpdateInventoryItems && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleConsumeOneMobile(item)}
+                                      aria-label={`${item.name} 1 Einheit verbrauchen`}
+                                      title="−1 verbrauchen"
+                                      className="min-w-[44px] min-h-[44px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-[#DE6B9C] hover:border-[#C94B82]/50 inline-flex items-center justify-center"
+                                    >
+                                      <Minus className="w-4 h-4" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        onUpdateInventoryItems((prev) =>
+                                          prev.map((it) =>
+                                            it.id === item.id ? addSealedPacks(it, 1, todayIso) ?? it : it
+                                          )
+                                        );
+                                        setInvFeedback(`${item.name}: +1 Packung.`);
+                                      }}
+                                      aria-label={`${item.name} +1 hinzufügen`}
+                                      title="+1 Packung"
+                                      className="min-w-[44px] min-h-[44px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-[#6EC494] hover:border-[#6EC494]/50 inline-flex items-center justify-center"
+                                    >
+                                      <Plus className="w-4 h-4" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setQuickOpenInvId((prev) => (prev === item.id ? null : item.id))
+                                      }
+                                      aria-expanded={quickOpenInvId === item.id}
+                                      aria-label={`${item.name} öffnen oder Menge abziehen`}
+                                      title="Öffnen oder Menge abziehen"
+                                      className={`min-w-[44px] min-h-[44px] rounded-lg border inline-flex items-center justify-center ${
+                                        quickOpenInvId === item.id || (m.hasOpened && !shelfStable)
+                                          ? 'bg-[#241B28] border-[#E4B45C]/45 text-[#E4B45C]'
+                                          : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                                      }`}
+                                    >
+                                      <PackageOpen className="w-4 h-4" />
+                                    </button>
+                                  </>
+                                )}
+                                <button
+                                  type="button"
+                                  aria-expanded={rowExpanded}
+                                  aria-label={`Weitere Aktionen für ${item.name}`}
+                                  onClick={() =>
+                                    setExpandedInvRowId((prev) => (prev === item.id ? null : item.id))
+                                  }
+                                  className={`min-w-[44px] min-h-[44px] rounded-lg border inline-flex items-center justify-center ${
+                                    rowExpanded
+                                      ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
+                                      : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#A896A3] hover:text-[#F5EFF3]'
+                                  }`}
+                                >
+                                  <MoreHorizontal className="w-4 h-4" />
+                                </button>
+                              </div>
+                              {rowExpanded && (
+                                <div className="flex flex-wrap items-center gap-1.5 border-t border-[#F5EFF3]/[0.07] pt-2">
                                   {(onFetchPhotoCandidates || onUploadInventoryPhoto || onUpdateInventoryItems) && (
                                     <button
                                       type="button"
@@ -3690,7 +3810,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                         }
                                       }}
                                       aria-label={`Foto für ${item.name} ändern`}
-                                      className="min-h-[36px] px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-[11px] font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1"
+                                      className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5"
                                     >
                                       <Camera className="w-3.5 h-3.5 text-[#DE6B9C]" />
                                       <span>Foto</span>
@@ -3701,7 +3821,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                       type="button"
                                       onClick={() => setEditingInvId(item.id)}
                                       aria-label={`${item.name} bearbeiten`}
-                                      className="min-h-[36px] px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-[11px] font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1"
+                                      className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5"
                                     >
                                       <Pencil className="w-3.5 h-3.5" />
                                       <span>Details</span>
@@ -3753,14 +3873,14 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                         );
                                       }}
                                       aria-label={`${item.name} als Stammartikel merken`}
-                                      title="Als Favorit & regelmäßigen Bedarf merken"
-                                      className={`min-w-[38px] min-h-[36px] px-2 rounded-lg bg-[#241B28] border inline-flex items-center justify-center ${
+                                      className={`min-h-[44px] px-3 rounded-lg bg-[#241B28] border text-xs font-medium inline-flex items-center gap-1.5 ${
                                         stapleRuleByInvId.get(item.id)?.liked
                                           ? 'border-[#C94B82]/55 text-[#F092BA]'
                                           : 'border-[#F5EFF3]/10 text-[#CFC1CB] hover:border-[#C94B82]/50'
                                       }`}
                                     >
                                       <BookmarkPlus className="w-3.5 h-3.5" />
+                                      <span>Merken</span>
                                     </button>
                                   )}
                                   {onAddShoppingItem && (
@@ -3773,59 +3893,14 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                         setInvFeedback(`${item.name} auf die Einkaufsliste gesetzt.`);
                                       }}
                                       aria-label={`${item.name} auf Einkaufsliste setzen`}
-                                      className="min-w-[38px] min-h-[36px] px-2 rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-[#6EC494] hover:border-[#6EC494]/50 inline-flex items-center justify-center"
+                                      className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-xs font-medium text-[#6EC494] hover:border-[#6EC494]/50 inline-flex items-center gap-1.5"
                                     >
                                       <ShoppingCart className="w-3.5 h-3.5" />
+                                      <span>Auf Liste</span>
                                     </button>
                                   )}
                                 </div>
-
-                                {onUpdateInventoryItems && (
-                                  <div className="flex items-center gap-1 shrink-0">
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setQuickOpenInvId((prev) => (prev === item.id ? null : item.id))
-                                      }
-                                      aria-expanded={quickOpenInvId === item.id}
-                                      aria-label={`${item.name} öffnen oder Menge abziehen`}
-                                      title="Öffnen oder Menge abziehen"
-                                      className={`min-w-[38px] min-h-[36px] rounded-lg border inline-flex items-center justify-center ${
-                                        quickOpenInvId === item.id || (m.hasOpened && !shelfStable)
-                                          ? 'bg-[#241B28] border-[#E4B45C]/45 text-[#E4B45C]'
-                                          : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
-                                      }`}
-                                    >
-                                      <PackageOpen className="w-3.5 h-3.5" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        onUpdateInventoryItems((prev) =>
-                                          prev.map((it) =>
-                                            it.id === item.id ? addSealedPacks(it, 1, todayIso) ?? it : it
-                                          )
-                                        );
-                                        setInvFeedback(`${item.name}: +1 Packung.`);
-                                      }}
-                                      aria-label={`${item.name} +1 hinzufügen`}
-                                      title="+1 Packung"
-                                      className="min-w-[38px] min-h-[36px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-[#6EC494] hover:border-[#6EC494]/50 inline-flex items-center justify-center"
-                                    >
-                                      <Plus className="w-3.5 h-3.5" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleConsumeOneMobile(item)}
-                                      aria-label={`${item.name} 1 Einheit verbrauchen`}
-                                      title="−1 verbrauchen"
-                                      className="min-w-[38px] min-h-[36px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-[#DE6B9C] hover:border-[#C94B82]/50 inline-flex items-center justify-center"
-                                    >
-                                      <Minus className="w-3.5 h-3.5" />
-                                    </button>
-                                  </div>
-                                )}
-                              </div>
+                              )}
                               {quickOpenInvId === item.id && onUpdateInventoryItems && (
                                 <QuickOpenDeductBar
                                   item={item}
@@ -3879,7 +3954,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               <button
                 type="button"
                 onClick={() => setShoppingSubTab('list')}
-                className={`flex-1 min-h-[38px] px-2.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`flex-1 min-h-[44px] px-2.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
                   shoppingSubTab === 'list'
                     ? 'bg-[#6D214F] text-[#F5EFF3]'
                     : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
@@ -3890,7 +3965,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               <button
                 type="button"
                 onClick={() => setShoppingSubTab('offers')}
-                className={`flex-1 min-h-[38px] px-2.5 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                className={`flex-1 min-h-[44px] px-2.5 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
                   shoppingSubTab === 'offers'
                     ? 'bg-[#6D214F] text-[#F5EFF3]'
                     : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
@@ -3903,7 +3978,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                 <button
                   type="button"
                   onClick={() => setShoppingSubTab('planner')}
-                  className={`flex-1 min-h-[38px] px-2.5 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                  className={`flex-1 min-h-[44px] px-2.5 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
                     shoppingSubTab === 'planner'
                       ? 'bg-[#6D214F] text-[#F5EFF3]'
                       : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
@@ -3919,98 +3994,61 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               <AppErrorBoundary sectionTitle="Wochenplan">
               {mealPlan ? (
                 <div className="space-y-3">
-                  <div className="space-y-2">
-                    <div className="flex items-start justify-between gap-2 flex-wrap">
-                      <div className="min-w-0">
-                        <h1 className="font-serif text-2xl font-medium text-[#F5EFF3]">Wochenplan</h1>
-                        <p className="text-xs text-[#A896A3] tabular-nums">
-                          {mealPlan.days.length} Tage · Einkauf{' '}
-                          <span className="whitespace-nowrap text-[#6EC494] font-medium">
-                            {formatEur(mealPlan.estimatedTotalEur)}
-                          </span>
-                          {mealPlan.planBudgetEur ? ` / ${formatEur(mealPlan.planBudgetEur)}` : ''}
-                          {' · Vorrat 0 €'}
-                          {excludedRules.length > 0 ? ` · ${excludedRules.length} Ausschlüsse` : ''}
-                        </p>
+                  <div className="space-y-3">
+                    <div className="space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-[11px] font-medium text-[#DE6B9C] tabular-nums">
+                            {formatPlanDateRangeLabel(mealPlan.days, todayIso, { compact: true })} · {mealPlan.days.length} Tage
+                          </p>
+                          <h1 className="font-serif text-2xl font-medium text-[#F5EFF3]">Wochenplan</h1>
+                          <p className="text-xs text-[#A896A3] tabular-nums">
+                            Einkauf{' '}
+                            <span className="whitespace-nowrap text-[#6EC494] font-medium">
+                              {formatEur(mealPlan.estimatedTotalEur)}
+                            </span>
+                            {mealPlan.planBudgetEur ? ` / ${formatEur(mealPlan.planBudgetEur)}` : ''}
+                            {' · Vorrat gratis genutzt'}
+                            {excludedRules.length > 0 ? ` · ${excludedRules.length} Ausschlüsse` : ''}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setShowPlannerMoreActions((v) => !v)}
+                          aria-expanded={showPlannerMoreActions}
+                          aria-label="Weitere Plan-Aktionen"
+                          className={`min-w-[44px] min-h-[44px] px-2.5 rounded-xl border text-xs font-medium inline-flex items-center justify-center whitespace-nowrap shrink-0 ${
+                            showPlannerMoreActions
+                              ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
+                              : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                          }`}
+                        >
+                          <MoreHorizontal className="w-4 h-4" />
+                        </button>
                       </div>
-                      <div className="flex flex-wrap items-center gap-1.5 w-full max-w-full min-w-0">
-                        {shoppingCostSummary.byStore.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => setShowPlannerBasketCompare((v) => !v)}
-                            aria-expanded={showPlannerBasketCompare}
-                            className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 ${
-                              showPlannerBasketCompare
-                                ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
-                                : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
-                            }`}
-                          >
-                            <ArrowRightLeft className="w-3.5 h-3.5 text-[#6EC494]" />
-                            Korbvergleich
-                          </button>
-                        )}
-                        {renderParitySection && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setTab('more');
-                              setActiveMoreSection('planner');
-                            }}
-                            className="min-h-[36px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3]"
-                          >
-                            Vollansicht
-                          </button>
-                        )}
+                      <div className="flex items-center gap-1.5 w-full max-w-full min-w-0">
                         {onApplyGuidedPlan && preferences && (
                           <button
                             type="button"
                             onClick={() => setShowMobileWizard((v) => !v)}
-                            className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 ${
+                            className={`flex-1 min-h-[44px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
                               showMobileWizard
                                 ? 'bg-[#C94B82] border-[#C94B82] text-[#F5EFF3]'
                                 : 'bg-[#6D214F] border-[#C94B82]/60 text-[#F5EFF3]'
                             }`}
                           >
-                            <Sparkles className="w-3.5 h-3.5" />
+                            <Sparkles className="w-3.5 h-3.5 shrink-0" />
                             Plan-Assistent
-                          </button>
-                        )}
-                        {onSyncPlanToCalendar && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onSyncPlanToCalendar();
-                              setFeedback({ tone: 'ok', text: 'Plan in den Küchenkalender eingetragen.' });
-                            }}
-                            className="min-h-[36px] px-2.5 rounded-lg bg-[#1D1620] border border-[#6EC494]/40 text-xs font-medium text-[#6EC494] inline-flex items-center gap-1.5"
-                          >
-                            <CalendarCheck2 className="w-3.5 h-3.5" />
-                            In Kalender
                           </button>
                         )}
                         {onReplanWeek && (
                           <button
                             type="button"
                             onClick={() => onReplanWeek()}
-                            className="min-h-[36px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 text-xs font-medium text-[#CFC1CB] inline-flex items-center gap-1.5"
+                            className="min-h-[44px] px-3 rounded-xl bg-[#1D1620] border border-[#F5EFF3]/12 text-xs font-medium text-[#CFC1CB] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
                           >
                             <RefreshCw className="w-3.5 h-3.5 text-[#DE6B9C]" />
                             Neu
-                          </button>
-                        )}
-                        {(onUpdateFavoriteDishes || onGeneratePlanFromFavorites) && (
-                          <button
-                            type="button"
-                            onClick={() => setShowFavoritesPanel((v) => !v)}
-                            aria-expanded={showFavoritesPanel}
-                            className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 ${
-                              showFavoritesPanel
-                                ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
-                                : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
-                            }`}
-                          >
-                            <Heart className="w-3.5 h-3.5 text-[#F092BA]" />
-                            Meine Gerichte ({preferences?.favoriteDishes?.length ?? 0})
                           </button>
                         )}
                         {onReconcilePlannedShoppingList && (
@@ -4023,13 +4061,78 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                 text: 'Einkaufsliste mit deinen offenen & geänderten Tagen abgeglichen.',
                               });
                             }}
-                            className="min-h-[36px] px-2.5 rounded-lg bg-[#1D1620] border border-[#6EC494]/45 text-xs font-medium text-[#6EC494] inline-flex items-center gap-1.5"
+                            className="min-h-[44px] px-3 rounded-xl bg-[#1D1620] border border-[#6EC494]/45 text-xs font-medium text-[#6EC494] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
                           >
                             <ShoppingCart className="w-3.5 h-3.5" />
-                            Liste abgleichen
+                            Abgleichen
                           </button>
                         )}
                       </div>
+                      {showPlannerMoreActions && (
+                        <div className="flex flex-wrap items-center gap-1.5 w-full rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 p-2">
+                          {shoppingCostSummary.byStore.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowPlannerBasketCompare((v) => {
+                                  const next = !v;
+                                  if (next) setMobilePlannerSection('shopping');
+                                  return next;
+                                });
+                              }}
+                              aria-expanded={showPlannerBasketCompare}
+                              className={`min-h-[40px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap ${
+                                showPlannerBasketCompare
+                                  ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
+                                  : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                              }`}
+                            >
+                              <ArrowRightLeft className="w-3.5 h-3.5 text-[#6EC494]" />
+                              Korbvergleich
+                            </button>
+                          )}
+                          {onSyncPlanToCalendar && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onSyncPlanToCalendar();
+                                setFeedback({ tone: 'ok', text: 'Plan in den Küchenkalender eingetragen.' });
+                              }}
+                              className="min-h-[40px] px-2.5 rounded-lg bg-[#241B28] border border-[#6EC494]/40 text-xs font-medium text-[#6EC494] inline-flex items-center gap-1.5 whitespace-nowrap"
+                            >
+                              <CalendarCheck2 className="w-3.5 h-3.5" />
+                              In Kalender
+                            </button>
+                          )}
+                          {(onUpdateFavoriteDishes || onGeneratePlanFromFavorites) && (
+                            <button
+                              type="button"
+                              onClick={() => setShowFavoritesPanel((v) => !v)}
+                              aria-expanded={showFavoritesPanel}
+                              className={`min-h-[40px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap ${
+                                showFavoritesPanel
+                                  ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                                  : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                              }`}
+                            >
+                              <Heart className="w-3.5 h-3.5 text-[#F092BA]" />
+                              Meine Gerichte ({preferences?.favoriteDishes?.length ?? 0})
+                            </button>
+                          )}
+                          {renderParitySection && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTab('more');
+                                setActiveMoreSection('planner');
+                              }}
+                              className="min-h-[40px] px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] whitespace-nowrap"
+                            >
+                              Vollansicht
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     {showFavoritesPanel && (
@@ -4547,6 +4650,59 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
 
                       return (
                         <div className="space-y-3">
+                          <div
+                            role="tablist"
+                            aria-label="Wochenplan Bereich"
+                            className="grid grid-cols-2 gap-1 rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 p-1 tabular-nums"
+                          >
+                            <button
+                              type="button"
+                              role="tab"
+                              aria-selected={mobilePlannerSection === 'days'}
+                              onClick={() => setMobilePlannerSection('days')}
+                              className={`min-h-[44px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+                                mobilePlannerSection === 'days'
+                                  ? 'bg-[#6D214F] text-[#F5EFF3]'
+                                  : 'text-[#CFC1CB]'
+                              }`}
+                            >
+                              <span>Tagesplan ({mealPlan.days.length} T.)</span>
+                            </button>
+                            <button
+                              type="button"
+                              role="tab"
+                              aria-selected={mobilePlannerSection === 'shopping'}
+                              onClick={() => setMobilePlannerSection('shopping')}
+                              className={`min-h-[44px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+                                mobilePlannerSection === 'shopping'
+                                  ? 'bg-[#6D214F] text-[#F5EFF3]'
+                                  : 'text-[#CFC1CB]'
+                              }`}
+                            >
+                              <span>Einkauf &amp; Wache ({plannedItems.length})</span>
+                            </button>
+                          </div>
+
+                          {mobilePlannerSection === 'days' && pendingCounts.pendingNewCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setMobilePlannerSection('shopping')}
+                              className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 flex items-center justify-between gap-2 text-xs text-left"
+                            >
+                              <span className="text-[#CFC1CB] tabular-nums">
+                                <strong className="text-[#DE6B9C] font-semibold">
+                                  {pendingCounts.pendingNewCount} geplante Zutaten
+                                </strong>{' '}
+                                noch nicht auf der Liste ({formatEur(mealPlan.estimatedTotalEur)})
+                              </span>
+                              <span className="text-[#6EC494] font-semibold whitespace-nowrap shrink-0">
+                                Einkauf prüfen →
+                              </span>
+                            </button>
+                          )}
+
+                          {mobilePlannerSection === 'shopping' && (
+                            <div className="space-y-3">
                           {(shoppingTrips.length > 0 || (plannedItems.length > 0 && onUpdateShoppingSchedule)) && (
                             <div className="rounded-xl bg-[#1D1620] border border-[#90C2F0]/25 p-3 space-y-2.5 text-xs">
                               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -4664,7 +4820,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                             {trip.freshnessWarning}
                                           </p>
                                         )}
-                                        {onUpdateShoppingSchedule && (
+                                        {onUpdateShoppingSchedule && activeSchedule.mode === 'custom_days' && (
                                           <label className="flex items-center gap-1.5 text-[10px] text-[#A896A3] pt-0.5">
                                             <span>Datum:</span>
                                             <input
@@ -4682,6 +4838,11 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                     );
                                   })}
                                 </div>
+                              )}
+                              {onUpdateShoppingSchedule && activeSchedule.mode !== 'custom_days' && shoppingTrips.length > 0 && (
+                                <p className="text-[10px] text-[#A896A3]">
+                                  Tipp: Auf „Eigene“ tippen, um Einkaufsdaten manuell zu verschieben.
+                                </p>
                               )}
                             </div>
                           )}
@@ -5291,11 +5452,13 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                             </div>
                           )}
                         </div>
+                            </div>
+                          )}
                         </div>
                       );
                     })()}
 
-                    {(stapleRules.length > 0 || onUpsertStapleRule) && preferences && (() => {
+                    {mobilePlannerSection === 'shopping' && (stapleRules.length > 0 || onUpsertStapleRule) && preferences && (() => {
                       const offerStaples = mobileStapleAdvisories.filter((a) => a.status === 'buy_offer_now');
                       const waitingStaples = mobileStapleAdvisories.filter((a) => a.status === 'waiting_for_offer');
                       const quickHouseholdTpls = MODULAR_NECESSITY_MODULES.flatMap((m) => [...m.items]).filter(
@@ -5494,7 +5657,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       );
                     })()}
 
-                    {showPlannerBasketCompare && (
+                    {mobilePlannerSection === 'shopping' && showPlannerBasketCompare && (
                       <div className="rounded-xl bg-[#1D1620] border border-[#6EC494]/35 p-3 space-y-2.5 text-xs">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-semibold text-[#F5EFF3]">Warenkorb-Vergleich nach Markt</span>
@@ -5566,7 +5729,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     )}
                   </div>
 
-                  {mealPlan.days.length > 0 && (() => {
+                  {mobilePlannerSection === 'days' && mealPlan.days.length > 0 && (() => {
                     const isMobMultiWeek = mealPlan.days.length > 7;
                     const effMobWeek: 'all' | 'w1' | 'w2' | 'w3' | 'w4' = isMobMultiWeek ? mobileWeekFilter : 'all';
                     const sumWeek = (start: number, end: number) =>
@@ -5592,8 +5755,20 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         return origIdx >= 21;
                       });
 
+                    const activeDayIso = visibleDays.some(({ d }) => d.dateIso === effectiveMobileSelectedDayIso)
+                      ? effectiveMobileSelectedDayIso
+                      : visibleDays[0]?.d.dateIso ?? effectiveMobileSelectedDayIso;
+                    const activeFocusIdx = Math.max(
+                      0,
+                      visibleDays.findIndex(({ d }) => d.dateIso === activeDayIso)
+                    );
+                    const displayedDays =
+                      mobilePlannerViewMode === 'focus'
+                        ? visibleDays.filter(({ d }) => d.dateIso === activeDayIso)
+                        : visibleDays;
+
                     return (
-                      <div className="space-y-2.5">
+                      <div className="space-y-3">
                         {isMobMultiWeek && (
                           <div className="flex items-center gap-1 rounded-xl bg-[#161119] border border-[#F5EFF3]/10 p-1 text-[11px] tabular-nums overflow-x-auto">
                             {weekTabs.map(([k, lbl, cost]) => (
@@ -5601,7 +5776,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                 key={k}
                                 type="button"
                                 onClick={() => setMobileWeekFilter(k)}
-                                className={`min-h-[34px] px-2.5 rounded-lg font-medium whitespace-nowrap ${
+                                className={`min-h-[38px] px-2.5 rounded-lg font-medium whitespace-nowrap ${
                                   effMobWeek === k
                                     ? 'bg-[#6D214F] text-[#F5EFF3]'
                                     : 'text-[#CFC1CB]'
@@ -5613,24 +5788,97 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                           </div>
                         )}
 
-                        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 max-w-full min-w-0">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="inline-flex rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 p-0.5 text-xs">
+                            <button
+                              type="button"
+                              onClick={() => setMobilePlannerViewMode('focus')}
+                              className={`min-h-[38px] px-3 rounded-lg font-medium whitespace-nowrap transition-colors ${
+                                mobilePlannerViewMode === 'focus'
+                                  ? 'bg-[#6D214F] text-[#F5EFF3]'
+                                  : 'text-[#CFC1CB]'
+                              }`}
+                            >
+                              Einzelner Tag
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setMobilePlannerViewMode('all')}
+                              className={`min-h-[38px] px-3 rounded-lg font-medium whitespace-nowrap transition-colors ${
+                                mobilePlannerViewMode === 'all'
+                                  ? 'bg-[#6D214F] text-[#F5EFF3]'
+                                  : 'text-[#CFC1CB]'
+                              }`}
+                            >
+                              Alle ({visibleDays.length})
+                            </button>
+                          </div>
+
+                          {mobilePlannerViewMode === 'focus' && visibleDays.length > 1 && (
+                            <div className="inline-flex items-center gap-1 rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 p-0.5 tabular-nums">
+                              <button
+                                type="button"
+                                aria-label="Vorheriger Tag"
+                                disabled={activeFocusIdx <= 0}
+                                onClick={() => {
+                                  const prev = visibleDays[activeFocusIdx - 1];
+                                  if (prev) setMobileSelectedDayIso(prev.d.dateIso);
+                                }}
+                                className="min-w-[38px] min-h-[38px] rounded-lg inline-flex items-center justify-center text-[#CFC1CB] disabled:opacity-35"
+                              >
+                                <ChevronLeft className="w-4 h-4" />
+                              </button>
+                              <span className="px-1.5 text-xs font-medium text-[#F5EFF3] whitespace-nowrap">
+                                Tag {activeFocusIdx + 1}/{visibleDays.length}
+                              </span>
+                              <button
+                                type="button"
+                                aria-label="Nächster Tag"
+                                disabled={activeFocusIdx >= visibleDays.length - 1}
+                                onClick={() => {
+                                  const next = visibleDays[activeFocusIdx + 1];
+                                  if (next) setMobileSelectedDayIso(next.d.dateIso);
+                                }}
+                                className="min-w-[38px] min-h-[38px] rounded-lg inline-flex items-center justify-center text-[#CFC1CB] disabled:opacity-35"
+                              >
+                                <ChevronRight className="w-4 h-4" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 overflow-x-auto snap-x snap-mandatory pb-1 max-w-full min-w-0">
                           {visibleDays.map(({ d, origIdx }) => {
                             const hasTripOnDay = (mealPlan.shoppingTrips ?? []).some((t) => t.dateIso === d.dateIso);
+                            const isToday = d.dateIso === todayIso;
+                            const isActive = d.dateIso === activeDayIso;
                             return (
                               <button
                                 key={`mob-jump-${d.dateIso}-${origIdx}`}
                                 type="button"
+                                aria-pressed={isActive}
                                 onClick={() => {
-                                  const el = document.getElementById(`mob-plan-day-${d.dateIso}`);
-                                  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                  setMobileSelectedDayIso(d.dateIso);
+                                  if (mobilePlannerViewMode === 'all') {
+                                    const el = document.getElementById(`mob-plan-day-${d.dateIso}`);
+                                    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                  }
                                 }}
-                                className="min-h-[40px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 text-left shrink-0 tabular-nums"
+                                className={`min-w-[82px] min-h-[56px] snap-start px-2.5 py-2 rounded-xl border text-left shrink-0 tabular-nums transition-colors ${
+                                  isActive
+                                    ? 'bg-[#6D214F]/40 border-[#C94B82]'
+                                    : 'bg-[#18121B] border-[#F5EFF3]/10'
+                                }`}
                               >
-                                <span className="flex items-center gap-1.5 text-[10px] font-semibold text-[#F5EFF3] whitespace-nowrap">
-                                  <span>{d.day.slice(0, 2)} {d.dateIso.slice(8, 10)}.{d.dateIso.slice(5, 7)}.</span>
-                                  {hasTripOnDay && <span className="text-[#DE6B9C] font-medium">· Einkauf</span>}
+                                <span className="flex items-center justify-between gap-1 text-[11px] font-semibold whitespace-nowrap">
+                                  <span className={isToday ? 'text-[#DE6B9C]' : 'text-[#F5EFF3]'}>
+                                    {isToday ? 'Heute' : d.day.slice(0, 2)} {d.dateIso.slice(8, 10)}.{d.dateIso.slice(5, 7)}.
+                                  </span>
+                                  {hasTripOnDay && (
+                                    <ShoppingCart className="w-3 h-3 text-[#90C2F0] shrink-0" />
+                                  )}
                                 </span>
-                                <span className="block text-[10px] text-[#6EC494] whitespace-nowrap">
+                                <span className="block text-[11px] text-[#6EC494] mt-0.5 whitespace-nowrap">
                                   {d.estimatedCostEur > 0 ? formatEur(d.estimatedCostEur) : '0 €'}
                                 </span>
                               </button>
@@ -5638,8 +5886,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                           })}
                         </div>
 
-                        <div className="space-y-2.5">
-                          {visibleDays.map(({ d, origIdx }) => {
+                        <div className="space-y-3">
+                          {displayedDays.map(({ d, origIdx }) => {
                             const calEntry = calendarDays?.find((c) => c.dateIso === d.dateIso);
                             const disabledSlotIds = resolveDayDisabledSlotIds(
                               d.dateIso,
@@ -5683,18 +5931,23 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                 defaultServings
                             );
                             const hasCustomServings = effectiveServings !== defaultServings;
+                            const isTodayDay = d.dateIso === todayIso;
 
                             return (
                               <article
                                 key={`${d.dateIso}-${origIdx}`}
                                 id={`mob-plan-day-${d.dateIso}`}
-                                className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3.5 space-y-2.5"
+                                className={`rounded-xl bg-[#1D1620] border overflow-hidden ${
+                                  isTodayDay ? 'border-[#C94B82]/45' : 'border-[#F5EFF3]/10'
+                                }`}
                               >
-                                <div className="flex items-start justify-between gap-2">
+                                <div className="bg-[#18121B] border-b border-[#F5EFF3]/[0.08] px-3.5 py-3 flex items-start justify-between gap-2">
                                   <div className="min-w-0">
                                     <div className="flex flex-wrap items-center gap-1.5">
-                                      <p className="text-[11px] font-medium text-[#DE6B9C] uppercase tracking-wide">
-                                        {d.day} · {d.dateIso.slice(8, 10)}.{d.dateIso.slice(5, 7)}. · {d.prepTime || '—'}
+                                      <p className="text-[11px] font-semibold text-[#DE6B9C] uppercase tracking-wide tabular-nums">
+                                        {d.day}, {d.dateIso.slice(8, 10)}.{d.dateIso.slice(5, 7)}.
+                                        {isTodayDay ? ' · Heute' : ''}
+                                        {d.prepTime ? ` · ${d.prepTime}` : ''}
                                       </p>
                                       {isMobMultiWeek && (
                                         <span className="text-[10px] text-[#A896A3]">
@@ -5702,7 +5955,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                         </span>
                                       )}
                                     </div>
-                                    <h2 className="text-sm font-semibold text-[#F5EFF3]">
+                                    <h2 className="text-base font-semibold text-[#F5EFF3] leading-snug mt-0.5">
                                       {d.mealTitle || d.note || 'Keine Mahlzeiten geplant'}
                                     </h2>
                                   </div>
@@ -5716,8 +5969,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                   </div>
                                 </div>
 
+                                <div className="px-3.5 py-3 space-y-3">
                                 {(onUpdateDaySchedule || onUpdateDayServings || onCopyDayOrSlot) && (
-                                  <div className="flex flex-wrap items-center gap-1.5">
+                                  <div className="flex flex-wrap items-center gap-2">
                                     {onUpdateDaySchedule && (
                                       <select
                                         aria-label={`Tagesrhythmus für ${d.day}`}
@@ -5729,7 +5983,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                             true
                                           )
                                         }
-                                        className={`h-8 rounded-lg border px-2 text-[11px] font-medium ${
+                                        className={`h-9 rounded-lg border px-2 text-xs font-medium ${
                                           isNoCookDay
                                             ? 'bg-[#2A1922] border-amber-400/40 text-amber-200'
                                             : 'bg-[#161119] border-[#F5EFF3]/12 text-[#CFC1CB]'
@@ -5751,7 +6005,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                             ? `Abweichend vom Standard (${defaultServings} P.)`
                                             : `Standard (${defaultServings} P.)`
                                         }
-                                        className={`inline-flex items-center rounded-lg border h-8 ${
+                                        className={`inline-flex items-center rounded-lg border h-9 ${
                                           hasCustomServings
                                             ? 'bg-[#2A1922] border-[#C94B82]/45'
                                             : 'bg-[#161119] border-[#F5EFF3]/12'
@@ -5763,11 +6017,11 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                           onClick={() =>
                                             onUpdateDayServings(origIdx, Math.max(1, effectiveServings - 1))
                                           }
-                                          className="h-full px-2 text-[#CFC1CB]"
+                                          className="h-full px-2.5 text-[#CFC1CB]"
                                         >
-                                          <Minus className="w-3 h-3" />
+                                          <Minus className="w-3.5 h-3.5" />
                                         </button>
-                                        <span className="px-1.5 text-[11px] font-medium text-[#F5EFF3] tabular-nums whitespace-nowrap">
+                                        <span className="px-1.5 text-xs font-medium text-[#F5EFF3] tabular-nums whitespace-nowrap">
                                           {effectiveServings} P.
                                         </span>
                                         <button
@@ -5776,9 +6030,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                           onClick={() =>
                                             onUpdateDayServings(origIdx, Math.min(12, effectiveServings + 1))
                                           }
-                                          className="h-full px-2 text-[#CFC1CB]"
+                                          className="h-full px-2.5 text-[#CFC1CB]"
                                         >
-                                          <Plus className="w-3 h-3" />
+                                          <Plus className="w-3.5 h-3.5" />
                                         </button>
                                       </div>
                                     )}
@@ -5792,9 +6046,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                               : { dayIndex: origIdx, label: d.day }
                                           )
                                         }
-                                        className="h-8 px-2.5 rounded-lg bg-[#161119] border border-[#F5EFF3]/12 text-[11px] text-[#CFC1CB] inline-flex items-center gap-1 whitespace-nowrap"
+                                        className="h-9 px-2.5 rounded-lg bg-[#161119] border border-[#F5EFF3]/12 text-xs text-[#CFC1CB] inline-flex items-center gap-1 whitespace-nowrap"
                                       >
-                                        <Copy className="w-3 h-3" />
+                                        <Copy className="w-3.5 h-3.5" />
                                         Kopieren
                                       </button>
                                     )}
@@ -5900,7 +6154,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                 )}
 
                                 {d.slots && d.slots.length > 0 ? (
-                                    <div className="space-y-1.5">
+                                    <div className="rounded-lg bg-[#18121B]/65 border border-[#F5EFF3]/[0.08] divide-y divide-[#F5EFF3]/[0.08]">
                                       {d.slots.map((slot) => {
                                         const slotDetails = slot.ingredientDetails ?? [];
                                         const necessaryDetails = slotDetails.filter((det) => det.necessary);
@@ -6037,16 +6291,16 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                 setSwapSource(null);
                                               }
                                             }}
-                                            className={`rounded-lg border p-2.5 space-y-1.5 transition-colors ${
+                                            className={`p-3 space-y-2 transition-colors ${
                                               isSwapSelected
-                                                ? 'bg-[#6D214F]/35 border-[#F092BA] ring-1 ring-[#F092BA]/60'
+                                                ? 'bg-[#6D214F]/30'
                                                 : canAcceptSwap
-                                                  ? 'bg-[#241B28] border-[#6EC494]/65 cursor-pointer'
+                                                  ? 'bg-[#241B28]/65 cursor-pointer'
                                                   : isEaten
-                                                    ? 'bg-[#1A2521] border-[#6EC494]/35'
+                                                    ? 'bg-[#1A2521]/55'
                                                     : isSkipped || isAteOther
-                                                      ? 'bg-[#1D1720] border-[#F5EFF3]/10 opacity-80'
-                                                      : 'bg-[#241B28] border-[#F5EFF3]/10'
+                                                      ? 'opacity-75'
+                                                      : ''
                                             }`}
                                           >
                                             <div className="flex items-start justify-between gap-2">
@@ -6131,7 +6385,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                             )}
 
                                             {onSetSlotConsumptionStatus && (
-                                              <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                                                 <button
                                                   type="button"
                                                   onClick={() =>
@@ -6142,13 +6396,13 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                       { deductPantry: true }
                                                     )
                                                   }
-                                                  className={`min-h-[28px] px-2 rounded-md border text-[10px] font-medium inline-flex items-center gap-1 ${
+                                                  className={`min-h-[34px] px-2.5 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 ${
                                                     isEaten
                                                       ? 'bg-[#6EC494]/20 border-[#6EC494] text-[#6EC494]'
                                                       : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
                                                   }`}
                                                 >
-                                                  <CheckCircle2 className="w-3 h-3" />
+                                                  <CheckCircle2 className="w-3.5 h-3.5" />
                                                   {isEaten ? 'Gegessen ✓' : 'Gegessen'}
                                                 </button>
                                                 <button
@@ -6160,13 +6414,13 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                       isSkipped ? 'planned' : 'skipped'
                                                     )
                                                   }
-                                                  className={`min-h-[28px] px-2 rounded-md border text-[10px] font-medium inline-flex items-center gap-1 ${
+                                                  className={`min-h-[34px] px-2.5 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 ${
                                                     isSkipped
                                                       ? 'bg-[#E4B45C]/20 border-[#E4B45C] text-[#E4B45C]'
                                                       : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
                                                   }`}
                                                 >
-                                                  <SkipForward className="w-3 h-3" />
+                                                  <SkipForward className="w-3.5 h-3.5" />
                                                   Entfallen
                                                 </button>
                                                 <button
@@ -6179,7 +6433,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                       setAteOtherDraft(slot.actualEatenTitle || '');
                                                     }
                                                   }}
-                                                  className={`min-h-[28px] px-2 rounded-md border text-[10px] font-medium ${
+                                                  className={`min-h-[34px] px-2.5 rounded-md border text-[11px] font-medium ${
                                                     isAteOther
                                                       ? 'bg-[#7DD3FC]/20 border-[#7DD3FC] text-[#7DD3FC]'
                                                       : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
@@ -6314,7 +6568,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                 )}
 
                                                 {slotIngOpen && slotDetails.length > 0 && (
-                                                  <div className="rounded-md bg-[#161119] border border-[#F5EFF3]/[0.07] divide-y divide-[#F5EFF3]/[0.06] text-[10px] tabular-nums">
+                                                  <div className="border-t border-[#F5EFF3]/[0.07] divide-y divide-[#F5EFF3]/[0.06] pt-1 text-[11px] tabular-nums">
                                                     {slotDetails.map((det, detIdx) => {
                                                       const isBuyIng = det.alreadyInWeekShopping || det.status === 'fehlt';
                                                       const matchedPlanBuy = isBuyIng
@@ -6368,15 +6622,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                           ? '✓ Vom Plan auf Liste'
                                                           : '✓ Schon auf Liste'
                                                         : det.alreadyInWeekShopping
-                                                          ? det.substituteNote
-                                                            ? buyDayLabel && det.substituteNote.includes('Aus Wocheneinkauf')
-                                                              ? det.substituteNote.replace('Aus Wocheneinkauf', `Aus Einkauf ${buyDayLabel}`)
-                                                              : buyDayLabel
-                                                                ? `${det.substituteNote} · ${buyDayLabel}`
-                                                                : det.substituteNote
-                                                            : buyDayLabel
-                                                              ? `Aus Einkauf ${buyDayLabel}`
-                                                              : 'Im Plan-Einkauf'
+                                                          ? buyDayLabel
+                                                            ? `Gleiche Packung (Kauf ${buyDayLabel} offen)`
+                                                            : 'Gleiche Packung (noch nicht auf Liste)'
                                                           : det.status === 'vorrat'
                                                             ? hasDistinctPantryMatch
                                                               ? `✓ Vorrat: ${det.pantryMatchName}${det.pantryAvailableAmount ? ` (${det.pantryAvailableAmount})` : ''}`
@@ -6390,10 +6638,10 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                               : det.status === 'optional'
                                                                 ? '○ Optional'
                                                                 : det.offerMatch
-                                                                  ? `${buyDayLabel ? `${buyDayLabel} · ` : ''}${det.offerMatch.store} ${formatEur(det.offerMatch.price)}`
+                                                                  ? `Offen${buyDayLabel ? ` (${buyDayLabel})` : ''} · ${det.offerMatch.store} ${formatEur(det.offerMatch.price)}`
                                                                   : buyDayLabel
-                                                                    ? `Einkauf ${buyDayLabel}`
-                                                                    : 'Einkauf nötig';
+                                                                    ? `Offen · Kauf ${buyDayLabel}`
+                                                                    : 'Fehlt · noch nicht auf Liste';
                                                       return (
                                                         <div
                                                           key={`mob-ing-${slotIngKey}-${detIdx}`}
@@ -6880,6 +7128,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                     </button>
                                   )}
                                 </div>
+                                </div>
                               </article>
                             );
                           })}
@@ -6888,7 +7137,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     );
                   })()}
 
-                  {weekPlanContext && onAppendChatMessages && onResetChat && onApplyProposedDays && (
+                  {mobilePlannerSection === 'days' && weekPlanContext && onAppendChatMessages && onResetChat && onApplyProposedDays && (
                     <Suspense
                       fallback={
                         <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 text-xs text-[#CFC1CB]">
@@ -6931,7 +7180,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                           setTab('more');
                           setActiveMoreSection('offers');
                         }}
-                        className="min-h-[34px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 text-[11px] font-medium text-[#CFC1CB] hover:text-[#F5EFF3] shrink-0"
+                        className="min-h-[44px] px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] shrink-0"
                       >
                         Vollansicht
                       </button>
@@ -6940,31 +7189,66 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
 
                   <div className="flex flex-wrap items-center gap-1.5">
                     {onFetchWeeklyOffers && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={mobileOffersFetching}
-                          onClick={async () => {
-                            setMobileOffersFetching(true);
-                            setMobileOfferHint('');
-                            try {
-                              const rep = await onFetchWeeklyOffers(offerStoreFilter);
-                              if (rep) {
-                                setMobileOfferHint(`${rep.total} Angebote geladen.`);
-                              } else {
-                                setMobileOfferHint('Angebote aktualisiert.');
-                              }
-                            } catch (err) {
-                              setMobileOfferHint(err instanceof Error ? err.message : 'Abruf fehlgeschlagen.');
-                            } finally {
-                              setMobileOffersFetching(false);
+                      <button
+                        type="button"
+                        disabled={mobileOffersFetching}
+                        onClick={async () => {
+                          setMobileOffersFetching(true);
+                          setMobileOfferHint('');
+                          try {
+                            const rep = await onFetchWeeklyOffers(offerStoreFilter);
+                            if (rep) {
+                              setMobileOfferHint(`${rep.total} Angebote geladen.`);
+                            } else {
+                              setMobileOfferHint('Angebote aktualisiert.');
                             }
-                          }}
-                          className="min-h-[36px] px-3 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-60 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5"
-                        >
-                          {mobileOffersFetching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-                          {mobileOffersFetching ? 'Lade …' : 'Abrufen'}
-                        </button>
+                          } catch (err) {
+                            setMobileOfferHint(err instanceof Error ? err.message : 'Abruf fehlgeschlagen.');
+                          } finally {
+                            setMobileOffersFetching(false);
+                          }
+                        }}
+                        className="min-h-[44px] px-3.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-60 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5"
+                      >
+                        {mobileOffersFetching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                        {mobileOffersFetching ? 'Lade …' : 'Abrufen'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowMobileOfferFilters((v) => !v)}
+                      aria-expanded={showMobileOfferFilters}
+                      className={`min-h-[44px] px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 ${
+                        showMobileOfferFilters ||
+                        offerMatchOnly ||
+                        Boolean(offerMaxPriceInput) ||
+                        Boolean(offerMinDiscountInput) ||
+                        activeOfferExclusions.excludedGroups.length + activeOfferExclusions.excludedKeywords.length > 0
+                          ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
+                          : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                      }`}
+                    >
+                      <Filter className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                      Filter
+                    </button>
+                    <button
+                      type="button"
+                      aria-expanded={showMobileOfferTools}
+                      onClick={() => setShowMobileOfferTools((v) => !v)}
+                      className={`min-h-[44px] px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 ${
+                        showMobileOfferTools || showMobileManualOffer || showMobileCustomStore || showMobileOfferReport
+                          ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
+                          : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                      }`}
+                    >
+                      <MoreHorizontal className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                      Optionen
+                    </button>
+                  </div>
+
+                  {showMobileOfferTools && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      {onFetchWeeklyOffers && (
                         <button
                           type="button"
                           disabled={mobileOffersFetching}
@@ -6987,114 +7271,95 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               setMobileOffersFetching(false);
                             }
                           }}
-                          className="min-h-[36px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] disabled:opacity-50"
+                          className="min-h-[44px] px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] disabled:opacity-50"
                         >
                           Alle Katalog-Märkte
                         </button>
-                      </>
-                    )}
-                    {onEnrichOfferImages && (
-                      <button
-                        type="button"
-                        disabled={mobileEnrichOffersBusy}
-                        onClick={async () => {
-                          setMobileEnrichOffersBusy(true);
-                          try {
-                            const msg = await onEnrichOfferImages({ forceRefresh: true });
-                            setMobileOfferHint(msg || 'Angebotsbilder aktualisiert.');
-                          } finally {
-                            setMobileEnrichOffersBusy(false);
-                          }
-                        }}
-                        className="min-h-[36px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 text-xs font-medium text-[#DE6B9C] inline-flex items-center gap-1.5 disabled:opacity-50"
-                      >
-                        {mobileEnrichOffersBusy ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <ImageDown className="w-3.5 h-3.5" />
-                        )}
-                        Bilder neu laden
-                      </button>
-                    )}
-                    {onAddManualOffer && (
-                      <button
-                        type="button"
-                        aria-expanded={showMobileManualOffer}
-                        onClick={() => {
-                          setShowMobileManualOffer((v) => !v);
-                          setShowMobileCustomStore(false);
-                          setShowMobileOfferReport(false);
-                        }}
-                        className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 ${
-                          showMobileManualOffer
-                            ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
-                            : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
-                        }`}
-                      >
-                        <Plus className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                        Angebot
-                      </button>
-                    )}
-                    {onAddCustomStore && (
-                      <button
-                        type="button"
-                        aria-expanded={showMobileCustomStore}
-                        onClick={() => {
-                          setShowMobileCustomStore((v) => !v);
-                          setShowMobileManualOffer(false);
-                          setShowMobileOfferReport(false);
-                        }}
-                        className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 ${
-                          showMobileCustomStore
-                            ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
-                            : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
-                        }`}
-                      >
-                        <Store className="w-3.5 h-3.5 text-[#6EC494]" />
-                        + Markt
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setShowMobileOfferFilters((v) => !v)}
-                      aria-expanded={showMobileOfferFilters}
-                      className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 ${
-                        showMobileOfferFilters ||
-                        offerMatchOnly ||
-                        Boolean(offerMaxPriceInput) ||
-                        Boolean(offerMinDiscountInput) ||
-                        activeOfferExclusions.excludedGroups.length + activeOfferExclusions.excludedKeywords.length > 0
-                          ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
-                          : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
-                      }`}
-                    >
-                      <Filter className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                      Filter
-                    </button>
-                    {lastOfferFetchReport && (
-                      <button
-                        type="button"
-                        aria-expanded={showMobileOfferReport}
-                        onClick={() => setShowMobileOfferReport((v) => !v)}
-                        className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 ${
-                          showMobileOfferReport
-                            ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
-                            : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
-                        }`}
-                      >
-                        <ClipboardList className="w-3.5 h-3.5 text-[#A896A3]" />
-                        Bericht
-                      </button>
-                    )}
-                  </div>
+                      )}
+                      {onEnrichOfferImages && (
+                        <button
+                          type="button"
+                          disabled={mobileEnrichOffersBusy}
+                          onClick={async () => {
+                            setMobileEnrichOffersBusy(true);
+                            try {
+                              const msg = await onEnrichOfferImages({ forceRefresh: true });
+                              setMobileOfferHint(msg || 'Angebotsbilder aktualisiert.');
+                            } finally {
+                              setMobileEnrichOffersBusy(false);
+                            }
+                          }}
+                          className="min-h-[44px] px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 text-xs font-medium text-[#DE6B9C] inline-flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          {mobileEnrichOffersBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <ImageDown className="w-3.5 h-3.5" />
+                          )}
+                          Bilder neu laden
+                        </button>
+                      )}
+                      {onAddManualOffer && (
+                        <button
+                          type="button"
+                          aria-expanded={showMobileManualOffer}
+                          onClick={() => {
+                            setShowMobileManualOffer((v) => !v);
+                            setShowMobileCustomStore(false);
+                            setShowMobileOfferReport(false);
+                          }}
+                          className={`min-h-[44px] px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1 ${
+                            showMobileManualOffer
+                              ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
+                              : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                          }`}
+                        >
+                          <Plus className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                          Angebot
+                        </button>
+                      )}
+                      {onAddCustomStore && (
+                        <button
+                          type="button"
+                          aria-expanded={showMobileCustomStore}
+                          onClick={() => {
+                            setShowMobileCustomStore((v) => !v);
+                            setShowMobileManualOffer(false);
+                            setShowMobileOfferReport(false);
+                          }}
+                          className={`min-h-[44px] px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1 ${
+                            showMobileCustomStore
+                              ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
+                              : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                          }`}
+                        >
+                          <Store className="w-3.5 h-3.5 text-[#6EC494]" />
+                          + Markt
+                        </button>
+                      )}
+                      {lastOfferFetchReport && (
+                        <button
+                          type="button"
+                          aria-expanded={showMobileOfferReport}
+                          onClick={() => setShowMobileOfferReport((v) => !v)}
+                          className={`min-h-[44px] px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1 ${
+                            showMobileOfferReport
+                              ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
+                              : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                          }`}
+                        >
+                          <ClipboardList className="w-3.5 h-3.5 text-[#A896A3]" />
+                          Bericht
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
-                {(externalPhotosBlocked || activePhotoMode === 'icons_only') && (onEnableExternalPhotosAndEnrich || onChangePhotoMode) && (
+                {externalPhotosBlocked && activePhotoMode === 'real_only' && (onEnableExternalPhotosAndEnrich || onChangePhotoMode) && (
                   <div className="rounded-xl bg-[#1D1620] border border-[#E4B45C]/35 p-3 space-y-2 text-xs">
                     <p className="text-[#F5EFF3]">
-                      {externalPhotosBlocked
-                        ? 'Externe Produktbilder sind aktuell durch deine Datenschutz-Einstellung blockiert.'
-                        : 'Angebote zeigen aktuell nur lokale Symbole statt Produktfotos.'}
+                      Externe Produktbilder sind aktuell durch deine Datenschutz-Einstellung blockiert.
                     </p>
                     <div className="flex flex-wrap gap-1.5">
                       {externalPhotosBlocked && onEnableExternalPhotosAndEnrich && (
@@ -7115,10 +7380,10 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                           Externe Fotos aktivieren &amp; laden
                         </button>
                       )}
-                      {activePhotoMode === 'icons_only' && onChangePhotoMode && (
+                      {onChangePhotoMode && (
                         <button
                           type="button"
-                          onClick={() => onChangePhotoMode('real_only')}
+                          onClick={() => onChangePhotoMode('all')}
                           className="min-h-[34px] px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 text-[11px] font-medium text-[#F5EFF3]"
                         >
                           Studio-Fotos zeigen
@@ -7472,8 +7737,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                           onChange={(e) => onChangePhotoMode(e.target.value as PhotoMode)}
                           className="min-h-[36px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
                         >
-                          <option value="real_only">Echte &amp; Studio-Fotos</option>
-                          <option value="all">Alle Fotos inkl. generiert</option>
+                          <option value="all">Echte + Studiofotos</option>
+                          <option value="real_only">Nur echte Fotos</option>
                           <option value="icons_only">Nur lokale Symbole</option>
                         </select>
                       </div>
@@ -7621,12 +7886,12 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   </div>
                 )}
 
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
                   <button
                     type="button"
                     onClick={() => setOfferStoreFilter('Alle')}
                     aria-pressed={offerStoreFilter === 'Alle'}
-                    className={`min-h-[34px] px-2.5 rounded-lg border text-xs font-medium ${
+                    className={`min-h-[44px] px-3 rounded-lg border text-xs font-medium shrink-0 whitespace-nowrap ${
                       offerStoreFilter === 'Alle'
                         ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
                         : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
@@ -7645,7 +7910,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         type="button"
                         onClick={() => setOfferStoreFilter(s)}
                         aria-pressed={offerStoreFilter === s}
-                        className={`min-h-[34px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 tabular-nums ${
+                        className={`min-h-[44px] px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 tabular-nums shrink-0 whitespace-nowrap ${
                           offerStoreFilter === s
                             ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
                             : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
@@ -7815,7 +8080,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                     );
                                   }}
                                   aria-label={`${offer.product} als Stammartikel merken`}
-                                  className={`min-h-[34px] px-2.5 rounded-lg bg-[#241B28] border text-xs font-medium inline-flex items-center gap-1 ${
+                                  className={`min-h-[44px] px-3 rounded-lg bg-[#241B28] border text-xs font-medium inline-flex items-center gap-1.5 ${
                                     matched?.liked
                                       ? 'border-[#C94B82]/55 text-[#F092BA]'
                                       : 'border-[#F5EFF3]/12 text-[#CFC1CB]'
@@ -7840,85 +8105,106 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                   }
                                   setMobileOfferHint(`„${offer.product}“ auf die Einkaufsliste gesetzt.`);
                                 }}
-                                className="min-h-[34px] px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#DE6B9C] inline-flex items-center gap-1"
+                                className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#DE6B9C] inline-flex items-center gap-1.5"
                               >
                                 <ShoppingBasket className="w-3.5 h-3.5" />
                                 Auf Liste
                               </button>
                             )}
-                            {onReloadSingleOfferPhoto && (
-                              <button
-                                type="button"
-                                disabled={busyReload}
-                                onClick={async () => {
-                                  setReloadingOfferId(offer.id);
-                                  try {
-                                    const url = await onReloadSingleOfferPhoto(offer.id);
-                                    setMobileOfferHint(
-                                      url
-                                        ? `Neues Foto für „${offer.product}“ geladen.`
-                                        : `Kein anderes Online-Foto für „${offer.product}“ gefunden.`
-                                    );
-                                  } finally {
-                                    setReloadingOfferId(null);
-                                  }
-                                }}
-                                aria-label={`Foto für ${offer.product} neu laden`}
-                                className="min-h-[34px] px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#CFC1CB] inline-flex items-center gap-1 disabled:opacity-50"
-                              >
-                                {busyReload ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#DE6B9C]" />
-                                ) : (
-                                  <RefreshCw className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                                )}
-                                Foto
-                              </button>
-                            )}
-                            {onClearOfferPhoto && offer.imageUrl && (
+                            <button
+                              type="button"
+                              aria-expanded={expandedOfferRowId === offer.id}
+                              aria-label={`Weitere Aktionen für ${offer.product}`}
+                              onClick={() =>
+                                setExpandedOfferRowId((prev) => (prev === offer.id ? null : offer.id))
+                              }
+                              className={`min-w-[44px] min-h-[44px] rounded-lg border inline-flex items-center justify-center ${
+                                expandedOfferRowId === offer.id
+                                  ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
+                                  : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#A896A3] hover:text-[#F5EFF3]'
+                              }`}
+                            >
+                              <MoreHorizontal className="w-4 h-4" />
+                            </button>
+                          </div>
+                          {expandedOfferRowId === offer.id && (
+                            <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-[#F5EFF3]/[0.07] pt-2">
+                              {onReloadSingleOfferPhoto && (
+                                <button
+                                  type="button"
+                                  disabled={busyReload}
+                                  onClick={async () => {
+                                    setReloadingOfferId(offer.id);
+                                    try {
+                                      const url = await onReloadSingleOfferPhoto(offer.id);
+                                      setMobileOfferHint(
+                                        url
+                                          ? `Neues Foto für „${offer.product}“ geladen.`
+                                          : `Kein anderes Online-Foto für „${offer.product}“ gefunden.`
+                                      );
+                                    } finally {
+                                      setReloadingOfferId(null);
+                                    }
+                                  }}
+                                  aria-label={`Foto für ${offer.product} neu laden`}
+                                  className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#CFC1CB] inline-flex items-center gap-1.5 disabled:opacity-50"
+                                >
+                                  {busyReload ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#DE6B9C]" />
+                                  ) : (
+                                    <RefreshCw className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                                  )}
+                                  Foto
+                                </button>
+                              )}
+                              {onClearOfferPhoto && offer.imageUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onClearOfferPhoto(offer.id);
+                                    setMobileOfferHint(`Foto von „${offer.product}“ entfernt.`);
+                                  }}
+                                  aria-label={`Foto von ${offer.product} entfernen`}
+                                  className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#A896A3] hover:text-[#F5EFF3]"
+                                >
+                                  Foto aus
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => {
-                                  onClearOfferPhoto(offer.id);
-                                  setMobileOfferHint(`Foto von „${offer.product}“ entfernt.`);
+                                  const clean = offer.product.trim();
+                                  if (!clean) return;
+                                  if (
+                                    !activeOfferExclusions.excludedKeywords.some(
+                                      (k) => k.toLowerCase() === clean.toLowerCase()
+                                    )
+                                  ) {
+                                    setMobileOfferExclusions({
+                                      ...activeOfferExclusions,
+                                      excludedKeywords: [...activeOfferExclusions.excludedKeywords, clean],
+                                    });
+                                  }
                                 }}
-                                aria-label={`Foto von ${offer.product} entfernen`}
-                                className="min-h-[34px] px-2 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-[11px] text-[#A896A3] hover:text-[#F5EFF3]"
+                                aria-label={`${offer.product} ausblenden`}
+                                className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-xs text-[#CFC1CB] hover:text-[#DE6B9C] inline-flex items-center gap-1.5"
                               >
-                                Foto aus
+                                <EyeOff className="w-3.5 h-3.5" />
+                                Ausblenden
                               </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const clean = offer.product.trim();
-                                if (!clean) return;
-                                if (
-                                  !activeOfferExclusions.excludedKeywords.some(
-                                    (k) => k.toLowerCase() === clean.toLowerCase()
-                                  )
-                                ) {
-                                  setMobileOfferExclusions({
-                                    ...activeOfferExclusions,
-                                    excludedKeywords: [...activeOfferExclusions.excludedKeywords, clean],
-                                  });
-                                }
-                              }}
-                              aria-label={`${offer.product} ausblenden`}
-                              className="min-w-[34px] min-h-[34px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-[#A896A3] hover:text-[#DE6B9C] inline-flex items-center justify-center"
-                            >
-                              <EyeOff className="w-3.5 h-3.5" />
-                            </button>
-                            {onDeleteOffer && (
-                              <button
-                                type="button"
-                                onClick={() => onDeleteOffer(offer.id)}
-                                aria-label={`${offer.product} löschen`}
-                                className="min-w-[34px] min-h-[34px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-[#A896A3] hover:text-[#F5B5B5] inline-flex items-center justify-center"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
+                              {onDeleteOffer && (
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteOffer(offer.id)}
+                                  aria-label={`${offer.product} löschen`}
+                                  className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 text-xs text-[#F5B5B5] inline-flex items-center gap-1.5"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  Löschen
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </li>
                       );
                     })}
@@ -7971,7 +8257,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         <button
                           type="button"
                           onClick={onOpenLinkedDevices}
-                          className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 ${
+                          className={`min-h-[44px] px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 ${
                             syncConnected
                               ? 'bg-[#172821] border-[#6EC494]/45 text-[#6EC494]'
                               : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
@@ -7988,7 +8274,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                             setTab('more');
                             setActiveMoreSection('planner');
                           }}
-                          className="min-h-[36px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3]"
+                          className="min-h-[44px] px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3]"
                         >
                           Korb &amp; Planer
                         </button>
@@ -8001,7 +8287,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               setShopGroupMode((prev) => (prev === 'store' ? 'none' : 'store'))
                             }
                             aria-pressed={shopGroupMode === 'store'}
-                            className={`min-h-[36px] px-3 rounded-lg border text-xs font-medium ${
+                            className={`min-h-[44px] px-3 rounded-lg border text-xs font-medium ${
                               shopGroupMode === 'store'
                                 ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
                                 : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
@@ -8015,7 +8301,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               setShopGroupMode((prev) => (prev === 'buy_date' ? 'none' : 'buy_date'))
                             }
                             aria-pressed={shopGroupMode === 'buy_date'}
-                            className={`min-h-[36px] px-3 rounded-lg border text-xs font-medium ${
+                            className={`min-h-[44px] px-3 rounded-lg border text-xs font-medium ${
                               shopGroupMode === 'buy_date'
                                 ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
                                 : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
@@ -8029,25 +8315,32 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   </div>
                 </div>
 
-                <div className="inline-flex items-center gap-1 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 p-0.5 text-[11px]">
-                  {(
-                    [
-                      { id: 'all', label: 'Alle Bereiche' },
-                      { id: 'household', label: 'Haushalt' },
-                      { id: 'private', label: 'Privat' },
-                    ] as const
-                  ).map((sc) => (
-                    <button
-                      key={sc.id}
-                      type="button"
-                      onClick={() => setShopScopeFilter(sc.id)}
-                      className={`px-2.5 py-1 rounded-md font-medium ${
-                        shopScopeFilter === sc.id ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#A896A3]'
-                      }`}
-                    >
-                      {sc.label}
-                    </button>
-                  ))}
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="grid grid-cols-3 gap-1 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 p-1 text-xs w-full sm:w-auto">
+                    {(
+                      [
+                        { id: 'all', label: 'Alle' },
+                        { id: 'household', label: 'Haushalt' },
+                        { id: 'private', label: 'Privat' },
+                      ] as const
+                    ).map((sc) => (
+                      <button
+                        key={sc.id}
+                        type="button"
+                        onClick={() => {
+                          setShopScopeFilter(sc.id);
+                          if (sc.id === 'household' || sc.id === 'private') {
+                            setQuickShopScope(sc.id);
+                          }
+                        }}
+                        className={`min-h-[44px] px-3 rounded-md font-medium ${
+                          shopScopeFilter === sc.id ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#A896A3]'
+                        }`}
+                      >
+                        {sc.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 {(shoppingCostSummary.potentialSavingsEur > 0 || shoppingCostSummary.cheaperMatches.length > 0) && (
@@ -8074,7 +8367,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                           setShoppingSubTab('offers');
                         }
                       }}
-                      className="min-h-[34px] px-2.5 rounded-lg bg-[#241B28] border border-[#6EC494]/40 text-[11px] font-semibold text-[#F5EFF3] shrink-0"
+                      className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#6EC494]/40 text-xs font-semibold text-[#F5EFF3] shrink-0"
                     >
                       Vergleichen
                     </button>
@@ -8093,48 +8386,17 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   setQuickShopName('');
                   setQuickShopPriority('normal');
                 }}
-                className="space-y-1.5"
+                className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-2.5 space-y-2"
               >
                 <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setBarcodeOpen(true)}
-                    aria-label="Barcode scannen"
-                    title="Barcode scannen"
-                    className="min-w-[44px] min-h-[44px] rounded-xl bg-[#1D1620] border border-[#F5EFF3]/12 text-[#DE6B9C] inline-flex items-center justify-center shrink-0"
-                  >
-                    <ScanBarcode className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setProductPhotoModalOpen(true)}
-                    aria-label="Produkt fotografieren für Einkaufsliste"
-                    title="Leeres Produkt abfotografieren (z. B. Küchenrolle, Spülmaschinentabs)"
-                    className="min-w-[44px] min-h-[44px] rounded-xl bg-[#1D1620] border border-[#F5EFF3]/12 text-[#6EC494] inline-flex items-center justify-center shrink-0"
-                  >
-                    <Camera className="w-4 h-4" />
-                  </button>
                   <input
                     type="text"
                     value={quickShopName}
                     onChange={(e) => setQuickShopName(e.target.value)}
-                    placeholder="Schnell ergänzen …"
+                    placeholder="Artikel hinzufügen, z. B. Milch …"
                     aria-label="Artikel zur Einkaufsliste hinzufügen"
-                    className="flex-1 min-w-0 min-h-[44px] rounded-xl bg-[#1D1620] border border-[#F5EFF3]/12 px-3 text-sm text-[#F5EFF3] placeholder:text-[#A896A3]"
+                    className="flex-1 min-w-0 min-h-[44px] rounded-xl bg-[#161119] border border-[#F5EFF3]/12 px-3 text-sm text-[#F5EFF3] placeholder:text-[#A896A3]"
                   />
-                  <select
-                    aria-label="Markt auswählen"
-                    value={quickShopStore}
-                    onChange={(e) => setQuickShopStore(e.target.value)}
-                    className="min-h-[44px] rounded-xl bg-[#1D1620] border border-[#F5EFF3]/12 px-2 text-xs text-[#CFC1CB] max-w-[92px]"
-                  >
-                    {storeOptions.map((s) => (
-                      <option key={s} value={s}>
-                        {s}
-                      </option>
-                    ))}
-                    <option value="Beliebig">Beliebig</option>
-                  </select>
                   <button
                     type="submit"
                     aria-label="Hinzufügen"
@@ -8143,48 +8405,83 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     <Plus className="w-5 h-5" />
                   </button>
                 </div>
-                <div className="flex items-center justify-between gap-2 text-[11px]">
-                  <div className="inline-flex rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 p-0.5">
-                    <button
-                      type="button"
-                      onClick={() => setQuickShopPriority('normal')}
-                      className={`px-2 py-0.5 rounded font-medium ${
-                        quickShopPriority === 'normal' ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#A896A3]'
-                      }`}
-                    >
-                      Normal
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setQuickShopPriority('hoch')}
-                      className={`px-2 py-0.5 rounded font-medium ${
-                        quickShopPriority === 'hoch' ? 'bg-[#E4B45C]/25 text-[#E4B45C]' : 'text-[#A896A3]'
-                      }`}
-                    >
-                      Dringend
-                    </button>
-                  </div>
-                  <div className="inline-flex rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 p-0.5">
-                    <button
-                      type="button"
-                      onClick={() => setQuickShopScope('household')}
-                      className={`px-2 py-0.5 rounded font-medium ${
-                        quickShopScope === 'household' ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#A896A3]'
-                      }`}
-                    >
-                      Haushalt
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setQuickShopScope('private')}
-                      className={`px-2 py-0.5 rounded font-medium ${
-                        quickShopScope === 'private' ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#A896A3]'
-                      }`}
-                    >
-                      Privat
-                    </button>
-                  </div>
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setBarcodeOpen(true)}
+                    aria-label="Barcode scannen"
+                    title="Barcode scannen"
+                    className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-[#DE6B9C] inline-flex items-center gap-1.5 shrink-0"
+                  >
+                    <ScanBarcode className="w-3.5 h-3.5" />
+                    <span>Barcode</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setProductPhotoModalOpen(true)}
+                    aria-label="Produkt fotografieren für Einkaufsliste"
+                    title="Leeres Produkt abfotografieren"
+                    className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-[#6EC494] inline-flex items-center gap-1.5 shrink-0"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>Foto</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-expanded={showMobileShopAddExtras}
+                    onClick={() => setShowMobileShopAddExtras((v) => !v)}
+                    className={`min-h-[44px] px-3 rounded-lg border font-medium inline-flex items-center gap-1.5 ml-auto ${
+                      showMobileShopAddExtras || quickShopPriority === 'hoch' || quickShopScope === 'private'
+                        ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
+                        : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                    }`}
+                  >
+                    <MoreHorizontal className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                    <span>{quickShopStore}</span>
+                  </button>
                 </div>
+                {showMobileShopAddExtras && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#F5EFF3]/[0.07] text-xs">
+                    <select
+                      aria-label="Markt auswählen"
+                      value={quickShopStore}
+                      onChange={(e) => setQuickShopStore(e.target.value)}
+                      className="flex-1 min-w-[110px] min-h-[44px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+                    >
+                      {storeOptions.map((s) => (
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
+                      ))}
+                      <option value="Beliebig">Beliebig</option>
+                    </select>
+                    <button
+                      type="button"
+                      aria-pressed={quickShopPriority === 'hoch'}
+                      onClick={() => setQuickShopPriority((p) => (p === 'hoch' ? 'normal' : 'hoch'))}
+                      className={`min-h-[44px] px-3 rounded-lg border font-medium whitespace-nowrap ${
+                        quickShopPriority === 'hoch'
+                          ? 'bg-[#E4B45C]/25 border-[#E4B45C]/60 text-[#E4B45C]'
+                          : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                      }`}
+                    >
+                      {quickShopPriority === 'hoch' ? 'Dringend ✓' : 'Dringend'}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={quickShopScope === 'private'}
+                      onClick={() => setQuickShopScope((s) => (s === 'private' ? 'household' : 'private'))}
+                      title="Zielbereich für neue Artikel wechseln (Haushalt oder Privat)"
+                      className={`min-h-[44px] px-3 rounded-lg border font-medium whitespace-nowrap ${
+                        quickShopScope === 'private'
+                          ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                          : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                      }`}
+                    >
+                      {quickShopScope === 'private' ? 'Privat ✓' : 'Haushalt'}
+                    </button>
+                  </div>
+                )}
               </form>
             )}
 
@@ -8194,9 +8491,6 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               </div>
             ) : shopGroupMode !== 'none' ? (
               <div className="space-y-3">
-                <p className="text-[11px] text-[#A896A3]">
-                  {shopGroupMode === 'buy_date' ? 'Nach Einkaufstag sortiert' : 'Nach Markt sortiert'} · Tippen oder rechts wischen zum Abhaken
-                </p>
                 {groupedOpenShopping.map((grp) => (
                   <div key={grp.key} className="space-y-1">
                     <div className="flex items-center justify-between px-1 text-xs">
@@ -8219,11 +8513,11 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               rightHint="Erledigt ✓"
                               onSwipeRight={() => onToggleShopping(item.id)}
                             >
-                              <div className="px-3.5 py-2.5 flex items-center gap-2.5">
+                              <div className="px-3.5 py-2 flex items-center gap-2">
                                 <button
                                   type="button"
                                   onClick={() => onToggleShopping(item.id)}
-                                  className="flex-1 min-w-0 min-h-[42px] flex items-center gap-3 text-left active:bg-[#241B28]"
+                                  className="flex-1 min-w-0 min-h-[44px] flex items-center gap-3 text-left active:bg-[#241B28]"
                                 >
                                   <span className="w-5 h-5 rounded-md border border-[#F5EFF3]/30 shrink-0" />
                                   <div className="flex-1 min-w-0">
@@ -8251,7 +8545,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                   <button
                                     type="button"
                                     onClick={() => onSwapShoppingOffer(item.id, match.offer)}
-                                    className="min-h-[32px] px-2 rounded-lg bg-[#6EC494]/15 border border-[#6EC494]/40 text-[10px] font-semibold text-[#6EC494] whitespace-nowrap shrink-0"
+                                    className="min-h-[44px] px-2.5 rounded-lg bg-[#6EC494]/15 border border-[#6EC494]/40 text-[11px] font-semibold text-[#6EC494] whitespace-nowrap shrink-0"
                                   >
                                     {match.offer.store} {formatEur(match.offer.price)}
                                   </button>
@@ -8261,9 +8555,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                     type="button"
                                     onClick={() => onRemoveShoppingItem(item.id)}
                                     aria-label={`${item.item} löschen`}
-                                    className="min-w-[34px] min-h-[34px] rounded-lg text-[#A896A3] hover:text-[#F5B5B5] inline-flex items-center justify-center shrink-0"
+                                    className="min-w-[44px] min-h-[44px] rounded-lg text-[#A896A3] hover:text-[#F5B5B5] inline-flex items-center justify-center shrink-0"
                                   >
-                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <Trash2 className="w-4 h-4" />
                                   </button>
                                 )}
                               </div>
@@ -8277,7 +8571,6 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               </div>
             ) : (
               <div className="space-y-1.5">
-                <p className="text-[11px] text-[#A896A3]">Tippen oder rechts wischen zum Abhaken</p>
                 <ul className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07] overflow-hidden">
                   {openShopping.map((item) => {
                     const match = shoppingCostSummary.cheaperMatches.find((m) => m.shoppingItemId === item.id);
@@ -8288,7 +8581,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                           rightHint="Erledigt ✓"
                           onSwipeRight={() => onToggleShopping(item.id)}
                         >
-                          <div className="px-3.5 py-2.5 flex items-center gap-2.5">
+                          <div className="px-3.5 py-2 flex items-center gap-2">
                             <button
                               type="button"
                               onClick={() => onToggleShopping(item.id)}
@@ -8315,7 +8608,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               <button
                                 type="button"
                                 onClick={() => onSwapShoppingOffer(item.id, match.offer)}
-                                className="min-h-[32px] px-2 rounded-lg bg-[#6EC494]/15 border border-[#6EC494]/40 text-[10px] font-semibold text-[#6EC494] whitespace-nowrap shrink-0"
+                                className="min-h-[44px] px-2.5 rounded-lg bg-[#6EC494]/15 border border-[#6EC494]/40 text-[11px] font-semibold text-[#6EC494] whitespace-nowrap shrink-0"
                               >
                                 {match.offer.store} {formatEur(match.offer.price)}
                               </button>
@@ -8325,9 +8618,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                 type="button"
                                 onClick={() => onRemoveShoppingItem(item.id)}
                                 aria-label={`${item.item} löschen`}
-                                className="min-w-[34px] min-h-[34px] rounded-lg text-[#A896A3] hover:text-[#F5B5B5] inline-flex items-center justify-center shrink-0"
+                                className="min-w-[44px] min-h-[44px] rounded-lg text-[#A896A3] hover:text-[#F5B5B5] inline-flex items-center justify-center shrink-0"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <Trash2 className="w-4 h-4" />
                               </button>
                             )}
                           </div>
@@ -8361,7 +8654,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                           setCheckoutAmount(knownSum > 0 ? knownSum.toFixed(2).replace('.', ',') : '');
                           setCheckoutOpen(true);
                         }}
-                        className="min-h-[38px] px-3 rounded-lg bg-[#6EC494]/18 border border-[#6EC494]/45 text-xs font-semibold text-[#6EC494]"
+                        className="min-h-[44px] px-3 rounded-lg bg-[#6EC494]/18 border border-[#6EC494]/45 text-xs font-semibold text-[#6EC494]"
                       >
                         Abhaken → Vorrat &amp; Budget
                       </button>
@@ -8370,7 +8663,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       <button
                         type="button"
                         onClick={onClearCheckedShopping}
-                        className="min-h-[38px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-xs text-[#CFC1CB] hover:text-[#F5EFF3]"
+                        className="min-h-[44px] px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-xs text-[#CFC1CB] hover:text-[#F5EFF3]"
                       >
                         Entfernen
                       </button>
@@ -8395,9 +8688,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                           type="button"
                           onClick={() => onRemoveShoppingItem(item.id)}
                           aria-label={`${item.item} löschen`}
-                          className="min-w-[32px] min-h-[32px] rounded-md text-[#A896A3] hover:text-[#F5B5B5] inline-flex items-center justify-center shrink-0"
+                          className="min-w-[44px] min-h-[44px] rounded-md text-[#A896A3] hover:text-[#F5B5B5] inline-flex items-center justify-center shrink-0"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-4 h-4" />
                         </button>
                       )}
                     </li>
@@ -8417,7 +8710,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                 <button
                   type="button"
                   onClick={() => setCookSubTab('guide')}
-                  className={`flex-1 min-h-[36px] px-2.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
+                  className={`flex-1 min-h-[44px] px-2.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
                     cookSubTab === 'guide'
                       ? 'bg-[#6D214F] text-[#F5EFF3]'
                       : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
@@ -8428,7 +8721,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                 <button
                   type="button"
                   onClick={() => setCookSubTab('recipes')}
-                  className={`flex-1 min-h-[36px] px-2.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
+                  className={`flex-1 min-h-[44px] px-2.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
                     cookSubTab === 'recipes'
                       ? 'bg-[#6D214F] text-[#F5EFF3]'
                       : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
@@ -8444,7 +8737,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     setTab('more');
                     setActiveMoreSection('cooking_full');
                   }}
-                  className="min-h-[38px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] whitespace-nowrap shrink-0"
+                  className="min-h-[44px] px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] whitespace-nowrap shrink-0"
                 >
                   Vollansicht
                 </button>
@@ -8484,7 +8777,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                             setLiveRescueBusy(false);
                           }
                         }}
-                        className="min-h-[36px] px-3 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 disabled:opacity-50"
+                        className="min-h-[44px] px-3.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 disabled:opacity-50"
                       >
                         {liveRescueBusy ? (
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -8498,7 +8791,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       <button
                         type="button"
                         onClick={() => setLiveRescueRecipes(null)}
-                        className="min-h-[36px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 text-[11px] text-[#CFC1CB]"
+                        className="min-h-[44px] px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 text-xs text-[#CFC1CB]"
                       >
                         Standard
                       </button>
@@ -8510,7 +8803,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                           setTab('more');
                           setActiveMoreSection('cooking_full');
                         }}
-                        className="min-h-[36px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 text-[11px] text-[#CFC1CB]"
+                        className="min-h-[44px] px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 text-xs text-[#CFC1CB]"
                       >
                         Mehr Optionen
                       </button>
@@ -8547,6 +8840,12 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     const verifyState = recipeVerifyById[recipe.id];
                     const qDraft = recipeQById[recipe.id] ?? '';
                     const qAns = recipeAnswerById[recipe.id] ?? '';
+                    const extrasOpen = Boolean(
+                      expandedRecipeExtrasId === recipe.id ||
+                        verifyState?.busy ||
+                        (verifyState && (verifyState.hits.length > 0 || verifyState.error)) ||
+                        qAns
+                    );
                     return (
                       <article
                         key={recipe.id}
@@ -8560,7 +8859,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               <span className="whitespace-nowrap">{formatEur(recipe.estimatedExtraCostEur)}</span>
                             </p>
                           </div>
-                          <div className="inline-flex items-center gap-0.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 p-0.5 shrink-0 tabular-nums text-[11px]">
+                          <div className="inline-flex items-center gap-0.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 p-0.5 shrink-0 tabular-nums text-xs">
                             <button
                               type="button"
                               aria-label="Weniger Portionen"
@@ -8570,9 +8869,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                   [recipe.id]: Math.max(1, curSrv - 1),
                                 }))
                               }
-                              className="w-7 h-7 rounded text-[#CFC1CB] inline-flex items-center justify-center"
+                              className="min-w-[44px] min-h-[44px] rounded text-[#CFC1CB] inline-flex items-center justify-center"
                             >
-                              <Minus className="w-3 h-3" />
+                              <Minus className="w-3.5 h-3.5" />
                             </button>
                             <span className="px-1.5 font-semibold text-[#F5EFF3]">{curSrv}P</span>
                             <button
@@ -8584,9 +8883,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                   [recipe.id]: Math.min(8, curSrv + 1),
                                 }))
                               }
-                              className="w-7 h-7 rounded text-[#CFC1CB] inline-flex items-center justify-center"
+                              className="min-w-[44px] min-h-[44px] rounded text-[#CFC1CB] inline-flex items-center justify-center"
                             >
-                              <Plus className="w-3 h-3" />
+                              <Plus className="w-3.5 h-3.5" />
                             </button>
                           </div>
                         </div>
@@ -8617,7 +8916,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                 onPlanRecipe({ ...recipe, servings: curSrv });
                                 setCookSubTab('guide');
                               }}
-                              className="min-h-[38px] px-3 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5"
+                              className="min-h-[44px] px-3.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5"
                             >
                               <ChefHat className="w-3.5 h-3.5" />
                               Jetzt kochen
@@ -8632,126 +8931,151 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                 }
                                 setCookFeedback(`${recipe.missingIngredients.length} fehlende Zutat(en) auf Liste.`);
                               }}
-                              className="min-h-[38px] px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#6EC494] inline-flex items-center gap-1"
+                              className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#6EC494] inline-flex items-center gap-1.5"
                             >
                               <ShoppingCart className="w-3.5 h-3.5" />
                               Fehlende ({recipe.missingIngredients.length})
                             </button>
                           )}
-                          {onVerifyRecipe && (
-                            <button
-                              type="button"
-                              disabled={verifyState?.busy}
-                              onClick={async () => {
-                                setRecipeVerifyById((p) => ({
-                                  ...p,
-                                  [recipe.id]: { busy: true, hits: p[recipe.id]?.hits ?? [] },
-                                }));
-                                try {
-                                  const hits = await onVerifyRecipe(recipe.title);
-                                  setRecipeVerifyById((p) => ({
-                                    ...p,
-                                    [recipe.id]: { busy: false, hits },
-                                  }));
-                                } catch (err) {
-                                  setRecipeVerifyById((p) => ({
-                                    ...p,
-                                    [recipe.id]: {
-                                      busy: false,
-                                      hits: [],
-                                      error: err instanceof Error ? err.message : 'Suche fehlgeschlagen.',
-                                    },
-                                  }));
-                                }
-                              }}
-                              className="min-h-[38px] px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#CFC1CB] inline-flex items-center gap-1"
-                            >
-                              <ExternalLink className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                              {verifyState?.busy ? 'Prüfe …' : 'Prüfen'}
-                            </button>
-                          )}
-                          {onAddExclusion && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onAddExclusion({ itemName: recipe.title, mode: 'never' });
-                                setCookFeedback(`„${recipe.title}“ künftig ausgeschlossen.`);
-                              }}
-                              className="min-h-[38px] px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#A896A3] hover:text-[#F5B5B5] inline-flex items-center gap-1"
-                            >
-                              <EyeOff className="w-3.5 h-3.5" />
-                              Nie wieder
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            aria-expanded={extrasOpen}
+                            aria-label={`Weitere Aktionen und Rückfrage für ${recipe.title}`}
+                            onClick={() =>
+                              setExpandedRecipeExtrasId((prev) => (prev === recipe.id ? null : recipe.id))
+                            }
+                            className={`min-h-[44px] px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 ml-auto ${
+                              extrasOpen
+                                ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
+                                : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB]'
+                            }`}
+                          >
+                            <HelpCircle className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                            <span>Frage &amp; mehr</span>
+                          </button>
                         </div>
 
-                        {verifyState && !verifyState.busy && (verifyState.hits.length > 0 || verifyState.error) && (
-                          <div className="rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 p-2.5 space-y-1 text-[11px]">
-                            {verifyState.error ? (
-                              <p className="text-[#F5B5B5]">{verifyState.error}</p>
-                            ) : (
-                              verifyState.hits.slice(0, 3).map((hit, i) => {
-                                const safeUrl = extractMobileSafeHttpUrl(hit.url);
-                                return (
-                                  <div key={`${hit.title}-${i}`} className="flex items-start justify-between gap-2">
-                                    {safeUrl ? (
-                                      <a
-                                        href={safeUrl}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="text-[#DE6B9C] hover:underline truncate"
-                                      >
-                                        {hit.title} ({hit.domain})
-                                      </a>
-                                    ) : (
-                                      <span className="text-[#CFC1CB] truncate">{hit.title}</span>
-                                    )}
-                                  </div>
-                                );
-                              })
+                        {extrasOpen && (
+                          <div className="space-y-2 border-t border-[#F5EFF3]/[0.07] pt-2.5">
+                            {(onVerifyRecipe || onAddExclusion) && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {onVerifyRecipe && (
+                                  <button
+                                    type="button"
+                                    disabled={verifyState?.busy}
+                                    onClick={async () => {
+                                      setRecipeVerifyById((p) => ({
+                                        ...p,
+                                        [recipe.id]: { busy: true, hits: p[recipe.id]?.hits ?? [] },
+                                      }));
+                                      try {
+                                        const hits = await onVerifyRecipe(recipe.title);
+                                        setRecipeVerifyById((p) => ({
+                                          ...p,
+                                          [recipe.id]: { busy: false, hits },
+                                        }));
+                                      } catch (err) {
+                                        setRecipeVerifyById((p) => ({
+                                          ...p,
+                                          [recipe.id]: {
+                                            busy: false,
+                                            hits: [],
+                                            error: err instanceof Error ? err.message : 'Suche fehlgeschlagen.',
+                                          },
+                                        }));
+                                      }
+                                    }}
+                                    className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#CFC1CB] inline-flex items-center gap-1.5"
+                                  >
+                                    <ExternalLink className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                                    {verifyState?.busy ? 'Prüfe …' : 'Prüfen'}
+                                  </button>
+                                )}
+                                {onAddExclusion && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onAddExclusion({ itemName: recipe.title, mode: 'never' });
+                                      setCookFeedback(`„${recipe.title}“ künftig ausgeschlossen.`);
+                                    }}
+                                    className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#A896A3] hover:text-[#F5B5B5] inline-flex items-center gap-1.5"
+                                  >
+                                    <EyeOff className="w-3.5 h-3.5" />
+                                    Nie wieder
+                                  </button>
+                                )}
+                              </div>
+                            )}
+
+                            {verifyState && !verifyState.busy && (verifyState.hits.length > 0 || verifyState.error) && (
+                              <div className="border-t border-[#F5EFF3]/[0.07] pt-2 space-y-1 text-[11px]">
+                                {verifyState.error ? (
+                                  <p className="text-[#F5B5B5]">{verifyState.error}</p>
+                                ) : (
+                                  verifyState.hits.slice(0, 3).map((hit, i) => {
+                                    const safeUrl = extractMobileSafeHttpUrl(hit.url);
+                                    return (
+                                      <div key={`${hit.title}-${i}`} className="flex items-start justify-between gap-2">
+                                        {safeUrl ? (
+                                          <a
+                                            href={safeUrl}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="text-[#DE6B9C] hover:underline truncate"
+                                          >
+                                            {hit.title} ({hit.domain})
+                                          </a>
+                                        ) : (
+                                          <span className="text-[#CFC1CB] truncate">{hit.title}</span>
+                                        )}
+                                      </div>
+                                    );
+                                  })
+                                )}
+                              </div>
+                            )}
+
+                            <form
+                              onSubmit={async (e) => {
+                                e.preventDefault();
+                                const q = qDraft.trim();
+                                if (!q) return;
+                                if (onAskFollowupLive) {
+                                  try {
+                                    const ans = await onAskFollowupLive(recipe, q);
+                                    setRecipeAnswerById((p) => ({ ...p, [recipe.id]: ans }));
+                                    return;
+                                  } catch {
+                                    // Fallback to deterministic answer below
+                                  }
+                                }
+                                const ans = answerCookingQuestion(recipe, q, Boolean(equipment['Küchenwaage']));
+                                setRecipeAnswerById((p) => ({ ...p, [recipe.id]: ans }));
+                              }}
+                              className="flex gap-1.5 pt-0.5"
+                            >
+                              <input
+                                type="text"
+                                value={qDraft}
+                                onChange={(e) => setRecipeQById((p) => ({ ...p, [recipe.id]: e.target.value }))}
+                                placeholder="Frage (z. B. Ersatz, Haltbarkeit) …"
+                                aria-label={`Frage zu ${recipe.title}`}
+                                className="flex-1 min-w-0 min-h-[44px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 px-3 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
+                              />
+                              <button
+                                type="submit"
+                                aria-label="Frage absenden"
+                                className="min-w-[44px] min-h-[44px] rounded-lg bg-[#6D214F] text-[#F5EFF3] inline-flex items-center justify-center shrink-0"
+                              >
+                                <Send className="w-4 h-4" />
+                              </button>
+                            </form>
+                            {qAns && (
+                              <p className="border-l-2 border-[#C94B82]/60 pl-2.5 py-0.5 text-xs text-[#CFC1CB] leading-relaxed">
+                                {qAns}
+                              </p>
                             )}
                           </div>
-                        )}
-
-                        <form
-                          onSubmit={async (e) => {
-                            e.preventDefault();
-                            const q = qDraft.trim();
-                            if (!q) return;
-                            if (onAskFollowupLive) {
-                              try {
-                                const ans = await onAskFollowupLive(recipe, q);
-                                setRecipeAnswerById((p) => ({ ...p, [recipe.id]: ans }));
-                                return;
-                              } catch {
-                                // Fallback to deterministic answer below
-                              }
-                            }
-                            const ans = answerCookingQuestion(recipe, q, Boolean(equipment['Küchenwaage']));
-                            setRecipeAnswerById((p) => ({ ...p, [recipe.id]: ans }));
-                          }}
-                          className="flex gap-1.5 pt-0.5"
-                        >
-                          <input
-                            type="text"
-                            value={qDraft}
-                            onChange={(e) => setRecipeQById((p) => ({ ...p, [recipe.id]: e.target.value }))}
-                            placeholder="Frage (z. B. Ersatz, Haltbarkeit) …"
-                            aria-label={`Frage zu ${recipe.title}`}
-                            className="flex-1 min-w-0 min-h-[34px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 px-2.5 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
-                          />
-                          <button
-                            type="submit"
-                            aria-label="Frage absenden"
-                            className="min-w-[34px] min-h-[34px] rounded-lg bg-[#6D214F] text-[#F5EFF3] inline-flex items-center justify-center shrink-0"
-                          >
-                            <HelpCircle className="w-3.5 h-3.5" />
-                          </button>
-                        </form>
-                        {qAns && (
-                          <p className="rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 px-2.5 py-2 text-[11px] text-[#CFC1CB] leading-relaxed">
-                            {qAns}
-                          </p>
                         )}
                       </article>
                     );
@@ -8788,7 +9112,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                           key={plan.id}
                           type="button"
                           onClick={() => onSelectActiveCook(plan.id)}
-                          className={`min-h-[34px] px-3 rounded-lg border text-xs font-medium max-w-[200px] truncate ${
+                          className={`min-h-[44px] px-3 rounded-lg border text-xs font-medium max-w-[200px] truncate ${
                             active
                               ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
                               : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
@@ -8832,7 +9156,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   onSyncState={handleSyncTimerState}
                 />
 
-                <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 px-3.5 py-2 flex items-center justify-between gap-2 text-xs">
                   <span className="text-[#CFC1CB] font-medium">Portionen anpassen</span>
                   <div className="inline-flex items-center gap-1 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 p-0.5 tabular-nums">
                     <button
@@ -8844,9 +9168,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         }))
                       }
                       aria-label="Eine Portion weniger"
-                      className="min-w-[38px] min-h-[38px] rounded-md text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center"
+                      className="min-w-[44px] min-h-[44px] rounded-md text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center"
                     >
-                      <Minus className="w-3.5 h-3.5" />
+                      <Minus className="w-4 h-4" />
                     </button>
                     <span className="px-2 font-semibold text-[#F5EFF3] min-w-[54px] text-center">
                       {cookServings} Port.
@@ -8860,9 +9184,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         }))
                       }
                       aria-label="Eine Portion mehr"
-                      className="min-w-[38px] min-h-[38px] rounded-md text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center"
+                      className="min-w-[44px] min-h-[44px] rounded-md text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center"
                     >
-                      <Plus className="w-3.5 h-3.5" />
+                      <Plus className="w-4 h-4" />
                     </button>
                   </div>
                 </div>
@@ -8883,7 +9207,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                             }
                             setCookFeedback(`${missing.length} fehlende Zutat(en) auf die Einkaufsliste gesetzt.`);
                           }}
-                          className="min-h-[34px] px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#6EC494]/60 text-[11px] font-medium text-[#6EC494] inline-flex items-center gap-1"
+                          className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#6EC494]/60 text-xs font-medium text-[#6EC494] inline-flex items-center gap-1.5"
                         >
                           <ShoppingCart className="w-3.5 h-3.5" />
                           Fehlende ({activePlanned.recipe.ingredients.filter((i) => i.status === 'fehlt').length})
@@ -8895,7 +9219,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       {cookFeedback}
                     </p>
                   )}
-                  <ul className="space-y-1.5 text-sm">
+                  <ul className="space-y-1 text-sm">
                     {activePlanned.recipe.ingredients.map((ing, idx) => {
                       const ingKey = `${activePlanned.id}-${idx}`;
                       const checkedIng = Boolean(checkedCookIngredients[ingKey]);
@@ -8909,7 +9233,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               [ingKey]: !prev[ingKey],
                             }))
                           }
-                          className="inline-flex items-center gap-2 min-w-0 flex-1 text-left py-0.5"
+                          className="inline-flex items-center gap-2.5 min-w-0 min-h-[44px] flex-1 text-left py-1"
                         >
                           <span
                             className={`w-4 h-4 rounded border inline-flex items-center justify-center shrink-0 ${
@@ -8944,9 +9268,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                 setCookFeedback(`${ing.name} auf die Einkaufsliste gesetzt.`);
                               }}
                               aria-label={`${ing.name} auf Einkaufsliste setzen`}
-                              className="min-w-[34px] min-h-[34px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-[#6EC494] inline-flex items-center justify-center"
+                              className="min-w-[44px] min-h-[44px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-[#6EC494] inline-flex items-center justify-center"
                             >
-                              <ShoppingCart className="w-3.5 h-3.5" />
+                              <ShoppingCart className="w-4 h-4" />
                             </button>
                           )}
                         </span>
@@ -9021,18 +9345,18 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       onChange={(e) => setCookQInput(e.target.value)}
                       placeholder="z. B. Womit ersetze ich …?"
                       aria-label="Kochfrage eingeben"
-                      className="flex-1 min-w-0 min-h-[38px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
+                      className="flex-1 min-w-0 min-h-[44px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-3 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
                     />
                     <button
                       type="submit"
                       disabled={cookQBusy}
-                      className="min-h-[38px] px-3 rounded-lg bg-[#6D214F] text-xs font-semibold text-[#F5EFF3] shrink-0 disabled:opacity-50"
+                      className="min-h-[44px] px-3.5 rounded-lg bg-[#6D214F] text-xs font-semibold text-[#F5EFF3] shrink-0 disabled:opacity-50"
                     >
                       {cookQBusy ? '…' : 'Fragen'}
                     </button>
                   </form>
                   {cookQAnswer && (
-                    <p className="rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 p-2.5 text-xs text-[#CFC1CB] leading-relaxed">
+                    <p className="border-l-2 border-[#C94B82]/60 pl-2.5 py-0.5 text-xs text-[#CFC1CB] leading-relaxed">
                       {cookQAnswer}
                     </p>
                   )}
@@ -9046,9 +9370,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         type="button"
                         onClick={() => setLeftoverPortions((p) => Math.max(0, p - 1))}
                         aria-label="Rest-Portionen verringern"
-                        className="min-w-[38px] min-h-[38px] rounded-md text-[#CFC1CB] inline-flex items-center justify-center"
+                        className="min-w-[44px] min-h-[44px] rounded-md text-[#CFC1CB] inline-flex items-center justify-center"
                       >
-                        <Minus className="w-3.5 h-3.5" />
+                        <Minus className="w-4 h-4" />
                       </button>
                       <span className="px-2 font-semibold text-[#F5EFF3] min-w-[28px] text-center">
                         {leftoverPortions}
@@ -9057,9 +9381,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         type="button"
                         onClick={() => setLeftoverPortions((p) => Math.min(6, p + 1))}
                         aria-label="Rest-Portionen erhöhen"
-                        className="min-w-[38px] min-h-[38px] rounded-md text-[#CFC1CB] inline-flex items-center justify-center"
+                        className="min-w-[44px] min-h-[44px] rounded-md text-[#CFC1CB] inline-flex items-center justify-center"
                       >
-                        <Plus className="w-3.5 h-3.5" />
+                        <Plus className="w-4 h-4" />
                       </button>
                     </div>
                   </div>
@@ -9069,7 +9393,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         type="button"
                         onClick={() => setLeftoverStorage('fridge')}
                         aria-pressed={leftoverStorage === 'fridge'}
-                        className={`min-h-[38px] rounded-lg border text-xs font-medium ${
+                        className={`min-h-[44px] rounded-lg border text-xs font-medium ${
                           leftoverStorage === 'fridge'
                             ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
                             : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
@@ -9081,7 +9405,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         type="button"
                         onClick={() => setLeftoverStorage('freezer')}
                         aria-pressed={leftoverStorage === 'freezer'}
-                        className={`min-h-[38px] rounded-lg border text-xs font-medium ${
+                        className={`min-h-[44px] rounded-lg border text-xs font-medium ${
                           leftoverStorage === 'freezer'
                             ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
                             : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
@@ -9617,8 +9941,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               }}
                               className="min-h-[38px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
                             >
-                              <option value="real_only">Echte &amp; Studio-Fotos</option>
-                              <option value="all">Alle Fotos inkl. generiert</option>
+                              <option value="all">Echte + Studiofotos</option>
+                              <option value="real_only">Nur echte Fotos</option>
                               <option value="icons_only">Nur lokale Symbole</option>
                             </select>
                           </div>
@@ -10087,85 +10411,72 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               <>
                 <h1 className="font-serif text-2xl font-medium text-[#F5EFF3]">Alle Bereiche &amp; Sync</h1>
 
-                <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-2.5">
-                  <p className="text-xs font-semibold text-[#CFC1CB]">
-                    Schnelle Mobil-Werkzeuge
+                <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 overflow-hidden">
+                  <p className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-[#A896A3] border-b border-[#F5EFF3]/[0.07]">
+                    Weitere Bereiche
                   </p>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setMobileMorePage('inbox')}
-                      className="min-h-[48px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-2 text-left"
-                    >
-                      <Inbox className="w-4 h-4 text-[#DE6B9C] shrink-0" />
-                      <span>
-                        Scan-Inbox{inboxEntries.length > 0 ? ` (${inboxEntries.length})` : ''}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setMobileMorePage('budget')}
-                      className="min-h-[48px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-2 text-left"
-                    >
-                      <Wallet className="w-4 h-4 text-[#6EC494] shrink-0" />
-                      <span>Budget &amp; Bons</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setMobileMorePage('calendar')}
-                      className="min-h-[48px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-2 text-left"
-                    >
-                      <CalendarDays className="w-4 h-4 text-[#DE6B9C] shrink-0" />
-                      <span>Kalender &amp; Reste</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setMobileMorePage('settings')}
-                      className="min-h-[48px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-2 text-left"
-                    >
-                      <Settings className="w-4 h-4 text-[#CFC1CB] shrink-0" />
-                      <span>Einstellungen</span>
-                    </button>
+                  <div className="divide-y divide-[#F5EFF3]/[0.07]">
+                    {(
+                      [
+                        {
+                          page: 'inbox' as const,
+                          label: 'Scan-Inbox',
+                          badge: inboxEntries.length > 0 ? String(inboxEntries.length) : undefined,
+                          icon: Inbox,
+                          accent: 'text-[#DE6B9C]',
+                        },
+                        { page: 'budget' as const, label: 'Budget & Bons', icon: Wallet, accent: 'text-[#6EC494]' },
+                        { page: 'calendar' as const, label: 'Kalender & Reste', icon: CalendarDays, accent: 'text-[#DE6B9C]' },
+                        { page: 'settings' as const, label: 'Einstellungen', icon: Settings, accent: 'text-[#CFC1CB]' },
+                      ]
+                    ).map(({ page, label, badge, icon: Icon, accent }) => (
+                      <button
+                        key={page}
+                        type="button"
+                        onClick={() => setMobileMorePage(page)}
+                        className="w-full min-h-[52px] px-4 flex items-center justify-between gap-3 text-sm font-medium text-[#F5EFF3] hover:bg-[#241B28]/70 text-left"
+                      >
+                        <span className="flex items-center gap-3 min-w-0">
+                          <Icon className={`w-4 h-4 shrink-0 ${accent}`} />
+                          <span className="truncate">{label}</span>
+                        </span>
+                        <span className="flex items-center gap-2 shrink-0 text-[#A896A3]">
+                          {badge && (
+                            <span className="text-xs font-semibold text-[#DE6B9C] tabular-nums">{badge}</span>
+                          )}
+                          <ChevronRight className="w-4 h-4" />
+                        </span>
+                      </button>
+                    ))}
                   </div>
                 </div>
 
                 {renderParitySection && (
-                  <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-2.5">
-                    <div>
-                      <p className="text-xs font-semibold text-[#F5EFF3]">
-                        Alle App-Bereiche (Vollfunktion)
-                      </p>
-                      <p className="text-[11px] text-[#A896A3]">
-                        Jede Ansicht &amp; Option direkt hier in der App nutzbar — ohne PC-Wechsel.
-                      </p>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
+                  <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 overflow-hidden">
+                    <p className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-[#A896A3] border-b border-[#F5EFF3]/[0.07]">
+                      Erweiterte Detailansichten
+                    </p>
+                    <div className="divide-y divide-[#F5EFF3]/[0.07]">
                       {(
                         [
                           { id: 'home', label: 'Übersicht & Status', icon: Home, accent: 'text-[#DE6B9C]' },
-                          { id: 'inventory_full', label: 'Vorrat komplett', icon: Package, accent: 'text-[#6EC494]' },
-                          {
-                            id: 'inbox',
-                            label: `Scan-Inbox${inboxEntries.length > 0 ? ` (${inboxEntries.length})` : ''}`,
-                            icon: Inbox,
-                            accent: 'text-[#DE6B9C]',
-                          },
-                          { id: 'cooking_full', label: 'Kochen & Rezepte', icon: Utensils, accent: 'text-[#E4B45C]' },
                           { id: 'offers', label: 'Angebote & Märkte', icon: Store, accent: 'text-[#DE6B9C]' },
+                          { id: 'inventory_full', label: 'Vorrat (Detail)', icon: Package, accent: 'text-[#6EC494]' },
+                          { id: 'cooking_full', label: 'Kochen (Detail)', icon: Utensils, accent: 'text-[#E4B45C]' },
                           { id: 'planner', label: 'Wochenplan & Korb', icon: ArrowRightLeft, accent: 'text-[#6EC494]' },
-                          { id: 'calendar', label: 'Kalender & Sync', icon: CalendarDays, accent: 'text-[#DE6B9C]' },
-                          { id: 'budget', label: 'Budget & Quartale', icon: BarChart3, accent: 'text-[#6EC494]' },
-                          { id: 'settings', label: 'Alle Einstellungen', icon: Settings, accent: 'text-[#CFC1CB]' },
                         ] as const
                       ).map(({ id, label, icon: Icon, accent }) => (
                         <button
                           key={id}
                           type="button"
                           onClick={() => setActiveMoreSection(id)}
-                          className="min-h-[48px] px-3 py-2 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-2 text-left"
+                          className="w-full min-h-[52px] px-4 flex items-center justify-between gap-3 text-sm font-medium text-[#F5EFF3] hover:bg-[#241B28]/70 text-left"
                         >
-                          <Icon className={`w-4 h-4 shrink-0 ${accent}`} />
-                          <span className="leading-tight line-clamp-2">{label}</span>
+                          <span className="flex items-center gap-3 min-w-0">
+                            <Icon className={`w-4 h-4 shrink-0 ${accent}`} />
+                            <span className="truncate">{label}</span>
+                          </span>
+                          <ChevronRight className="w-4 h-4 text-[#A896A3] shrink-0" />
                         </button>
                       ))}
                     </div>
@@ -10183,10 +10494,12 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       </p>
                     </div>
                     <span
-                      className={`h-2.5 w-2.5 rounded-full shrink-0 ${
-                        syncConnected ? 'bg-[#6EC494]' : 'bg-[#7F6E7B]'
+                      className={`text-[11px] font-medium shrink-0 ${
+                        syncConnected ? 'text-[#6EC494]' : 'text-[#A896A3]'
                       }`}
-                    />
+                    >
+                      {syncConnected ? 'Verbunden' : 'Nicht gekoppelt'}
+                    </span>
                   </div>
                   {onOpenLinkedDevices && (
                     <button
@@ -10258,7 +10571,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   <button
                     type="button"
                     onClick={() => onSwitchToDesktop()}
-                    className="min-h-[40px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5"
+                    className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5"
                   >
                     <Monitor className="w-3.5 h-3.5 text-[#CFC1CB]" />
                     PC-Layout öffnen

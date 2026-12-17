@@ -133,9 +133,13 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [genError, setGenError] = useState<string | null>(null);
 
-  const [startDateIso, setStartDateIso] = useState<string>(
-    normalizeIsoDate(currentPlan?.days?.[0]?.dateIso, todayIso)
-  );
+  const hasExistingPlan = currentPlan.days.some((d) => Boolean(d.mealTitle) || (d.slots?.length ?? 0) > 0);
+  const [startDateIso, setStartDateIso] = useState<string>(() => {
+    const safeToday = normalizeIsoDate(todayIso);
+    const planStart = normalizeIsoDate(currentPlan?.days?.[0]?.dateIso, safeToday);
+    return hasExistingPlan && planStart >= safeToday ? planStart : safeToday;
+  });
+  const dirtyStartDateRef = useRef(false);
   const [planDaysCount, setPlanDaysCount] = useState<number>(
     currentPlan.planDaysCount ?? preferences.defaultPlanDays ?? 7
   );
@@ -246,6 +250,15 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   const lastPropStoresRef = useRef(
     JSON.stringify({ selectedStores: preferences.selectedStores, storePlaces: preferences.storePlaces ?? {} })
   );
+
+  useEffect(() => {
+    const safeToday = normalizeIsoDate(todayIso);
+    if (!dirtyStartDateRef.current) {
+      const planStart = normalizeIsoDate(currentPlan?.days?.[0]?.dateIso, safeToday);
+      const nextStart = hasExistingPlan && planStart >= safeToday ? planStart : safeToday;
+      setStartDateIso((prev) => (prev === nextStart ? prev : nextStart));
+    }
+  }, [todayIso, hasExistingPlan, currentPlan?.days]);
 
   useEffect(() => {
     const nextJson = JSON.stringify(preferences.mealSlots ?? []);
@@ -549,7 +562,12 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
     const activeScenario = opts?.scenarioOverride ?? scenario;
     const isOneClickBasic = opts?.scenarioOverride === 'simple_basic';
     const effectiveStrict = isOneClickBasic ? Boolean(preferences.strictBudgetEnforcement) : strictBudgetEnforcement;
-    const safeStartIso = normalizeIsoDate(startDateIso, todayIso);
+    const safeTodayIso = normalizeIsoDate(todayIso);
+    const rawSafeStartIso = normalizeIsoDate(startDateIso, safeTodayIso);
+    const safeStartIso =
+      !dirtyStartDateRef.current && (!hasExistingPlan || rawSafeStartIso < safeTodayIso)
+        ? safeTodayIso
+        : rawSafeStartIso;
     if (safeStartIso !== startDateIso) {
       setStartDateIso(safeStartIso);
     }
@@ -686,32 +704,44 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   const stockedStapleCount = staplePreview.filter((a) => a.status === 'stocked').length;
   const cheapStapleCount = staplePreview.filter((a) => a.status === 'buy_offer_now').length;
   const waitingStapleCount = staplePreview.filter((a) => a.status === 'waiting_for_offer').length;
+  const compactMode = hasExistingPlan && !expanded;
 
   return (
     <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/12 overflow-hidden">
-      <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+      <div className={compactMode ? 'px-3.5 py-2 flex flex-wrap items-center justify-between gap-2' : 'px-4 py-2.5 flex flex-wrap items-center justify-between gap-3'}>
         <div className="flex items-center gap-2.5 min-w-0">
-          <span className="h-8 w-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 flex items-center justify-center shrink-0">
-            <Wand2 className="w-4 h-4 text-[#DE6B9C]" />
+          <span className={`${compactMode ? 'h-7 w-7' : 'h-8 w-8'} rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 flex items-center justify-center shrink-0`}>
+            <Wand2 className="w-3.5 h-3.5 text-[#DE6B9C]" />
           </span>
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-[#F5EFF3]">
-              Plan-Assistent
-            </h2>
-            <p className="text-xs text-[#A896A3] truncate tabular-nums">
-              {PLAN_SCENARIO_META.find((m) => m.key === scenario)?.shortLabel ?? 'Ausgewogen'} ·{' '}
-              {planDaysCount} Tage · {defaultServings} P. · {formatEur(planBudgetEur)} Budget · {enabledSlotCount} Essenszeiten
-              {urgentInventoryCount > 0 ? ` · ${urgentInventoryCount} dringende Vorräte` : ''}
-            </p>
+            {compactMode ? (
+              <p className="text-xs text-[#CFC1CB] truncate tabular-nums">
+                <strong className="font-semibold text-[#F5EFF3]">Plan-Assistent</strong>
+                {' · '}
+                {PLAN_SCENARIO_META.find((m) => m.key === scenario)?.shortLabel ?? 'Ausgewogen'} ·{' '}
+                {planDaysCount} Tage · {defaultServings} P. · {formatEur(planBudgetEur)} Budget
+              </p>
+            ) : (
+              <>
+                <h2 className="text-sm font-semibold text-[#F5EFF3]">
+                  Plan-Assistent
+                </h2>
+                <p className="text-xs text-[#A896A3] truncate tabular-nums">
+                  {PLAN_SCENARIO_META.find((m) => m.key === scenario)?.shortLabel ?? 'Ausgewogen'} ·{' '}
+                  {planDaysCount} Tage · {defaultServings} P. · {formatEur(planBudgetEur)} Budget · {enabledSlotCount} Essenszeiten
+                  {urgentInventoryCount > 0 ? ` · ${urgentInventoryCount} dringende Vorräte` : ''}
+                </p>
+              </>
+            )}
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
-            className="h-8 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#F5EFF3]/30 text-xs font-medium text-[#F5EFF3] cursor-pointer"
+            className={`${compactMode ? 'h-7 px-2.5' : 'h-8 px-3'} rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#F5EFF3]/30 text-xs font-medium text-[#F5EFF3] cursor-pointer`}
           >
-            {expanded ? 'Zuklappen' : 'Anpassen (3 Schritte)'}
+            {expanded ? 'Zuklappen' : compactMode ? 'Plan anpassen' : 'Anpassen (3 Schritte)'}
           </button>
           <button
             type="button"
@@ -720,7 +750,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
               runGuidedGeneration({ scenarioOverride: 'simple_basic' });
             }}
             title="Erstellt direkt einen unkomplizierten Basic-Plan aus Vorrat & schnellen Alltagsgerichten"
-            className="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#6EC494]/55 text-xs font-medium text-[#CFC1CB] hover:text-[#6EC494] cursor-pointer"
+            className={`${compactMode ? 'h-7 px-2.5' : 'h-8 px-3'} inline-flex items-center gap-1.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#6EC494]/55 text-xs font-medium text-[#CFC1CB] hover:text-[#6EC494] cursor-pointer`}
           >
             <Wand2 className="w-3.5 h-3.5 text-[#6EC494]" />
             Basic-Plan
@@ -728,10 +758,10 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
           <button
             type="button"
             onClick={() => runGuidedGeneration()}
-            className="h-8 px-3.5 inline-flex items-center gap-1.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] cursor-pointer"
+            className={`${compactMode ? 'h-7 px-3' : 'h-8 px-3.5'} inline-flex items-center gap-1.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] cursor-pointer`}
           >
             <Sparkles className="w-3.5 h-3.5" />
-            Smart-Plan erzeugen
+            {compactMode ? 'Neu erzeugen' : 'Smart-Plan erzeugen'}
           </button>
         </div>
       </div>
@@ -939,15 +969,38 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
 
                 <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 p-3 space-y-2.5">
                   <div>
-                    <label htmlFor="wizard-start-date" className="text-xs font-medium text-[#CFC1CB] block mb-1">
-                      Startdatum
-                    </label>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label htmlFor="wizard-start-date" className="text-xs font-medium text-[#CFC1CB]">
+                        Startdatum
+                      </label>
+                      {startDateIso !== normalizeIsoDate(todayIso) ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            dirtyStartDateRef.current = false;
+                            setStartDateIso(normalizeIsoDate(todayIso));
+                          }}
+                          className="text-[11px] font-medium text-[#DE6B9C] hover:underline cursor-pointer"
+                        >
+                          Ab Heute setzen
+                        </button>
+                      ) : (
+                        <span className="text-[11px] font-medium text-[#6EC494]">Ab Heute</span>
+                      )}
+                    </div>
                     <input
                       id="wizard-start-date"
                       type="date"
                       value={startDateIso}
-                      onChange={(e) => setStartDateIso(e.target.value)}
-                      onBlur={(e) => setStartDateIso(normalizeIsoDate(e.target.value, todayIso))}
+                      onChange={(e) => {
+                        dirtyStartDateRef.current = true;
+                        setStartDateIso(e.target.value);
+                      }}
+                      onBlur={(e) => {
+                        const normalized = normalizeIsoDate(e.target.value, todayIso);
+                        dirtyStartDateRef.current = normalized !== normalizeIsoDate(todayIso);
+                        setStartDateIso(normalized);
+                      }}
                       className="w-full h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/15 px-2.5 text-xs text-[#F5EFF3]"
                     />
                   </div>

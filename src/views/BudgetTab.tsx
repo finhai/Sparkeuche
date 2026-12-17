@@ -412,7 +412,7 @@ export const BudgetTab: React.FC<BudgetTabProps> = memo(({
             Budget, Ersparnis &amp; Statistik
           </h1>
           <p className="mt-1 text-sm text-[#CFC1CB]">
-            Strikt monatsisoliert ohne stillen Übertrag — mit Monats-, Quartals- und Vorratswert-Analyse.
+            Jeder Monat zählt für sich (ohne stillen Übertrag) — inklusive Spar-Bilanz und Vorratswert.
           </p>
         </div>
 
@@ -567,8 +567,8 @@ export const BudgetTab: React.FC<BudgetTabProps> = memo(({
               </button>
             </div>
 
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-              <div className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.08] p-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px bg-[#F5EFF3]/[0.08] rounded-xl overflow-hidden border border-[#F5EFF3]/[0.08]">
+              <div className="bg-[#18121B] p-3.5">
                 <p className="text-xs text-[#A896A3]">
                   {monthStats.isEstimated ? 'Gesamtersparnis (ca.)' : 'Gesamtersparnis'}
                 </p>
@@ -580,14 +580,14 @@ export const BudgetTab: React.FC<BudgetTabProps> = memo(({
                   Ziel: {fmtMoney(monthStats.savingsGoalEur)} ({monthStats.goalProgressPct}%)
                 </p>
               </div>
-              <div className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.08] p-3.5">
+              <div className="bg-[#18121B] p-3.5">
                 <p className="text-xs text-[#A896A3]">Angebots- &amp; Korbwechsel</p>
                 <p className="mt-1 text-xl font-semibold text-[#F5EFF3] tabular-nums">
                   {fmtMoney(monthStats.savingsByKind.offer_discount + monthStats.savingsByKind.basket_swap)}
                 </p>
                 <p className="mt-0.5 text-[11px] text-[#A896A3]">Prospekt- &amp; Marktpreis-Vorteile</p>
               </div>
-              <div className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.08] p-3.5">
+              <div className="bg-[#18121B] p-3.5">
                 <p className="text-xs text-[#A896A3]">Gerettet &amp; selbst gekocht</p>
                 <p className="mt-1 text-xl font-semibold text-[#F5EFF3] tabular-nums">
                   {fmtMoney(
@@ -600,7 +600,7 @@ export const BudgetTab: React.FC<BudgetTabProps> = memo(({
                   MHD gerettet + statt Auswärts
                 </p>
               </div>
-              <div className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.08] p-3.5">
+              <div className="bg-[#18121B] p-3.5">
                 <p className="text-xs text-[#A896A3]">
                   {monthStats.isCurrentMonth ? 'Erw. Budget-Reserve' : 'Budget unter Limit'}
                 </p>
@@ -676,6 +676,7 @@ export const BudgetTab: React.FC<BudgetTabProps> = memo(({
             noValidate
             className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-2.5"
           >
+            <h2 className="text-xs font-semibold text-[#F5EFF3]">Ausgabe schnell buchen</h2>
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
               <div className="sm:col-span-2">
                 <label htmlFor="exp-amount" className="block text-xs text-[#CFC1CB] mb-1">
@@ -1520,7 +1521,7 @@ export const BudgetTab: React.FC<BudgetTabProps> = memo(({
                 Keine archivierten Bons in diesem Monat.
               </div>
             ) : (
-              <div className="space-y-2.5">
+              <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07] overflow-hidden">
                 {monthReceipts.map((rcpt) => {
                   const total = receiptTotal(rcpt);
                   const cleanLabel = isReceiptNoiseLabel(rcpt.sourceLabel)
@@ -1537,7 +1538,7 @@ export const BudgetTab: React.FC<BudgetTabProps> = memo(({
                   return (
                     <div
                       key={rcpt.id}
-                      className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 px-4 py-3 flex items-start gap-2"
+                      className="px-4 py-3 flex items-start gap-2"
                     >
                       <details className="flex-1 min-w-0">
                         <summary className="text-sm font-medium text-[#F5EFF3] tabular-nums cursor-pointer">
@@ -1592,7 +1593,7 @@ export const BudgetTab: React.FC<BudgetTabProps> = memo(({
                           type="button"
                           onClick={() => onDeleteReceipt(rcpt.id)}
                           aria-label={`Kassenbon ${cleanLabel} vom ${rcpt.scannedAt} löschen`}
-                          className="w-8 h-8 rounded-lg text-[#A896A3] hover:text-[#E66A6A] inline-flex items-center justify-center shrink-0"
+                          className="w-8 h-8 rounded-lg text-[#A896A3] hover:text-[#E66A6A] hover:bg-[#241B28] inline-flex items-center justify-center shrink-0 cursor-pointer"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>

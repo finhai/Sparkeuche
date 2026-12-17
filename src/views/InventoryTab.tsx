@@ -1013,7 +1013,6 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
             {counts.openItems > 0 && (
               <span className="text-[#A896A3]"> · {counts.openItems} geöffnet</span>
             )}
-            <span className="text-[#A896A3]"> · „Öffnen“ startet Frische-Countdown; Kritisches wird zuerst verplant</span>
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -1419,7 +1418,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
                 />
               </div>
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#A896A3] bg-[#241B28]/70 border border-[#F5EFF3]/8 rounded-lg px-2.5 py-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#A896A3] pt-1">
               <span>
                 MHD-Vorschlag: <span className="text-[#E6D9E2]">{shelfSuggestion.reason}</span> (nach Öffnung ca. {shelfSuggestion.afterOpenDays} T.)
               </span>
@@ -3026,7 +3025,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
                       )}
                     </div>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="flex items-center gap-0.5 shrink-0">
                     {bulkMode && (
                       <input
                         type="checkbox"
@@ -3038,42 +3037,12 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
                         className="mr-1.5 accent-[#C94B82] w-4 h-4 cursor-pointer"
                       />
                     )}
-                    {(onUpsertStapleRule || onUpdateStapleRules) && (
-                      <button
-                        type="button"
-                        onClick={() => handleSaveItemAsFavoriteStaple(item)}
-                        aria-label={`${item.name} als regelmäßigen Vorrat merken`}
-                        title="Als Stammartikel / Favorit regelmäßig vorrätig halten"
-                        className={`w-8 h-8 rounded-lg border bg-[#241B28] inline-flex items-center justify-center ${
-                          stapleRuleByItemId.get(item.id)?.liked
-                            ? 'border-[#C94B82]/55 text-[#F092BA]'
-                            : 'border-[#F5EFF3]/10 text-[#CFC1CB] hover:border-[#C94B82]/50 hover:text-[#DE6B9C]'
-                        }`}
-                      >
-                        <BookmarkPlus className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                    {onAddToShopping && (
-                      <button
-                        type="button"
-                        onClick={() => triggerAddToShopping(item)}
-                        aria-label={`${item.name} auf Einkaufsliste setzen`}
-                        title="Auf Einkaufsliste setzen"
-                        className="w-8 h-8 rounded-lg border border-[#F5EFF3]/10 hover:border-[#6EC494]/50 bg-[#241B28] inline-flex items-center justify-center text-[#CFC1CB] hover:text-[#6EC494]"
-                      >
-                        {addedShopIds[item.id] ? (
-                          <Check className="w-3.5 h-3.5 text-[#6EC494]" />
-                        ) : (
-                          <ShoppingCart className="w-3.5 h-3.5" />
-                        )}
-                      </button>
-                    )}
                     <button
                       type="button"
                       onClick={() => replaceItem(item.id, consumeOneUnit(item, todayIso))}
                       aria-label={`Eine Einheit von ${item.name} verbrauchen`}
                       title={m.hasOpened ? 'Geöffnete Einheit aufbrauchen (FIFO)' : '1 Packung verbrauchen'}
-                      className="w-8 h-8 rounded-lg border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 bg-[#241B28] inline-flex items-center justify-center text-[#CFC1CB] hover:text-[#F5EFF3]"
+                      className="w-8 h-8 rounded-lg hover:bg-[#241B28] inline-flex items-center justify-center text-[#CFC1CB] hover:text-[#F5EFF3] transition-colors cursor-pointer"
                     >
                       <Minus className="w-3.5 h-3.5" />
                     </button>
@@ -3082,7 +3051,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
                       onClick={() => replaceItem(item.id, addSealedPacks(item, 1, todayIso))}
                       aria-label={`Eine Packung ${item.name} hinzufügen`}
                       title="1 ungeöffnete Packung hinzufügen"
-                      className="w-8 h-8 rounded-lg border border-[#F5EFF3]/10 hover:border-[#6EC494]/50 bg-[#241B28] inline-flex items-center justify-center text-[#CFC1CB] hover:text-[#6EC494]"
+                      className="w-8 h-8 rounded-lg hover:bg-[#241B28] inline-flex items-center justify-center text-[#CFC1CB] hover:text-[#6EC494] transition-colors cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />
                     </button>
@@ -3092,24 +3061,55 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
                       aria-expanded={quickOpenId === item.id}
                       aria-label={`Packung ${item.name} öffnen oder Menge abziehen`}
                       title="Packung öffnen oder Menge abziehen"
-                      className={`w-8 h-8 rounded-lg border bg-[#241B28] inline-flex items-center justify-center ${
+                      className={`w-8 h-8 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer ${
                         quickOpenId === item.id || m.hasOpened
-                          ? 'border-[#E4B45C]/45 text-[#E4B45C] hover:border-[#E4B45C]'
-                          : 'border-[#F5EFF3]/10 text-[#CFC1CB] hover:border-[#E4B45C]/50 hover:text-[#E4B45C]'
+                          ? 'bg-[#E4B45C]/12 text-[#E4B45C]'
+                          : 'hover:bg-[#241B28] text-[#CFC1CB] hover:text-[#E4B45C]'
                       }`}
                     >
                       <PackageOpen className="w-3.5 h-3.5" />
                     </button>
+                    <span className="w-px h-4 bg-[#F5EFF3]/10 mx-1" aria-hidden="true" />
+                    {onAddToShopping && (
+                      <button
+                        type="button"
+                        onClick={() => triggerAddToShopping(item)}
+                        aria-label={`${item.name} auf Einkaufsliste setzen`}
+                        title="Auf Einkaufsliste setzen"
+                        className="w-8 h-8 rounded-lg hover:bg-[#241B28] inline-flex items-center justify-center text-[#CFC1CB] hover:text-[#6EC494] transition-colors cursor-pointer"
+                      >
+                        {addedShopIds[item.id] ? (
+                          <Check className="w-3.5 h-3.5 text-[#6EC494]" />
+                        ) : (
+                          <ShoppingCart className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    )}
+                    {(onUpsertStapleRule || onUpdateStapleRules) && (
+                      <button
+                        type="button"
+                        onClick={() => handleSaveItemAsFavoriteStaple(item)}
+                        aria-label={`${item.name} als regelmäßigen Vorrat merken`}
+                        title="Als Stammartikel / Favorit regelmäßig vorrätig halten"
+                        className={`w-8 h-8 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer ${
+                          stapleRuleByItemId.get(item.id)?.liked
+                            ? 'bg-[#6D214F]/35 text-[#F092BA]'
+                            : 'hover:bg-[#241B28] text-[#A896A3] hover:text-[#DE6B9C]'
+                        }`}
+                      >
+                        <BookmarkPlus className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setEditingId(isEditing ? null : item.id)}
                       aria-expanded={isEditing}
                       aria-label={`${item.name} bearbeiten`}
                       title="Mengen, Reste & Details bearbeiten"
-                      className={`w-8 h-8 rounded-lg border inline-flex items-center justify-center ${
+                      className={`w-8 h-8 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer ${
                         isEditing
-                          ? 'border-[#C94B82] bg-[#6D214F]/40 text-[#F5EFF3]'
-                          : 'border-[#F5EFF3]/10 hover:border-[#C94B82]/50 bg-[#241B28] text-[#CFC1CB] hover:text-[#F5EFF3]'
+                          ? 'bg-[#6D214F]/40 text-[#F5EFF3]'
+                          : 'hover:bg-[#241B28] text-[#CFC1CB] hover:text-[#F5EFF3]'
                       }`}
                     >
                       <Pencil className="w-3.5 h-3.5" />
@@ -3119,7 +3119,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
                       onClick={() => replaceItem(item.id, null)}
                       aria-label={`${item.name} löschen`}
                       title="Löschen"
-                      className="w-8 h-8 rounded-lg border border-[#F5EFF3]/10 hover:border-[#E66A6A]/50 bg-[#241B28] inline-flex items-center justify-center text-[#A896A3] hover:text-[#E66A6A]"
+                      className="w-8 h-8 rounded-lg hover:bg-[#E66A6A]/12 inline-flex items-center justify-center text-[#A896A3] hover:text-[#E66A6A] transition-colors cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>

@@ -123,7 +123,7 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
   // Step 1: Design & Display
   const [theme, setTheme] = useState<ThemeId>(preferences.theme ?? 'bordeaux');
   const [density, setDensity] = useState<DisplayDensity>(preferences.display?.density ?? 'standard');
-  const [photoMode, setPhotoMode] = useState<PhotoMode>(preferences.photoMode ?? 'real_only');
+  const [photoMode, setPhotoMode] = useState<PhotoMode>(preferences.photoMode ?? 'all');
   const [mobileStartTab, setMobileStartTab] = useState<MobileStartTab>(
     preferences.mobileStartTab ?? 'shopping'
   );
@@ -207,7 +207,7 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
       setStep(initialStep);
       setTheme(preferences.theme ?? 'bordeaux');
       setDensity(preferences.display?.density ?? 'standard');
-      setPhotoMode(preferences.photoMode ?? 'real_only');
+      setPhotoMode(preferences.photoMode ?? 'all');
       setMobileStartTab(preferences.mobileStartTab ?? 'shopping');
     }
   }, [open, initialStep, preferences.theme, preferences.display?.density, preferences.photoMode, preferences.mobileStartTab]);
@@ -482,8 +482,8 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
                   <div className="flex flex-wrap gap-1.5">
                     {(
                       [
-                        { id: 'real_only', label: 'Echte Fotos' },
                         { id: 'all', label: 'Fotos + Studio' },
+                        { id: 'real_only', label: 'Nur echte Fotos' },
                         { id: 'icons_only', label: 'Nur Symbole' },
                       ] as const
                     ).map((m) => (

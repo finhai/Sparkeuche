@@ -205,7 +205,7 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
   offers,
   customStores = [],
   lastFetchReport = null,
-  photoMode = 'real_only',
+  photoMode = 'all',
   onChangePhotoMode,
   locationHint,
   selectedStores,
@@ -301,6 +301,7 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
   const [manualCategory, setManualCategory] = useState<'auto' | OfferCategory>('auto');
   const [price, setPrice] = useState('');
   const [unit, setUnit] = useState('');
+  const [showManualAddForm, setShowManualAddForm] = useState(false);
   const [showAddOptions, setShowAddOptions] = useState(false);
   const [originalPrice, setOriginalPrice] = useState('');
   const [validUntil, setValidUntil] = useState('');
@@ -1000,8 +1001,8 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
                   onChange={(e) => onChangePhotoMode(e.target.value as PhotoMode)}
                   className="h-7 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
                 >
-                  <option value="real_only">Echte Produktfotos</option>
                   <option value="all">Echte + passende Studiofotos</option>
+                  <option value="real_only">Nur echte Produktfotos</option>
                   <option value="icons_only">Nur Symbole</option>
                 </select>
               </div>
@@ -1395,7 +1396,7 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
               </button>
             </form>
             {customProbeResult && (
-              <div className="rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 p-2.5 space-y-1.5 text-[11px]">
+              <div className="border-t border-[#F5EFF3]/10 pt-2.5 space-y-1.5 text-[11px]">
                 <div className="flex flex-wrap items-center gap-2">
                   <span
                     className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-semibold ${getOfferSourceStatusBadge(customProbeResult.status).className}`}
@@ -1666,20 +1667,34 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
             className="w-full"
           />
         </div>
-        <div className="sm:col-span-2 flex justify-end">
+        <div className="sm:col-span-2 flex items-center justify-end gap-1.5">
+          <button
+            type="button"
+            onClick={() => setShowManualAddForm((v) => !v)}
+            aria-expanded={showManualAddForm}
+            className={`h-9 px-2.5 inline-flex items-center justify-center gap-1 rounded-lg border text-xs font-medium shrink-0 cursor-pointer ${
+              showManualAddForm
+                ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
+                : 'bg-[#1D1620] border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3]'
+            }`}
+          >
+            <Plus className="w-3.5 h-3.5 text-[#DE6B9C]" />
+            Eigenes
+          </button>
           {filtered.length > 0 && (
             <button
               type="button"
               onClick={() => onClearOffers(storeFilter)}
-              className="w-full h-9 px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#E66A6A]/50 text-xs text-[#A896A3] hover:text-[#E66A6A] truncate"
+              className="flex-1 h-9 px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#E66A6A]/50 text-xs text-[#A896A3] hover:text-[#E66A6A] truncate"
             >
-              {storeFilter === 'Alle' ? 'Alle leeren' : `${storeFilter} leeren`}
+              {storeFilter === 'Alle' ? 'Leeren' : `${storeFilter} leeren`}
             </button>
           )}
         </div>
       </div>
 
-      {/* Manual Offer Quick Add */}
+      {/* Manual Offer Quick Add (collapsible so deals appear first) */}
+      {showManualAddForm && (
       <form
         onSubmit={handleAdd}
         className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3.5 space-y-3"
@@ -1850,6 +1865,7 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
           </div>
         )}
       </form>
+      )}
 
       {addedHint && !fetching && addedHintTone === 'ok' && (
         <p role="status" className="text-xs text-[#6EC494]">
@@ -2083,86 +2099,88 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
                       </span>
                     )}
                   </div>
-                  {onUpsertStapleRule && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const invCat = mapOfferCategoryToInventoryCategory(offer.offerCategory, offer.product);
-                        const group = inferStapleGroup(offer.product, invCat);
-                        onUpsertStapleRule({
-                          id: matchedRule?.id,
-                          name: matchedRule?.name || offer.product,
-                          minQuantity: matchedRule?.minQuantity ?? 1,
-                          defaultAmount: matchedRule?.defaultAmount || offer.unit || '1 Packung',
-                          category: matchedRule?.category || invCat,
-                          preferredStore: offer.store,
-                          enabled: true,
-                          group: matchedRule?.group || group,
-                          liked: matchedRule ? !matchedRule.liked : true,
-                          preferredVariant: offer.product,
-                          buyStrategy: matchedRule?.buyStrategy ?? inferDefaultBuyStrategy(group),
-                        });
-                        setAddedHintTone('ok');
-                        setAddedHint(
-                          matchedRule?.liked
-                            ? `„${offer.product}“ von Favoriten entfernt (bleibt als Stammartikel).`
-                            : `„${offer.product}“ als Favorit & regelmäßiger Bedarf gespeichert.`
-                        );
-                      }}
-                      title="Dieses Produkt als Favorit & regelmäßigen Bedarf merken"
-                      aria-label={`${offer.product} als Stammartikel merken`}
-                      className={`h-8 px-2.5 inline-flex items-center gap-1 rounded-lg bg-[#241B28] border text-xs font-medium cursor-pointer ${
-                        matchedRule?.liked
-                          ? 'border-[#C94B82]/55 text-[#F092BA]'
-                          : 'border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3]'
-                      }`}
-                    >
-                      <BookmarkPlus className="w-3.5 h-3.5" />
-                      <span className="hidden md:inline">{matchedRule?.liked ? 'Gemerkt' : 'Merken'}</span>
-                    </button>
-                  )}
                   <button
                     type="button"
                     onClick={() => {
                       onAddToShopping(offer);
                       setAddedHint(`„${offer.product}“ (${offer.store}) auf die Einkaufsliste gesetzt.`);
                     }}
-                    className="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3]"
+                    className="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] cursor-pointer"
                   >
                     <ShoppingBasket className="w-3.5 h-3.5 text-[#DE6B9C]" />
                     Auf Liste
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const clean = offer.product.trim();
-                      if (!clean) return;
-                      if (
-                        !activeExclusions.excludedKeywords.some(
-                          (k) => k.toLowerCase() === clean.toLowerCase()
-                        )
-                      ) {
-                        setOfferExclusions({
-                          ...activeExclusions,
-                          excludedKeywords: [...activeExclusions.excludedKeywords, clean],
-                        });
-                      }
-                      setAddedHint(`„${clean}“ dauerhaft aus Angeboten ausgeblendet (unter Filter änderbar).`);
-                    }}
-                    title="Dieses Produkt dauerhaft aus Angeboten ausblenden"
-                    aria-label={`${offer.product} dauerhaft ausblenden`}
-                    className="w-8 h-8 rounded-lg text-[#A896A3] hover:text-[#DE6B9C] inline-flex items-center justify-center"
-                  >
-                    <EyeOff className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteOffer(offer.id)}
-                    aria-label={`Angebot ${offer.product} löschen`}
-                    className="w-8 h-8 rounded-lg text-[#A896A3] hover:text-[#E66A6A] inline-flex items-center justify-center"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <div className="inline-flex items-center gap-0.5 pl-1.5 border-l border-[#F5EFF3]/10">
+                    {onUpsertStapleRule && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const invCat = mapOfferCategoryToInventoryCategory(offer.offerCategory, offer.product);
+                          const group = inferStapleGroup(offer.product, invCat);
+                          onUpsertStapleRule({
+                            id: matchedRule?.id,
+                            name: matchedRule?.name || offer.product,
+                            minQuantity: matchedRule?.minQuantity ?? 1,
+                            defaultAmount: matchedRule?.defaultAmount || offer.unit || '1 Packung',
+                            category: matchedRule?.category || invCat,
+                            preferredStore: offer.store,
+                            enabled: true,
+                            group: matchedRule?.group || group,
+                            liked: matchedRule ? !matchedRule.liked : true,
+                            preferredVariant: offer.product,
+                            buyStrategy: matchedRule?.buyStrategy ?? inferDefaultBuyStrategy(group),
+                          });
+                          setAddedHintTone('ok');
+                          setAddedHint(
+                            matchedRule?.liked
+                              ? `„${offer.product}“ von Favoriten entfernt (bleibt als Stammartikel).`
+                              : `„${offer.product}“ als Favorit & regelmäßiger Bedarf gespeichert.`
+                          );
+                        }}
+                        title="Dieses Produkt als Favorit & regelmäßigen Bedarf merken"
+                        aria-label={`${offer.product} als Stammartikel merken`}
+                        className={`h-8 px-2 inline-flex items-center gap-1 rounded-lg hover:bg-[#241B28] text-xs font-medium cursor-pointer ${
+                          matchedRule?.liked
+                            ? 'text-[#F092BA]'
+                            : 'text-[#A896A3] hover:text-[#F5EFF3]'
+                        }`}
+                      >
+                        <BookmarkPlus className="w-3.5 h-3.5" />
+                        <span className="hidden lg:inline">{matchedRule?.liked ? 'Gemerkt' : 'Merken'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const clean = offer.product.trim();
+                        if (!clean) return;
+                        if (
+                          !activeExclusions.excludedKeywords.some(
+                            (k) => k.toLowerCase() === clean.toLowerCase()
+                          )
+                        ) {
+                          setOfferExclusions({
+                            ...activeExclusions,
+                            excludedKeywords: [...activeExclusions.excludedKeywords, clean],
+                          });
+                        }
+                        setAddedHint(`„${clean}“ dauerhaft aus Angeboten ausgeblendet (unter Filter änderbar).`);
+                      }}
+                      title="Dieses Produkt dauerhaft aus Angeboten ausblenden"
+                      aria-label={`${offer.product} dauerhaft ausblenden`}
+                      className="w-8 h-8 rounded-lg text-[#A896A3] hover:text-[#DE6B9C] hover:bg-[#241B28] inline-flex items-center justify-center cursor-pointer"
+                    >
+                      <EyeOff className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteOffer(offer.id)}
+                      aria-label={`Angebot ${offer.product} löschen`}
+                      className="w-8 h-8 rounded-lg text-[#A896A3] hover:text-[#E66A6A] hover:bg-[#241B28] inline-flex items-center justify-center cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
               </li>
             );

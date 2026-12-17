@@ -194,6 +194,7 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
   const [verifyByRecipe, setVerifyByRecipe] = useState<
     Record<string, { loading: boolean; hits?: RecipeVerifyHit[]; error?: string }>
   >({});
+  const [expandedCardTools, setExpandedCardTools] = useState<Record<string, boolean>>({});
   const [likedIds, setLikedIds] = useState<Record<string, boolean>>({});
   const [addedShopKeys, setAddedShopKeys] = useState<Record<string, boolean>>({});
   const [statusMsg, setStatusMsg] = useState('');
@@ -464,9 +465,9 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
             Kochen &amp; Historie
           </h1>
           <p className="mt-1 text-sm text-[#CFC1CB]">
-            Spontan heute kochen aus kritischen &amp; angebrochenen Vorräten (bucht beim Abhaken automatisch ab) · Geplante Tage im Wochenplan · Mengen in{' '}
+            Spontan kochen mit kritischen &amp; angebrochenen Vorräten · Einheiten in{' '}
             <span className="text-[#F5EFF3] font-medium">
-              {hasScale ? 'Gramm (Küchenwaage aktiv)' : 'EL, Tassen & Stück (ohne Waage)'}
+              {hasScale ? 'Gramm (Waage)' : 'EL, Tassen & Stück'}
             </span>
           </p>
         </div>
@@ -743,8 +744,8 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
                 className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 flex flex-col justify-between gap-4"
               >
                 <div className="space-y-2.5">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="min-w-0">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex-1 min-w-0">
                       <h2 className="font-serif text-xl font-medium text-[#F5EFF3] leading-snug">
                         {recipe.title}
                       </h2>
@@ -766,9 +767,9 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
                           }))
                         }
                         aria-label="Eine Portion weniger"
-                        className="w-7 h-7 rounded-md text-[#CFC1CB] hover:bg-[#1D1620] hover:text-[#F5EFF3] inline-flex items-center justify-center"
+                        className="w-8 h-8 rounded-md text-[#CFC1CB] hover:bg-[#1D1620] hover:text-[#F5EFF3] inline-flex items-center justify-center cursor-pointer"
                       >
-                        <Minus className="w-3 h-3" />
+                        <Minus className="w-3.5 h-3.5" />
                       </button>
                       <span className="px-1.5 text-[11px] font-medium text-[#F5EFF3] min-w-[42px] text-center">
                         {targetServings} Port.
@@ -782,9 +783,9 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
                           }))
                         }
                         aria-label="Eine Portion mehr"
-                        className="w-7 h-7 rounded-md text-[#CFC1CB] hover:bg-[#1D1620] hover:text-[#F5EFF3] inline-flex items-center justify-center"
+                        className="w-8 h-8 rounded-md text-[#CFC1CB] hover:bg-[#1D1620] hover:text-[#F5EFF3] inline-flex items-center justify-center cursor-pointer"
                       >
-                        <Plus className="w-3 h-3" />
+                        <Plus className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
@@ -831,11 +832,11 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
                                   <button
                                     type="button"
                                     onClick={() => setOpenOptOutKey(menuOpen ? null : rowKey)}
-                                    title={`„${ing.name}“ ausschließen`}
-                                    aria-label={`„${ing.name}“ ausschließen`}
-                                    className="opacity-55 group-hover:opacity-100 focus:opacity-100 rounded p-0.5 text-[#A896A3] hover:text-[#E66A6A] hover:bg-[#241B28] transition-opacity cursor-pointer"
+                                    title={`„${ing.name}“ künftig ausblenden / pausieren`}
+                                    aria-label={`„${ing.name}“ künftig ausschließen`}
+                                    className="opacity-35 group-hover:opacity-100 focus:opacity-100 rounded p-0.5 text-[#A896A3] hover:text-[#E66A6A] hover:bg-[#241B28] transition-opacity cursor-pointer"
                                   >
-                                    <X className="w-3 h-3" />
+                                    <Ban className="w-3 h-3" />
                                   </button>
                                 )}
                               </span>
@@ -905,8 +906,15 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
                     );
                     const domain = formatRecipeDomain(safeUrl);
                     const lookup = verifyByRecipe[recipe.id];
+                    const toolsOpen = Boolean(
+                      expandedCardTools[recipe.id] ||
+                        lookup?.loading ||
+                        lookup?.hits ||
+                        lookup?.error ||
+                        answerByRecipe[recipe.id]
+                    );
                     return (
-                      <div className="space-y-2">
+                      <div className="space-y-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-2">
                             <button
@@ -927,7 +935,7 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
                                 onPlanRecipe(scaledRecipe);
                                 setStatusMsg(`„${recipe.title}“ (${targetServings} Port.) eingeplant.`);
                               }}
-                              className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3]"
+                              className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] cursor-pointer"
                             >
                               <CalendarPlus className="w-3.5 h-3.5" />
                               Einplanen
@@ -959,133 +967,155 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
                                 );
                               })()}
                           </div>
-                          {vis.showSource && (
-                            <div className="flex flex-wrap items-center gap-2.5 text-xs">
-                              {onVerifyRecipe && !verifiedDirect && (
-                                <button
-                                  type="button"
-                                  disabled={lookup?.loading}
-                                  onClick={() => handleLookupDirectRecipe(recipe)}
-                                  className="inline-flex items-center gap-1 text-[#DE6B9C] hover:underline disabled:opacity-60 cursor-pointer"
-                                >
-                                  {lookup?.loading ? (
-                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                  ) : (
-                                    <Search className="w-3 h-3" />
-                                  )}
-                                  Einzelrezept suchen
-                                </button>
-                              )}
-                              {safeUrl && (
-                                <a
-                                  href={safeUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  title={
-                                    verifiedDirect
-                                      ? `Direkter Link zum Einzelrezept auf ${domain}`
-                                      : 'Öffnet eine Rezeptsuche, da dieses Gericht aus deinem Vorrat zusammengestellt bzw. offline hinterlegt ist.'
-                                  }
-                                  className={`inline-flex items-center gap-1 ${
-                                    verifiedDirect
-                                      ? 'text-[#6EC494] hover:underline'
-                                      : 'text-[#A896A3] hover:text-[#DE6B9C]'
-                                  }`}
-                                >
-                                  {verifiedDirect
-                                    ? `Originalrezept${domain ? ` · ${domain}` : ''}`
-                                    : 'Ähnliche Rezepte suchen'}
-                                  <ExternalLink className="w-3 h-3" />
-                                </a>
-                              )}
-                            </div>
-                          )}
+                          <button
+                            type="button"
+                            aria-expanded={toolsOpen}
+                            onClick={() =>
+                              setExpandedCardTools((prev) => ({
+                                ...prev,
+                                [recipe.id]: !toolsOpen,
+                              }))
+                            }
+                            className={`h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                              toolsOpen
+                                ? 'bg-[#241B28] text-[#F5EFF3] border border-[#C94B82]/45'
+                                : 'text-[#A896A3] hover:text-[#F5EFF3] hover:bg-[#241B28]'
+                            }`}
+                          >
+                            <Send className="w-3 h-3 text-[#DE6B9C]" />
+                            Frage &amp; Quelle
+                          </button>
                         </div>
-                        {lookup?.error && <p className="text-[11px] text-[#E4B45C]">{lookup.error}</p>}
-                        {lookup?.hits && (
-                          <div className="rounded-lg bg-[#161119] border border-[#F5EFF3]/10 p-2.5 space-y-1.5 text-xs">
-                            {lookup.hits.length === 0 ? (
-                              <p className="text-[11px] text-[#A896A3]">
-                                Kein einzelnes Rezept direkt gefunden — nutze ggf. die Suche oben.
-                              </p>
-                            ) : (
-                              lookup.hits.map((hit) => {
-                                const hitUrl = extractSafeHttpUrl(hit.url);
-                                if (!hitUrl) return null;
-                                return (
+
+                        {toolsOpen && (
+                          <div className="space-y-2.5 pt-2 border-t border-[#F5EFF3]/[0.07]">
+                            {vis.showSource && (onVerifyRecipe || safeUrl) && (
+                              <div className="flex flex-wrap items-center gap-3 text-xs">
+                                {onVerifyRecipe && !verifiedDirect && (
+                                  <button
+                                    type="button"
+                                    disabled={lookup?.loading}
+                                    onClick={() => handleLookupDirectRecipe(recipe)}
+                                    className="inline-flex items-center gap-1 text-[#DE6B9C] hover:underline disabled:opacity-60 cursor-pointer"
+                                  >
+                                    {lookup?.loading ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <Search className="w-3 h-3" />
+                                    )}
+                                    Einzelrezept suchen
+                                  </button>
+                                )}
+                                {safeUrl && (
                                   <a
-                                    key={hitUrl}
-                                    href={hitUrl}
+                                    href={safeUrl}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="flex items-center justify-between gap-2 text-[#F5EFF3] hover:text-[#DE6B9C]"
+                                    title={
+                                      verifiedDirect
+                                        ? `Direkter Link zum Einzelrezept auf ${domain}`
+                                        : 'Öffnet eine Rezeptsuche, da dieses Gericht aus deinem Vorrat zusammengestellt bzw. offline hinterlegt ist.'
+                                    }
+                                    className={`inline-flex items-center gap-1 ${
+                                      verifiedDirect
+                                        ? 'text-[#6EC494] hover:underline'
+                                        : 'text-[#A896A3] hover:text-[#DE6B9C]'
+                                    }`}
                                   >
-                                    <span className="truncate">{hit.title}</span>
-                                    <span className="shrink-0 text-[11px] text-[#6EC494] inline-flex items-center gap-1">
-                                      {hit.domain || formatRecipeDomain(hitUrl)}
-                                      <ExternalLink className="w-3 h-3" />
-                                    </span>
+                                    {verifiedDirect
+                                      ? `Originalrezept${domain ? ` · ${domain}` : ''}`
+                                      : 'Ähnliche Rezepte suchen'}
+                                    <ExternalLink className="w-3 h-3" />
                                   </a>
-                                );
-                              })
+                                )}
+                              </div>
+                            )}
+                            {lookup?.error && <p className="text-[11px] text-[#E4B45C]">{lookup.error}</p>}
+                            {lookup?.hits && (
+                              <div className="border-t border-[#F5EFF3]/[0.07] pt-2 space-y-1 text-xs">
+                                {lookup.hits.length === 0 ? (
+                                  <p className="text-[11px] text-[#A896A3]">
+                                    Kein einzelnes Rezept direkt gefunden — nutze ggf. die Suche oben.
+                                  </p>
+                                ) : (
+                                  lookup.hits.map((hit) => {
+                                    const hitUrl = extractSafeHttpUrl(hit.url);
+                                    if (!hitUrl) return null;
+                                    return (
+                                      <a
+                                        key={hitUrl}
+                                        href={hitUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="flex items-center justify-between gap-2 text-[#F5EFF3] hover:text-[#DE6B9C]"
+                                      >
+                                        <span className="truncate">{hit.title}</span>
+                                        <span className="shrink-0 text-[11px] text-[#6EC494] inline-flex items-center gap-1">
+                                          {hit.domain || formatRecipeDomain(hitUrl)}
+                                          <ExternalLink className="w-3 h-3" />
+                                        </span>
+                                      </a>
+                                    );
+                                  })
+                                )}
+                              </div>
+                            )}
+                            <form
+                              onSubmit={async (e) => {
+                                e.preventDefault();
+                                const q = (questionByRecipe[recipe.id] ?? '').trim();
+                                if (!q) return;
+                                if (onAskFollowupLive) {
+                                  setAnswerByRecipe((prev) => ({ ...prev, [recipe.id]: 'Frage lokales Kochmodell …' }));
+                                  try {
+                                    const ans = await onAskFollowupLive(recipe, q);
+                                    setAnswerByRecipe((prev) => ({ ...prev, [recipe.id]: ans }));
+                                  } catch (err) {
+                                    setAnswerByRecipe((prev) => ({
+                                      ...prev,
+                                      [recipe.id]: err instanceof Error ? err.message : 'Rückfrage fehlgeschlagen.',
+                                    }));
+                                  }
+                                  return;
+                                }
+                                setAnswerByRecipe((prev) => ({
+                                  ...prev,
+                                  [recipe.id]: answerCookingQuestion(recipe, q, hasScale),
+                                }));
+                              }}
+                              className="flex gap-2"
+                            >
+                              <label htmlFor={`q-${recipe.id}`} className="sr-only">
+                                Rückfrage zu {recipe.title}
+                              </label>
+                              <input
+                                id={`q-${recipe.id}`}
+                                type="text"
+                                value={questionByRecipe[recipe.id] ?? ''}
+                                onChange={(e) =>
+                                  setQuestionByRecipe((prev) => ({ ...prev, [recipe.id]: e.target.value }))
+                                }
+                                placeholder="Rückfrage (z. B. Ersatz, Haltbarkeit) …"
+                                className="flex-1 h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 px-2.5 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
+                              />
+                              <button
+                                type="submit"
+                                aria-label={`Rückfrage zu ${recipe.title} senden`}
+                                className="w-8 h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 inline-flex items-center justify-center text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                              >
+                                <Send className="w-3.5 h-3.5" />
+                              </button>
+                            </form>
+                            {answerByRecipe[recipe.id] && (
+                              <p className="text-xs text-[#CFC1CB] border-l-2 border-[#C94B82]/60 pl-2.5 py-0.5">
+                                {answerByRecipe[recipe.id]}
+                              </p>
                             )}
                           </div>
                         )}
                       </div>
                     );
                   })()}
-
-                  <form
-                    onSubmit={async (e) => {
-                      e.preventDefault();
-                      const q = (questionByRecipe[recipe.id] ?? '').trim();
-                      if (!q) return;
-                      if (onAskFollowupLive) {
-                        setAnswerByRecipe((prev) => ({ ...prev, [recipe.id]: 'Frage lokales Kochmodell …' }));
-                        try {
-                          const ans = await onAskFollowupLive(recipe, q);
-                          setAnswerByRecipe((prev) => ({ ...prev, [recipe.id]: ans }));
-                        } catch (err) {
-                          setAnswerByRecipe((prev) => ({
-                            ...prev,
-                            [recipe.id]: err instanceof Error ? err.message : 'Rückfrage fehlgeschlagen.',
-                          }));
-                        }
-                        return;
-                      }
-                      setAnswerByRecipe((prev) => ({
-                        ...prev,
-                        [recipe.id]: answerCookingQuestion(recipe, q, hasScale),
-                      }));
-                    }}
-                    className="flex gap-2"
-                  >
-                    <label htmlFor={`q-${recipe.id}`} className="sr-only">
-                      Rückfrage zu {recipe.title}
-                    </label>
-                    <input
-                      id={`q-${recipe.id}`}
-                      type="text"
-                      value={questionByRecipe[recipe.id] ?? ''}
-                      onChange={(e) =>
-                        setQuestionByRecipe((prev) => ({ ...prev, [recipe.id]: e.target.value }))
-                      }
-                      placeholder="Rückfrage (z. B. Ersatz, Haltbarkeit) …"
-                      className="flex-1 h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 px-2.5 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
-                    />
-                    <button
-                      type="submit"
-                      aria-label={`Rückfrage zu ${recipe.title} senden`}
-                      className="w-8 h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 inline-flex items-center justify-center text-[#CFC1CB] hover:text-[#F5EFF3]"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                    </button>
-                  </form>
-                  {answerByRecipe[recipe.id] && (
-                    <p className="text-xs text-[#F5EFF3] bg-[#161119] border border-[#F5EFF3]/10 rounded-lg p-2.5">
-                      {answerByRecipe[recipe.id]}
-                    </p>
-                  )}
                 </div>
               </article>
               );
@@ -1201,7 +1231,7 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
                 </div>
               </div>
               {activePlanned.recipe.ingredients.length > 0 && (
-                <details className="rounded-lg bg-[#161119] border border-[#F5EFF3]/10 px-3.5 py-2.5 text-xs">
+                <details className="border-t border-[#F5EFF3]/10 pt-3 text-xs">
                   <summary className="cursor-pointer font-semibold text-[#CFC1CB] flex items-center justify-between">
                     <span>Zutaten-Check ({activePlanned.recipe.ingredients.length})</span>
                     {onAddToShopping &&
@@ -1245,7 +1275,7 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
                   </ul>
                 </details>
               )}
-              <ol className="space-y-2.5">
+              <ol className="space-y-2.5 border-t border-[#F5EFF3]/10 pt-3">
                 {activePlanned.recipe.steps.map((step, idx) => {
                   const key = `${activePlanned.id}-${idx}`;
                   const done = Boolean(checkedSteps[key]);
@@ -1266,7 +1296,7 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
                   );
                 })}
               </ol>
-              <div className="rounded-lg bg-[#161119] border border-[#F5EFF3]/10 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="border-t border-[#F5EFF3]/10 pt-3 flex flex-wrap items-center justify-between gap-3 text-xs">
                 <div className="flex flex-wrap items-center gap-2.5">
                   <span className="text-[#CFC1CB] font-medium">Übrige Portionen als Batch-Rest speichern:</span>
                   <div className="inline-flex items-center gap-1 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 p-0.5 tabular-nums">
@@ -1274,7 +1304,7 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
                       type="button"
                       onClick={() => setLeftoverPortions((p) => Math.max(0, p - 1))}
                       aria-label="Rest-Portionen verringern"
-                      className="w-7 h-7 rounded-md text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center"
+                      className="w-7 h-7 rounded-md text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center cursor-pointer"
                     >
                       <Minus className="w-3 h-3" />
                     </button>
@@ -1285,7 +1315,7 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
                       type="button"
                       onClick={() => setLeftoverPortions((p) => Math.min(6, p + 1))}
                       aria-label="Rest-Portionen erhöhen"
-                      className="w-7 h-7 rounded-md text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center"
+                      className="w-7 h-7 rounded-md text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center cursor-pointer"
                     >
                       <Plus className="w-3 h-3" />
                     </button>
@@ -1297,7 +1327,7 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
                       type="button"
                       onClick={() => setLeftoverStorage('fridge')}
                       aria-pressed={leftoverStorage === 'fridge'}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium ${
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
                         leftoverStorage === 'fridge' ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB]'
                       }`}
                     >
@@ -1307,7 +1337,7 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
                       type="button"
                       onClick={() => setLeftoverStorage('freezer')}
                       aria-pressed={leftoverStorage === 'freezer'}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium ${
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
                         leftoverStorage === 'freezer' ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB]'
                       }`}
                     >
@@ -1317,7 +1347,7 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
                 )}
               </div>
               {activePlanned.recipe.usedIngredients.length > 0 && (
-                <p className="text-xs text-[#CFC1CB] bg-[#161119] border border-[#F5EFF3]/[0.08] rounded-lg px-3.5 py-2 tabular-nums">
+                <p className="text-xs text-[#CFC1CB] border-t border-[#F5EFF3]/[0.08] pt-2.5 tabular-nums">
                   <span className="font-semibold text-[#6EC494]">
                     Sammel-Verbrauch ({activeServings} {activeServings === 1 ? 'Person' : 'Personen'}):
                   </span>{' '}

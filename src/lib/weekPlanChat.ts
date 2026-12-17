@@ -101,7 +101,12 @@ function buildSmartLocalPlanFallback(
   };
 
   if (targetIndices.length === ctx.mealPlan.days.length && ctx.mealPlan.days.length >= 3) {
-    const startIso = ctx.mealPlan.days[0]?.dateIso || ctx.todayIso;
+    const hasMeals = ctx.mealPlan.days.some((d) => Boolean(d.mealTitle) || (d.slots?.length ?? 0) > 0);
+    const existingFirstIso = ctx.mealPlan.days[0]?.dateIso;
+    const startIso =
+      hasMeals && existingFirstIso && existingFirstIso >= ctx.todayIso
+        ? existingFirstIso
+        : ctx.todayIso;
     const generated = generateGuidedMealPlan({
       startDateIso: startIso,
       planDaysCount: ctx.mealPlan.days.length,

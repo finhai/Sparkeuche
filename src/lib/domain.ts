@@ -3194,14 +3194,21 @@ export function buildBlankWeekMealPlan(
 ): MealPlan {
   const ref = new Date(`${(todayIso || '').slice(0, 10) || '2026-12-11'}T12:00:00Z`);
   const validRef = Number.isNaN(ref.getTime()) ? new Date('2026-12-11T12:00:00Z') : ref;
-  const isoDay = (validRef.getUTCDay() + 6) % 7;
-  const monday = new Date(validRef);
-  monday.setUTCDate(validRef.getUTCDate() - isoDay);
+  const weekdayByUtcDay = [
+    'Sonntag',
+    'Montag',
+    'Dienstag',
+    'Mittwoch',
+    'Donnerstag',
+    'Freitag',
+    'Samstag',
+  ] as const;
 
-  const days = WEEKDAY_NAMES_DE.map((dayName, idx) => {
-    const dt = new Date(monday);
-    dt.setUTCDate(monday.getUTCDate() + idx);
+  const days = WEEKDAY_NAMES_DE.map((_, idx) => {
+    const dt = new Date(validRef);
+    dt.setUTCDate(validRef.getUTCDate() + idx);
     const dateIso = dt.toISOString().slice(0, 10);
+    const dayName = weekdayByUtcDay[dt.getUTCDay()] ?? WEEKDAY_NAMES_DE[idx];
     const existingDay = existingPlan?.days?.[idx];
     return {
       day: existingDay?.day || dayName,
@@ -3221,7 +3228,7 @@ export function buildBlankWeekMealPlan(
 
   return {
     weekKey: existingPlan?.weekKey || weekKey,
-    weekSummary: 'Noch kein Wochenplan — starte ein Gespräch im Planer oder plane einzelne Tage.',
+    weekSummary: 'Noch kein Wochenplan — starte den Plan-Assistenten oder plane einzelne Tage ab heute.',
     detourRecommendation: '',
     estimatedTotalEur: 0,
     days,

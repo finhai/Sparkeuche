@@ -619,6 +619,37 @@ export function buildPlanDateDescriptors(startDateIso: string, totalDays: number
   return out;
 }
 
+export function formatPlanDateRangeLabel(
+  days: Array<{ dateIso: string; day?: string }>,
+  todayIso: string,
+  opts?: { compact?: boolean }
+): string {
+  if (!days || days.length === 0) return 'Ab Heute';
+  const firstIso = normalizeIsoDate(days[0]?.dateIso, todayIso);
+  const lastIso = normalizeIsoDate(days[days.length - 1]?.dateIso, firstIso);
+  const fmtDay = (iso: string) => {
+    const wdKey = getIsoWeekdayKey(iso);
+    const wdShort = WEEKDAY_SHORT_BY_KEY[wdKey] ?? '';
+    const dateShort = `${iso.slice(8, 10)}.${iso.slice(5, 7)}.`;
+    return opts?.compact ? dateShort : `${wdShort} ${dateShort}`;
+  };
+  const tomorrowIso = addDaysIso(normalizeIsoDate(todayIso), 1);
+  const prefix =
+    firstIso === normalizeIsoDate(todayIso)
+      ? 'Ab Heute · '
+      : firstIso === tomorrowIso
+        ? 'Ab Morgen · '
+        : '';
+  if (firstIso === lastIso) {
+    return firstIso === normalizeIsoDate(todayIso)
+      ? `Heute · ${fmtDay(firstIso)}`
+      : fmtDay(firstIso);
+  }
+  return opts?.compact
+    ? `${prefix}${fmtDay(firstIso)}–${fmtDay(lastIso)}`
+    : `${prefix}${fmtDay(firstIso)} – ${fmtDay(lastIso)}`;
+}
+
 export function buildDefaultStorePlaces(stores: string[]): Record<string, StorePlaceMeta> {
   const presets: Record<string, { km: number; fav: boolean }> = {
     Penny: { km: 0.9, fav: true },

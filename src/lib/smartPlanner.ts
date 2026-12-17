@@ -2473,7 +2473,7 @@ function formatMeasureValueGerman(value: number, kind: PackageCapacityKind): str
     }
     return `${Math.round(rounded).toLocaleString('de-DE')} ml`;
   }
-  return `${Math.round(rounded * 10) / 10} Stk.`.replace('.', ',');
+  return `${String(Math.round(rounded * 10) / 10).replace('.', ',')} Stk.`;
 }
 
 function summarizeUsagesNeededAndCoverage(entry: PlannedShoppingItem): {
@@ -3612,7 +3612,7 @@ function buildWhyGoodForSlot(
     }
     if (top.isStaleOffer) flags.push('älteres Angebot');
     parts.push(
-      `Angebot ${top.offer.store} (${top.offer.price.toFixed(2).replace('.', ',')} €${flags.length ? `, ${flags.join(' · ')}` : ''})`
+      `Angebot ${top.offer.store} (${top.offer.price.toFixed(2).replace('.', ',')} €${flags.length ? `, ${flags.join(', ')}` : ''})`
     );
   }
   return parts.join(' · ');
@@ -4170,16 +4170,26 @@ function extractSlotBatchRestIngredients(sourceSlot: PlannedMealSlot): string[] 
   return fromDetails.slice(0, 3);
 }
 
-function refreshSlotWhyGoodForSummary(
+export function refreshSlotWhyGoodForSummary(
   currentText: string | undefined,
   usedFromPantry: string[],
   matchedOffers: OfferRankResult[]
 ): string | undefined {
   if (!currentText) return currentText;
-  const parts = currentText
+  const cleanedRaw = currentText
+    .replace(/\s*·\s*nutzt Vorrat\s*\([^)]*\)/gi, '')
+    .replace(/\s*·\s*Angebot\s+[^·]*?\([^)]*\)/gi, '')
+    .trim();
+  const parts = cleanedRaw
     .split(' · ')
     .map((p) => p.trim())
-    .filter((p) => p && !/^nutzt Vorrat\b/i.test(p) && !/^Angebot\b/i.test(p));
+    .filter(
+      (p) =>
+        p &&
+        !/^nutzt Vorrat\b/i.test(p) &&
+        !/^Angebot\b/i.test(p) &&
+        !/^(?:★\s*Favorit|älteres Angebot|\d+(?:,\d+)?\s*km(?:\s*~)?)\)?$/i.test(p)
+    );
   if (usedFromPantry.length > 0) {
     parts.push(`nutzt Vorrat (${usedFromPantry.slice(0, 2).join(', ')})`);
   }
@@ -4192,7 +4202,7 @@ function refreshSlotWhyGoodForSummary(
     }
     if (top.isStaleOffer) flags.push('älteres Angebot');
     parts.push(
-      `Angebot ${top.offer.store} (${top.offer.price.toFixed(2).replace('.', ',')} €${flags.length ? `, ${flags.join(' · ')}` : ''})`
+      `Angebot ${top.offer.store} (${top.offer.price.toFixed(2).replace('.', ',')} €${flags.length ? `, ${flags.join(', ')}` : ''})`
     );
   }
   return parts.join(' · ');

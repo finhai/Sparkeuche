@@ -23,11 +23,11 @@ export function SubTabBar<T extends string>({
   rightSlot,
 }: SubTabBarProps<T>) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F5EFF3]/10 pb-2.5">
+    <div className="flex flex-wrap items-end justify-between gap-2 border-b border-[#F5EFF3]/10">
       <div
         role="tablist"
         aria-label={ariaLabel}
-        className="flex flex-wrap items-center gap-1"
+        className="flex flex-wrap items-center gap-1 overflow-x-auto scrollbar-none"
       >
         {items.map((item) => {
           const isSelected = active === item.key;
@@ -38,28 +38,28 @@ export function SubTabBar<T extends string>({
               role="tab"
               aria-selected={isSelected}
               onClick={() => onChange(item.key)}
-              className={`h-8 px-3 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap tabular-nums ${
+              className={`h-9 px-3 -mb-px border-b-2 text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 tabular-nums cursor-pointer ${
                 isSelected
-                  ? 'bg-[#6D214F] text-[#F5EFF3] border border-[#C94B82]/50'
-                  : 'bg-[#1D1620] text-[#CFC1CB] border border-[#F5EFF3]/10 hover:text-[#F5EFF3] hover:border-[#F5EFF3]/20'
+                  ? 'border-[#DE6B9C] text-[#F5EFF3]'
+                  : 'border-transparent text-[#CFC1CB] hover:text-[#F5EFF3] hover:border-[#F5EFF3]/20'
               }`}
             >
               {item.icon}
               <span>{item.label}</span>
               {item.badge !== undefined && item.badge !== '' && item.badge !== 0 && (
                 <span
-                  className={`text-[11px] px-1.5 py-0.2 rounded ${
-                    isSelected ? 'bg-[#120F14]/45 text-[#F5EFF3]' : 'bg-[#241B28] text-[#A896A3]'
+                  className={`text-[11px] font-normal ${
+                    isSelected ? 'text-[#DE6B9C]' : 'text-[#A896A3]'
                   }`}
                 >
-                  {item.badge}
+                  ({item.badge})
                 </span>
               )}
             </button>
           );
         })}
       </div>
-      {rightSlot && <div className="flex flex-wrap items-center gap-2">{rightSlot}</div>}
+      {rightSlot && <div className="flex flex-wrap items-center gap-2 pb-2">{rightSlot}</div>}
     </div>
   );
 }

@@ -168,9 +168,9 @@ export const HomeTab: React.FC<HomeTabProps> = memo(({
   const [showQuickGuide, setShowQuickGuide] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     try {
-      return window.localStorage.getItem('sparkueche_hide_quickguide_v1') !== '1';
+      return window.localStorage.getItem('sparkueche_hide_quickguide_v1') === '0';
     } catch {
-      return true;
+      return false;
     }
   });
   const toggleQuickGuide = (nextOpen: boolean) => {
@@ -451,76 +451,138 @@ export const HomeTab: React.FC<HomeTabProps> = memo(({
         </div>
       </div>
 
-      {showQuickGuide && (
-        <section
-          aria-label="So funktioniert SparKüche in 4 Schritten"
-          className="rounded-xl bg-[#1D1620] border border-[#C94B82]/35 p-4 sm:p-5 space-y-3"
-        >
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h2 className="text-sm font-semibold text-[#F5EFF3]">
-                So greifen die Bereiche ineinander (ohne Handbuch)
-              </h2>
-              <p className="text-xs text-[#A896A3] mt-0.5">
-                Alles startet bei deinem Vorrat — der Wochenplan kauft nur das nach, was wirklich fehlt.
-              </p>
+      {showQuickGuide && (() => {
+        const plannedDaysCount = (mealPlan?.days ?? []).filter(
+          (d) => Boolean(d.mealTitle) || (d.slots?.length ?? 0) > 0
+        ).length;
+        const planConfirmed = mealPlan?.reviewStatus === 'confirmed';
+        const step2Active = plannedDaysCount === 0;
+        const step3Active = plannedDaysCount > 0 && (!planConfirmed || shoppingSummary.openCount > 0);
+        return (
+          <section
+            aria-label="Dein SparKüche-Ablauf in 3 Schritten"
+            className="rounded-xl bg-[#1D1620] border border-[#C94B82]/35 p-4 sm:p-5 space-y-3"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-[#F5EFF3]">
+                  Dein SparKüche-Ablauf in 3 Schritten
+                </h2>
+                <p className="text-xs text-[#A896A3] mt-0.5">
+                  Alles startet bei deinem Vorrat — der Wochenplan kauft nur das nach, was wirklich fehlt.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('kalender')}
+                  className="h-7 px-2.5 rounded-md bg-[#18121B] border border-[#F5EFF3]/10 hover:border-[#C94B82]/45 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  Auswärts-Tage im Kalender →
+                </button>
+                <button
+                  type="button"
+                  onClick={() => toggleQuickGuide(false)}
+                  aria-label="Kurzhilfe schließen"
+                  className="h-7 px-2.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[11px] font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                  Verstanden
+                </button>
+              </div>
             </div>
-            <button
-              type="button"
-              onClick={() => toggleQuickGuide(false)}
-              aria-label="Kurzhilfe schließen"
-              className="h-7 px-2.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[11px] font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1 shrink-0 cursor-pointer"
-            >
-              <X className="w-3 h-3" />
-              Verstanden
-            </button>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
-            <button
-              type="button"
-              onClick={() => onNavigate(inbox.length > 0 ? 'inbox' : 'vorrat')}
-              className="text-left rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 hover:border-[#C94B82]/45 p-3 space-y-1 transition-colors cursor-pointer"
-            >
-              <p className="font-semibold text-[#F5EFF3]">1. Inbox &amp; Vorrat</p>
-              <p className="text-[#CFC1CB] leading-relaxed">
-                Handy-Scans warten zur kurzen Kontrolle in der Inbox und landen per Klick in Vorrat &amp; Budget.
-              </p>
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('wochenplan')}
-              className="text-left rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 hover:border-[#C94B82]/45 p-3 space-y-1 transition-colors cursor-pointer"
-            >
-              <p className="font-semibold text-[#F5EFF3]">
-                2. Wochenplan ({Math.max(1, preferences.servings || 1)} P.)
-              </p>
-              <p className="text-[#CFC1CB] leading-relaxed">
-                Plant mit deinen Standard-Portionen zuerst Kritisches &amp; Angebote. Einkaufsliste füllt sich erst nach Bestätigung.
-              </p>
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('kochen')}
-              className="text-left rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 hover:border-[#C94B82]/45 p-3 space-y-1 transition-colors cursor-pointer"
-            >
-              <p className="font-semibold text-[#F5EFF3]">3. Spontan Kochen</p>
-              <p className="text-[#CFC1CB] leading-relaxed">
-                Für heute ohne Plan: zeigt Gerichte für offene &amp; bald fällige Reste und bucht beim Abhaken automatisch ab.
-              </p>
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('kalender')}
-              className="text-left rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 hover:border-[#C94B82]/45 p-3 space-y-1 transition-colors cursor-pointer"
-            >
-              <p className="font-semibold text-[#F5EFF3]">4. Kalender &amp; Auswärts</p>
-              <p className="text-[#CFC1CB] leading-relaxed">
-                „Auswärts“ oder „Abwesend“ blockt automatisch Einkäufe &amp; Rezepte für diesen Tag und erinnert ans Auftauen.
-              </p>
-            </button>
-          </div>
-        </section>
-      )}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
+              <button
+                type="button"
+                onClick={() => onNavigate(inbox.length > 0 ? 'inbox' : 'vorrat')}
+                className="text-left rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 hover:border-[#C94B82]/45 p-3 flex flex-col justify-between gap-2 transition-colors cursor-pointer"
+              >
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-semibold text-[#F5EFF3]">1. Vorrat &amp; Scans prüfen</p>
+                    <span className="text-[10px] font-medium text-[#6EC494] tabular-nums">
+                      {inventorySummary.total} erfasst
+                    </span>
+                  </div>
+                  <p className="text-[#CFC1CB] leading-relaxed">
+                    So weiß der Planer, welche Reste zuerst weg müssen und was bereits zu Hause ist.
+                  </p>
+                </div>
+                <span className="text-[11px] font-medium text-[#DE6B9C] inline-flex items-center gap-1">
+                  {inbox.length > 0
+                    ? `${inbox.length} in Inbox prüfen`
+                    : inventorySummary.critical > 0
+                      ? `${inventorySummary.critical} kritische Artikel ansehen`
+                      : 'Vorrat ansehen'}
+                  <ArrowRight className="w-3 h-3" />
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onNavigate('wochenplan')}
+                className={`text-left rounded-lg bg-[#18121B] border p-3 flex flex-col justify-between gap-2 transition-colors cursor-pointer ${
+                  step2Active
+                    ? 'border-[#C94B82]/65 ring-1 ring-[#C94B82]/30'
+                    : 'border-[#F5EFF3]/10 hover:border-[#C94B82]/45'
+                }`}
+              >
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-semibold text-[#F5EFF3]">
+                      2. Wochenplan ({Math.max(1, preferences.servings || 1)} P.)
+                    </p>
+                    <span
+                      className={`text-[10px] font-medium tabular-nums ${
+                        plannedDaysCount > 0 ? 'text-[#6EC494]' : 'text-[#DE6B9C]'
+                      }`}
+                    >
+                      {plannedDaysCount > 0
+                        ? `${plannedDaysCount} Tage · ${planConfirmed ? 'Bestätigt' : 'Entwurf'}`
+                        : 'Nächster Schritt'}
+                    </span>
+                  </div>
+                  <p className="text-[#CFC1CB] leading-relaxed">
+                    Verplant zuerst Kritisches &amp; Angebote — mit exakten Mengen pro Gericht.
+                  </p>
+                </div>
+                <span className="text-[11px] font-medium text-[#DE6B9C] inline-flex items-center gap-1">
+                  {plannedDaysCount > 0 ? 'Plan & Zutaten prüfen' : 'Jetzt Woche planen'}
+                  <ArrowRight className="w-3 h-3" />
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onNavigate(shoppingSummary.openCount > 0 ? 'wochenplan' : 'kochen')}
+                className={`text-left rounded-lg bg-[#18121B] border p-3 flex flex-col justify-between gap-2 transition-colors cursor-pointer ${
+                  step3Active
+                    ? 'border-[#6EC494]/55'
+                    : 'border-[#F5EFF3]/10 hover:border-[#C94B82]/45'
+                }`}
+              >
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-semibold text-[#F5EFF3]">3. Einkaufen &amp; Kochen</p>
+                    <span className="text-[10px] font-medium text-[#CFC1CB] tabular-nums">
+                      {shoppingSummary.openCount > 0 ? `${shoppingSummary.openCount} offen` : 'Liste sauber'}
+                    </span>
+                  </div>
+                  <p className="text-[#CFC1CB] leading-relaxed">
+                    Einkaufsliste füllt sich erst nach Plan-Bestätigung; beim Abhaken bucht Kochen den Vorrat ab.
+                  </p>
+                </div>
+                <span className="text-[11px] font-medium text-[#6EC494] inline-flex items-center gap-1">
+                  {shoppingSummary.openCount > 0
+                    ? `Einkaufsliste (${shoppingSummary.openCount}) öffnen`
+                    : 'Spontan Kochen / Reste'}
+                  <ArrowRight className="w-3 h-3" />
+                </span>
+              </button>
+            </div>
+          </section>
+        );
+      })()}
 
       {onRespondSuggestion && preferenceSuggestions.length > 0 && (
         <PreferenceSuggestionCard
@@ -712,7 +774,7 @@ export const HomeTab: React.FC<HomeTabProps> = memo(({
                           key={slot.id}
                           type="button"
                           onClick={() => onNavigate('wochenplan')}
-                          className="inline-flex items-center gap-2 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/45 px-2.5 py-1.5 text-left transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-2 rounded-lg bg-[#120F14]/45 hover:bg-[#241B28]/80 px-2.5 py-1.5 text-left transition-colors cursor-pointer"
                         >
                           <MealSlotIconBadge iconKey={slot.iconKey} size="sm" title={slot.label} />
                           <span className="min-w-0">
@@ -1044,7 +1106,7 @@ export const HomeTab: React.FC<HomeTabProps> = memo(({
               </div>
             </div>
             {inbox.length > 0 ? (
-              <div className="space-y-1.5">
+              <div className="divide-y divide-[#F5EFF3]/[0.06] -mx-2">
                 {inbox.slice(0, 2).map((entry) => {
                   const count = entry.scanType === 'flyer' ? entry.offers.length : entry.items.length;
                   const unit = entry.scanType === 'flyer' ? 'Angebote' : 'Artikel';
@@ -1053,7 +1115,7 @@ export const HomeTab: React.FC<HomeTabProps> = memo(({
                       key={entry.id}
                       type="button"
                       onClick={() => onNavigate('inbox')}
-                      className="w-full text-left flex items-center justify-between gap-2 rounded-md bg-[#1D1620] border border-[#F5EFF3]/[0.08] hover:border-[#C94B82]/45 px-2.5 py-1.5 text-xs cursor-pointer"
+                      className="w-full text-left flex items-center justify-between gap-2 rounded-md hover:bg-[#241B28]/70 px-2 py-1.5 text-xs transition-colors cursor-pointer"
                     >
                       <span className="font-medium text-[#F5EFF3] truncate">{entry.sourceLabel}</span>
                       <span className="text-[#A896A3] shrink-0 tabular-nums">

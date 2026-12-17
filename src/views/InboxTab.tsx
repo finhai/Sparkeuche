@@ -212,7 +212,7 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
             Inbox
           </h1>
           <p className="mt-1 text-sm text-[#CFC1CB]">
-            Zwischenablage vor dem Buchen: Prüfe hier Handy-Scans von Kassenbons, Vorrat oder Prospekten und übernimm sie per Klick in Vorrat, Angebote &amp; Budget.
+            Handy-Scans von Bons, Vorräten oder Prospekten kurz prüfen und übernehmen.
           </p>
         </div>
         {onChangeDisplay && (
@@ -221,21 +221,17 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
       </div>
 
       {/* Phone-Only Capture Guidance */}
-      <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex items-start gap-3.5 min-w-0">
-          <div className="w-10 h-10 rounded-lg bg-[#6D214F]/35 border border-[#C94B82]/35 flex items-center justify-center shrink-0">
-            <Smartphone className="w-5 h-5 text-[#DE6B9C]" />
+      <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="flex items-start gap-3 min-w-0">
+          <div className="w-9 h-9 rounded-lg bg-[#6D214F]/35 border border-[#C94B82]/35 flex items-center justify-center shrink-0">
+            <Smartphone className="w-4 h-4 text-[#DE6B9C]" />
           </div>
-          <div className="min-w-0 space-y-1">
+          <div className="min-w-0 space-y-0.5">
             <h2 className="text-sm font-semibold text-[#F5EFF3]">
               Fotos &amp; Scans direkt am Handy aufnehmen
             </h2>
-            <p className="text-xs text-[#CFC1CB] max-w-2xl leading-relaxed">
-              Die Kamera steht gezielt im Handy-Modus bereit — einfach hochkant mit einer Hand fotografieren.
-              Ob <span className="text-[#F5EFF3]">Kassenbon</span> (inkl. Kontrastverstärkung für blaue Edeka-/Netto-Bons),{' '}
-              <span className="text-[#F5EFF3]">Vorrat &amp; Kühlschrank</span>,{' '}
-              <span className="text-[#F5EFF3]">Prospekt</span> oder <span className="text-[#F5EFF3]">Barcode</span>:
-              SparKüche erkennt den Typ automatisch und legt alles hier zur Kontrolle ab.
+            <p className="text-xs text-[#A896A3] max-w-2xl">
+              Kassenbon, Vorrat, Prospekt oder Barcode direkt hochladen — SparKüche erkennt den Typ automatisch.
             </p>
           </div>
         </div>
@@ -273,7 +269,7 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
                 Digitalen eBon oder Text einfügen (ohne KI)
               </h2>
               <p className="text-xs text-[#A896A3]">
-                Text aus Edeka-App, REWE eBon, Lidl Plus oder einer Bon-.txt-Datei wird sofort regelbasiert zerlegt — ganz ohne LLM-Rechenzeit.
+                Text aus Edeka-App, REWE eBon, Lidl Plus oder einer .txt-Datei regelbasiert zerlegen.
               </p>
             </div>
           </div>
@@ -710,11 +706,11 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
                         </button>
                       </div>
 
-                      <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                      <div className="divide-y divide-[#F5EFF3]/[0.07] rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 max-h-80 overflow-y-auto">
                         {draft.items.map((it, idx) => (
                           <div
                             key={idx}
-                            className="grid grid-cols-12 gap-2 items-center rounded-lg bg-[#1D1620] border border-[#F5EFF3]/8 p-2"
+                            className="grid grid-cols-12 gap-2 items-center p-2"
                           >
                             <input
                               type="text"
