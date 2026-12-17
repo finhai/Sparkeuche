@@ -15,8 +15,6 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
-logger = logging.getLogger("services.local_llm")
-
 from config import (
     ensure_ollama_prefix,
     get_default_dual_llm_enabled,
@@ -36,6 +34,8 @@ from services.llm_queue import (
     get_available_ram_mb,
     resolve_dual_llm_route,
 )
+
+logger = logging.getLogger("services.local_llm")
 
 TModel = TypeVar("TModel", bound=BaseModel)
 

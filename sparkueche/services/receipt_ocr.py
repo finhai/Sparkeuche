@@ -1194,6 +1194,7 @@ def _run_tesseract_pass(
 def _rotate_image_for_ocr(blob: bytes, degrees_ccw: int) -> bytes | None:
     try:
         import io
+
         from PIL import Image
 
         with Image.open(io.BytesIO(blob)) as img:
