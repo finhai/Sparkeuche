@@ -106,7 +106,6 @@ from services.local_llm import (
     normalize_quarter_turn,
     rotate_image_bytes,
 )
-from services.scan_diagnostics import list_scan_diagnostics, record_scan_diagnostic
 from services.location import (
     detect_aldi_region,
     format_location_hint,
@@ -147,6 +146,7 @@ from services.product_images import (
 )
 from services.prompts import build_rescue_prompt
 from services.recipe_verifier import find_direct_recipe_match, search_grounded_recipes
+from services.scan_diagnostics import list_scan_diagnostics, record_scan_diagnostic
 from services.shopping_replan import apply_queued_shopping_actions
 
 logger = logging.getLogger("sparkueche.server")

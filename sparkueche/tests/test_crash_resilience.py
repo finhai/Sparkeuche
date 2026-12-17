@@ -576,6 +576,7 @@ def test_scan_receipt_preserves_partial_ocr_and_repairs_empty_vision_via_text_ll
 def test_raise_for_llm_or_overload_preserves_diagnostic_detail() -> None:
     import pytest
     from fastapi import HTTPException
+
     import server_app
 
     with pytest.raises(HTTPException) as exc_info:
