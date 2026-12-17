@@ -1257,6 +1257,7 @@ def extract_text_from_pdf_bytes(pdf_bytes: bytes, *, max_pages: int = 8) -> str:
         raise ValueError("Die hochgeladene Datei ist keine gültige PDF-Datei.")
 
     limit_pages = max(1, min(20, int(max_pages)))
+    pypdf_error: Exception | None = None
     try:
         from pypdf import PdfReader  # type: ignore[import-not-found]
 
@@ -1266,14 +1267,17 @@ def extract_text_from_pdf_bytes(pdf_bytes: bytes, *, max_pages: int = 8) -> str:
             txt = (page.extract_text() or "").strip()
             if txt:
                 pages_text.append(txt)
-        return "\n".join(pages_text).strip()
+        joined = "\n".join(pages_text).strip()
+        if joined:
+            return joined
+        return ""
     except ImportError:
         pass
     except Exception as exc:
-        logger.warning("pypdf-Extraktion fehlgeschlagen: %s", exc)
-        raise ValueError(f"PDF konnte nicht gelesen werden: {exc}") from exc
+        logger.warning("pypdf-Extraktion fehlgeschlagen, nutze Stream-Fallback: %s", exc)
+        pypdf_error = exc
 
-    # Reiner Stdlib-Fallback falls pypdf noch nicht installiert ist (z. B. FlateDecode oder unkomprimiert)
+    # Reiner Stdlib-Fallback falls pypdf fehlt oder auf Minimal-/eBon-PDFs ohne gültige xref-Tabelle scheitert
     max_stream_bytes = 8 * 1024 * 1024
     extracted_lines: list[str] = []
     for match in re.finditer(rb"stream\r?\n(.*?)\r?\n?endstream", pdf_bytes, flags=re.DOTALL):
@@ -1289,5 +1293,11 @@ def extract_text_from_pdf_bytes(pdf_bytes: bytes, *, max_pages: int = 8) -> str:
             decoded_text = raw_stream.decode("latin-1", errors="ignore")
         if "BT" in decoded_text and "ET" in decoded_text:
             extracted_lines.extend(_decode_pdf_literal_strings(decoded_text))
-    return "\n".join(extracted_lines).strip()
+    fallback_text = "\n".join(extracted_lines).strip()
+    if fallback_text:
+        return fallback_text
+    if pypdf_error is not None:
+        raise ValueError(f"PDF konnte nicht gelesen werden: {pypdf_error}") from pypdf_error
+    return ""
+
 
