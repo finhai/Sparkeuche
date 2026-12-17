@@ -21,13 +21,19 @@ import {
   formatWorkerErrorMessage,
   isOcrPayloadWithinLimit,
   mergeMultiPhotoOcrTexts,
+  parseTesseractTsvWordBoxes,
   pickBetterReceiptOcrCandidate,
   resetServerOcrCacheForTests,
   scoreParsedReceiptQuality,
   shouldTryServerReceiptOcr,
   withTimeout,
 } from './receiptOcrClient';
-import { hasReceiptTextCues, isReceiptParseComplete, parseGermanReceiptText } from './receiptParser';
+import {
+  hasReceiptTextCues,
+  isReceiptParseComplete,
+  parseGermanReceiptText,
+  reconstructLinesFromWordBoxes,
+} from './receiptParser';
 import { prepareOptimizedPlanContext, validateProposedPlanDays } from './plannerContext';
 import { createInitialState, REFERENCE_TODAY_ISO } from './seedData';
 
@@ -485,4 +491,38 @@ test('isReceiptParseComplete rejects sparse 1-2 item matches out of many lines s
   assert.equal(cleanParsed.confidence, 'high');
   assert.equal(isReceiptParseComplete(cleanParsed, cleanShort), true);
 });
+
+test('reconstructLinesFromWordBoxes and parseTesseractTsvWordBoxes stitch two-column receipt rows cleanly', () => {
+  const header = 'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext';
+  const rows = [
+    '5\t1\t1\t1\t1\t1\t40\t100\t140\t22\t94\tREWE',
+    '5\t1\t1\t1\t1\t2\t190\t101\t80\t22\t92\tMarkt',
+    '5\t1\t1\t1\t2\t1\t42\t150\t120\t22\t90\tVollmilch',
+    '5\t1\t1\t1\t2\t2\t170\t150\t30\t22\t91\t1L',
+    '5\t1\t2\t1\t1\t1\t460\t156\t55\t22\t89\t1,19',
+    '5\t1\t2\t1\t1\t2\t520\t156\t18\t22\t88\tA',
+  ];
+  const boxes = parseTesseractTsvWordBoxes([header, ...rows].join('\n'));
+  assert.equal(boxes.length, 6);
+  const lines = reconstructLinesFromWordBoxes(boxes);
+  assert.deepEqual(lines, ['REWE Markt', 'Vollmilch 1L 1,19 A']);
+  const parsed = parseGermanReceiptText(lines.join('\n'), { engine: 'ocr_deterministic' });
+  assert.equal(parsed.store, 'Rewe');
+  assert.equal(parsed.items.length, 1);
+  assert.equal(parsed.items[0]?.priceEur, 1.19);
+});
+
+test('parseGermanReceiptText does not misclassify tax/Brutto/UID/Bezahlung receipt footers as payment-slip-only', () => {
+  const realReceiptNoisy = [
+    'BBB BB',
+    'Crry-y-St.35 5986',
+    '5,50 Brutto 5.50',
+    'UID Nr.: DE355994459',
+    'TSE-Signatur AbCDefGhIjKlMnOpQrStUvWxYz1234',
+    'Bezahlung BAR / EC',
+  ].join('\n');
+  const parsed = parseGermanReceiptText(realReceiptNoisy, { engine: 'ocr_deterministic' });
+  assert.equal(parsed.isPaymentSlipOnly, false);
+});
+
 

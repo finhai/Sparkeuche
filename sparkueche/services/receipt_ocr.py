@@ -971,14 +971,22 @@ def parse_german_receipt_text(
     parsed_sum = round(cooking_total + snacks_total + other_total, 2)
 
     has_receipt_tax_table = bool(
-        re.search(r"\b(?:mwst|ust\b|mehrwertsteuer|zwischensumme)\b", full_joined, re.IGNORECASE)
+        re.search(
+            r"\b(?:mwst|ust\b|ust[-\s]*id|uid[-\s]*nr\.?|steuernr|mehrwertsteuer|zwischensumme|brutto|netto|tse[-\s]*(?:transaktion|signatur|serien)|pfand)\b",
+            full_joined,
+            re.IGNORECASE,
+        )
     )
+    has_tse_signature = bool(re.search(r"[A-Za-z0-9+/]{24,}", full_joined))
+    standalone_price_lines = sum(1 for ln in lines if _RECEIPT_PRICE_LINE_RE.search(ln))
     is_payment_slip = (
         len(items) == 0
         and payment_slip_signals >= 1
         and len(raw_text or "") <= 850
         and len(lines) <= 22
         and not has_receipt_tax_table
+        and not has_tse_signature
+        and standalone_price_lines < 2
         and len(excluded_reasons) == 0
     )
 
@@ -1125,6 +1133,64 @@ def _extract_rapidocr_boxes(raw_out: Any) -> list[tuple[Any, str]]:
     return out
 
 
+def _reconstruct_rows_from_word_boxes(words: list[tuple[float, float, float, float, str]]) -> str:
+    """Gruppiert OCR-Wortboxen (x0, y0, x1, y1, text) anhand überlappender Zeilenhöhen in lesbare Bon-Zeilen."""
+    if not words:
+        return ""
+    heights = sorted(max(4.0, y1 - y0) for _, y0, _, y1, _ in words)
+    median_h = heights[len(heights) // 2] if heights else 20.0
+    row_tol = max(10.0, median_h * 0.62)
+
+    sorted_words = sorted(words, key=lambda item: (((item[1] + item[3]) / 2.0), item[0]))
+    rows: list[list[Any]] = []  # [anchor_y, list[tuple]]
+    for tok in sorted_words:
+        y_mid = (tok[1] + tok[3]) / 2.0
+        best_row = None
+        best_dist = float("inf")
+        for candidate in rows[-6:]:
+            dist = abs(candidate[0] - y_mid)
+            if dist <= row_tol and dist < best_dist:
+                best_dist = dist
+                best_row = candidate
+        if best_row is None:
+            rows.append([y_mid, [tok]])
+        else:
+            best_row[1].append(tok)
+            best_row[0] = sum((t[1] + t[3]) / 2.0 for t in best_row[1]) / len(best_row[1])
+
+    rows.sort(key=lambda r: r[0])
+    out_lines: list[str] = []
+    for _, row_tokens in rows:
+        row_tokens.sort(key=lambda t: t[0])
+        joined = " ".join(t[4] for t in row_tokens if t[4]).strip()
+        if joined:
+            out_lines.append(re.sub(r"\s{2,}", " ", joined))
+    return "\n".join(out_lines).strip()
+
+
+def _parse_tesseract_tsv_lines(tsv_text: str) -> str:
+    words: list[tuple[float, float, float, float, str]] = []
+    for idx, line in enumerate((tsv_text or "").splitlines()):
+        if idx == 0 or not line:
+            continue
+        cols = line.split("\t")
+        if len(cols) < 12 or cols[0] != "5":
+            continue
+        try:
+            x0 = float(cols[6])
+            y0 = float(cols[7])
+            w = float(cols[8])
+            h = float(cols[9])
+            conf = float(cols[10])
+        except ValueError:
+            continue
+        txt = "\t".join(cols[11:]).strip()
+        if not txt or conf < 15.0:
+            continue
+        words.append((x0, y0, x0 + max(1.0, w), y0 + max(1.0, h), txt))
+    return _reconstruct_rows_from_word_boxes(words)
+
+
 def _run_rapidocr_inprocess(prepared_images: list[bytes]) -> str:
     if _RAPIDOCR_ENGINE is None:
         try:
@@ -1156,28 +1222,16 @@ def _run_rapidocr_inprocess(prepared_images: list[bytes]) -> str:
             raw_out = engine(blob)
             entries = _extract_rapidocr_boxes(raw_out)
             if entries:
-                # Zeile für Zeile anhand der Y-Mitte sortieren/gruppieren
-                lines: list[tuple[float, float, str]] = []
+                boxes_norm: list[tuple[float, float, float, float, str]] = []
                 for box, text in entries:
                     if not text or box is None or len(box) == 0:
                         continue
                     ys = [float(pt[1]) for pt in box]
                     xs = [float(pt[0]) for pt in box]
-                    lines.append((sum(ys) / len(ys), min(xs), text))
-                lines.sort(key=lambda row: (round(row[0] / 14.0), row[1]))
-                cur_row_key: int | None = None
-                cur_tokens: list[str] = []
-                for y_mid, _, token in lines:
-                    key = int(round(y_mid / 14.0))
-                    if cur_row_key is None or key == cur_row_key:
-                        cur_row_key = key
-                        cur_tokens.append(token)
-                    else:
-                        parts.append(" ".join(cur_tokens))
-                        cur_row_key = key
-                        cur_tokens = [token]
-                if cur_tokens:
-                    parts.append(" ".join(cur_tokens))
+                    boxes_norm.append((min(xs), min(ys), max(xs), max(ys), text))
+                stitched = _reconstruct_rows_from_word_boxes(boxes_norm)
+                if stitched:
+                    parts.append(stitched)
         return "\n".join(parts).strip()
     except Exception as exc:
         logger.debug("RapidOCR-InProcess fehlgeschlagen: %s", exc)
@@ -1212,9 +1266,9 @@ def _run_tesseract_pass(
         if lang == "eng" and best_score >= 100:
             break
         for psm in psms:
-            try:
-                proc = subprocess.run(
-                    [
+            for fmt in ("tsv", "txt"):
+                try:
+                    cmd = [
                         tess_bin,
                         "stdin",
                         "stdout",
@@ -1226,32 +1280,38 @@ def _run_tesseract_pass(
                         "300",
                         "-c",
                         "preserve_interword_spaces=1",
-                    ],
-                    input=blob,
-                    capture_output=True,
-                    timeout=18,
-                    check=False,
-                )
-                if proc.returncode == 0:
-                    out = proc.stdout.decode("utf-8", errors="replace").strip()
-                    if len(out) >= 16:
-                        score = _score_tesseract_receipt_candidate(out)
-                        if score > best_score:
-                            best_score = score
-                            best_out = out
-                        if score >= 445:
-                            return best_out, best_score
-                elif proc.stderr:
-                    logger.debug(
-                        "Tesseract CLI (%s psm=%s) rc=%s: %s",
-                        lang,
-                        psm,
-                        proc.returncode,
-                        proc.stderr.decode("utf-8", errors="replace")[:160],
+                    ]
+                    if fmt == "tsv":
+                        cmd.append("tsv")
+                    proc = subprocess.run(
+                        cmd,
+                        input=blob,
+                        capture_output=True,
+                        timeout=18,
+                        check=False,
                     )
-            except Exception as exc:
-                logger.debug("Tesseract CLI Fehler (%s psm=%s): %s", lang, psm, exc)
-                continue
+                    if proc.returncode == 0:
+                        raw_stdout = proc.stdout.decode("utf-8", errors="replace").strip()
+                        out = _parse_tesseract_tsv_lines(raw_stdout) if fmt == "tsv" else raw_stdout
+                        if len(out) >= 16:
+                            score = _score_tesseract_receipt_candidate(out)
+                            if score > best_score:
+                                best_score = score
+                                best_out = out
+                            if score >= 445:
+                                return best_out, best_score
+                    elif proc.stderr:
+                        logger.debug(
+                            "Tesseract CLI (%s psm=%s fmt=%s) rc=%s: %s",
+                            lang,
+                            psm,
+                            fmt,
+                            proc.returncode,
+                            proc.stderr.decode("utf-8", errors="replace")[:160],
+                        )
+                except Exception as exc:
+                    logger.debug("Tesseract CLI Fehler (%s psm=%s fmt=%s): %s", lang, psm, fmt, exc)
+                    continue
     return best_out, best_score
 
 
@@ -1318,7 +1378,7 @@ def _run_local_tesseract_cli(prepared_images: list[bytes]) -> str:
 
 
 def extract_text_via_local_ocr(prepared_images: list[bytes]) -> tuple[str, str]:
-    """Versucht nacheinander lokale, LLMs-freie OCR-Quellen und liefert (text, engine_name)."""
+    """Versucht nacheinander lokale, LLM-freie OCR-Quellen (HTTP, RapidOCR, Tesseract TSV) und wählt das beste Ergebnis."""
     if not prepared_images:
         return "", ""
 
@@ -1326,13 +1386,23 @@ def extract_text_via_local_ocr(prepared_images: list[bytes]) -> tuple[str, str]:
     if http_text:
         return http_text, "local_http_ocr"
 
+    candidates: list[tuple[str, str, int]] = []
     rapid_text = _run_rapidocr_inprocess(prepared_images)
     if rapid_text:
-        return rapid_text, "rapidocr_onnx"
+        rapid_score = _score_tesseract_receipt_candidate(rapid_text)
+        candidates.append((rapid_text, "rapidocr_onnx", rapid_score))
+        # Wenn RapidOCR bereits >= 2 Artikel + hohe/mittlere Qualität liefert, reicht das ohne zusätzlichen Tesseract-Lauf
+        if rapid_score >= 220:
+            return rapid_text, "rapidocr_onnx"
 
     tess_text = _run_local_tesseract_cli(prepared_images)
     if tess_text:
-        return tess_text, "tesseract_deu"
+        tess_score = _score_tesseract_receipt_candidate(tess_text)
+        candidates.append((tess_text, "tesseract_deu", tess_score))
+
+    if candidates:
+        best_text, best_engine, _ = max(candidates, key=lambda c: c[2])
+        return best_text, best_engine
 
     return "", ""
 
@@ -1343,8 +1413,8 @@ _RECEIPT_CUE_STORE_RE = re.compile(
     re.IGNORECASE,
 )
 _RECEIPT_META_CUE_RE = re.compile(
-    r"\b(?:summe|gesamtbetrag|zu\s+zahlen|endbetrag|zwischensumme|mwst|ust[-\s]*id|kasse\s*\d|"
-    r"beleg[-\s]*nr|bon[-\s]*nr|tse|r[uü]ckgeld|wechselgeld|geg\.?\s*bar|girocard|kartenzahlung|"
+    r"\b(?:summe|gesamtbetrag|zu\s+zahlen|endbetrag|zwischensumme|mwst|ust[-\s]*id|uid[-\s]*nr|kasse\s*\d|"
+    r"beleg[-\s]*nr|bon[-\s]*nr|tse|brutto|r[uü]ckgeld|wechselgeld|geg\.?\s*bar|girocard|kartenzahlung|"
     r"ec[-\s]*beleg|kunden[-\s]*beleg|pfand|leergut|tragetasche)\b",
     re.IGNORECASE,
 )
@@ -1395,7 +1465,12 @@ def run_ocr_receipt_with_cues(
             " | ".join(sample_lines),
         )
     if parsed["is_payment_slip_only"] and len(raw_text) <= 850:
-        return parsed, parsed, raw_text, True
+        # Nur dann als sicherer EC-Beleg abbrechen, wenn eindeutige Kartenbeleg-Signale ohne Steuer-/Preis-Chaos vorliegen
+        slip_hits = len(_PAYMENT_SLIP_RE.findall(raw_text))
+        price_lines = sum(1 for ln in raw_text.splitlines() if _RECEIPT_PRICE_LINE_RE.search(ln.strip()))
+        if slip_hits >= 2 and price_lines <= 1 and not re.search(r"\b(?:brutto|uid|tse)\b", raw_text, re.IGNORECASE):
+            return parsed, parsed, raw_text, True
+        return None, parsed, raw_text, True
     if parsed["items"] and parsed["confidence"] in ("high", "medium"):
         return parsed, parsed, raw_text, True
     if parsed["items"] or parsed.get("printed_total_eur") is not None:

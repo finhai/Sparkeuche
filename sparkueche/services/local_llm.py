@@ -343,6 +343,19 @@ def ollama_chat_text(
                     if resp.status_code == 400 and "think" in payload and send_attempt == 0:
                         payload.pop("think", None)
                         continue
+                    if resp.status_code >= 400:
+                        err_body = ""
+                        try:
+                            err_body = resp.read().decode("utf-8", errors="replace").strip()[:260]
+                        except Exception:
+                            err_body = ""
+                        logger.warning(
+                            "Ollama HTTP %s (%s, %s): %s",
+                            resp.status_code,
+                            ollama_model,
+                            task_label,
+                            err_body or resp.reason_phrase,
+                        )
                     resp.raise_for_status()
                     for line in resp.iter_lines():
                         if cancel_check and cancel_check():
@@ -396,6 +409,7 @@ def ollama_chat_json(
     last_err: Exception | None = None
     attempt_messages = list(messages)
     for attempt in range(retries + 1):
+        raw = ""
         try:
             raw = ollama_chat_text(
                 attempt_messages,
@@ -416,11 +430,22 @@ def ollama_chat_json(
                 progress_cb=progress_cb,
                 cancel_check=cancel_check,
             )
+            if not raw.strip():
+                raise ValueError(f"Leere Modellantwort bei '{task_label}'.")
             return extract_json_payload(raw)
         except JobCancelledError:
             raise
         except Exception as exc:
             last_err = exc
+            if raw.strip():
+                logger.warning(
+                    "JSON-Auswertung '%s' (Versuch %d/%d) fehlgeschlagen: %s | Antwort-Auszug: %s",
+                    task_label,
+                    attempt + 1,
+                    retries + 1,
+                    exc,
+                    raw.strip()[:240].replace("\n", " "),
+                )
             msg_low = str(exc).lower()
             if any(tok in msg_low for tok in ("terminated", "out of memory", "cuda", "vram", "model requires more", "serverschutz")):
                 break
@@ -564,6 +589,47 @@ class LocalKitchenClient:
         except Exception:
             return False
 
+    def _repair_receipt_ocr_via_text_llm(
+        self,
+        raw_ocr_text: str,
+        *,
+        hint_store: str = "",
+        **kw: Any,
+    ):
+        from schemas import ReceiptScanResult
+        from services.prompts import build_receipt_ocr_repair_prompt
+        from services.receipt_enhance import sanitize_receipt_store
+
+        cleaned = (raw_ocr_text or "").strip()
+        if len(cleaned) < 25 or not re.search(r"\d", cleaned):
+            return None
+        messages = [
+            {"role": "system", "content": build_receipt_ocr_repair_prompt(hint_store=hint_store)},
+            {
+                "role": "user",
+                "content": f"Repariere und strukturiere diesen Kassenbon-OCR-Text als JSON:\n\n{cleaned[:3200]}",
+            },
+        ]
+        repaired = self._run_schema(
+            ReceiptScanResult,
+            messages,
+            model=self.recipe_model,
+            task_label="Kassenbon-OCR-Reparatur",
+            task_kind="recipe",
+            retries=1,
+            num_ctx=4096,
+            **kw,
+        )
+        repaired.store = sanitize_receipt_store(
+            repaired.store,
+            repaired.source_label or hint_store,
+            hint_store=hint_store,
+            items=repaired.items,
+        )
+        if not repaired.source_label or repaired.source_label == "Kassenbon":
+            repaired.source_label = repaired.store or hint_store or "Kassenbon"
+        return repaired
+
     def scan_receipt(
         self,
         images: list[bytes],
@@ -577,7 +643,9 @@ class LocalKitchenClient:
         from services.prompts import build_receipt_prompt
         from services.receipt_enhance import prepare_receipt_images, sanitize_receipt_store
         from services.receipt_ocr import run_ocr_receipt_with_cues
+        from services.scan_diagnostics import record_scan_diagnostic
 
+        t0 = time.monotonic()
         input_images = images[:5]
         best_ocr_raw_text = ""
         raw_tiles: list[bytes] = []
@@ -628,14 +696,101 @@ class LocalKitchenClient:
                 bool(confident_ocr),
                 len((confident_ocr or partial_ocr or {}).get("items") or []),
             )
+
+        ocr_item_count = len((confident_ocr or partial_ocr or {}).get("items") or [])
+        ocr_sample = best_ocr_raw_text.strip().replace("\n", " | ")[:180]
+
         if confident_ocr is not None:
-            self.last_used_model = f"ocr/{confident_ocr.get('engine') or 'local'}"
-            return ReceiptScanResult.model_validate(confident_ocr)
+            engine = f"ocr/{confident_ocr.get('engine') or 'local'}"
+            self.last_used_model = engine
+            res_obj = ReceiptScanResult.model_validate(confident_ocr)
+            record_scan_diagnostic(
+                scan_type="receipt",
+                stage="ocr_confident",
+                engine=engine,
+                status="ok",
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                frames=len(input_images),
+                tiles=len(prepared_bytes or []),
+                ocr_chars=len(best_ocr_raw_text),
+                ocr_items=ocr_item_count,
+                final_items=len(res_obj.items),
+                store=res_obj.store,
+                sample=ocr_sample,
+            )
+            return res_obj
 
         if not allow_vision:
+            if partial_ocr is not None and (
+                partial_ocr.get("items")
+                or float(partial_ocr.get("cooking_total_eur") or 0)
+                + float(partial_ocr.get("snacks_total_eur") or 0)
+                + float(partial_ocr.get("other_food_total_eur") or 0)
+                > 0
+            ):
+                engine = f"ocr/{partial_ocr.get('engine') or 'local'}"
+                self.last_used_model = engine
+                res_obj = ReceiptScanResult.model_validate(partial_ocr)
+                record_scan_diagnostic(
+                    scan_type="receipt",
+                    stage="ocr_partial_no_vision",
+                    engine=engine,
+                    status="ok",
+                    duration_ms=int((time.monotonic() - t0) * 1000),
+                    frames=len(input_images),
+                    tiles=len(prepared_bytes or []),
+                    ocr_chars=len(best_ocr_raw_text),
+                    ocr_items=ocr_item_count,
+                    final_items=len(res_obj.items),
+                    store=res_obj.store,
+                    sample=ocr_sample,
+                )
+                return res_obj
+            if len(best_ocr_raw_text.strip()) >= 40 and re.search(r"\d", best_ocr_raw_text):
+                try:
+                    repaired = self._repair_receipt_ocr_via_text_llm(
+                        best_ocr_raw_text,
+                        hint_store=hint_store,
+                        **kw,
+                    )
+                    if repaired is not None and (
+                        repaired.items
+                        or (repaired.cooking_total_eur + repaired.snacks_total_eur + repaired.other_food_total_eur) > 0
+                    ):
+                        record_scan_diagnostic(
+                            scan_type="receipt",
+                            stage="ocr_text_repair_no_vision",
+                            engine="ocr+text_llm",
+                            status="ok",
+                            duration_ms=int((time.monotonic() - t0) * 1000),
+                            frames=len(input_images),
+                            tiles=len(prepared_bytes or []),
+                            ocr_chars=len(best_ocr_raw_text),
+                            ocr_items=ocr_item_count,
+                            final_items=len(repaired.items),
+                            store=repaired.store,
+                            model=self.last_used_model,
+                            sample=ocr_sample,
+                        )
+                        return repaired
+                except Exception as repair_exc:
+                    logger.warning("OCR-Textreparatur (ohne Vision) fehlgeschlagen: %s", repair_exc)
             if partial_ocr is not None:
                 self.last_used_model = f"ocr/{partial_ocr.get('engine') or 'local'}"
                 return ReceiptScanResult.model_validate(partial_ocr)
+            record_scan_diagnostic(
+                scan_type="receipt",
+                stage="no_vision_unreadable",
+                engine="ocr",
+                status="error",
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                frames=len(input_images),
+                tiles=len(prepared_bytes or []),
+                ocr_chars=len(best_ocr_raw_text),
+                ocr_items=ocr_item_count,
+                error="OCR ohne Vision unvollständig",
+                sample=ocr_sample,
+            )
             raise LLMOverloadError(
                 "Kassenbon per Texterkennung nicht eindeutig lesbar (Vision-Fallback wurde zum Serverschutz übersprungen). "
                 "Bitte Browser-OCR, PDF-eBon oder Barcode-Scan nutzen.",
@@ -645,10 +800,23 @@ class LocalKitchenClient:
 
         try:
             self._ensure_vision_ram_guard("Kassenbon-Vision")
-        except LLMOverloadError:
+        except LLMOverloadError as guard_exc:
             if partial_ocr is not None and (partial_ocr.get("items") or partial_ocr.get("is_payment_slip_only")):
                 self.last_used_model = f"ocr/{partial_ocr.get('engine') or 'local'}"
                 return ReceiptScanResult.model_validate(partial_ocr)
+            record_scan_diagnostic(
+                scan_type="receipt",
+                stage="vision_ram_guard",
+                engine="ocr",
+                status="error",
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                frames=len(input_images),
+                tiles=len(prepared_bytes or []),
+                ocr_chars=len(best_ocr_raw_text),
+                ocr_items=ocr_item_count,
+                error=str(guard_exc),
+                sample=ocr_sample,
+            )
             raise
 
         # Für qwen3-vl liefern natürliche (unbinarisierte) 1280px-Streifen deutlich sauberere Kleinbuchstaben
@@ -671,7 +839,7 @@ class LocalKitchenClient:
                 ocr_hint_block = (
                     "\n\nOCR-Rohtext als Lesehilfe (prüfe anhand des Fotos auf fehlende Zeilen, "
                     "Tippfehler oder abgeschnittene Produkte — Bild hat Vorrang):\n"
-                    f"{clean_ocr_hint[:900]}"
+                    f"{clean_ocr_hint[:2400]}"
                 )
 
         merged_items: list[Any] = []
@@ -714,6 +882,18 @@ class LocalKitchenClient:
                         min_ram_mb=self._vision_min_free_ram_mb(),
                         **kw,
                     )
+                except JobCancelledError:
+                    raise
+                except Exception as tile_exc:
+                    if frame_idx > 0 and (merged_items or (merged_cooking + merged_snacks + merged_other) > 0):
+                        logger.warning(
+                            "Kassenbon-Vision Abschnitt %d fehlgeschlagen (%s) — behalte %d bisherige Artikel.",
+                            frame_idx + 1,
+                            tile_exc,
+                            len(merged_items),
+                        )
+                        break
+                    raise
                 finally:
                     encoded.clear()
                     messages.clear()
@@ -742,13 +922,70 @@ class LocalKitchenClient:
                 if part_res.excluded_note:
                     merged_excluded.append(part_res.excluded_note.strip())
 
+            if not merged_items and (merged_cooking + merged_snacks + merged_other) <= 0.0:
+                if len(clean_ocr_hint) >= 40 and re.search(r"\d", clean_ocr_hint):
+                    try:
+                        repaired = self._repair_receipt_ocr_via_text_llm(
+                            clean_ocr_hint,
+                            hint_store=hint_store,
+                            **kw,
+                        )
+                        if repaired is not None and (
+                            repaired.items
+                            or (repaired.cooking_total_eur + repaired.snacks_total_eur + repaired.other_food_total_eur) > 0
+                        ):
+                            record_scan_diagnostic(
+                                scan_type="receipt",
+                                stage="ocr_text_repair_after_empty_vision",
+                                engine="vision_empty->text_llm",
+                                status="ok",
+                                duration_ms=int((time.monotonic() - t0) * 1000),
+                                frames=len(input_images),
+                                tiles=len(vision_source),
+                                ocr_chars=len(clean_ocr_hint),
+                                ocr_items=ocr_item_count,
+                                final_items=len(repaired.items),
+                                store=repaired.store,
+                                model=self.last_used_model,
+                                sample=ocr_sample,
+                            )
+                            return repaired
+                    except Exception as repair_exc:
+                        logger.warning("OCR-Textreparatur nach leerer Vision-Antwort fehlgeschlagen: %s", repair_exc)
+                if partial_ocr is not None and (
+                    partial_ocr.get("items")
+                    or float(partial_ocr.get("cooking_total_eur") or 0)
+                    + float(partial_ocr.get("snacks_total_eur") or 0)
+                    + float(partial_ocr.get("other_food_total_eur") or 0)
+                    > 0
+                ):
+                    engine = f"ocr/{partial_ocr.get('engine') or 'local'}"
+                    self.last_used_model = engine
+                    fallback_res = ReceiptScanResult.model_validate(partial_ocr)
+                    record_scan_diagnostic(
+                        scan_type="receipt",
+                        stage="partial_ocr_preserved",
+                        engine=f"vision_empty->{engine}",
+                        status="ok",
+                        duration_ms=int((time.monotonic() - t0) * 1000),
+                        frames=len(input_images),
+                        tiles=len(vision_source),
+                        ocr_chars=len(clean_ocr_hint),
+                        ocr_items=ocr_item_count,
+                        final_items=len(fallback_res.items),
+                        store=fallback_res.store,
+                        model=engine,
+                        sample=ocr_sample,
+                    )
+                    return fallback_res
+
             final_store = sanitize_receipt_store(
                 merged_store,
                 merged_source,
                 hint_store=hint_store,
                 items=merged_items,
             )
-            return ReceiptScanResult(
+            final_res = ReceiptScanResult(
                 store=final_store,
                 source_label=final_store or merged_source or "Unbekannter Markt",
                 is_payment_slip_only=any_payment_slip and len(merged_items) == 0,
@@ -758,12 +995,91 @@ class LocalKitchenClient:
                 other_food_total_eur=round(merged_other, 2),
                 excluded_note=" · ".join(dict.fromkeys(x for x in merged_excluded if x)),
             )
+            record_scan_diagnostic(
+                scan_type="receipt",
+                stage="vision",
+                engine=self.last_used_model or self.vision_model,
+                status="ok" if (final_res.items or (merged_cooking + merged_snacks + merged_other) > 0) else "empty",
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                frames=len(input_images),
+                tiles=len(vision_source),
+                ocr_chars=len(clean_ocr_hint),
+                ocr_items=ocr_item_count,
+                final_items=len(final_res.items),
+                store=final_res.store,
+                model=self.last_used_model or self.vision_model,
+                sample=ocr_sample,
+            )
+            return final_res
         except JobCancelledError:
             raise
-        except Exception:
+        except Exception as exc:
+            if len(clean_ocr_hint) >= 40 and re.search(r"\d", clean_ocr_hint) and not (
+                partial_ocr is not None and partial_ocr.get("items")
+            ):
+                try:
+                    repaired = self._repair_receipt_ocr_via_text_llm(
+                        clean_ocr_hint,
+                        hint_store=hint_store,
+                        **kw,
+                    )
+                    if repaired is not None and (
+                        repaired.items
+                        or (repaired.cooking_total_eur + repaired.snacks_total_eur + repaired.other_food_total_eur) > 0
+                    ):
+                        record_scan_diagnostic(
+                            scan_type="receipt",
+                            stage="ocr_text_repair_on_vision_error",
+                            engine="vision_error->text_llm",
+                            status="ok",
+                            duration_ms=int((time.monotonic() - t0) * 1000),
+                            frames=len(input_images),
+                            tiles=len(vision_source),
+                            ocr_chars=len(clean_ocr_hint),
+                            ocr_items=ocr_item_count,
+                            final_items=len(repaired.items),
+                            store=repaired.store,
+                            model=self.last_used_model,
+                            error=str(exc),
+                            sample=ocr_sample,
+                        )
+                        return repaired
+                except Exception:
+                    pass
             if partial_ocr is not None and partial_ocr.get("items"):
-                self.last_used_model = f"ocr/{partial_ocr.get('engine') or 'local'}"
-                return ReceiptScanResult.model_validate(partial_ocr)
+                engine = f"ocr/{partial_ocr.get('engine') or 'local'}"
+                self.last_used_model = engine
+                fallback_res = ReceiptScanResult.model_validate(partial_ocr)
+                record_scan_diagnostic(
+                    scan_type="receipt",
+                    stage="partial_ocr_on_vision_error",
+                    engine=engine,
+                    status="ok",
+                    duration_ms=int((time.monotonic() - t0) * 1000),
+                    frames=len(input_images),
+                    tiles=len(vision_source),
+                    ocr_chars=len(clean_ocr_hint),
+                    ocr_items=ocr_item_count,
+                    final_items=len(fallback_res.items),
+                    store=fallback_res.store,
+                    error=str(exc),
+                    sample=ocr_sample,
+                )
+                return fallback_res
+            record_scan_diagnostic(
+                scan_type="receipt",
+                stage="vision_error",
+                engine=self.vision_model,
+                status="error",
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                frames=len(input_images),
+                tiles=len(vision_source),
+                ocr_chars=len(clean_ocr_hint),
+                ocr_items=ocr_item_count,
+                error=str(exc),
+                model=self.last_used_model or self.vision_model,
+                sample=ocr_sample,
+            )
             raise
 
     def scan_products(self, images: list[bytes], **kw: Any):

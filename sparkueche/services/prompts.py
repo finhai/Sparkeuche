@@ -51,6 +51,25 @@ def build_receipt_prompt(hint_store: str = "") -> str:
     )
 
 
+def build_receipt_ocr_repair_prompt(hint_store: str = "") -> str:
+    cats = ", ".join(INVENTORY_CATEGORIES)
+    hint_line = f"- Nutzer-Hinweis zum Markt (falls plausibel verwenden): {hint_store}\n" if hint_store else ""
+    return (
+        "Du reparierst und strukturierst verrauschten deutschen OCR-Text eines Kassenbons in sauberes JSON.\n"
+        "Regeln:\n"
+        f"{hint_line}"
+        "- Korrigiere typische OCR-Lesefehler bei deutschen Lebensmitteln (z. B. 'Crry-y-St.35' -> 'Currywurst', "
+        "'V0LLM1LCH' -> 'Vollmilch', '1l9' -> 1.19, '0/O' oder 'l/1' in Preisen).\n"
+        "- Ignoriere Rauschzeilen wie 'BBB BB', '###', TSE-Hashes, UID-Nummern und Kassennummern als Artikel, "
+        "aber übernimm echte gekaufte Lebensmittel/Speisen mit ihrem Preis (z. B. '5,50 Brutto' -> falls erkennbar zuordnen).\n"
+        "- Marktname ('store' und 'source_label'): Nur den echten Händler (nie Kasse/Kassierer/UID/TSE).\n"
+        "- Setze is_payment_slip_only=true NUR bei eindeutigen EC-Zahlungsbelegen ohne Kaufbetrag/Artikel.\n"
+        f"Erlaubte Kategorien: {cats}.\n"
+        "Antworte strikt als JSON mit Feldern: store, source_label, is_payment_slip_only, items (name, quantity, amount, category, shelf_life_days, price_eur, budget_category), "
+        "cooking_total_eur, snacks_total_eur, other_food_total_eur, excluded_note."
+    )
+
+
 
 def build_product_scan_prompt() -> str:
     cats = ", ".join(INVENTORY_CATEGORIES)

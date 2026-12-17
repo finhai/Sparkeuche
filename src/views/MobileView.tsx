@@ -2019,7 +2019,14 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       if (pair.active.detectedBluePaper) {
         setFeedback({
           tone: 'ok',
-          text: 'Blaues Öko-Thermopapier (Edeka/Netto) erkannt — Kontrast automatisch verstärkt.',
+          text: pair.blurry
+            ? 'Blaues Öko-Thermopapier erkannt & kontrastverstärkt — Hinweis: Foto wirkt leicht verwackelt.'
+            : 'Blaues Öko-Thermopapier (Edeka/Netto) erkannt — Kontrast automatisch verstärkt.',
+        });
+      } else if (pair.blurry) {
+        setFeedback({
+          tone: 'info',
+          text: 'Foto wirkt leicht verwackelt — für scharfen Bon-Text ggf. noch einmal ruhig auslösen.',
         });
       }
     } catch (err) {
@@ -2340,12 +2347,18 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       );
       const typeText = formatDetectedScanLabel(res.detectedType);
       const storeSuffix = res.detectedStore ? ` (${res.detectedStore})` : '';
+      const countNote = typeof res.itemCount === 'number' && res.itemCount > 0 ? ` · ${res.itemCount} Positionen` : '';
+      const canReviewNow = Boolean(
+        res.entry && (res.detectedType === 'receipt' || res.detectedType === 'product') && res.entry.items.length > 0
+      );
       setOptInVisionPayload(null);
-      setReviewEntry(null);
+      setReviewEntry(canReviewNow ? res.entry ?? null : null);
       clearQueue();
       setFeedback({
         tone: 'ok',
-        text: `Server-KI abgeschlossen: ${typeText}${storeSuffix} — liegt in deiner Inbox.`,
+        text: `Server-KI abgeschlossen: ${typeText}${storeSuffix}${countNote} — ${
+          canReviewNow ? 'direkt prüfen & übernehmen.' : 'liegt in deiner Inbox.'
+        }`,
       });
     } catch (err) {
       setFeedback({
@@ -2410,13 +2423,19 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       const res = await onUploadScanFiles(targetType, compactFiles, effectiveStoreHint, 0, true);
       const typeText = formatDetectedScanLabel(res.detectedType);
       const storeSuffix = res.detectedStore ? ` (${res.detectedStore})` : '';
+      const countNote = typeof res.itemCount === 'number' && res.itemCount > 0 ? ` · ${res.itemCount} Positionen` : '';
+      const canReviewNow = Boolean(
+        res.entry && (res.detectedType === 'receipt' || res.detectedType === 'product') && res.entry.items.length > 0
+      );
       setOcrProgressText('');
       setOptInVisionPayload(null);
-      setReviewEntry(null);
+      setReviewEntry(canReviewNow ? res.entry ?? null : null);
       clearQueue();
       setFeedback({
         tone: 'ok',
-        text: `Server-KI abgeschlossen: ${typeText}${storeSuffix} — liegt in deiner Inbox.`,
+        text: `Server-KI abgeschlossen: ${typeText}${storeSuffix}${countNote} — ${
+          canReviewNow ? 'direkt prüfen & übernehmen.' : 'liegt in deiner Inbox.'
+        }`,
       });
       return true;
     };
@@ -2677,7 +2696,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
           setOcrProgressText('');
           setOptInVisionPayload({
             scanType: fallbackType,
-            files: rawFiles.slice(0, fallbackType === 'receipt' ? 2 : 1),
+            files: rawFiles.slice(0, fallbackType === 'receipt' || fallbackType === 'auto' ? 5 : 1),
             store: effectiveStoreHint,
             rotation: unbakedRotation,
           });

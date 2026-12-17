@@ -264,16 +264,18 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
       if (!onUploadScanFiles) return false;
       serverAttempted = true;
       setFeedback(statusText);
+      const isReceiptUpload = targetType === 'receipt' || targetType === 'auto';
       const compact = await prepareClientUploadImages(sourceFiles, {
-        maxFiles: targetType === 'receipt' ? 2 : 1,
-        maxSide: targetType === 'receipt' ? 1600 : 960,
-        quality: targetType === 'receipt' ? 0.86 : 0.78,
+        maxFiles: isReceiptUpload ? 5 : 1,
+        maxSide: isReceiptUpload ? 1600 : 960,
+        quality: isReceiptUpload ? 0.86 : 0.78,
         enhanceReceipt: false,
       });
       const res = await onUploadScanFiles(targetType, compact, ebonStore, 0, true);
+      const countNote = typeof res.itemCount === 'number' && res.itemCount > 0 ? ` · ${res.itemCount} Positionen` : '';
       setOptInVisionFiles(null);
       setFeedback(
-        `Server-KI abgeschlossen${res.detectedStore ? ` (${res.detectedStore})` : ''} — liegt in der Inbox.`
+        `Server-KI abgeschlossen${res.detectedStore ? ` (${res.detectedStore})` : ''}${countNote} — liegt in der Inbox.`
       );
       return true;
     };
@@ -376,12 +378,12 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
         try {
           const handled = await tryDesktopServerFallback(
             'receipt',
-            files.slice(0, 2),
+            files.slice(0, 5),
             'Auf dem Kassenbon war lokal kaum Text lesbar — sende kompaktes Foto an Server-KI …'
           );
           if (handled) return;
         } catch (serverErr) {
-          setOptInVisionFiles(files.slice(0, 2));
+          setOptInVisionFiles(files.slice(0, 5));
           setFeedback(
             serverErr instanceof Error
               ? serverErr.message
@@ -399,12 +401,12 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
         try {
           const handled = await tryDesktopServerFallback(
             desktopPhotoMode,
-            files.slice(0, 2),
+            files.slice(0, desktopPhotoMode === 'receipt' ? 5 : 1),
             'Browser-OCR fehlgeschlagen — sende kompaktes Foto an Server-KI …'
           );
           if (handled) return;
         } catch (serverErr) {
-          setOptInVisionFiles(files.slice(0, 2));
+          setOptInVisionFiles(files.slice(0, desktopPhotoMode === 'receipt' ? 5 : 1));
           setFeedback(
             serverErr instanceof Error ? serverErr.message : 'Foto konnte nicht ausgewertet werden.'
           );

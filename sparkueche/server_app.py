@@ -106,6 +106,7 @@ from services.local_llm import (
     normalize_quarter_turn,
     rotate_image_bytes,
 )
+from services.scan_diagnostics import list_scan_diagnostics, record_scan_diagnostic
 from services.location import (
     detect_aldi_region,
     format_location_hint,
@@ -399,9 +400,14 @@ def _raise_for_llm_or_overload(exc: Exception, default_detail: str) -> None:
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
             detail=str(exc),
         ) from exc
+    err_text = str(exc).strip()
+    if default_detail and err_text and err_text != default_detail:
+        detail = f"{default_detail} ({err_text})"[:280]
+    else:
+        detail = default_detail or err_text or "Lokaler KI-Dienst nicht verfügbar."
     raise HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail=default_detail or str(exc),
+        detail=detail,
     ) from exc
 
 
@@ -2067,6 +2073,7 @@ async def api_system_status(admin: dict[str, Any] = Depends(require_admin)) -> d
         },
         "backup": governance_repo.get_latest_backup_summary(),
         "auditRecent": governance_repo.list_audit_logs(limit=12),
+        "scanDiagnostics": list_scan_diagnostics(limit=20),
         "queue": sanitize_queue_status(
             get_llm_queue_status(),
             viewer_username=str(admin["username"]),
@@ -2567,6 +2574,9 @@ def _stage_receipt_text_result(
         other_food_total_eur=o_tot,
         excluded_note=combined_note,
     )
+    _notify_user_state_changed(uid, "inbox")
+    created_row = next((r for r in inbox_repo.list_inbox(user_id=uid) if int(r["id"]) == int(entry_id)), None)
+    serialized_entry = serialize_inbox_row(created_row) if created_row else None
     return {
         "id": str(entry_id),
         "detectedType": "receipt",
@@ -2575,6 +2585,7 @@ def _stage_receipt_text_result(
         "autoDetected": False,
         "itemCount": len(result.items),
         "engine": engine,
+        **({"entry": serialized_entry} if serialized_entry is not None else {}),
     }
 
 
@@ -2697,6 +2708,9 @@ def _stage_structured_scan_impl(body: StagedScanSubmitBody, uid: int) -> dict[st
             user_id=uid,
             excluded_note=(body.excludedNote or "")[:200],
         )
+        _notify_user_state_changed(uid, "inbox")
+        created_row = next((r for r in inbox_repo.list_inbox(user_id=uid) if int(r["id"]) == int(entry_id)), None)
+        serialized_entry = serialize_inbox_row(created_row) if created_row else None
         return {
             "id": str(entry_id),
             "detectedType": "product",
@@ -2705,6 +2719,7 @@ def _stage_structured_scan_impl(body: StagedScanSubmitBody, uid: int) -> dict[st
             "autoDetected": False,
             "itemCount": len(product_res.items),
             "engine": body.engine or "edge_ocr",
+            **({"entry": serialized_entry} if serialized_entry is not None else {}),
         }
 
     receipt_res = ReceiptScanResult.model_validate(
@@ -2745,6 +2760,9 @@ def _stage_structured_scan_impl(body: StagedScanSubmitBody, uid: int) -> dict[st
         other_food_total_eur=o_tot,
         excluded_note=combined_note,
     )
+    _notify_user_state_changed(uid, "inbox")
+    created_row = next((r for r in inbox_repo.list_inbox(user_id=uid) if int(r["id"]) == int(entry_id)), None)
+    serialized_entry = serialize_inbox_row(created_row) if created_row else None
     return {
         "id": str(entry_id),
         "detectedType": "receipt",
@@ -2753,6 +2771,7 @@ def _stage_structured_scan_impl(body: StagedScanSubmitBody, uid: int) -> dict[st
         "autoDetected": False,
         "itemCount": len(receipt_res.items),
         "engine": body.engine or "edge_ocr",
+        **({"entry": serialized_entry} if serialized_entry is not None else {}),
     }
 
 
@@ -2805,10 +2824,12 @@ async def api_run_scan(
     uid = int(user["id"])
     client = _make_llm_client(user)
 
+    scan_t0 = time.monotonic()
     auto_detected = scan_type == "auto"
     resolved_type = scan_type
     resolved_store = hint_store
     auto_note = ""
+    item_count = 0
 
     try:
         if scan_type == "auto":
@@ -2849,8 +2870,21 @@ async def api_run_scan(
             s_tot = float(getattr(result, "snacks_total_eur", 0.0) or 0.0)
             o_tot = float(getattr(result, "other_food_total_eur", 0.0) or 0.0)
             result_items = list(getattr(result, "items", []) or [])
+            item_count = len(result_items)
             if not result_items and (c_tot + s_tot + o_tot) <= 0.0:
-                if getattr(result, "is_payment_slip_only", False):
+                is_slip = bool(getattr(result, "is_payment_slip_only", False))
+                record_scan_diagnostic(
+                    scan_type=resolved_type,
+                    stage="http_422",
+                    engine=client.last_used_model or ("ocr" if not allowVision else "vision"),
+                    status="slip_only" if is_slip else "empty_422",
+                    duration_ms=int((time.monotonic() - scan_t0) * 1000),
+                    frames=len(raw_images),
+                    store=resolved_store,
+                    model=client.last_used_model,
+                    error="payment_slip_only" if is_slip else "no_items_or_totals",
+                )
+                if is_slip:
                     raise HTTPException(
                         status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                         detail=(
@@ -2887,6 +2921,7 @@ async def api_run_scan(
                 excluded_note=combined_note,
             )
         elif resolved_type == "product":
+            item_count = len(list(getattr(result, "items", []) or []))
             label = f"Vorrat · {first_name}{suffix}"
             base_note = str(getattr(result, "notes", "") or "").strip()
             combined_note = " · ".join(part for part in (base_note, auto_note) if part)
@@ -2898,6 +2933,7 @@ async def api_run_scan(
                 excluded_note=combined_note,
             )
         else:
+            item_count = len(list(getattr(result, "offers", []) or []))
             flyer_store = resolved_store or "Unbekannt"
             label = f"Prospekt {flyer_store} · {first_name}{suffix}"
             entry_id = inbox_repo.enqueue_scan(
@@ -2911,17 +2947,35 @@ async def api_run_scan(
         raise
     except Exception as exc:
         logger.warning("Scan %s fehlgeschlagen: %s", scan_type, exc)
+        record_scan_diagnostic(
+            scan_type=resolved_type,
+            stage="http_exception",
+            engine=client.last_used_model or ("ocr" if not allowVision else "vision"),
+            status="error",
+            duration_ms=int((time.monotonic() - scan_t0) * 1000),
+            frames=len(raw_images),
+            store=resolved_store,
+            model=client.last_used_model,
+            error=str(exc),
+        )
         _raise_for_llm_or_overload(exc, "Scan konnte vom lokalen Vision-Modell nicht ausgewertet werden.")
     finally:
         raw_images.clear()
         gc.collect()
         trim_process_heap()
+
+    _notify_user_state_changed(uid, "inbox")
+    created_row = next((r for r in inbox_repo.list_inbox(user_id=uid) if int(r["id"]) == int(entry_id)), None)
+    serialized_entry = serialize_inbox_row(created_row) if created_row else None
     return {
         "id": str(entry_id),
         "detectedType": resolved_type,
         "detectedStore": resolved_store,
         "label": label,
         "autoDetected": auto_detected,
+        "itemCount": item_count,
+        "engine": client.last_used_model or ("ocr" if not allowVision else "vision"),
+        **({"entry": serialized_entry} if serialized_entry is not None else {}),
     }
 
 

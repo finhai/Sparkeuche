@@ -1,11 +1,20 @@
 import { isServerMode } from './api';
-import { normalizeAndRotateImageFile, RECEIPT_MAX_SIDE } from './imageOrientation';
+import {
+  normalizeAndRotateImageFile,
+  RECEIPT_MAX_SIDE,
+  splitTallReceiptFileForBrowserOcr,
+} from './imageOrientation';
 import {
   extractReceiptTextFromPdfBytes,
   hasPdfHeader,
   renderPdfPagesToReceiptImages,
 } from './pdfReceipt';
-import { parseGermanReceiptText, type ParsedReceiptResult } from './receiptParser';
+import {
+  parseGermanReceiptText,
+  reconstructLinesFromWordBoxes,
+  type OcrWordBox,
+  type ParsedReceiptResult,
+} from './receiptParser';
 import type { QuarterTurn } from './types';
 
 export interface ReceiptOcrProgress {
@@ -179,6 +188,7 @@ export async function createLocalTesseractWorker(opts?: {
     await createdWorker.setParameters({
       tessedit_pageseg_mode: opts?.psm ?? PSM.SINGLE_BLOCK,
       preserve_interword_spaces: '1',
+      user_defined_dpi: '300',
     });
     return createdWorker;
   } catch (err) {
@@ -252,6 +262,99 @@ export function pickBetterReceiptOcrCandidate(
   return best;
 }
 
+export function parseTesseractTsvWordBoxes(tsv: string): OcrWordBox[] {
+  const words: OcrWordBox[] = [];
+  if (!tsv) return words;
+  const lines = tsv.split(/\r?\n/);
+  for (let i = 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (!line) continue;
+    const cols = line.split('\t');
+    if (cols.length < 12) continue;
+    const level = Number(cols[0]);
+    if (level !== 5) continue;
+    const left = Number(cols[6]);
+    const top = Number(cols[7]);
+    const width = Number(cols[8]);
+    const height = Number(cols[9]);
+    const conf = Number(cols[10]);
+    const text = cols.slice(11).join('\t').trim();
+    if (!text || conf < 15) continue;
+    words.push({
+      text,
+      x0: left,
+      y0: top,
+      x1: left + Math.max(1, width),
+      y1: top + Math.max(1, height),
+      conf,
+    });
+  }
+  return words;
+}
+
+function extractLayoutAwareTextFromTesseractData(data: unknown): string {
+  if (!data || typeof data !== 'object') return '';
+  const d = data as {
+    text?: string;
+    tsv?: string | null;
+    blocks?: Array<{
+      paragraphs?: Array<{
+        lines?: Array<{
+          words?: Array<{ text?: string; bbox?: { x0: number; y0: number; x1: number; y1: number }; confidence?: number }>;
+        }>;
+      }>;
+    }> | null;
+  };
+  const plainText = (d.text || '').trim();
+  let wordBoxes: OcrWordBox[] = [];
+  if (typeof d.tsv === 'string' && d.tsv.trim()) {
+    wordBoxes = parseTesseractTsvWordBoxes(d.tsv);
+  }
+  if (wordBoxes.length === 0 && Array.isArray(d.blocks)) {
+    for (const block of d.blocks) {
+      for (const para of block.paragraphs ?? []) {
+        for (const line of para.lines ?? []) {
+          for (const w of line.words ?? []) {
+            const txt = (w.text || '').trim();
+            if (!txt || !w.bbox) continue;
+            if (typeof w.confidence === 'number' && w.confidence < 15) continue;
+            wordBoxes.push({
+              text: txt,
+              x0: w.bbox.x0,
+              y0: w.bbox.y0,
+              x1: w.bbox.x1,
+              y1: w.bbox.y1,
+              conf: w.confidence,
+            });
+          }
+        }
+      }
+    }
+  }
+  if (wordBoxes.length === 0) return plainText;
+  const stitched = reconstructLinesFromWordBoxes(wordBoxes).join('\n').trim();
+  if (!stitched) return plainText;
+  if (!plainText) return stitched;
+  const stitchedScore = scoreParsedReceiptQuality(parseGermanReceiptText(stitched), stitched);
+  const plainScore = scoreParsedReceiptQuality(parseGermanReceiptText(plainText), plainText);
+  return stitchedScore >= plainScore ? stitched : plainText;
+}
+
+async function expandTallReceiptFilesForBrowser(files: File[], maxTotal = MAX_OCR_API_IMAGES): Promise<File[]> {
+  const expanded: File[] = [];
+  for (const file of files) {
+    if (expanded.length >= maxTotal) break;
+    const strips = await splitTallReceiptFileForBrowserOcr(file, {
+      maxStrips: Math.max(2, maxTotal - expanded.length),
+    });
+    for (const strip of strips) {
+      if (expanded.length >= maxTotal) break;
+      expanded.push(strip);
+    }
+  }
+  return expanded.length > 0 ? expanded : files.slice(0, maxTotal);
+}
+
 async function recognizeSinglePass(
   worker: Awaited<ReturnType<typeof import('tesseract.js')['createWorker']>>,
   bounded: File[],
@@ -262,15 +365,16 @@ async function recognizeSinglePass(
   await worker.setParameters({
     tessedit_pageseg_mode: psm,
     preserve_interword_spaces: '1',
+    user_defined_dpi: '300',
   });
   const pageTexts: string[] = [];
   for (let i = 0; i < bounded.length; i += 1) {
     const result = await withTimeout(
-      worker.recognize(bounded[i]),
+      worker.recognize(bounded[i], {}, { text: true, tsv: true, blocks: true }),
       OCR_RECOGNIZE_TIMEOUT_MS,
       `Texterkennung für Bon-Abschnitt ${i + 1} dauerte zu lange.`
     );
-    const txt = (result?.data?.text || '').trim();
+    const txt = extractLayoutAwareTextFromTesseractData(result?.data);
     if (txt) pageTexts.push(txt);
   }
   const primaryText = mergeMultiPhotoOcrTexts(pageTexts);
@@ -292,15 +396,16 @@ async function recognizeSinglePass(
       await worker.setParameters({
         tessedit_pageseg_mode: altPsm,
         preserve_interword_spaces: '1',
+        user_defined_dpi: '300',
       });
       const altPages: string[] = [];
       for (let i = 0; i < bounded.length; i += 1) {
         const retryRes = await withTimeout(
-          worker.recognize(bounded[i]),
+          worker.recognize(bounded[i], {}, { text: true, tsv: true, blocks: true }),
           OCR_RECOGNIZE_TIMEOUT_MS,
           `Zweitprüfung für Kassenbon (Abschnitt ${i + 1}) dauerte zu lange.`
         );
-        const retryTxt = (retryRes?.data?.text || '').trim();
+        const retryTxt = extractLayoutAwareTextFromTesseractData(retryRes?.data);
         if (retryTxt) altPages.push(retryTxt);
       }
       const altText = mergeMultiPhotoOcrTexts(altPages);
@@ -333,7 +438,7 @@ async function runTesseractOnPreparedFiles(
   });
 
   let worker: Awaited<ReturnType<typeof import('tesseract.js')['createWorker']>> | null = null;
-  const bounded = preparedFiles.slice(0, MAX_OCR_API_IMAGES);
+  const bounded = await expandTallReceiptFilesForBrowser(preparedFiles.slice(0, MAX_OCR_API_IMAGES));
 
   try {
     const { PSM } = await import('tesseract.js');
@@ -356,12 +461,13 @@ async function runTesseractOnPreparedFiles(
       [PSM.SINGLE_COLUMN, PSM.AUTO]
     );
 
-    const rawCandidates = (opts?.rawFallbackFiles ?? []).slice(0, MAX_OCR_API_IMAGES);
+    const rawCandidatesRaw = (opts?.rawFallbackFiles ?? []).slice(0, MAX_OCR_API_IMAGES);
     if (
       enhancedResult.parsed.items.length < 2 &&
       !enhancedResult.parsed.isPaymentSlipOnly &&
-      rawCandidates.length > 0
+      rawCandidatesRaw.length > 0
     ) {
+      const rawCandidates = await expandTallReceiptFilesForBrowser(rawCandidatesRaw);
       opts?.onProgress?.({
         stage: 'ocr',
         progressPct: 84,

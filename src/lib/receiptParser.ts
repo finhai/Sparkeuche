@@ -112,6 +112,83 @@ const RECEIPT_META_CUE_RE =
 
 const RECEIPT_PRICE_LINE_RE = /(?:^|\s)-?\d{1,3}[.,]\d{2}(?:\s*(?:€|eur|[ab12*]{1,2}))?\s*$/i;
 
+export interface OcrWordBox {
+  text: string;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  conf?: number;
+}
+
+/**
+ * Reconstructs visual horizontal reading rows from OCR word bounding boxes so left-aligned
+ * product names and right-aligned prices ("1,19 A") stay paired on the same line even when
+ * Tesseract/RapidOCR splits them into separate vertical text blocks.
+ */
+export function reconstructLinesFromWordBoxes(words: OcrWordBox[]): string[] {
+  const clean = (words || [])
+    .map((w) => ({
+      text: (w.text || '').replace(/\s+/g, ' ').trim(),
+      x0: Number.isFinite(w.x0) ? w.x0 : 0,
+      y0: Number.isFinite(w.y0) ? w.y0 : 0,
+      x1: Number.isFinite(w.x1) ? w.x1 : 0,
+      y1: Number.isFinite(w.y1) ? w.y1 : 0,
+      conf: typeof w.conf === 'number' ? w.conf : 80,
+    }))
+    .filter((w) => w.text.length > 0 && w.conf >= 0);
+
+  if (clean.length === 0) return [];
+
+  const heights = clean
+    .map((w) => Math.max(4, w.y1 - w.y0))
+    .sort((a, b) => a - b);
+  const medianH = heights[Math.floor(heights.length / 2)] || 20;
+  const rowTol = Math.max(8, medianH * 0.62);
+
+  // Sort top-to-bottom by vertical center, then left-to-right
+  const sorted = [...clean].sort((a, b) => {
+    const ay = (a.y0 + a.y1) / 2;
+    const by = (b.y0 + b.y1) / 2;
+    return ay - by || a.x0 - b.x0;
+  });
+
+  const rows: Array<{ anchorY: number; tokens: typeof sorted }> = [];
+  for (const tok of sorted) {
+    const yMid = (tok.y0 + tok.y1) / 2;
+    let bestRow: (typeof rows)[number] | null = null;
+    let bestDist = Infinity;
+    for (let i = Math.max(0, rows.length - 6); i < rows.length; i += 1) {
+      const candidate = rows[i];
+      const dist = Math.abs(candidate.anchorY - yMid);
+      if (dist <= rowTol && dist < bestDist) {
+        bestDist = dist;
+        bestRow = candidate;
+      }
+    }
+    if (!bestRow) {
+      rows.push({ anchorY: yMid, tokens: [tok] });
+    } else {
+      bestRow.tokens.push(tok);
+      bestRow.anchorY =
+        bestRow.tokens.reduce((acc, t) => acc + (t.y0 + t.y1) / 2, 0) / bestRow.tokens.length;
+    }
+  }
+
+  rows.sort((a, b) => a.anchorY - b.anchorY);
+  const lines: string[] = [];
+  for (const row of rows) {
+    row.tokens.sort((a, b) => a.x0 - b.x0);
+    const joined = row.tokens
+      .map((t) => t.text)
+      .join(' ')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    if (joined) lines.push(joined);
+  }
+  return lines;
+}
+
 /**
  * Detects whether OCR text from a camera photo represents a German supermarket receipt
  * rather than a single pantry product package, even when thermal print contrast made some prices blurry.
@@ -473,13 +550,20 @@ export function parseGermanReceiptText(
   otherFoodTotalEur = Math.round(otherFoodTotalEur * 100) / 100;
   const parsedItemsTotalEur = Math.round((cookingTotalEur + snacksTotalEur + otherFoodTotalEur) * 100) / 100;
 
-  const hasReceiptTaxTable = /\b(?:mwst|ust\b|mehrwertsteuer|zwischensumme)\b/i.test(fullJoined);
+  const hasReceiptTaxTable =
+    /\b(?:mwst|ust\b|ust[-\s]*id|uid[-\s]*nr\.?|steuernr|mehrwertsteuer|zwischensumme|brutto|netto|tse[-\s]*(?:transaktion|signatur|serien)|pfand)\b/i.test(
+      fullJoined
+    );
+  const hasTseBase64Signature = /[A-Za-z0-9+/]{24,}/.test(fullJoined);
+  const standalonePriceLines = rawLines.filter((ln) => /(?:^|\s)\d{1,3}[.,]\d{2}(?:\s*(?:€|eur|[ab12*]))?\s*$/i.test(ln)).length;
   const isPaymentSlipOnly =
     items.length === 0 &&
     paymentSlipSignalCount >= 1 &&
     (rawText || '').length <= 850 &&
     rawLines.length <= 22 &&
     !hasReceiptTaxTable &&
+    !hasTseBase64Signature &&
+    standalonePriceLines < 2 &&
     excludedReasons.size === 0;
 
   const candidateContentLines = rawLines.filter(

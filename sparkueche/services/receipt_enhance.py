@@ -183,6 +183,44 @@ def is_already_high_contrast_monochrome(img: Any) -> bool:
     return (near_gray / total) >= 0.94 and (extreme_bw / total) >= 0.72
 
 
+def _flatfield_normalize_gray(gray: Any) -> Any:
+    """Entfernt Schatten, Knicke und ungleichmäßige Beleuchtung über eine schnelle lokale Hintergrund-Division."""
+    from PIL import Image, ImageFilter
+
+    w, h = gray.size
+    if w < 16 or h < 16:
+        return gray
+    small_w = max(8, w // 4)
+    small_h = max(8, h // 4)
+    blur_radius = max(8, min(32, int(round(min(small_w, small_h) * 0.08))))
+    small = gray.resize((small_w, small_h), Image.Resampling.BILINEAR)
+    try:
+        blurred = small.filter(ImageFilter.BoxBlur(blur_radius))
+        try:
+            bg = blurred.resize((w, h), Image.Resampling.BILINEAR)
+        finally:
+            blurred.close()
+    finally:
+        small.close()
+
+    try:
+        src_bytes = gray.tobytes()
+        bg_bytes = bg.tobytes()
+        out = bytearray(len(src_bytes))
+        for idx, (pix, bg_val) in enumerate(zip(src_bytes, bg_bytes, strict=False)):
+            denom = bg_val if bg_val > 64 else 64
+            norm = (pix * 255) // denom
+            if norm >= 232:
+                out[idx] = 255
+            elif norm <= 115:
+                out[idx] = 0
+            else:
+                out[idx] = int(((norm - 115) * 255) / 117)
+        return Image.frombytes("L", (w, h), bytes(out))
+    finally:
+        bg.close()
+
+
 def enhance_receipt_image(img: Any) -> Any:
     """Normalisiert Blaupapier-Stich, Schatten und schwach kontrastierte Thermodruck-Schrift speicherschonend."""
     from PIL import ImageFilter, ImageOps
@@ -206,16 +244,14 @@ def enhance_receipt_image(img: Any) -> Any:
     if rgb is not img:
         rgb.close()
 
-    normalized = None
-    contrasted = None
+    flat = None
     sharpened = None
     try:
-        normalized = ImageOps.autocontrast(gray, cutoff=1.5)
-        contrasted = normalized.point(_GAMMA_LUT)
-        sharpened = contrasted.filter(ImageFilter.UnsharpMask(radius=1.1, percent=125, threshold=4))
+        flat = _flatfield_normalize_gray(gray)
+        sharpened = flat.filter(ImageFilter.UnsharpMask(radius=1.0, percent=115, threshold=4))
         return sharpened.convert("RGB")
     finally:
-        for handle in (sharpened, contrasted, normalized, gray):
+        for handle in (sharpened, flat, gray):
             if handle is not None:
                 try:
                     handle.close()

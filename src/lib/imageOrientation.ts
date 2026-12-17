@@ -188,6 +188,8 @@ export interface CapturePairResult {
   raw: NormalizedCapture;
   active: ReceiptEnhancementResult;
   enhanced: boolean;
+  blurry?: boolean;
+  sharpnessScore?: number;
 }
 
 function detectBluePaperCast(data: Uint8ClampedArray, width: number, height: number): boolean {
@@ -294,7 +296,7 @@ export function enhanceReceiptCanvas(canvas: HTMLCanvasElement): { detectedBlueP
     }
   }
 
-  const radius = Math.max(18, Math.min(64, Math.round(Math.min(w, h) * 0.048)));
+  const radius = Math.max(20, Math.min(68, Math.round(Math.min(w, h) * 0.052)));
   const flat = new Uint8Array(n);
 
   for (let y = 0; y < h; y++) {
@@ -308,7 +310,7 @@ export function enhanceReceiptCanvas(canvas: HTMLCanvasElement): { detectedBlueP
       const x1 = Math.min(w - 1, x + radius);
       const area = (x1 - x0 + 1) * (y1 - y0 + 1);
       const localSum = sat[satBot + x1 + 1] - sat[satTop + x1 + 1] - sat[satBot + x0] + sat[satTop + x0];
-      const localBg = Math.max(46, (localSum / area) * 1.04);
+      const localBg = Math.max(72, (localSum / area) * 1.05);
       const norm = Math.min(1, lum[rowOff + x] / localBg);
       flat[rowOff + x] = computeEnhancedThermalLum(norm);
     }
@@ -410,9 +412,93 @@ async function buildCapturePairFromCanvas(
   }
 }
 
+export function measureCanvasSharpness(canvas: HTMLCanvasElement): { blurry: boolean; score: number } {
+  const ctx = canvas.getContext('2d');
+  if (!ctx || canvas.width < 32 || canvas.height < 32) {
+    return { blurry: false, score: 100 };
+  }
+  const sampleW = Math.min(360, canvas.width);
+  const sampleH = Math.min(360, canvas.height);
+  const sx = Math.max(0, Math.floor((canvas.width - sampleW) / 2));
+  const sy = Math.max(0, Math.floor((canvas.height - sampleH) / 2));
+  const img = ctx.getImageData(sx, sy, sampleW, sampleH).data;
+  let edgeEnergy = 0;
+  let count = 0;
+  for (let y = 1; y < sampleH - 1; y += 2) {
+    for (let x = 1; x < sampleW - 1; x += 2) {
+      const idx = (y * sampleW + x) * 4;
+      const c = img[idx + 1];
+      const r = img[idx + 5];
+      const d = img[((y + 1) * sampleW + x) * 4 + 1];
+      const lap = Math.abs(c - r) + Math.abs(c - d);
+      edgeEnergy += lap;
+      count += 1;
+    }
+  }
+  const score = count > 0 ? Math.round((edgeEnergy / count) * 10) / 10 : 100;
+  return { blurry: score < 4.8, score };
+}
+
 /**
- * Captures a live `<video>` frame once, returning both the clean upright raw JPEG
- * and (optionally) a single-pass enhanced JPEG without decoding the image twice.
+ * Splits a tall receipt image into overlapping horizontal strips inside the browser
+ * so WASM Tesseract keeps crisp font scale and never hits a single-image timeout.
+ */
+export async function splitTallReceiptFileForBrowserOcr(
+  file: File,
+  opts?: { aspectThreshold?: number; minHeight?: number; maxStrips?: number }
+): Promise<File[]> {
+  if (typeof document === 'undefined' || typeof createImageBitmap !== 'function') {
+    return [file];
+  }
+  const aspectThreshold = opts?.aspectThreshold ?? 1.48;
+  const minHeight = opts?.minHeight ?? 1450;
+  const maxStrips = Math.max(2, Math.min(5, opts?.maxStrips ?? 5));
+
+  let bitmap: ImageBitmap | null = null;
+  try {
+    bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    const w = bitmap.width;
+    const h = bitmap.height;
+    if (w <= 0 || h < minHeight || (h / w < aspectThreshold && h < 1950)) {
+      return [file];
+    }
+    const targetStripH = Math.max(760, Math.round(w * 0.85));
+    const numStrips = Math.min(maxStrips, Math.max(2, Math.ceil(h / targetStripH)));
+    const overlap = Math.round((h / numStrips) * 0.22);
+    const step = (h - overlap) / numStrips;
+    const baseName = file.name.replace(/\.[^.]+$/, '') || 'bon';
+    const strips: File[] = [];
+
+    for (let idx = 0; idx < numStrips; idx += 1) {
+      const top = Math.max(0, Math.round(idx * step));
+      const bottom = idx === numStrips - 1 ? h : Math.min(h, Math.round(top + h / numStrips + overlap));
+      const sliceH = bottom - top;
+      if (sliceH < 180) continue;
+
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = sliceH;
+      try {
+        const ctx = canvas.getContext('2d');
+        if (!ctx) continue;
+        ctx.drawImage(bitmap, 0, top, w, sliceH, 0, 0, w, sliceH);
+        const blob = await canvasToJpegBlob(canvas, 0.9);
+        strips.push(new File([blob], `${baseName}-teil-${idx + 1}.jpg`, { type: 'image/jpeg' }));
+      } finally {
+        releaseCanvas(canvas);
+      }
+    }
+    return strips.length > 0 ? strips : [file];
+  } catch {
+    return [file];
+  } finally {
+    bitmap?.close();
+  }
+}
+
+/**
+ * Captures an autofocus still photo via `ImageCapture.takePhoto()` when supported by
+ * the active camera track, falling back seamlessly to a crisp `<video>` frame snapshot.
  */
 export async function captureShotPairFromVideo(
   video: HTMLVideoElement,
@@ -423,22 +509,70 @@ export async function captureShotPairFromVideo(
     receiptMode?: boolean;
   }
 ): Promise<CapturePairResult> {
+  const enhanceReceipt = Boolean(opts?.enhanceReceipt);
+  const receiptMode = Boolean(opts?.receiptMode || enhanceReceipt);
+  const maxSide = opts?.maxSide ?? RECEIPT_MAX_SIDE;
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const fileName = `${receiptMode ? 'bon' : 'aufnahme'}-${stamp}.jpg`;
+
+  // Prefer native ImageCapture.takePhoto() for crisp mobile autofocus on small receipt print
+  try {
+    const stream = video.srcObject as MediaStream | null;
+    const track = stream?.getVideoTracks?.()[0];
+    const ImageCaptureCtor = (
+      globalThis as unknown as {
+        ImageCapture?: new (t: MediaStreamTrack) => { takePhoto?: () => Promise<Blob> };
+      }
+    ).ImageCapture;
+    if (track && track.readyState === 'live' && typeof ImageCaptureCtor === 'function') {
+      const capturer = new ImageCaptureCtor(track);
+      if (typeof capturer.takePhoto === 'function') {
+        const photoBlob = await Promise.race([
+          capturer.takePhoto(),
+          new Promise<Blob>((_, reject) => setTimeout(() => reject(new Error('takePhoto timeout')), 2800)),
+        ]);
+        if (photoBlob && photoBlob.size > 1024 && typeof createImageBitmap === 'function') {
+          const bitmap = await createImageBitmap(photoBlob, { imageOrientation: 'from-image' });
+          try {
+            const canvas = drawRotatedToCanvas(
+              bitmap,
+              bitmap.width,
+              bitmap.height,
+              rotation,
+              maxSide,
+              RECEIPT_MAX_PIXELS,
+              receiptMode
+            );
+            const sharpness = measureCanvasSharpness(canvas);
+            const pair = await buildCapturePairFromCanvas(canvas, fileName, {
+              enhanceReceipt,
+              rawQuality: 0.89,
+              enhancedQuality: 0.9,
+            });
+            return { ...pair, blurry: sharpness.blurry, sharpnessScore: sharpness.score };
+          } finally {
+            bitmap.close();
+          }
+        }
+      }
+    }
+  } catch {
+    // Fall back to direct <video> frame snapshot below
+  }
+
   const srcW = video.videoWidth;
   const srcH = video.videoHeight;
   if (!srcW || !srcH) {
     throw new Error('Kamerabild ist noch nicht bereit. Bitte kurz warten.');
   }
-  const enhanceReceipt = Boolean(opts?.enhanceReceipt);
-  const receiptMode = Boolean(opts?.receiptMode || enhanceReceipt);
-  const maxSide = opts?.maxSide ?? RECEIPT_MAX_SIDE;
   const canvas = drawRotatedToCanvas(video, srcW, srcH, rotation, maxSide, RECEIPT_MAX_PIXELS, receiptMode);
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  const fileName = `${receiptMode ? 'bon' : 'aufnahme'}-${stamp}.jpg`;
-  return buildCapturePairFromCanvas(canvas, fileName, {
+  const sharpness = measureCanvasSharpness(canvas);
+  const pair = await buildCapturePairFromCanvas(canvas, fileName, {
     enhanceReceipt,
     rawQuality: 0.88,
     enhancedQuality: 0.89,
   });
+  return { ...pair, blurry: sharpness.blurry, sharpnessScore: sharpness.score };
 }
 
 /**

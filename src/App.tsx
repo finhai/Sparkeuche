@@ -2187,6 +2187,13 @@ export default function App() {
       },
       { trackBusy: true }
     );
+    if (result.entry) {
+      const nextEntry = result.entry;
+      setState((prev) => ({
+        ...prev,
+        inbox: [nextEntry, ...prev.inbox.filter((e) => e.id !== nextEntry.id)],
+      }));
+    }
     return result;
   }
 

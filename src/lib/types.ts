@@ -19,6 +19,9 @@ export interface ScanUploadResult {
   detectedStore?: string;
   label?: string;
   autoDetected?: boolean;
+  itemCount?: number;
+  engine?: string;
+  entry?: StagedScanEntry;
 }
 
 export type ViewMode = 'desktop' | 'mobile';

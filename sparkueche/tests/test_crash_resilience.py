@@ -461,3 +461,125 @@ def test_scan_receipt_uses_highres_natural_tiles_ocr_grounding_and_overlap_dedup
     # Overlap-Duplikat ("Passierte Tomaten") entfernt, aber doppelte Nudeln im selben Streifen behalten
     assert len(res.items) == 5
     assert round(res.cooking_total_eur, 2) == 6.05
+
+
+def test_tesseract_tsv_stitching_and_rapidocr_low_score_fallback(monkeypatch) -> None:
+    from services import receipt_ocr
+
+    tsv = "\n".join(
+        [
+            "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext",
+            "5\t1\t1\t1\t1\t1\t30\t40\t90\t22\t95\tEDEKA",
+            "5\t1\t1\t1\t2\t1\t30\t90\t120\t24\t92\tVollmilch",
+            "5\t1\t2\t1\t1\t1\t420\t96\t55\t24\t90\t1,19",
+            "5\t1\t2\t1\t1\t2\t482\t96\t18\t24\t89\tA",
+            "5\t1\t1\t1\t3\t1\t30\t140\t110\t24\t92\tButter",
+            "5\t1\t2\t1\t2\t1\t420\t145\t55\t24\t90\t1,99",
+            "5\t1\t2\t1\t2\t2\t482\t145\t18\t24\t89\tA",
+        ]
+    )
+    lines = receipt_ocr._parse_tesseract_tsv_lines(tsv)
+    assert lines == ["EDEKA", "Vollmilch 1,19 A", "Butter 1,99 A"]
+
+    monkeypatch.setattr(receipt_ocr, "_run_rapidocr_inprocess", lambda _blob: "BBB BB\nCrry-y-St 5986")
+    monkeypatch.setattr(receipt_ocr, "_run_local_tesseract_cli", lambda _blob: "\n".join(lines))
+
+    best_text, best_engine = receipt_ocr.extract_text_via_local_ocr(b"fake-img")
+    assert best_engine == "tesseract_cli"
+    assert "Vollmilch 1,19 A" in best_text
+
+
+def test_brutto_uid_bezahlung_receipt_not_short_circuited_as_payment_slip(monkeypatch) -> None:
+    from services import receipt_ocr
+
+    noisy_text = "\n".join(
+        [
+            "BBB BB",
+            "Crry-y-St.35 5986",
+            "5,50 Brutto 5.50 5,50",
+            "UID Nr.: DE355994459",
+            "Bezahlung",
+        ]
+    )
+    monkeypatch.setattr(receipt_ocr, "extract_text_via_local_ocr", lambda _blob: (noisy_text, "rapidocr_onnx"))
+    confident, partial, raw_text, has_cues = receipt_ocr.run_ocr_receipt_with_cues([b"fake-img"])
+    assert confident is None
+    assert has_cues is True
+    assert "5,50 Brutto" in raw_text
+    if partial is not None:
+        assert partial["is_payment_slip_only"] is False
+
+
+def test_scan_receipt_preserves_partial_ocr_and_repairs_empty_vision_via_text_llm(monkeypatch) -> None:
+    from schemas import ReceiptScanResult, ScannedFoodItem
+    from services import local_llm, receipt_enhance, receipt_ocr
+    from services.scan_diagnostics import clear_scan_diagnostics_for_tests, list_scan_diagnostics
+
+    clear_scan_diagnostics_for_tests()
+    monkeypatch.setattr(receipt_enhance, "prepare_receipt_images", lambda imgs, **_kw: [b"tile-1"])
+    monkeypatch.setattr(local_llm, "prepare_image_base64", lambda _blob, **_kw: "B64")
+
+    # 1. Vision returns empty items -> partial_ocr (2 items) MUST be preserved instead of 422!
+    client = local_llm.LocalKitchenClient()
+    monkeypatch.setattr(client, "_ensure_vision_ram_guard", lambda *a, **kw: None)
+    partial_dict = {
+        "store": "Edeka",
+        "source_label": "Edeka",
+        "is_payment_slip_only": False,
+        "items": [
+            {"name": "Vollmilch 1 l", "quantity": 1.0, "amount": "1 l", "price_eur": 1.19},
+            {"name": "Butter 250 g", "quantity": 1.0, "amount": "250 g", "price_eur": 1.99},
+        ],
+        "cooking_total_eur": 3.18,
+        "snacks_total_eur": 0.0,
+        "other_food_total_eur": 0.0,
+        "excluded_note": "",
+        "engine": "tesseract_cli",
+    }
+    monkeypatch.setattr(
+        receipt_ocr,
+        "run_ocr_receipt_with_cues",
+        lambda _imgs, **_kw: (None, partial_dict, "EDEKA\nVollmilch 1,19 A", True),
+    )
+    monkeypatch.setattr(client, "_run_schema", lambda *_a, **_kw: ReceiptScanResult(store="", items=[]))
+    res1 = client.scan_receipt([b"raw"], allow_vision=True)
+    assert len(res1.items) == 2
+    assert res1.store == "Edeka"
+
+    # 2. Vision returns empty items and partial_ocr has 0 items, but noisy OCR has prices -> qwen3:8b text repair runs!
+    monkeypatch.setattr(
+        receipt_ocr,
+        "run_ocr_receipt_with_cues",
+        lambda _imgs, **_kw: (None, None, "Imbiss Test\nCrry-y-St.35 5,50 Brutto\nUID Nr DE355994459", True),
+    )
+    seen_labels: list[str] = []
+
+    def _fake_run_schema_repair(_schema, _messages, **kw):
+        seen_labels.append(str(kw.get("task_label") or ""))
+        if kw.get("task_label") == "Kassenbon-OCR-Reparatur":
+            return ReceiptScanResult(
+                store="Imbiss",
+                source_label="Imbiss",
+                items=[ScannedFoodItem(name="Currywurst", quantity=1.0, amount="1 Portion", price_eur=5.50)],
+                other_food_total_eur=5.50,
+            )
+        return ReceiptScanResult(store="", items=[])
+
+    monkeypatch.setattr(client, "_run_schema", _fake_run_schema_repair)
+    res2 = client.scan_receipt([b"raw"], allow_vision=True)
+    assert "Kassenbon-OCR-Reparatur" in seen_labels
+    assert len(res2.items) == 1
+    assert res2.items[0].name == "Currywurst"
+    assert len(list_scan_diagnostics(limit=10)) >= 2
+
+
+def test_raise_for_llm_or_overload_preserves_diagnostic_detail() -> None:
+    import pytest
+    from fastapi import HTTPException
+    import server_app
+
+    with pytest.raises(HTTPException) as exc_info:
+        server_app._raise_for_llm_or_overload(RuntimeError("Ollama HTTP 500: out of memory"), "Scan fehlgeschlagen.")
+    assert exc_info.value.status_code == 503
+    assert "Ollama HTTP 500: out of memory" in str(exc_info.value.detail)
+

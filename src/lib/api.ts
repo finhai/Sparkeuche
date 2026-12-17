@@ -165,6 +165,25 @@ export interface SystemStatusResponse {
     archiveCount: number;
   };
   auditRecent?: AuditLogEntry[];
+  scanDiagnostics?: ScanDiagnosticEntry[];
+}
+
+export interface ScanDiagnosticEntry {
+  ts: string;
+  scanType: string;
+  stage: string;
+  engine: string;
+  status: string;
+  durationMs: number;
+  frames: number;
+  tiles: number;
+  ocrChars: number;
+  ocrItems: number;
+  finalItems: number;
+  store: string;
+  model: string;
+  error: string;
+  sample: string;
 }
 
 export interface AccountSummaryResponse {
@@ -598,23 +617,18 @@ export const api = {
     allowVision = true
   ) => {
     const form = new FormData();
-    for (const file of files.slice(0, 2)) {
+    const maxFiles = scanType === 'receipt' || scanType === 'auto' ? 5 : 1;
+    for (const file of files.slice(0, maxFiles)) {
       form.append('files', file);
     }
     form.append('store', store);
     form.append('rotation', String(rotation));
     form.append('allowVision', allowVision ? 'true' : 'false');
-    return requestJson<{
-      id: string;
-      detectedType: 'receipt' | 'product' | 'flyer';
-      detectedStore?: string;
-      label?: string;
-      autoDetected?: boolean;
-    }>(`/api/scans/${scanType}`, {
+    return requestJson<import('./types').ScanUploadResult>(`/api/scans/${scanType}`, {
       method: 'POST',
       headers: CSRF_HEADER,
       body: form,
-      signal: AbortSignal.timeout(240_000),
+      signal: AbortSignal.timeout(300_000),
     });
   },
   stageStructuredScan: (payload: {

@@ -2139,6 +2139,35 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
               </details>
             );
           })()}
+
+          {(sysStatus.scanDiagnostics?.length ?? 0) > 0 && (
+            <details className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.08] px-3.5 py-2.5">
+              <summary className="text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer">
+                Scan-Diagnose (letzte {sysStatus.scanDiagnostics?.length} Server-Scans)
+              </summary>
+              <ul className="mt-2 divide-y divide-[#F5EFF3]/[0.06] text-[11px] tabular-nums">
+                {sysStatus.scanDiagnostics?.map((diag, idx) => (
+                  <li key={`${diag.ts}-${idx}`} className="py-1.5 space-y-0.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[#F5EFF3] font-mono">
+                        <span className={diag.status === 'ok' ? 'text-[#6EC494]' : 'text-[#E66A6A]'}>
+                          {diag.status.toUpperCase()}
+                        </span>{' '}
+                        · {diag.scanType}/{diag.stage} · {diag.engine || diag.model || 'lokal'}
+                        {diag.store ? ` · ${diag.store}` : ''}
+                      </span>
+                      <span className="text-[#A896A3]">
+                        OCR {diag.ocrItems}→{diag.finalItems} Art. ({diag.ocrChars} Z.) ·{' '}
+                        {(diag.durationMs / 1000).toFixed(1)}s · {diag.ts.slice(11, 19)} UTC
+                      </span>
+                    </div>
+                    {diag.error && <p className="text-[#E66A6A] font-mono break-all">Fehler: {diag.error}</p>}
+                    {diag.sample && <p className="text-[#A896A3] truncate">Auszug: {diag.sample}</p>}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
         </section>
       )}
 
