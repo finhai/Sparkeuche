@@ -335,7 +335,7 @@ def ollama_chat_text(
 
         chunks: list[str] = []
         last_emit = 0.0
-        with httpx.Client(timeout=httpx.Timeout(connect=10.0, read=180.0, write=30.0, pool=10.0)) as client:
+        with httpx.Client(timeout=httpx.Timeout(connect=10.0, read=240.0, write=30.0, pool=10.0)) as client:
             for send_attempt in range(2):
                 chunks.clear()
                 with client.stream("POST", f"{resolved_url}/api/chat", json=payload) as resp:
@@ -615,7 +615,7 @@ class LocalKitchenClient:
         try:
             self._ensure_vision_ram_guard("Kassenbon-Vision")
         except LLMOverloadError:
-            if partial_ocr is not None:
+            if partial_ocr is not None and (partial_ocr.get("items") or partial_ocr.get("is_payment_slip_only")):
                 self.last_used_model = f"ocr/{partial_ocr.get('engine') or 'local'}"
                 return ReceiptScanResult.model_validate(partial_ocr)
             raise
@@ -700,7 +700,7 @@ class LocalKitchenClient:
         except JobCancelledError:
             raise
         except Exception:
-            if partial_ocr is not None:
+            if partial_ocr is not None and partial_ocr.get("items"):
                 self.last_used_model = f"ocr/{partial_ocr.get('engine') or 'local'}"
                 return ReceiptScanResult.model_validate(partial_ocr)
             raise
@@ -864,12 +864,16 @@ class LocalKitchenClient:
                         **kw,
                     )
                 except LLMOverloadError:
-                    if partial_ocr_hit is not None:
+                    if partial_ocr_hit is not None and (
+                        partial_ocr_hit.get("items") or partial_ocr_hit.get("is_payment_slip_only")
+                    ):
                         self.last_used_model = f"ocr/{partial_ocr_hit.get('engine') or 'local'}"
                         result = ReceiptScanResult.model_validate(partial_ocr_hit)
                     else:
                         raise
-            elif partial_ocr_hit is not None:
+            elif partial_ocr_hit is not None and (
+                partial_ocr_hit.get("items") or partial_ocr_hit.get("is_payment_slip_only")
+            ):
                 self.last_used_model = f"ocr/{partial_ocr_hit.get('engine') or 'local'}"
                 result = ReceiptScanResult.model_validate(partial_ocr_hit)
             else:

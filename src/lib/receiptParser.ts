@@ -248,7 +248,7 @@ function extractTrailingPriceLine(line: string): {
   const stripped = (line || '').replace(/[\s|_~;:'"`·\])]+$/, '').trim();
   const withoutCurr = stripped.replace(/\s*(?:€|eur|euro)\s*$/i, '');
   const hadCurrency = withoutCurr !== stripped;
-  const withoutTax = withoutCurr.replace(/(?:[\s|_]+|(?<=\d))[AB12*]{1,2}\s*$/i, '');
+  const withoutTax = withoutCurr.replace(/(?:[\s|_]+[AB1248*#]{1,2}|(?<=\d)[AB12*]{1,2})\s*$/i, '');
   const hadLetterTax = /(?:[\s|_]+|(?<=\d))[AB*]{1,2}\s*$/i.test(withoutCurr);
   const hadTaxOrCurrency = hadCurrency || withoutTax !== withoutCurr;
   const cleaned = withoutTax.replace(/\s*(?:€|eur|euro)\s*$/i, '').trim();
@@ -375,7 +375,15 @@ export function parseGermanReceiptText(
       continue;
     }
 
-    const trailing = extractTrailingPriceLine(line);
+    let trailing = extractTrailingPriceLine(line);
+    if (!trailing && pendingNameWithoutPrice) {
+      const standalonePriceOnly =
+        /^-?\d{1,4}\s*[.,]\s*\d{1,2}(?:\s*(?:€|eur|euro|[AB1248*#]{1,2}))?\s*$/i.test(line) ||
+        /^\d{3,4}\s*(?:€|eur|euro|[AB*]{1,2})\s*$/i.test(line);
+      if (standalonePriceOnly) {
+        trailing = extractTrailingPriceLine(`${pendingNameWithoutPrice} ${line}`);
+      }
+    }
     if (!trailing) {
       // Might be a multi-line item title whose price is on the next line ("2 x 1,49   2,98 A")
       if (!HEADER_SKIP_RE.test(line) && !/^[-=*_.]{3,}$/.test(line) && line.length >= 3 && line.length <= 48) {
@@ -465,7 +473,14 @@ export function parseGermanReceiptText(
   otherFoodTotalEur = Math.round(otherFoodTotalEur * 100) / 100;
   const parsedItemsTotalEur = Math.round((cookingTotalEur + snacksTotalEur + otherFoodTotalEur) * 100) / 100;
 
-  const isPaymentSlipOnly = items.length === 0 && paymentSlipSignalCount >= 1;
+  const hasReceiptTaxTable = /\b(?:mwst|ust\b|mehrwertsteuer|zwischensumme)\b/i.test(fullJoined);
+  const isPaymentSlipOnly =
+    items.length === 0 &&
+    paymentSlipSignalCount >= 1 &&
+    (rawText || '').length <= 850 &&
+    rawLines.length <= 22 &&
+    !hasReceiptTaxTable &&
+    excludedReasons.size === 0;
 
   let confidence: ParsedReceiptResult['confidence'] = 'low';
   if (items.length >= 2) {

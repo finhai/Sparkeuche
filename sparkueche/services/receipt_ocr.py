@@ -751,7 +751,12 @@ def _extract_trailing_price_line(line: str) -> dict[str, Any] | None:
     stripped = re.sub(r"[\s|_~;:'\"`·\]\)]+$", "", line or "").strip()
     without_curr = re.sub(r"\s*(?:€|eur|euro)\s*$", "", stripped, flags=re.IGNORECASE)
     had_currency = without_curr != stripped
-    without_tax = re.sub(r"(?:[\s|_]+|(?<=\d))[AB12*]{1,2}\s*$", "", without_curr, flags=re.IGNORECASE)
+    without_tax = re.sub(
+        r"(?:[\s|_]+[AB1248*#]{1,2}|(?<=\d)[AB12*]{1,2})\s*$",
+        "",
+        without_curr,
+        flags=re.IGNORECASE,
+    )
     had_letter_tax = bool(
         re.search(r"(?:[\s|_]+|(?<=\d))[AB*]{1,2}\s*$", without_curr, flags=re.IGNORECASE)
     )
@@ -861,6 +866,15 @@ def parse_german_receipt_text(
             continue
 
         trailing = _extract_trailing_price_line(line)
+        if trailing is None and pending_name:
+            standalone_price_only = re.fullmatch(
+                r"-?\d{1,4}\s*[.,]\s*\d{1,2}(?:\s*(?:€|eur|euro|[AB1248*#]{1,2}))?\s*|"
+                r"\d{3,4}\s*(?:€|eur|euro|[AB*]{1,2})\s*",
+                line,
+                flags=re.IGNORECASE,
+            )
+            if standalone_price_only:
+                trailing = _extract_trailing_price_line(f"{pending_name} {line}")
         if trailing is None:
             if (
                 not _HEADER_SKIP_RE.search(line)
@@ -956,7 +970,17 @@ def parse_german_receipt_text(
     other_total = round(other_total, 2)
     parsed_sum = round(cooking_total + snacks_total + other_total, 2)
 
-    is_payment_slip = len(items) == 0 and payment_slip_signals >= 1
+    has_receipt_tax_table = bool(
+        re.search(r"\b(?:mwst|ust\b|mehrwertsteuer|zwischensumme)\b", full_joined, re.IGNORECASE)
+    )
+    is_payment_slip = (
+        len(items) == 0
+        and payment_slip_signals >= 1
+        and len(raw_text or "") <= 850
+        and len(lines) <= 22
+        and not has_receipt_tax_table
+        and len(excluded_reasons) == 0
+    )
 
     confidence = "low"
     if len(items) >= 2:
@@ -1316,7 +1340,21 @@ def run_ocr_receipt_with_cues(
         return None, None, "", False
     cued = has_receipt_text_cues(raw_text)
     parsed = parse_german_receipt_text(raw_text, hint_store=hint_store, engine=ocr_engine)
-    if parsed["is_payment_slip_only"]:
+    if not parsed["items"] and len(raw_text) >= 80:
+        sample_lines = [
+            ln.strip()[:72]
+            for ln in raw_text.splitlines()
+            if ln.strip() and any(ch.isdigit() for ch in ln)
+        ][:8]
+        logger.info(
+            "OCR %s ergab 0 Artikel (%d Zeichen, slip=%s, total=%s). Beispielzeilen: %s",
+            ocr_engine or "local",
+            len(raw_text),
+            parsed["is_payment_slip_only"],
+            parsed.get("printed_total_eur"),
+            " | ".join(sample_lines),
+        )
+    if parsed["is_payment_slip_only"] and len(raw_text) <= 850:
         return parsed, parsed, raw_text, True
     if parsed["items"] and parsed["confidence"] in ("high", "medium"):
         return parsed, parsed, raw_text, True
@@ -1420,5 +1458,3 @@ def extract_text_from_pdf_bytes(pdf_bytes: bytes, *, max_pages: int = 8) -> str:
     if pypdf_error is not None:
         raise ValueError(f"PDF konnte nicht gelesen werden: {pypdf_error}") from pypdf_error
     return ""
-
-

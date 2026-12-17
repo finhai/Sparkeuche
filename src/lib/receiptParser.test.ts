@@ -412,4 +412,38 @@ test('parseGermanReceiptText recovers Tesseract dropped commas on tax-flagged pr
   assert.equal(parsed.items[1]?.priceEur, 1.9);
 });
 
+test('parseGermanReceiptText does not misclassify a full receipt with Girocard footer and MwSt as payment slip when 0 items match', () => {
+  const longGarbledReceipt = [
+    'REWE Markt GmbH',
+    ...Array.from({ length: 24 }, (_, idx) => `Unleserliche Bonzeile Nummer ${idx + 1} mit Extra Text`),
+    'SUMME EUR 24,50',
+    'MwSt A 7% 1,60',
+    'GIROCARD KONTAKTLOS',
+    'TERMINAL-ID 54120091',
+    'Autorisierung erfolgt',
+  ].join('\n');
 
+  const parsed = parseGermanReceiptText(longGarbledReceipt, { engine: 'ocr_deterministic' });
+  assert.equal(parsed.items.length, 0);
+  assert.equal(parsed.isPaymentSlipOnly, false);
+  assert.equal(parsed.printedTotalEur, 24.5);
+});
+
+test('parseGermanReceiptText pairs 2-line split item+price rows and strips OCR tax glyph 8/4', () => {
+  const ocrSplit = [
+    'EDEKA Markt',
+    'JA! Vollmilch 1L',
+    '1,19 8',
+    'Barilla Spaghetti 500g',
+    '1,79 A',
+    'SUMME EUR 2,98',
+  ].join('\n');
+
+  const parsed = parseGermanReceiptText(ocrSplit, { engine: 'ocr_deterministic' });
+  assert.equal(parsed.store, 'Edeka');
+  assert.equal(parsed.items.length, 2);
+  assert.equal(parsed.items[0]?.name, 'JA! Vollmilch 1 l');
+  assert.equal(parsed.items[0]?.priceEur, 1.19);
+  assert.equal(parsed.items[1]?.name, 'Barilla Spaghetti 500 g');
+  assert.equal(parsed.items[1]?.priceEur, 1.79);
+});

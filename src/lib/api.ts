@@ -614,7 +614,7 @@ export const api = {
       method: 'POST',
       headers: CSRF_HEADER,
       body: form,
-      signal: AbortSignal.timeout(150_000),
+      signal: AbortSignal.timeout(240_000),
     });
   },
   stageStructuredScan: (payload: {

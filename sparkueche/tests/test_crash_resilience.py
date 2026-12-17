@@ -261,4 +261,51 @@ def test_vision_ram_guard_uses_host_ram_and_respects_relaxed_floor(monkeypatch) 
     client._ensure_vision_ram_guard("Kassenbon-Vision")
 
 
+def test_long_receipt_with_girocard_footer_is_not_flagged_payment_slip_and_allows_vision_fallback(monkeypatch) -> None:
+    from services import receipt_ocr
 
+    long_receipt = "\n".join(
+        [
+            "REWE Markt GmbH",
+            *[f"Unleserliche Bonzeile Nummer {idx + 1} mit langem Text" for idx in range(25)],
+            "SUMME EUR 24,50",
+            "MwSt A 7% 1,60",
+            "GIROCARD KONTAKTLOS",
+            "TERMINAL-ID 54120091",
+        ]
+    )
+    assert len(long_receipt) > 850
+    parsed = receipt_ocr.parse_german_receipt_text(long_receipt, engine="tesseract_deu")
+    assert parsed["items"] == []
+    assert parsed["is_payment_slip_only"] is False
+    assert parsed["printed_total_eur"] == 24.5
+
+    monkeypatch.setattr(
+        receipt_ocr,
+        "extract_text_via_local_ocr",
+        lambda _imgs: (long_receipt, "tesseract_deu"),
+    )
+    confident, partial, _raw, cued = receipt_ocr.run_ocr_receipt_with_cues([b"fake"])
+    assert confident is None
+    assert partial is not None
+    assert cued is True
+
+
+def test_parse_german_receipt_text_pairs_split_price_lines_and_strips_ocr_tax_digit() -> None:
+    from services.receipt_ocr import parse_german_receipt_text
+
+    ocr_split = "\n".join(
+        [
+            "EDEKA Markt",
+            "JA! Vollmilch 1L",
+            "1,19 8",
+            "Barilla Spaghetti 500g",
+            "1,79 A",
+            "SUMME EUR 2,98",
+        ]
+    )
+    parsed = parse_german_receipt_text(ocr_split, engine="tesseract_deu")
+    assert parsed["store"] == "Edeka"
+    assert len(parsed["items"]) == 2
+    assert parsed["items"][0]["price_eur"] == 1.19
+    assert parsed["items"][1]["price_eur"] == 1.79
