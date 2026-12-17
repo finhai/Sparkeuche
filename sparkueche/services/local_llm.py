@@ -123,6 +123,7 @@ def rotate_image_bytes(
     except ImportError:
         pass
     from PIL import Image, ImageOps
+
     from services.receipt_enhance import _ENHANCE_LOCK, _MAX_SAFE_IMAGE_PIXELS
 
     if getattr(Image, "MAX_IMAGE_PIXELS", None) is None or Image.MAX_IMAGE_PIXELS > _MAX_SAFE_IMAGE_PIXELS:
@@ -163,6 +164,7 @@ def prepare_image_base64(
     except ImportError:
         pass
     from PIL import Image, ImageOps
+
     from services.receipt_enhance import _ENHANCE_LOCK, _MAX_SAFE_IMAGE_PIXELS
 
     if getattr(Image, "MAX_IMAGE_PIXELS", None) is None or Image.MAX_IMAGE_PIXELS > _MAX_SAFE_IMAGE_PIXELS:
