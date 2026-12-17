@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { computeBoundedCanvasSize, RECEIPT_MAX_PIXELS, RECEIPT_MAX_SIDE } from './imageOrientation';
-import { isOcrPayloadWithinLimit, mergeMultiPhotoOcrTexts } from './receiptOcrClient';
+import {
+  extractReceiptTextFromPdfBytes,
+  hasPdfHeader,
+  isPdfFile,
+  reconstructLinesFromPdfTextItems,
+} from './pdfReceipt';
+import { isOcrPayloadWithinLimit, mergeMultiPhotoOcrTexts, withTimeout } from './receiptOcrClient';
 import { parseGermanReceiptText } from './receiptParser';
 import { prepareOptimizedPlanContext, validateProposedPlanDays } from './plannerContext';
 import { createInitialState, REFERENCE_TODAY_ISO } from './seedData';
@@ -231,5 +237,85 @@ test('isOcrPayloadWithinLimit and mergeMultiPhotoOcrTexts guard API limits and d
   assert.equal(merged.split('\n').filter((l) => l.includes('Butter')).length, 1);
   assert.ok(merged.includes('Banane 1kg 1,49 A'));
 });
+
+function buildMinimalPdfBytes(contentLines: string[]): Uint8Array {
+  const escapedOps = contentLines
+    .map((line, idx) => {
+      const y = 760 - idx * 18;
+      const safe = line.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+      return `BT /F1 11 Tf 40 ${y} Td (${safe}) Tj ET`;
+    })
+    .join('\n');
+  const objs = [
+    '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n',
+    '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n',
+    '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >> endobj\n',
+    '4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n',
+    `5 0 obj << /Length ${Buffer.byteLength(escapedOps, 'latin1')} >>\nstream\n${escapedOps}\nendstream\nendobj\n`,
+  ];
+  let pdf = '%PDF-1.4\n';
+  const offsets: number[] = [];
+  for (const obj of objs) {
+    offsets.push(Buffer.byteLength(pdf, 'latin1'));
+    pdf += obj;
+  }
+  const xrefOffset = Buffer.byteLength(pdf, 'latin1');
+  pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+  for (const off of offsets) {
+    pdf += `${String(off).padStart(10, '0')} 00000 n \n`;
+  }
+  pdf += `trailer << /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  return Uint8Array.from(Buffer.from(pdf, 'latin1'));
+}
+
+test('reconstructLinesFromPdfTextItems merges two-column supermarket rows across slight baseline Y jitter', () => {
+  const lines = reconstructLinesFromPdfTextItems([
+    { str: 'SUMME EUR', x: 40, y: 500, width: 55 },
+    { str: '2,38', x: 240, y: 501.2, width: 22 },
+    { str: '0,89 A', x: 240, y: 540.5, width: 32 },
+    { str: 'G&G TOM.PASS. 500G', x: 40, y: 540, width: 110 },
+    { str: 'REWE Markt GmbH', x: 40, y: 600, width: 95 },
+  ]);
+
+  assert.deepEqual(lines, [
+    'REWE Markt GmbH',
+    'G&G TOM.PASS. 500G 0,89 A',
+    'SUMME EUR 2,38',
+  ]);
+});
+
+test('hasPdfHeader, isPdfFile, and extractReceiptTextFromPdfBytes parse German PDF eBon bytes end-to-end', async () => {
+  const pdfBytes = buildMinimalPdfBytes([
+    'REWE Markt GmbH',
+    'ja! Passierte Tomaten 500g   0,89 A',
+    'Haferdrink Barista 1L         1,49 A',
+    'SUMME EUR                     2,38',
+  ]);
+  assert.equal(hasPdfHeader(pdfBytes), true);
+  assert.equal(hasPdfHeader(new Uint8Array([0xef, 0xbb, 0xbf, ...pdfBytes.slice(0, 10)])), true);
+  assert.equal(hasPdfHeader(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])), false);
+  assert.equal(isPdfFile({ name: 'rewe-ebon.PDF', type: '' }), true);
+  assert.equal(isPdfFile({ name: 'foto.jpg', type: 'image/jpeg' }), false);
+
+  const extracted = await extractReceiptTextFromPdfBytes(pdfBytes);
+  assert.equal(extracted.pageCount, 1);
+  assert.ok(extracted.text.includes('REWE Markt GmbH'));
+
+  const parsed = parseGermanReceiptText(extracted.text);
+  assert.equal(parsed.store, 'Rewe');
+  assert.equal(parsed.printedTotalEur, 2.38);
+  assert.equal(parsed.items.length, 2);
+});
+
+test('withTimeout resolves fast promises and rejects stalled promises cleanly', async () => {
+  const ok = await withTimeout(Promise.resolve('fertig'), 200, 'Timeout');
+  assert.equal(ok, 'fertig');
+
+  await assert.rejects(
+    withTimeout(new Promise(() => {}), 25, 'OCR hängt'),
+    /OCR hängt/
+  );
+});
+
 
 

@@ -1,4 +1,9 @@
 import { normalizeAndRotateImageFile, RECEIPT_MAX_SIDE } from './imageOrientation';
+import {
+  extractReceiptTextFromPdfBytes,
+  hasPdfHeader,
+  renderPdfPagesToReceiptImages,
+} from './pdfReceipt';
 import { parseGermanReceiptText, type ParsedReceiptResult } from './receiptParser';
 import type { QuarterTurn } from './types';
 
@@ -10,6 +15,15 @@ export interface ReceiptOcrProgress {
 
 const MAX_OCR_API_IMAGES = 4;
 const MAX_OCR_API_PAYLOAD_CHARS = 8_500_000;
+const MAX_PDF_EBON_BYTES = 15 * 1024 * 1024;
+const OCR_WORKER_INIT_TIMEOUT_MS = 22_000;
+const OCR_RECOGNIZE_TIMEOUT_MS = 28_000;
+
+let serverOcrUnavailableCached = false;
+
+export function resetServerOcrCacheForTests(): void {
+  serverOcrUnavailableCached = false;
+}
 
 export function isOcrPayloadWithinLimit(dataUrls: string[], maxChars = MAX_OCR_API_PAYLOAD_CHARS): boolean {
   if (dataUrls.length === 0 || dataUrls.length > MAX_OCR_API_IMAGES) return false;
@@ -19,6 +33,22 @@ export function isOcrPayloadWithinLimit(dataUrls: string[], maxChars = MAX_OCR_A
     if (total > maxChars) return false;
   }
   return true;
+}
+
+export async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), Math.max(1, timeoutMs));
+      }),
+    ]);
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
 }
 
 /**
@@ -58,6 +88,17 @@ function fileToDataUrl(file: File): Promise<string> {
   });
 }
 
+async function terminateWorkerSafely(
+  worker: Awaited<ReturnType<typeof import('tesseract.js')['createWorker']>> | null
+): Promise<void> {
+  if (!worker) return;
+  try {
+    await withTimeout(worker.terminate(), 2500, 'OCR terminate timeout');
+  } catch {
+    // Ignore worker cleanup timeout
+  }
+}
+
 async function runTesseractOnPreparedFiles(
   preparedFiles: File[],
   opts?: {
@@ -68,44 +109,85 @@ async function runTesseractOnPreparedFiles(
   opts?.onProgress?.({
     stage: 'ocr',
     progressPct: 30,
-    message: 'Lese Kassenbon-Text …',
+    message: 'Lade lokale Texterkennung …',
   });
 
   let worker: Awaited<ReturnType<typeof import('tesseract.js')['createWorker']>> | null = null;
   const pageTexts: string[] = [];
+  const bounded = preparedFiles.slice(0, MAX_OCR_API_IMAGES);
+
   try {
     const { createWorker, PSM } = await import('tesseract.js');
-    worker = await createWorker('deu', 1, {
-      logger: (m: { status?: string; progress?: number }) => {
-        if (m.status === 'recognizing text' && typeof m.progress === 'number') {
-          opts?.onProgress?.({
-            stage: 'ocr',
-            progressPct: Math.min(88, Math.round(35 + m.progress * 53)),
-            message: `Lese Kassenbon-Zeilen (${Math.round(m.progress * 100)} %) …`,
-          });
-        }
-      },
-    });
+    const isBrowser = typeof window !== 'undefined';
+    worker = await withTimeout(
+      createWorker(
+        'deu',
+        1,
+        {
+          ...(isBrowser
+            ? {
+                workerPath: '/ocr/worker.min.js',
+                corePath: '/ocr',
+                langPath: '/ocr',
+                workerBlobURL: false,
+              }
+            : {}),
+          logger: (m: { status?: string; progress?: number }) => {
+            if (m.status === 'recognizing text' && typeof m.progress === 'number') {
+              opts?.onProgress?.({
+                stage: 'ocr',
+                progressPct: Math.min(88, Math.round(35 + m.progress * 53)),
+                message: `Lese Kassenbon-Zeilen (${Math.round(m.progress * 100)} %) …`,
+              });
+            }
+          },
+          errorHandler: () => {
+            // Prevent unhandled background worker promise errors from crashing the page
+          },
+        } as Parameters<typeof createWorker>[2]
+      ),
+      OCR_WORKER_INIT_TIMEOUT_MS,
+      'Lokale Texterkennung hat beim Start nicht rechtzeitig geantwortet.'
+    );
+
     await worker.setParameters({
-      tessedit_pageseg_mode: PSM.SINGLE_COLUMN,
+      tessedit_pageseg_mode: PSM.SINGLE_BLOCK,
       preserve_interword_spaces: '1',
     });
-    for (let i = 0; i < Math.min(preparedFiles.length, MAX_OCR_API_IMAGES); i += 1) {
-      const result = await worker.recognize(preparedFiles[i]);
-      const txt = (result?.data?.text || '').trim();
+
+    for (let i = 0; i < bounded.length; i += 1) {
+      const result = await withTimeout(
+        worker.recognize(bounded[i]),
+        OCR_RECOGNIZE_TIMEOUT_MS,
+        `Texterkennung für Bon-Abschnitt ${i + 1} dauerte zu lange.`
+      );
+      let txt = (result?.data?.text || '').trim();
+      if (i === 0 && txt.length < 20) {
+        await worker.setParameters({
+          tessedit_pageseg_mode: PSM.SINGLE_COLUMN,
+          preserve_interword_spaces: '1',
+        });
+        const retryRes = await withTimeout(
+          worker.recognize(bounded[i]),
+          OCR_RECOGNIZE_TIMEOUT_MS,
+          'Zweitprüfung für Kassenbon dauerte zu lange.'
+        );
+        const retryTxt = (retryRes?.data?.text || '').trim();
+        if (retryTxt.length > txt.length) {
+          txt = retryTxt;
+        }
+      }
       if (txt) pageTexts.push(txt);
     }
   } catch (err) {
     const detail = err instanceof Error ? err.message : '';
     throw new Error(
-      detail && /network|fetch|worker|script|load/i.test(detail)
-        ? 'Texterkennung im Browser konnte nicht geladen werden. Bitte als digitalen eBon (Text) einfügen oder Foto erneut versuchen.'
-        : 'Kassenbon-Texterkennung fehlgeschlagen. Bitte prüfen oder als digitalen eBon einfügen.'
+      detail && /rechtzeitig|zu lange|network|fetch|worker|script|load|wasm/i.test(detail)
+        ? `${detail} Alternativ kannst du den digitalen eBon als PDF oder Text direkt einfügen.`
+        : 'Kassenbon-Texterkennung fehlgeschlagen. Bitte prüfen oder den eBon als PDF bzw. Text einfügen.'
     );
   } finally {
-    if (worker) {
-      await worker.terminate().catch(() => {});
-    }
+    await terminateWorkerSafely(worker);
   }
 
   opts?.onProgress?.({
@@ -220,37 +302,54 @@ export async function recognizeReceiptSmart(
     URL.revokeObjectURL(enhanced.previewUrl);
   }
 
-  const dataUrls = await Promise.all(enhancedFiles.map((f) => fileToDataUrl(f)));
+  let previewDataUrl: string | undefined;
+  try {
+    previewDataUrl = await fileToDataUrl(enhancedFiles[0]);
+  } catch {
+    previewDataUrl = undefined;
+  }
 
-  if (isOcrPayloadWithinLimit(dataUrls)) {
+  if (!serverOcrUnavailableCached) {
     try {
-      const res = await fetch('/api/receipts/ocr', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'SparKueche',
-        },
-        body: JSON.stringify({
-          images: enhancedFiles.map((f, idx) => ({
-            name: f.name,
-            dataUrl: dataUrls[idx],
-          })),
-          store: opts?.hintStore || '',
-        }),
-      });
-      if (res.ok) {
-        const payload = (await res.json()) as {
-          handled?: boolean;
-          parsed?: ParsedReceiptResult;
-          rawText?: string;
-        };
-        if (payload.handled && payload.parsed) {
-          return {
-            parsed: payload.parsed,
-            rawText: payload.rawText || '',
-            detectedBluePaper,
-            previewDataUrl: dataUrls[0],
+      const dataUrls: string[] = [];
+      for (let i = 0; i < enhancedFiles.length; i += 1) {
+        dataUrls.push(i === 0 && previewDataUrl ? previewDataUrl : await fileToDataUrl(enhancedFiles[i]));
+      }
+      if (isOcrPayloadWithinLimit(dataUrls)) {
+        const res = await fetch('/api/receipts/ocr', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'SparKueche',
+          },
+          body: JSON.stringify({
+            images: enhancedFiles.map((f, idx) => ({
+              name: f.name,
+              dataUrl: dataUrls[idx],
+            })),
+            store: opts?.hintStore || '',
+          }),
+          signal: AbortSignal.timeout(28_000),
+        });
+        dataUrls.length = 0;
+        if (res.ok) {
+          const payload = (await res.json()) as {
+            handled?: boolean;
+            reason?: string;
+            parsed?: ParsedReceiptResult;
+            rawText?: string;
           };
+          if (payload.handled && payload.parsed) {
+            return {
+              parsed: payload.parsed,
+              rawText: payload.rawText || '',
+              detectedBluePaper,
+              previewDataUrl,
+            };
+          }
+          if (payload.reason === 'no_server_ocr_configured') {
+            serverOcrUnavailableCached = true;
+          }
         }
       }
     } catch {
@@ -263,6 +362,87 @@ export async function recognizeReceiptSmart(
     parsed,
     rawText,
     detectedBluePaper,
-    previewDataUrl: dataUrls[0],
+    previewDataUrl,
+  };
+}
+
+/**
+ * Parses a supermarket PDF eBon (e.g. REWE, Edeka, Lidl Plus, Kaufland) deterministically
+ * using positioned PDF text extraction, falling back to page rendering + OCR for scanned image PDFs.
+ */
+export async function importPdfReceiptFile(
+  file: File,
+  opts?: {
+    hintStore?: string;
+    onProgress?: (p: ReceiptOcrProgress) => void;
+  }
+): Promise<{
+  parsed: ParsedReceiptResult;
+  rawText: string;
+  pageCount: number;
+  usedImageFallback: boolean;
+  previewDataUrl?: string;
+}> {
+  if (file.size > MAX_PDF_EBON_BYTES) {
+    throw new Error('Die PDF-Datei überschreitet das Limit von 15 MB.');
+  }
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (!hasPdfHeader(bytes)) {
+    throw new Error('Die ausgewählte Datei ist keine gültige PDF-Datei.');
+  }
+
+  opts?.onProgress?.({
+    stage: 'parsing',
+    progressPct: 30,
+    message: 'Lese PDF-eBon aus …',
+  });
+
+  const extracted = await extractReceiptTextFromPdfBytes(bytes);
+  const parsedText = parseGermanReceiptText(extracted.text, {
+    hintStore: opts?.hintStore,
+    engine: 'deterministic_text',
+  });
+
+  const hasUsableTextResult =
+    parsedText.items.length > 0 ||
+    parsedText.isPaymentSlipOnly ||
+    (parsedText.printedTotalEur !== null && parsedText.printedTotalEur > 0);
+
+  if (hasUsableTextResult || typeof document === 'undefined') {
+    return {
+      parsed: parsedText,
+      rawText: extracted.text,
+      pageCount: extracted.pageCount,
+      usedImageFallback: false,
+    };
+  }
+
+  // Fallback for image-only / scanned PDFs containing zero selectable text rows
+  opts?.onProgress?.({
+    stage: 'preparing',
+    progressPct: 40,
+    message: 'PDF enthält kein Text-Layer — wandle Seiten für Texterkennung um …',
+  });
+
+  const renderedPages = await renderPdfPagesToReceiptImages(bytes, { maxPages: 3, maxSide: RECEIPT_MAX_SIDE });
+  if (renderedPages.length === 0) {
+    return {
+      parsed: parsedText,
+      rawText: extracted.text,
+      pageCount: extracted.pageCount,
+      usedImageFallback: false,
+    };
+  }
+
+  const ocrOut = await recognizeReceiptSmart(renderedPages, {
+    hintStore: opts?.hintStore,
+    onProgress: opts?.onProgress,
+  });
+  return {
+    parsed: ocrOut.parsed,
+    rawText: ocrOut.rawText || extracted.text,
+    pageCount: extracted.pageCount,
+    usedImageFallback: true,
+    previewDataUrl: ocrOut.previewDataUrl,
   };
 }

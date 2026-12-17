@@ -12,6 +12,7 @@ import {
   type CustomStoreInput,
 } from './src/server/offerFetcher';
 import { parseGermanReceiptText } from './src/lib/receiptParser';
+import { extractReceiptTextFromPdfBytes, hasPdfHeader } from './src/lib/pdfReceipt';
 import {
   applyPackagingTagToName,
   resolveIngredientIconKey,
@@ -426,6 +427,55 @@ async function createServer() {
     }
   });
 
+  const LOCAL_OCR_ASSET_FILES: Record<string, { relPath: string; contentType: string }> = {
+    'worker.min.js': {
+      relPath: 'node_modules/tesseract.js/dist/worker.min.js',
+      contentType: 'application/javascript; charset=utf-8',
+    },
+    'tesseract-core-lstm.wasm.js': {
+      relPath: 'node_modules/tesseract.js-core/tesseract-core-lstm.wasm.js',
+      contentType: 'application/javascript; charset=utf-8',
+    },
+    'tesseract-core-simd-lstm.wasm.js': {
+      relPath: 'node_modules/tesseract.js-core/tesseract-core-simd-lstm.wasm.js',
+      contentType: 'application/javascript; charset=utf-8',
+    },
+    'tesseract-core-relaxedsimd-lstm.wasm.js': {
+      relPath: 'node_modules/tesseract.js-core/tesseract-core-relaxedsimd-lstm.wasm.js',
+      contentType: 'application/javascript; charset=utf-8',
+    },
+    'deu.traineddata.gz': {
+      relPath: 'node_modules/@tesseract.js-data/deu/4.0.0_best_int/deu.traineddata.gz',
+      contentType: 'application/octet-stream',
+    },
+    'pdf.worker.min.mjs': {
+      relPath: 'node_modules/pdfjs-dist/build/pdf.worker.min.mjs',
+      contentType: 'application/javascript; charset=utf-8',
+    },
+  };
+
+  app.get('/ocr/:asset', (req, res) => {
+    const assetName = typeof req.params.asset === 'string' ? req.params.asset.trim() : '';
+    const spec = Object.prototype.hasOwnProperty.call(LOCAL_OCR_ASSET_FILES, assetName)
+      ? LOCAL_OCR_ASSET_FILES[assetName]
+      : null;
+    if (!spec) {
+      res.status(404).end();
+      return;
+    }
+    const distAsset = path.resolve(__dirname, 'dist', 'ocr', assetName);
+    const devAsset = path.resolve(__dirname, spec.relPath);
+    const chosen = fs.existsSync(distAsset) ? distAsset : devAsset;
+    if (!fs.existsSync(chosen)) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', spec.contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.sendFile(chosen);
+  });
+
   app.post('/api/receipts/parse-text', (req, res) => {
     const body = (req.body || {}) as { text?: unknown; store?: unknown };
     const rawText = typeof body.text === 'string' ? body.text.trim() : '';
@@ -444,6 +494,48 @@ async function createServer() {
       engine: 'deterministic_text',
     });
     res.json({ parsed, rawText: text });
+  });
+
+  app.post('/api/receipts/parse-pdf', async (req, res) => {
+    const body = (req.body || {}) as { dataBase64?: unknown; store?: unknown };
+    const rawB64 = typeof body.dataBase64 === 'string' ? body.dataBase64.trim() : '';
+    if (!rawB64) {
+      res.status(400).json({ error: 'empty_pdf', detail: 'Keine PDF-Daten übermittelt.' });
+      return;
+    }
+    const cleanedB64 = rawB64.replace(/^data:application\/pdf;base64,/i, '');
+    let pdfBytes: Buffer;
+    try {
+      pdfBytes = Buffer.from(cleanedB64, 'base64');
+    } catch {
+      res.status(400).json({ error: 'invalid_pdf', detail: 'PDF-Daten sind ungültig.' });
+      return;
+    }
+    if (pdfBytes.length < 32 || pdfBytes.length > 10 * 1024 * 1024) {
+      res.status(400).json({ error: 'invalid_pdf_size', detail: 'PDF muss zwischen 32 Bytes und 10 MB groß sein.' });
+      return;
+    }
+    const bytesView = new Uint8Array(pdfBytes);
+    if (!hasPdfHeader(bytesView)) {
+      res.status(400).json({ error: 'not_a_pdf', detail: 'Die Datei ist keine gültige PDF-Datei (%PDF-).' });
+      return;
+    }
+    const hintStore = typeof body.store === 'string' ? body.store.trim().slice(0, 40) : '';
+    try {
+      const extracted = await extractReceiptTextFromPdfBytes(bytesView);
+      const parsed = parseGermanReceiptText(extracted.text, {
+        hintStore,
+        engine: 'deterministic_text',
+      });
+      res.json({
+        parsed,
+        rawText: extracted.text,
+        pageCount: extracted.pageCount,
+      });
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'PDF konnte nicht gelesen werden.';
+      res.status(422).json({ error: 'pdf_parse_failed', detail });
+    }
   });
 
   app.post('/api/receipts/ocr', async (req, res) => {

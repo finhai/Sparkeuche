@@ -76,6 +76,17 @@ export default defineConfig(() => {
                 networkTimeoutSeconds: 4,
               },
             },
+            {
+              urlPattern: ({ url }) => url.pathname.startsWith('/ocr/'),
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'sparkueche-local-ocr-v1',
+                expiration: {
+                  maxEntries: 12,
+                  maxAgeSeconds: 30 * 24 * 60 * 60,
+                },
+              },
+            },
           ],
         },
         devOptions: {
@@ -84,7 +95,7 @@ export default defineConfig(() => {
       }),
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
-      // in production builds. Do not remove.
+      // in production builds, plus local offline OCR/PDF workers into dist/ocr/. Do not remove.
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
@@ -97,6 +108,22 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+          const ocrCopies: Array<[string, string]> = [
+            ['node_modules/tesseract.js/dist/worker.min.js', 'worker.min.js'],
+            ['node_modules/tesseract.js-core/tesseract-core-lstm.wasm.js', 'tesseract-core-lstm.wasm.js'],
+            ['node_modules/tesseract.js-core/tesseract-core-simd-lstm.wasm.js', 'tesseract-core-simd-lstm.wasm.js'],
+            ['node_modules/tesseract.js-core/tesseract-core-relaxedsimd-lstm.wasm.js', 'tesseract-core-relaxedsimd-lstm.wasm.js'],
+            ['node_modules/@tesseract.js-data/deu/4.0.0_best_int/deu.traineddata.gz', 'deu.traineddata.gz'],
+            ['node_modules/pdfjs-dist/build/pdf.worker.min.mjs', 'pdf.worker.min.mjs'],
+          ];
+          const distOcrDir = path.resolve(distDir, 'ocr');
+          fs.mkdirSync(distOcrDir, {recursive: true});
+          for (const [srcRel, destName] of ocrCopies) {
+            const srcAbs = path.resolve(import.meta.dirname, srcRel);
+            if (fs.existsSync(srcAbs)) {
+              fs.copyFileSync(srcAbs, path.join(distOcrDir, destName));
+            }
           }
         },
       },

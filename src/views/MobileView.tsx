@@ -187,7 +187,8 @@ import {
   resolveDayScheduleType,
 } from '../lib/plannerLogic';
 import { buildStagedEntryFromParsedReceipt, parseGermanReceiptText } from '../lib/receiptParser';
-import { recognizeReceiptSmart } from '../lib/receiptOcrClient';
+import { isPdfFile } from '../lib/pdfReceipt';
+import { importPdfReceiptFile, recognizeReceiptSmart } from '../lib/receiptOcrClient';
 import {
   QUICK_SNACK_PRESETS,
   RECIPE_CATALOG,
@@ -464,6 +465,7 @@ interface MobileViewProps {
   onUpdateInboxEntry?: (entry: StagedScanEntry) => void;
   onDiscardScan?: (id: string) => void;
   onUploadReceiptText?: (text: string, store?: string) => Promise<void>;
+  onUploadReceiptPdf?: (file: File, store?: string) => Promise<void>;
   mealPlan?: MealPlan;
   stapleRules?: StapleRule[];
   onUpdateStapleRules?: (next: StapleRule[]) => void;
@@ -984,6 +986,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   onUpdateInboxEntry,
   onDiscardScan,
   onUploadReceiptText,
+  onUploadReceiptPdf,
   mealPlan,
   stapleRules = [],
   onUpdateStapleRules,
@@ -1475,6 +1478,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   const streamRef = useRef<MediaStream | null>(null);
   const cameraTokenRef = useRef(0);
   const nativeInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const queueRef = useRef<QueuedShot[]>([]);
   queueRef.current = queue;
 
@@ -1989,13 +1993,124 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     }
   }
 
+  async function handleMobilePdfFile(file: File) {
+    if (mobileEbonBusy || uploading) return;
+    if (!isPdfFile(file)) {
+      try {
+        const text = await file.text();
+        setMobileEbonText(text);
+        setShowMobileEbonInput(true);
+        setFeedback({ tone: 'info', text: `Textdatei „${file.name}“ geladen — kurz prüfen und zerlegen.` });
+      } catch {
+        setFeedback({ tone: 'err', text: 'Datei konnte nicht als Text gelesen werden.' });
+      }
+      return;
+    }
+
+    setMobileEbonBusy(true);
+    setFeedback({ tone: 'info', text: `Lese PDF-eBon „${file.name}“ …` });
+    try {
+      if (onUploadReceiptPdf) {
+        try {
+          await onUploadReceiptPdf(file, storeHint.trim());
+          setFeedback({
+            tone: 'ok',
+            text: `PDF-eBon „${file.name}“ ausgelesen — liegt in deiner Inbox.`,
+          });
+          setShowMobileEbonInput(false);
+          return;
+        } catch {
+          // Fall back to browser PDF text extraction / scanned-PDF OCR
+        }
+      }
+
+      const pdfOut = await importPdfReceiptFile(file, {
+        hintStore: storeHint.trim(),
+        onProgress: (p) => setFeedback({ tone: 'info', text: `${p.message} (${p.progressPct} %)` }),
+      });
+
+      if (pdfOut.parsed.isPaymentSlipOnly) {
+        setFeedback({
+          tone: 'err',
+          text: 'Die PDF enthält nur einen reinen EC-/Kartenbeleg ohne Artikelzeilen.',
+        });
+        return;
+      }
+
+      const hasResult =
+        pdfOut.parsed.items.length > 0 ||
+        (pdfOut.parsed.printedTotalEur !== null && pdfOut.parsed.printedTotalEur > 0);
+
+      if (hasResult) {
+        if (onUploadReceiptText && pdfOut.rawText.trim().length >= 4 && !pdfOut.usedImageFallback) {
+          await onUploadReceiptText(pdfOut.rawText, storeHint.trim());
+          setFeedback({
+            tone: 'ok',
+            text: `PDF-eBon „${file.name}“ (${pdfOut.pageCount} S.) ausgelesen — liegt in deiner Inbox.`,
+          });
+        } else {
+          const staged = buildStagedEntryFromParsedReceipt(
+            pdfOut.parsed,
+            todayIso,
+            pdfOut.previewDataUrl
+          );
+          onStageScan(staged, 'PDF-eBon');
+          setReviewEntry(staged);
+          setFeedback({
+            tone: 'ok',
+            text: `PDF-eBon (${staged.sourceLabel}): ${staged.items.length} Artikel erkannt.`,
+          });
+        }
+        setMobileEbonText('');
+        setShowMobileEbonInput(false);
+      } else {
+        if (pdfOut.rawText.trim()) {
+          setMobileEbonText(pdfOut.rawText);
+          setShowMobileEbonInput(true);
+        }
+        setFeedback({
+          tone: 'err',
+          text: pdfOut.rawText.trim()
+            ? 'PDF-Text geladen, aber keine eindeutigen Artikelzeilen erkannt. Bitte kurz prüfen.'
+            : 'In dieser PDF wurden keine lesbaren Artikelzeilen gefunden.',
+        });
+      }
+    } catch (err) {
+      setFeedback({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'PDF-eBon konnte nicht gelesen werden.',
+      });
+    } finally {
+      setMobileEbonBusy(false);
+    }
+  }
+
   async function handlePickedFiles(files: FileList | null) {
     if (!files || files.length === 0) return;
     setFeedback(null);
+    const allPicked = Array.from(files);
+    const pdfFiles = allPicked.filter((f) => isPdfFile(f));
+    const imageFiles = allPicked.filter((f) => !isPdfFile(f));
+
+    if (pdfFiles.length > 0) {
+      await handleMobilePdfFile(pdfFiles[0]);
+      if (imageFiles.length === 0) return;
+    }
+
+    const MAX_QUEUE_SHOTS = 6;
+    const remainingSlots = Math.max(0, MAX_QUEUE_SHOTS - queueRef.current.length);
+    if (remainingSlots === 0) {
+      setFeedback({
+        tone: 'err',
+        text: `Maximal ${MAX_QUEUE_SHOTS} Bon-Abschnitte gleichzeitig möglich. Bitte zuerst auslesen oder einen Abschnitt entfernen.`,
+      });
+      return;
+    }
+
     const added: QueuedShot[] = [];
     let foundBluePaper = false;
     try {
-      for (const raw of Array.from(files)) {
+      for (const raw of imageFiles.slice(0, remainingSlots)) {
         const maxDim = scanMode === 'receipt' ? RECEIPT_MAX_SIDE : 1600;
         const pair = await prepareShotPairFromFile(raw, rotation, {
           maxSide: maxDim,
@@ -2030,6 +2145,11 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
           tone: 'ok',
           text: 'Blaues Öko-Thermopapier (Edeka/Netto) erkannt — Kontrast für bessere Lesbarkeit verstärkt.',
         });
+      } else if (imageFiles.length > remainingSlots) {
+        setFeedback({
+          tone: 'info',
+          text: `Es wurden ${remainingSlots} von ${imageFiles.length} Bildern geladen (Limit: ${MAX_QUEUE_SHOTS}).`,
+        });
       }
     } catch (err) {
       setFeedback({
@@ -2052,58 +2172,72 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       );
       return;
     }
-    const enh = await normalizeAndRotateImageFile(
-      target.rawFile,
-      target.bakedRotation ? 0 : target.rotation,
-      RECEIPT_MAX_SIDE,
-      0.89,
-      true
-    );
-    setQueue((prev) =>
-      prev.map((q) => {
-        if (q.id !== shotId) return q;
-        if (q.previewUrl !== q.rawPreviewUrl) {
-          URL.revokeObjectURL(q.previewUrl);
-        }
-        return {
-          ...q,
-          file: enh.file,
-          previewUrl: enh.previewUrl,
-          width: enh.width || q.width,
-          height: enh.height || q.height,
-          enhanced: true,
-          detectedBluePaper: enh.detectedBluePaper,
-        };
-      })
-    );
+    try {
+      const enh = await normalizeAndRotateImageFile(
+        target.rawFile,
+        target.bakedRotation ? 0 : target.rotation,
+        RECEIPT_MAX_SIDE,
+        0.89,
+        true
+      );
+      setQueue((prev) =>
+        prev.map((q) => {
+          if (q.id !== shotId) return q;
+          if (q.previewUrl !== q.rawPreviewUrl) {
+            URL.revokeObjectURL(q.previewUrl);
+          }
+          return {
+            ...q,
+            file: enh.file,
+            previewUrl: enh.previewUrl,
+            width: enh.width || q.width,
+            height: enh.height || q.height,
+            enhanced: true,
+            detectedBluePaper: enh.detectedBluePaper,
+          };
+        })
+      );
+    } catch (err) {
+      setFeedback({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Kontrast-Optimierung für dieses Foto fehlgeschlagen.',
+      });
+    }
   }
 
   async function handleRotateAction() {
     if (selectedShot) {
       const target = selectedShot;
       if (target.bakedRotation) {
-        const pair = await prepareShotPairFromFile(target.rawFile, 90, {
-          maxSide: RECEIPT_MAX_SIDE,
-          enhanceReceipt: target.enhanced,
-        });
-        setQueue((prev) =>
-          prev.map((q) => {
-            if (q.id !== target.id) return q;
-            URL.revokeObjectURL(q.previewUrl);
-            if (q.rawPreviewUrl !== q.previewUrl) URL.revokeObjectURL(q.rawPreviewUrl);
-            return {
-              ...q,
-              file: pair.active.file,
-              previewUrl: pair.active.previewUrl,
-              rawFile: pair.raw.file,
-              rawPreviewUrl: pair.raw.previewUrl,
-              width: pair.active.width,
-              height: pair.active.height,
-              rotation: pair.active.bakedRotation ? 0 : rotateClockwise(q.rotation),
-              bakedRotation: pair.active.bakedRotation,
-            };
-          })
-        );
+        try {
+          const pair = await prepareShotPairFromFile(target.rawFile, 90, {
+            maxSide: RECEIPT_MAX_SIDE,
+            enhanceReceipt: target.enhanced,
+          });
+          setQueue((prev) =>
+            prev.map((q) => {
+              if (q.id !== target.id) return q;
+              URL.revokeObjectURL(q.previewUrl);
+              if (q.rawPreviewUrl !== q.previewUrl) URL.revokeObjectURL(q.rawPreviewUrl);
+              return {
+                ...q,
+                file: pair.active.file,
+                previewUrl: pair.active.previewUrl,
+                rawFile: pair.raw.file,
+                rawPreviewUrl: pair.raw.previewUrl,
+                width: pair.active.width,
+                height: pair.active.height,
+                rotation: pair.active.bakedRotation ? 0 : rotateClockwise(q.rotation),
+                bakedRotation: pair.active.bakedRotation,
+              };
+            })
+          );
+        } catch (err) {
+          setFeedback({
+            tone: 'err',
+            text: err instanceof Error ? err.message : 'Bild konnte nicht gedreht werden.',
+          });
+        }
       } else {
         setQueue((prev) =>
           prev.map((q) => (q.id === target.id ? { ...q, rotation: rotateClockwise(q.rotation) } : q))
@@ -2565,8 +2699,14 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               </button>
             </div>
 
-            {/* Portrait 3:4 viewfinder optimized for vertical one-handed grip */}
-            <div className="relative rounded-2xl overflow-hidden bg-[#161119] border border-[#F5EFF3]/12 aspect-[3/4] max-h-[54svh] w-full">
+            {/* Portrait 3:4 viewfinder; compacts cleanly when shots are queued so primary scan CTA stays above bottom nav */}
+            <div
+              className={`relative rounded-2xl overflow-hidden bg-[#161119] border border-[#F5EFF3]/12 w-full ${
+                queue.length > 0
+                  ? 'h-[32svh] min-h-[200px] max-h-[270px]'
+                  : 'aspect-[3/4] max-h-[50svh]'
+              }`}
+            >
               {selectedShot ? (
                 <img
                   src={selectedShot.previewUrl}
@@ -2691,6 +2831,29 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
 
             {queue.length > 0 && (
               <div className="space-y-2.5">
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={() => void handleSendQueue()}
+                  className="w-full min-h-[48px] rounded-xl bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-60 text-sm font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-2"
+                >
+                  {uploading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>{ocrProgressText || 'Werte Kassenbon aus …'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Send className="w-4 h-4" />
+                      <span>
+                        {scanMode === 'receipt'
+                          ? `Kassenbon auslesen (${queue.length})`
+                          : `Erkennen & prüfen (${queue.length})`}
+                      </span>
+                    </>
+                  )}
+                </button>
+
                 <div className="flex items-center gap-2 overflow-x-auto py-1">
                   {queue.map((shot, idx) => {
                     const active = selectedShotId === shot.id;
@@ -2728,29 +2891,6 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     );
                   })}
                 </div>
-
-                <button
-                  type="button"
-                  disabled={uploading}
-                  onClick={() => void handleSendQueue()}
-                  className="w-full min-h-[48px] rounded-xl bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-60 text-sm font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-2"
-                >
-                  {uploading ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>{ocrProgressText || 'Werte Kassenbon aus …'}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Send className="w-4 h-4" />
-                      <span>
-                        {scanMode === 'receipt'
-                          ? `Kassenbon auslesen (${queue.length})`
-                          : `Erkennen & prüfen (${queue.length})`}
-                      </span>
-                    </>
-                  )}
-                </button>
               </div>
             )}
 
@@ -2777,7 +2917,21 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               multiple
               className="sr-only"
               onChange={(e) => {
-                void handlePickedFiles(e.target.files);
+                const picked = e.target.files;
+                void handlePickedFiles(picked);
+                e.currentTarget.value = '';
+              }}
+            />
+
+            <input
+              ref={galleryInputRef}
+              type="file"
+              accept="image/*,.pdf,application/pdf"
+              multiple
+              className="sr-only"
+              onChange={(e) => {
+                const picked = e.target.files;
+                void handlePickedFiles(picked);
                 e.currentTarget.value = '';
               }}
             />
@@ -2785,8 +2939,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
             <div className="pt-1 pb-1 flex items-center justify-center gap-8">
               <button
                 type="button"
-                onClick={() => nativeInputRef.current?.click()}
-                aria-label="Foto aus Kamera oder Galerie wählen"
+                onClick={() => galleryInputRef.current?.click()}
+                aria-label="Foto oder PDF-eBon aus Dateien wählen"
                 className="w-12 h-12 rounded-full bg-[#1D1620] border border-[#F5EFF3]/15 hover:border-[#C94B82]/55 inline-flex items-center justify-center text-[#F5EFF3] active:scale-95 transition-transform"
               >
                 <ImagePlus className="w-5 h-5 text-[#CFC1CB]" />
@@ -2820,17 +2974,40 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
             <div className="pt-2 flex flex-col items-center gap-2">
               <div className="w-full rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5">
-                    <FileText className="w-3.5 h-3.5 text-[#6EC494]" />
-                    Digitaler eBon / Text einfügen
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setShowMobileEbonInput((v) => !v)}
-                    className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#CFC1CB] shrink-0"
-                  >
-                    {showMobileEbonInput ? 'Schließen' : 'Text einfügen'}
-                  </button>
+                  <div className="min-w-0">
+                    <span className="text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5">
+                      <FileText className="w-3.5 h-3.5 text-[#6EC494] shrink-0" />
+                      Digitaler eBon (PDF / Text)
+                    </span>
+                    <p className="text-[11px] text-[#A896A3] truncate">
+                      REWE-, Edeka- oder Lidl-PDF direkt laden
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <label className="min-h-[44px] px-3 rounded-lg bg-[#6D214F] hover:bg-[#82285f] border border-[#C94B82]/50 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{mobileEbonBusy ? 'Lese …' : 'PDF laden'}</span>
+                      <input
+                        type="file"
+                        accept=".pdf,application/pdf,.txt,.csv,text/plain"
+                        disabled={mobileEbonBusy}
+                        className="sr-only"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          e.currentTarget.value = '';
+                          if (!f) return;
+                          void handleMobilePdfFile(f);
+                        }}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setShowMobileEbonInput((v) => !v)}
+                      className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#CFC1CB] shrink-0"
+                    >
+                      {showMobileEbonInput ? 'Schließen' : 'Text'}
+                    </button>
+                  </div>
                 </div>
                 {showMobileEbonInput && (
                   <form
@@ -2861,6 +3038,11 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         }
                         setMobileEbonText('');
                         setShowMobileEbonInput(false);
+                      } catch (err) {
+                        setFeedback({
+                          tone: 'err',
+                          text: err instanceof Error ? err.message : 'eBon konnte nicht ausgelesen werden.',
+                        });
                       } finally {
                         setMobileEbonBusy(false);
                       }
@@ -2877,18 +3059,17 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     <div className="flex items-center justify-between gap-2">
                       <label className="min-h-[38px] px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#CFC1CB] inline-flex items-center gap-1.5 cursor-pointer">
                         <Upload className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                        <span>.txt laden</span>
+                        <span>PDF / .txt laden</span>
                         <input
                           type="file"
-                          accept=".txt,.csv,text/plain"
+                          accept=".pdf,application/pdf,.txt,.csv,text/plain"
+                          disabled={mobileEbonBusy}
                           className="sr-only"
                           onChange={(e) => {
                             const f = e.target.files?.[0];
-                            if (!f) return;
-                            const r = new FileReader();
-                            r.onload = () => setMobileEbonText(String(r.result || ''));
-                            r.readAsText(f);
                             e.currentTarget.value = '';
+                            if (!f) return;
+                            void handleMobilePdfFile(f);
                           }}
                         />
                       </label>
@@ -9564,7 +9745,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                           className="min-h-[44px] px-4 rounded-xl bg-[#6D214F] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5"
                         >
                           <Camera className="w-4 h-4" />
-                          Kassenbon oder eBon erfassen
+                          Kassenbon oder PDF-eBon erfassen
                         </button>
                       </div>
                     ) : (

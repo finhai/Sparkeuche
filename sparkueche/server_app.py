@@ -163,7 +163,7 @@ _WRITE_LIMITER = SlidingWindowRateLimiter(max_requests=240, window_seconds=60.0)
 _LLM_USER_LIMITER = SlidingWindowRateLimiter(max_requests=30, window_seconds=300.0)
 _CSP_HEADER = (
     "default-src 'self'; "
-    "script-src 'self'; "
+    "script-src 'self' 'wasm-unsafe-eval'; "
     "style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data: blob:; "
     "media-src 'self' blob:; "
@@ -2434,23 +2434,18 @@ def api_catalog_delete(
 # ---------------------------------------------------------------------------
 
 
-@app.post("/api/scans/receipt-text")
-def api_scan_receipt_text(
-    body: ReceiptTextScanBody,
-    user: dict[str, Any] = Depends(require_user),
+def _stage_receipt_text_result(
+    raw_text: str,
+    *,
+    hint_store: str,
+    uid: int,
+    engine: str = "deterministic_text",
 ) -> dict[str, Any]:
     from schemas import ReceiptScanResult
     from services.receipt_enhance import sanitize_excluded_note, sanitize_receipt_store
     from services.receipt_ocr import parse_german_receipt_text
 
-    raw_text = (body.text or "").strip()
-    if len(raw_text) < 4:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Bitte gib mindestens ein paar Zeilen aus deinem eBon oder Kassenbon ein.",
-        )
-    hint_store = (body.store or "").strip()[:40]
-    parsed = parse_german_receipt_text(raw_text, hint_store=hint_store, engine="deterministic_text")
+    parsed = parse_german_receipt_text(raw_text, hint_store=hint_store, engine=engine)
     result = ReceiptScanResult.model_validate(parsed)
     c_tot = float(result.cooking_total_eur or 0.0)
     s_tot = float(result.snacks_total_eur or 0.0)
@@ -2459,11 +2454,11 @@ def api_scan_receipt_text(
         if result.is_payment_slip_only:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Der Text enthält nur einen EC-/Kartenbeleg ohne Artikelzeilen.",
+                detail="Die Datei enthält nur einen EC-/Kartenbeleg ohne Artikelzeilen.",
             )
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Im eingefügten Bon-Text konnten leider keine Artikel mit Preisen erkannt werden.",
+            detail="Im hochgeladenen eBon konnten leider keine Artikel mit Preisen erkannt werden.",
         )
 
     clean_store = sanitize_receipt_store(
@@ -2474,7 +2469,6 @@ def api_scan_receipt_text(
     )
     label = clean_store or "Unbekannter Markt"
     combined_note = sanitize_excluded_note(result.excluded_note or "")
-    uid = int(user["id"])
     entry_id = inbox_repo.enqueue_scan(
         "receipt",
         label,
@@ -2491,8 +2485,79 @@ def api_scan_receipt_text(
         "detectedStore": clean_store,
         "label": label,
         "autoDetected": False,
-        "engine": "deterministic_text",
+        "itemCount": len(result.items),
+        "engine": engine,
     }
+
+
+@app.post("/api/scans/receipt-text")
+def api_scan_receipt_text(
+    body: ReceiptTextScanBody,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    raw_text = (body.text or "").strip()
+    if len(raw_text) < 4:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Bitte gib mindestens ein paar Zeilen aus deinem eBon oder Kassenbon ein.",
+        )
+    hint_store = (body.store or "").strip()[:40]
+    return _stage_receipt_text_result(
+        raw_text,
+        hint_store=hint_store,
+        uid=int(user["id"]),
+        engine="deterministic_text",
+    )
+
+
+async def _read_single_pdf_upload(upload: UploadFile) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail="Die PDF-Datei überschreitet das Limit von 15 MB.",
+            )
+        chunks.append(chunk)
+    raw = b"".join(chunks)
+    if len(raw) < 32 or b"%PDF-" not in raw[:128]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Bitte eine gültige PDF-eBon-Datei (.pdf) hochladen.",
+        )
+    return raw
+
+
+@app.post("/api/scans/receipt-pdf")
+async def api_scan_receipt_pdf(
+    file: UploadFile = File(...),
+    store: str = Form(""),
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    from services.receipt_ocr import extract_text_from_pdf_bytes
+
+    pdf_bytes = await _read_single_pdf_upload(file)
+    try:
+        extracted_text = await run_in_threadpool(lambda: extract_text_from_pdf_bytes(pdf_bytes))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    if len(extracted_text.strip()) < 4:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Diese PDF enthält keinen direkt lesbaren Text (evtl. ein gescanntes Bild-PDF).",
+        )
+    hint_store = (store or "").strip()[:40]
+    return _stage_receipt_text_result(
+        extracted_text,
+        hint_store=hint_store,
+        uid=int(user["id"]),
+        engine="pdf_ebon",
+    )
 
 
 @app.post("/api/scans/{scan_type}")
@@ -2508,6 +2573,11 @@ async def api_run_scan(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Ungültiger Scan-Typ.")
     if rotation < -360 or rotation > 360:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Ungültiger Drehwinkel.")
+    if scan_type in ("auto", "receipt") and len(files) == 1:
+        first_name = (files[0].filename or "").lower()
+        first_ct = (files[0].content_type or "").lower()
+        if first_name.endswith(".pdf") or "pdf" in first_ct:
+            return await api_scan_receipt_pdf(file=files[0], store=store, user=user)
     _enforce_llm_quota(user, "scan", request)
     rotate_deg = normalize_quarter_turn(rotation)
     loaded = await _read_validated_images(files)

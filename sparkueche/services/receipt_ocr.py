@@ -1163,3 +1163,69 @@ def try_ocr_receipt_result(prepared_images: list[bytes], *, hint_store: str = ""
     """
     confident, _ = run_ocr_receipt_with_fallback(prepared_images, hint_store=hint_store)
     return confident
+
+
+def _decode_pdf_literal_strings(stream_text: str) -> list[str]:
+    """Minimaler Stdlib-Fallback zur Textextraktion aus einfachen PDF-Streams ohne pypdf."""
+    tokens: list[str] = []
+    for block in re.finditer(r"BT(.*?)ET", stream_text, flags=re.DOTALL):
+        body = block.group(1)
+        row_parts: list[str] = []
+        for match in re.finditer(r"\(((?:\\.|[^\\()])*)\)", body):
+            raw_tok = match.group(1)
+            unescaped = (
+                raw_tok.replace(r"\(", "(")
+                .replace(r"\)", ")")
+                .replace(r"\\", "\\")
+                .replace(r"\n", " ")
+                .replace(r"\r", " ")
+                .replace(r"\t", " ")
+            )
+            if unescaped:
+                row_parts.append(unescaped)
+        if row_parts:
+            line = " ".join(part.strip() for part in row_parts if part.strip())
+            if line:
+                tokens.append(line)
+    return tokens
+
+
+def extract_text_from_pdf_bytes(pdf_bytes: bytes, *, max_pages: int = 8) -> str:
+    """Extrahiert Textzeilen deterministisch aus einem digitalen eBon-PDF (REWE, Edeka, Lidl, Kaufland)."""
+    import io
+    import zlib
+
+    if not pdf_bytes or b"%PDF-" not in pdf_bytes[:128]:
+        raise ValueError("Die hochgeladene Datei ist keine gültige PDF-Datei.")
+
+    limit_pages = max(1, min(20, int(max_pages)))
+    try:
+        from pypdf import PdfReader  # type: ignore[import-not-found]
+
+        reader = PdfReader(io.BytesIO(pdf_bytes))
+        pages_text: list[str] = []
+        for page in reader.pages[:limit_pages]:
+            txt = (page.extract_text() or "").strip()
+            if txt:
+                pages_text.append(txt)
+        return "\n".join(pages_text).strip()
+    except ImportError:
+        pass
+    except Exception as exc:
+        logger.warning("pypdf-Extraktion fehlgeschlagen: %s", exc)
+        raise ValueError(f"PDF konnte nicht gelesen werden: {exc}") from exc
+
+    # Reiner Stdlib-Fallback falls pypdf noch nicht installiert ist (z. B. FlateDecode oder unkomprimiert)
+    extracted_lines: list[str] = []
+    for match in re.finditer(rb"stream\r?\n(.*?)\r?\n?endstream", pdf_bytes, flags=re.DOTALL):
+        raw_stream = match.group(1)
+        decoded_text = ""
+        try:
+            decoded_bytes = zlib.decompress(raw_stream)
+            decoded_text = decoded_bytes.decode("latin-1", errors="ignore")
+        except zlib.error:
+            decoded_text = raw_stream.decode("latin-1", errors="ignore")
+        if "BT" in decoded_text and "ET" in decoded_text:
+            extracted_lines.extend(_decode_pdf_literal_strings(decoded_text))
+    return "\n".join(extracted_lines).strip()
+

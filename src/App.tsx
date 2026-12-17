@@ -4239,6 +4239,11 @@ export default function App() {
     await runServerMutation(() => api.uploadReceiptText(text, store), { trackBusy: true });
   }
 
+  async function handleUploadReceiptPdf(file: File, store = ''): Promise<void> {
+    if (!serverMode) return;
+    await runServerMutation(() => api.uploadReceiptPdf(file, store), { trackBusy: true });
+  }
+
   function handleUpdateStorePlace(store: string, patch: Partial<StorePlaceMeta>) {
     const curPlaces = stateRef.current.preferences.storePlaces ?? {};
     const existing = getStorePlaceMeta(store, curPlaces);
@@ -5931,6 +5936,7 @@ export default function App() {
       onSwitchToMobile={() => setViewMode('mobile')}
       onStageScan={handleStageScan}
       onUploadReceiptText={serverMode ? handleUploadReceiptText : undefined}
+      onUploadReceiptPdf={serverMode ? handleUploadReceiptPdf : undefined}
       onUpdateEntry={handleUpdateInboxEntry}
       onCommitScan={handleCommitScan}
       onDiscardScan={handleDiscardScan}
@@ -7012,6 +7018,7 @@ export default function App() {
             onUpdateInboxEntry={handleUpdateInboxEntry}
             onDiscardScan={handleDiscardScan}
             onUploadReceiptText={serverMode ? handleUploadReceiptText : undefined}
+            onUploadReceiptPdf={serverMode ? handleUploadReceiptPdf : undefined}
             mealPlan={state.mealPlan}
             stapleRules={state.stapleRules ?? []}
             onUpdateStapleRules={handleUpdateStapleRules}

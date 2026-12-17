@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import gc
 import io
 import json
 import os
@@ -25,6 +26,7 @@ from config import (
 )
 from services.job_progress import JobCancelledError
 from services.llm_queue import (
+    LLMOverloadError,
     acquire_llm_slot,
     classify_task_kind,
     emit_progress,
@@ -204,6 +206,7 @@ def ollama_chat_text(
     min_ram_mb: float | None = None,
     cooldown_s: float | None = None,
     batch_same_model: bool = True,
+    num_ctx: int | None = None,
     progress_cb: Callable[..., Any] | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> str:
@@ -213,9 +216,10 @@ def ollama_chat_text(
     resolved_url = (base_url or get_ollama_base_url()).rstrip("/")
     prefixed_model = ensure_ollama_prefix(model or get_default_recipe_model())
     ollama_model = strip_ollama_prefix(prefixed_model)
-    num_ctx = int(os.getenv("SPARKUECHE_OLLAMA_CTX") or "8192")
+    default_ctx = int(os.getenv("SPARKUECHE_OLLAMA_CTX") or "8192")
+    resolved_ctx = max(1024, min(default_ctx, int(num_ctx))) if num_ctx is not None else default_ctx
     keep_alive = (os.getenv("SPARKUECHE_OLLAMA_KEEP_ALIVE") or "5m").strip()
-    options: dict[str, Any] = {"num_ctx": num_ctx, "temperature": temperature}
+    options: dict[str, Any] = {"num_ctx": resolved_ctx, "temperature": temperature}
     resolved_threads = _resolve_num_thread(num_thread)
     if resolved_threads is not None:
         options["num_thread"] = resolved_threads
@@ -245,7 +249,7 @@ def ollama_chat_text(
     ) as slot:
         if slot.lane == "vram" and slot.previous_model and slot.previous_model != prefixed_model:
             avail = get_available_ram_mb()
-            if avail is not None and avail < 2600:
+            if avail is not None and avail < 3800:
                 emit_progress(progress_cb, f"Entlade vorheriges Modell ({slot.previous_model}) …", phase="switching")
                 _unload_model_best_effort(resolved_url, slot.previous_model)
 
@@ -297,6 +301,7 @@ def ollama_chat_json(
     min_ram_mb: float | None = None,
     cooldown_s: float | None = None,
     batch_same_model: bool = True,
+    num_ctx: int | None = None,
     progress_cb: Callable[..., Any] | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> Any:
@@ -318,6 +323,7 @@ def ollama_chat_json(
                 min_ram_mb=min_ram_mb,
                 cooldown_s=cooldown_s,
                 batch_same_model=batch_same_model,
+                num_ctx=num_ctx,
                 progress_cb=progress_cb,
                 cancel_check=cancel_check,
             )
@@ -327,7 +333,7 @@ def ollama_chat_json(
         except Exception as exc:
             last_err = exc
             msg_low = str(exc).lower()
-            if any(tok in msg_low for tok in ("terminated", "out of memory", "cuda", "vram", "model requires more")):
+            if any(tok in msg_low for tok in ("terminated", "out of memory", "cuda", "vram", "model requires more", "serverschutz")):
                 break
             if attempt < retries:
                 attempt_messages.append(
@@ -383,24 +389,30 @@ class LocalKitchenClient:
         task_label: str,
         task_kind: str | None = None,
         user_label: str | None = None,
+        retries: int = 2,
+        num_ctx: int | None = None,
+        min_ram_mb: float | None = None,
         progress_cb: Callable[..., Any] | None = None,
         cancel_check: Callable[[], bool] | None = None,
     ) -> TModel:
         resolved_kind = task_kind or classify_task_kind(task_label)
         route = self._resolve_route(resolved_kind, model)
         self.last_used_model = ensure_ollama_prefix(route["model"])
+        resolved_min_ram = route["min_ram_mb"] if min_ram_mb is None else min_ram_mb
         data = ollama_chat_json(
             messages,
             model=self.last_used_model,
             task_label=task_label,
             user_label=user_label or self.user_label,
+            retries=retries,
             base_url=self.base_url,
             num_thread=self.num_thread,
             num_gpu=route["num_gpu"],
             lane=route["lane"],
-            min_ram_mb=route["min_ram_mb"],
+            min_ram_mb=resolved_min_ram,
             cooldown_s=self.cooldown_s,
             batch_same_model=self.batch_same_model,
+            num_ctx=num_ctx,
             progress_cb=progress_cb,
             cancel_check=cancel_check,
         )
@@ -412,15 +424,27 @@ class LocalKitchenClient:
         from services.receipt_enhance import prepare_receipt_images, sanitize_receipt_store
         from services.receipt_ocr import run_ocr_receipt_with_fallback
 
-        prepared_bytes = prepare_receipt_images(images, max_side=1800, quality=88, max_total_frames=4)
+        prepared_bytes = prepare_receipt_images(images, max_side=1600, quality=86, max_total_frames=3)
         confident_ocr, partial_ocr = run_ocr_receipt_with_fallback(prepared_bytes, hint_store=hint_store)
         if confident_ocr is not None:
             self.last_used_model = f"ocr/{confident_ocr.get('engine') or 'local'}"
             return ReceiptScanResult.model_validate(confident_ocr)
 
-        # Vision-Fallback strikt speicherschonend skalieren (max. 1120 px, max. 2 Frames pro Request),
-        # damit num_ctx=8192 und 4B-VRAM nicht überlaufen oder Ollama abstürzt.
-        vision_source = prepared_bytes[:4]
+        avail_ram = get_available_ram_mb()
+        if avail_ram is not None and avail_ram < 1800:
+            if partial_ocr is not None:
+                self.last_used_model = f"ocr/{partial_ocr.get('engine') or 'local'}"
+                return ReceiptScanResult.model_validate(partial_ocr)
+            raise LLMOverloadError(
+                f"Serverschutz aktiv: Nur {avail_ram:.0f} MB freier RAM verfügbar (Vision-Scan benötigt mind. 1800 MB). "
+                "Tipp: PDF-eBon direkt hochladen oder kurz warten.",
+                status_code=503,
+                retry_after=20,
+            )
+
+        # Vision-Fallback streng speicherschonend: maximal 1 Abschnitt pro Aufruf (max. 960 px),
+        # reduzierter Kontext (4096) und max. 1 Retry, um VRAM-/System-Abstürze zuverlässig zu verhindern.
+        vision_source = prepared_bytes[:3]
         system_prompt = build_receipt_prompt(hint_store=hint_store)
         merged_items: list[Any] = []
         seen_item_keys: set[tuple[str, float]] = set()
@@ -433,17 +457,30 @@ class LocalKitchenClient:
         any_payment_slip = False
 
         try:
-            for start_idx in range(0, len(vision_source), 2):
-                chunk = vision_source[start_idx : start_idx + 2]
-                encoded = [prepare_image_base64(blob, max_side=1120, quality=82) for blob in chunk]
+            for frame_idx, frame_blob in enumerate(vision_source):
+                encoded = [prepare_image_base64(frame_blob, max_side=960, quality=80)]
                 part_hint = (
-                    f" (Abschnitt {start_idx // 2 + 1})" if len(vision_source) > 2 else ""
+                    f" (Abschnitt {frame_idx + 1} von {len(vision_source)})" if len(vision_source) > 1 else ""
                 )
                 messages = [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": f"Analysiere diesen Kassenbon exakt als JSON{part_hint}.", "images": encoded},
                 ]
-                part_res = self._run_schema(ReceiptScanResult, messages, model=self.vision_model, task_label="Kassenbon-Scan", **kw)
+                try:
+                    part_res = self._run_schema(
+                        ReceiptScanResult,
+                        messages,
+                        model=self.vision_model,
+                        task_label="Kassenbon-Scan",
+                        retries=1,
+                        num_ctx=4096,
+                        min_ram_mb=1500,
+                        **kw,
+                    )
+                finally:
+                    encoded.clear()
+                    messages.clear()
+                    gc.collect()
                 if part_res.is_payment_slip_only and not part_res.items:
                     any_payment_slip = True
                 if not merged_store and part_res.store:
@@ -452,7 +489,7 @@ class LocalKitchenClient:
                     merged_source = part_res.source_label
                 for item in part_res.items:
                     key = (item.name.strip().lower(), round(float(item.price_eur or 0.0), 2))
-                    if len(vision_source) > 2 and key in seen_item_keys:
+                    if len(vision_source) > 1 and key in seen_item_keys:
                         continue
                     seen_item_keys.add(key)
                     merged_items.append(item)
@@ -514,7 +551,7 @@ class LocalKitchenClient:
         from schemas import ScanClassification
         from services.prompts import build_scan_classify_prompt
 
-        encoded = [prepare_image_base64(img, max_side=1280, quality=84) for img in images[:2]]
+        encoded = [prepare_image_base64(img, max_side=960, quality=80) for img in images[:1]]
         messages = [
             {"role": "system", "content": build_scan_classify_prompt()},
             {
@@ -529,6 +566,9 @@ class LocalKitchenClient:
                 messages,
                 model=self.vision_model,
                 task_label="Motiv erkennen",
+                retries=1,
+                num_ctx=4096,
+                min_ram_mb=1500,
                 **kw,
             )
         except JobCancelledError:
@@ -542,8 +582,31 @@ class LocalKitchenClient:
             )
 
     def scan_auto(self, images: list[bytes], *, hint_store: str = "", **kw: Any):
+        from schemas import ReceiptScanResult, ScanClassification
         from services.offer_fetcher import normalize_store_name
-        from services.receipt_enhance import sanitize_receipt_store
+        from services.receipt_enhance import prepare_receipt_images, sanitize_receipt_store
+        from services.receipt_ocr import try_ocr_receipt_result
+
+        # Zuerst lokal/deterministisch per Non-LLM-OCR prüfen: vermeidet doppelte Vision-Aufrufe bei Bons
+        if images:
+            quick_prepared = prepare_receipt_images(images[:3], max_side=1600, quality=86, max_total_frames=3)
+            ocr_hit = try_ocr_receipt_result(quick_prepared, hint_store=hint_store)
+            if ocr_hit is not None and (len(ocr_hit.get("items") or []) >= 2 or ocr_hit.get("is_payment_slip_only")):
+                self.last_used_model = f"ocr/{ocr_hit.get('engine') or 'local'}"
+                res_obj = ReceiptScanResult.model_validate(ocr_hit)
+                clean_store = sanitize_receipt_store(
+                    str(getattr(res_obj, "store", "") or ""),
+                    hint_store,
+                    hint_store=hint_store,
+                    items=list(getattr(res_obj, "items", []) or []),
+                )
+                cls = ScanClassification(
+                    scan_type="receipt",
+                    detected_store=clean_store,
+                    confidence=0.95,
+                    reason="Kassenbon direkt per lokaler Texterkennung ausgelesen",
+                )
+                return "receipt", res_obj, cls, clean_store
 
         classification = self.classify_scan(images, **kw)
         detected_type = classification.scan_type

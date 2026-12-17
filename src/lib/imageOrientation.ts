@@ -57,8 +57,9 @@ export function getRotatedVideoClass(rotation: QuarterTurn): string {
   return '';
 }
 
-export const RECEIPT_MAX_SIDE = 1800;
-export const RECEIPT_MAX_PIXELS = 2_600_000;
+export const RECEIPT_MAX_SIDE = 1600;
+export const RECEIPT_MAX_PIXELS = 2_000_000;
+export const MAX_SCAN_INPUT_BYTES = 25 * 1024 * 1024;
 
 export function computeBoundedCanvasSize(
   srcWidth: number,
@@ -337,7 +338,16 @@ async function buildCapturePairFromCanvas(
       };
     }
 
-    const { detectedBluePaper } = enhanceReceiptCanvas(canvas);
+    let detectedBluePaper = false;
+    try {
+      detectedBluePaper = enhanceReceiptCanvas(canvas).detectedBluePaper;
+    } catch {
+      return {
+        raw: rawCapture,
+        active: { ...rawCapture, detectedBluePaper: false },
+        enhanced: false,
+      };
+    }
     const enhBlob = await canvasToJpegBlob(canvas, opts.enhancedQuality);
     const enhFile = new File([enhBlob], fileName, { type: 'image/jpeg' });
     const enhPreviewUrl = URL.createObjectURL(enhBlob);
@@ -400,6 +410,9 @@ export async function prepareShotPairFromFile(
     autoDetectReceipt?: (w: number, h: number) => boolean;
   }
 ): Promise<CapturePairResult> {
+  if (file.size > MAX_SCAN_INPUT_BYTES) {
+    throw new Error('Die ausgewählte Datei ist größer als 25 MB. Bitte eine kleinere Aufnahme wählen.');
+  }
   const deg = normalizeQuarterTurn(rotation);
   const targetMaxSide = opts?.maxSide ?? RECEIPT_MAX_SIDE;
   const fileName = toJpegFileName(file.name);
@@ -541,6 +554,9 @@ export async function normalizeAndRotateImageFile(
   quality = 0.88,
   enhanceReceipt = false
 ): Promise<ReceiptEnhancementResult> {
+  if (file.size > MAX_SCAN_INPUT_BYTES) {
+    throw new Error('Die ausgewählte Datei ist größer als 25 MB. Bitte ein kleineres Bild wählen.');
+  }
   const deg = normalizeQuarterTurn(rotation);
   const effectiveMax = maxSide;
   const effectiveQuality = quality;
@@ -553,9 +569,14 @@ export async function normalizeAndRotateImageFile(
       try {
         const w = canvas.width;
         const h = canvas.height;
-        const { detectedBluePaper } = enhanceReceipt
-          ? enhanceReceiptCanvas(canvas)
-          : { detectedBluePaper: false };
+        let detectedBluePaper = false;
+        if (enhanceReceipt) {
+          try {
+            detectedBluePaper = enhanceReceiptCanvas(canvas).detectedBluePaper;
+          } catch {
+            detectedBluePaper = false;
+          }
+        }
         const blob = await canvasToJpegBlob(canvas, effectiveQuality);
         const normalizedFile = new File([blob], toJpegFileName(file.name), { type: 'image/jpeg' });
         return {

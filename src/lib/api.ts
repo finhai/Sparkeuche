@@ -600,6 +600,23 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ text, store }),
     }),
+  uploadReceiptPdf: (file: File, store = '') => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('store', store);
+    return requestJson<{
+      id: string;
+      detectedType: 'receipt';
+      detectedStore?: string;
+      label?: string;
+      itemCount?: number;
+      engine?: string;
+    }>('/api/scans/receipt-pdf', {
+      method: 'POST',
+      headers: CSRF_HEADER,
+      body: form,
+    });
+  },
   commitInbox: (entry: StagedScanEntry) =>
     requestJson<{ ok: boolean }>(`/api/inbox/${encodeURIComponent(entry.id)}/commit`, {
       method: 'POST',

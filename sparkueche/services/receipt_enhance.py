@@ -221,7 +221,7 @@ def split_tall_receipt(img: Any, *, aspect_threshold: float = 2.2, min_height: i
     return strips or [img]
 
 
-def _fit_strip_dimensions(w: int, h: int, *, max_side: int, max_pixels: int = 2_600_000) -> tuple[int, int]:
+def _fit_strip_dimensions(w: int, h: int, *, max_side: int, max_pixels: int = 2_000_000) -> tuple[int, int]:
     """Berechnet speicherschonende Zielmaße für Kassenbon-Streifen bei scharfer Textbreite."""
     if w <= 0 or h <= 0:
         return max(1, w), max(1, h)
@@ -240,9 +240,9 @@ def _fit_strip_dimensions(w: int, h: int, *, max_side: int, max_pixels: int = 2_
 def prepare_receipt_images(
     images: list[bytes],
     *,
-    max_side: int = 1800,
-    quality: int = 88,
-    max_total_frames: int = 4,
+    max_side: int = 1600,
+    quality: int = 86,
+    max_total_frames: int = 3,
 ) -> list[bytes]:
     """Bereitet Kassenbon-Fotos lesbar, speicherschonend und kontrastverstärkt (inkl. Streifen-Tiling) vor."""
     try:
@@ -253,6 +253,9 @@ def prepare_receipt_images(
         pass
     try:
         from PIL import Image, ImageOps
+
+        if getattr(Image, "MAX_IMAGE_PIXELS", None) is None or Image.MAX_IMAGE_PIXELS > 48_000_000:
+            Image.MAX_IMAGE_PIXELS = 48_000_000
     except ImportError:
         return list(images)
 
@@ -263,7 +266,7 @@ def prepare_receipt_images(
         try:
             with Image.open(io.BytesIO(raw)) as img:
                 upright = ImageOps.exif_transpose(img).convert("RGB")
-                strips = split_tall_receipt(upright)
+                strips = split_tall_receipt(upright, max_strips=max_total_frames)
                 for strip in strips:
                     if len(prepared) >= max_total_frames:
                         if strip is not upright:

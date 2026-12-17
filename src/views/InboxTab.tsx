@@ -16,6 +16,8 @@ import {
   sanitizeReceiptStoreLabel,
 } from '../lib/domain';
 import { buildStagedEntryFromParsedReceipt, parseGermanReceiptText } from '../lib/receiptParser';
+import { isPdfFile } from '../lib/pdfReceipt';
+import { importPdfReceiptFile } from '../lib/receiptOcrClient';
 import type {
   DisplayPreferences,
   InventoryCategory,
@@ -92,6 +94,7 @@ interface InboxTabProps {
   onUpdateEntry?: (entry: StagedScanEntry) => void;
   onStageScan?: (entry: StagedScanEntry, taskLabel: string) => void;
   onUploadReceiptText?: (text: string, store?: string) => Promise<void>;
+  onUploadReceiptPdf?: (file: File, store?: string) => Promise<void>;
   todayIso?: string;
   onDiscardScan: (id: string) => void;
   onSwitchToMobile?: () => void;
@@ -105,6 +108,7 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
   onUpdateEntry,
   onStageScan,
   onUploadReceiptText,
+  onUploadReceiptPdf,
   todayIso = new Date().toISOString().slice(0, 10),
   onDiscardScan,
   onSwitchToMobile,
@@ -161,6 +165,78 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
       window.setTimeout(() => setCopiedLink(false), 2200);
     } catch {
       // Clipboard unavailable on plain non-focused contexts
+    }
+  }
+
+  async function handleEbonFileUpload(file: File) {
+    if (ebonImporting) return;
+    if (!isPdfFile(file)) {
+      const content = await file.text();
+      setEbonText(content);
+      setShowEbonImport(true);
+      setFeedback(`Textdatei „${file.name}“ geladen — kurz prüfen und auf „Auslesen & prüfen“ klicken.`);
+      return;
+    }
+
+    setEbonImporting(true);
+    setFeedback(`Lese PDF-eBon „${file.name}“ …`);
+    try {
+      if (onUploadReceiptPdf) {
+        try {
+          await onUploadReceiptPdf(file, ebonStore);
+          setFeedback(`PDF-eBon „${file.name}“ wurde ausgelesen und in die Inbox gelegt.`);
+          setShowEbonImport(false);
+          return;
+        } catch {
+          // Fall back to client-side PDF text + rendered-page OCR extraction (e.g., scanned image-only PDFs)
+        }
+      }
+
+      const pdfOut = await importPdfReceiptFile(file, {
+        hintStore: ebonStore,
+        onProgress: (p) => setFeedback(`${p.message} (${p.progressPct} %)`),
+      });
+      const hasResult =
+        pdfOut.parsed.items.length > 0 ||
+        (pdfOut.parsed.printedTotalEur !== null && pdfOut.parsed.printedTotalEur > 0);
+
+      if (pdfOut.parsed.isPaymentSlipOnly) {
+        setFeedback('Die PDF enthält nur einen reinen EC-/Kartenbeleg ohne Artikelzeilen.');
+        return;
+      }
+
+      if (hasResult) {
+        if (onUploadReceiptText && pdfOut.rawText.trim().length >= 4 && !pdfOut.usedImageFallback) {
+          await onUploadReceiptText(pdfOut.rawText, ebonStore);
+          setFeedback(`PDF-eBon „${file.name}“ (${pdfOut.pageCount} S.) ausgelesen und in die Inbox gelegt.`);
+        } else {
+          const staged = buildStagedEntryFromParsedReceipt(
+            pdfOut.parsed,
+            todayIso,
+            pdfOut.previewDataUrl
+          );
+          onStageScan?.(staged, 'PDF-eBon');
+          setFeedback(
+            `PDF-eBon (${staged.sourceLabel}, ${pdfOut.pageCount} S.): ${staged.items.length} Artikel (${formatEur(
+              staged.cookingTotalEur + staged.snacksTotalEur + staged.otherFoodTotalEur
+            )}) erkannt.`
+          );
+        }
+        setEbonText('');
+        setShowEbonImport(false);
+      } else {
+        setEbonText(pdfOut.rawText || '');
+        setShowEbonImport(true);
+        setFeedback(
+          pdfOut.rawText.trim()
+            ? 'PDF-Text geladen — keine eindeutigen Artikelzeilen erkannt. Bitte Text kurz prüfen.'
+            : 'In dieser PDF wurden keine lesbaren Artikelzeilen gefunden.'
+        );
+      }
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'PDF-eBon konnte nicht gelesen werden.');
+    } finally {
+      setEbonImporting(false);
     }
   }
 
@@ -257,7 +333,7 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
         </div>
       </section>
 
-      {/* Zero-LLM Digital eBon / Text Import */}
+      {/* Zero-LLM Digital eBon / PDF Import */}
       <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
@@ -266,20 +342,38 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
             </div>
             <div>
               <h2 className="text-sm font-semibold text-[#F5EFF3]">
-                Digitalen eBon oder Text einfügen
+                Digitalen eBon (PDF / Text) hochladen
               </h2>
               <p className="text-xs text-[#A896A3]">
-                Text aus Edeka-App, REWE eBon, Lidl Plus oder einer .txt-Datei direkt übernehmen.
+                Heruntergeladene PDF aus REWE-, Edeka-, Lidl-Plus-, Penny- oder Kaufland-App direkt wählen oder Text einfügen.
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowEbonImport((v) => !v)}
-            className="h-8 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3]"
-          >
-            {showEbonImport ? 'Schließen' : 'eBon einfügen'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="h-8 px-3 rounded-lg bg-[#6D214F] hover:bg-[#82285f] border border-[#C94B82]/50 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer">
+              <Upload className="w-3.5 h-3.5 text-[#F5EFF3]" />
+              <span>{ebonImporting ? 'Lese PDF …' : 'PDF-eBon hochladen'}</span>
+              <input
+                type="file"
+                accept=".pdf,application/pdf,.txt,.csv,text/plain"
+                disabled={ebonImporting}
+                className="sr-only"
+                onChange={async (ev) => {
+                  const file = ev.target.files?.[0];
+                  ev.currentTarget.value = '';
+                  if (!file) return;
+                  await handleEbonFileUpload(file);
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => setShowEbonImport((v) => !v)}
+              className="h-8 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3]"
+            >
+              {showEbonImport ? 'Schließen' : 'Text einfügen'}
+            </button>
+          </div>
         </div>
 
         {showEbonImport && (
@@ -332,17 +426,17 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
               </select>
               <label className="h-9 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer">
                 <Upload className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                <span>.txt-Datei wählen</span>
+                <span>PDF oder .txt wählen</span>
                 <input
                   type="file"
-                  accept=".txt,.csv,text/plain"
+                  accept=".pdf,application/pdf,.txt,.csv,text/plain"
+                  disabled={ebonImporting}
                   className="sr-only"
                   onChange={async (ev) => {
                     const file = ev.target.files?.[0];
-                    if (!file) return;
-                    const content = await file.text();
-                    setEbonText(content);
                     ev.currentTarget.value = '';
+                    if (!file) return;
+                    await handleEbonFileUpload(file);
                   }}
                 />
               </label>
