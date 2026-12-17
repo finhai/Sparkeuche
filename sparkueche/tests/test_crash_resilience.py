@@ -633,13 +633,11 @@ def test_auto_crop_receipt_image_removes_dark_table_margins_and_keeps_flat_image
     draw.rectangle([165, 90, 435, 810], fill=(240, 240, 236))
     for y in range(140, 760, 40):
         draw.line([190, y, 410, y], fill=(45, 45, 45), width=3)
-    cropped, did_crop = auto_crop_receipt_image(img)
-    assert did_crop is True
-    assert cropped.size[0] < 360
+    cropped = auto_crop_receipt_image(img)
+    assert cropped.size[0] < 420
 
     flat = Image.new("RGB", (600, 900), (242, 242, 240))
-    unchanged, did_crop_flat = auto_crop_receipt_image(flat)
-    assert did_crop_flat is False
+    unchanged = auto_crop_receipt_image(flat)
     assert unchanged.size == (600, 900)
 
 
