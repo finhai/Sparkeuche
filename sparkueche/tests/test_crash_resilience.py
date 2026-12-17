@@ -478,14 +478,14 @@ def test_tesseract_tsv_stitching_and_rapidocr_low_score_fallback(monkeypatch) ->
             "5\t1\t2\t1\t2\t2\t482\t145\t18\t24\t89\tA",
         ]
     )
-    lines = receipt_ocr._parse_tesseract_tsv_lines(tsv)
-    assert lines == ["EDEKA", "Vollmilch 1,19 A", "Butter 1,99 A"]
+    stitched_text = receipt_ocr._parse_tesseract_tsv_lines(tsv)
+    assert stitched_text == "EDEKA\nVollmilch 1,19 A\nButter 1,99 A"
 
-    monkeypatch.setattr(receipt_ocr, "_run_rapidocr_inprocess", lambda _blob: "BBB BB\nCrry-y-St 5986")
-    monkeypatch.setattr(receipt_ocr, "_run_local_tesseract_cli", lambda _blob: "\n".join(lines))
+    monkeypatch.setattr(receipt_ocr, "_run_rapidocr_inprocess", lambda _imgs: "BBB BB\nCrry-y-St 5986")
+    monkeypatch.setattr(receipt_ocr, "_run_local_tesseract_cli", lambda _imgs: stitched_text)
 
-    best_text, best_engine = receipt_ocr.extract_text_via_local_ocr(b"fake-img")
-    assert best_engine == "tesseract_cli"
+    best_text, best_engine = receipt_ocr.extract_text_via_local_ocr([b"fake-img"])
+    assert best_engine == "tesseract_deu"
     assert "Vollmilch 1,19 A" in best_text
 
 
