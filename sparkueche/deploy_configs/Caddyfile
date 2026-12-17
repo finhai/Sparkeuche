@@ -24,7 +24,7 @@ https://sparkueche.local, https://192.168.2.38 {
     }
 
     @non_api not path /api/*
-    header @non_api Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; font-src 'self' data:; connect-src 'self' https://world.openfoodfacts.org https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com; object-src 'none'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
+    header @non_api Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; font-src 'self' data:; connect-src 'self' https://world.openfoodfacts.org https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com; object-src 'none'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
 
     handle /caddy-root.crt {
         root * /var/lib/caddy/.local/share/caddy/pki/authorities/local
@@ -75,7 +75,7 @@ https://sparkueche.local, https://192.168.2.38 {
 #     }
 #
 #     @non_api not path /api/*
-#     header @non_api Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; font-src 'self' data:; connect-src 'self' https://world.openfoodfacts.org https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com; object-src 'none'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
+#     header @non_api Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; font-src 'self' data:; connect-src 'self' https://world.openfoodfacts.org https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com; object-src 'none'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
 #
 #     handle /manifest.webmanifest {
 #         root * /var/www/sparkueche-pwa

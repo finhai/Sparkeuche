@@ -432,12 +432,24 @@ async function createServer() {
       relPath: 'node_modules/tesseract.js/dist/worker.min.js',
       contentType: 'application/javascript; charset=utf-8',
     },
+    'tesseract-core.wasm.js': {
+      relPath: 'node_modules/tesseract.js-core/tesseract-core.wasm.js',
+      contentType: 'application/javascript; charset=utf-8',
+    },
     'tesseract-core-lstm.wasm.js': {
       relPath: 'node_modules/tesseract.js-core/tesseract-core-lstm.wasm.js',
       contentType: 'application/javascript; charset=utf-8',
     },
+    'tesseract-core-simd.wasm.js': {
+      relPath: 'node_modules/tesseract.js-core/tesseract-core-simd.wasm.js',
+      contentType: 'application/javascript; charset=utf-8',
+    },
     'tesseract-core-simd-lstm.wasm.js': {
       relPath: 'node_modules/tesseract.js-core/tesseract-core-simd-lstm.wasm.js',
+      contentType: 'application/javascript; charset=utf-8',
+    },
+    'tesseract-core-relaxedsimd.wasm.js': {
+      relPath: 'node_modules/tesseract.js-core/tesseract-core-relaxedsimd.wasm.js',
       contentType: 'application/javascript; charset=utf-8',
     },
     'tesseract-core-relaxedsimd-lstm.wasm.js': {

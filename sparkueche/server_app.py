@@ -4400,15 +4400,38 @@ def _render_spa_index() -> HTMLResponse:
     return HTMLResponse(content=html, headers={"Cache-Control": "no-cache"})
 
 
-@app.get("/{full_path:path}", include_in_schema=False)
+def _resolve_static_media_type(file_path: Path) -> str | None:
+    suffix = file_path.suffix.lower()
+    if suffix in {".js", ".mjs"}:
+        return "application/javascript; charset=utf-8"
+    if suffix == ".wasm":
+        return "application/wasm"
+    if suffix == ".gz":
+        return "application/octet-stream"
+    return None
+
+
+@app.api_route("/{full_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
 def serve_spa(full_path: str):
     cleaned = full_path.lstrip("/")
     if cleaned:
         static_file = _serve_confined_file(FRONTEND_DIST, cleaned)
         if static_file is not None and static_file.name != "index.html":
-            cache = "public, max-age=31536000, immutable" if cleaned.startswith("assets/") else "no-cache"
-            return FileResponse(static_file, headers={"Cache-Control": cache})
+            cache = (
+                "public, max-age=31536000, immutable"
+                if cleaned.startswith("assets/")
+                else ("public, max-age=86400" if cleaned.startswith("ocr/") else "no-cache")
+            )
+            return FileResponse(
+                static_file,
+                media_type=_resolve_static_media_type(static_file),
+                headers={"Cache-Control": cache},
+            )
         pwa_file = _serve_confined_file(PWA_FALLBACK_DIR, cleaned)
         if pwa_file is not None:
-            return FileResponse(pwa_file, headers={"Cache-Control": "no-cache"})
+            return FileResponse(
+                pwa_file,
+                media_type=_resolve_static_media_type(pwa_file),
+                headers={"Cache-Control": "no-cache"},
+            )
     return _render_spa_index()

@@ -78,11 +78,15 @@ export default defineConfig(() => {
             },
             {
               urlPattern: ({ url }) => url.pathname.startsWith('/ocr/'),
-              handler: 'CacheFirst',
+              handler: 'NetworkFirst',
               options: {
-                cacheName: 'sparkueche-local-ocr-v1',
+                cacheName: 'sparkueche-local-ocr-v2',
+                networkTimeoutSeconds: 4,
+                cacheableResponse: {
+                  statuses: [200],
+                },
                 expiration: {
-                  maxEntries: 12,
+                  maxEntries: 16,
                   maxAgeSeconds: 30 * 24 * 60 * 60,
                 },
               },
@@ -111,8 +115,11 @@ export default defineConfig(() => {
           }
           const ocrCopies: Array<[string, string]> = [
             ['node_modules/tesseract.js/dist/worker.min.js', 'worker.min.js'],
+            ['node_modules/tesseract.js-core/tesseract-core.wasm.js', 'tesseract-core.wasm.js'],
             ['node_modules/tesseract.js-core/tesseract-core-lstm.wasm.js', 'tesseract-core-lstm.wasm.js'],
+            ['node_modules/tesseract.js-core/tesseract-core-simd.wasm.js', 'tesseract-core-simd.wasm.js'],
             ['node_modules/tesseract.js-core/tesseract-core-simd-lstm.wasm.js', 'tesseract-core-simd-lstm.wasm.js'],
+            ['node_modules/tesseract.js-core/tesseract-core-relaxedsimd.wasm.js', 'tesseract-core-relaxedsimd.wasm.js'],
             ['node_modules/tesseract.js-core/tesseract-core-relaxedsimd-lstm.wasm.js', 'tesseract-core-relaxedsimd-lstm.wasm.js'],
             ['node_modules/@tesseract.js-data/deu/4.0.0_best_int/deu.traineddata.gz', 'deu.traineddata.gz'],
             ['node_modules/pdfjs-dist/build/pdf.worker.min.mjs', 'pdf.worker.min.mjs'],

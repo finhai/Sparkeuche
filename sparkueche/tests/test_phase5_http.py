@@ -53,10 +53,32 @@ def test_security_headers_csp_hsts_and_csrf(phase5_client) -> None:
     assert html_res.status_code == 200
     assert "Content-Security-Policy" in html_res.headers
     assert "script-src 'self'" in html_res.headers["Content-Security-Policy"]
+    assert "'wasm-unsafe-eval'" in html_res.headers["Content-Security-Policy"]
     assert html_res.headers["X-Content-Type-Options"] == "nosniff"
     assert html_res.headers["Referrer-Policy"] == "no-referrer"
     assert html_res.headers["X-Frame-Options"] == "SAMEORIGIN"
     assert "Strict-Transport-Security" in html_res.headers
+
+    # Local OCR/PDF worker assets must support GET & HEAD with valid JS/binary MIME types
+    import server_app
+
+    ocr_dir = server_app.FRONTEND_DIST / "ocr"
+    ocr_dir.mkdir(parents=True, exist_ok=True)
+    (ocr_dir / "worker.min.js").write_text("self.onmessage = () => {};", encoding="utf-8")
+    (ocr_dir / "pdf.worker.min.mjs").write_text("export default {};", encoding="utf-8")
+    (ocr_dir / "deu.traineddata.gz").write_bytes(b"\x1f\x8b\x08\x00test")
+
+    for ocr_path, expected_ct in [
+        ("/ocr/worker.min.js", "application/javascript"),
+        ("/ocr/pdf.worker.min.mjs", "application/javascript"),
+        ("/ocr/deu.traineddata.gz", "application/octet-stream"),
+    ]:
+        get_res = client.get(ocr_path)
+        assert get_res.status_code == 200
+        assert expected_ct in get_res.headers["content-type"]
+        head_res = client.head(ocr_path)
+        assert head_res.status_code == 200
+        assert expected_ct in head_res.headers["content-type"]
 
     api_health = client.get("/api/health")
     assert api_health.status_code == 200

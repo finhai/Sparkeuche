@@ -1,3 +1,4 @@
+import { isServerMode } from './api';
 import { normalizeAndRotateImageFile, RECEIPT_MAX_SIDE } from './imageOrientation';
 import {
   extractReceiptTextFromPdfBytes,
@@ -23,6 +24,28 @@ let serverOcrUnavailableCached = false;
 
 export function resetServerOcrCacheForTests(): void {
   serverOcrUnavailableCached = false;
+}
+
+export function shouldTryServerReceiptOcr(serverModeActive = isServerMode()): boolean {
+  if (serverOcrUnavailableCached) return false;
+  // Self-hosted FastAPI mode uses local Edge OCR (/ocr/) + /api/scans/receipt-staged directly
+  // and does not expose /api/receipts/ocr.
+  if (serverModeActive) return false;
+  return true;
+}
+
+export function formatWorkerErrorMessage(rawErr: unknown): string {
+  if (rawErr instanceof Error && rawErr.message.trim()) {
+    return rawErr.message.trim();
+  }
+  if (typeof rawErr === 'string' && rawErr.trim()) {
+    return rawErr.trim();
+  }
+  if (rawErr && typeof rawErr === 'object' && 'message' in rawErr) {
+    const msg = String((rawErr as { message?: unknown }).message || '').trim();
+    if (msg) return msg;
+  }
+  return 'Worker-Start fehlgeschlagen (WASM oder Skript blockiert).';
 }
 
 export function isOcrPayloadWithinLimit(dataUrls: string[], maxChars = MAX_OCR_API_PAYLOAD_CHARS): boolean {
@@ -106,38 +129,61 @@ export async function createLocalTesseractWorker(opts?: {
 }): Promise<Awaited<ReturnType<typeof import('tesseract.js')['createWorker']>>> {
   const { createWorker, PSM } = await import('tesseract.js');
   const isBrowser = typeof window !== 'undefined';
-  const worker = await withTimeout(
-    createWorker(
-      'deu',
-      1,
-      {
-        ...(isBrowser
-          ? {
-              workerPath: '/ocr/worker.min.js',
-              corePath: '/ocr',
-              langPath: '/ocr',
-              workerBlobURL: false,
-            }
-          : {}),
-        logger: (m: { status?: string; progress?: number }) => {
-          if (m.status === 'recognizing text' && typeof m.progress === 'number') {
-            opts?.onRecognizeProgress?.(m.progress);
-          }
-        },
-        errorHandler: () => {
-          // Prevent unhandled background worker promise errors from crashing the page
-        },
-      } as Parameters<typeof createWorker>[2]
-    ),
-    opts?.timeoutMs ?? OCR_WORKER_INIT_TIMEOUT_MS,
-    'Lokale Texterkennung hat beim Start nicht rechtzeitig geantwortet.'
-  );
 
-  await worker.setParameters({
-    tessedit_pageseg_mode: opts?.psm ?? PSM.SINGLE_BLOCK,
-    preserve_interword_spaces: '1',
+  let rejectInitError: ((err: Error) => void) | null = null;
+  const workerInitErrorPromise = new Promise<never>((_, reject) => {
+    rejectInitError = reject;
   });
-  return worker;
+
+  let createdWorker: Awaited<ReturnType<typeof createWorker>> | null = null;
+  try {
+    createdWorker = await withTimeout(
+      Promise.race([
+        createWorker(
+          'deu',
+          1,
+          {
+            ...(isBrowser
+              ? {
+                  workerPath: '/ocr/worker.min.js',
+                  corePath: '/ocr',
+                  langPath: '/ocr',
+                  workerBlobURL: false,
+                }
+              : {}),
+            logger: (m: { status?: string; progress?: number }) => {
+              if (m.status === 'recognizing text' && typeof m.progress === 'number') {
+                opts?.onRecognizeProgress?.(m.progress);
+              }
+            },
+            errorHandler: (rawErr: unknown) => {
+              if (rejectInitError) {
+                const fn = rejectInitError;
+                rejectInitError = null;
+                fn(new Error(formatWorkerErrorMessage(rawErr)));
+              }
+            },
+          } as Parameters<typeof createWorker>[2]
+        ),
+        workerInitErrorPromise,
+      ]),
+      opts?.timeoutMs ?? OCR_WORKER_INIT_TIMEOUT_MS,
+      'Lokale Texterkennung hat beim Start nicht rechtzeitig geantwortet.'
+    );
+  } finally {
+    rejectInitError = null;
+  }
+
+  try {
+    await createdWorker.setParameters({
+      tessedit_pageseg_mode: opts?.psm ?? PSM.SINGLE_BLOCK,
+      preserve_interword_spaces: '1',
+    });
+    return createdWorker;
+  } catch (err) {
+    await terminateWorkerSafely(createdWorker);
+    throw err;
+  }
 }
 
 /**
@@ -354,7 +400,7 @@ export async function recognizeReceiptSmart(
     previewDataUrl = undefined;
   }
 
-  if (!serverOcrUnavailableCached) {
+  if (shouldTryServerReceiptOcr()) {
     try {
       const dataUrls: string[] = [];
       for (let i = 0; i < enhancedFiles.length; i += 1) {
@@ -377,7 +423,9 @@ export async function recognizeReceiptSmart(
           signal: AbortSignal.timeout(28_000),
         });
         dataUrls.length = 0;
-        if (res.ok) {
+        if (res.status === 404 || res.status === 405) {
+          serverOcrUnavailableCached = true;
+        } else if (res.ok) {
           const payload = (await res.json()) as {
             handled?: boolean;
             reason?: string;

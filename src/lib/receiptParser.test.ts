@@ -8,7 +8,14 @@ import {
   isPdfFile,
   reconstructLinesFromPdfTextItems,
 } from './pdfReceipt';
-import { isOcrPayloadWithinLimit, mergeMultiPhotoOcrTexts, withTimeout } from './receiptOcrClient';
+import {
+  formatWorkerErrorMessage,
+  isOcrPayloadWithinLimit,
+  mergeMultiPhotoOcrTexts,
+  resetServerOcrCacheForTests,
+  shouldTryServerReceiptOcr,
+  withTimeout,
+} from './receiptOcrClient';
 import { parseGermanReceiptText } from './receiptParser';
 import { prepareOptimizedPlanContext, validateProposedPlanDays } from './plannerContext';
 import { createInitialState, REFERENCE_TODAY_ISO } from './seedData';
@@ -315,6 +322,17 @@ test('withTimeout resolves fast promises and rejects stalled promises cleanly', 
     withTimeout(new Promise(() => {}), 25, 'OCR hängt'),
     /OCR hängt/
   );
+});
+
+test('shouldTryServerReceiptOcr skips legacy /api/receipts/ocr in serverMode and formatWorkerErrorMessage extracts detail', () => {
+  resetServerOcrCacheForTests();
+  assert.equal(shouldTryServerReceiptOcr(true), false);
+  assert.equal(shouldTryServerReceiptOcr(false), true);
+
+  assert.equal(formatWorkerErrorMessage(new Error('WASM compilation blocked')), 'WASM compilation blocked');
+  assert.equal(formatWorkerErrorMessage('Script error.'), 'Script error.');
+  assert.equal(formatWorkerErrorMessage({ message: 'Failed to load core' }), 'Failed to load core');
+  assert.match(formatWorkerErrorMessage(null), /Worker-Start fehlgeschlagen/);
 });
 
 
