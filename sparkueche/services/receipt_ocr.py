@@ -29,7 +29,7 @@ from services.receipt_enhance import (
     sanitize_receipt_store,
 )
 
-logger = logging.getLogger("sparkueche.receipt_ocr")
+logger = logging.getLogger("services.receipt_ocr")
 
 _ABBREVIATION_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bG\s*&\s*G\b", re.IGNORECASE), "GUT&GÜNSTIG"),
@@ -109,7 +109,7 @@ _HEADER_SKIP_RE = re.compile(
 
 _TOTAL_LINE_RE = re.compile(
     r"\b(?:summe|gesamtbetrag|gesamt|zu\s+zahlen|endbetrag|rechnungsbetrag|total|"
-    r"bar\s+eur|ec[-\s]*zahlung|kartenzahlung|betrag\s+eur)\b",
+    r"bar\s+eur|ec[-\s]*zahlung|kartenzahlung|betrag\s+eur)(?:eur|\b)",
     re.IGNORECASE,
 )
 
@@ -748,14 +748,34 @@ def _parse_qty_multiplier_line(line: str) -> dict[str, Any] | None:
 
 
 def _extract_trailing_price_line(line: str) -> dict[str, Any] | None:
-    cleaned = re.sub(r"\s*(?:€|eur|euro)\s*$", "", line, flags=re.IGNORECASE)
-    cleaned = re.sub(r"(?:\s+|(?<=\d))[AB12*]{1,2}\s*$", "", cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r"\s*(?:€|eur|euro)\s*$", "", cleaned, flags=re.IGNORECASE).strip()
+    stripped = re.sub(r"[\s|_~;:'\"`·\]\)]+$", "", line or "").strip()
+    without_curr = re.sub(r"\s*(?:€|eur|euro)\s*$", "", stripped, flags=re.IGNORECASE)
+    had_currency = without_curr != stripped
+    without_tax = re.sub(r"(?:[\s|_]+|(?<=\d))[AB12*]{1,2}\s*$", "", without_curr, flags=re.IGNORECASE)
+    had_letter_tax = bool(
+        re.search(r"(?:[\s|_]+|(?<=\d))[AB*]{1,2}\s*$", without_curr, flags=re.IGNORECASE)
+    )
+    had_tax_or_currency = had_currency or (without_tax != without_curr)
+    cleaned = re.sub(r"\s*(?:€|eur|euro)\s*$", "", without_tax, flags=re.IGNORECASE).strip()
+
+    item_text = ""
+    price_eur = 0.0
     m = re.match(r"^(.+?)\s+(-?\d{1,4}\s*[.,]\s*\d{2})\s*$", cleaned)
-    if not m:
-        return None
-    item_text = m.group(1).strip()
-    price_eur = _parse_de_float(m.group(2))
+    if m:
+        item_text = m.group(1).strip()
+        price_eur = _parse_de_float(m.group(2))
+    elif had_tax_or_currency:
+        m_short = re.match(r"^(.+?)\s+(-?\d{1,4}\s*[.,]\s*\d)\s*$", cleaned)
+        if m_short:
+            item_text = m_short.group(1).strip()
+            price_eur = _parse_de_float(m_short.group(2))
+        elif had_currency or had_letter_tax:
+            m_cents = re.match(r"^(.+?)\s+(\d{3,4})\s*$", cleaned)
+            if m_cents:
+                implied = round(int(m_cents.group(2)) / 100.0, 2)
+                if 0.10 <= implied <= 49.99:
+                    item_text = m_cents.group(1).strip()
+                    price_eur = implied
     if len(item_text) < 2:
         return None
     inline_qty: float | None = None
@@ -801,12 +821,12 @@ def parse_german_receipt_text(
         if _PAYMENT_SLIP_RE.search(line):
             payment_slip_signals += 1
         if _TOTAL_LINE_RE.search(line):
-            m = re.search(r"(\d{1,4}[.,]\d{2})", line)
+            m = re.search(r"(\d{1,4}\s*[.,]\s*\d{1,2})", line)
             if m:
                 val = _parse_de_float(m.group(1))
                 if val > 0 and (
                     printed_total is None
-                    or re.search(r"\b(?:summe|zu\s+zahlen|gesamtbetrag)\b", line, re.IGNORECASE)
+                    or re.search(r"\b(?:summe|zu\s+zahlen|gesamtbetrag)", line, re.IGNORECASE)
                 ):
                     printed_total = val
 
@@ -1116,66 +1136,119 @@ def _score_tesseract_receipt_candidate(raw_text: str) -> int:
     return score
 
 
+def _run_tesseract_pass(
+    tess_bin: str,
+    blob: bytes,
+    langs: tuple[str, ...],
+    psms: tuple[str, ...],
+    best_out: str,
+    best_score: int,
+) -> tuple[str, int]:
+    for lang in langs:
+        if lang == "eng" and best_score >= 100:
+            break
+        for psm in psms:
+            try:
+                proc = subprocess.run(
+                    [
+                        tess_bin,
+                        "stdin",
+                        "stdout",
+                        "-l",
+                        lang,
+                        "--psm",
+                        psm,
+                        "--dpi",
+                        "300",
+                        "-c",
+                        "preserve_interword_spaces=1",
+                    ],
+                    input=blob,
+                    capture_output=True,
+                    timeout=18,
+                    check=False,
+                )
+                if proc.returncode == 0:
+                    out = proc.stdout.decode("utf-8", errors="replace").strip()
+                    if len(out) >= 16:
+                        score = _score_tesseract_receipt_candidate(out)
+                        if score > best_score:
+                            best_score = score
+                            best_out = out
+                        if score >= 265:
+                            return best_out, best_score
+                elif proc.stderr:
+                    logger.debug(
+                        "Tesseract CLI (%s psm=%s) rc=%s: %s",
+                        lang,
+                        psm,
+                        proc.returncode,
+                        proc.stderr.decode("utf-8", errors="replace")[:160],
+                    )
+            except Exception as exc:
+                logger.debug("Tesseract CLI Fehler (%s psm=%s): %s", lang, psm, exc)
+                continue
+    return best_out, best_score
+
+
+def _rotate_image_for_ocr(blob: bytes, degrees_ccw: int) -> bytes | None:
+    try:
+        import io
+        from PIL import Image
+
+        with Image.open(io.BytesIO(blob)) as img:
+            if degrees_ccw == 90:
+                rot = img.transpose(Image.Transpose.ROTATE_90)
+            elif degrees_ccw == 270:
+                rot = img.transpose(Image.Transpose.ROTATE_270)
+            else:
+                rot = img.transpose(Image.Transpose.ROTATE_180)
+            try:
+                if rot.mode != "RGB":
+                    rgb = rot.convert("RGB")
+                    rot.close()
+                    rot = rgb
+                buf = io.BytesIO()
+                rot.save(buf, format="JPEG", quality=86)
+                return buf.getvalue()
+            finally:
+                rot.close()
+    except Exception:
+        return None
+
+
 def _run_local_tesseract_cli(prepared_images: list[bytes]) -> str:
     tess_bin = shutil.which("tesseract")
     if not tess_bin:
+        logger.warning("Tesseract-Binary nicht im PATH gefunden — lokales OCR-CLI übersprungen.")
         return ""
     texts: list[str] = []
+    top_score = -1
     for blob in prepared_images[:4]:
         if not blob:
             continue
-        best_out = ""
-        best_score = -1
-        for lang in ("deu", "eng"):
-            if lang == "eng" and best_score >= 100:
-                break
-            for psm in ("4", "6", "3"):
-                try:
-                    proc = subprocess.run(
-                        [
-                            tess_bin,
-                            "stdin",
-                            "stdout",
-                            "-l",
-                            lang,
-                            "--psm",
-                            psm,
-                            "--dpi",
-                            "300",
-                            "-c",
-                            "preserve_interword_spaces=1",
-                        ],
-                        input=blob,
-                        capture_output=True,
-                        timeout=18,
-                        check=False,
-                    )
-                    if proc.returncode == 0:
-                        out = proc.stdout.decode("utf-8", errors="replace").strip()
-                        if len(out) >= 16:
-                            score = _score_tesseract_receipt_candidate(out)
-                            if score > best_score:
-                                best_score = score
-                                best_out = out
-                            if score >= 265:
-                                break
-                    elif proc.stderr:
-                        logger.debug(
-                            "Tesseract CLI (%s psm=%s) rc=%s: %s",
-                            lang,
-                            psm,
-                            proc.returncode,
-                            proc.stderr.decode("utf-8", errors="replace")[:160],
-                        )
-                except Exception as exc:
-                    logger.debug("Tesseract CLI Fehler (%s psm=%s): %s", lang, psm, exc)
+        best_out, best_score = _run_tesseract_pass(tess_bin, blob, ("deu", "eng"), ("4", "6", "3"), "", -1)
+        if best_score < 100:
+            for angle in (90, 270, 180):
+                rotated_blob = _rotate_image_for_ocr(blob, angle)
+                if not rotated_blob:
                     continue
-            if best_score >= 265:
-                break
+                best_out, best_score = _run_tesseract_pass(
+                    tess_bin, rotated_blob, ("deu",), ("4", "6"), best_out, best_score
+                )
+                if best_score >= 200:
+                    break
+        if best_score > top_score:
+            top_score = best_score
         if best_out:
             texts.append(best_out)
     joined = "\n".join(texts).strip()
-    logger.info("Lokaler Tesseract-CLI-Lauf abgeschlossen (%d Zeichen aus %d Bild(ern))", len(joined), len(prepared_images[:4]))
+    logger.info(
+        "Lokaler Tesseract-CLI-Lauf abgeschlossen (%d Zeichen aus %d Bild(ern), best_score=%d)",
+        len(joined),
+        len(prepared_images[:4]),
+        top_score,
+    )
     return joined
 
 

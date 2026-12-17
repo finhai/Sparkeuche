@@ -235,3 +235,30 @@ def test_scan_auto_and_scan_receipt_retry_unenhanced_images_when_vision_disabled
     assert receipt_res.items[0].price_eur == 1.49
 
 
+def test_parse_german_receipt_text_handles_dropped_comma_with_tax_flag_and_glued_summeeur() -> None:
+    from services.receipt_ocr import parse_german_receipt_text
+
+    ocr_out = "REWEMarkt\n\nVollmilch 119 A\nBananen 1.9 A\nWasser 500\nSUMMEEUR2.68\n"
+    parsed = parse_german_receipt_text(ocr_out, engine="tesseract_deu")
+    assert parsed["store"] == "Rewe"
+    assert parsed["printed_total_eur"] == 2.68
+    assert len(parsed["items"]) == 2
+    assert [it["price_eur"] for it in parsed["items"]] == [1.19, 1.9]
+
+
+def test_vision_ram_guard_uses_host_ram_and_respects_relaxed_floor(monkeypatch) -> None:
+    from services import local_llm
+
+    monkeypatch.setenv("SPARKUECHE_VISION_SCAN_ENABLED", "1")
+    monkeypatch.setenv("SPARKUECHE_VISION_MIN_RAM_MB", "512")
+    monkeypatch.setattr(local_llm, "get_available_ram_mb", lambda: 2048.0)
+
+    client = local_llm.LocalKitchenClient()
+    client._ensure_vision_ram_guard("Kassenbon-Vision")
+
+    monkeypatch.setenv("SPARKUECHE_VISION_MIN_RAM_MB", "0")
+    monkeypatch.setattr(local_llm, "get_available_ram_mb", lambda: 128.0)
+    client._ensure_vision_ram_guard("Kassenbon-Vision")
+
+
+

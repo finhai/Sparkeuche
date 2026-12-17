@@ -401,3 +401,15 @@ test('parseGermanReceiptText handles trailing euro symbols, unspaced tax codes, 
   assert.equal(parsed.items[2]?.priceEur, 1.29);
 });
 
+test('parseGermanReceiptText recovers Tesseract dropped commas on tax-flagged prices and glued SUMMEEUR without false integer positives', () => {
+  const ocrOut = 'REWEMarkt\n\nVollmilch 119 A\nBananen 1.9 A\nWasser 500\nSUMMEEUR2.68\n';
+  const parsed = parseGermanReceiptText(ocrOut, { engine: 'ocr_deterministic' });
+
+  assert.equal(parsed.store, 'Rewe');
+  assert.equal(parsed.printedTotalEur, 2.68);
+  assert.equal(parsed.items.length, 2);
+  assert.equal(parsed.items[0]?.priceEur, 1.19);
+  assert.equal(parsed.items[1]?.priceEur, 1.9);
+});
+
+

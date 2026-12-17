@@ -94,7 +94,7 @@ const HEADER_SKIP_RE =
   /^(?:kasse\b|kassierer|bediener|filiale\b|markt\s*\d|tel\.?|telefon|fax|www\.|http|steuernr|ust[-\s]*id|uid\b|datum\b|uhrzeit\b|bon[-\s]*nr|beleg[-\s]*nr|tse\b|signatur|seriennr|transaktion|vielen\s+dank|danke\s+für|öffnungszeiten|mo[-\s]*sa|gmbh|ohg|kg\b|ag\b|str\.|straße|platz\b|plz\b|\d{5}\s+[a-zäöüß])/i;
 
 const TOTAL_LINE_RE =
-  /\b(?:summe|gesamtbetrag|gesamt|zu\s+zahlen|endbetrag|rechnungsbetrag|total|bar\s+eur|ec[-\s]*zahlung|kartenzahlung|betrag\s+eur)\b/i;
+  /\b(?:summe|gesamtbetrag|gesamt|zu\s+zahlen|endbetrag|rechnungsbetrag|total|bar\s+eur|ec[-\s]*zahlung|kartenzahlung|betrag\s+eur)(?:eur|\b)/i;
 
 const TAX_OR_CHANGE_RE =
   /\b(?:zwischensumme|mwst|ust\b|steuer|netto|brutto|rückgeld|wechselgeld|geg\.?\s*bar|gegeben|eur\s*=\s*|punkte|payback|deutschlandcard|edeka\s*genuss|bonus|rabattaktion)\b/i;
@@ -244,19 +244,38 @@ function extractTrailingPriceLine(line: string): {
   priceEur: number;
   inlineQty?: number;
 } | null {
-  // Strip optional German tax flags A, B, 1, 2, *, €, EUR at the very end
-  const cleaned = line
-    .replace(/\s*(?:€|eur|euro)\s*$/i, '')
-    .replace(/(?:\s+|(?<=\d))[AB12*]{1,2}\s*$/i, '')
-    .replace(/\s*(?:€|eur|euro)\s*$/i, '')
-    .trim();
+  // Strip noisy trailing OCR border chars plus optional German tax flags A, B, 1, 2, *, €, EUR
+  const stripped = (line || '').replace(/[\s|_~;:'"`·\])]+$/, '').trim();
+  const withoutCurr = stripped.replace(/\s*(?:€|eur|euro)\s*$/i, '');
+  const hadCurrency = withoutCurr !== stripped;
+  const withoutTax = withoutCurr.replace(/(?:[\s|_]+|(?<=\d))[AB12*]{1,2}\s*$/i, '');
+  const hadLetterTax = /(?:[\s|_]+|(?<=\d))[AB*]{1,2}\s*$/i.test(withoutCurr);
+  const hadTaxOrCurrency = hadCurrency || withoutTax !== withoutCurr;
+  const cleaned = withoutTax.replace(/\s*(?:€|eur|euro)\s*$/i, '').trim();
 
-  // Match trailing price like " 1,49" or " -1,00" or noisy OCR " 1, 49"
+  // Match trailing price like " 1,49", " -1,00", noisy OCR " 1, 49", or tax-flagged " 1.9 A" / " 119 A"
+  let itemText = '';
+  let priceEur = 0;
   const match = cleaned.match(/^(.+?)\s+(-?\d{1,4}\s*[.,]\s*\d{2})\s*$/);
-  if (!match) return null;
-
-  let itemText = match[1].trim();
-  const priceEur = parseGermanNumber(match[2].replace(/\s+/g, ''));
+  if (match) {
+    itemText = match[1].trim();
+    priceEur = parseGermanNumber(match[2].replace(/\s+/g, ''));
+  } else if (hadTaxOrCurrency) {
+    const shortMatch = cleaned.match(/^(.+?)\s+(-?\d{1,4}\s*[.,]\s*\d)\s*$/);
+    if (shortMatch) {
+      itemText = shortMatch[1].trim();
+      priceEur = parseGermanNumber(shortMatch[2].replace(/\s+/g, ''));
+    } else if (hadCurrency || hadLetterTax) {
+      const centsMatch = cleaned.match(/^(.+?)\s+(\d{3,4})\s*$/);
+      if (centsMatch) {
+        const implied = Math.round(Number.parseInt(centsMatch[2], 10)) / 100;
+        if (implied >= 0.1 && implied <= 49.99) {
+          itemText = centsMatch[1].trim();
+          priceEur = implied;
+        }
+      }
+    }
+  }
   if (!itemText || itemText.length < 2) return null;
 
   // Check inline leading qty: "2x GUT&GÜNSTIG MILCH" or "2 GUT&GÜNSTIG MILCH"
@@ -312,10 +331,10 @@ export function parseGermanReceiptText(
       paymentSlipSignalCount += 1;
     }
     if (TOTAL_LINE_RE.test(line)) {
-      const m = line.match(/(\d{1,4}[.,]\d{2})/);
+      const m = line.match(/(\d{1,4}\s*[.,]\s*\d{1,2})/);
       if (m) {
-        const val = parseGermanNumber(m[1]);
-        if (val > 0 && (printedTotalEur === null || /\b(?:summe|zu\s+zahlen|gesamtbetrag)\b/i.test(line))) {
+        const val = parseGermanNumber(m[1].replace(/\s+/g, ''));
+        if (val > 0 && (printedTotalEur === null || /\b(?:summe|zu\s+zahlen|gesamtbetrag)/i.test(line))) {
           printedTotalEur = val;
         }
       }

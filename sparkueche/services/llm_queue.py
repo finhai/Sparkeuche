@@ -319,7 +319,7 @@ def _check_ram_guard(min_ram_mb: float, cancel_check: Callable[[], bool] | None,
         return
     deadline = time.monotonic() + 4.0
     while True:
-        avail = get_effective_free_ram_mb()
+        avail = get_available_ram_mb()
         if avail is None or avail >= min_ram_mb:
             return
         if cancel_check and cancel_check():
@@ -357,7 +357,7 @@ def acquire_llm_slot(
     wait_limit = float(max_wait_s if max_wait_s is not None else (os.getenv("SPARKUECHE_LLM_QUEUE_WAIT_S") or "240"))
     raw_cooldown = cooldown_s if cooldown_s is not None else float(os.getenv("SPARKUECHE_LLM_COOLDOWN_S") or "2.0")
     effective_cooldown = max(0.0, min(30.0, float(raw_cooldown)))
-    default_ram_floor = "2048" if resolved_lane == "ram" else (os.getenv("SPARKUECHE_MIN_LLM_RAM_MB") or "900")
+    default_ram_floor = "1024" if resolved_lane == "ram" else (os.getenv("SPARKUECHE_MIN_LLM_RAM_MB") or "512")
     ram_floor = float(min_ram_mb if min_ram_mb is not None else default_ram_floor)
     kind = classify_task_kind(task_label)
     norm_user = (user_label or "Lokal").strip() or "Lokal"

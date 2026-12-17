@@ -6,6 +6,7 @@ import base64
 import gc
 import io
 import json
+import logging
 import os
 import re
 import time
@@ -13,6 +14,8 @@ from collections.abc import Callable
 from typing import Any, TypeVar
 
 from pydantic import BaseModel
+
+logger = logging.getLogger("services.local_llm")
 
 from config import (
     ensure_ollama_prefix,
@@ -31,7 +34,6 @@ from services.llm_queue import (
     classify_task_kind,
     emit_progress,
     get_available_ram_mb,
-    get_effective_free_ram_mb,
     resolve_dual_llm_route,
 )
 
@@ -319,7 +321,7 @@ def ollama_chat_text(
         cancel_check=cancel_check,
     ) as slot:
         if slot.lane == "vram":
-            avail = get_effective_free_ram_mb()
+            avail = get_available_ram_mb()
             should_unload_others = (
                 resolved_kind == "vision"
                 or (avail is not None and avail < 5200)
@@ -505,11 +507,11 @@ class LocalKitchenClient:
         return schema_cls.model_validate(data)
 
     def _vision_min_free_ram_mb(self) -> int:
-        raw = (os.getenv("SPARKUECHE_VISION_MIN_RAM_MB") or "3072").strip()
+        raw = (os.getenv("SPARKUECHE_VISION_MIN_RAM_MB") or "512").strip()
         try:
-            return max(1800, int(raw))
+            return max(0, int(raw))
         except ValueError:
-            return 3072
+            return 512
 
     def _is_vision_scan_enabled(self) -> bool:
         raw = (os.getenv("SPARKUECHE_VISION_SCAN_ENABLED") or "1").strip().lower()
@@ -518,13 +520,15 @@ class LocalKitchenClient:
     def _ensure_vision_ram_guard(self, task_label: str) -> None:
         if not self._is_vision_scan_enabled():
             raise LLMOverloadError(
-                f"{task_label}: Server-Vision ist auf diesem Host zum Speicherschutz deaktiviert. "
-                "Bitte PDF-eBon, Browser-OCR oder Barcode-Scan nutzen.",
+                f"{task_label}: Server-Vision ist in der Server-Konfiguration deaktiviert "
+                "(SPARKUECHE_VISION_SCAN_ENABLED=0). Bitte PDF-eBon, Browser-OCR oder Barcode-Scan nutzen.",
                 status_code=503,
                 retry_after=30,
             )
         min_ram = self._vision_min_free_ram_mb()
-        avail_ram = get_effective_free_ram_mb()
+        if min_ram <= 0:
+            return
+        avail_ram = get_available_ram_mb()
         if avail_ram is not None and avail_ram < min_ram:
             raise LLMOverloadError(
                 f"Serverschutz aktiv ({task_label}): Nur {avail_ram:.0f} MB freier RAM verfügbar "
@@ -576,10 +580,23 @@ class LocalKitchenClient:
         if precomputed_ocr is not None:
             prepared_bytes, confident_ocr, partial_ocr = precomputed_ocr
         else:
-            prepared_bytes = prepare_receipt_images(images[:2], max_side=1280, quality=82, max_total_frames=2)
+            prepared_bytes = prepare_receipt_images(images[:2], max_side=1600, quality=86, max_total_frames=2)
             confident_ocr, partial_ocr = run_ocr_receipt_with_fallback(prepared_bytes, hint_store=hint_store)
-            if confident_ocr is None and partial_ocr is None and images:
-                confident_ocr, partial_ocr = run_ocr_receipt_with_fallback(images[:2], hint_store=hint_store)
+            if confident_ocr is None and images:
+                raw_conf, raw_part = run_ocr_receipt_with_fallback(images[:2], hint_store=hint_store)
+                if raw_conf is not None:
+                    confident_ocr, partial_ocr = raw_conf, raw_part
+                elif raw_part is not None and (
+                    partial_ocr is None
+                    or len(raw_part.get("items") or []) > len(partial_ocr.get("items") or [])
+                ):
+                    partial_ocr = raw_part
+            logger.info(
+                "scan_receipt OCR-Check: frames=%d confident=%s partial_items=%d",
+                len(images[:2]),
+                bool(confident_ocr),
+                len((confident_ocr or partial_ocr or {}).get("items") or []),
+            )
         if confident_ocr is not None:
             self.last_used_model = f"ocr/{confident_ocr.get('engine') or 'local'}"
             return ReceiptScanResult.model_validate(confident_ocr)
@@ -639,7 +656,7 @@ class LocalKitchenClient:
                         task_label="Kassenbon-Scan",
                         retries=1,
                         num_ctx=3072,
-                        min_ram_mb=2400,
+                        min_ram_mb=self._vision_min_free_ram_mb(),
                         **kw,
                     )
                 finally:
@@ -706,7 +723,7 @@ class LocalKitchenClient:
                 task_label="Produktfoto-Scan",
                 retries=1,
                 num_ctx=3072,
-                min_ram_mb=2400,
+                min_ram_mb=self._vision_min_free_ram_mb(),
                 **kw,
             )
         finally:
@@ -734,7 +751,7 @@ class LocalKitchenClient:
                 task_label="Prospekt-Scan",
                 retries=1,
                 num_ctx=3072,
-                min_ram_mb=2400,
+                min_ram_mb=self._vision_min_free_ram_mb(),
                 **kw,
             )
         finally:
@@ -764,7 +781,7 @@ class LocalKitchenClient:
                 task_label="Motiv erkennen",
                 retries=0,
                 num_ctx=2048,
-                min_ram_mb=2400,
+                min_ram_mb=self._vision_min_free_ram_mb(),
                 **kw,
             )
         finally:
@@ -784,15 +801,22 @@ class LocalKitchenClient:
         partial_ocr_hit: dict[str, Any] | None = None
         ocr_cued = False
         if images:
-            quick_prepared = prepare_receipt_images(images[:2], max_side=1280, quality=82, max_total_frames=2)
+            quick_prepared = prepare_receipt_images(images[:2], max_side=1600, quality=86, max_total_frames=2)
             confident_ocr, partial_ocr_hit, _raw_ocr, ocr_cued = run_ocr_receipt_with_cues(
                 quick_prepared, hint_store=hint_store
             )
-            if confident_ocr is None and partial_ocr_hit is None:
-                confident_ocr, partial_ocr_hit, _raw_ocr, raw_cued = run_ocr_receipt_with_cues(
+            if confident_ocr is None:
+                raw_conf, raw_part, _raw_txt, raw_cued = run_ocr_receipt_with_cues(
                     images[:2], hint_store=hint_store
                 )
                 ocr_cued = bool(ocr_cued or raw_cued)
+                if raw_conf is not None:
+                    confident_ocr, partial_ocr_hit = raw_conf, raw_part
+                elif raw_part is not None and (
+                    partial_ocr_hit is None
+                    or len(raw_part.get("items") or []) > len(partial_ocr_hit.get("items") or [])
+                ):
+                    partial_ocr_hit = raw_part
             if confident_ocr is not None and (
                 len(confident_ocr.get("items") or []) >= 2 or confident_ocr.get("is_payment_slip_only")
             ):

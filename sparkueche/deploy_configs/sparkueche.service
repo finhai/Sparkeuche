@@ -24,8 +24,8 @@ PrivateTmp=true
 ProtectSystem=full
 ProtectHome=tmpfs
 BindPaths=/home/faule/Sparkueche
-MemoryHigh=2G
-MemoryMax=3G
+MemoryHigh=4G
+MemoryMax=6G
 
 [Install]
 WantedBy=multi-user.target
