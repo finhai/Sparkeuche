@@ -154,6 +154,7 @@ def test_classify_scan_does_not_silently_default_to_product_on_error(monkeypatch
 
 def test_unload_other_ollama_models_evicts_competing_models(monkeypatch) -> None:
     import httpx
+
     from services import local_llm
 
     unloaded: list[str] = []
