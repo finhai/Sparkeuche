@@ -625,6 +625,7 @@ def test_garbled_ocr_and_suspicious_price_downgraded_and_totals_reconciled() -> 
 
 def test_auto_crop_receipt_image_removes_dark_table_margins_and_keeps_flat_images() -> None:
     from PIL import Image, ImageDraw
+
     from services.receipt_enhance import auto_crop_receipt_image
 
     img = Image.new("RGB", (600, 900), (28, 28, 30))
