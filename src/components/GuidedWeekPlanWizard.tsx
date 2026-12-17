@@ -44,9 +44,11 @@ import {
   evaluatePlanStapleAdvisories,
   generateGuidedMealPlan,
   getStorePlaceMeta,
+  isLongLifeCondimentItem,
+  partitionUnscheduledUrgentPantryItems,
   type GuidedPlanGoals,
 } from '../lib/smartPlanner';
-import { isItemUrgentOrCriticalFood } from '../lib/stock';
+import { isItemUrgentOrCriticalFood, isShelfStableNonCriticalItem } from '../lib/stock';
 import type {
   CalendarDayEntry,
   CookedComponent,
@@ -611,6 +613,24 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
           ...goals,
           includeBatchLeftovers: goals.includeBatchLeftovers || goals.focusBatchMode,
         };
+    const effectiveTodayIso = normalizeIsoDate(todayIso);
+    const activeUrgentItems = inventory.filter(
+      (item) =>
+        item.quantity > 0 &&
+        !isLongLifeCondimentItem(item) &&
+        !isShelfStableNonCriticalItem(item) &&
+        isItemUrgentOrCriticalFood(item, { includeOpen: true, refIso: effectiveTodayIso })
+    );
+    const { schedulable: schedulableUrgent } = partitionUnscheduledUrgentPantryItems(
+      activeUrgentItems,
+      {
+        preferences: mergedPrefs,
+        excludedRules,
+        equipment,
+        todayIso: effectiveTodayIso,
+      }
+    );
+    const mustIncludePantryIds = schedulableUrgent.slice(0, 14).map((i) => i.id);
     try {
       const generated = generateGuidedMealPlan({
         startDateIso: safeStartIso,
@@ -628,8 +648,11 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
         stapleRules,
         equipment,
         scenario: activeScenario,
-        todayIso: normalizeIsoDate(todayIso),
+        todayIso: effectiveTodayIso,
         goals: effectiveGoals,
+        mustIncludePantryIds,
+        skippedBuyKeys: currentPlan?.skippedBuyKeys,
+        offerOverrides: currentPlan?.offerOverrides,
       });
       dirtyMealSlotsRef.current = false;
       dirtyWorkScheduleRef.current = false;

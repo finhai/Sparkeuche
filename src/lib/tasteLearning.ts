@@ -168,6 +168,11 @@ function exclusionMatchesHaystack(needleRaw: string, haystack: string): boolean 
       }
       return new RegExp(`(?:^|[^a-z0-9äöüß])${escaped}(?=$|[^a-z0-9äöüß])`).test(haystack);
     }
+    if (needle === 'oliven' || needle === 'olive') {
+      return /(?:^|[^a-z0-9äöüß])(?:schwarze\s+|grüne\s+)?oliven?(?=$|[^a-z0-9äöüß])/.test(
+        haystack.replace(/olivenöl|olive\s*oil/gi, ' ')
+      );
+    }
     return new RegExp(`(?:^|[^a-z0-9äöüß]|blatt|spitz|gemüse|räucher|speise|vollkorn|natur)${escaped}`).test(
       haystack,
     );

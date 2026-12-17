@@ -16,6 +16,7 @@ import {
   matchPlannedItemToShoppingList,
   matchesWithSynonyms,
   normalizeLegacyMealPlan,
+  partitionUnscheduledUrgentPantryItems,
   rankOfferCandidatesForIngredient,
   recomputeDayFromSlots,
   refreshMealPlanWithLiveData,
@@ -45,12 +46,14 @@ import {
   formatPlanDateRangeLabel,
   normalizeIsoDate,
   resolveDayDisabledSlotIds,
+  scaleAmountText,
   setDateAwayOverride,
   setDateScheduleOverride,
   setDateServingsOverride,
   toggleDateDisabledSlot,
   toggleWeekdayDisabledSlot,
 } from './plannerLogic';
+import { isShelfStableNonCriticalItem, parsePackSpec } from './stock';
 import {
   sendWeekPlanChatMessage,
   shouldUseConversationalLlm,
@@ -4343,3 +4346,220 @@ test('mid-week plan starts on generation day and formatPlanDateRangeLabel shows 
     'Ab Heute · 17.12.–23.12.'
   );
 });
+
+test('fractional amounts parse and scale cleanly without double-buying pantry avocados', () => {
+  const parsed = parsePackSpec('1/2 Stk.');
+  assert.equal(parsed.packSize, 0.5);
+  assert.equal(parsed.packUnit, 'stk');
+
+  const scaled = scaleAmountText('1/2 Stk.', 2, 1);
+  assert.equal(scaled, '1/4 Stk.');
+
+  const avocadoPantry: InventoryItem = {
+    id: 'inv-avocado-test',
+    name: 'Avocado',
+    category: 'Frisch & Gemüse',
+    storageLocation: 'Kühlschrank',
+    quantity: 1,
+    amount: '1 Stk.',
+    status: 'Kritisch (1-2 Tage)',
+    shelfLifeDays: 4,
+    expiresAt: TODAY_ISO,
+    iconKey: 'gemuese',
+    photoVerified: true,
+    addedAt: TODAY_ISO,
+    stock: {
+      packSize: 1,
+      packUnit: 'stk',
+      sealedCount: 1,
+      openUnits: [],
+    },
+  };
+  const avocadoToast = RECIPE_CATALOG.find((r) =>
+    r.ingredients.some((i) => /avocado/i.test(i.name) && /1\/2/i.test(i.amount))
+  );
+  assert.ok(avocadoToast, 'Expected a catalog recipe requiring 1/2 Stk. Avocado');
+
+  const analysis = analyzeRecipeIngredients(
+    avocadoToast!,
+    [avocadoPantry],
+    [],
+    { ...createInitialState().preferences, servings: 1 },
+    TODAY_ISO
+  );
+  const avocadoDetail = analysis.details.find((d) => /avocado/i.test(d.name));
+  assert.ok(avocadoDetail, 'Expected Avocado in ingredient details');
+  assert.equal(avocadoDetail!.status, 'vorrat', '1 Stk. Avocado in pantry must satisfy 1/2 Stk. recipe need');
+});
+
+test('Dashi Kombu is treated as shelf-stable non-critical and also has a dedicated udon recipe', () => {
+  const kombu: InventoryItem = {
+    id: 'inv-kombu-test',
+    name: 'Dashi Kombu 113.4 g Welpac',
+    category: 'Asia / Spezial',
+    storageLocation: 'Vorratsschrank',
+    quantity: 1,
+    amount: '113,4 g',
+    status: 'Bald (diese Woche)',
+    shelfLifeDays: 180,
+    expiresAt: TODAY_ISO,
+    iconKey: 'asia',
+    photoVerified: true,
+    addedAt: TODAY_ISO,
+  };
+  assert.equal(isShelfStableNonCriticalItem(kombu), true);
+  assert.equal(isLongLifeCondimentItem(kombu), true);
+
+  const udonRec = RECIPE_CATALOG.find((r) => r.id === 'rec-kombu-dashi-udon-ei');
+  assert.ok(udonRec, 'Expected Kombu Dashi Udon recipe in RECIPE_CATALOG');
+});
+
+test('strict_budget 14-day plan preserves schedulable mustInclude urgent pantry items without dropping them', () => {
+  const initial = createInitialState();
+  const urgentAvocado: InventoryItem = {
+    id: 'inv-urgent-avocado',
+    name: 'Avocado',
+    category: 'Frisch & Gemüse',
+    storageLocation: 'Kühlschrank',
+    quantity: 2,
+    amount: '2 Stk.',
+    status: 'Kritisch (1-2 Tage)',
+    shelfLifeDays: 4,
+    expiresAt: TODAY_ISO,
+    iconKey: 'gemuese',
+    photoVerified: true,
+    addedAt: TODAY_ISO,
+    stock: {
+      packSize: 1,
+      packUnit: 'stk',
+      sealedCount: 2,
+      openUnits: [],
+    },
+  };
+  const urgentBacon: InventoryItem = {
+    id: 'inv-urgent-bacon',
+    name: 'Müller Bacon',
+    category: 'Kühlung (Milch/Fleisch/Tofu)',
+    storageLocation: 'Kühlschrank',
+    quantity: 1,
+    amount: '150 g',
+    status: 'Bald (diese Woche)',
+    shelfLifeDays: 7,
+    expiresAt: TODAY_ISO,
+    iconKey: 'fleisch',
+    photoVerified: true,
+    addedAt: TODAY_ISO,
+    stock: {
+      packSize: 150,
+      packUnit: 'g',
+      sealedCount: 1,
+      openUnits: [],
+    },
+  };
+  const urgentMozzarella: InventoryItem = {
+    id: 'inv-urgent-mozzarella',
+    name: 'Müller Mozzarella',
+    category: 'Kühlung (Milch/Fleisch/Tofu)',
+    storageLocation: 'Kühlschrank',
+    quantity: 1,
+    amount: '125 g',
+    status: 'Bald (diese Woche)',
+    shelfLifeDays: 7,
+    expiresAt: TODAY_ISO,
+    iconKey: 'milch',
+    photoVerified: true,
+    addedAt: TODAY_ISO,
+    stock: {
+      packSize: 125,
+      packUnit: 'g',
+      sealedCount: 1,
+      openUnits: [],
+    },
+  };
+  const testInventory = [urgentAvocado, urgentBacon, urgentMozzarella, ...initial.inventory];
+
+  const strict14Plan = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 14,
+    planBudgetEur: 10,
+    calendarDays: [],
+    inventory: testInventory,
+    offers: initial.offers,
+    preferences: {
+      ...initial.preferences,
+      diet: 'Alles',
+      servings: 1,
+      strictBudgetEnforcement: true,
+    },
+    excludedRules: [],
+    cookedComponents: [],
+    scenario: 'strict_budget',
+    mustIncludePantryIds: [urgentAvocado.id, urgentBacon.id, urgentMozzarella.id],
+    todayIso: TODAY_ISO,
+    goals: {
+      prioritizePantry: true,
+      strictCheapOffersOnly: true,
+      tightBudgetMode: true,
+    },
+  });
+
+  const missingAfter = findUnscheduledUrgentPantryItems(
+    [urgentAvocado, urgentBacon, urgentMozzarella],
+    strict14Plan.days
+  );
+  assert.equal(
+    missingAfter.length,
+    0,
+    `Expected all mustInclude urgent items scheduled, still missing: ${missingAfter.map((m) => m.name).join(', ')}`
+  );
+});
+
+test('partitionUnscheduledUrgentPantryItems separates matchable items from catalog/diet unmatchables', () => {
+  const initial = createInitialState();
+  const urgentAvocado: InventoryItem = {
+    id: 'inv-part-avocado',
+    name: 'Avocado',
+    category: 'Frisch & Gemüse',
+    storageLocation: 'Kühlschrank',
+    quantity: 1,
+    amount: '1 Stk.',
+    status: 'Kritisch (1-2 Tage)',
+    shelfLifeDays: 4,
+    expiresAt: TODAY_ISO,
+    iconKey: 'gemuese',
+    photoVerified: true,
+    addedAt: TODAY_ISO,
+  };
+  const exoticUnmatchable: InventoryItem = {
+    id: 'inv-part-exotic',
+    name: 'Drachenfrucht-Gelee Spezial',
+    category: 'Frisch & Gemüse',
+    storageLocation: 'Kühlschrank',
+    quantity: 1,
+    amount: '1 Glas',
+    status: 'Kritisch (1-2 Tage)',
+    shelfLifeDays: 4,
+    expiresAt: TODAY_ISO,
+    iconKey: 'gemuese',
+    photoVerified: true,
+    addedAt: TODAY_ISO,
+  };
+
+  const { schedulable, unmatchable } = partitionUnscheduledUrgentPantryItems(
+    [urgentAvocado, exoticUnmatchable],
+    {
+      preferences: initial.preferences,
+      excludedRules: [],
+      todayIso: TODAY_ISO,
+    }
+  );
+  assert.deepEqual(
+    schedulable.map((i) => i.id),
+    [urgentAvocado.id]
+  );
+  assert.deepEqual(
+    unmatchable.map((i) => i.id),
+    [exoticUnmatchable.id]
+  );
+});
+

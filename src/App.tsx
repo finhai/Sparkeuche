@@ -88,6 +88,8 @@ import {
   matchesWithSynonyms,
   normalizeLegacyMealPlan,
   generatePlanFromFavoriteDishes,
+  isLongLifeCondimentItem,
+  partitionUnscheduledUrgentPantryItems,
   recomputeDayFromSlots,
   refreshMealPlanWithLiveData,
   removeExcludedIngredientsFromMealPlan,
@@ -108,6 +110,7 @@ import {
   computeStockMetrics,
   consumeOneUnit,
   isItemCriticalFood,
+  isItemUrgentOrCriticalFood,
   isShelfStableNonCriticalItem,
   openSealedPack,
   parsePackSpec,
@@ -5279,10 +5282,51 @@ export default function App() {
   function handleReplanWeek(opts?: { mustIncludePantryIds?: string[] }) {
     pushQueueNotice('Smart-Wochenplan', 'Smart-Planer', 800);
     const prev = stateRef.current;
-    const autoUrgentIds =
-      opts?.mustIncludePantryIds && opts.mustIncludePantryIds.length > 0
-        ? opts.mustIncludePantryIds
-        : findUnscheduledUrgentPantryItems(prev.inventory, prev.mealPlan.days, undefined, 12).map((i) => i.id);
+    const explicitIds = Array.isArray(opts?.mustIncludePantryIds)
+      ? opts!.mustIncludePantryIds.filter(Boolean)
+      : [];
+    const isTargetedUrgentReplan = explicitIds.length > 0;
+
+    const allActiveUrgentItems = prev.inventory.filter(
+      (item) =>
+        item.quantity > 0 &&
+        !isLongLifeCondimentItem(item) &&
+        !isShelfStableNonCriticalItem(item) &&
+        isItemUrgentOrCriticalFood(item, { includeOpen: true, refIso: todayIso })
+    );
+    const priorMustIds = (prev.mealPlan.mustIncludePantryIds ?? []).filter((id) =>
+      prev.inventory.some((i) => i.id === id && i.quantity > 0)
+    );
+    const seenIds = new Set<string>();
+    const mergedCandidateItems: InventoryItem[] = [];
+    const pushById = (id: string) => {
+      if (seenIds.has(id)) return;
+      const found = prev.inventory.find((i) => i.id === id && i.quantity > 0);
+      if (found) {
+        seenIds.add(id);
+        mergedCandidateItems.push(found);
+      }
+    };
+    for (const id of explicitIds) pushById(id);
+    for (const id of priorMustIds) pushById(id);
+    for (const item of allActiveUrgentItems) pushById(item.id);
+
+    const { schedulable: schedulableUrgent } = partitionUnscheduledUrgentPantryItems(
+      mergedCandidateItems,
+      {
+        preferences: prev.preferences,
+        excludedRules: prev.excludedRules,
+        equipment: prev.equipment,
+        todayIso,
+      }
+    );
+    const effectiveMustIncludeIds = (
+      schedulableUrgent.length > 0
+        ? schedulableUrgent.map((i) => i.id)
+        : explicitIds.length > 0
+          ? explicitIds
+          : findUnscheduledUrgentPantryItems(prev.inventory, prev.mealPlan.days, undefined, 12).map((i) => i.id)
+    ).slice(0, 14);
 
     const prevFirstIso = prev.mealPlan.days[0]?.dateIso;
     const hasPlannedMeals = prev.mealPlan.days.some(
@@ -5291,12 +5335,24 @@ export default function App() {
     const effectiveStartDateIso =
       hasPlannedMeals && prevFirstIso && prevFirstIso >= todayIso ? prevFirstIso : todayIso;
 
+    const existingGoals = {
+      prioritizePantry: true,
+      strictCheapOffersOnly: prev.mealPlan.strictCheapOffersOnly ?? true,
+      tightBudgetMode: Boolean(prev.mealPlan.tightBudgetMode),
+      focusBatchMode: Boolean(prev.mealPlan.focusBatchMode),
+      includeBatchLeftovers: Boolean(
+        prev.mealPlan.focusBatchMode || prev.preferences.planLeftovers
+      ),
+    };
+
     const nextPlan = generateGuidedMealPlan({
       todayIso,
       startDateIso: effectiveStartDateIso,
       planDaysCount: prev.mealPlan.days.length || prev.preferences.defaultPlanDays || 7,
       planBudgetEur: prev.mealPlan.planBudgetEur ?? cookingPacing.weeklyTarget,
       slotConfigs: prev.mealPlan.slotConfigs ?? prev.preferences.mealSlots,
+      workSchedule: prev.preferences.workSchedule,
+      shoppingSchedule: prev.mealPlan.shoppingSchedule ?? prev.preferences.shoppingSchedule,
       inventory: prev.inventory,
       offers: prev.offers,
       preferences: prev.preferences,
@@ -5306,22 +5362,48 @@ export default function App() {
       stapleRules: prev.stapleRules ?? [],
       equipment: prev.equipment,
       scenario: prev.mealPlan.scenario,
-      avoidTitles: prev.mealPlan.days.map((d) => d.mealTitle),
-      mustIncludePantryIds: autoUrgentIds,
+      goals: existingGoals,
+      ...(isTargetedUrgentReplan
+        ? {}
+        : { avoidTitles: prev.mealPlan.days.map((d) => d.mealTitle) }),
+      mustIncludePantryIds: effectiveMustIncludeIds,
       skippedBuyKeys: prev.mealPlan.skippedBuyKeys,
       offerOverrides: prev.mealPlan.offerOverrides,
     });
-    const draftPlan: MealPlan = { ...nextPlan, reviewStatus: 'draft' };
-    const includedNames = prev.inventory
-      .filter((i) => autoUrgentIds.includes(i.id))
+    const draftPlan: MealPlan = {
+      ...nextPlan,
+      mustIncludePantryIds: effectiveMustIncludeIds,
+      reviewStatus: 'draft',
+    };
+    const requestedItems = prev.inventory.filter((i) =>
+      (isTargetedUrgentReplan ? explicitIds : effectiveMustIncludeIds).includes(i.id)
+    );
+    const stillMissingRequested = findUnscheduledUrgentPantryItems(
+      requestedItems,
+      draftPlan.days,
+      undefined,
+      12
+    );
+    const stillMissingIds = new Set(stillMissingRequested.map((i) => i.id));
+    const scheduledNames = requestedItems
+      .filter((i) => !stillMissingIds.has(i.id))
       .map((i) => i.name);
+
+    let replanNotice: string;
+    if (requestedItems.length === 0) {
+      replanNotice = `Wochenplan-Entwurf mit aktuellem Vorrat (${prev.inventory.filter((i) => i.quantity > 0).length} Artikel) & Präferenzen neu optimiert — Einkaufsliste noch unverändert.`;
+    } else if (stillMissingRequested.length === 0) {
+      replanNotice = `Wochenplan mit aktuellem Vorrat optimiert — eingeplant: ${scheduledNames.slice(0, 4).join(', ')}.`;
+    } else if (scheduledNames.length > 0) {
+      replanNotice = `Wochenplan optimiert (${scheduledNames.slice(0, 3).join(', ')} eingeplant). Offen ohne Rezept-/Budget-Match: ${stillMissingRequested.map((i) => i.name).slice(0, 3).join(', ')}.`;
+    } else {
+      replanNotice = `Kein passendes Rezept innerhalb von Diät/Ausschluss/Budget für ${stillMissingRequested.map((i) => i.name).slice(0, 3).join(', ')} gefunden — Artikel ggf. manuell einem Gericht zuordnen oder Hinweis ausblenden.`;
+    }
+
     setState((cur) => ({
       ...cur,
       mealPlan: draftPlan,
-      replanNotice:
-        includedNames.length > 0
-          ? `Wochenplan mit aktuellem Vorrat neu optimiert — dringende/offene Artikel eingeplant (${includedNames.slice(0, 4).join(', ')}).`
-          : `Wochenplan-Entwurf mit aktuellem Vorrat (${cur.inventory.filter((i) => i.quantity > 0).length} Artikel) & Präferenzen neu optimiert — Einkaufsliste noch unverändert.`,
+      replanNotice,
     }));
     if (serverMode) {
       void runServerMutation(() => api.saveMealPlan(draftPlan), { refresh: false }).catch(() => {});

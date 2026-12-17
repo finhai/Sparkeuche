@@ -769,6 +769,57 @@ export function findUnscheduledUrgentPantryItems(
     .slice(0, limit);
 }
 
+export function partitionUnscheduledUrgentPantryItems(
+  items: InventoryItem[],
+  params?: {
+    preferences?: UserPreferences;
+    excludedRules?: ExcludedRule[];
+    equipment?: Record<string, boolean>;
+    todayIso?: string;
+  }
+): { schedulable: InventoryItem[]; unmatchable: InventoryItem[] } {
+  if (items.length === 0) return { schedulable: [], unmatchable: [] };
+  const prefs = params?.preferences;
+  const rules = (params?.excludedRules ?? []).filter(
+    (r) => r.mode !== 'max_per_week' && (!params?.todayIso || isExclusionActiveOn(r, params.todayIso))
+  );
+  const dislikes = (prefs?.dislikes || '')
+    .split(/[,;\n/]+/)
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => s.length >= 2);
+  const convMode = prefs?.convenienceMode ?? 'busy_only';
+  const strictPool = RECIPE_CATALOG.filter((rec) => {
+    if (convMode === 'off' && rec.isConvenienceMeal) return false;
+    if (prefs?.diet && !recipeMatchesDiet(rec, prefs.diet)) return false;
+    if (prefs?.dietaryTags && !recipeMatchesDietaryTags(rec, prefs.dietaryTags)) return false;
+    if (params?.equipment && !recipeMatchesEquipment(rec, params.equipment)) return false;
+    const text = [rec.title, rec.summary, ...rec.ingredients.map((i) => i.name)];
+    if (rules.length > 0 && params?.todayIso && findMatchingExclusions(text, rules, params.todayIso).length > 0) {
+      return false;
+    }
+    if (rules.some((rule) => rec.ingredients.some((ing) => matchesWithSynonyms(rule.itemName, ing.name)))) {
+      return false;
+    }
+    if (
+      dislikes.some((term) => matchesDislikeTerm(term, text, rec.ingredients))
+    ) {
+      return false;
+    }
+    return true;
+  });
+  const pool = strictPool.length > 0 ? strictPool : RECIPE_CATALOG;
+  const schedulable: InventoryItem[] = [];
+  const unmatchable: InventoryItem[] = [];
+  for (const item of items) {
+    const hasMatch = pool.some((rec) =>
+      rec.ingredients.some((ing) => matchesWithSynonyms(item.name, ing.name))
+    );
+    if (hasMatch) schedulable.push(item);
+    else unmatchable.push(item);
+  }
+  return { schedulable, unmatchable };
+}
+
 export function matchesWithSynonyms(targetName: string, candidateText: string): boolean {
   const key = `${targetName || ''}\u0000${candidateText || ''}`;
   const cached = MATCH_SYNONYMS_CACHE.get(key);
@@ -997,6 +1048,25 @@ function haveMutuallyExclusiveFoodGroup(textA: string, textB: string): boolean {
   return false;
 }
 
+function matchesDislikeTerm(
+  rawTerm: string,
+  textParts: string[],
+  ingredients: Array<{ name: string }>
+): boolean {
+  const term = (rawTerm || '').trim().toLowerCase();
+  if (term.length < 2) return false;
+  if (ingredients.some((ing) => matchesWithSynonyms(term, ing.name))) {
+    return true;
+  }
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const boundaryRe = new RegExp(`(?:^|[^a-z0-9äöüß])${escaped}(?=$|[^a-z0-9äöüß])`, 'i');
+  const isOliveTerm = term === 'oliven' || term === 'olive';
+  return textParts.some((raw) => {
+    const cleaned = isOliveTerm ? raw.replace(/olivenöl|olive\s*oil/gi, ' ') : raw;
+    return boundaryRe.test(cleaned) || (!isOliveTerm && term.length >= 5 && cleaned.toLowerCase().includes(term));
+  });
+}
+
 function computeMatchesWithSynonyms(targetName: string, candidateText: string): boolean {
   const ingLow = (targetName || '')
     .toLowerCase()
@@ -1017,6 +1087,20 @@ function computeMatchesWithSynonyms(targetName: string, candidateText: string): 
     for (const tag of candProfile.dairy) {
       if (tag.startsWith('cheese_')) return true;
     }
+  }
+
+  // Keep table olives distinct from olive oil (e.g. dislike "Oliven" must not ban recipes cooked with "Olivenöl")
+  const candWithoutOliveOil = candLow.replace(/olivenöl|olive\s*oil/gi, ' ');
+  const ingWithoutOliveOil = ingLow.replace(/olivenöl|olive\s*oil/gi, ' ');
+  if (
+    (/\boliven?\b/i.test(ingWithoutOliveOil) &&
+      !/\boliven?\b/i.test(candWithoutOliveOil) &&
+      /olivenöl|olive\s*oil/i.test(candLow)) ||
+    (/\boliven?\b/i.test(candWithoutOliveOil) &&
+      !/\boliven?\b/i.test(ingWithoutOliveOil) &&
+      /olivenöl|olive\s*oil/i.test(ingLow))
+  ) {
+    return false;
   }
 
   // Keep scallions (Frühlingszwiebel / Lauchzwiebel) distinct from regular onions in direct pantry matches so Zwiebeln shows as a substitute ("ersetzt")
@@ -1387,7 +1471,7 @@ function pantryItemHasSufficientAmount(
   );
   if (
     neededMeasure.kind === 'count_stk' &&
-    neededMeasure.value >= 1 &&
+    neededMeasure.value > 0 &&
     !isBulkCountPack &&
     metrics.totalMassG == null &&
     metrics.totalVolumeMl == null &&
@@ -2389,8 +2473,38 @@ interface ParsedRecipeMeasure {
   value: number;
 }
 
-const RECIPE_UNIT_RE =
-  /(?:^|\b)(\d+(?:[.,]\d+)?)(?:\s*[-–]\s*(\d+(?:[.,]\d+)?))?\s*(kg|g|gr|gramm|ml|cl|l|liter|el|esslöffel|tl|teelöffel|scheiben?|stk\.?|stück|eier|ei)\b/i;
+const RECIPE_QTY_TOKEN =
+  '(?:(?:\\d+\\s+)?\\d+(?:[.,]\\d+)?\\s*\\/\\s*\\d+(?:[.,]\\d+)?|[½¼¾⅓⅔]|\\d+(?:[.,]\\d+)?)';
+const RECIPE_UNIT_RE = new RegExp(
+  `(?:^|\\s|\\b)(${RECIPE_QTY_TOKEN})(?:\\s*[-–]\\s*(${RECIPE_QTY_TOKEN}))?\\s*(kg|g|gr|gramm|ml|cl|l|liter|el|esslöffel|tl|teelöffel|scheiben?|stk\\.?|stück|eier|ei)\\b`,
+  'i'
+);
+
+function parseRecipeNumericToken(rawTok: string): number {
+  const s = (rawTok || '').trim();
+  if (!s) return Number.NaN;
+  const unicodeMap: Record<string, number> = {
+    '½': 0.5,
+    '¼': 0.25,
+    '¾': 0.75,
+    '⅓': 1 / 3,
+    '⅔': 2 / 3,
+  };
+  if (s in unicodeMap) return unicodeMap[s];
+  const mixed = s.match(/^(\d+)\s+(\d+(?:[.,]\d+)?\s*\/\s*\d+(?:[.,]\d+)?|[½¼¾⅓⅔])$/);
+  if (mixed) {
+    const whole = Number.parseFloat(mixed[1]);
+    const fracVal = parseRecipeNumericToken(mixed[2]);
+    return (Number.isFinite(whole) ? whole : 0) + (Number.isFinite(fracVal) ? fracVal : 0);
+  }
+  const slashIdx = s.indexOf('/');
+  if (slashIdx > 0) {
+    const num = Number.parseFloat(s.slice(0, slashIdx).replace(',', '.'));
+    const den = Number.parseFloat(s.slice(slashIdx + 1).replace(',', '.'));
+    if (Number.isFinite(num) && Number.isFinite(den) && den > 0) return num / den;
+  }
+  return Number.parseFloat(s.replace(',', '.'));
+}
 
 function parseRecipeNeededMeasure(amount: string | undefined): ParsedRecipeMeasure | null {
   const raw = (amount || '').trim();
@@ -2399,8 +2513,8 @@ function parseRecipeNeededMeasure(amount: string | undefined): ParsedRecipeMeasu
   const candidate = parenMatch?.[1] && RECIPE_UNIT_RE.test(parenMatch[1]) ? parenMatch[1] : raw;
   const match = candidate.match(RECIPE_UNIT_RE);
   if (!match) return null;
-  const low = Number.parseFloat(match[1].replace(',', '.'));
-  const high = match[2] ? Number.parseFloat(match[2].replace(',', '.')) : low;
+  const low = parseRecipeNumericToken(match[1]);
+  const high = match[2] ? parseRecipeNumericToken(match[2]) : low;
   const num = Number.isFinite(high) && high > 0 ? Math.max(low, high) : low;
   if (!Number.isFinite(num) || num <= 0) return null;
   const u = match[3].toLowerCase().replace(/\.$/, '');
@@ -4591,13 +4705,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     ) {
       return true;
     }
-    if (
-      dislikeTerms.some(
-        (term) =>
-          text.some((t) => t.toLowerCase().includes(term)) ||
-          rec.ingredients.some((ing) => matchesWithSynonyms(term, ing.name))
-      )
-    ) {
+    if (dislikeTerms.some((term) => matchesDislikeTerm(term, text, rec.ingredients))) {
       return true;
     }
     return false;
@@ -5068,13 +5176,22 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             score += analysis.appliedOccasionRules.length * 16;
           }
 
-          // Guaranteed sync for user-selected urgent/open pantry items (mustIncludePantryIds)
+          // Guaranteed sync for user-selected urgent/open pantry items (mustIncludePantryIds):
+          // Only award full inclusion priority when the recipe actually consumes the pantry item!
           for (const mustItem of mustIncludeItems) {
             if (scheduledMustIds.has(mustItem.id)) continue;
-            const hitInPantry = analysis.usedFromPantry.some((u) => matchesWithSynonyms(mustItem.name, u));
-            const hitInRecipe = rec.ingredients.some((ing) => matchesWithSynonyms(mustItem.name, ing.name));
-            if (hitInPantry || hitInRecipe) {
-              score += i <= 6 ? 190 : 115;
+            const hitInPantry =
+              analysis.usedFromPantry.some((u) => matchesWithSynonyms(mustItem.name, u)) ||
+              analysis.details.some(
+                (det) =>
+                  (det.status === 'vorrat' || det.status === 'ersetzt') &&
+                  !det.alreadyInWeekShopping &&
+                  (det.pantryMatchName
+                    ? matchesWithSynonyms(mustItem.name, det.pantryMatchName)
+                    : matchesWithSynonyms(mustItem.name, det.name))
+              );
+            if (hitInPantry) {
+              score += i <= 6 ? 1200 : 900;
             }
           }
 
@@ -5405,10 +5522,17 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
           scheduledUrgentNames.add(u.toLowerCase());
         }
         for (const mustItem of mustIncludeItems) {
-          if (
+          const matchedFromPantry =
             committedAnalysis.usedFromPantry.some((u) => matchesWithSynonyms(mustItem.name, u)) ||
-            rec.ingredients.some((ing) => matchesWithSynonyms(mustItem.name, ing.name))
-          ) {
+            committedAnalysis.details.some(
+              (det) =>
+                (det.status === 'vorrat' || det.status === 'ersetzt') &&
+                !det.alreadyInWeekShopping &&
+                (det.pantryMatchName
+                  ? matchesWithSynonyms(mustItem.name, det.pantryMatchName)
+                  : matchesWithSynonyms(mustItem.name, det.name))
+            );
+          if (matchedFromPantry) {
             scheduledMustIds.add(mustItem.id);
           }
         }
@@ -5650,16 +5774,27 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       return totalUses < maxTotalMainRepeats;
     };
 
-    const getCoveredMustIds = (planDays: MealPlanDay[]): Set<string> => {
+    const getCoveredMustIds = (planDays: MealPlanDay[], pantryOnly = true): Set<string> => {
       const covered = new Set<string>();
       if (mustIncludeItems.length === 0) return covered;
       for (const d of planDays) {
         for (const sl of d.slots ?? []) {
-          const slotTerms = [
-            sl.title,
-            ...sl.usedFromPantry,
-            ...(sl.ingredientDetails ?? []).map((det) => det.name),
-          ];
+          const slotTerms = pantryOnly
+            ? [
+                ...sl.usedFromPantry,
+                ...(sl.ingredientDetails ?? [])
+                  .filter(
+                    (det) =>
+                      !det.alreadyInWeekShopping &&
+                      (det.status === 'vorrat' || det.status === 'ersetzt')
+                  )
+                  .map((det) => det.pantryMatchName || det.name),
+              ]
+            : [
+                sl.title,
+                ...sl.usedFromPantry,
+                ...(sl.ingredientDetails ?? []).map((det) => det.name),
+              ];
           for (const mustItem of mustIncludeItems) {
             if (slotTerms.some((t) => matchesWithSynonyms(mustItem.name, t))) {
               covered.add(mustItem.id);
@@ -6108,8 +6243,9 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
 
           if (replacedAll) {
             const syncedTrialDays = reconcileBatchLeftovers(trialDays, buyItem.name);
-            if (getCoveredMustIds(syncedTrialDays).size < baselineMustCount) continue;
+            if (getCoveredMustIds(syncedTrialDays, false).size < baselineMustCount) continue;
             const trialRec = buildReconciledWeek(syncedTrialDays, true);
+            if (getCoveredMustIds(trialRec.days, true).size < baselineMustCount) continue;
             if (trialRec.totalCost + 0.005 < bestRec.totalCost) {
               workingDays = trialRec.days;
               bestRec = trialRec;
@@ -6178,8 +6314,9 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
               return { ...d, slots: nextSlots };
             });
             const trialDays = reconcileBatchLeftovers(rawTrialDays);
-            if (getCoveredMustIds(trialDays).size < baselineMustCount) continue;
+            if (getCoveredMustIds(trialDays, false).size < baselineMustCount) continue;
             const trialRec = buildReconciledWeek(trialDays, true);
+            if (getCoveredMustIds(trialRec.days, true).size < baselineMustCount) continue;
             if (
               trialRec.totalCost + 0.005 <
               (bestCandidateSwap ? bestCandidateSwap.recResult.totalCost : bestRec.totalCost)
@@ -6246,8 +6383,9 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
           return { ...d, slots: nextSlots };
         });
         const trialDays = reconcileBatchLeftovers(rawTrialDays);
-        if (getCoveredMustIds(trialDays).size < baselineMustCount) return;
+        if (getCoveredMustIds(trialDays, false).size < baselineMustCount) return;
         const trialRec = buildReconciledWeek(trialDays, true);
+        if (getCoveredMustIds(trialRec.days, true).size < baselineMustCount) return;
         if (trialRec.totalCost + 0.005 < bestRec.totalCost) {
           workingDays = trialRec.days;
           bestRec = trialRec;
@@ -6444,8 +6582,9 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             }
             if (allReplaced) {
               const trialDays = reconcileBatchLeftovers(rawTrialDays, buyItem.name);
-              if (getCoveredMustIds(trialDays).size < baselineMustCount) continue;
+              if (getCoveredMustIds(trialDays, false).size < baselineMustCount) continue;
               const trialRec = buildReconciledWeek(trialDays, true);
+              if (getCoveredMustIds(trialRec.days, true).size < baselineMustCount) continue;
               const currentBestTotal = bestBuySwap ? bestBuySwap.trialRec.totalCost : bestRec.totalCost;
               if (trialRec.totalCost + 0.005 < currentBestTotal) {
                 bestBuySwap = { trialRec, refCount: refs.length };
@@ -6491,8 +6630,9 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             }),
           }));
           const trialDays = reconcileBatchLeftovers(rawTrialDays);
-          if (getCoveredMustIds(trialDays).size < baselineMustCount) return;
+          if (getCoveredMustIds(trialDays, false).size < baselineMustCount) return;
           const trialRec = buildReconciledWeek(trialDays, true);
+          if (getCoveredMustIds(trialRec.days, true).size < baselineMustCount) return;
           if (trialRec.totalCost + 0.005 < bestRec.totalCost) {
             workingDays = trialRec.days;
             bestRec = trialRec;
@@ -6667,8 +6807,9 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
                 }
                 if (okAll) {
                   const synced = reconcileBatchLeftovers(trialDays);
-                  if (getCoveredMustIds(synced).size < baselineMustCount) continue;
+                  if (getCoveredMustIds(synced, false).size < baselineMustCount) continue;
                   const trialRec = buildReconciledWeek(synced, true);
+                  if (getCoveredMustIds(trialRec.days, true).size < baselineMustCount) continue;
                   if (trialRec.totalCost + 0.005 < bestRec.totalCost) {
                     workingDays = trialRec.days;
                     bestRec = trialRec;
@@ -6693,6 +6834,12 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
 
   const constraintNotes: string[] = [];
 
+  const countReconciledMustCoverage = (planDays: MealPlanDay[]): number => {
+    if (mustIncludeItems.length === 0) return 0;
+    const unscheduled = findUnscheduledUrgentPantryItems(mustIncludeItems, planDays, undefined, mustIncludeItems.length);
+    return mustIncludeItems.length - unscheduled.length;
+  };
+
   // Pass 1: Balanced preference + budget-aware pass
   const pass1 = runSchedulePass({
     frugalBias: strictBudgetEnforced || goals.tightBudgetMode ? 1 : 0,
@@ -6701,13 +6848,16 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
   let chosen = optimizeDownToBudget(pass1);
 
   // Pass 2: If strict budget is still exceeded, run aggressive frugal + fridge-carryover pass and keep lower cost
+  // unless doing so drops mustInclude pantry coverage
   if (strictBudgetEnforced && chosen.reconciled.totalCost > planBudgetEur) {
     const pass2 = runSchedulePass({
       frugalBias: 3,
       forceBatchOnTight: true,
     });
     const opt2 = optimizeDownToBudget(pass2);
-    if (opt2.reconciled.totalCost < chosen.reconciled.totalCost) {
+    const chosenMustCov = countReconciledMustCoverage(chosen.reconciled.days);
+    const opt2MustCov = countReconciledMustCoverage(opt2.reconciled.days);
+    if (opt2MustCov > chosenMustCov || (opt2MustCov === chosenMustCov && opt2.reconciled.totalCost < chosen.reconciled.totalCost)) {
       chosen = opt2;
     }
   }
@@ -8201,13 +8351,7 @@ export function getSlotRecipeAlternatives(params: {
     if (hardExclusionRules.some((r) => rec.ingredients.some((ing) => matchesWithSynonyms(r.itemName, ing.name)))) {
       return false;
     }
-    if (
-      dislikeTerms.some(
-        (term) =>
-          text.some((t) => t.toLowerCase().includes(term)) ||
-          rec.ingredients.some((ing) => matchesWithSynonyms(term, ing.name))
-      )
-    ) {
+    if (dislikeTerms.some((term) => matchesDislikeTerm(term, text, rec.ingredients))) {
       return false;
     }
     return true;
@@ -8908,13 +9052,7 @@ export function removeExcludedIngredientsFromMealPlan(params: {
     if (hardExclusions.some((rule) => rec.ingredients.some((ing) => matchesWithSynonyms(rule.itemName, ing.name)))) {
       return true;
     }
-    if (
-      dislikeTerms.some(
-        (term) =>
-          terms.some((t) => t.toLowerCase().includes(term)) ||
-          rec.ingredients.some((ing) => matchesWithSynonyms(term, ing.name))
-      )
-    ) {
+    if (dislikeTerms.some((term) => matchesDislikeTerm(term, terms, rec.ingredients))) {
       return true;
     }
     return false;

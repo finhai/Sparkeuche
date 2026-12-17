@@ -82,6 +82,7 @@ import {
   getStorePlaceMeta,
   matchPlannedItemToShoppingList,
   matchesWithSynonyms,
+  partitionUnscheduledUrgentPantryItems,
   rankAllOfferCandidatesForIngredient,
   refreshMealPlanWithLiveData,
   sanitizeMealPlan,
@@ -443,10 +444,24 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   );
   const [dismissedUrgentIds, setDismissedUrgentIds] = useState<Record<string, boolean>>({});
   const [deselectedUrgentIds, setDeselectedUrgentIds] = useState<Record<string, boolean>>({});
-  const unscheduledUrgentItems = useMemo(
-    () => findUnscheduledUrgentPantryItems(inventory, displayMealPlan.days, dismissedUrgentIds, 12),
-    [inventory, displayMealPlan.days, dismissedUrgentIds]
-  );
+  const {
+    schedulable: schedulableUrgentItems,
+    unmatchable: unmatchableUrgentItems,
+  } = useMemo(() => {
+    const rawUrgent = findUnscheduledUrgentPantryItems(
+      inventory,
+      displayMealPlan.days,
+      dismissedUrgentIds,
+      12
+    );
+    return partitionUnscheduledUrgentPantryItems(rawUrgent, {
+      preferences: livePlanningPrefs,
+      excludedRules,
+      equipment,
+      todayIso,
+    });
+  }, [inventory, displayMealPlan.days, dismissedUrgentIds, livePlanningPrefs, excludedRules, equipment, todayIso]);
+  const unscheduledUrgentItems = schedulableUrgentItems;
   const [stagedPlanActions, setStagedPlanActions] = useState<Record<string, PlannedShoppingRowAction>>({});
   const [stagedFavorites, setStagedFavorites] = useState<Record<string, string>>({});
   const [stagedWatchItems, setStagedWatchItems] = useState<Record<string, PlannedShoppingItem>>({});
@@ -1456,12 +1471,13 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
             </Suspense>
           )}
 
-          {(isPlanPantryStale || unscheduledUrgentItems.length > 0) && (() => {
-            const selectedUrgentIds = unscheduledUrgentItems
+          {(isPlanPantryStale || schedulableUrgentItems.length > 0 || unmatchableUrgentItems.length > 0) && (() => {
+            const selectedUrgentIds = schedulableUrgentItems
               .filter((item) => !deselectedUrgentIds[item.id])
               .map((item) => item.id);
             const allUrgentSelected =
-              unscheduledUrgentItems.length > 0 && selectedUrgentIds.length === unscheduledUrgentItems.length;
+              schedulableUrgentItems.length > 0 && selectedUrgentIds.length === schedulableUrgentItems.length;
+            const allShownUrgent = [...schedulableUrgentItems, ...unmatchableUrgentItems];
 
             return (
               <div className="rounded-xl bg-[#241B28] border border-[#E4B45C]/45 px-4 py-3 space-y-2.5 text-xs">
@@ -1470,43 +1486,49 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                     <AlertTriangle className="w-4 h-4 text-[#E4B45C] shrink-0 mt-0.5" />
                     <div className="space-y-0.5">
                       <p className="font-semibold text-[#F5EFF3]">
-                        {unscheduledUrgentItems.length > 0
-                          ? `Dringende / offene Vorräte noch nicht im Plan (${unscheduledUrgentItems.length})`
-                          : 'Vorräte wurden seit der letzten Plan-Erstellung geändert'}
+                        {schedulableUrgentItems.length > 0
+                          ? `Dringende / offene Vorräte noch nicht im Plan (${schedulableUrgentItems.length})`
+                          : unmatchableUrgentItems.length > 0
+                            ? `Offene Vorräte ohne passendes Katalog-Rezept (${unmatchableUrgentItems.length})`
+                            : 'Vorräte wurden seit der letzten Plan-Erstellung geändert'}
                       </p>
                       <p className="text-[#CFC1CB]">
-                        {unscheduledUrgentItems.length > 0
-                          ? 'Wähle die Artikel aus, die im nächsten Plan verbindlich verwertet werden sollen — nach dem Neu-Optimieren verschwindet der Hinweis automatisch.'
-                          : 'Zutaten-Status wurde live abgeglichen. Bei Bedarf den Wochenplan mit dem aktuellen Vorrat neu optimieren.'}
+                        {schedulableUrgentItems.length > 0
+                          ? 'Wähle die Artikel aus, die verbindlich mit in den Plan aufgenommen werden sollen.'
+                          : unmatchableUrgentItems.length > 0
+                            ? 'Für diese Artikel gibt es unter aktueller Diät/Ausschluss kein Katalog-Rezept — bei Bedarf direkt bei einem Tag als Schnelleintrag ergänzen.'
+                            : 'Zutaten-Status wurde live abgeglichen. Bei Bedarf den Wochenplan mit dem aktuellen Vorrat neu optimieren.'}
                       </p>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 max-w-full">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onReplanWeek(
-                          selectedUrgentIds.length > 0
-                            ? { mustIncludePantryIds: selectedUrgentIds }
-                            : undefined
-                        );
-                        setDismissedUrgentIds({});
-                        setDeselectedUrgentIds({});
-                      }}
-                      className="h-8 px-3 rounded-lg bg-[#E4B45C]/20 border border-[#E4B45C]/50 hover:bg-[#E4B45C]/30 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5 text-[#E4B45C]" />
-                      {selectedUrgentIds.length > 0
-                        ? `Ausgewählte (${selectedUrgentIds.length}) einplanen & optimieren`
-                        : 'Mit aktuellem Vorrat neu optimieren'}
-                    </button>
-                    {unscheduledUrgentItems.length > 0 && (
+                    {(schedulableUrgentItems.length > 0 || isPlanPantryStale) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onReplanWeek(
+                            selectedUrgentIds.length > 0
+                              ? { mustIncludePantryIds: selectedUrgentIds }
+                              : undefined
+                          );
+                          setDismissedUrgentIds({});
+                          setDeselectedUrgentIds({});
+                        }}
+                        className="h-8 px-3 rounded-lg bg-[#E4B45C]/20 border border-[#E4B45C]/50 hover:bg-[#E4B45C]/30 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5 text-[#E4B45C]" />
+                        {selectedUrgentIds.length > 0
+                          ? `Ausgewählte (${selectedUrgentIds.length}) einplanen & optimieren`
+                          : 'Mit aktuellem Vorrat neu optimieren'}
+                      </button>
+                    )}
+                    {allShownUrgent.length > 0 && (
                       <button
                         type="button"
                         onClick={() => {
                           setDismissedUrgentIds((prev) => {
                             const next = { ...prev };
-                            for (const item of unscheduledUrgentItems) {
+                            for (const item of allShownUrgent) {
                               next[item.id] = true;
                             }
                             return next;
@@ -1520,14 +1542,14 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                   </div>
                 </div>
 
-                {unscheduledUrgentItems.length > 0 && (
+                {schedulableUrgentItems.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5 pl-6">
                     <button
                       type="button"
                       onClick={() => {
                         if (allUrgentSelected) {
                           const next: Record<string, boolean> = {};
-                          for (const item of unscheduledUrgentItems) next[item.id] = true;
+                          for (const item of schedulableUrgentItems) next[item.id] = true;
                           setDeselectedUrgentIds(next);
                         } else {
                           setDeselectedUrgentIds({});
@@ -1537,7 +1559,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                     >
                       {allUrgentSelected ? 'Alle abwählen' : 'Alle auswählen'}
                     </button>
-                    {unscheduledUrgentItems.map((item) => {
+                    {schedulableUrgentItems.map((item) => {
                       const isSelected = !deselectedUrgentIds[item.id];
                       const isCritical = isItemCriticalFood(item);
                       const isOpen =
@@ -1577,6 +1599,15 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                     })}
                   </div>
                 )}
+
+                {unmatchableUrgentItems.length > 0 && (
+                  <p className="text-[11px] text-[#A896A3] pl-6">
+                    Ohne automatisches Katalog-Rezept (Diät/Ausschluss/Sonderartikel):{' '}
+                    <span className="text-[#CFC1CB]">
+                      {unmatchableUrgentItems.map((i) => i.name).join(', ')}
+                    </span>
+                  </p>
+                )}
               </div>
             );
           })()}
@@ -1604,12 +1635,19 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                     <span className="text-xs text-[#6EC494] font-medium">· Bestätigt</span>
                   )}
                 </div>
-                <p className="text-xs text-[#A896A3] mt-0.5">
-                  {formatCleanSummary(
+                {(() => {
+                  const rawSum = formatCleanSummary(
                     displayMealPlan.weekSummary,
                     `${displayMealPlan.days.filter((d) => Boolean(d.mealTitle) || (d.slots && d.slots.length > 0)).length} von ${displayMealPlan.days.length} Tagen geplant.`
-                  )}
-                </p>
+                  );
+                  const compactSum = rawSum
+                    .replace(/^\d+-Tage-Plan(?:\s*\([^)]+\))?\s*/i, '')
+                    .replace(/^\(([^)]+)\)\s*/, '$1 ')
+                    .trim();
+                  return compactSum ? (
+                    <p className="text-xs text-[#A896A3] mt-0.5">{compactSum}</p>
+                  ) : null;
+                })()}
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 {displayMealPlan.reviewStatus === 'draft' && onConfirmWeekPlan && displayMealPlan.days.length > 0 && (() => {
@@ -1647,15 +1685,6 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                     className="h-8 px-2.5 rounded-lg border border-[#6EC494]/40 text-xs font-medium text-[#6EC494] hover:bg-[#6EC494]/10 cursor-pointer whitespace-nowrap"
                   >
                     Liste abgleichen
-                  </button>
-                )}
-                {(displayMealPlan.plannedShoppingList?.length ?? 0) > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setActiveSubTab('preview')}
-                    className="h-8 px-2.5 rounded-lg bg-[#18121B] border border-[#F5EFF3]/12 hover:border-[#F5EFF3]/30 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer whitespace-nowrap tabular-nums"
-                  >
-                    Vorschau ({displayMealPlan.plannedShoppingList?.length}) →
                   </button>
                 )}
                 {chatContext && onAppendChatMessages && onResetChat && onApplyProposedDays && (

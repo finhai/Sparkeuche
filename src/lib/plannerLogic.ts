@@ -1118,14 +1118,57 @@ export function scaleAmountText(amountText: string, baseServings: number, target
   const to = Math.max(1, targetServings || 1);
   if (from === to) return amountText;
   const ratio = to / from;
-  return amountText.replace(/(\d+(?:[.,]\d+)?)/g, (raw) => {
-    const val = Number.parseFloat(raw.replace(',', '.'));
-    if (!Number.isFinite(val)) return raw;
+  const unicodeFracs: Record<string, number> = {
+    '½': 0.5,
+    '¼': 0.25,
+    '¾': 0.75,
+    '⅓': 1 / 3,
+    '⅔': 2 / 3,
+  };
+  const formatScaled = (val: number): string => {
     const scaled = val * ratio;
-    const rounded = scaled >= 20 ? Math.round(scaled / 5) * 5 : Math.round(scaled * 2) / 2;
-    const finalNum = rounded <= 0 ? Math.round(scaled * 10) / 10 : rounded;
-    return Number.isInteger(finalNum) ? String(finalNum) : String(finalNum).replace('.', ',');
-  });
+    const rounded =
+      scaled >= 20
+        ? Math.round(scaled / 5) * 5
+        : scaled >= 1
+          ? Math.round(scaled * 4) / 4
+          : Math.round(scaled * 4) / 4;
+    const finalNum = rounded <= 0 ? Math.round(scaled * 100) / 100 : rounded;
+    if (Math.abs(finalNum - 0.5) < 0.02) return '1/2';
+    if (Math.abs(finalNum - 0.25) < 0.02) return '1/4';
+    if (Math.abs(finalNum - 0.75) < 0.02) return '3/4';
+    const clean = Math.round(finalNum * 100) / 100;
+    return Number.isInteger(clean) ? String(clean) : String(clean).replace('.', ',');
+  };
+  return amountText.replace(
+    /(\d+)\s+(\d+\/\d+|[½¼¾⅓⅔])|(\d+(?:[.,]\d+)?\s*\/\s*\d+(?:[.,]\d+)?)|([½¼¾⅓⅔])|(\d+(?:[.,]\d+)?)/g,
+    (raw, mixedWhole, mixedFrac, frac, uniFrac, plainNum) => {
+      if (mixedWhole && mixedFrac) {
+        const w = Number.parseFloat(mixedWhole);
+        const f =
+          mixedFrac in unicodeFracs
+            ? unicodeFracs[mixedFrac]
+            : (() => {
+                const [n, d] = mixedFrac.split('/').map((s: string) => Number.parseFloat(s.replace(',', '.')));
+                return d > 0 ? n / d : 0;
+              })();
+        return Number.isFinite(w + f) ? formatScaled(w + f) : raw;
+      }
+      if (frac) {
+        const [n, d] = frac.split('/').map((s: string) => Number.parseFloat(s.replace(',', '.')));
+        if (Number.isFinite(n) && Number.isFinite(d) && d > 0) {
+          return formatScaled(n / d);
+        }
+        return raw;
+      }
+      if (uniFrac && uniFrac in unicodeFracs) {
+        return formatScaled(unicodeFracs[uniFrac]);
+      }
+      const val = Number.parseFloat((plainNum || raw).replace(',', '.'));
+      if (!Number.isFinite(val)) return raw;
+      return formatScaled(val);
+    }
+  );
 }
 
 function escapeIcsText(value: string): string {

@@ -201,6 +201,7 @@ import {
   getSlotRecipeAlternatives,
   matchPlannedItemToShoppingList,
   matchesWithSynonyms,
+  partitionUnscheduledUrgentPantryItems,
   rankAllOfferCandidatesForIngredient,
 } from '../lib/smartPlanner';
 import {
@@ -1617,10 +1618,22 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     });
   }, [tab, shoppingSubTab, stapleRules, inventory, offers, preferences, todayIso, mealPlan]);
 
-  const mobileUnscheduledUrgentItems = useMemo(() => {
-    if (tab !== 'shopping' || shoppingSubTab !== 'planner' || !mealPlan) return [];
-    return findUnscheduledUrgentPantryItems(inventory, mealPlan.days, mobileDismissedUrgentIds, 12);
-  }, [tab, shoppingSubTab, inventory, mealPlan, mobileDismissedUrgentIds]);
+  const {
+    schedulable: mobileUrgentSchedulable,
+    unmatchable: mobileUrgentUnmatchable,
+  } = useMemo(() => {
+    if (tab !== 'shopping' || shoppingSubTab !== 'planner' || !mealPlan) {
+      return { schedulable: [] as InventoryItem[], unmatchable: [] as InventoryItem[] };
+    }
+    const items = findUnscheduledUrgentPantryItems(inventory, mealPlan.days, mobileDismissedUrgentIds, 12);
+    return partitionUnscheduledUrgentPantryItems(items, {
+      preferences,
+      excludedRules,
+      equipment,
+      todayIso,
+    });
+  }, [tab, shoppingSubTab, inventory, mealPlan, mobileDismissedUrgentIds, preferences, excludedRules, equipment, todayIso]);
+  const mobileUnscheduledUrgentItems = mobileUrgentSchedulable;
 
   const effectiveMobileSelectedDayIso = useMemo(() => {
     const days = mealPlan?.days ?? [];
@@ -4311,12 +4324,13 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       </div>
                     )}
 
-                    {mobileUnscheduledUrgentItems.length > 0 && (() => {
-                      const selectedUrgentIds = mobileUnscheduledUrgentItems
+                    {(mobileUrgentSchedulable.length > 0 || mobileUrgentUnmatchable.length > 0) && (() => {
+                      const selectedUrgentIds = mobileUrgentSchedulable
                         .filter((item) => !mobileDeselectedUrgentIds[item.id])
                         .map((item) => item.id);
                       const allUrgentSelected =
-                        selectedUrgentIds.length === mobileUnscheduledUrgentItems.length;
+                        mobileUrgentSchedulable.length > 0 &&
+                        selectedUrgentIds.length === mobileUrgentSchedulable.length;
                       return (
                         <div className="rounded-xl bg-[#241B28] border border-[#E4B45C]/45 p-3 space-y-2 text-xs">
                           <div className="flex items-start justify-between gap-2">
@@ -4324,10 +4338,14 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               <AlertTriangle className="w-4 h-4 text-[#E4B45C] shrink-0 mt-0.5" />
                               <div>
                                 <p className="font-semibold text-[#F5EFF3]">
-                                  Dringende / offene Vorräte noch nicht im Plan ({mobileUnscheduledUrgentItems.length})
+                                  {mobileUrgentSchedulable.length > 0
+                                    ? `Dringende / offene Vorräte noch nicht im Plan (${mobileUrgentSchedulable.length})`
+                                    : `Offene Vorräte ohne passendes Katalog-Rezept (${mobileUrgentUnmatchable.length})`}
                                 </p>
                                 <p className="text-[11px] text-[#CFC1CB]">
-                                  Auswählen und direkt verbindlich mit in den Plan aufnehmen.
+                                  {mobileUrgentSchedulable.length > 0
+                                    ? 'Auswählen und direkt verbindlich mit in den Plan aufnehmen.'
+                                    : 'Diese Artikel passen aktuell zu keinem Rezept unter Diät/Ausschluss — lassen sich direkt einem Tag zuordnen.'}
                                 </p>
                               </div>
                             </div>
@@ -4336,7 +4354,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               onClick={() => {
                                 setMobileDismissedUrgentIds((prev) => {
                                   const next = { ...prev };
-                                  for (const item of mobileUnscheduledUrgentItems) next[item.id] = true;
+                                  for (const item of [...mobileUrgentSchedulable, ...mobileUrgentUnmatchable]) {
+                                    next[item.id] = true;
+                                  }
                                   return next;
                                 });
                               }}
@@ -4345,53 +4365,60 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               Ausblenden
                             </button>
                           </div>
-                          <div className="flex flex-wrap gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (allUrgentSelected) {
-                                  const next: Record<string, boolean> = {};
-                                  for (const item of mobileUnscheduledUrgentItems) next[item.id] = true;
-                                  setMobileDeselectedUrgentIds(next);
-                                } else {
-                                  setMobileDeselectedUrgentIds({});
-                                }
-                              }}
-                              className="min-h-[28px] px-2 rounded-md border border-[#F5EFF3]/12 bg-[#1D1620] text-[11px] text-[#CFC1CB]"
-                            >
-                              {allUrgentSelected ? 'Alle abwählen' : 'Alle auswählen'}
-                            </button>
-                            {mobileUnscheduledUrgentItems.map((item) => {
-                              const isSelected = !mobileDeselectedUrgentIds[item.id];
-                              const isCritical = isItemCriticalFood(item);
-                              const isOpen = !isShelfStableNonCriticalItem(item) && (item.stock?.openUnits?.length ?? 0) > 0;
-                              return (
-                                <button
-                                  key={item.id}
-                                  type="button"
-                                  aria-pressed={isSelected}
-                                  onClick={() =>
-                                    setMobileDeselectedUrgentIds((prev) => ({
-                                      ...prev,
-                                      [item.id]: isSelected,
-                                    }))
+                          {mobileUrgentSchedulable.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (allUrgentSelected) {
+                                    const next: Record<string, boolean> = {};
+                                    for (const item of mobileUrgentSchedulable) next[item.id] = true;
+                                    setMobileDeselectedUrgentIds(next);
+                                  } else {
+                                    setMobileDeselectedUrgentIds({});
                                   }
-                                  className={`min-h-[28px] px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 ${
-                                    isSelected
-                                      ? 'bg-[#6D214F]/45 border-[#E4B45C]/65 text-[#F5EFF3]'
-                                      : 'bg-[#1D1620] border-[#F5EFF3]/10 text-[#A896A3]'
-                                  }`}
-                                >
-                                  {isSelected && <Check className="w-3 h-3 text-[#E4B45C]" />}
-                                  <span>{item.name}</span>
-                                  <span className="text-[10px] text-[#E4B45C]">
-                                    {isCritical ? 'kritisch' : isOpen ? 'offen' : 'bald'}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                          {onReplanWeek && (
+                                }}
+                                className="min-h-[28px] px-2 rounded-md border border-[#F5EFF3]/12 bg-[#1D1620] text-[11px] text-[#CFC1CB]"
+                              >
+                                {allUrgentSelected ? 'Alle abwählen' : 'Alle auswählen'}
+                              </button>
+                              {mobileUrgentSchedulable.map((item) => {
+                                const isSelected = !mobileDeselectedUrgentIds[item.id];
+                                const isCritical = isItemCriticalFood(item);
+                                const isOpen = !isShelfStableNonCriticalItem(item) && (item.stock?.openUnits?.length ?? 0) > 0;
+                                return (
+                                  <button
+                                    key={item.id}
+                                    type="button"
+                                    aria-pressed={isSelected}
+                                    onClick={() =>
+                                      setMobileDeselectedUrgentIds((prev) => ({
+                                        ...prev,
+                                        [item.id]: isSelected,
+                                      }))
+                                    }
+                                    className={`min-h-[28px] px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 ${
+                                      isSelected
+                                        ? 'bg-[#6D214F]/45 border-[#E4B45C]/65 text-[#F5EFF3]'
+                                        : 'bg-[#1D1620] border-[#F5EFF3]/10 text-[#A896A3]'
+                                    }`}
+                                  >
+                                    {isSelected && <Check className="w-3 h-3 text-[#E4B45C]" />}
+                                    <span>{item.name}</span>
+                                    <span className="text-[10px] text-[#E4B45C]">
+                                      {isCritical ? 'kritisch' : isOpen ? 'offen' : 'bald'}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                          {mobileUrgentUnmatchable.length > 0 && (
+                            <p className="text-[11px] text-[#A896A3]">
+                              Ohne Katalog-Match: {mobileUrgentUnmatchable.map((i) => i.name).join(', ')}
+                            </p>
+                          )}
+                          {onReplanWeek && mobileUrgentSchedulable.length > 0 && (
                             <button
                               type="button"
                               onClick={() => {
@@ -9730,35 +9757,75 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
 
                 {mobileMorePage === 'calendar' && (
                   <div className="space-y-3">
+                    <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3">
+                      <p className="text-xs font-semibold text-[#F5EFF3]">Nächste 7 Tage &amp; Einkäufe</p>
+                      <p className="text-[11px] text-[#A896A3] mt-0.5">
+                        Tages-Status, geplante Gerichte und Einkaufstouren direkt anpassen.
+                      </p>
+                    </div>
+
                     <div className="space-y-2">
                       {Array.from({ length: 7 }, (_, i) => {
                         const dateIso = addDaysIso(todayIso, i);
                         const existing = calendarDays.find((d) => d.dateIso === dateIso);
+                        const planDay = mealPlan?.days.find((d) => d.dateIso === dateIso);
+                        const tripIndex = (mealPlan?.shoppingTrips ?? []).findIndex(
+                          (t) => t.dateIso === dateIso
+                        );
+                        const trip = tripIndex >= 0 ? mealPlan?.shoppingTrips?.[tripIndex] : undefined;
                         const mode = existing?.dayMode ?? 'normal';
+                        const hasShop = Boolean(trip || existing?.hasShopping || mode === 'shopping');
+                        const isOff = Boolean(existing?.skipStorageConsumption || mode === 'away' || mode === 'eating_out');
                         const label = new Date(`${dateIso}T12:00:00Z`).toLocaleDateString('de-DE', {
                           weekday: 'short',
                           day: '2-digit',
                           month: '2-digit',
                         });
+                        const mealSummary = isOff
+                          ? 'Kein Kochen / Vorräte pausiert'
+                          : existing?.plannedTitle ||
+                            (planDay?.slots && planDay.slots.length > 0
+                              ? planDay.slots.map((s) => s.title).slice(0, 2).join(' · ')
+                              : planDay?.mealTitle || '');
                         return (
                           <div
                             key={dateIso}
-                            className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3 space-y-2"
+                            className={`rounded-xl border p-3 space-y-2 ${
+                              dateIso === todayIso
+                                ? 'bg-[#1D1620] border-[#DE6B9C]/45'
+                                : 'bg-[#1D1620] border-[#F5EFF3]/10'
+                            }`}
                           >
                             <div className="flex items-center justify-between gap-2 text-xs">
-                              <span className="font-semibold text-[#F5EFF3]">{label}</span>
-                              {existing?.plannedTitle && (
-                                <span className="text-[#CFC1CB] truncate">{existing.plannedTitle}</span>
+                              <span className="font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5">
+                                {label}
+                                {dateIso === todayIso && (
+                                  <span className="text-[10px] font-semibold text-[#DE6B9C]">Heute</span>
+                                )}
+                              </span>
+                              {hasShop && (
+                                <span className="text-[11px] font-medium text-[#90C2F0] tabular-nums">
+                                  {trip
+                                    ? `Einkauf ${tripIndex + 1} · ${trip.itemKeys.length} Art. (${formatEur(trip.estimatedEur)})`
+                                    : 'Einkauf'}
+                                </span>
                               )}
                             </div>
+
+                            {mealSummary && (
+                              <p className={`text-[11px] truncate ${isOff ? 'text-[#A896A3]' : 'text-[#CFC1CB]'}`}>
+                                {mealSummary}
+                              </p>
+                            )}
+
                             {onSaveCalendarDay && (
-                              <div className="grid grid-cols-4 gap-1.5">
+                              <div className="grid grid-cols-5 gap-1">
                                 {(
                                   [
                                     { id: 'normal', label: 'Normal' },
                                     { id: 'quick_reheat', label: 'Schnell' },
-                                    { id: 'batch', label: 'Vorkochen' },
-                                    { id: 'away', label: 'Unterwegs' },
+                                    { id: 'batch', label: 'Batch' },
+                                    { id: 'away', label: 'Pause' },
                                   ] as Array<{ id: CalendarDayMode; label: string }>
                                 ).map((opt) => (
                                   <button
@@ -9772,10 +9839,11 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                         servingsMode:
                                           opt.id === 'quick_reheat' ? 'use_prepped_for_n' : 'cook_fresh_for_n',
                                         skipStorageConsumption: opt.id === 'away',
+                                        hasShopping: existing?.hasShopping,
                                         plannedTitle: existing?.plannedTitle,
                                       })
                                     }
-                                    className={`min-h-[36px] px-1.5 rounded-lg border text-[11px] font-medium ${
+                                    className={`min-h-[34px] px-1 rounded-lg border text-[10.5px] font-medium ${
                                       mode === opt.id
                                         ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
                                         : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB]'
@@ -9784,6 +9852,27 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                     {opt.label}
                                   </button>
                                 ))}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onSaveCalendarDay({
+                                      dateIso,
+                                      dayMode: mode,
+                                      servings: existing?.servings ?? (preferences?.servings ?? 2),
+                                      servingsMode: existing?.servingsMode ?? 'cook_fresh_for_n',
+                                      skipStorageConsumption: Boolean(existing?.skipStorageConsumption),
+                                      hasShopping: !existing?.hasShopping,
+                                      plannedTitle: existing?.plannedTitle,
+                                    })
+                                  }
+                                  className={`min-h-[34px] px-1 rounded-lg border text-[10.5px] font-medium ${
+                                    existing?.hasShopping
+                                      ? 'bg-[#90C2F0]/20 border-[#90C2F0]/55 text-[#90C2F0]'
+                                      : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#A896A3]'
+                                  }`}
+                                >
+                                  Einkauf
+                                </button>
                               </div>
                             )}
                           </div>

@@ -208,7 +208,32 @@ export interface ParsedPackSpec {
 }
 
 const PACK_SPEC_RE =
-  /(?:(\d+)\s*[x×]\s*)?(\d+(?:[.,]\d+)?)\s*(kg|kilogramm|g|gramm|ml|milliliter|l|liter|stk\.?|stück|stueck|knollen?|zehen?|kopf|packungen?|pack|pck\.?|beutel|dosen?|gläser|glaeser|glas|flaschen?|fl\.?|tuben?|becher|bünde|bund|portionen?|portion|port\.?|scheiben?|el|esslöffel|tl|teelöffel|wl|waschladungen|tabs?|rollen?)\b/i;
+  /(?:(\d+)\s*[x×]\s*)?(?:(\d+)\s+)?(\d+(?:[.,]\d+)?\s*\/\s*\d+(?:[.,]\d+)?|[½¼¾⅓⅔]|\d+(?:[.,]\d+)?)\s*(kg|kilogramm|g|gramm|ml|milliliter|l|liter|stk\.?|stück|stueck|knollen?|zehen?|kopf|packungen?|pack|pck\.?|beutel|dosen?|gläser|glaeser|glas|flaschen?|fl\.?|tuben?|becher|bünde|bund|portionen?|portion|port\.?|scheiben?|el|esslöffel|tl|teelöffel|wl|waschladungen|tabs?|rollen?)\b/i;
+
+function parseNumericOrFractionToken(wholePart: string | undefined, mainPart: string): number {
+  const whole = wholePart ? Number.parseFloat(wholePart.replace(',', '.')) : 0;
+  const trimmed = (mainPart || '').trim();
+  const unicodeMap: Record<string, number> = {
+    '½': 0.5,
+    '¼': 0.25,
+    '¾': 0.75,
+    '⅓': 1 / 3,
+    '⅔': 2 / 3,
+  };
+  if (trimmed in unicodeMap) {
+    return (Number.isFinite(whole) ? whole : 0) + unicodeMap[trimmed];
+  }
+  const slashIdx = trimmed.indexOf('/');
+  if (slashIdx > 0) {
+    const num = Number.parseFloat(trimmed.slice(0, slashIdx).replace(',', '.'));
+    const den = Number.parseFloat(trimmed.slice(slashIdx + 1).replace(',', '.'));
+    if (Number.isFinite(num) && Number.isFinite(den) && den > 0) {
+      return (Number.isFinite(whole) ? whole : 0) + num / den;
+    }
+  }
+  const base = Number.parseFloat(trimmed.replace(',', '.'));
+  return (Number.isFinite(whole) ? whole : 0) + (Number.isFinite(base) ? base : 0);
+}
 
 export function parsePackSpec(amount: string): ParsedPackSpec {
   const raw = (amount || '').trim();
@@ -231,9 +256,9 @@ export function parsePackSpec(amount: string): ParsedPackSpec {
     return { fillTag, fillPercent, isExplicitlyOpen };
   }
   const mult = m[1] ? Math.max(1, Number.parseInt(m[1], 10)) : 1;
-  const singleVal = Number.parseFloat(m[2].replace(',', '.'));
+  const singleVal = parseNumericOrFractionToken(m[2], m[3]);
   const parsedVal = singleVal * mult;
-  const parsedUnit = normalizeRawUnit(m[3]);
+  const parsedUnit = normalizeRawUnit(m[4]);
   if (!parsedUnit || !Number.isFinite(parsedVal) || parsedVal <= 0) {
     return { fillTag, fillPercent, isExplicitlyOpen };
   }
@@ -291,7 +316,7 @@ export function isSmallDoseCondiment(
 }
 
 const DRY_SHELF_STABLE_BOX_RE =
-  /(?:[a-zäöüß-]*)(?:spaghetti|penne|fusilli|rigatoni|tagliatelle|farfalle|makkaroni|lasagneplatten|tortiglioni|orecchiette|orzo|kritharaki|pasta|nudeln?|nudelbox(?:en)?|nudelschachtel(?:n)?|ramen(?:[-\s]?box)?|udon|soba|glasnudeln?|reisnudeln?|mie[-\s]?nudeln?|eiernudeln?|bandnudeln?|fadennudeln?|suppennudeln?|bratnudeln?|wok[-\s]?nudeln?|yum\s*yum|buldak|nongshim|basmati(?:reis)?|jasminreis|risottoreis|sushireis|vollkornreis|naturreis|langkornreis|wildreis|reis|linsen|kichererbsen|trockenbohnen|couscous|bulgur|quinoa|polenta|grieß|haferflocken|porridge|müsli|cornflakes|granola|weizenmehl|dinkelmehl|roggenmehl|kartoffelmehl|mandelmehl|kokosmehl|mehl|speisestärke|maisstärke|paniermehl|panko|puderzucker|zucker|backpulver|natron|trockenhefe|vanillezucker|kakao(?:pulver)?|kaffee(?:bohnen|pulver)?|espresso|kräutertee|grüntee|schwarztee|matcha|tee|nüsse|mandeln|cashews|walnüsse|erdnüsse|sonnenblumenkerne|kürbiskerne|kerne|sesam|chiasamen|leinsamen|kartoffelchips|chips|cracker|knäckebrot|zwieback|grissini|croutons|reiswaffeln|schokolade|kartoffelpüree|kartoffelbrei|backmischung|puddingpulver|tütensuppe)\b/i;
+  /(?:[a-zäöüß-]*)(?:spaghetti|penne|fusilli|rigatoni|tagliatelle|farfalle|makkaroni|lasagneplatten|tortiglioni|orecchiette|orzo|kritharaki|pasta|nudeln?|nudelbox(?:en)?|nudelschachtel(?:n)?|ramen(?:[-\s]?box)?|udon|soba|glasnudeln?|reisnudeln?|mie[-\s]?nudeln?|eiernudeln?|bandnudeln?|fadennudeln?|suppennudeln?|bratnudeln?|wok[-\s]?nudeln?|yum\s*yum|buldak|nongshim|basmati(?:reis)?|jasminreis|risottoreis|sushireis|vollkornreis|naturreis|langkornreis|wildreis|reis|linsen|kichererbsen|trockenbohnen|couscous|bulgur|quinoa|polenta|grieß|haferflocken|porridge|müsli|cornflakes|granola|weizenmehl|dinkelmehl|roggenmehl|kartoffelmehl|mandelmehl|kokosmehl|mehl|speisestärke|maisstärke|paniermehl|panko|puderzucker|zucker|backpulver|natron|trockenhefe|vanillezucker|kakao(?:pulver)?|kaffee(?:bohnen|pulver)?|espresso|kräutertee|grüntee|schwarztee|matcha|tee|nüsse|mandeln|cashews|walnüsse|erdnüsse|sonnenblumenkerne|kürbiskerne|kerne|sesam|chiasamen|leinsamen|kartoffelchips|chips|cracker|knäckebrot|zwieback|grissini|croutons|reiswaffeln|schokolade|kartoffelpüree|kartoffelbrei|backmischung|puddingpulver|tütensuppe|dashi(?:[\s-]?kombu)?|kombu|konbu|wakame|noriblätter|nori(?:-\s*blätter)?|algenblätter|katsuobushi|bonitoflocken|trockenpilze|shiitake\s+getrocknet)\b/i;
 
 const PERISHABLE_WET_OR_FRESH_RE =
   /(?:^|[\s(/\-])(?:frisch(?:e[rsn]?)?|kühlregal|gekühlt|spätzle|schupfnudeln|tortellini|tortelloni|ravioli|maultaschen|gnocchi|milchreis\s*(?:becher|frisch|fertig|sahne|apfel|zimt)|joghurt|pudding|becher|fertiggericht|dose|dosen|konserve|kokosmilch|passata|dosentomaten|tomatenmark\s*\(?\s*dose|in\s+sauce|in\s+soße|zubereitet|gekocht)\b/i;
