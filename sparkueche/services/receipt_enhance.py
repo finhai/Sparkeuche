@@ -150,18 +150,42 @@ def is_blue_thermal_paper(img: Any) -> bool:
     return (b_minus_r_sum / samples) >= 6.0 and (b_sum / samples) >= 95.0
 
 
+def is_already_high_contrast_monochrome(img: Any) -> bool:
+    """Erkennt bereits binarisierte/monochrome Kassenbons, um Doppel-Schärfung und Halos zu vermeiden."""
+    thumb = img.convert("RGB")
+    thumb.thumbnail((120, 120))
+    pixels = thumb.getdata()
+    total = 0
+    near_gray = 0
+    extreme_bw = 0
+    for r, g, b in pixels:
+        total += 1
+        if max(abs(r - g), abs(g - b), abs(r - b)) <= 8:
+            near_gray += 1
+        lum = (r + g + b) / 3.0
+        if lum >= 232 or lum <= 55:
+            extreme_bw += 1
+    thumb.close()
+    if total < 25:
+        return False
+    return (near_gray / total) >= 0.94 and (extreme_bw / total) >= 0.72
+
+
 def enhance_receipt_image(img: Any) -> Any:
     """Normalisiert Blaupapier-Stich, Schatten und schwach kontrastierte Thermodruck-Schrift."""
     from PIL import Image, ImageChops, ImageFilter, ImageMath, ImageOps
 
     rgb = img.convert("RGB")
+    if is_already_high_contrast_monochrome(rgb):
+        return ImageOps.autocontrast(rgb.convert("L"), cutoff=0.5).convert("RGB")
+
     blue_paper = is_blue_thermal_paper(rgb)
     # Rot/Grün stärker gewichten, um blauen Hintergrund von Blue4est-Papier anzuheben
     weights = (0.56, 0.34, 0.10, 0.0) if blue_paper else (0.42, 0.43, 0.15, 0.0)
     gray = rgb.convert("L", weights)
 
     w, h = gray.size
-    radius = max(12, min(36, int(min(w, h) * 0.028)))
+    radius = max(12, min(32, int(min(w, h) * 0.028)))
     bg_blur = gray.filter(ImageFilter.BoxBlur(radius))
     floor_img = Image.new("L", gray.size, 44)
     bg_safe = ImageChops.lighter(bg_blur, floor_img)
@@ -176,11 +200,11 @@ def enhance_receipt_image(img: Any) -> Any:
         flat = ImageOps.autocontrast(gray, cutoff=1)
 
     contrasted = flat.point(_GAMMA_LUT)
-    sharpened = contrasted.filter(ImageFilter.UnsharpMask(radius=1.2, percent=140, threshold=4))
+    sharpened = contrasted.filter(ImageFilter.UnsharpMask(radius=1.2, percent=130, threshold=4))
     return sharpened.convert("RGB")
 
 
-def split_tall_receipt(img: Any, *, aspect_threshold: float = 2.2, min_height: int = 1500, max_strips: int = 3) -> list[Any]:
+def split_tall_receipt(img: Any, *, aspect_threshold: float = 2.2, min_height: int = 1400, max_strips: int = 3) -> list[Any]:
     """Teilt extrem hohe, schmale Bon-Streifen in überlappende Teilbilder, damit kleine Zahlen nicht verloren gehen."""
     w, h = img.size
     if w <= 0 or h < min_height or (h / w) < aspect_threshold:
@@ -197,14 +221,30 @@ def split_tall_receipt(img: Any, *, aspect_threshold: float = 2.2, min_height: i
     return strips or [img]
 
 
+def _fit_strip_dimensions(w: int, h: int, *, max_side: int, max_pixels: int = 2_600_000) -> tuple[int, int]:
+    """Berechnet speicherschonende Zielmaße für Kassenbon-Streifen bei scharfer Textbreite."""
+    if w <= 0 or h <= 0:
+        return max(1, w), max(1, h)
+    scale = 1.0
+    longest = max(w, h)
+    if longest > max_side:
+        scale = min(scale, max_side / float(longest))
+    elif w < 920 and h < 1600:
+        scale = min(1.5, 1080.0 / float(w))
+    scaled_pixels = (w * scale) * (h * scale)
+    if scaled_pixels > max_pixels:
+        scale *= (max_pixels / scaled_pixels) ** 0.5
+    return max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+
+
 def prepare_receipt_images(
     images: list[bytes],
     *,
-    max_side: int = 2400,
-    quality: int = 90,
-    max_total_frames: int = 6,
+    max_side: int = 1800,
+    quality: int = 88,
+    max_total_frames: int = 4,
 ) -> list[bytes]:
-    """Bereitet Kassenbon-Fotos hochauflösend und kontrastverstärkt (inkl. Streifen-Tiling) für das Vision-Modell vor."""
+    """Bereitet Kassenbon-Fotos lesbar, speicherschonend und kontrastverstärkt (inkl. Streifen-Tiling) vor."""
     try:
         import pillow_heif
 
@@ -218,27 +258,30 @@ def prepare_receipt_images(
 
     prepared: list[bytes] = []
     for raw in images:
+        if len(prepared) >= max_total_frames:
+            break
         try:
             with Image.open(io.BytesIO(raw)) as img:
                 upright = ImageOps.exif_transpose(img).convert("RGB")
                 strips = split_tall_receipt(upright)
                 for strip in strips:
                     if len(prepared) >= max_total_frames:
+                        if strip is not upright:
+                            strip.close()
                         break
                     sw, sh = strip.size
-                    longest = max(sw, sh, 1)
-                    if longest > max_side:
-                        strip.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
-                    elif sw < 920 and sh < 1600:
-                        scale = min(1.6, 1100.0 / max(1, sw))
-                        strip = strip.resize(
-                            (max(1, int(round(sw * scale))), max(1, int(round(sh * scale)))),
-                            Image.Resampling.LANCZOS,
-                        )
-                    enhanced = enhance_receipt_image(strip)
+                    tw, th = _fit_strip_dimensions(sw, sh, max_side=max_side)
+                    resized = strip if (tw == sw and th == sh) else strip.resize((tw, th), Image.Resampling.LANCZOS)
+                    enhanced = enhance_receipt_image(resized)
                     buf = io.BytesIO()
                     enhanced.save(buf, format="JPEG", quality=quality, optimize=True)
                     prepared.append(buf.getvalue())
+                    enhanced.close()
+                    if resized is not strip:
+                        resized.close()
+                    if strip is not upright:
+                        strip.close()
+                upright.close()
         except Exception:
             if len(prepared) < max_total_frames:
                 prepared.append(raw)

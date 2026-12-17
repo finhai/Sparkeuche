@@ -1,4 +1,4 @@
-import { normalizeAndRotateImageFile } from './imageOrientation';
+import { normalizeAndRotateImageFile, RECEIPT_MAX_SIDE } from './imageOrientation';
 import { parseGermanReceiptText, type ParsedReceiptResult } from './receiptParser';
 import type { QuarterTurn } from './types';
 
@@ -8,11 +8,24 @@ export interface ReceiptOcrProgress {
   message: string;
 }
 
+const MAX_OCR_API_IMAGES = 4;
+const MAX_OCR_API_PAYLOAD_CHARS = 8_500_000;
+
+export function isOcrPayloadWithinLimit(dataUrls: string[], maxChars = MAX_OCR_API_PAYLOAD_CHARS): boolean {
+  if (dataUrls.length === 0 || dataUrls.length > MAX_OCR_API_IMAGES) return false;
+  let total = 0;
+  for (const url of dataUrls) {
+    total += url.length;
+    if (total > maxChars) return false;
+  }
+  return true;
+}
+
 /**
  * Merges raw OCR lines from overlapping multi-photo receipt strips
  * while avoiding duplicate adjacent lines from top/bottom overlap zones.
  */
-function mergeMultiPhotoOcrTexts(pages: string[]): string {
+export function mergeMultiPhotoOcrTexts(pages: string[]): string {
   if (pages.length <= 1) return pages[0] || '';
   const merged: string[] = [];
   for (const page of pages) {
@@ -55,35 +68,44 @@ async function runTesseractOnPreparedFiles(
   opts?.onProgress?.({
     stage: 'ocr',
     progressPct: 30,
-    message: 'Starte lokale Texterkennung (kein LLM) …',
+    message: 'Lese Kassenbon-Text …',
   });
 
-  const { createWorker, PSM } = await import('tesseract.js');
-  const worker = await createWorker('deu', 1, {
-    logger: (m: { status?: string; progress?: number }) => {
-      if (m.status === 'recognizing text' && typeof m.progress === 'number') {
-        opts?.onProgress?.({
-          stage: 'ocr',
-          progressPct: Math.min(88, Math.round(35 + m.progress * 53)),
-          message: `Lese Kassenbon-Zeilen (${Math.round(m.progress * 100)} %) …`,
-        });
-      }
-    },
-  });
-
+  let worker: Awaited<ReturnType<typeof import('tesseract.js')['createWorker']>> | null = null;
   const pageTexts: string[] = [];
   try {
+    const { createWorker, PSM } = await import('tesseract.js');
+    worker = await createWorker('deu', 1, {
+      logger: (m: { status?: string; progress?: number }) => {
+        if (m.status === 'recognizing text' && typeof m.progress === 'number') {
+          opts?.onProgress?.({
+            stage: 'ocr',
+            progressPct: Math.min(88, Math.round(35 + m.progress * 53)),
+            message: `Lese Kassenbon-Zeilen (${Math.round(m.progress * 100)} %) …`,
+          });
+        }
+      },
+    });
     await worker.setParameters({
       tessedit_pageseg_mode: PSM.SINGLE_COLUMN,
       preserve_interword_spaces: '1',
     });
-    for (let i = 0; i < preparedFiles.length; i += 1) {
+    for (let i = 0; i < Math.min(preparedFiles.length, MAX_OCR_API_IMAGES); i += 1) {
       const result = await worker.recognize(preparedFiles[i]);
       const txt = (result?.data?.text || '').trim();
       if (txt) pageTexts.push(txt);
     }
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : '';
+    throw new Error(
+      detail && /network|fetch|worker|script|load/i.test(detail)
+        ? 'Texterkennung im Browser konnte nicht geladen werden. Bitte als digitalen eBon (Text) einfügen oder Foto erneut versuchen.'
+        : 'Kassenbon-Texterkennung fehlgeschlagen. Bitte prüfen oder als digitalen eBon einfügen.'
+    );
   } finally {
-    await worker.terminate().catch(() => {});
+    if (worker) {
+      await worker.terminate().catch(() => {});
+    }
   }
 
   opts?.onProgress?.({
@@ -102,7 +124,7 @@ async function runTesseractOnPreparedFiles(
 }
 
 /**
- * Runs real non-LLM OCR locally inside the browser via Tesseract.js (deu)
+ * Runs receipt OCR locally inside the browser via Tesseract.js (deu)
  * on Blue4est-enhanced receipt images, then parses lines deterministically.
  */
 export async function recognizeReceiptImagesInBrowser(
@@ -110,6 +132,7 @@ export async function recognizeReceiptImagesInBrowser(
   opts?: {
     hintStore?: string;
     rotation?: QuarterTurn;
+    skipEnhance?: boolean;
     onProgress?: (p: ReceiptOcrProgress) => void;
   }
 ): Promise<{ parsed: ParsedReceiptResult; rawText: string; detectedBluePaper: boolean }> {
@@ -117,27 +140,30 @@ export async function recognizeReceiptImagesInBrowser(
     throw new Error('Keine Bon-Bilder übergeben.');
   }
 
-  opts?.onProgress?.({
-    stage: 'preparing',
-    progressPct: 12,
-    message: 'Bereite Blue4est-/Kontrast-Vorverarbeitung vor …',
-  });
-
   const enhancedFiles: File[] = [];
   let detectedBluePaper = false;
-  for (const rawFile of files) {
-    const enhanced = await normalizeAndRotateImageFile(
-      rawFile,
-      opts?.rotation ?? 0,
-      2400,
-      0.92,
-      true
-    );
-    enhancedFiles.push(enhanced.file);
-    if (enhanced.detectedBluePaper) {
-      detectedBluePaper = true;
+  if (opts?.skipEnhance) {
+    enhancedFiles.push(...files.slice(0, MAX_OCR_API_IMAGES));
+  } else {
+    opts?.onProgress?.({
+      stage: 'preparing',
+      progressPct: 12,
+      message: 'Bereite Kassenbon-Kontrast vor …',
+    });
+    for (const rawFile of files.slice(0, MAX_OCR_API_IMAGES)) {
+      const enhanced = await normalizeAndRotateImageFile(
+        rawFile,
+        opts?.rotation ?? 0,
+        RECEIPT_MAX_SIDE,
+        0.89,
+        true
+      );
+      enhancedFiles.push(enhanced.file);
+      if (enhanced.detectedBluePaper) {
+        detectedBluePaper = true;
+      }
+      URL.revokeObjectURL(enhanced.previewUrl);
     }
-    URL.revokeObjectURL(enhanced.previewUrl);
   }
 
   const { parsed, rawText } = await runTesseractOnPreparedFiles(enhancedFiles, opts);
@@ -145,15 +171,15 @@ export async function recognizeReceiptImagesInBrowser(
 }
 
 /**
- * Tries optional server-side non-LLM OCR endpoint (/api/receipts/ocr) first
- * (for configured PaddleOCR / RapidOCR / Mindee / Azure Receipt API), falling back
- * automatically to in-browser Tesseract.js OCR + deterministic German parser.
+ * Tries optional server-side OCR endpoint (/api/receipts/ocr) first,
+ * falling back automatically to in-browser Tesseract.js OCR + deterministic German parser.
  */
 export async function recognizeReceiptSmart(
   files: File[],
   opts?: {
     hintStore?: string;
     rotation?: QuarterTurn;
+    alreadyEnhancedFlags?: boolean[];
     onProgress?: (p: ReceiptOcrProgress) => void;
   }
 ): Promise<{ parsed: ParsedReceiptResult; rawText: string; detectedBluePaper: boolean; previewDataUrl?: string }> {
@@ -161,20 +187,30 @@ export async function recognizeReceiptSmart(
     throw new Error('Keine Bon-Bilder übergeben.');
   }
 
-  opts?.onProgress?.({
-    stage: 'preparing',
-    progressPct: 12,
-    message: 'Optimiere Kontrast (inkl. Blue4est-Erkennung) …',
-  });
+  const boundedFiles = files.slice(0, MAX_OCR_API_IMAGES);
+  const allAlreadyPrepared = boundedFiles.every((_, idx) => Boolean(opts?.alreadyEnhancedFlags?.[idx]));
+
+  if (!allAlreadyPrepared) {
+    opts?.onProgress?.({
+      stage: 'preparing',
+      progressPct: 12,
+      message: 'Optimiere Kontrast (inkl. Blue4est-Erkennung) …',
+    });
+  }
 
   const enhancedFiles: File[] = [];
   let detectedBluePaper = false;
-  for (const rawFile of files) {
+  for (let idx = 0; idx < boundedFiles.length; idx += 1) {
+    const rawFile = boundedFiles[idx];
+    if (opts?.alreadyEnhancedFlags?.[idx]) {
+      enhancedFiles.push(rawFile);
+      continue;
+    }
     const enhanced = await normalizeAndRotateImageFile(
       rawFile,
       opts?.rotation ?? 0,
-      2400,
-      0.92,
+      RECEIPT_MAX_SIDE,
+      0.89,
       true
     );
     enhancedFiles.push(enhanced.file);
@@ -186,38 +222,40 @@ export async function recognizeReceiptSmart(
 
   const dataUrls = await Promise.all(enhancedFiles.map((f) => fileToDataUrl(f)));
 
-  try {
-    const res = await fetch('/api/receipts/ocr', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'SparKueche',
-      },
-      body: JSON.stringify({
-        images: enhancedFiles.map((f, idx) => ({
-          name: f.name,
-          dataUrl: dataUrls[idx],
-        })),
-        store: opts?.hintStore || '',
-      }),
-    });
-    if (res.ok) {
-      const payload = (await res.json()) as {
-        handled?: boolean;
-        parsed?: ParsedReceiptResult;
-        rawText?: string;
-      };
-      if (payload.handled && payload.parsed) {
-        return {
-          parsed: payload.parsed,
-          rawText: payload.rawText || '',
-          detectedBluePaper,
-          previewDataUrl: dataUrls[0],
+  if (isOcrPayloadWithinLimit(dataUrls)) {
+    try {
+      const res = await fetch('/api/receipts/ocr', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SparKueche',
+        },
+        body: JSON.stringify({
+          images: enhancedFiles.map((f, idx) => ({
+            name: f.name,
+            dataUrl: dataUrls[idx],
+          })),
+          store: opts?.hintStore || '',
+        }),
+      });
+      if (res.ok) {
+        const payload = (await res.json()) as {
+          handled?: boolean;
+          parsed?: ParsedReceiptResult;
+          rawText?: string;
         };
+        if (payload.handled && payload.parsed) {
+          return {
+            parsed: payload.parsed,
+            rawText: payload.rawText || '',
+            detectedBluePaper,
+            previewDataUrl: dataUrls[0],
+          };
+        }
       }
+    } catch {
+      // Fall back to in-browser deterministic Tesseract OCR
     }
-  } catch {
-    // Fall back to in-browser deterministic Tesseract OCR
   }
 
   const { parsed, rawText } = await runTesseractOnPreparedFiles(enhancedFiles, opts);

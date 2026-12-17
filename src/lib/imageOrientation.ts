@@ -57,18 +57,39 @@ export function getRotatedVideoClass(rotation: QuarterTurn): string {
   return '';
 }
 
+export const RECEIPT_MAX_SIDE = 1800;
+export const RECEIPT_MAX_PIXELS = 2_600_000;
+
+export function computeBoundedCanvasSize(
+  srcWidth: number,
+  srcHeight: number,
+  maxSide: number,
+  maxPixels = RECEIPT_MAX_PIXELS
+): { width: number; height: number } {
+  const safeW = Math.max(1, srcWidth);
+  const safeH = Math.max(1, srcHeight);
+  const longest = Math.max(safeW, safeH);
+  let scale = longest > maxSide ? maxSide / longest : 1;
+  const scaledPixels = safeW * scale * (safeH * scale);
+  if (maxPixels > 0 && scaledPixels > maxPixels) {
+    scale *= Math.sqrt(maxPixels / scaledPixels);
+  }
+  return {
+    width: Math.max(1, Math.round(safeW * scale)),
+    height: Math.max(1, Math.round(safeH * scale)),
+  };
+}
+
 function drawRotatedToCanvas(
   source: CanvasImageSource,
   srcWidth: number,
   srcHeight: number,
   rotation: QuarterTurn,
-  maxSide: number
+  maxSide: number,
+  maxPixels = RECEIPT_MAX_PIXELS
 ): HTMLCanvasElement {
   const deg = normalizeQuarterTurn(rotation);
-  const longest = Math.max(srcWidth, srcHeight, 1);
-  const scale = longest > maxSide ? maxSide / longest : 1;
-  const drawW = Math.max(1, Math.round(srcWidth * scale));
-  const drawH = Math.max(1, Math.round(srcHeight * scale));
+  const { width: drawW, height: drawH } = computeBoundedCanvasSize(srcWidth, srcHeight, maxSide, maxPixels);
   const swap = deg === 90 || deg === 270;
 
   const canvas = document.createElement('canvas');
@@ -84,6 +105,11 @@ function drawRotatedToCanvas(
   ctx.drawImage(source, -drawW / 2, -drawH / 2, drawW, drawH);
   ctx.restore();
   return canvas;
+}
+
+function releaseCanvas(canvas: HTMLCanvasElement): void {
+  canvas.width = 0;
+  canvas.height = 0;
 }
 
 function canvasToJpegBlob(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {
@@ -117,6 +143,12 @@ export interface ReceiptEnhancementResult extends NormalizedCapture {
   detectedBluePaper: boolean;
 }
 
+export interface CapturePairResult {
+  raw: NormalizedCapture;
+  active: ReceiptEnhancementResult;
+  enhanced: boolean;
+}
+
 function detectBluePaperCast(data: Uint8ClampedArray, width: number, height: number): boolean {
   const step = Math.max(2, Math.floor(Math.min(width, height) / 140));
   let samples = 0;
@@ -140,6 +172,31 @@ function detectBluePaperCast(data: Uint8ClampedArray, width: number, height: num
   return sumBMinusR / samples >= 6 && sumB / samples >= 95;
 }
 
+function isAlreadyMonochromeReceipt(data: Uint8ClampedArray, width: number, height: number): boolean {
+  const step = Math.max(2, Math.floor(Math.min(width, height) / 120));
+  let total = 0;
+  let nearGray = 0;
+  let extremeBw = 0;
+  for (let y = 0; y < height; y += step) {
+    for (let x = 0; x < width; x += step) {
+      const idx = (y * width + x) * 4;
+      const r = data[idx];
+      const g = data[idx + 1];
+      const b = data[idx + 2];
+      total += 1;
+      if (Math.max(Math.abs(r - g), Math.abs(g - b), Math.abs(r - b)) <= 8) {
+        nearGray += 1;
+      }
+      const lum = (r + g + b) / 3;
+      if (lum >= 232 || lum <= 55) {
+        extremeBw += 1;
+      }
+    }
+  }
+  if (total < 25) return false;
+  return nearGray / total >= 0.94 && extremeBw / total >= 0.72;
+}
+
 /**
  * Enhances low-contrast thermal receipts — especially EDEKA/Netto Blue4est®
  * writable blue-grey eco-thermal paper — using pure Canvas 2D:
@@ -158,6 +215,11 @@ export function enhanceReceiptCanvas(canvas: HTMLCanvasElement): { detectedBlueP
   const imgData = ctx.getImageData(0, 0, w, h);
   const data = imgData.data;
   const n = w * h;
+
+  if (isAlreadyMonochromeReceipt(data, w, h)) {
+    return { detectedBluePaper: false };
+  }
+
   const detectedBluePaper = detectBluePaperCast(data, w, h);
 
   const rw = detectedBluePaper ? 0.56 : 0.42;
@@ -166,8 +228,8 @@ export function enhanceReceiptCanvas(canvas: HTMLCanvasElement): { detectedBlueP
 
   const lum = new Uint8Array(n);
   const stride = w + 1;
-  // Float64 avoids overflow at any dimension while keeping fast cumulative sums
-  const sat = new Float64Array(stride * (h + 1));
+  // Uint32 supports up to ~16.8M pixels at value 255 without overflow (half the RAM of Float64Array)
+  const sat = new Uint32Array(stride * (h + 1));
 
   for (let y = 0; y < h; y++) {
     let rowSum = 0;
@@ -179,11 +241,11 @@ export function enhanceReceiptCanvas(canvas: HTMLCanvasElement): { detectedBlueP
       const v = Math.min(255, Math.max(0, Math.round(rw * data[p] + gw * data[p + 1] + bw * data[p + 2])));
       lum[rowOff + x] = v;
       rowSum += v;
-      sat[satRow + x + 1] = satPrev > 0 || y > 0 ? sat[satPrev + x + 1] + rowSum : rowSum;
+      sat[satRow + x + 1] = sat[satPrev + x + 1] + rowSum;
     }
   }
 
-  const radius = Math.max(12, Math.min(34, Math.round(Math.min(w, h) * 0.028)));
+  const radius = Math.max(12, Math.min(32, Math.round(Math.min(w, h) * 0.028)));
   const flat = new Uint8Array(n);
 
   for (let y = 0; y < h; y++) {
@@ -229,7 +291,7 @@ export function enhanceReceiptCanvas(canvas: HTMLCanvasElement): { detectedBlueP
           flat[yDn * w + x] +
           flat[yDn * w + xR]) /
         9;
-      let sharp = Math.round(center + 0.42 * (center - blur));
+      let sharp = Math.round(center + 0.38 * (center - blur));
       if (sharp > 236) sharp = 255;
       if (sharp < 0) sharp = 0;
       const p = (rowOff + x) * 4;
@@ -244,6 +306,177 @@ export function enhanceReceiptCanvas(canvas: HTMLCanvasElement): { detectedBlueP
   return { detectedBluePaper };
 }
 
+async function buildCapturePairFromCanvas(
+  canvas: HTMLCanvasElement,
+  fileName: string,
+  opts: {
+    enhanceReceipt: boolean;
+    rawQuality: number;
+    enhancedQuality: number;
+  }
+): Promise<CapturePairResult> {
+  const width = canvas.width;
+  const height = canvas.height;
+  try {
+    const rawBlob = await canvasToJpegBlob(canvas, opts.rawQuality);
+    const rawFile = new File([rawBlob], fileName, { type: 'image/jpeg' });
+    const rawPreviewUrl = URL.createObjectURL(rawBlob);
+    const rawCapture: NormalizedCapture = {
+      file: rawFile,
+      previewUrl: rawPreviewUrl,
+      width,
+      height,
+      bakedRotation: true,
+    };
+
+    if (!opts.enhanceReceipt) {
+      return {
+        raw: rawCapture,
+        active: { ...rawCapture, detectedBluePaper: false },
+        enhanced: false,
+      };
+    }
+
+    const { detectedBluePaper } = enhanceReceiptCanvas(canvas);
+    const enhBlob = await canvasToJpegBlob(canvas, opts.enhancedQuality);
+    const enhFile = new File([enhBlob], fileName, { type: 'image/jpeg' });
+    const enhPreviewUrl = URL.createObjectURL(enhBlob);
+    return {
+      raw: rawCapture,
+      active: {
+        file: enhFile,
+        previewUrl: enhPreviewUrl,
+        width,
+        height,
+        bakedRotation: true,
+        detectedBluePaper,
+      },
+      enhanced: true,
+    };
+  } finally {
+    releaseCanvas(canvas);
+  }
+}
+
+/**
+ * Captures a live `<video>` frame once, returning both the clean upright raw JPEG
+ * and (optionally) a single-pass enhanced JPEG without decoding the image twice.
+ */
+export async function captureShotPairFromVideo(
+  video: HTMLVideoElement,
+  rotation: QuarterTurn = 0,
+  opts?: {
+    maxSide?: number;
+    enhanceReceipt?: boolean;
+  }
+): Promise<CapturePairResult> {
+  const srcW = video.videoWidth;
+  const srcH = video.videoHeight;
+  if (!srcW || !srcH) {
+    throw new Error('Kamerabild ist noch nicht bereit. Bitte kurz warten.');
+  }
+  const enhanceReceipt = Boolean(opts?.enhanceReceipt);
+  const maxSide = opts?.maxSide ?? RECEIPT_MAX_SIDE;
+  const canvas = drawRotatedToCanvas(video, srcW, srcH, rotation, maxSide, RECEIPT_MAX_PIXELS);
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const fileName = `${enhanceReceipt ? 'bon' : 'aufnahme'}-${stamp}.jpg`;
+  return buildCapturePairFromCanvas(canvas, fileName, {
+    enhanceReceipt,
+    rawQuality: 0.88,
+    enhancedQuality: 0.89,
+  });
+}
+
+/**
+ * Normalizes and optionally enhances an uploaded image file in ONE decode + ONE canvas
+ * allocation, returning both `raw` (upright color/grayscale) and `active` (enhanced if desired).
+ */
+export async function prepareShotPairFromFile(
+  file: File,
+  rotation: QuarterTurn = 0,
+  opts?: {
+    maxSide?: number;
+    enhanceReceipt?: boolean;
+    autoDetectReceipt?: (w: number, h: number) => boolean;
+  }
+): Promise<CapturePairResult> {
+  const deg = normalizeQuarterTurn(rotation);
+  const targetMaxSide = opts?.maxSide ?? RECEIPT_MAX_SIDE;
+  const fileName = toJpegFileName(file.name);
+
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      try {
+        const swap = deg === 90 || deg === 270;
+        const uprightW = swap ? bitmap.height : bitmap.width;
+        const uprightH = swap ? bitmap.width : bitmap.height;
+        const shouldEnhance = Boolean(
+          opts?.enhanceReceipt || opts?.autoDetectReceipt?.(uprightW, uprightH)
+        );
+        const canvas = drawRotatedToCanvas(
+          bitmap,
+          bitmap.width,
+          bitmap.height,
+          deg,
+          shouldEnhance ? Math.max(targetMaxSide, RECEIPT_MAX_SIDE) : targetMaxSide,
+          RECEIPT_MAX_PIXELS
+        );
+        return await buildCapturePairFromCanvas(canvas, fileName, {
+          enhanceReceipt: shouldEnhance,
+          rawQuality: 0.88,
+          enhancedQuality: 0.89,
+        });
+      } finally {
+        bitmap.close();
+      }
+    } catch {
+      // Fall through to HTMLImageElement decoder below
+    }
+  }
+
+  const rawUrl = URL.createObjectURL(file);
+  try {
+    const img = await loadImageElement(rawUrl);
+    const srcW = img.naturalWidth || img.width;
+    const srcH = img.naturalHeight || img.height;
+    const swap = deg === 90 || deg === 270;
+    const uprightW = swap ? srcH : srcW;
+    const uprightH = swap ? srcW : srcH;
+    const shouldEnhance = Boolean(
+      opts?.enhanceReceipt || opts?.autoDetectReceipt?.(uprightW, uprightH)
+    );
+    const canvas = drawRotatedToCanvas(
+      img,
+      srcW,
+      srcH,
+      deg,
+      shouldEnhance ? Math.max(targetMaxSide, RECEIPT_MAX_SIDE) : targetMaxSide,
+      RECEIPT_MAX_PIXELS
+    );
+    URL.revokeObjectURL(rawUrl);
+    return await buildCapturePairFromCanvas(canvas, fileName, {
+      enhanceReceipt: shouldEnhance,
+      rawQuality: 0.88,
+      enhancedQuality: 0.89,
+    });
+  } catch {
+    const fallback: ReceiptEnhancementResult = {
+      file,
+      previewUrl: rawUrl,
+      width: 0,
+      height: 0,
+      bakedRotation: false,
+      detectedBluePaper: false,
+    };
+    return {
+      raw: fallback,
+      active: fallback,
+      enhanced: false,
+    };
+  }
+}
+
 /**
  * Captures the current live `<video>` frame with any quarter-turn rotation baked
  * upright into pixel data so both preview thumbnails and server OCR are upright.
@@ -251,7 +484,7 @@ export function enhanceReceiptCanvas(canvas: HTMLCanvasElement): { detectedBlueP
 export async function captureUprightVideoFrame(
   video: HTMLVideoElement,
   rotation: QuarterTurn = 0,
-  maxSide = 1800,
+  maxSide = RECEIPT_MAX_SIDE,
   quality = 0.89,
   enhanceReceipt = false
 ): Promise<ReceiptEnhancementResult> {
@@ -260,24 +493,26 @@ export async function captureUprightVideoFrame(
   if (!srcW || !srcH) {
     throw new Error('Kamerabild ist noch nicht bereit. Bitte kurz warten.');
   }
-  const effectiveMax = enhanceReceipt ? Math.max(maxSide, 2400) : maxSide;
-  const effectiveQuality = enhanceReceipt ? Math.max(quality, 0.91) : quality;
-  const canvas = drawRotatedToCanvas(video, srcW, srcH, rotation, effectiveMax);
-  const { detectedBluePaper } = enhanceReceipt ? enhanceReceiptCanvas(canvas) : { detectedBluePaper: false };
-  const blob = await canvasToJpegBlob(canvas, effectiveQuality);
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  const file = new File([blob], `${enhanceReceipt ? 'bon' : 'aufnahme'}-${stamp}.jpg`, {
-    type: 'image/jpeg',
-  });
-  const previewUrl = URL.createObjectURL(blob);
-  return {
-    file,
-    previewUrl,
-    width: canvas.width,
-    height: canvas.height,
-    bakedRotation: true,
-    detectedBluePaper,
-  };
+  const canvas = drawRotatedToCanvas(video, srcW, srcH, rotation, maxSide, RECEIPT_MAX_PIXELS);
+  try {
+    const { detectedBluePaper } = enhanceReceipt ? enhanceReceiptCanvas(canvas) : { detectedBluePaper: false };
+    const blob = await canvasToJpegBlob(canvas, quality);
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const file = new File([blob], `${enhanceReceipt ? 'bon' : 'aufnahme'}-${stamp}.jpg`, {
+      type: 'image/jpeg',
+    });
+    const previewUrl = URL.createObjectURL(blob);
+    return {
+      file,
+      previewUrl,
+      width: canvas.width,
+      height: canvas.height,
+      bakedRotation: true,
+      detectedBluePaper,
+    };
+  } finally {
+    releaseCanvas(canvas);
+  }
 }
 
 /**
@@ -302,19 +537,22 @@ export function snapshotVideoToCanvas(
 export async function normalizeAndRotateImageFile(
   file: File,
   rotation: QuarterTurn = 0,
-  maxSide = 1800,
+  maxSide = RECEIPT_MAX_SIDE,
   quality = 0.88,
   enhanceReceipt = false
 ): Promise<ReceiptEnhancementResult> {
   const deg = normalizeQuarterTurn(rotation);
-  const effectiveMax = enhanceReceipt ? Math.max(maxSide, 2400) : maxSide;
-  const effectiveQuality = enhanceReceipt ? Math.max(quality, 0.91) : quality;
+  const effectiveMax = maxSide;
+  const effectiveQuality = quality;
 
   if (typeof createImageBitmap === 'function') {
     try {
       const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      const canvas = drawRotatedToCanvas(bitmap, bitmap.width, bitmap.height, deg, effectiveMax, RECEIPT_MAX_PIXELS);
+      bitmap.close();
       try {
-        const canvas = drawRotatedToCanvas(bitmap, bitmap.width, bitmap.height, deg, effectiveMax);
+        const w = canvas.width;
+        const h = canvas.height;
         const { detectedBluePaper } = enhanceReceipt
           ? enhanceReceiptCanvas(canvas)
           : { detectedBluePaper: false };
@@ -323,13 +561,13 @@ export async function normalizeAndRotateImageFile(
         return {
           file: normalizedFile,
           previewUrl: URL.createObjectURL(blob),
-          width: canvas.width,
-          height: canvas.height,
+          width: w,
+          height: h,
           bakedRotation: true,
           detectedBluePaper,
         };
       } finally {
-        bitmap.close();
+        releaseCanvas(canvas);
       }
     } catch {
       // Fall through to HTMLImageElement decoder below
@@ -344,20 +582,27 @@ export async function normalizeAndRotateImageFile(
       img.naturalWidth || img.width,
       img.naturalHeight || img.height,
       deg,
-      effectiveMax
+      effectiveMax,
+      RECEIPT_MAX_PIXELS
     );
-    const { detectedBluePaper } = enhanceReceipt ? enhanceReceiptCanvas(canvas) : { detectedBluePaper: false };
-    const blob = await canvasToJpegBlob(canvas, effectiveQuality);
     URL.revokeObjectURL(rawUrl);
-    const normalizedFile = new File([blob], toJpegFileName(file.name), { type: 'image/jpeg' });
-    return {
-      file: normalizedFile,
-      previewUrl: URL.createObjectURL(blob),
-      width: canvas.width,
-      height: canvas.height,
-      bakedRotation: true,
-      detectedBluePaper,
-    };
+    try {
+      const w = canvas.width;
+      const h = canvas.height;
+      const { detectedBluePaper } = enhanceReceipt ? enhanceReceiptCanvas(canvas) : { detectedBluePaper: false };
+      const blob = await canvasToJpegBlob(canvas, effectiveQuality);
+      const normalizedFile = new File([blob], toJpegFileName(file.name), { type: 'image/jpeg' });
+      return {
+        file: normalizedFile,
+        previewUrl: URL.createObjectURL(blob),
+        width: w,
+        height: h,
+        bakedRotation: true,
+        detectedBluePaper,
+      };
+    } finally {
+      releaseCanvas(canvas);
+    }
   } catch {
     return {
       file,

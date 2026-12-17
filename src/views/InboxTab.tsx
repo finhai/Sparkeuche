@@ -266,10 +266,10 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
             </div>
             <div>
               <h2 className="text-sm font-semibold text-[#F5EFF3]">
-                Digitalen eBon oder Text einfügen (ohne KI)
+                Digitalen eBon oder Text einfügen
               </h2>
               <p className="text-xs text-[#A896A3]">
-                Text aus Edeka-App, REWE eBon, Lidl Plus oder einer .txt-Datei regelbasiert zerlegen.
+                Text aus Edeka-App, REWE eBon, Lidl Plus oder einer .txt-Datei direkt übernehmen.
               </p>
             </div>
           </div>
@@ -292,18 +292,18 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
               try {
                 if (onUploadReceiptText) {
                   await onUploadReceiptText(raw, ebonStore);
-                  setFeedback('Digitaler eBon ohne LLM ausgelesen und in die Inbox gelegt.');
+                  setFeedback('Digitaler eBon ausgelesen und in die Inbox gelegt.');
                 } else {
                   const parsed = parseGermanReceiptText(raw, {
                     hintStore: ebonStore,
                     engine: 'deterministic_text',
                   });
                   const staged = buildStagedEntryFromParsedReceipt(parsed, todayIso);
-                  onStageScan?.(staged, 'Digitaler eBon (0 % KI)');
+                  onStageScan?.(staged, 'Digitaler eBon');
                   setFeedback(
                     `eBon (${staged.sourceLabel}): ${staged.items.length} Artikel (${formatEur(
                       staged.cookingTotalEur + staged.snacksTotalEur + staged.otherFoodTotalEur
-                    )}) ohne KI erkannt.`
+                    )}) erkannt.`
                   );
                 }
                 setEbonText('');
@@ -360,7 +360,7 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
                 disabled={ebonImporting || ebonText.trim().length < 4}
                 className="h-9 px-4 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-45 text-xs font-semibold text-[#F5EFF3]"
               >
-                {ebonImporting ? 'Lese aus …' : 'Ohne KI auslesen & prüfen'}
+                {ebonImporting ? 'Lese aus …' : 'Auslesen & prüfen'}
               </button>
             </div>
           </form>

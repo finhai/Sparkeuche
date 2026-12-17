@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { computeBoundedCanvasSize, RECEIPT_MAX_PIXELS, RECEIPT_MAX_SIDE } from './imageOrientation';
+import { isOcrPayloadWithinLimit, mergeMultiPhotoOcrTexts } from './receiptOcrClient';
 import { parseGermanReceiptText } from './receiptParser';
 import { prepareOptimizedPlanContext, validateProposedPlanDays } from './plannerContext';
 import { createInitialState, REFERENCE_TODAY_ISO } from './seedData';
@@ -204,6 +206,30 @@ test('parseGermanReceiptText cleanly separates sauces, drinks, meat, cookware, a
   assert.equal(byName('backpapier'), undefined);
   assert.equal(byName('duschgel'), undefined);
   assert.ok(parsed.excludedNote.toLowerCase().includes('non-food'));
+});
+
+test('computeBoundedCanvasSize keeps narrow tall strips crisp while bounding mega-pixel mobile photos', () => {
+  const tallStrip = computeBoundedCanvasSize(900, 3600, RECEIPT_MAX_SIDE, RECEIPT_MAX_PIXELS);
+  assert.equal(tallStrip.height, RECEIPT_MAX_SIDE);
+  assert.ok(tallStrip.width * tallStrip.height <= RECEIPT_MAX_PIXELS);
+
+  const hugePortrait = computeBoundedCanvasSize(3024, 4032, RECEIPT_MAX_SIDE, RECEIPT_MAX_PIXELS);
+  assert.ok(hugePortrait.width <= RECEIPT_MAX_SIDE && hugePortrait.height <= RECEIPT_MAX_SIDE);
+  assert.ok(hugePortrait.width * hugePortrait.height <= RECEIPT_MAX_PIXELS + 4000);
+});
+
+test('isOcrPayloadWithinLimit and mergeMultiPhotoOcrTexts guard API limits and deduplicate overlap lines', () => {
+  assert.equal(isOcrPayloadWithinLimit([]), false);
+  assert.equal(isOcrPayloadWithinLimit(['a', 'b', 'c', 'd', 'e']), false);
+  assert.equal(isOcrPayloadWithinLimit(['data:image/jpeg;base64,abc']), true);
+  assert.equal(isOcrPayloadWithinLimit(['x'.repeat(1000)], 500), false);
+
+  const merged = mergeMultiPhotoOcrTexts([
+    'EDEKA\nVollmilch 1L 1,19 A\nButter 250g 1,99 A',
+    'Butter 250g 1,99 A\nBanane 1kg 1,49 A\nSUMME 4,67',
+  ]);
+  assert.equal(merged.split('\n').filter((l) => l.includes('Butter')).length, 1);
+  assert.ok(merged.includes('Banane 1kg 1,49 A'));
 });
 
 

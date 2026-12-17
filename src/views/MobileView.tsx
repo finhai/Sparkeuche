@@ -160,11 +160,13 @@ import { clearLazyPhotoCache } from '../lib/productPhotoFinder';
 import { getOfflineQueueCount, subscribeOfflineQueue } from '../lib/offlineQueue';
 import {
   buildPortraitCameraConstraints,
-  captureUprightVideoFrame,
+  captureShotPairFromVideo,
   classifyPreviewScan,
   formatDetectedScanLabel,
   getRotatedVideoClass,
   normalizeAndRotateImageFile,
+  prepareShotPairFromFile,
+  RECEIPT_MAX_SIDE,
   rotateClockwise,
 } from '../lib/imageOrientation';
 import { lookupLocalBarcode } from '../lib/localCatalog';
@@ -1953,33 +1955,27 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     try {
       setFlashActive(true);
       window.setTimeout(() => setFlashActive(false), 140);
-      const maxDim = scanMode === 'receipt' ? 2400 : 1800;
-      const rawCapture = await captureUprightVideoFrame(videoRef.current, rotation, maxDim, 0.9, false);
-      let activeCapture = rawCapture;
-      let enhanced = false;
-      let detectedBluePaper = false;
-      if (shouldEnhanceCapture) {
-        const enh = await normalizeAndRotateImageFile(rawCapture.file, 0, 2400, 0.91, true);
-        activeCapture = enh;
-        enhanced = true;
-        detectedBluePaper = enh.detectedBluePaper;
-      }
+      const maxDim = scanMode === 'receipt' ? RECEIPT_MAX_SIDE : 1600;
+      const pair = await captureShotPairFromVideo(videoRef.current, rotation, {
+        maxSide: maxDim,
+        enhanceReceipt: shouldEnhanceCapture,
+      });
       const shot: QueuedShot = {
         id: `shot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        file: activeCapture.file,
-        previewUrl: activeCapture.previewUrl,
-        rawFile: rawCapture.file,
-        rawPreviewUrl: rawCapture.previewUrl,
-        width: activeCapture.width,
-        height: activeCapture.height,
+        file: pair.active.file,
+        previewUrl: pair.active.previewUrl,
+        rawFile: pair.raw.file,
+        rawPreviewUrl: pair.raw.previewUrl,
+        width: pair.active.width,
+        height: pair.active.height,
         rotation: 0,
-        bakedRotation: activeCapture.bakedRotation,
-        enhanced,
-        detectedBluePaper,
+        bakedRotation: pair.active.bakedRotation,
+        enhanced: pair.enhanced,
+        detectedBluePaper: pair.active.detectedBluePaper,
       };
       setQueue((prev) => [...prev, shot]);
       setSelectedShotId(null);
-      if (detectedBluePaper) {
+      if (pair.active.detectedBluePaper) {
         setFeedback({
           tone: 'ok',
           text: 'Blaues Öko-Thermopapier (Edeka/Netto) erkannt — Kontrast automatisch verstärkt.',
@@ -1998,46 +1994,47 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     setFeedback(null);
     const added: QueuedShot[] = [];
     let foundBluePaper = false;
-    for (const raw of Array.from(files)) {
-      const maxDim = scanMode === 'receipt' ? 2400 : 1800;
-      const baseCap = await normalizeAndRotateImageFile(raw, rotation, maxDim, 0.9, false);
-      const isReceiptLike =
-        scanMode === 'receipt' ||
-        (scanMode === 'auto' &&
-          contrastBoost &&
-          (classifyPreviewScan(raw.name, baseCap.width, baseCap.height, storeHint).scanType === 'receipt' ||
-            (baseCap.width > 0 && baseCap.height / baseCap.width >= 1.55)));
-      let activeCap = baseCap;
-      let enhanced = false;
-      let detectedBluePaper = false;
-      if (isReceiptLike && contrastBoost) {
-        activeCap = await normalizeAndRotateImageFile(baseCap.file, 0, 2400, 0.91, true);
-        enhanced = true;
-        detectedBluePaper = activeCap.detectedBluePaper;
-        if (detectedBluePaper) foundBluePaper = true;
+    try {
+      for (const raw of Array.from(files)) {
+        const maxDim = scanMode === 'receipt' ? RECEIPT_MAX_SIDE : 1600;
+        const pair = await prepareShotPairFromFile(raw, rotation, {
+          maxSide: maxDim,
+          enhanceReceipt: scanMode === 'receipt' && contrastBoost,
+          autoDetectReceipt: (w, h) =>
+            scanMode === 'auto' &&
+            contrastBoost &&
+            (classifyPreviewScan(raw.name, w, h, storeHint).scanType === 'receipt' ||
+              (w > 0 && h / w >= 1.55)),
+        });
+        if (pair.active.detectedBluePaper) foundBluePaper = true;
+        added.push({
+          id: `shot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          file: pair.active.file,
+          previewUrl: pair.active.previewUrl,
+          rawFile: pair.raw.file,
+          rawPreviewUrl: pair.raw.previewUrl,
+          width: pair.active.width,
+          height: pair.active.height,
+          rotation: pair.active.bakedRotation ? 0 : rotation,
+          bakedRotation: pair.active.bakedRotation,
+          enhanced: pair.enhanced,
+          detectedBluePaper: pair.active.detectedBluePaper,
+        });
       }
-      added.push({
-        id: `shot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        file: activeCap.file,
-        previewUrl: activeCap.previewUrl,
-        rawFile: baseCap.file,
-        rawPreviewUrl: baseCap.previewUrl,
-        width: activeCap.width,
-        height: activeCap.height,
-        rotation: activeCap.bakedRotation ? 0 : rotation,
-        bakedRotation: activeCap.bakedRotation,
-        enhanced,
-        detectedBluePaper,
-      });
-    }
-    setQueue((prev) => [...prev, ...added]);
-    if (cameraState !== 'active' && added.length > 0) {
-      setSelectedShotId(added[added.length - 1].id);
-    }
-    if (foundBluePaper) {
+      setQueue((prev) => [...prev, ...added]);
+      if (cameraState !== 'active' && added.length > 0) {
+        setSelectedShotId(added[added.length - 1].id);
+      }
+      if (foundBluePaper) {
+        setFeedback({
+          tone: 'ok',
+          text: 'Blaues Öko-Thermopapier (Edeka/Netto) erkannt — Kontrast für bessere Lesbarkeit verstärkt.',
+        });
+      }
+    } catch (err) {
       setFeedback({
-        tone: 'ok',
-        text: 'Blaues Öko-Thermopapier (Edeka/Netto) erkannt — Kontrast für bessere Lesbarkeit verstärkt.',
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Bild konnte nicht geladen werden.',
       });
     }
   }
@@ -2055,7 +2052,13 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       );
       return;
     }
-    const enh = await normalizeAndRotateImageFile(target.rawFile, target.bakedRotation ? 0 : target.rotation, 2400, 0.91, true);
+    const enh = await normalizeAndRotateImageFile(
+      target.rawFile,
+      target.bakedRotation ? 0 : target.rotation,
+      RECEIPT_MAX_SIDE,
+      0.89,
+      true
+    );
     setQueue((prev) =>
       prev.map((q) => {
         if (q.id !== shotId) return q;
@@ -2079,10 +2082,10 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     if (selectedShot) {
       const target = selectedShot;
       if (target.bakedRotation) {
-        const rotatedRaw = await normalizeAndRotateImageFile(target.rawFile, 90, 2400, 0.9, false);
-        const rotatedActive = target.enhanced
-          ? await normalizeAndRotateImageFile(rotatedRaw.file, 0, 2400, 0.91, true)
-          : rotatedRaw;
+        const pair = await prepareShotPairFromFile(target.rawFile, 90, {
+          maxSide: RECEIPT_MAX_SIDE,
+          enhanceReceipt: target.enhanced,
+        });
         setQueue((prev) =>
           prev.map((q) => {
             if (q.id !== target.id) return q;
@@ -2090,14 +2093,14 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
             if (q.rawPreviewUrl !== q.previewUrl) URL.revokeObjectURL(q.rawPreviewUrl);
             return {
               ...q,
-              file: rotatedActive.file,
-              previewUrl: rotatedActive.previewUrl,
-              rawFile: rotatedRaw.file,
-              rawPreviewUrl: rotatedRaw.previewUrl,
-              width: rotatedActive.width,
-              height: rotatedActive.height,
-              rotation: rotatedActive.bakedRotation ? 0 : rotateClockwise(q.rotation),
-              bakedRotation: rotatedActive.bakedRotation,
+              file: pair.active.file,
+              previewUrl: pair.active.previewUrl,
+              rawFile: pair.raw.file,
+              rawPreviewUrl: pair.raw.previewUrl,
+              width: pair.active.width,
+              height: pair.active.height,
+              rotation: pair.active.bakedRotation ? 0 : rotateClockwise(q.rotation),
+              bakedRotation: pair.active.bakedRotation,
             };
           })
         );
@@ -2143,17 +2146,18 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       tone: 'info',
       text:
         scanMode === 'receipt'
-          ? 'Bereite Bon kontraststark auf & lese Positionen per OCR (ohne LLM) …'
+          ? 'Bereite Kassenbon auf & lese Positionen …'
           : 'Erkenne Motiv und werte Aufnahme aus …',
     });
 
     const files = queue.map((q) => q.file);
+    const serverFiles = queue.map((q) => q.rawFile || q.file);
     const first = queue[0];
     const unbakedRotation: QuarterTurn = queue.every((q) => q.bakedRotation) ? 0 : first.rotation;
 
     try {
       if (onUploadScanFiles) {
-        const res = await onUploadScanFiles(scanMode, files, storeHint.trim(), unbakedRotation);
+        const res = await onUploadScanFiles(scanMode, serverFiles, storeHint.trim(), unbakedRotation);
         const typeText = formatDetectedScanLabel(res.detectedType);
         const storeSuffix = res.detectedStore ? ` (${res.detectedStore})` : '';
         clearQueue();
@@ -2179,10 +2183,10 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
         (first.width > 0 && first.height / first.width >= 1.45);
 
       if (looksLikeReceipt) {
-        const rawFiles = queue.map((q) => q.rawFile || q.file);
-        const ocrOut = await recognizeReceiptSmart(rawFiles, {
+        const ocrOut = await recognizeReceiptSmart(files, {
           hintStore: storeHint.trim() || guessed.detectedStore,
           rotation: unbakedRotation,
+          alreadyEnhancedFlags: queue.map((q) => q.enhanced && q.bakedRotation),
           onProgress: (p) => setOcrProgressText(`${p.message} (${p.progressPct} %)`),
         });
         setOcrProgressText('');
@@ -2198,19 +2202,14 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
           todayIso,
           ocrOut.previewDataUrl || first.previewUrl
         );
-        onStageScan(
-          entry,
-          ocrOut.parsed.engine === 'external_ocr_api'
-            ? 'Bon-OCR (API, 0 % LLM)'
-            : 'Bon-OCR (Tesseract, 0 % LLM)'
-        );
+        onStageScan(entry, 'Kassenbon-Scan');
         clearQueue();
         setReviewEntry(entry);
         setFeedback({
           tone: entry.items.length > 0 ? 'ok' : 'info',
           text:
             entry.items.length > 0
-              ? `Ohne LLM erkannt: ${entry.items.length} Artikel (${entry.sourceLabel}) — direkt prüfen & übernehmen.`
+              ? `Erkannt: ${entry.items.length} Artikel (${entry.sourceLabel}) — direkt prüfen & übernehmen.`
               : 'Wenig Text erkannt — bitte im Prüffenster kurz ergänzen oder digital als eBon einfügen.',
         });
         return;
@@ -2739,14 +2738,14 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   {uploading ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>{ocrProgressText || 'Werte aus (ohne LLM) …'}</span>
+                      <span>{ocrProgressText || 'Werte Kassenbon aus …'}</span>
                     </>
                   ) : (
                     <>
                       <Send className="w-4 h-4" />
                       <span>
                         {scanMode === 'receipt'
-                          ? `Kassenbon per OCR lesen (${queue.length})`
+                          ? `Kassenbon auslesen (${queue.length})`
                           : `Erkennen & prüfen (${queue.length})`}
                       </span>
                     </>
@@ -2845,7 +2844,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                           await onUploadReceiptText(raw, storeHint.trim());
                           setFeedback({
                             tone: 'ok',
-                            text: 'eBon ohne LLM ausgelesen — liegt in deiner Mobile-Inbox.',
+                            text: 'eBon ausgelesen — liegt in deiner Mobile-Inbox.',
                           });
                         } else {
                           const parsed = parseGermanReceiptText(raw, {
@@ -2853,11 +2852,11 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                             engine: 'deterministic_text',
                           });
                           const staged = buildStagedEntryFromParsedReceipt(parsed, todayIso);
-                          onStageScan(staged, 'eBon Text-Parser (0 % KI)');
+                          onStageScan(staged, 'Digitaler eBon');
                           setReviewEntry(staged);
                           setFeedback({
                             tone: 'ok',
-                            text: `${staged.items.length} Artikel (${staged.sourceLabel}) ohne LLM erkannt.`,
+                            text: `${staged.items.length} Artikel (${staged.sourceLabel}) erkannt.`,
                           });
                         }
                         setMobileEbonText('');
@@ -2952,7 +2951,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   </li>
                   <li>
                     <span className="text-[#F5EFF3] font-medium">Tipp für Edeka:</span> Digitalen eBon als Text
-                    oder Screenshot hochladen — liefert 100 % Erkennungsrate ohne LLM.
+                    oder Screenshot hochladen — wird direkt und besonders präzise übernommen.
                   </li>
                 </ul>
               </details>
@@ -11075,7 +11074,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               <div>
                 <h2 className="font-serif text-lg text-[#F5EFF3]">Bon prüfen &amp; übernehmen</h2>
                 <p className="text-[11px] text-[#A896A3]">
-                  Ohne LLM ausgelesen — Positionen und Markt bei Bedarf kurz korrigieren.
+                  Kassenbon ausgelesen — Positionen und Markt bei Bedarf kurz korrigieren.
                 </p>
               </div>
               <button

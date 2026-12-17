@@ -260,6 +260,8 @@ def ollama_chat_text(
                     if not line:
                         continue
                     frame = json.loads(line)
+                    if frame.get("error"):
+                        raise RuntimeError(f"Ollama-Fehler: {frame['error']}")
                     delta = ((frame.get("message") or {}).get("content")) or ""
                     if delta:
                         chunks.append(delta)
@@ -324,6 +326,9 @@ def ollama_chat_json(
             raise
         except Exception as exc:
             last_err = exc
+            msg_low = str(exc).lower()
+            if any(tok in msg_low for tok in ("terminated", "out of memory", "cuda", "vram", "model requires more")):
+                break
             if attempt < retries:
                 attempt_messages.append(
                     {"role": "user", "content": "Antworte ausschließlich mit einem gültigen JSON-Objekt ohne Erklärtext."}
@@ -404,27 +409,88 @@ class LocalKitchenClient:
     def scan_receipt(self, images: list[bytes], *, hint_store: str = "", **kw: Any):
         from schemas import ReceiptScanResult
         from services.prompts import build_receipt_prompt
-        from services.receipt_enhance import prepare_receipt_images
-        from services.receipt_ocr import try_ocr_receipt_result
+        from services.receipt_enhance import prepare_receipt_images, sanitize_receipt_store
+        from services.receipt_ocr import run_ocr_receipt_with_fallback
 
-        prepared_bytes = prepare_receipt_images(images)
-        ocr_payload = try_ocr_receipt_result(prepared_bytes, hint_store=hint_store)
-        if ocr_payload is not None:
-            self.last_used_model = f"ocr/{ocr_payload.get('engine') or 'local'}"
-            return ReceiptScanResult.model_validate(ocr_payload)
+        prepared_bytes = prepare_receipt_images(images, max_side=1800, quality=88, max_total_frames=4)
+        confident_ocr, partial_ocr = run_ocr_receipt_with_fallback(prepared_bytes, hint_store=hint_store)
+        if confident_ocr is not None:
+            self.last_used_model = f"ocr/{confident_ocr.get('engine') or 'local'}"
+            return ReceiptScanResult.model_validate(confident_ocr)
 
-        encoded = [base64.b64encode(blob).decode("ascii") for blob in prepared_bytes]
-        messages = [
-            {"role": "system", "content": build_receipt_prompt(hint_store=hint_store)},
-            {"role": "user", "content": "Analysiere diesen Kassenbon exakt als JSON.", "images": encoded},
-        ]
-        return self._run_schema(ReceiptScanResult, messages, model=self.vision_model, task_label="Kassenbon-Scan", **kw)
+        # Vision-Fallback strikt speicherschonend skalieren (max. 1120 px, max. 2 Frames pro Request),
+        # damit num_ctx=8192 und 4B-VRAM nicht überlaufen oder Ollama abstürzt.
+        vision_source = prepared_bytes[:4]
+        system_prompt = build_receipt_prompt(hint_store=hint_store)
+        merged_items: list[Any] = []
+        seen_item_keys: set[tuple[str, float]] = set()
+        merged_store = hint_store
+        merged_source = hint_store or "Kassenbon"
+        merged_excluded: list[str] = []
+        merged_cooking = 0.0
+        merged_snacks = 0.0
+        merged_other = 0.0
+        any_payment_slip = False
+
+        try:
+            for start_idx in range(0, len(vision_source), 2):
+                chunk = vision_source[start_idx : start_idx + 2]
+                encoded = [prepare_image_base64(blob, max_side=1120, quality=82) for blob in chunk]
+                part_hint = (
+                    f" (Abschnitt {start_idx // 2 + 1})" if len(vision_source) > 2 else ""
+                )
+                messages = [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": f"Analysiere diesen Kassenbon exakt als JSON{part_hint}.", "images": encoded},
+                ]
+                part_res = self._run_schema(ReceiptScanResult, messages, model=self.vision_model, task_label="Kassenbon-Scan", **kw)
+                if part_res.is_payment_slip_only and not part_res.items:
+                    any_payment_slip = True
+                if not merged_store and part_res.store:
+                    merged_store = part_res.store
+                if part_res.source_label and (merged_source == "Kassenbon" or merged_source == hint_store):
+                    merged_source = part_res.source_label
+                for item in part_res.items:
+                    key = (item.name.strip().lower(), round(float(item.price_eur or 0.0), 2))
+                    if len(vision_source) > 2 and key in seen_item_keys:
+                        continue
+                    seen_item_keys.add(key)
+                    merged_items.append(item)
+                merged_cooking += float(part_res.cooking_total_eur or 0.0)
+                merged_snacks += float(part_res.snacks_total_eur or 0.0)
+                merged_other += float(part_res.other_food_total_eur or 0.0)
+                if part_res.excluded_note:
+                    merged_excluded.append(part_res.excluded_note.strip())
+
+            final_store = sanitize_receipt_store(
+                merged_store,
+                merged_source,
+                hint_store=hint_store,
+                items=merged_items,
+            )
+            return ReceiptScanResult(
+                store=final_store,
+                source_label=final_store or merged_source or "Unbekannter Markt",
+                is_payment_slip_only=any_payment_slip and len(merged_items) == 0,
+                items=merged_items,
+                cooking_total_eur=round(merged_cooking, 2),
+                snacks_total_eur=round(merged_snacks, 2),
+                other_food_total_eur=round(merged_other, 2),
+                excluded_note=" · ".join(dict.fromkeys(x for x in merged_excluded if x)),
+            )
+        except JobCancelledError:
+            raise
+        except Exception:
+            if partial_ocr is not None:
+                self.last_used_model = f"ocr/{partial_ocr.get('engine') or 'local'}"
+                return ReceiptScanResult.model_validate(partial_ocr)
+            raise
 
     def scan_products(self, images: list[bytes], **kw: Any):
         from schemas import ProductScanResult
         from services.prompts import build_product_scan_prompt
 
-        encoded = [prepare_image_base64(img) for img in images]
+        encoded = [prepare_image_base64(img, max_side=1280, quality=84) for img in images[:4]]
         messages = [
             {"role": "system", "content": build_product_scan_prompt()},
             {"role": "user", "content": "Erkenne alle Lebensmittel inklusive Bounding-Boxes [ymin, xmin, ymax, xmax] (0-1000).", "images": encoded},
@@ -437,7 +503,7 @@ class LocalKitchenClient:
         from services.prompts import build_flyer_prompt
 
         clean_store = normalize_store_name(store)
-        encoded = [prepare_image_base64(img) for img in images]
+        encoded = [prepare_image_base64(img, max_side=1280, quality=84) for img in images[:4]]
         messages = [
             {"role": "system", "content": build_flyer_prompt(clean_store)},
             {"role": "user", "content": f"Extrahiere alle Lebensmittelangebote für {clean_store} als JSON.", "images": encoded},

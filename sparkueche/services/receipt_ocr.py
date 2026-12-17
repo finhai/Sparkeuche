@@ -1023,15 +1023,37 @@ def _call_local_http_ocr(prepared_images: list[bytes]) -> str:
         return ""
 
 
+_RAPIDOCR_LOCK = None
+_RAPIDOCR_ENGINE = None
+
+
+def _get_rapidocr_engine() -> Any:
+    global _RAPIDOCR_LOCK, _RAPIDOCR_ENGINE
+    import threading
+
+    if _RAPIDOCR_LOCK is None:
+        _RAPIDOCR_LOCK = threading.Lock()
+    with _RAPIDOCR_LOCK:
+        if _RAPIDOCR_ENGINE is None:
+            from rapidocr_onnxruntime import RapidOCR  # type: ignore[import-not-found]
+
+            _RAPIDOCR_ENGINE = RapidOCR()
+        return _RAPIDOCR_ENGINE
+
+
 def _run_rapidocr_inprocess(prepared_images: list[bytes]) -> str:
     try:
-        from rapidocr_onnxruntime import RapidOCR  # type: ignore[import-not-found]
+        engine = _get_rapidocr_engine()
     except ImportError:
         return ""
+    except Exception as exc:
+        logger.debug("RapidOCR-Initialisierung fehlgeschlagen: %s", exc)
+        return ""
     try:
-        engine = RapidOCR()
         parts: list[str] = []
-        for blob in prepared_images[:6]:
+        for blob in prepared_images[:4]:
+            if not blob:
+                continue
             result, _ = engine(blob)
             if result:
                 # Zeile für Zeile anhand der Y-Mitte sortieren/gruppieren
@@ -1068,23 +1090,30 @@ def _run_local_tesseract_cli(prepared_images: list[bytes]) -> str:
     if not tess_bin:
         return ""
     texts: list[str] = []
-    for blob in prepared_images[:6]:
-        for psm in ("4", "6"):
-            try:
-                proc = subprocess.run(
-                    [tess_bin, "stdin", "stdout", "-l", "deu", "--psm", psm],
-                    input=blob,
-                    capture_output=True,
-                    timeout=18,
-                    check=False,
-                )
-                if proc.returncode == 0:
-                    out = proc.stdout.decode("utf-8", errors="replace").strip()
-                    if len(out) >= 24:
-                        texts.append(out)
-                        break
-            except Exception:
-                continue
+    for blob in prepared_images[:4]:
+        if not blob:
+            continue
+        matched = False
+        for lang in ("deu", "eng"):
+            if matched:
+                break
+            for psm in ("4", "6"):
+                try:
+                    proc = subprocess.run(
+                        [tess_bin, "stdin", "stdout", "-l", lang, "--psm", psm],
+                        input=blob,
+                        capture_output=True,
+                        timeout=18,
+                        check=False,
+                    )
+                    if proc.returncode == 0:
+                        out = proc.stdout.decode("utf-8", errors="replace").strip()
+                        if len(out) >= 24:
+                            texts.append(out)
+                            matched = True
+                            break
+                except Exception:
+                    continue
     return "\n".join(texts).strip()
 
 
@@ -1108,6 +1137,23 @@ def extract_text_via_local_ocr(prepared_images: list[bytes]) -> tuple[str, str]:
     return "", ""
 
 
+def run_ocr_receipt_with_fallback(
+    prepared_images: list[bytes], *, hint_store: str = ""
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Führt lokale OCR aus und liefert (sicheres_Ergebnis, partielles_Fallback_Ergebnis)."""
+    raw_text, ocr_engine = extract_text_via_local_ocr(prepared_images)
+    if not raw_text:
+        return None, None
+    parsed = parse_german_receipt_text(raw_text, hint_store=hint_store, engine=ocr_engine)
+    if parsed["is_payment_slip_only"]:
+        return parsed, parsed
+    if parsed["items"] and parsed["confidence"] in ("high", "medium"):
+        return parsed, parsed
+    if parsed["items"] or parsed.get("printed_total_eur") is not None:
+        return None, parsed
+    return None, None
+
+
 def try_ocr_receipt_result(prepared_images: list[bytes], *, hint_store: str = "") -> dict[str, Any] | None:
     """Versucht Kassenbon-Auswertung komplett über Non-LLM-OCR + deterministischen Parser.
 
@@ -1115,12 +1161,5 @@ def try_ocr_receipt_result(prepared_images: list[bytes], *, hint_store: str = ""
     Konfidenz ('high' oder 'medium') vorliegt oder ein reiner EC-Beleg erkannt wurde.
     Bei geringer Konfidenz wird None zurückgegeben, damit Ollama-Vision übernehmen kann.
     """
-    raw_text, ocr_engine = extract_text_via_local_ocr(prepared_images)
-    if not raw_text:
-        return None
-    parsed = parse_german_receipt_text(raw_text, hint_store=hint_store, engine=ocr_engine)
-    if parsed["is_payment_slip_only"]:
-        return parsed
-    if parsed["items"] and parsed["confidence"] in ("high", "medium"):
-        return parsed
-    return None
+    confident, _ = run_ocr_receipt_with_fallback(prepared_images, hint_store=hint_store)
+    return confident
