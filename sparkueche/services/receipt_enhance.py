@@ -285,6 +285,147 @@ def split_tall_receipt(
     return strips or [img]
 
 
+def _find_longest_span(flags: list[bool], max_gap: int = 2) -> tuple[int, int] | None:
+    best_start = -1
+    best_end = -1
+    best_len = 0
+    cur_start = -1
+    gap = 0
+    for idx, active in enumerate(flags):
+        if active:
+            if cur_start == -1:
+                cur_start = idx
+            gap = 0
+            span_len = idx - cur_start + 1
+            if span_len > best_len:
+                best_len = span_len
+                best_start = cur_start
+                best_end = idx
+        elif cur_start != -1:
+            gap += 1
+            if gap > max_gap:
+                cur_start = -1
+                gap = 0
+    if best_start < 0 or best_end <= best_start:
+        return None
+    while best_end > best_start and not flags[best_end]:
+        best_end -= 1
+    return (best_start, best_end) if best_end > best_start else None
+
+
+def auto_crop_receipt_image(img: Any) -> Any:
+    """Schneidet Tisch-/Hintergrundränder um einen erkannten Kassenbon speicherschonend per reinem PIL zu."""
+    w, h = img.size
+    if w < 240 or h < 240:
+        return img
+
+    thumb = img.convert("RGB")
+    thumb.thumbnail((160, 160))
+    tw, th = thumb.size
+    if tw < 24 or th < 24:
+        thumb.close()
+        return img
+
+    rgb_bytes = thumb.tobytes()
+    thumb.close()
+    n = tw * th
+    lum = [0] * n
+    hist = [0] * 256
+    for idx in range(n):
+        off = idx * 3
+        lv = min(255, max(0, (36 * rgb_bytes[off] + 52 * rgb_bytes[off + 1] + 12 * rgb_bytes[off + 2]) // 100))
+        lum[idx] = lv
+        hist[lv] += 1
+
+    def _pct(frac: float) -> int:
+        target = int(n * frac)
+        acc = 0
+        for val, count in enumerate(hist):
+            acc += count
+            if acc >= target:
+                return val
+        return 255
+
+    p20 = _pct(0.20)
+    p50 = _pct(0.50)
+    p85 = _pct(0.85)
+    p90 = _pct(0.90)
+    if (p90 - p20) < 20 or p85 < 100:
+        return img
+
+    border_vals: list[int] = []
+    for y in range(th):
+        row_off = y * tw
+        for x in range(tw):
+            if x < 2 or x >= tw - 2 or y < 2 or y >= th - 2:
+                border_vals.append(lum[row_off + x])
+    border_vals.sort()
+    border_med = border_vals[len(border_vals) // 2] if border_vals else p20
+
+    has_dark_border = (p85 - border_med) >= 18
+    paper_thresh = (
+        max(90, int(round(border_med + (p85 - border_med) * 0.42)))
+        if has_dark_border
+        else max(102, int(round(p50 * 0.84)))
+    )
+
+    col_active = [False] * tw
+    min_col_hits = max(3, int(round(th * 0.22)))
+    for x in range(tw):
+        bright = 0
+        ink = 0
+        for y in range(1, th - 1):
+            idx = y * tw + x
+            if lum[idx] >= paper_thresh:
+                bright += 1
+            if 0 < x < tw - 1:
+                left = lum[idx - 1]
+                right = lum[idx + 1]
+                if max(left, right) >= paper_thresh - 10 and abs(left - right) >= 14:
+                    ink += 1
+        if bright >= min_col_hits and (has_dark_border or ink >= 3 or bright >= th * 0.48):
+            col_active[x] = True
+
+    x_span = _find_longest_span(col_active, max_gap=2)
+    if not x_span or (x_span[1] - x_span[0] + 1) < max(6, int(round(tw * 0.18))):
+        return img
+
+    sx0, sx1 = x_span
+    span_w = sx1 - sx0 + 1
+    row_active = [False] * th
+    min_row_hits = max(3, int(round(span_w * 0.34)))
+    for y in range(th):
+        row_off = y * tw
+        hits = 0
+        row_ink = 0
+        for x in range(sx0, sx1 + 1):
+            if lum[row_off + x] >= paper_thresh:
+                hits += 1
+            if x > sx0 and abs(lum[row_off + x] - lum[row_off + x - 1]) >= 14:
+                row_ink += 1
+        if hits >= min_row_hits or (hits >= span_w * 0.20 and row_ink >= 3):
+            row_active[y] = True
+
+    y_span = _find_longest_span(row_active, max_gap=2)
+    if not y_span or (y_span[1] - y_span[0] + 1) < max(6, int(round(th * 0.18))):
+        return img
+
+    fill_w = (sx1 - sx0 + 1) / float(tw)
+    fill_h = (y_span[1] - y_span[0] + 1) / float(th)
+    if fill_w < 0.20 or (fill_w >= 0.89 and fill_h >= 0.89):
+        return img
+
+    pad_x = max(0.036, (sx1 - sx0 + 1) / float(tw) * 0.06)
+    pad_y = max(0.026, (y_span[1] - y_span[0] + 1) / float(th) * 0.035)
+    px0 = max(0, int(math.floor(((sx0 / float(tw)) - pad_x) * w)))
+    py0 = max(0, int(math.floor(((y_span[0] / float(th)) - pad_y) * h)))
+    px1 = min(w, int(math.ceil((((sx1 + 1) / float(tw)) + pad_x) * w)))
+    py1 = min(h, int(math.ceil((((y_span[1] + 1) / float(th)) + pad_y) * h)))
+    if (px1 - px0) < 220 or (py1 - py0) < 220 or ((px1 - px0) >= w * 0.92 and (py1 - py0) >= h * 0.92):
+        return img
+    return img.crop((px0, py0, px1, py1))
+
+
 def _fit_strip_dimensions(w: int, h: int, *, max_side: int, max_pixels: int = 2_200_000) -> tuple[int, int]:
     """Berechnet speicherschonende Zielmaße für Kassenbon-Streifen bei scharfer Textbreite."""
     if w <= 0 or h <= 0:
@@ -334,6 +475,10 @@ def prepare_receipt_images(
             try:
                 with Image.open(io.BytesIO(raw)) as img:
                     upright = ImageOps.exif_transpose(img)
+                    cropped = auto_crop_receipt_image(upright)
+                    if cropped is not upright:
+                        upright.close()
+                        upright = cropped
                     uw, uh = upright.size
                     # Breite auf max_side deckeln, aber Höhe für langes Bon-Tiling bis ~4800px bewahren
                     if uw > 0 and uh > uw * 1.15:

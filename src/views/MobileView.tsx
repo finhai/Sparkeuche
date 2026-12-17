@@ -162,12 +162,14 @@ import {
   buildPortraitCameraConstraints,
   captureShotPairFromVideo,
   classifyPreviewScan,
+  detectDocumentBounds,
   formatDetectedScanLabel,
   getRotatedVideoClass,
   normalizeAndRotateImageFile,
   prepareShotPairFromFile,
   RECEIPT_MAX_SIDE,
   rotateClockwise,
+  type DocumentDetectionResult,
 } from '../lib/imageOrientation';
 import { lookupLocalBarcode } from '../lib/localCatalog';
 import {
@@ -189,7 +191,9 @@ import {
 import {
   buildStagedEntryFromParsedReceipt,
   hasReceiptTextCues,
+  isLikelyGarbledOcrName,
   isReceiptParseComplete,
+  isSuspiciousReceiptPrice,
   parseGermanReceiptText,
 } from '../lib/receiptParser';
 import { isPdfFile } from '../lib/pdfReceipt';
@@ -1145,6 +1149,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   const [cameraState, setCameraState] = useState<'idle' | 'starting' | 'active' | 'unavailable'>('idle');
   const [cameraHint, setCameraHint] = useState('');
   const [flashActive, setFlashActive] = useState(false);
+  const [liveDetection, setLiveDetection] = useState<DocumentDetectionResult | null>(null);
+  const [videoDimsLabel, setVideoDimsLabel] = useState('');
 
   const [queue, setQueue] = useState<QueuedShot[]>([]);
   const [selectedShotId, setSelectedShotId] = useState<string | null>(null);
@@ -1963,6 +1969,37 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   }, [tab, cameraState, startCamera]);
 
   useEffect(() => {
+    if (tab !== 'camera' || cameraState !== 'active' || selectedShotId) {
+      setLiveDetection(null);
+      setVideoDimsLabel('');
+      return;
+    }
+    const scratch = document.createElement('canvas');
+    const sharpScratch = document.createElement('canvas');
+    const runProbe = () => {
+      const video = videoRef.current;
+      if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+      setVideoDimsLabel(`${video.videoWidth}×${video.videoHeight}`);
+      const res = detectDocumentBounds(video, video.videoWidth, video.videoHeight, {
+        mode: scanMode,
+        rotation,
+        scratchCanvas: scratch,
+        sharpnessCanvas: sharpScratch,
+      });
+      setLiveDetection(res);
+    };
+    runProbe();
+    const timer = window.setInterval(runProbe, 280);
+    return () => {
+      window.clearInterval(timer);
+      scratch.width = 0;
+      scratch.height = 0;
+      sharpScratch.width = 0;
+      sharpScratch.height = 0;
+    };
+  }, [tab, cameraState, selectedShotId, scanMode, rotation]);
+
+  useEffect(() => {
     return () => {
       for (const shot of queueRef.current) {
         URL.revokeObjectURL(shot.previewUrl);
@@ -2001,6 +2038,21 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
         enhanceReceipt: shouldEnhanceCapture,
         receiptMode: scanMode === 'receipt' || shouldEnhanceCapture,
       });
+      const isReceiptShot = scanMode === 'receipt' || shouldEnhanceCapture;
+      const tooBlurryToRead = isReceiptShot && (pair.sharpnessScore ?? 10) < 3.4;
+      if (isReceiptShot && (pair.tooSmall || tooBlurryToRead)) {
+        URL.revokeObjectURL(pair.active.previewUrl);
+        if (pair.raw.previewUrl !== pair.active.previewUrl) {
+          URL.revokeObjectURL(pair.raw.previewUrl);
+        }
+        setFeedback({
+          tone: 'err',
+          text: pair.tooSmall
+            ? 'Bon-Ausschnitt zu klein für feine Preisschrift — bitte näher herangehen oder rechts oben „Systemkamera (HD)“ nutzen.'
+            : 'Aufnahme zu stark verwackelt — bitte ruhiger halten und erneut auslösen oder „Systemkamera (HD)“ nutzen.',
+        });
+        return;
+      }
       const shot: QueuedShot = {
         id: `shot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         file: pair.active.file,
@@ -2016,17 +2068,27 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       };
       setQueue((prev) => [...prev, shot]);
       setSelectedShotId(null);
-      if (pair.active.detectedBluePaper) {
-        setFeedback({
-          tone: 'ok',
-          text: pair.blurry
-            ? 'Blaues Öko-Thermopapier erkannt & kontrastverstärkt — Hinweis: Foto wirkt leicht verwackelt.'
-            : 'Blaues Öko-Thermopapier (Edeka/Netto) erkannt — Kontrast automatisch verstärkt.',
-        });
-      } else if (pair.blurry) {
+      if (pair.blurry) {
         setFeedback({
           tone: 'info',
-          text: 'Foto wirkt leicht verwackelt — für scharfen Bon-Text ggf. noch einmal ruhig auslösen.',
+          text: 'Foto wirkt leicht weich — für schärfere Bon-Ziffern ggf. näher auslösen oder Systemkamera (HD) wählen.',
+        });
+      } else if (pair.tooFar) {
+        setFeedback({
+          tone: 'info',
+          text: 'Bon etwas weit entfernt erkannt — näher heran verbessert kleine Preise.',
+        });
+      } else if (pair.active.detectedBluePaper) {
+        setFeedback({
+          tone: 'ok',
+          text: pair.cropped
+            ? 'Blaues Öko-Thermopapier erkannt, zugeschnitten & kontrastverstärkt.'
+            : 'Blaues Öko-Thermopapier (Edeka/Netto) erkannt — Kontrast automatisch verstärkt.',
+        });
+      } else if (pair.cropped) {
+        setFeedback({
+          tone: 'ok',
+          text: 'Kassenbon automatisch auf Papierrand zugeschnitten.',
         });
       }
     } catch (err) {
@@ -3041,12 +3103,111 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               )}
 
               {!selectedShot && cameraState === 'active' && (
-                <div className="pointer-events-none absolute inset-6">
-                  <span className="absolute top-0 left-0 w-5 h-5 border-t-2 border-l-2 border-[#F5EFF3]/55 rounded-tl-sm" />
-                  <span className="absolute top-0 right-0 w-5 h-5 border-t-2 border-r-2 border-[#F5EFF3]/55 rounded-tr-sm" />
-                  <span className="absolute bottom-0 left-0 w-5 h-5 border-b-2 border-l-2 border-[#F5EFF3]/55 rounded-bl-sm" />
-                  <span className="absolute bottom-0 right-0 w-5 h-5 border-b-2 border-r-2 border-[#F5EFF3]/55 rounded-br-sm" />
-                </div>
+                <>
+                  <div className="pointer-events-none absolute inset-6">
+                    <span className="absolute top-0 left-0 w-5 h-5 border-t-2 border-l-2 border-[#F5EFF3]/45 rounded-tl-sm" />
+                    <span className="absolute top-0 right-0 w-5 h-5 border-t-2 border-r-2 border-[#F5EFF3]/45 rounded-tr-sm" />
+                    <span className="absolute bottom-0 left-0 w-5 h-5 border-b-2 border-l-2 border-[#F5EFF3]/45 rounded-bl-sm" />
+                    <span className="absolute bottom-0 right-0 w-5 h-5 border-b-2 border-r-2 border-[#F5EFF3]/45 rounded-br-sm" />
+                  </div>
+
+                  {liveDetection?.found && liveDetection.box && (
+                    <svg
+                      viewBox="0 0 1000 1000"
+                      preserveAspectRatio="none"
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 w-full h-full"
+                    >
+                      {(() => {
+                        const b = liveDetection.box;
+                        const isReady = liveDetection.quality === 'good';
+                        const stroke = isReady ? '#6EC494' : '#E4B45C';
+                        const fill = isReady ? 'rgba(110, 196, 148, 0.08)' : 'rgba(228, 180, 92, 0.08)';
+                        const cornerLen = Math.min(72, Math.max(28, Math.round(Math.min(b.w, b.h) * 0.22)));
+                        return (
+                          <g>
+                            <rect
+                              x={b.x}
+                              y={b.y}
+                              width={b.w}
+                              height={b.h}
+                              rx={10}
+                              fill={fill}
+                              stroke={stroke}
+                              strokeWidth={5}
+                              strokeDasharray={isReady ? undefined : '18 10'}
+                            />
+                            <path
+                              d={`M ${b.x} ${b.y + cornerLen} L ${b.x} ${b.y} L ${b.x + cornerLen} ${b.y}`}
+                              fill="none"
+                              stroke={stroke}
+                              strokeWidth={9}
+                              strokeLinecap="round"
+                            />
+                            <path
+                              d={`M ${b.x + b.w - cornerLen} ${b.y} L ${b.x + b.w} ${b.y} L ${b.x + b.w} ${b.y + cornerLen}`}
+                              fill="none"
+                              stroke={stroke}
+                              strokeWidth={9}
+                              strokeLinecap="round"
+                            />
+                            <path
+                              d={`M ${b.x} ${b.y + b.h - cornerLen} L ${b.x} ${b.y + b.h} L ${b.x + cornerLen} ${b.y + b.h}`}
+                              fill="none"
+                              stroke={stroke}
+                              strokeWidth={9}
+                              strokeLinecap="round"
+                            />
+                            <path
+                              d={`M ${b.x + b.w - cornerLen} ${b.y + b.h} L ${b.x + b.w} ${b.y + b.h} L ${b.x + b.w} ${b.y + b.h - cornerLen}`}
+                              fill="none"
+                              stroke={stroke}
+                              strokeWidth={9}
+                              strokeLinecap="round"
+                            />
+                          </g>
+                        );
+                      })()}
+                    </svg>
+                  )}
+
+                  {liveDetection && (
+                    <div className="absolute inset-x-3 bottom-2.5 flex items-center justify-between gap-2">
+                      <div
+                        className={`min-w-0 flex-1 rounded-lg bg-black/75 border px-2.5 py-1.5 text-[11px] font-medium flex items-center gap-1.5 ${
+                          liveDetection.quality === 'good'
+                            ? 'border-[#6EC494]/55 text-[#6EC494]'
+                            : liveDetection.quality === 'none'
+                              ? 'border-[#F5EFF3]/20 text-[#CFC1CB]'
+                              : 'border-[#E4B45C]/55 text-[#E4B45C]'
+                        }`}
+                      >
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            liveDetection.quality === 'good'
+                              ? 'bg-[#6EC494]'
+                              : liveDetection.quality === 'none'
+                                ? 'bg-[#A896A3]'
+                                : 'bg-[#E4B45C]'
+                          }`}
+                        />
+                        <span className="truncate">{liveDetection.hint}</span>
+                        {videoDimsLabel && (
+                          <span className="ml-auto text-[10px] text-[#A896A3] tabular-nums shrink-0">
+                            {videoDimsLabel}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => nativeInputRef.current?.click()}
+                        className="min-h-[34px] px-2.5 rounded-lg bg-black/80 border border-[#F5EFF3]/25 hover:border-[#C94B82]/70 text-[11px] font-semibold text-[#F5EFF3] shrink-0"
+                      >
+                        HD-Kamera
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
 
               {!selectedShot && cameraState !== 'active' && (
@@ -11754,11 +11915,45 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               />
             </div>
 
+            {(() => {
+              const allPrices = reviewEntry.items.map((it) => it.priceEur);
+              const hasSuspectItems = reviewEntry.items.some(
+                (it) =>
+                  isLikelyGarbledOcrName(it.name) ||
+                  isSuspiciousReceiptPrice(it.priceEur, allPrices, null)
+              );
+              const itemsSum = reviewEntry.items.reduce((s, it) => s + (Number(it.priceEur) || 0), 0);
+              const catSum =
+                (Number(reviewEntry.cookingTotalEur) || 0) +
+                (Number(reviewEntry.snacksTotalEur) || 0) +
+                (Number(reviewEntry.otherFoodTotalEur) || 0);
+              const hasTotalMismatch =
+                reviewEntry.items.length > 0 && itemsSum > 0 && Math.abs(itemsSum - catSum) > 1.5;
+              if (!hasSuspectItems && !hasTotalMismatch) return null;
+              return (
+                <div className="rounded-xl bg-[#241B28] border border-[#E4B45C]/45 p-2.5 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-[#E4B45C] shrink-0 mt-0.5" />
+                  <p className="text-[11px] text-[#E4B45C] leading-snug">
+                    {hasSuspectItems
+                      ? 'Einige Produktnamen oder Preise wirken schwer lesbar/unplausibel (gelb markiert) — bitte kurz korrigieren oder den Bon näher & mit HD-Kamera erneut fotografieren.'
+                      : 'Summe der Positionen weicht von den Kategorie-Summen ab — bitte kurz abgleichen.'}
+                  </p>
+                </div>
+              );
+            })()}
+
             <div className="space-y-2 max-h-[38svh] overflow-y-auto pr-1">
-              {reviewEntry.items.map((item, idx) => (
+              {reviewEntry.items.map((item, idx) => {
+                const allPrices = reviewEntry.items.map((it) => it.priceEur);
+                const suspectRow =
+                  isLikelyGarbledOcrName(item.name) ||
+                  isSuspiciousReceiptPrice(item.priceEur, allPrices, null);
+                return (
                 <div
                   key={`rev-${idx}`}
-                  className="rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 p-2 space-y-1.5"
+                  className={`rounded-lg bg-[#241B28] border p-2 space-y-1.5 ${
+                    suspectRow ? 'border-[#E4B45C]/65' : 'border-[#F5EFF3]/10'
+                  }`}
                 >
                   <div className="flex items-center gap-1.5">
                     <input
@@ -11823,7 +12018,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
 
             <button

@@ -584,3 +584,114 @@ def test_raise_for_llm_or_overload_preserves_diagnostic_detail() -> None:
     assert exc_info.value.status_code == 503
     assert "Ollama HTTP 500: out of memory" in str(exc_info.value.detail)
 
+
+def test_garbled_ocr_and_suspicious_price_downgraded_and_totals_reconciled() -> None:
+    from schemas import ReceiptScanResult, ScannedFoodItem
+    from services import receipt_ocr
+
+    assert receipt_ocr.is_likely_garbled_ocr_name("FCYANASALAT BIO") is True
+    assert receipt_ocr.is_likely_garbled_ocr_name("K-FEEORINK Caplic") is True
+    assert receipt_ocr.is_likely_garbled_ocr_name("JEHNLERMCHEN") is True
+    assert receipt_ocr.is_likely_garbled_ocr_name("Rindfleisch") is False
+    assert receipt_ocr.is_likely_garbled_ocr_name("GUT&GÜNSTIG Passierte Tomaten") is False
+    assert receipt_ocr.is_suspicious_receipt_price(50.0, [5.5, 0.49, 50.0]) is True
+
+    garbled_txt = "\n".join(
+        [
+            "EDEKA",
+            "FCYANASALAT BIO 5,50 A",
+            "K-FEEORINK Caplic 0,49 A",
+            "JEHNLERMCHEN 50,00 A",
+        ]
+    )
+    parsed = receipt_ocr.parse_german_receipt_text(garbled_txt, engine="tesseract_deu")
+    assert parsed["confidence"] == "low"
+
+    res = ReceiptScanResult(
+        store="Edeka",
+        source_label="Edeka",
+        items=[
+            ScannedFoodItem(name="Feldsalat Bio", quantity=1.0, amount="150 g", category="Obst & Gemüse", price_eur=5.50, budget_category="Kochen"),
+            ScannedFoodItem(name="Kaffee-Drink", quantity=1.0, amount="250 ml", category="Getränke", price_eur=0.49, budget_category="Snacks"),
+        ],
+        cooking_total_eur=0.0,
+        snacks_total_eur=50.0,
+        other_food_total_eur=5.0,
+    )
+    assert round(res.cooking_total_eur, 2) == 5.50
+    assert round(res.snacks_total_eur, 2) == 0.49
+    assert round(res.other_food_total_eur, 2) == 0.0
+
+
+def test_auto_crop_receipt_image_removes_dark_table_margins_and_keeps_flat_images() -> None:
+    from PIL import Image, ImageDraw
+    from services.receipt_enhance import auto_crop_receipt_image
+
+    img = Image.new("RGB", (600, 900), (28, 28, 30))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([165, 90, 435, 810], fill=(240, 240, 236))
+    for y in range(140, 760, 40):
+        draw.line([190, y, 410, y], fill=(45, 45, 45), width=3)
+    cropped, did_crop = auto_crop_receipt_image(img)
+    assert did_crop is True
+    assert cropped.size[0] < 360
+
+    flat = Image.new("RGB", (600, 900), (242, 242, 240))
+    unchanged, did_crop_flat = auto_crop_receipt_image(flat)
+    assert did_crop_flat is False
+    assert unchanged.size == (600, 900)
+
+
+def test_scan_receipt_triggers_text_repair_when_vision_returns_garbled_names_or_50_eur(monkeypatch) -> None:
+    from schemas import ReceiptScanResult, ScannedFoodItem
+    from services import local_llm, receipt_enhance, receipt_ocr
+    from services.scan_diagnostics import clear_scan_diagnostics_for_tests
+
+    clear_scan_diagnostics_for_tests()
+    client = local_llm.LocalKitchenClient()
+    monkeypatch.setattr(client, "_ensure_vision_ram_guard", lambda *a, **kw: None)
+    monkeypatch.setattr(receipt_enhance, "prepare_receipt_images", lambda imgs, **_kw: [b"tile-1"])
+    monkeypatch.setattr(local_llm, "prepare_image_base64", lambda _blob, **_kw: "B64")
+    monkeypatch.setattr(
+        receipt_ocr,
+        "run_ocr_receipt_with_cues",
+        lambda _imgs, **_kw: (None, None, "EDEKA\nFeldsalat Bio 1,49 A\nKaffee-Drink 0,99 A\nHähnchenbrust 5,50 A", True),
+    )
+
+    seen_labels: list[str] = []
+
+    def _fake_run_schema(_schema, _messages, **kw):
+        seen_labels.append(str(kw.get("task_label") or ""))
+        if kw.get("task_label") == "Kassenbon-OCR-Reparatur":
+            return ReceiptScanResult(
+                store="Edeka",
+                source_label="Edeka",
+                items=[
+                    ScannedFoodItem(name="Feldsalat Bio", quantity=1.0, amount="150 g", category="Obst & Gemüse", price_eur=1.49, budget_category="Kochen"),
+                    ScannedFoodItem(name="Kaffee-Drink", quantity=1.0, amount="250 ml", category="Getränke", price_eur=0.99, budget_category="Snacks"),
+                    ScannedFoodItem(name="Hähnchenbrust", quantity=1.0, amount="400 g", category="Fleisch & Fisch", price_eur=5.50, budget_category="Kochen"),
+                ],
+                cooking_total_eur=6.99,
+                snacks_total_eur=0.99,
+            )
+        return ReceiptScanResult(
+            store="",
+            source_label="Unbekannter Markt",
+            items=[
+                ScannedFoodItem(name="FCYANASALAT BIO", quantity=1.0, amount="1 Stk.", price_eur=5.5, budget_category="Kochen"),
+                ScannedFoodItem(name="K-FEEORINK Caplic", quantity=1.0, amount="1 Stk.", price_eur=0.49, budget_category="Snacks"),
+                ScannedFoodItem(name="JEHNLERMCHEN", quantity=1.0, amount="1 Stk.", price_eur=50.0, budget_category="Snacks"),
+            ],
+            cooking_total_eur=0.0,
+            snacks_total_eur=50.0,
+            other_food_total_eur=5.0,
+        )
+
+    monkeypatch.setattr(client, "_run_schema", _fake_run_schema)
+    res = client.scan_receipt([b"raw"], allow_vision=True)
+    assert "Kassenbon-OCR-Reparatur" in seen_labels
+    assert res.store == "Edeka"
+    assert [it.name for it in res.items] == ["Feldsalat Bio", "Kaffee-Drink", "Hähnchenbrust"]
+    assert round(res.cooking_total_eur, 2) == 6.99
+
+

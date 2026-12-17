@@ -10,6 +10,7 @@ import {
   renderPdfPagesToReceiptImages,
 } from './pdfReceipt';
 import {
+  isLikelyGarbledOcrName,
   parseGermanReceiptText,
   reconstructLinesFromWordBoxes,
   type OcrWordBox,
@@ -238,6 +239,8 @@ export async function prepareClientUploadImages(
 
 export function scoreParsedReceiptQuality(parsed: ParsedReceiptResult, rawText = ''): number {
   let score = parsed.items.length * 100;
+  const garbledCount = parsed.items.filter((it) => isLikelyGarbledOcrName(it.name)).length;
+  score -= garbledCount * 75;
   if (parsed.isPaymentSlipOnly) score += 60;
   if (parsed.printedTotalEur !== null && parsed.printedTotalEur > 0) score += 35;
   if (parsed.confidence === 'high') score += 45;

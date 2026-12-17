@@ -6,6 +6,7 @@ import {
   computeBoundedCanvasSize,
   computeBoundedReceiptSize,
   computeEnhancedThermalLum,
+  detectDocumentBoundsFromPixels,
   RECEIPT_MAX_HEIGHT,
   RECEIPT_MAX_PIXELS,
   RECEIPT_MAX_SIDE,
@@ -30,7 +31,9 @@ import {
 } from './receiptOcrClient';
 import {
   hasReceiptTextCues,
+  isLikelyGarbledOcrName,
   isReceiptParseComplete,
+  isSuspiciousReceiptPrice,
   parseGermanReceiptText,
   reconstructLinesFromWordBoxes,
 } from './receiptParser';
@@ -524,5 +527,75 @@ test('parseGermanReceiptText does not misclassify tax/Brutto/UID/Bezahlung recei
   const parsed = parseGermanReceiptText(realReceiptNoisy, { engine: 'ocr_deterministic' });
   assert.equal(parsed.isPaymentSlipOnly, false);
 });
+
+test('isLikelyGarbledOcrName and isSuspiciousReceiptPrice flag screenshot gibberish while allowing real German groceries', () => {
+  for (const bad of ['FCYANASALAT BIO', 'K-FEEORINK Caplic', 'JEHNLERMCHEN', 'Crry-y-St.35', 'V0LLM1LCH']) {
+    assert.equal(isLikelyGarbledOcrName(bad), true, `Expected garbled: ${bad}`);
+  }
+  for (const good of [
+    'Vollmilch 1L',
+    'Bio Erdbeeren',
+    'Rindfleisch',
+    'Senfglas',
+    'Lachsfilet',
+    'Champignons',
+    'Kichererbsen',
+    'Mozzarella',
+    'GUT&GÜNSTIG Passierte Tomaten',
+  ]) {
+    assert.equal(isLikelyGarbledOcrName(good), false, `Expected valid: ${good}`);
+  }
+
+  assert.equal(isSuspiciousReceiptPrice(50, [5.5, 0.49, 50], null), true);
+  assert.equal(isSuspiciousReceiptPrice(0.49, [5.5, 0.49, 50], null), false);
+
+  const garbledReceipt = [
+    'EDEKA Center',
+    'FCYANASALAT BIO 5,50 A',
+    'K-FEEORINK Caplic 0,49 A',
+    'JEHNLERMCHEN 50,00 A',
+  ].join('\n');
+  const parsed = parseGermanReceiptText(garbledReceipt, { engine: 'ocr_deterministic' });
+  assert.equal(parsed.confidence, 'low');
+  assert.equal(isReceiptParseComplete(parsed, garbledReceipt), false);
+});
+
+test('detectDocumentBoundsFromPixels detects receipt paper bounds, flags too_far, and rejects low-contrast flat frames', () => {
+  const makeSyntheticFrame = (w: number, h: number, rect?: { x0: number; y0: number; x1: number; y1: number }) => {
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        const inside = rect && x >= rect.x0 && x <= rect.x1 && y >= rect.y0 && y <= rect.y1;
+        const val = inside ? (x % 7 === 0 && y % 9 === 0 ? 55 : 228) : 34;
+        const idx = (y * w + x) * 4;
+        rgba[idx] = val;
+        rgba[idx + 1] = val;
+        rgba[idx + 2] = val;
+        rgba[idx + 3] = 255;
+      }
+    }
+    return rgba;
+  };
+
+  // Well-framed receipt (~65% frame width)
+  const goodFrame = makeSyntheticFrame(120, 160, { x0: 21, y0: 14, x1: 99, y1: 146 });
+  const goodDet = detectDocumentBoundsFromPixels(goodFrame, 120, 160, { mode: 'receipt', externalSharpnessScore: 12 });
+  assert.equal(goodDet.found, true);
+  assert.equal(goodDet.quality, 'good');
+  assert.ok(goodDet.fillWidthRatio >= 0.5 && goodDet.fillWidthRatio <= 0.8);
+
+  // Far-away receipt (~28% frame width) -> too_far
+  const farFrame = makeSyntheticFrame(120, 160, { x0: 43, y0: 25, x1: 77, y1: 135 });
+  const farDet = detectDocumentBoundsFromPixels(farFrame, 120, 160, { mode: 'receipt', externalSharpnessScore: 12 });
+  assert.equal(farDet.found, true);
+  assert.equal(farDet.quality, 'too_far');
+
+  // Uniform dark frame -> low_contrast, not found
+  const darkFrame = makeSyntheticFrame(120, 160);
+  const darkDet = detectDocumentBoundsFromPixels(darkFrame, 120, 160, { mode: 'receipt', externalSharpnessScore: 12 });
+  assert.equal(darkDet.found, false);
+  assert.equal(darkDet.quality, 'low_contrast');
+});
+
 
 

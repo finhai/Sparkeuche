@@ -642,8 +642,20 @@ class LocalKitchenClient:
         from schemas import ReceiptScanResult
         from services.prompts import build_receipt_prompt
         from services.receipt_enhance import prepare_receipt_images, sanitize_receipt_store
-        from services.receipt_ocr import run_ocr_receipt_with_cues
+        from services.receipt_ocr import (
+            is_likely_garbled_ocr_name,
+            is_suspicious_receipt_price,
+            run_ocr_receipt_with_cues,
+        )
         from services.scan_diagnostics import record_scan_diagnostic
+
+        def _receipt_quality_issues(res: ReceiptScanResult) -> tuple[int, int]:
+            prices = [float(it.price_eur or 0.0) for it in (res.items or [])]
+            garbled_n = sum(1 for it in (res.items or []) if is_likely_garbled_ocr_name(str(it.name or "")))
+            susp_n = sum(
+                1 for it in (res.items or []) if is_suspicious_receipt_price(float(it.price_eur or 0.0), prices)
+            )
+            return garbled_n, susp_n
 
         t0 = time.monotonic()
         input_images = images[:5]
@@ -995,22 +1007,80 @@ class LocalKitchenClient:
                 other_food_total_eur=round(merged_other, 2),
                 excluded_note=" · ".join(dict.fromkeys(x for x in merged_excluded if x)),
             )
+
+            best_res = final_res
+            best_g, best_s = _receipt_quality_issues(best_res)
+            vision_compromised = bool(best_res.items) and (
+                (best_g / len(best_res.items)) >= 0.34 or best_s > 0
+            )
+            if vision_compromised:
+                if partial_ocr is not None and partial_ocr.get("items"):
+                    try:
+                        partial_res = ReceiptScanResult.model_validate(partial_ocr)
+                        part_g, part_s = _receipt_quality_issues(partial_res)
+                        if (part_g + part_s) < (best_g + best_s) and len(partial_res.items) >= max(1, len(best_res.items) - 1):
+                            best_res = partial_res
+                            best_g, best_s = part_g, part_s
+                            self.last_used_model = f"ocr/{partial_ocr.get('engine') or 'local'}"
+                    except Exception:
+                        pass
+
+                still_compromised = bool(best_res.items) and (
+                    (best_g / len(best_res.items)) >= 0.34 or best_s > 0
+                )
+                if still_compromised:
+                    vision_lines = "\n".join(
+                        f"- {it.name} | {it.amount} | {float(it.price_eur or 0.0):.2f} EUR"
+                        for it in best_res.items
+                    )
+                    repair_source = (
+                        f"Vision-Vorauswertung (fehlerhaft/verrauscht):\n{vision_lines}"
+                        + (f"\n\nOCR-Rohtext:\n{clean_ocr_hint[:2400]}" if clean_ocr_hint else "")
+                    )
+                    try:
+                        repaired = self._repair_receipt_ocr_via_text_llm(
+                            repair_source,
+                            hint_store=best_res.store or hint_store,
+                            **kw,
+                        )
+                        if repaired is not None and repaired.items:
+                            rep_g, rep_s = _receipt_quality_issues(repaired)
+                            if (rep_g + rep_s) < (best_g + best_s):
+                                record_scan_diagnostic(
+                                    scan_type="receipt",
+                                    stage="ocr_text_repair_after_garbled_vision",
+                                    engine="vision_garbled->text_llm",
+                                    status="ok",
+                                    duration_ms=int((time.monotonic() - t0) * 1000),
+                                    frames=len(input_images),
+                                    tiles=len(vision_source),
+                                    ocr_chars=len(clean_ocr_hint),
+                                    ocr_items=ocr_item_count,
+                                    final_items=len(repaired.items),
+                                    store=repaired.store,
+                                    model=self.last_used_model,
+                                    sample=ocr_sample,
+                                )
+                                return repaired
+                    except Exception as repair_exc:
+                        logger.warning("Text-Reparatur nach verrauschter Vision-Antwort fehlgeschlagen: %s", repair_exc)
+
             record_scan_diagnostic(
                 scan_type="receipt",
                 stage="vision",
                 engine=self.last_used_model or self.vision_model,
-                status="ok" if (final_res.items or (merged_cooking + merged_snacks + merged_other) > 0) else "empty",
+                status="ok" if (best_res.items or (merged_cooking + merged_snacks + merged_other) > 0) else "empty",
                 duration_ms=int((time.monotonic() - t0) * 1000),
                 frames=len(input_images),
                 tiles=len(vision_source),
                 ocr_chars=len(clean_ocr_hint),
                 ocr_items=ocr_item_count,
-                final_items=len(final_res.items),
-                store=final_res.store,
+                final_items=len(best_res.items),
+                store=best_res.store,
                 model=self.last_used_model or self.vision_model,
                 sample=ocr_sample,
             )
-            return final_res
+            return best_res
         except JobCancelledError:
             raise
         except Exception as exc:

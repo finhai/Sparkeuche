@@ -37,8 +37,8 @@ export function buildPortraitCameraConstraints(): MediaStreamConstraints {
   return {
     video: {
       facingMode: { ideal: 'environment' },
-      width: { ideal: portrait ? 1080 : 1920 },
-      height: { ideal: portrait ? 1920 : 1080 },
+      width: { ideal: portrait ? 1440 : 2160 },
+      height: { ideal: portrait ? 2160 : 1440 },
       aspectRatio: { ideal: portrait ? 3 / 4 : 4 / 3 },
     },
     audio: false,
@@ -63,6 +63,38 @@ export const RECEIPT_MAX_WIDTH = 1280;
 export const RECEIPT_MAX_HEIGHT = 4800;
 export const RECEIPT_TALL_MAX_PIXELS = 5_500_000;
 export const MAX_SCAN_INPUT_BYTES = 25 * 1024 * 1024;
+export const MIN_RECEIPT_FILL_WIDTH_RATIO = 0.44;
+export const MIN_RECEIPT_CAPTURE_WIDTH_PX = 360;
+export const MIN_RECEIPT_SHARPNESS_SCORE = 4.6;
+
+export interface DocumentBoundsBox {
+  /** Normalized coordinates (0..1000) matching SVG viewBox="0 0 1000 1000" */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export type FramingQuality =
+  | 'good'
+  | 'too_far'
+  | 'blurry'
+  | 'low_contrast'
+  | 'clipped'
+  | 'none';
+
+export interface DocumentDetectionResult {
+  found: boolean;
+  box: DocumentBoundsBox | null;
+  areaFraction: number;
+  fillWidthRatio: number;
+  fillHeightRatio: number;
+  clippedEdges: { left: boolean; right: boolean; top: boolean; bottom: boolean };
+  sharpnessScore: number;
+  brightnessScore: number;
+  quality: FramingQuality;
+  hint: string;
+}
 
 export function computeBoundedCanvasSize(
   srcWidth: number,
@@ -190,6 +222,10 @@ export interface CapturePairResult {
   enhanced: boolean;
   blurry?: boolean;
   sharpnessScore?: number;
+  bounds?: DocumentDetectionResult;
+  cropped?: boolean;
+  tooFar?: boolean;
+  tooSmall?: boolean;
 }
 
 function detectBluePaperCast(data: Uint8ClampedArray, width: number, height: number): boolean {
@@ -436,7 +472,466 @@ export function measureCanvasSharpness(canvas: HTMLCanvasElement): { blurry: boo
     }
   }
   const score = count > 0 ? Math.round((edgeEnergy / count) * 10) / 10 : 100;
-  return { blurry: score < 4.8, score };
+  return { blurry: score < MIN_RECEIPT_SHARPNESS_SCORE, score };
+}
+
+function findLongestContiguousSpan(flags: Uint8Array, len: number, maxGap = 2): [number, number] | null {
+  let bestStart = -1;
+  let bestEnd = -1;
+  let bestLen = 0;
+  let curStart = -1;
+  let gap = 0;
+
+  for (let i = 0; i < len; i += 1) {
+    if (flags[i]) {
+      if (curStart === -1) curStart = i;
+      gap = 0;
+      const effectiveLen = i - curStart + 1;
+      if (effectiveLen > bestLen) {
+        bestLen = effectiveLen;
+        bestStart = curStart;
+        bestEnd = i;
+      }
+    } else if (curStart !== -1) {
+      gap += 1;
+      if (gap > maxGap) {
+        curStart = -1;
+        gap = 0;
+      }
+    }
+  }
+  if (bestStart < 0 || bestEnd <= bestStart) return null;
+  // Trim trailing gap pixels
+  while (bestEnd > bestStart && !flags[bestEnd]) bestEnd -= 1;
+  return bestEnd > bestStart ? [bestStart, bestEnd] : null;
+}
+
+/**
+ * Pure pixel-buffer detector for receipt paper / foreground object outlines & framing quality.
+ * Works on a downsampled buffer (~140-180 px longest side) in < 5 ms and is safe for Node tests.
+ */
+export function detectDocumentBoundsFromPixels(
+  data: Uint8ClampedArray,
+  w: number,
+  h: number,
+  opts?: {
+    mode?: 'receipt' | 'product' | 'flyer' | 'auto';
+    externalSharpnessScore?: number;
+  }
+): DocumentDetectionResult {
+  const mode = opts?.mode ?? 'receipt';
+  const empty: DocumentDetectionResult = {
+    found: false,
+    box: null,
+    areaFraction: 0,
+    fillWidthRatio: 0,
+    fillHeightRatio: 0,
+    clippedEdges: { left: false, right: false, top: false, bottom: false },
+    sharpnessScore: opts?.externalSharpnessScore ?? 0,
+    brightnessScore: 0,
+    quality: 'none',
+    hint:
+      mode === 'receipt'
+        ? 'Kassenbon mittig & flach ins Feld halten'
+        : 'Produkt ruhig in den Rahmen halten',
+  };
+  if (w < 16 || h < 16 || data.length < w * h * 4) {
+    return empty;
+  }
+
+  const n = w * h;
+  const lum = new Uint8Array(n);
+  const hist = new Uint32Array(256);
+  let lumSum = 0;
+
+  for (let i = 0; i < n; i += 1) {
+    const p = i * 4;
+    // Slight red/green weighting boosts Blue4est paper luminance above table wood/dark cloth
+    const v = Math.min(255, Math.max(0, Math.round(0.36 * data[p] + 0.52 * data[p + 1] + 0.12 * data[p + 2])));
+    lum[i] = v;
+    hist[v] += 1;
+    lumSum += v;
+  }
+
+  const brightnessScore = Math.round(lumSum / n);
+  const percentile = (frac: number): number => {
+    const target = Math.floor(n * frac);
+    let acc = 0;
+    for (let v = 0; v < 256; v += 1) {
+      acc += hist[v];
+      if (acc >= target) return v;
+    }
+    return 255;
+  };
+  const p20 = percentile(0.2);
+  const p50 = percentile(0.5);
+  const p85 = percentile(0.85);
+  const p90 = percentile(0.9);
+  const dynamicRange = p90 - p20;
+
+  // Compute border ring median luminance & color average
+  const borderHist = new Uint32Array(256);
+  let borderCount = 0;
+  let borderR = 0;
+  let borderG = 0;
+  let borderB = 0;
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      if (x < 2 || x >= w - 2 || y < 2 || y >= h - 2) {
+        const idx = y * w + x;
+        borderHist[lum[idx]] += 1;
+        const p = idx * 4;
+        borderR += data[p];
+        borderG += data[p + 1];
+        borderB += data[p + 2];
+        borderCount += 1;
+      }
+    }
+  }
+  let borderMed = p20;
+  if (borderCount > 0) {
+    const half = Math.floor(borderCount * 0.5);
+    let acc = 0;
+    for (let v = 0; v < 256; v += 1) {
+      acc += borderHist[v];
+      if (acc >= half) {
+        borderMed = v;
+        break;
+      }
+    }
+    borderR /= borderCount;
+    borderG /= borderCount;
+    borderB /= borderCount;
+  }
+
+  // Edge / print texture activity on inner region
+  let localEdgeSum = 0;
+  let localEdgeCount = 0;
+  const cx0 = Math.floor(w * 0.12);
+  const cx1 = Math.ceil(w * 0.88);
+  const cy0 = Math.floor(h * 0.12);
+  const cy1 = Math.ceil(h * 0.88);
+  for (let y = Math.max(1, cy0); y < Math.min(h - 1, cy1); y += 1) {
+    for (let x = Math.max(1, cx0); x < Math.min(w - 1, cx1); x += 1) {
+      const idx = y * w + x;
+      const g = Math.abs(lum[idx] - lum[idx + 1]) + Math.abs(lum[idx] - lum[idx + w]);
+      localEdgeSum += g;
+      localEdgeCount += 1;
+    }
+  }
+  const avgEdge = localEdgeCount > 0 ? localEdgeSum / localEdgeCount : 0;
+  const sharpnessScore =
+    typeof opts?.externalSharpnessScore === 'number'
+      ? Math.round(opts.externalSharpnessScore * 10) / 10
+      : Math.round(avgEdge * 10) / 10;
+
+  if (brightnessScore < 46) {
+    return {
+      ...empty,
+      brightnessScore,
+      sharpnessScore,
+      quality: 'low_contrast',
+      hint: 'Zu dunkel — mehr Licht oder Tischlampe einschalten',
+    };
+  }
+
+  if (dynamicRange < 20 && avgEdge < 1.8) {
+    return {
+      ...empty,
+      brightnessScore,
+      sharpnessScore,
+      quality: 'none',
+    };
+  }
+
+  let boxPx: { minX: number; minY: number; maxX: number; maxY: number } | null = null;
+  const isDocLike = mode === 'receipt' || mode === 'flyer' || mode === 'auto';
+
+  if (isDocLike && p85 >= 100) {
+    const hasDarkerBorder = p85 - borderMed >= 18;
+    const paperThresh = hasDarkerBorder
+      ? Math.max(90, Math.round(borderMed + (p85 - borderMed) * 0.42))
+      : Math.max(102, Math.round(p50 * 0.84));
+
+    const colActive = new Uint8Array(w);
+    const minColHits = Math.max(3, Math.round(h * 0.22));
+    for (let x = 0; x < w; x += 1) {
+      let brightCount = 0;
+      let inkTransitions = 0;
+      for (let y = 1; y < h - 1; y += 1) {
+        const idx = y * w + x;
+        const lv = lum[idx];
+        if (lv >= paperThresh) {
+          brightCount += 1;
+        }
+        if (x > 0 && x < w - 1) {
+          const left = lum[idx - 1];
+          const right = lum[idx + 1];
+          if (Math.max(left, right) >= paperThresh - 10 && Math.abs(left - right) >= 14) {
+            inkTransitions += 1;
+          }
+        }
+      }
+      if (brightCount >= minColHits && (hasDarkerBorder || inkTransitions >= 3 || brightCount >= h * 0.48)) {
+        colActive[x] = 1;
+      }
+    }
+
+    const xSpan = findLongestContiguousSpan(colActive, w, 2);
+    if (xSpan && xSpan[1] - xSpan[0] + 1 >= Math.max(6, Math.round(w * 0.16))) {
+      const [sx0, sx1] = xSpan;
+      const spanW = sx1 - sx0 + 1;
+      const rowActive = new Uint8Array(h);
+      const minRowHits = Math.max(3, Math.round(spanW * 0.34));
+      for (let y = 0; y < h; y += 1) {
+        let hits = 0;
+        let rowInk = 0;
+        const rowOff = y * w;
+        for (let x = sx0; x <= sx1; x += 1) {
+          if (lum[rowOff + x] >= paperThresh) hits += 1;
+          if (x > sx0 && Math.abs(lum[rowOff + x] - lum[rowOff + x - 1]) >= 14) rowInk += 1;
+        }
+        if (hits >= minRowHits || (hits >= spanW * 0.2 && rowInk >= 3)) {
+          rowActive[y] = 1;
+        }
+      }
+      const ySpan = findLongestContiguousSpan(rowActive, h, 2);
+      if (ySpan && ySpan[1] - ySpan[0] + 1 >= Math.max(6, Math.round(h * 0.18))) {
+        boxPx = { minX: sx0, minY: ySpan[0], maxX: sx1, maxY: ySpan[1] };
+      }
+    }
+  }
+
+  // Product / contrast-based foreground box fallback
+  if (!boxPx && (mode === 'product' || mode === 'auto')) {
+    const colSalient = new Uint8Array(w);
+    const rowHits = new Uint16Array(h);
+    const thresholdDiff = 28;
+    const colNeed = Math.max(3, Math.round(h * 0.12));
+    for (let x = 1; x < w - 1; x += 1) {
+      let cCount = 0;
+      for (let y = 1; y < h - 1; y += 1) {
+        const idx = y * w + x;
+        const p = idx * 4;
+        const bgDist =
+          Math.abs(data[p] - borderR) + Math.abs(data[p + 1] - borderG) + Math.abs(data[p + 2] - borderB);
+        const edge = Math.abs(lum[idx] - lum[idx + 1]) + Math.abs(lum[idx] - lum[idx + w]);
+        if (bgDist >= thresholdDiff * 2.2 || edge >= 22) {
+          cCount += 1;
+          rowHits[y] += 1;
+        }
+      }
+      if (cCount >= colNeed) colSalient[x] = 1;
+    }
+    const xSpan = findLongestContiguousSpan(colSalient, w, 3);
+    if (xSpan && xSpan[1] - xSpan[0] + 1 >= w * 0.18) {
+      const spanW = xSpan[1] - xSpan[0] + 1;
+      const rowFlags = new Uint8Array(h);
+      const rNeed = Math.max(3, Math.round(spanW * 0.12));
+      for (let y = 1; y < h - 1; y += 1) {
+        if (rowHits[y] >= rNeed) rowFlags[y] = 1;
+      }
+      const ySpan = findLongestContiguousSpan(rowFlags, h, 3);
+      if (ySpan && ySpan[1] - ySpan[0] + 1 >= h * 0.18) {
+        boxPx = { minX: xSpan[0], minY: ySpan[0], maxX: xSpan[1], maxY: ySpan[1] };
+      }
+    }
+  }
+
+  if (!boxPx) {
+    return {
+      ...empty,
+      brightnessScore,
+      sharpnessScore,
+      quality: sharpnessScore < MIN_RECEIPT_SHARPNESS_SCORE ? 'blurry' : 'none',
+      hint:
+        sharpnessScore < MIN_RECEIPT_SHARPNESS_SCORE
+          ? 'Ruhiger halten — Bild noch unscharf'
+          : empty.hint,
+    };
+  }
+
+  const normX = Math.max(0, Math.min(990, Math.round((boxPx.minX / w) * 1000)));
+  const normY = Math.max(0, Math.min(990, Math.round((boxPx.minY / h) * 1000)));
+  const normW = Math.max(10, Math.min(1000 - normX, Math.round(((boxPx.maxX - boxPx.minX + 1) / w) * 1000)));
+  const normH = Math.max(10, Math.min(1000 - normY, Math.round(((boxPx.maxY - boxPx.minY + 1) / h) * 1000)));
+
+  const fillWidthRatio = normW / 1000;
+  const fillHeightRatio = normH / 1000;
+  const areaFraction = (normW * normH) / 1_000_000;
+
+  const clippedEdges = {
+    left: normX <= 14 && fillWidthRatio < 0.96,
+    right: normX + normW >= 986 && fillWidthRatio < 0.96,
+    top: normY <= 14 && fillHeightRatio < 0.96,
+    bottom: normY + normH >= 986 && fillHeightRatio < 0.96,
+  };
+
+  let quality: FramingQuality = 'good';
+  let hint =
+    mode === 'receipt'
+      ? 'Bon erkannt · scharf — jetzt auslösen'
+      : 'Motiv erkannt · scharf — jetzt auslösen';
+
+  if (sharpnessScore < MIN_RECEIPT_SHARPNESS_SCORE) {
+    quality = 'blurry';
+    hint = 'Ruhiger halten — Text noch unscharf';
+  } else if (clippedEdges.left || clippedEdges.right) {
+    quality = 'clipped';
+    hint = 'Seitlicher Rand knapp — minimal ausrichten';
+  } else if (mode === 'receipt' && fillWidthRatio < MIN_RECEIPT_FILL_WIDTH_RATIO) {
+    quality = 'too_far';
+    hint = `Näher heran — Bon füllt erst ${Math.round(fillWidthRatio * 100)}% Breite`;
+  } else if (mode !== 'receipt' && areaFraction < 0.16) {
+    quality = 'too_far';
+    hint = 'Etwas näher an das Motiv herangehen';
+  }
+
+  return {
+    found: true,
+    box: { x: normX, y: normY, w: normW, h: normH },
+    areaFraction,
+    fillWidthRatio,
+    fillHeightRatio,
+    clippedEdges,
+    sharpnessScore,
+    brightnessScore,
+    quality,
+    hint,
+  };
+}
+
+/**
+ * Fast Canvas 2D document/object outline detection for both live `<video>` viewfinders
+ * and static captured canvases.
+ */
+export function detectDocumentBounds(
+  source: CanvasImageSource,
+  srcWidth: number,
+  srcHeight: number,
+  opts?: {
+    mode?: 'receipt' | 'product' | 'flyer' | 'auto';
+    rotation?: QuarterTurn;
+    scratchCanvas?: HTMLCanvasElement;
+    sharpnessCanvas?: HTMLCanvasElement;
+  }
+): DocumentDetectionResult {
+  const mode = opts?.mode ?? 'receipt';
+  if (typeof document === 'undefined' || srcWidth < 16 || srcHeight < 16) {
+    return detectDocumentBoundsFromPixels(new Uint8ClampedArray(0), 0, 0, { mode });
+  }
+  const deg = normalizeQuarterTurn(opts?.rotation ?? 0);
+  const swap = deg === 90 || deg === 270;
+  const uprightW = swap ? srcHeight : srcWidth;
+  const uprightH = swap ? srcWidth : srcHeight;
+
+  const analysisDim = 160;
+  const scale = analysisDim / Math.max(uprightW, uprightH);
+  const aw = Math.max(16, Math.round(uprightW * scale));
+  const ah = Math.max(16, Math.round(uprightH * scale));
+  const canvas = opts?.scratchCanvas ?? document.createElement('canvas');
+  canvas.width = aw;
+  canvas.height = ah;
+  const ownScratch = !opts?.scratchCanvas;
+  try {
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) {
+      return detectDocumentBoundsFromPixels(new Uint8ClampedArray(0), 0, 0, { mode });
+    }
+    const drawW = swap ? ah : aw;
+    const drawH = swap ? aw : ah;
+    ctx.save();
+    ctx.translate(aw / 2, ah / 2);
+    ctx.rotate((deg * Math.PI) / 180);
+    ctx.drawImage(source, -drawW / 2, -drawH / 2, drawW, drawH);
+    ctx.restore();
+
+    // Sample native center 220x220 sharpness so score matches measureCanvasSharpness scale
+    let externalSharpness: number | undefined;
+    if (srcWidth >= 180 && srcHeight >= 180) {
+      const shCanvas = opts?.sharpnessCanvas ?? document.createElement('canvas');
+      const cropW = Math.min(220, Math.round(srcWidth * 0.55));
+      const cropH = Math.min(220, Math.round(srcHeight * 0.55));
+      shCanvas.width = cropW;
+      shCanvas.height = cropH;
+      const shCtx = shCanvas.getContext('2d', { willReadFrequently: true });
+      if (shCtx) {
+        const sx = Math.max(0, Math.floor((srcWidth - cropW) / 2));
+        const sy = Math.max(0, Math.floor((srcHeight - cropH) / 2));
+        shCtx.drawImage(source, sx, sy, cropW, cropH, 0, 0, cropW, cropH);
+        externalSharpness = measureCanvasSharpness(shCanvas).score;
+      }
+      if (!opts?.sharpnessCanvas) {
+        releaseCanvas(shCanvas);
+      }
+    }
+
+    const pixels = ctx.getImageData(0, 0, aw, ah).data;
+    return detectDocumentBoundsFromPixels(pixels, aw, ah, {
+      mode,
+      externalSharpnessScore: externalSharpness,
+    });
+  } finally {
+    if (ownScratch) {
+      releaseCanvas(canvas);
+    }
+  }
+}
+
+/**
+ * Crops away table/desk background around a detected receipt paper strip so OCR & Vision
+ * receive the full 1280px budget purely for receipt text rather than table margins.
+ */
+export function cropCanvasToDocumentBounds(
+  canvas: HTMLCanvasElement,
+  bounds: DocumentDetectionResult,
+  opts?: { receiptMode?: boolean }
+): { canvas: HTMLCanvasElement; cropped: boolean } {
+  if (!opts?.receiptMode || !bounds.found || !bounds.box) {
+    return { canvas, cropped: false };
+  }
+  const { box, fillWidthRatio, fillHeightRatio } = bounds;
+  if (fillWidthRatio < 0.2 || (fillWidthRatio >= 0.89 && fillHeightRatio >= 0.89)) {
+    return { canvas, cropped: false };
+  }
+
+  const cw = canvas.width;
+  const ch = canvas.height;
+  const padXNorm = Math.max(36, Math.round(box.w * 0.06));
+  const padYNorm = Math.max(26, Math.round(box.h * 0.035));
+  const x0Norm = Math.max(0, box.x - padXNorm);
+  const y0Norm = Math.max(0, box.y - padYNorm);
+  const x1Norm = Math.min(1000, box.x + box.w + padXNorm);
+  const y1Norm = Math.min(1000, box.y + box.h + padYNorm);
+
+  const px0 = Math.max(0, Math.floor((x0Norm / 1000) * cw));
+  const py0 = Math.max(0, Math.floor((y0Norm / 1000) * ch));
+  const pxW = Math.min(cw - px0, Math.max(1, Math.round(((x1Norm - x0Norm) / 1000) * cw)));
+  const pxH = Math.min(ch - py0, Math.max(1, Math.round(((y1Norm - y0Norm) / 1000) * ch)));
+
+  if (pxW < 240 || pxH < 240 || (pxW >= cw * 0.92 && pxH >= ch * 0.92)) {
+    return { canvas, cropped: false };
+  }
+
+  const target = computeBoundedReceiptSize(pxW, pxH);
+  // Allow modest 1.4x upscale if cropped receipt paper was slightly narrow on low-res stream
+  const upscaleW = pxW < 880 ? Math.min(RECEIPT_MAX_WIDTH, Math.round(pxW * 1.4)) : target.width;
+  const upscaleH = pxW < 880 ? Math.round((pxH * upscaleW) / pxW) : target.height;
+  const outW = Math.min(RECEIPT_MAX_WIDTH, Math.max(target.width, upscaleW));
+  const outH = Math.min(RECEIPT_MAX_HEIGHT, Math.max(target.height, upscaleH));
+
+  const croppedCanvas = document.createElement('canvas');
+  croppedCanvas.width = outW;
+  croppedCanvas.height = outH;
+  const ctx = croppedCanvas.getContext('2d');
+  if (!ctx) {
+    releaseCanvas(croppedCanvas);
+    return { canvas, cropped: false };
+  }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(canvas, px0, py0, pxW, pxH, 0, 0, outW, outH);
+  return { canvas: croppedCanvas, cropped: true };
 }
 
 /**
@@ -496,6 +991,45 @@ export async function splitTallReceiptFileForBrowserOcr(
   }
 }
 
+function finalizeReceiptCropOnCanvas(
+  sourceCanvas: HTMLCanvasElement,
+  receiptMode: boolean,
+  maxSide: number
+): { canvas: HTMLCanvasElement; bounds: DocumentDetectionResult; cropped: boolean } {
+  const bounds = detectDocumentBounds(sourceCanvas, sourceCanvas.width, sourceCanvas.height, {
+    mode: receiptMode ? 'receipt' : 'product',
+  });
+  let working = sourceCanvas;
+  let cropped = false;
+  if (receiptMode) {
+    const croppedRes = cropCanvasToDocumentBounds(sourceCanvas, bounds, { receiptMode: true });
+    if (croppedRes.cropped) {
+      working = croppedRes.canvas;
+      releaseCanvas(sourceCanvas);
+      cropped = true;
+    }
+  }
+  const boundedTarget = receiptMode
+    ? computeBoundedReceiptSize(working.width, working.height, Math.min(RECEIPT_MAX_WIDTH, maxSide))
+    : computeBoundedCanvasSize(working.width, working.height, maxSide, RECEIPT_MAX_PIXELS);
+  if (working.width > boundedTarget.width || working.height > boundedTarget.height) {
+    const resized = document.createElement('canvas');
+    resized.width = boundedTarget.width;
+    resized.height = boundedTarget.height;
+    const ctx = resized.getContext('2d');
+    if (ctx) {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(working, 0, 0, working.width, working.height, 0, 0, resized.width, resized.height);
+      releaseCanvas(working);
+      working = resized;
+    } else {
+      releaseCanvas(resized);
+    }
+  }
+  return { canvas: working, bounds, cropped };
+}
+
 /**
  * Captures an autofocus still photo via `ImageCapture.takePhoto()` when supported by
  * the active camera track, falling back seamlessly to a crisp `<video>` frame snapshot.
@@ -512,6 +1046,7 @@ export async function captureShotPairFromVideo(
   const enhanceReceipt = Boolean(opts?.enhanceReceipt);
   const receiptMode = Boolean(opts?.receiptMode || enhanceReceipt);
   const maxSide = opts?.maxSide ?? RECEIPT_MAX_SIDE;
+  const preCropMaxSide = receiptMode ? Math.max(2400, maxSide) : maxSide;
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const fileName = `${receiptMode ? 'bon' : 'aufnahme'}-${stamp}.jpg`;
 
@@ -534,22 +1069,33 @@ export async function captureShotPairFromVideo(
         if (photoBlob && photoBlob.size > 1024 && typeof createImageBitmap === 'function') {
           const bitmap = await createImageBitmap(photoBlob, { imageOrientation: 'from-image' });
           try {
-            const canvas = drawRotatedToCanvas(
+            const rawCanvas = drawRotatedToCanvas(
               bitmap,
               bitmap.width,
               bitmap.height,
               rotation,
-              maxSide,
-              RECEIPT_MAX_PIXELS,
+              preCropMaxSide,
+              receiptMode ? RECEIPT_TALL_MAX_PIXELS : RECEIPT_MAX_PIXELS,
               receiptMode
             );
+            const { canvas, bounds, cropped } = finalizeReceiptCropOnCanvas(rawCanvas, receiptMode, maxSide);
             const sharpness = measureCanvasSharpness(canvas);
+            const tooFar = receiptMode && bounds.found && bounds.fillWidthRatio < MIN_RECEIPT_FILL_WIDTH_RATIO && !cropped;
+            const tooSmall = receiptMode && canvas.width < MIN_RECEIPT_CAPTURE_WIDTH_PX;
             const pair = await buildCapturePairFromCanvas(canvas, fileName, {
               enhanceReceipt,
               rawQuality: 0.89,
               enhancedQuality: 0.9,
             });
-            return { ...pair, blurry: sharpness.blurry, sharpnessScore: sharpness.score };
+            return {
+              ...pair,
+              blurry: sharpness.blurry,
+              sharpnessScore: sharpness.score,
+              bounds,
+              cropped,
+              tooFar,
+              tooSmall,
+            };
           } finally {
             bitmap.close();
           }
@@ -565,14 +1111,33 @@ export async function captureShotPairFromVideo(
   if (!srcW || !srcH) {
     throw new Error('Kamerabild ist noch nicht bereit. Bitte kurz warten.');
   }
-  const canvas = drawRotatedToCanvas(video, srcW, srcH, rotation, maxSide, RECEIPT_MAX_PIXELS, receiptMode);
+  const rawCanvas = drawRotatedToCanvas(
+    video,
+    srcW,
+    srcH,
+    rotation,
+    preCropMaxSide,
+    receiptMode ? RECEIPT_TALL_MAX_PIXELS : RECEIPT_MAX_PIXELS,
+    receiptMode
+  );
+  const { canvas, bounds, cropped } = finalizeReceiptCropOnCanvas(rawCanvas, receiptMode, maxSide);
   const sharpness = measureCanvasSharpness(canvas);
+  const tooFar = receiptMode && bounds.found && bounds.fillWidthRatio < MIN_RECEIPT_FILL_WIDTH_RATIO && !cropped;
+  const tooSmall = receiptMode && canvas.width < MIN_RECEIPT_CAPTURE_WIDTH_PX;
   const pair = await buildCapturePairFromCanvas(canvas, fileName, {
     enhanceReceipt,
     rawQuality: 0.88,
     enhancedQuality: 0.89,
   });
-  return { ...pair, blurry: sharpness.blurry, sharpnessScore: sharpness.score };
+  return {
+    ...pair,
+    blurry: sharpness.blurry,
+    sharpnessScore: sharpness.score,
+    bounds,
+    cropped,
+    tooFar,
+    tooSmall,
+  };
 }
 
 /**
@@ -606,20 +1171,34 @@ export async function prepareShotPairFromFile(
         const detectedReceipt = Boolean(opts?.autoDetectReceipt?.(uprightW, uprightH));
         const shouldEnhance = Boolean(opts?.enhanceReceipt || detectedReceipt);
         const receiptMode = Boolean(opts?.receiptMode || shouldEnhance || detectedReceipt);
-        const canvas = drawRotatedToCanvas(
+        const effectiveMax = shouldEnhance ? Math.max(targetMaxSide, RECEIPT_MAX_SIDE) : targetMaxSide;
+        const rawCanvas = drawRotatedToCanvas(
           bitmap,
           bitmap.width,
           bitmap.height,
           deg,
-          shouldEnhance ? Math.max(targetMaxSide, RECEIPT_MAX_SIDE) : targetMaxSide,
-          RECEIPT_MAX_PIXELS,
+          receiptMode ? Math.max(2400, effectiveMax) : effectiveMax,
+          receiptMode ? RECEIPT_TALL_MAX_PIXELS : RECEIPT_MAX_PIXELS,
           receiptMode
         );
-        return await buildCapturePairFromCanvas(canvas, fileName, {
+        const { canvas, bounds, cropped } = finalizeReceiptCropOnCanvas(rawCanvas, receiptMode, effectiveMax);
+        const sharpness = measureCanvasSharpness(canvas);
+        const tooFar = receiptMode && bounds.found && bounds.fillWidthRatio < MIN_RECEIPT_FILL_WIDTH_RATIO && !cropped;
+        const tooSmall = receiptMode && canvas.width < MIN_RECEIPT_CAPTURE_WIDTH_PX;
+        const pair = await buildCapturePairFromCanvas(canvas, fileName, {
           enhanceReceipt: shouldEnhance,
           rawQuality: 0.88,
           enhancedQuality: 0.89,
         });
+        return {
+          ...pair,
+          blurry: sharpness.blurry,
+          sharpnessScore: sharpness.score,
+          bounds,
+          cropped,
+          tooFar,
+          tooSmall,
+        };
       } finally {
         bitmap.close();
       }
@@ -639,21 +1218,35 @@ export async function prepareShotPairFromFile(
     const detectedReceipt = Boolean(opts?.autoDetectReceipt?.(uprightW, uprightH));
     const shouldEnhance = Boolean(opts?.enhanceReceipt || detectedReceipt);
     const receiptMode = Boolean(opts?.receiptMode || shouldEnhance || detectedReceipt);
-    const canvas = drawRotatedToCanvas(
+    const effectiveMax = shouldEnhance ? Math.max(targetMaxSide, RECEIPT_MAX_SIDE) : targetMaxSide;
+    const rawCanvas = drawRotatedToCanvas(
       img,
       srcW,
       srcH,
       deg,
-      shouldEnhance ? Math.max(targetMaxSide, RECEIPT_MAX_SIDE) : targetMaxSide,
-      RECEIPT_MAX_PIXELS,
+      receiptMode ? Math.max(2400, effectiveMax) : effectiveMax,
+      receiptMode ? RECEIPT_TALL_MAX_PIXELS : RECEIPT_MAX_PIXELS,
       receiptMode
     );
     URL.revokeObjectURL(rawUrl);
-    return await buildCapturePairFromCanvas(canvas, fileName, {
+    const { canvas, bounds, cropped } = finalizeReceiptCropOnCanvas(rawCanvas, receiptMode, effectiveMax);
+    const sharpness = measureCanvasSharpness(canvas);
+    const tooFar = receiptMode && bounds.found && bounds.fillWidthRatio < MIN_RECEIPT_FILL_WIDTH_RATIO && !cropped;
+    const tooSmall = receiptMode && canvas.width < MIN_RECEIPT_CAPTURE_WIDTH_PX;
+    const pair = await buildCapturePairFromCanvas(canvas, fileName, {
       enhanceReceipt: shouldEnhance,
       rawQuality: 0.88,
       enhancedQuality: 0.89,
     });
+    return {
+      ...pair,
+      blurry: sharpness.blurry,
+      sharpnessScore: sharpness.score,
+      bounds,
+      cropped,
+      tooFar,
+      tooSmall,
+    };
   } catch {
     const fallback: ReceiptEnhancementResult = {
       file,
@@ -746,16 +1339,17 @@ export async function normalizeAndRotateImageFile(
   if (typeof createImageBitmap === 'function') {
     try {
       const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
-      const canvas = drawRotatedToCanvas(
+      const rawCanvas = drawRotatedToCanvas(
         bitmap,
         bitmap.width,
         bitmap.height,
         deg,
-        effectiveMax,
-        RECEIPT_MAX_PIXELS,
+        receiptMode ? Math.max(2400, effectiveMax) : effectiveMax,
+        receiptMode ? RECEIPT_TALL_MAX_PIXELS : RECEIPT_MAX_PIXELS,
         receiptMode
       );
       bitmap.close();
+      const { canvas } = finalizeReceiptCropOnCanvas(rawCanvas, receiptMode, effectiveMax);
       try {
         const w = canvas.width;
         const h = canvas.height;
@@ -788,16 +1382,17 @@ export async function normalizeAndRotateImageFile(
   const rawUrl = URL.createObjectURL(file);
   try {
     const img = await loadImageElement(rawUrl);
-    const canvas = drawRotatedToCanvas(
+    const rawCanvas = drawRotatedToCanvas(
       img,
       img.naturalWidth || img.width,
       img.naturalHeight || img.height,
       deg,
-      effectiveMax,
-      RECEIPT_MAX_PIXELS,
+      receiptMode ? Math.max(2400, effectiveMax) : effectiveMax,
+      receiptMode ? RECEIPT_TALL_MAX_PIXELS : RECEIPT_MAX_PIXELS,
       receiptMode
     );
     URL.revokeObjectURL(rawUrl);
+    const { canvas } = finalizeReceiptCropOnCanvas(rawCanvas, receiptMode, effectiveMax);
     try {
       const w = canvas.width;
       const h = canvas.height;

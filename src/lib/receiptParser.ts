@@ -374,6 +374,96 @@ function extractTrailingPriceLine(line: string): {
   return { itemText, priceEur, inlineQty };
 }
 
+const IMPOSSIBLE_ONSET_RE =
+  /^(?:fc|fn|fp|fq|ft|fz|gb|gd|gf|gj|gk|gm|gp|gq|gt|gv|gz|hb|hc|hd|hf|hg|hj|hk|hl|hm|hn|hp|hq|hr|hs|ht|hv|hw|hz|jb|jc|jd|jf|jg|jh|jk|jl|jm|jn|jp|jq|jr|js|jt|jv|jw|jx|jy|jz|kb|kc|kd|kf|kg|kh|kj|km|kp|kq|ks|kt|kv|kw|kz|lb|lc|ld|lf|lg|lk|lm|ln|lp|lq|lr|ls|lt|lv|lz|mb|md|mf|mg|mh|mj|mk|ml|mn|mp|mq|mr|ms|mt|mv|mz|nb|nc|nd|nf|ng|nh|nj|nk|nl|nm|np|nq|nr|ns|nt|nv|nz|pb|pc|pd|pg|pj|pk|pm|pn|pq|pt|pv|pw|pz|qb|qc|qd|qe|qf|qg|qh|qi|qj|qk|ql|qm|qn|qo|qp|qr|qs|qt|qv|qw|qx|qy|qz|rb|rc|rd|rf|rg|rj|rk|rl|rm|rn|rp|rq|rs|rt|rv|rz|tb|tc|td|tf|tg|tj|tk|tl|tm|tn|tp|tq|tv|tz|vb|vc|vd|vf|vg|vh|vj|vk|vl|vm|vn|vp|vq|vr|vs|vt|vw|vz|xb|xc|xd|xf|xg|xh|xj|xk|xl|xm|xn|xp|xq|xr|xs|xt|xv|xw|xz|zb|zc|zd|zf|zg|zh|zj|zk|zl|zm|zn|zp|zq|zr|zs|zt|zv|zx)/i;
+
+const GARBLED_CLUSTER_RE =
+  /(?:ehnl|ihnl|uhnl|yhnl|eeori|fcy|q[bcdfghjklmnpqrstvwxz]|j[bcdfghjklmnpqrstvwxz]|x[qzx]|[bcdfghjklmnpqrstvwxzß]{5,}|(.)\1\1)/i;
+
+const KNOWN_DIGIT_WORDS_RE = /^(?:\d+(?:er|fach|g|kg|ml|l|%)?|3d|h2o|7up)$/i;
+
+/**
+ * Returns true if a parsed receipt item name looks like garbled thermal-print OCR
+ * or hallucinated vision text (e.g. "FCYANASALAT BIO", "K-FEEORINK Caplic", "JEHNLERMCHEN").
+ */
+export function isLikelyGarbledOcrName(rawName: string): boolean {
+  const name = (rawName || '').trim();
+  const lettersOnly = name.replace(/[^a-zA-ZäöüßÄÖÜ]/g, '');
+  if (lettersOnly.length < 2) return true;
+
+  const tokens = name.split(/[\s/]+/).filter(Boolean);
+  let garbledTokens = 0;
+  let contentTokens = 0;
+
+  for (const rawTok of tokens) {
+    const tok = rawTok.replace(/^[^a-zA-ZäöüßÄÖÜ0-9]+|[^a-zA-ZäöüßÄÖÜ0-9]+$/g, '');
+    if (!tok || /^\d+(?:[.,]\d+)?%?$/.test(tok)) continue;
+    if (KNOWN_DIGIT_WORDS_RE.test(tok)) continue;
+    contentTokens += 1;
+
+    // Mixed digits inside alphabetic word (e.g. "V0LLM1LCH", "St.35")
+    if (/[a-zA-ZäöüßÄÖÜ]\d+[a-zA-ZäöüßÄÖÜ]|\d+[a-zA-ZäöüßÄÖÜ]{3,}|[a-zA-ZäöüßÄÖÜ]{2,}\.\d+/.test(tok)) {
+      garbledTokens += 1;
+      continue;
+    }
+
+    // Strange hyphenations like "K-FEEORINK" or "Crry-y"
+    if (/^[a-zA-Z]-[a-zA-Z]{5,}$/.test(tok) && !/^(?:h-milch|k-classic|e-center|u-brot|t-shirt)$/i.test(tok)) {
+      if (GARBLED_CLUSTER_RE.test(tok.slice(2)) || IMPOSSIBLE_ONSET_RE.test(tok.slice(2))) {
+        garbledTokens += 1;
+        continue;
+      }
+    }
+    if (/[a-zäöüß]{2,}-[a-z]$/i.test(tok)) {
+      garbledTokens += 1;
+      continue;
+    }
+
+    const alphaTok = tok.replace(/[^a-zA-ZäöüßÄÖÜ]/g, '');
+    if (alphaTok.length >= 4 && !/[aeiouyäöü]/i.test(alphaTok) && !/^(?:gmbh|mwst|inkl|exkl|brt)$/i.test(alphaTok)) {
+      garbledTokens += 1;
+      continue;
+    }
+
+    // Collapse German digraphs before checking consonant clusters & onsets
+    const simplified = alphaTok
+      .toLowerCase()
+      .replace(/tsch|sch|chs|ck|tz|ph|th|qu/g, 'x');
+    if (IMPOSSIBLE_ONSET_RE.test(alphaTok) || GARBLED_CLUSTER_RE.test(alphaTok) || /[bcdfghjklmnpqrstvwxzß]{4,}/.test(simplified)) {
+      // Allow compound words whose inner 4-consonant boundary uses a valid coda+onset split unless onset/trigram failed
+      if (IMPOSSIBLE_ONSET_RE.test(alphaTok) || GARBLED_CLUSTER_RE.test(alphaTok)) {
+        garbledTokens += 1;
+        continue;
+      }
+      if (!/[nrldmftgkbp][flbrplkrgrtrdrzwnvhs]/.test(simplified)) {
+        garbledTokens += 1;
+        continue;
+      }
+    }
+  }
+
+  if (contentTokens === 0) return true;
+  return garbledTokens > 0;
+}
+
+export function isSuspiciousReceiptPrice(
+  priceEur: number,
+  allPrices: number[],
+  printedTotalEur: number | null
+): boolean {
+  if (!Number.isFinite(priceEur) || priceEur <= 0 || priceEur > 250) return true;
+  const isRoundInt = priceEur >= 15 && Math.abs(priceEur - Math.round(priceEur)) < 0.001;
+  if (isRoundInt && allPrices.length >= 2) {
+    const sorted = [...allPrices].sort((a, b) => a - b);
+    const median = sorted[Math.floor(sorted.length / 2)] || 0;
+    if (median > 0 && median < 6 && priceEur >= 20) return true;
+  }
+  if (printedTotalEur !== null && printedTotalEur > 0 && priceEur > printedTotalEur + 0.05) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Deterministic German supermarket receipt & eBon parser (0% LLM).
  * Handles paper OCR output (including Edeka/Netto Blue4est thermal lines)
@@ -576,17 +666,28 @@ export function parseGermanReceiptText(
       !/^[-=*_.]{3,}$/.test(ln)
   ).length;
 
+  const allItemPrices = items.map((it) => it.priceEur);
+  const garbledItemCount = items.filter((it) => isLikelyGarbledOcrName(it.name)).length;
+  const suspiciousPriceCount = items.filter((it) =>
+    isSuspiciousReceiptPrice(it.priceEur, allItemPrices, printedTotalEur)
+  ).length;
+  const qualityCompromised =
+    (items.length > 0 && garbledItemCount / items.length >= 0.34) || suspiciousPriceCount > 0;
+
   let confidence: ParsedReceiptResult['confidence'] = 'low';
-  if (items.length >= 2) {
+  if (qualityCompromised) {
+    confidence = 'low';
+  } else if (items.length >= 2) {
     const sparseAgainstBody = items.length <= 2 && candidateContentLines >= 8;
     const reasonablyDense = items.length >= 3 || candidateContentLines <= items.length * 2 + 3;
     if (sparseAgainstBody) {
       confidence = 'low';
-    } else if (
-      printedTotalEur === null
-        ? reasonablyDense
-        : Math.abs(printedTotalEur - parsedItemsTotalEur) <= Math.max(2.5, printedTotalEur * 0.25)
-    ) {
+    } else if (printedTotalEur !== null) {
+      confidence =
+        Math.abs(printedTotalEur - parsedItemsTotalEur) <= Math.max(2.5, printedTotalEur * 0.25)
+          ? 'high'
+          : 'medium';
+    } else if (items.length >= 3 && reasonablyDense && garbledItemCount === 0) {
       confidence = 'high';
     } else {
       confidence = 'medium';
@@ -621,6 +722,8 @@ export function isReceiptParseComplete(parsed: ParsedReceiptResult, rawText = ''
   if (parsed.isPaymentSlipOnly) return true;
   if (parsed.items.length === 0) return false;
   if (parsed.confidence === 'low') return false;
+  const garbledCount = parsed.items.filter((it) => isLikelyGarbledOcrName(it.name)).length;
+  if (garbledCount > 0 && garbledCount / parsed.items.length >= 0.34) return false;
   const candidateLines = (rawText || '')
     .replace(/\r\n?/g, '\n')
     .split('\n')

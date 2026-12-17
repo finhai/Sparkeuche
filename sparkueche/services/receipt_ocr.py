@@ -801,6 +801,99 @@ def _extract_trailing_price_line(line: str) -> dict[str, Any] | None:
     return {"item_text": item_text, "price_eur": price_eur, "inline_qty": inline_qty}
 
 
+_IMPOSSIBLE_ONSET_RE = re.compile(
+    r"^(?:fc|fn|fp|fq|ft|fz|gb|gd|gf|gj|gk|gm|gp|gq|gt|gv|gz|hb|hc|hd|hf|hg|hj|hk|hl|hm|hn|hp|hq|hr|hs|ht|hv|hw|hz|"
+    r"jb|jc|jd|jf|jg|jh|jk|jl|jm|jn|jp|jq|jr|js|jt|jv|jw|jx|jy|jz|kb|kc|kd|kf|kg|kh|kj|km|kp|kq|ks|kt|kv|kw|kz|"
+    r"lb|lc|ld|lf|lg|lk|lm|ln|lp|lq|lr|ls|lt|lv|lz|mb|md|mf|mg|mh|mj|mk|ml|mn|mp|mq|mr|ms|mt|mv|mz|"
+    r"nb|nc|nd|nf|ng|nh|nj|nk|nl|nm|np|nq|nr|ns|nt|nv|nz|pb|pc|pd|pg|pj|pk|pm|pn|pq|pt|pv|pw|pz|"
+    r"qb|qc|qd|qe|qf|qg|qh|qi|qj|qk|ql|qm|qn|qo|qp|qr|qs|qt|qv|qw|qx|qy|qz|rb|rc|rd|rf|rg|rj|rk|rl|rm|rn|rp|rq|rs|rt|rv|rz|"
+    r"tb|tc|td|tf|tg|tj|tk|tl|tm|tn|tp|tq|tv|tz|vb|vc|vd|vf|vg|vh|vj|vk|vl|vm|vn|vp|vq|vr|vs|vt|vw|vz|"
+    r"xb|xc|xd|xf|xg|xh|xj|xk|xl|xm|xn|xp|xq|xr|xs|xt|xv|xw|xz|zb|zc|zd|zf|zg|zh|zj|zk|zl|zm|zn|zp|zq|zr|zs|zt|zv|zx)",
+    re.IGNORECASE,
+)
+_GARBLED_CLUSTER_RE = re.compile(
+    r"(?:ehnl|ihnl|uhnl|yhnl|eeori|fcy|q[bcdfghjklmnpqrstvwxz]|j[bcdfghjklmnpqrstvwxz]|x[qzx]|[bcdfghjklmnpqrstvwxzß]{5,}|(.)\1\1)",
+    re.IGNORECASE,
+)
+_KNOWN_DIGIT_WORDS_RE = re.compile(r"^(?:\d+(?:er|fach|g|kg|ml|l|%)?|3d|h2o|7up)$", re.IGNORECASE)
+
+
+def is_likely_garbled_ocr_name(raw_name: str) -> bool:
+    """Erkennt verstümmelte OCR-/Vision-Produktnamen (z. B. FCYANASALAT BIO, K-FEEORINK Caplic, JEHNLERMCHEN)."""
+    name = (raw_name or "").strip()
+    letters_only = re.sub(r"[^a-zA-ZäöüßÄÖÜ]", "", name)
+    if len(letters_only) < 2:
+        return True
+
+    tokens = [t for t in re.split(r"[\s/]+", name) if t]
+    garbled_tokens = 0
+    content_tokens = 0
+
+    for raw_tok in tokens:
+        tok = re.sub(r"^[^a-zA-ZäöüßÄÖÜ0-9]+|[^a-zA-ZäöüßÄÖÜ0-9]+$", "", raw_tok)
+        if not tok or re.fullmatch(r"\d+(?:[.,]\d+)?%?", tok) or _KNOWN_DIGIT_WORDS_RE.fullmatch(tok):
+            continue
+        content_tokens += 1
+
+        if re.search(r"[a-zA-ZäöüßÄÖÜ]\d+[a-zA-ZäöüßÄÖÜ]|\d+[a-zA-ZäöüßÄÖÜ]{3,}|[a-zA-ZäöüßÄÖÜ]{2,}\.\d+", tok):
+            garbled_tokens += 1
+            continue
+
+        if re.fullmatch(r"[a-zA-Z]-[a-zA-Z]{5,}", tok) and not re.fullmatch(
+            r"(?:h-milch|k-classic|e-center|u-brot|t-shirt)", tok, re.IGNORECASE
+        ):
+            if _GARBLED_CLUSTER_RE.search(tok[2:]) or _IMPOSSIBLE_ONSET_RE.search(tok[2:]):
+                garbled_tokens += 1
+                continue
+
+        if re.search(r"[a-zäöüß]{2,}-[a-z]$", tok, re.IGNORECASE):
+            garbled_tokens += 1
+            continue
+
+        alpha_tok = re.sub(r"[^a-zA-ZäöüßÄÖÜ]", "", tok)
+        if (
+            len(alpha_tok) >= 4
+            and not re.search(r"[aeiouyäöü]", alpha_tok, re.IGNORECASE)
+            and not re.fullmatch(r"(?:gmbh|mwst|inkl|exkl|brt)", alpha_tok, re.IGNORECASE)
+        ):
+            garbled_tokens += 1
+            continue
+
+        simplified = re.sub(r"tsch|sch|chs|ck|tz|ph|th|qu", "x", alpha_tok.lower())
+        has_bad_cluster = bool(
+            _IMPOSSIBLE_ONSET_RE.search(alpha_tok)
+            or _GARBLED_CLUSTER_RE.search(alpha_tok)
+            or re.search(r"[bcdfghjklmnpqrstvwxzß]{4,}", simplified)
+        )
+        if has_bad_cluster:
+            if _IMPOSSIBLE_ONSET_RE.search(alpha_tok) or _GARBLED_CLUSTER_RE.search(alpha_tok):
+                garbled_tokens += 1
+                continue
+            if not re.search(r"[nrldmftgkbp][flbrplkrgrtrdrzwnvhs]", simplified):
+                garbled_tokens += 1
+                continue
+
+    return content_tokens == 0 or garbled_tokens > 0
+
+
+def is_suspicious_receipt_price(
+    price_eur: float,
+    all_prices: list[float],
+    printed_total_eur: float | None = None,
+) -> bool:
+    if price_eur <= 0 or price_eur > 250:
+        return True
+    is_round_int = price_eur >= 15 and abs(price_eur - round(price_eur)) < 0.001
+    if is_round_int and len(all_prices) >= 2:
+        sorted_p = sorted(all_prices)
+        median = sorted_p[len(sorted_p) // 2]
+        if 0 < median < 6 and price_eur >= 20:
+            return True
+    if printed_total_eur is not None and printed_total_eur > 0 and price_eur > printed_total_eur + 0.05:
+        return True
+    return False
+
+
 def parse_german_receipt_text(
     raw_text: str,
     *,
@@ -1001,17 +1094,28 @@ def parse_german_receipt_text(
         and not re.fullmatch(r"[-=*_.]{3,}", ln)
     )
 
+    all_item_prices = [float(it["price_eur"]) for it in items]
+    garbled_count = sum(1 for it in items if is_likely_garbled_ocr_name(str(it.get("name") or "")))
+    suspicious_price_count = sum(
+        1 for it in items if is_suspicious_receipt_price(float(it.get("price_eur") or 0.0), all_item_prices, printed_total)
+    )
+    quality_compromised = (len(items) > 0 and (garbled_count / len(items)) >= 0.34) or suspicious_price_count > 0
+
     confidence = "low"
-    if len(items) >= 2:
+    if quality_compromised:
+        confidence = "low"
+    elif len(items) >= 2:
         sparse_against_body = len(items) <= 2 and candidate_content_lines >= 8
         reasonably_dense = len(items) >= 3 or candidate_content_lines <= len(items) * 2 + 3
         if sparse_against_body:
             confidence = "low"
-        elif (
-            reasonably_dense
-            if printed_total is None
-            else abs(printed_total - parsed_sum) <= max(2.5, printed_total * 0.25)
-        ):
+        elif printed_total is not None:
+            confidence = (
+                "high"
+                if abs(printed_total - parsed_sum) <= max(2.5, printed_total * 0.25)
+                else "medium"
+            )
+        elif len(items) >= 3 and reasonably_dense and garbled_count == 0:
             confidence = "high"
         else:
             confidence = "medium"
@@ -1242,6 +1346,8 @@ def _score_tesseract_receipt_candidate(raw_text: str) -> int:
     parsed = parse_german_receipt_text(raw_text, engine="tesseract_deu")
     items = parsed.get("items") or []
     score = len(items) * 100
+    garbled_count = sum(1 for it in items if is_likely_garbled_ocr_name(str(it.get("name") or "")))
+    score -= garbled_count * 75
     if parsed.get("is_payment_slip_only"):
         score += 60
     if parsed.get("printed_total_eur"):

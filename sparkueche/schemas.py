@@ -352,7 +352,7 @@ class ReceiptScanResult(BaseModel):
         self.source_label = clean_store
         self.excluded_note = sanitize_excluded_note(self.excluded_note)
 
-        if self.items and (self.cooking_total_eur + self.snacks_total_eur + self.other_food_total_eur) <= 0.0:
+        if self.items:
             c_sum = 0.0
             s_sum = 0.0
             o_sum = 0.0
@@ -368,9 +368,14 @@ class ReceiptScanResult(BaseModel):
                     o_sum += p
                 else:
                     c_sum += p
-            self.cooking_total_eur = round(c_sum, 2)
-            self.snacks_total_eur = round(s_sum, 2)
-            self.other_food_total_eur = round(o_sum, 2)
+            items_total = round(c_sum + s_sum + o_sum, 2)
+            reported_total = round(self.cooking_total_eur + self.snacks_total_eur + self.other_food_total_eur, 2)
+            if items_total > 0.0 and (
+                reported_total <= 0.0 or abs(reported_total - items_total) > max(1.0, items_total * 0.15)
+            ):
+                self.cooking_total_eur = round(c_sum, 2)
+                self.snacks_total_eur = round(s_sum, 2)
+                self.other_food_total_eur = round(o_sum, 2)
         return self
 
 
