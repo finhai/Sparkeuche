@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import time
+from collections import Counter
 from collections.abc import Callable
 from typing import Any, TypeVar
 
@@ -569,21 +570,50 @@ class LocalKitchenClient:
         *,
         hint_store: str = "",
         allow_vision: bool = True,
-        precomputed_ocr: tuple[list[bytes], dict[str, Any] | None, dict[str, Any] | None] | None = None,
+        precomputed_ocr: tuple[Any, ...] | None = None,
         **kw: Any,
     ):
         from schemas import ReceiptScanResult
         from services.prompts import build_receipt_prompt
         from services.receipt_enhance import prepare_receipt_images, sanitize_receipt_store
-        from services.receipt_ocr import run_ocr_receipt_with_fallback
+        from services.receipt_ocr import run_ocr_receipt_with_cues
 
+        input_images = images[:5]
+        best_ocr_raw_text = ""
+        raw_tiles: list[bytes] = []
         if precomputed_ocr is not None:
-            prepared_bytes, confident_ocr, partial_ocr = precomputed_ocr
+            prepared_bytes = precomputed_ocr[0]
+            confident_ocr = precomputed_ocr[1] if len(precomputed_ocr) > 1 else None
+            partial_ocr = precomputed_ocr[2] if len(precomputed_ocr) > 2 else None
+            if len(precomputed_ocr) > 3:
+                best_ocr_raw_text = str(precomputed_ocr[3] or "")
         else:
-            prepared_bytes = prepare_receipt_images(images[:2], max_side=1600, quality=86, max_total_frames=2)
-            confident_ocr, partial_ocr = run_ocr_receipt_with_fallback(prepared_bytes, hint_store=hint_store)
-            if confident_ocr is None and images:
-                raw_conf, raw_part = run_ocr_receipt_with_fallback(images[:2], hint_store=hint_store)
+            prepared_bytes = prepare_receipt_images(
+                input_images,
+                max_side=1280,
+                quality=86,
+                max_total_frames=5,
+                enhance=True,
+            )
+            confident_ocr, partial_ocr, best_ocr_raw_text, _ = run_ocr_receipt_with_cues(
+                prepared_bytes,
+                hint_store=hint_store,
+            )
+            if confident_ocr is None and input_images:
+                raw_tiles = prepare_receipt_images(
+                    input_images,
+                    max_side=1280,
+                    quality=86,
+                    max_total_frames=5,
+                    enhance=False,
+                )
+                raw_ocr_candidates = raw_tiles if (raw_tiles and raw_tiles != prepared_bytes) else input_images
+                raw_conf, raw_part, raw_txt, _ = run_ocr_receipt_with_cues(
+                    raw_ocr_candidates,
+                    hint_store=hint_store,
+                )
+                if len(raw_txt or "") > len(best_ocr_raw_text or ""):
+                    best_ocr_raw_text = raw_txt or ""
                 if raw_conf is not None:
                     confident_ocr, partial_ocr = raw_conf, raw_part
                 elif raw_part is not None and (
@@ -592,8 +622,9 @@ class LocalKitchenClient:
                 ):
                     partial_ocr = raw_part
             logger.info(
-                "scan_receipt OCR-Check: frames=%d confident=%s partial_items=%d",
-                len(images[:2]),
+                "scan_receipt OCR-Check: frames=%d tiles=%d confident=%s partial_items=%d",
+                len(input_images),
+                len(prepared_bytes),
                 bool(confident_ocr),
                 len((confident_ocr or partial_ocr or {}).get("items") or []),
             )
@@ -620,11 +651,31 @@ class LocalKitchenClient:
                 return ReceiptScanResult.model_validate(partial_ocr)
             raise
 
-        # Vision-Fallback speicherschonend mit ausreichendem Kontext für Bild-Tokens + deutsches JSON
-        vision_source = prepared_bytes[:2]
+        # Für qwen3-vl liefern natürliche (unbinarisierte) 1280px-Streifen deutlich sauberere Kleinbuchstaben
+        if not raw_tiles and input_images:
+            raw_tiles = prepare_receipt_images(
+                input_images,
+                max_side=1280,
+                quality=86,
+                max_total_frames=5,
+                enhance=False,
+            )
+        vision_candidates = raw_tiles if raw_tiles else prepared_bytes
+        vision_source = vision_candidates[:5]
         system_prompt = build_receipt_prompt(hint_store=hint_store)
+        ocr_hint_block = ""
+        clean_ocr_hint = (best_ocr_raw_text or "").strip()
+        if len(clean_ocr_hint) >= 25:
+            alnum_count = sum(1 for ch in clean_ocr_hint if ch.isalnum())
+            if (alnum_count / max(1, len(clean_ocr_hint))) >= 0.45:
+                ocr_hint_block = (
+                    "\n\nOCR-Rohtext als Lesehilfe (prüfe anhand des Fotos auf fehlende Zeilen, "
+                    "Tippfehler oder abgeschnittene Produkte — Bild hat Vorrang):\n"
+                    f"{clean_ocr_hint[:900]}"
+                )
+
         merged_items: list[Any] = []
-        seen_item_keys: set[tuple[str, float]] = set()
+        prev_tile_counts: Counter[tuple[str, float]] = Counter()
         merged_store = hint_store
         merged_source = hint_store or "Kassenbon"
         merged_excluded: list[str] = []
@@ -640,13 +691,17 @@ class LocalKitchenClient:
                         self._ensure_vision_ram_guard("Kassenbon-Vision")
                     except LLMOverloadError:
                         break
-                encoded = [prepare_image_base64(frame_blob, max_side=896, quality=78)]
+                encoded = [prepare_image_base64(frame_blob, max_side=1280, quality=85)]
                 part_hint = (
                     f" (Abschnitt {frame_idx + 1} von {len(vision_source)})" if len(vision_source) > 1 else ""
                 )
                 messages = [
                     {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": f"Analysiere diesen Kassenbon exakt als JSON{part_hint}.", "images": encoded},
+                    {
+                        "role": "user",
+                        "content": f"Analysiere diesen Kassenbon exakt als JSON{part_hint}.{ocr_hint_block}",
+                        "images": encoded,
+                    },
                 ]
                 try:
                     part_res = self._run_schema(
@@ -655,7 +710,7 @@ class LocalKitchenClient:
                         model=self.vision_model,
                         task_label="Kassenbon-Scan",
                         retries=1,
-                        num_ctx=3072,
+                        num_ctx=4096,
                         min_ram_mb=self._vision_min_free_ram_mb(),
                         **kw,
                     )
@@ -669,13 +724,19 @@ class LocalKitchenClient:
                     merged_store = part_res.store
                 if part_res.source_label and (merged_source == "Kassenbon" or merged_source == hint_store):
                     merged_source = part_res.source_label
+                curr_tile_counts: Counter[tuple[str, float]] = Counter()
+                skipped_overlap_eur = 0.0
                 for item in part_res.items:
-                    key = (item.name.strip().lower(), round(float(item.price_eur or 0.0), 2))
-                    if len(vision_source) > 1 and key in seen_item_keys:
+                    norm_name = re.sub(r"\s+", " ", item.name.strip().lower())
+                    key = (norm_name, round(float(item.price_eur or 0.0), 2))
+                    curr_tile_counts[key] += 1
+                    if len(vision_source) > 1 and prev_tile_counts.get(key, 0) > 0:
+                        prev_tile_counts[key] -= 1
+                        skipped_overlap_eur += float(item.price_eur or 0.0)
                         continue
-                    seen_item_keys.add(key)
                     merged_items.append(item)
-                merged_cooking += float(part_res.cooking_total_eur or 0.0)
+                prev_tile_counts = curr_tile_counts
+                merged_cooking += max(0.0, float(part_res.cooking_total_eur or 0.0) - skipped_overlap_eur)
                 merged_snacks += float(part_res.snacks_total_eur or 0.0)
                 merged_other += float(part_res.other_food_total_eur or 0.0)
                 if part_res.excluded_note:
@@ -796,20 +857,38 @@ class LocalKitchenClient:
         from services.receipt_ocr import run_ocr_receipt_with_cues
 
         # Zuerst lokal/deterministisch per Non-LLM-OCR prüfen: vermeidet Vision-Aufrufe bei Bons vollständig
+        input_images = images[:5]
         quick_prepared: list[bytes] = []
         confident_ocr: dict[str, Any] | None = None
         partial_ocr_hit: dict[str, Any] | None = None
+        best_raw_ocr = ""
         ocr_cued = False
-        if images:
-            quick_prepared = prepare_receipt_images(images[:2], max_side=1600, quality=86, max_total_frames=2)
-            confident_ocr, partial_ocr_hit, _raw_ocr, ocr_cued = run_ocr_receipt_with_cues(
+        if input_images:
+            quick_prepared = prepare_receipt_images(
+                input_images,
+                max_side=1280,
+                quality=86,
+                max_total_frames=5,
+                enhance=True,
+            )
+            confident_ocr, partial_ocr_hit, best_raw_ocr, ocr_cued = run_ocr_receipt_with_cues(
                 quick_prepared, hint_store=hint_store
             )
             if confident_ocr is None:
-                raw_conf, raw_part, _raw_txt, raw_cued = run_ocr_receipt_with_cues(
-                    images[:2], hint_store=hint_store
+                raw_tiles = prepare_receipt_images(
+                    input_images,
+                    max_side=1280,
+                    quality=86,
+                    max_total_frames=5,
+                    enhance=False,
+                )
+                raw_ocr_candidates = raw_tiles if (raw_tiles and raw_tiles != quick_prepared) else input_images
+                raw_conf, raw_part, raw_txt, raw_cued = run_ocr_receipt_with_cues(
+                    raw_ocr_candidates, hint_store=hint_store
                 )
                 ocr_cued = bool(ocr_cued or raw_cued)
+                if len(raw_txt or "") > len(best_raw_ocr or ""):
+                    best_raw_ocr = raw_txt or ""
                 if raw_conf is not None:
                     confident_ocr, partial_ocr_hit = raw_conf, raw_part
                 elif raw_part is not None and (
@@ -850,17 +929,17 @@ class LocalKitchenClient:
                 )
             )
         )
-        geom_looks_like_receipt = self._image_looks_like_receipt(images[:1])
+        geom_looks_like_receipt = self._image_looks_like_receipt(input_images[:1])
 
         if partial_has_receipt_cues or geom_looks_like_receipt:
             if allow_vision:
                 try:
                     self._ensure_vision_ram_guard("Auto-Scan")
                     result = self.scan_receipt(
-                        images[:2],
+                        input_images,
                         hint_store=hint_store,
                         allow_vision=allow_vision,
-                        precomputed_ocr=(quick_prepared, confident_ocr, partial_ocr_hit),
+                        precomputed_ocr=(quick_prepared, confident_ocr, partial_ocr_hit, best_raw_ocr),
                         **kw,
                     )
                 except LLMOverloadError:
@@ -904,17 +983,17 @@ class LocalKitchenClient:
             )
 
         self._ensure_vision_ram_guard("Auto-Scan")
-        classification = self.classify_scan(images[:1], **kw)
+        classification = self.classify_scan(input_images[:1], **kw)
         detected_type = classification.scan_type
         raw_store = (classification.detected_store or hint_store or "").strip()[:40]
         resolved_store = normalize_store_name(raw_store) if raw_store else ""
 
         if detected_type == "receipt":
             result = self.scan_receipt(
-                images[:2],
+                input_images,
                 hint_store=resolved_store or hint_store,
                 allow_vision=allow_vision,
-                precomputed_ocr=(quick_prepared, confident_ocr, partial_ocr_hit),
+                precomputed_ocr=(quick_prepared, confident_ocr, partial_ocr_hit, best_raw_ocr),
                 **kw,
             )
             clean_store = sanitize_receipt_store(

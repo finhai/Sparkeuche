@@ -982,14 +982,33 @@ def parse_german_receipt_text(
         and len(excluded_reasons) == 0
     )
 
+    candidate_content_lines = sum(
+        1
+        for ln in lines
+        if len(ln) >= 3
+        and not _TOTAL_LINE_RE.search(ln)
+        and not _TAX_OR_CHANGE_RE.search(ln)
+        and not _PAYMENT_SLIP_RE.search(ln)
+        and not _HEADER_SKIP_RE.search(ln)
+        and not re.fullmatch(r"[-=*_.]{3,}", ln)
+    )
+
     confidence = "low"
     if len(items) >= 2:
-        if printed_total is None or abs(printed_total - parsed_sum) <= max(2.5, printed_total * 0.25):
+        sparse_against_body = len(items) <= 2 and candidate_content_lines >= 8
+        reasonably_dense = len(items) >= 3 or candidate_content_lines <= len(items) * 2 + 3
+        if sparse_against_body:
+            confidence = "low"
+        elif (
+            reasonably_dense
+            if printed_total is None
+            else abs(printed_total - parsed_sum) <= max(2.5, printed_total * 0.25)
+        ):
             confidence = "high"
         else:
             confidence = "medium"
     elif len(items) == 1:
-        confidence = "medium"
+        confidence = "low" if candidate_content_lines >= 6 else "medium"
 
     excluded_note_raw = f"Herausgerechnet: {', '.join(excluded_reasons)}" if excluded_reasons else ""
     excluded_note = sanitize_excluded_note(excluded_note_raw)
@@ -1080,10 +1099,30 @@ def _get_rapidocr_engine() -> Any:
         _RAPIDOCR_LOCK = threading.Lock()
     with _RAPIDOCR_LOCK:
         if _RAPIDOCR_ENGINE is None:
-            from rapidocr_onnxruntime import RapidOCR  # type: ignore[import-not-found]
+            try:
+                from rapidocr import RapidOCR  # type: ignore[import-not-found]
+            except ImportError:
+                from rapidocr_onnxruntime import RapidOCR  # type: ignore[import-not-found]
 
             _RAPIDOCR_ENGINE = RapidOCR()
         return _RAPIDOCR_ENGINE
+
+
+def _extract_rapidocr_boxes(raw_out: Any) -> list[tuple[Any, str]]:
+    if raw_out is None:
+        return []
+    boxes = getattr(raw_out, "boxes", None)
+    txts = getattr(raw_out, "txts", None)
+    if boxes is not None and txts is not None:
+        return [(b, str(t or "").strip()) for b, t in zip(boxes, txts, strict=False)]
+    entries = raw_out[0] if isinstance(raw_out, tuple) else raw_out
+    if not entries:
+        return []
+    out: list[tuple[Any, str]] = []
+    for entry in entries:
+        if isinstance(entry, (list, tuple)) and len(entry) >= 2:
+            out.append((entry[0], str(entry[1] or "").strip()))
+    return out
 
 
 def _run_rapidocr_inprocess(prepared_images: list[bytes]) -> str:
@@ -1111,19 +1150,19 @@ def _run_rapidocr_inprocess(prepared_images: list[bytes]) -> str:
         return ""
     try:
         parts: list[str] = []
-        for blob in prepared_images[:4]:
+        for blob in prepared_images[:6]:
             if not blob:
                 continue
-            result, _ = engine(blob)
-            if result:
+            raw_out = engine(blob)
+            entries = _extract_rapidocr_boxes(raw_out)
+            if entries:
                 # Zeile für Zeile anhand der Y-Mitte sortieren/gruppieren
                 lines: list[tuple[float, float, str]] = []
-                for entry in result:
-                    box, text = entry[0], str(entry[1] or "").strip()
-                    if not text or not box:
+                for box, text in entries:
+                    if not text or box is None or len(box) == 0:
                         continue
-                    ys = [pt[1] for pt in box]
-                    xs = [pt[0] for pt in box]
+                    ys = [float(pt[1]) for pt in box]
+                    xs = [float(pt[0]) for pt in box]
                     lines.append((sum(ys) / len(ys), min(xs), text))
                 lines.sort(key=lambda row: (round(row[0] / 14.0), row[1]))
                 cur_row_key: int | None = None
@@ -1147,12 +1186,13 @@ def _run_rapidocr_inprocess(prepared_images: list[bytes]) -> str:
 
 def _score_tesseract_receipt_candidate(raw_text: str) -> int:
     parsed = parse_german_receipt_text(raw_text, engine="tesseract_deu")
-    score = len(parsed.get("items") or []) * 100
+    items = parsed.get("items") or []
+    score = len(items) * 100
     if parsed.get("is_payment_slip_only"):
         score += 60
     if parsed.get("printed_total_eur"):
         score += 35
-    if parsed.get("confidence") == "high":
+    if parsed.get("confidence") == "high" and len(items) >= 4:
         score += 45
     elif parsed.get("confidence") == "medium":
         score += 20
@@ -1199,7 +1239,7 @@ def _run_tesseract_pass(
                         if score > best_score:
                             best_score = score
                             best_out = out
-                        if score >= 265:
+                        if score >= 445:
                             return best_out, best_score
                 elif proc.stderr:
                     logger.debug(
@@ -1249,11 +1289,11 @@ def _run_local_tesseract_cli(prepared_images: list[bytes]) -> str:
         return ""
     texts: list[str] = []
     top_score = -1
-    for blob in prepared_images[:4]:
+    for blob in prepared_images[:6]:
         if not blob:
             continue
         best_out, best_score = _run_tesseract_pass(tess_bin, blob, ("deu", "eng"), ("4", "6", "3"), "", -1)
-        if best_score < 100:
+        if best_score < 200:
             for angle in (90, 270, 180):
                 rotated_blob = _rotate_image_for_ocr(blob, angle)
                 if not rotated_blob:
@@ -1261,7 +1301,7 @@ def _run_local_tesseract_cli(prepared_images: list[bytes]) -> str:
                 best_out, best_score = _run_tesseract_pass(
                     tess_bin, rotated_blob, ("deu",), ("4", "6"), best_out, best_score
                 )
-                if best_score >= 200:
+                if best_score >= 300:
                     break
         if best_score > top_score:
             top_score = best_score
@@ -1271,7 +1311,7 @@ def _run_local_tesseract_cli(prepared_images: list[bytes]) -> str:
     logger.info(
         "Lokaler Tesseract-CLI-Lauf abgeschlossen (%d Zeichen aus %d Bild(ern), best_score=%d)",
         len(joined),
-        len(prepared_images[:4]),
+        len(prepared_images[:6]),
         top_score,
     )
     return joined

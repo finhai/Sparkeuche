@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 import io
+import math
 import re
 import threading
 from typing import Any
@@ -222,13 +223,22 @@ def enhance_receipt_image(img: Any) -> Any:
                     pass
 
 
-def split_tall_receipt(img: Any, *, aspect_threshold: float = 2.2, min_height: int = 1400, max_strips: int = 3) -> list[Any]:
-    """Teilt extrem hohe, schmale Bon-Streifen in überlappende Teilbilder, damit kleine Zahlen nicht verloren gehen."""
+def split_tall_receipt(
+    img: Any,
+    *,
+    aspect_threshold: float = 1.55,
+    min_height: int = 1350,
+    max_strips: int = 5,
+) -> list[Any]:
+    """Teilt hohe/lange Kassenbons in überlappende horizontale Streifen, damit kleine Preise scharf bleiben."""
     w, h = img.size
-    if w <= 0 or h < min_height or (h / w) < aspect_threshold:
+    if w <= 0 or h < min_height:
         return [img]
-    num_strips = 2 if (h / w) < 3.4 else min(max_strips, 3)
-    overlap = int(round((h / num_strips) * 0.18))
+    if (h / w) < aspect_threshold and h < 1900:
+        return [img]
+    target_strip_h = max(900, int(round(w * 1.15)))
+    num_strips = min(max_strips, max(2, math.ceil(h / target_strip_h)))
+    overlap = int(round((h / num_strips) * 0.20))
     step = (h - overlap) / num_strips
     strips: list[Any] = []
     for idx in range(num_strips):
@@ -239,7 +249,7 @@ def split_tall_receipt(img: Any, *, aspect_threshold: float = 2.2, min_height: i
     return strips or [img]
 
 
-def _fit_strip_dimensions(w: int, h: int, *, max_side: int, max_pixels: int = 2_000_000) -> tuple[int, int]:
+def _fit_strip_dimensions(w: int, h: int, *, max_side: int, max_pixels: int = 2_200_000) -> tuple[int, int]:
     """Berechnet speicherschonende Zielmaße für Kassenbon-Streifen bei scharfer Textbreite."""
     if w <= 0 or h <= 0:
         return max(1, w), max(1, h)
@@ -259,10 +269,11 @@ def prepare_receipt_images(
     images: list[bytes],
     *,
     max_side: int = 1280,
-    quality: int = 84,
-    max_total_frames: int = 2,
+    quality: int = 86,
+    max_total_frames: int = 5,
+    enhance: bool = True,
 ) -> list[bytes]:
-    """Bereitet Kassenbon-Fotos lesbar, speicherschonend und kontrastverstärkt (inkl. Streifen-Tiling) vor."""
+    """Bereitet Kassenbon-Fotos überlappend gekachelt, aufrecht und optional kontrastverstärkt vor."""
     try:
         import pillow_heif
 
@@ -277,7 +288,7 @@ def prepare_receipt_images(
     except ImportError:
         return list(images[:max_total_frames])
 
-    safe_frames = max(1, min(3, int(max_total_frames or 2)))
+    safe_frames = max(1, min(8, int(max_total_frames or 5)))
     prepared: list[bytes] = []
     with _ENHANCE_LOCK:
         for raw in images[:safe_frames]:
@@ -286,13 +297,18 @@ def prepare_receipt_images(
             try:
                 with Image.open(io.BytesIO(raw)) as img:
                     upright = ImageOps.exif_transpose(img)
-                    # Sofort herunterskalieren, bevor RGB-Umwandlung oder Streifen-Cropping RAM belegen
-                    upright.thumbnail((max_side, max_side * 2), Image.Resampling.LANCZOS)
+                    uw, uh = upright.size
+                    # Breite auf max_side deckeln, aber Höhe für langes Bon-Tiling bis ~4800px bewahren
+                    if uw > 0 and uh > uw * 1.15:
+                        upright.thumbnail((max_side, max(max_side * 4, 4800)), Image.Resampling.LANCZOS)
+                    else:
+                        upright.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
                     if upright.mode != "RGB":
                         rgb_upright = upright.convert("RGB")
                         upright.close()
                         upright = rgb_upright
-                    strips = split_tall_receipt(upright, max_strips=safe_frames)
+                    remaining_slots = max(1, safe_frames - len(prepared))
+                    strips = split_tall_receipt(upright, max_strips=remaining_slots)
                     for strip in strips:
                         if len(prepared) >= safe_frames:
                             if strip is not upright:
@@ -301,12 +317,13 @@ def prepare_receipt_images(
                         sw, sh = strip.size
                         tw, th = _fit_strip_dimensions(sw, sh, max_side=max_side)
                         resized = strip if (tw == sw and th == sh) else strip.resize((tw, th), Image.Resampling.LANCZOS)
-                        enhanced = enhance_receipt_image(resized)
+                        processed = enhance_receipt_image(resized) if enhance else resized
                         buf = io.BytesIO()
-                        enhanced.save(buf, format="JPEG", quality=quality, optimize=True)
+                        processed.save(buf, format="JPEG", quality=quality, optimize=True)
                         prepared.append(buf.getvalue())
                         buf.close()
-                        enhanced.close()
+                        if processed is not resized:
+                            processed.close()
                         if resized is not strip:
                             resized.close()
                         if strip is not upright:

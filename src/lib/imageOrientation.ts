@@ -59,6 +59,9 @@ export function getRotatedVideoClass(rotation: QuarterTurn): string {
 
 export const RECEIPT_MAX_SIDE = 1600;
 export const RECEIPT_MAX_PIXELS = 2_000_000;
+export const RECEIPT_MAX_WIDTH = 1280;
+export const RECEIPT_MAX_HEIGHT = 4800;
+export const RECEIPT_TALL_MAX_PIXELS = 5_500_000;
 export const MAX_SCAN_INPUT_BYTES = 25 * 1024 * 1024;
 
 export function computeBoundedCanvasSize(
@@ -81,21 +84,58 @@ export function computeBoundedCanvasSize(
   };
 }
 
+/**
+ * Keeps tall receipt photos crisp across their width (up to 1280 px) while allowing
+ * vertical length up to 4800 px before server-side overlap tiling, instead of crushing
+ * a 50-item receipt's width down by clamping its height to 1600 px.
+ */
+export function computeBoundedReceiptSize(
+  srcWidth: number,
+  srcHeight: number,
+  maxWidth = RECEIPT_MAX_WIDTH,
+  maxHeight = RECEIPT_MAX_HEIGHT,
+  maxPixels = RECEIPT_TALL_MAX_PIXELS
+): { width: number; height: number } {
+  const safeW = Math.max(1, srcWidth);
+  const safeH = Math.max(1, srcHeight);
+  if (safeH <= safeW * 1.15) {
+    return computeBoundedCanvasSize(safeW, safeH, RECEIPT_MAX_SIDE, RECEIPT_MAX_PIXELS);
+  }
+  let scale = 1;
+  if (safeW > maxWidth) scale = Math.min(scale, maxWidth / safeW);
+  if (safeH > maxHeight) scale = Math.min(scale, maxHeight / safeH);
+  const scaledPixels = safeW * scale * (safeH * scale);
+  if (maxPixels > 0 && scaledPixels > maxPixels) {
+    scale *= Math.sqrt(maxPixels / scaledPixels);
+  }
+  return {
+    width: Math.max(1, Math.round(safeW * scale)),
+    height: Math.max(1, Math.round(safeH * scale)),
+  };
+}
+
 function drawRotatedToCanvas(
   source: CanvasImageSource,
   srcWidth: number,
   srcHeight: number,
   rotation: QuarterTurn,
   maxSide: number,
-  maxPixels = RECEIPT_MAX_PIXELS
+  maxPixels = RECEIPT_MAX_PIXELS,
+  receiptMode = false
 ): HTMLCanvasElement {
   const deg = normalizeQuarterTurn(rotation);
-  const { width: drawW, height: drawH } = computeBoundedCanvasSize(srcWidth, srcHeight, maxSide, maxPixels);
   const swap = deg === 90 || deg === 270;
+  const uprightW = swap ? srcHeight : srcWidth;
+  const uprightH = swap ? srcWidth : srcHeight;
+  const boundedUpright = receiptMode
+    ? computeBoundedReceiptSize(uprightW, uprightH, Math.min(RECEIPT_MAX_WIDTH, maxSide))
+    : computeBoundedCanvasSize(uprightW, uprightH, maxSide, maxPixels);
+  const drawW = swap ? boundedUpright.height : boundedUpright.width;
+  const drawH = swap ? boundedUpright.width : boundedUpright.height;
 
   const canvas = document.createElement('canvas');
-  canvas.width = swap ? drawH : drawW;
-  canvas.height = swap ? drawW : drawH;
+  canvas.width = boundedUpright.width;
+  canvas.height = boundedUpright.height;
 
   const ctx = canvas.getContext('2d');
   if (!ctx) return canvas;
@@ -254,7 +294,7 @@ export function enhanceReceiptCanvas(canvas: HTMLCanvasElement): { detectedBlueP
     }
   }
 
-  const radius = Math.max(12, Math.min(32, Math.round(Math.min(w, h) * 0.028)));
+  const radius = Math.max(18, Math.min(64, Math.round(Math.min(w, h) * 0.048)));
   const flat = new Uint8Array(n);
 
   for (let y = 0; y < h; y++) {
@@ -380,6 +420,7 @@ export async function captureShotPairFromVideo(
   opts?: {
     maxSide?: number;
     enhanceReceipt?: boolean;
+    receiptMode?: boolean;
   }
 ): Promise<CapturePairResult> {
   const srcW = video.videoWidth;
@@ -388,10 +429,11 @@ export async function captureShotPairFromVideo(
     throw new Error('Kamerabild ist noch nicht bereit. Bitte kurz warten.');
   }
   const enhanceReceipt = Boolean(opts?.enhanceReceipt);
+  const receiptMode = Boolean(opts?.receiptMode || enhanceReceipt);
   const maxSide = opts?.maxSide ?? RECEIPT_MAX_SIDE;
-  const canvas = drawRotatedToCanvas(video, srcW, srcH, rotation, maxSide, RECEIPT_MAX_PIXELS);
+  const canvas = drawRotatedToCanvas(video, srcW, srcH, rotation, maxSide, RECEIPT_MAX_PIXELS, receiptMode);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  const fileName = `${enhanceReceipt ? 'bon' : 'aufnahme'}-${stamp}.jpg`;
+  const fileName = `${receiptMode ? 'bon' : 'aufnahme'}-${stamp}.jpg`;
   return buildCapturePairFromCanvas(canvas, fileName, {
     enhanceReceipt,
     rawQuality: 0.88,
@@ -409,6 +451,7 @@ export async function prepareShotPairFromFile(
   opts?: {
     maxSide?: number;
     enhanceReceipt?: boolean;
+    receiptMode?: boolean;
     autoDetectReceipt?: (w: number, h: number) => boolean;
   }
 ): Promise<CapturePairResult> {
@@ -426,16 +469,17 @@ export async function prepareShotPairFromFile(
         const swap = deg === 90 || deg === 270;
         const uprightW = swap ? bitmap.height : bitmap.width;
         const uprightH = swap ? bitmap.width : bitmap.height;
-        const shouldEnhance = Boolean(
-          opts?.enhanceReceipt || opts?.autoDetectReceipt?.(uprightW, uprightH)
-        );
+        const detectedReceipt = Boolean(opts?.autoDetectReceipt?.(uprightW, uprightH));
+        const shouldEnhance = Boolean(opts?.enhanceReceipt || detectedReceipt);
+        const receiptMode = Boolean(opts?.receiptMode || shouldEnhance || detectedReceipt);
         const canvas = drawRotatedToCanvas(
           bitmap,
           bitmap.width,
           bitmap.height,
           deg,
           shouldEnhance ? Math.max(targetMaxSide, RECEIPT_MAX_SIDE) : targetMaxSide,
-          RECEIPT_MAX_PIXELS
+          RECEIPT_MAX_PIXELS,
+          receiptMode
         );
         return await buildCapturePairFromCanvas(canvas, fileName, {
           enhanceReceipt: shouldEnhance,
@@ -458,16 +502,17 @@ export async function prepareShotPairFromFile(
     const swap = deg === 90 || deg === 270;
     const uprightW = swap ? srcH : srcW;
     const uprightH = swap ? srcW : srcH;
-    const shouldEnhance = Boolean(
-      opts?.enhanceReceipt || opts?.autoDetectReceipt?.(uprightW, uprightH)
-    );
+    const detectedReceipt = Boolean(opts?.autoDetectReceipt?.(uprightW, uprightH));
+    const shouldEnhance = Boolean(opts?.enhanceReceipt || detectedReceipt);
+    const receiptMode = Boolean(opts?.receiptMode || shouldEnhance || detectedReceipt);
     const canvas = drawRotatedToCanvas(
       img,
       srcW,
       srcH,
       deg,
       shouldEnhance ? Math.max(targetMaxSide, RECEIPT_MAX_SIDE) : targetMaxSide,
-      RECEIPT_MAX_PIXELS
+      RECEIPT_MAX_PIXELS,
+      receiptMode
     );
     URL.revokeObjectURL(rawUrl);
     return await buildCapturePairFromCanvas(canvas, fileName, {
@@ -554,7 +599,8 @@ export async function normalizeAndRotateImageFile(
   rotation: QuarterTurn = 0,
   maxSide = RECEIPT_MAX_SIDE,
   quality = 0.88,
-  enhanceReceipt = false
+  enhanceReceipt = false,
+  receiptMode = enhanceReceipt
 ): Promise<ReceiptEnhancementResult> {
   if (file.size > MAX_SCAN_INPUT_BYTES) {
     throw new Error('Die ausgewählte Datei ist größer als 25 MB. Bitte ein kleineres Bild wählen.');
@@ -566,7 +612,15 @@ export async function normalizeAndRotateImageFile(
   if (typeof createImageBitmap === 'function') {
     try {
       const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
-      const canvas = drawRotatedToCanvas(bitmap, bitmap.width, bitmap.height, deg, effectiveMax, RECEIPT_MAX_PIXELS);
+      const canvas = drawRotatedToCanvas(
+        bitmap,
+        bitmap.width,
+        bitmap.height,
+        deg,
+        effectiveMax,
+        RECEIPT_MAX_PIXELS,
+        receiptMode
+      );
       bitmap.close();
       try {
         const w = canvas.width;
@@ -606,7 +660,8 @@ export async function normalizeAndRotateImageFile(
       img.naturalHeight || img.height,
       deg,
       effectiveMax,
-      RECEIPT_MAX_PIXELS
+      RECEIPT_MAX_PIXELS,
+      receiptMode
     );
     URL.revokeObjectURL(rawUrl);
     try {

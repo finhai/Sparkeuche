@@ -482,18 +482,33 @@ export function parseGermanReceiptText(
     !hasReceiptTaxTable &&
     excludedReasons.size === 0;
 
+  const candidateContentLines = rawLines.filter(
+    (ln) =>
+      ln.length >= 3 &&
+      !TOTAL_LINE_RE.test(ln) &&
+      !TAX_OR_CHANGE_RE.test(ln) &&
+      !PAYMENT_SLIP_MARKER_RE.test(ln) &&
+      !HEADER_SKIP_RE.test(ln) &&
+      !/^[-=*_.]{3,}$/.test(ln)
+  ).length;
+
   let confidence: ParsedReceiptResult['confidence'] = 'low';
   if (items.length >= 2) {
-    if (
-      printedTotalEur === null ||
-      Math.abs(printedTotalEur - parsedItemsTotalEur) <= Math.max(2.5, printedTotalEur * 0.25)
+    const sparseAgainstBody = items.length <= 2 && candidateContentLines >= 8;
+    const reasonablyDense = items.length >= 3 || candidateContentLines <= items.length * 2 + 3;
+    if (sparseAgainstBody) {
+      confidence = 'low';
+    } else if (
+      printedTotalEur === null
+        ? reasonablyDense
+        : Math.abs(printedTotalEur - parsedItemsTotalEur) <= Math.max(2.5, printedTotalEur * 0.25)
     ) {
       confidence = 'high';
     } else {
       confidence = 'medium';
     }
   } else if (items.length === 1) {
-    confidence = 'medium';
+    confidence = candidateContentLines >= 6 ? 'low' : 'medium';
   }
 
   const excludedNoteRaw =
@@ -516,6 +531,37 @@ export function parseGermanReceiptText(
     engine,
     rawLineCount: rawLines.length,
   };
+}
+
+export function isReceiptParseComplete(parsed: ParsedReceiptResult, rawText = ''): boolean {
+  if (parsed.isPaymentSlipOnly) return true;
+  if (parsed.items.length === 0) return false;
+  if (parsed.confidence === 'low') return false;
+  const candidateLines = (rawText || '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter(
+      (ln) =>
+        ln.length >= 3 &&
+        !TOTAL_LINE_RE.test(ln) &&
+        !TAX_OR_CHANGE_RE.test(ln) &&
+        !PAYMENT_SLIP_MARKER_RE.test(ln) &&
+        !HEADER_SKIP_RE.test(ln) &&
+        !/^[-=*_.]{3,}$/.test(ln)
+    ).length;
+  if (candidateLines >= 8 && parsed.items.length <= 2) {
+    return false;
+  }
+  if (
+    parsed.printedTotalEur !== null &&
+    parsed.printedTotalEur > 0 &&
+    parsed.items.length < 4 &&
+    parsed.parsedItemsTotalEur < parsed.printedTotalEur * 0.4
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function buildStagedEntryFromParsedReceipt(

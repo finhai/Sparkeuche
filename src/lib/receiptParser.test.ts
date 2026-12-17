@@ -4,9 +4,12 @@ import test from 'node:test';
 import {
   classifyPreviewScan,
   computeBoundedCanvasSize,
+  computeBoundedReceiptSize,
   computeEnhancedThermalLum,
+  RECEIPT_MAX_HEIGHT,
   RECEIPT_MAX_PIXELS,
   RECEIPT_MAX_SIDE,
+  RECEIPT_MAX_WIDTH,
 } from './imageOrientation';
 import {
   extractReceiptTextFromPdfBytes,
@@ -24,7 +27,7 @@ import {
   shouldTryServerReceiptOcr,
   withTimeout,
 } from './receiptOcrClient';
-import { hasReceiptTextCues, parseGermanReceiptText } from './receiptParser';
+import { hasReceiptTextCues, isReceiptParseComplete, parseGermanReceiptText } from './receiptParser';
 import { prepareOptimizedPlanContext, validateProposedPlanDays } from './plannerContext';
 import { createInitialState, REFERENCE_TODAY_ISO } from './seedData';
 
@@ -241,7 +244,8 @@ test('computeBoundedCanvasSize keeps narrow tall strips crisp while bounding meg
 
 test('isOcrPayloadWithinLimit and mergeMultiPhotoOcrTexts guard API limits and deduplicate overlap lines', () => {
   assert.equal(isOcrPayloadWithinLimit([]), false);
-  assert.equal(isOcrPayloadWithinLimit(['a', 'b', 'c', 'd', 'e']), false);
+  assert.equal(isOcrPayloadWithinLimit(['a', 'b', 'c', 'd', 'e']), true);
+  assert.equal(isOcrPayloadWithinLimit(['a', 'b', 'c', 'd', 'e', 'f']), false);
   assert.equal(isOcrPayloadWithinLimit(['data:image/jpeg;base64,abc']), true);
   assert.equal(isOcrPayloadWithinLimit(['x'.repeat(1000)], 500), false);
 
@@ -447,3 +451,38 @@ test('parseGermanReceiptText pairs 2-line split item+price rows and strips OCR t
   assert.equal(parsed.items[1]?.name, 'Barilla Spaghetti 500 g');
   assert.equal(parsed.items[1]?.priceEur, 1.79);
 });
+
+test('computeBoundedReceiptSize preserves readable 1280px width on long tall receipts instead of crushing to 1600px height', () => {
+  const longReceipt = computeBoundedReceiptSize(1800, 5400);
+  assert.equal(longReceipt.width, RECEIPT_MAX_WIDTH);
+  assert.equal(longReceipt.height, 3840);
+
+  const superLong = computeBoundedReceiptSize(2000, 9000);
+  assert.ok(superLong.height <= RECEIPT_MAX_HEIGHT);
+  assert.ok(superLong.width >= 950);
+});
+
+test('isReceiptParseComplete rejects sparse 1-2 item matches out of many lines so server Vision fallback triggers', () => {
+  const sparseCloseUp = [
+    'EDEKA Center',
+    'Müller Joghurt 150g 0,49 A',
+    'Barilla Spaghett...',
+    'Garbled Zeile ohne Preis 3',
+    'Garbled Zeile ohne Preis 4',
+    'Garbled Zeile ohne Preis 5',
+    'Garbled Zeile ohne Preis 6',
+    'Garbled Zeile ohne Preis 7',
+    'Garbled Zeile ohne Preis 8',
+    'Kerrygold Butter 1,99 A',
+  ].join('\n');
+  const sparseParsed = parseGermanReceiptText(sparseCloseUp, { engine: 'ocr_deterministic' });
+  assert.equal(sparseParsed.items.length, 2);
+  assert.equal(sparseParsed.confidence, 'low');
+  assert.equal(isReceiptParseComplete(sparseParsed, sparseCloseUp), false);
+
+  const cleanShort = ['REWE Markt', 'Vollmilch 1L 1,19 A', 'Butter 250g 1,99 A', 'SUMME EUR 3,18'].join('\n');
+  const cleanParsed = parseGermanReceiptText(cleanShort, { engine: 'ocr_deterministic' });
+  assert.equal(cleanParsed.confidence, 'high');
+  assert.equal(isReceiptParseComplete(cleanParsed, cleanShort), true);
+});
+

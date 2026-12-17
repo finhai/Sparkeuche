@@ -26,7 +26,7 @@ _PACK_FROM_NAME_RE = re.compile(
     r"\b(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l|stk\.?|st\.?|stück|pack|beutel|dose|glas|flasche|tube|becher)\b",
     re.IGNORECASE,
 )
-_BARE_DECIMAL_RE = re.compile(r"^\d{1,4}[.,]\d{1,3}$")
+_BARE_DECIMAL_RE = re.compile(r"^(?:\d+\s*[x×*]\s*)?\d{1,4}[.,]\d{1,3}(?:\s*[AB12*]{1,2})?$", re.IGNORECASE)
 _DAIRY_MEAT_CATEGORY_FIX_RE = re.compile(
     r"\b(?:mozzarella|käse|gouda|bacon|schinken|speck|milch|joghurt|quark)\b",
     re.IGNORECASE,

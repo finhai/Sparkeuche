@@ -2786,7 +2786,8 @@ async def api_run_scan(
             return await api_scan_receipt_pdf(file=files[0], store=store, user=user)
     _enforce_llm_quota(user, "scan", request)
     rotate_deg = normalize_quarter_turn(rotation)
-    loaded = await _read_validated_images(files[:2])
+    max_upload_files = 5 if scan_type in ("auto", "receipt") else 1
+    loaded = await _read_validated_images(files[:max_upload_files])
     raw_images = [blob for _, blob in loaded]
     first_name = loaded[0][0]
     suffix = f" (+{len(loaded) - 1} weitere)" if len(loaded) > 1 else ""

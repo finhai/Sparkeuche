@@ -14,7 +14,7 @@ export interface ReceiptOcrProgress {
   message: string;
 }
 
-const MAX_OCR_API_IMAGES = 4;
+const MAX_OCR_API_IMAGES = 5;
 const MAX_OCR_API_PAYLOAD_CHARS = 8_500_000;
 const MAX_PDF_EBON_BYTES = 15 * 1024 * 1024;
 const OCR_WORKER_INIT_TIMEOUT_MS = 30_000;
@@ -193,11 +193,19 @@ export async function createLocalTesseractWorker(opts?: {
  */
 export async function prepareClientUploadImages(
   files: File[],
-  opts?: { maxFiles?: number; maxSide?: number; quality?: number; enhanceReceipt?: boolean; rotation?: QuarterTurn }
+  opts?: {
+    maxFiles?: number;
+    maxSide?: number;
+    quality?: number;
+    enhanceReceipt?: boolean;
+    receiptMode?: boolean;
+    rotation?: QuarterTurn;
+  }
 ): Promise<File[]> {
   const maxFiles = Math.max(1, opts?.maxFiles ?? 2);
   const maxSide = Math.max(640, opts?.maxSide ?? 1200);
   const quality = opts?.quality ?? 0.82;
+  const receiptMode = Boolean(opts?.receiptMode || opts?.enhanceReceipt);
   const out: File[] = [];
   for (const rawFile of files.slice(0, maxFiles)) {
     try {
@@ -206,7 +214,8 @@ export async function prepareClientUploadImages(
         opts?.rotation ?? 0,
         maxSide,
         quality,
-        Boolean(opts?.enhanceReceipt)
+        Boolean(opts?.enhanceReceipt),
+        receiptMode
       );
       out.push(normalized.file);
       URL.revokeObjectURL(normalized.previewUrl);
@@ -425,6 +434,7 @@ export async function recognizeReceiptImagesInBrowser(
         opts?.rotation ?? 0,
         RECEIPT_MAX_SIDE,
         0.89,
+        true,
         true
       );
       enhancedFiles.push(enhanced.file);
@@ -485,7 +495,8 @@ export async function recognizeReceiptSmart(
       opts?.rotation ?? 0,
       RECEIPT_MAX_SIDE,
       0.88,
-      false
+      false,
+      true
     );
     rawFallbackFiles.push(rawNormalized.file);
     URL.revokeObjectURL(rawNormalized.previewUrl);
@@ -495,6 +506,7 @@ export async function recognizeReceiptSmart(
       opts?.rotation ?? 0,
       RECEIPT_MAX_SIDE,
       0.89,
+      true,
       true
     );
     enhancedFiles.push(enhanced.file);

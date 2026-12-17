@@ -36,10 +36,10 @@ def build_receipt_prompt(hint_store: str = "") -> str:
         "Übernimm NIEMALS Kassen-, Bediener-, Terminal- oder Belegzeilen wie 'Kasse 764', 'Kassiererin*in 3573', 'KUNDEN-BELEG', 'EC-Beleg', 'Kartenzahlung' oder 'TSE' als Marktname! "
         "Fehlt der Kopf, leite den Markt aus Eigenmarken ab ('GUT&GÜNSTIG' -> Edeka, 'ja!' -> Rewe, 'K-Classic' -> Kaufland, 'San Fabio' -> Penny, 'Milbona' -> Lidl, 'Balea' -> dm).\n"
         "- Schwach kontrastierte/blaue Öko-Bons (z. B. Edeka/Netto Blue4est): lies Artikeltext, Mengeneinheit und Euro-Beträge Zeile für Zeile besonders sorgfältig.\n"
-        "- Falls auf dem Foto NUR ein Karten-/EC-Zahlungsbeleg ('KUNDEN-BELEG', 'EC-Beleg', 'Terminal') ohne Artikelzeilen ist oder kein Artikel lesbar ist, setze is_payment_slip_only=true, items=[] und alle Summen auf 0.\n"
+        "- Setze is_payment_slip_only=true AUSSCHLIESSLICH dann, wenn das Foto eindeutig einen reinen Karten-/EC-Zahlungsbeleg ('KUNDEN-BELEG', 'EC-Beleg', 'Terminal', 'Autorisierung') ohne Produktliste zeigt — NIEMALS bei einem langen oder schwer lesbaren Kassenbon.\n"
         "- Schreibe kryptische Abkürzungen sauber und vollständig auf Deutsch aus "
         "(z. B. 'TOM.MARK 3F' -> 'Tomatenmark 3-fach konzentriert', 'G&G HAFERFL.' -> 'GUT&GÜNSTIG Haferflocken'). "
-        "Entferne Einzelpreise und Multiplikatoren wie '0,89 € x' aus 'name' und trage NIEMALS Euro-Preise wie '1.78' in 'amount' ein (nutze Packungsgewicht/Stückzahl wie '125 g' oder '1 Stk.').\n"
+        "Entferne Einzelpreise und Multiplikatoren wie '0,89 € x' aus 'name' und trage NIEMALS Euro-Preise oder Steuerbuchstaben wie '1.78' oder '2.59 A' in 'amount' ein (nutze Packungsgewicht/Stückzahl wie '125 g' oder '1 Stk.').\n"
         "- Schließe Pfand, Leergut, Tragetaschen, Rabattzeilen und reines Non-Food aus items aus und nenne NUR tatsächlich auf dem Bon gefundene Ausschlüsse kurz in 'excluded_note' "
         "(z. B. 'Pfand 0,50 €, Tragetasche 0,25 €'). Gab es keine ausgeschlossenen Zeilen, lasse 'excluded_note' komplett leer ('') — kopiere NIEMALS diese Regel als Text.\n"
         "- Prüfe, dass die Summe aus cooking_total_eur + snacks_total_eur + other_food_total_eur zu den Artikelpreisen passt und ordne jedem Artikel 'budget_category' ('Kochen', 'Snacks' oder 'Sonstiges') zu.\n"
@@ -177,4 +177,3 @@ def build_appliance_identify_prompt(equipment_keys: list[str] | None = None) -> 
         "needs_followup (bool), summary, specs ([{key, label, value, unit, estimated}]), "
         "questions ([{key, label, unit, options, estimated_value, help_text}])."
     )
-

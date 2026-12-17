@@ -184,6 +184,7 @@ if [[ -n "${TARGET_HOST}" ]]; then
     fi
     .venv/bin/pip install -q --upgrade pip
     .venv/bin/pip install -q -r requirements.txt ruff pytest
+    .venv/bin/pip install -q rapidocr onnxruntime opencv-python-headless || echo \"Hinweis: Optionales RapidOCR-Paket unter $(.venv/bin/python3 -V) übersprungen — nutze Tesseract + Vision.\"
     echo \"[5/5] deploy_server.sh auf ${TARGET_HOST} ausführen …\"
     ./scripts/deploy_server.sh
   '"
@@ -223,6 +224,7 @@ else
   fi
   .venv/bin/pip install -q --upgrade pip
   .venv/bin/pip install -q -r requirements.txt ruff pytest
+  .venv/bin/pip install -q rapidocr onnxruntime opencv-python-headless || echo "Hinweis: Optionales RapidOCR-Paket unter $(.venv/bin/python3 -V) übersprungen — nutze Tesseract + Vision."
 
   echo "[5/5] deploy_server.sh ausführen …"
   ./scripts/deploy_server.sh

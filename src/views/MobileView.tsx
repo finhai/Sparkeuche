@@ -186,7 +186,12 @@ import {
   resolveDayDisabledSlotIds,
   resolveDayScheduleType,
 } from '../lib/plannerLogic';
-import { buildStagedEntryFromParsedReceipt, hasReceiptTextCues, parseGermanReceiptText } from '../lib/receiptParser';
+import {
+  buildStagedEntryFromParsedReceipt,
+  hasReceiptTextCues,
+  isReceiptParseComplete,
+  parseGermanReceiptText,
+} from '../lib/receiptParser';
 import { isPdfFile } from '../lib/pdfReceipt';
 import {
   importPdfReceiptFile,
@@ -1994,6 +1999,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       const pair = await captureShotPairFromVideo(videoRef.current, rotation, {
         maxSide: maxDim,
         enhanceReceipt: shouldEnhanceCapture,
+        receiptMode: scanMode === 'receipt' || shouldEnhanceCapture,
       });
       const shot: QueuedShot = {
         id: `shot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -2146,9 +2152,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
         const pair = await prepareShotPairFromFile(raw, rotation, {
           maxSide: maxDim,
           enhanceReceipt: scanMode === 'receipt' && contrastBoost,
+          receiptMode: scanMode === 'receipt',
           autoDetectReceipt: (w, h) =>
             scanMode === 'auto' &&
-            contrastBoost &&
             (classifyPreviewScan(raw.name, w, h, storeHint).scanType === 'receipt' ||
               (w > 0 && h / w >= 1.28)),
         });
@@ -2317,10 +2323,11 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     setOcrProgressText('Bereite speicherschonende Übertragung vor …');
     try {
       const compactFiles = await prepareClientUploadImages(optInVisionPayload.files, {
-        maxFiles: optInVisionPayload.scanType === 'receipt' ? 2 : 1,
+        maxFiles: optInVisionPayload.scanType === 'receipt' ? 5 : 1,
         maxSide: optInVisionPayload.scanType === 'receipt' ? RECEIPT_MAX_SIDE : 960,
         quality: optInVisionPayload.scanType === 'receipt' ? 0.86 : 0.78,
         enhanceReceipt: false,
+        receiptMode: optInVisionPayload.scanType === 'receipt' || optInVisionPayload.scanType === 'auto',
         rotation: optInVisionPayload.rotation,
       });
       setOcrProgressText('Sende kompakte Bilddaten an Server-KI …');
@@ -2367,7 +2374,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     });
 
     const files = queue.map((q) => q.file);
-    const rawFiles = queue.slice(0, 3).map((q) => q.rawFile);
+    const rawFiles = queue.slice(0, 5).map((q) => q.rawFile);
     const first = queue[0];
     const unbakedRotation: QuarterTurn = queue.every((q) => q.bakedRotation) ? 0 : first.rotation;
     const effectiveStoreHint = storeHint.trim();
@@ -2390,11 +2397,13 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       serverAttempted = true;
       setFeedback({ tone: 'info', text: statusMessage });
       setOcrProgressText('Bereite speicherschonende Übertragung vor …');
+      const isReceiptUpload = targetType === 'receipt' || targetType === 'auto';
       const compactFiles = await prepareClientUploadImages(rawFiles, {
-        maxFiles: targetType === 'receipt' ? 2 : 1,
-        maxSide: targetType === 'receipt' ? RECEIPT_MAX_SIDE : 960,
-        quality: targetType === 'receipt' ? 0.86 : 0.78,
+        maxFiles: isReceiptUpload ? 5 : 1,
+        maxSide: isReceiptUpload ? RECEIPT_MAX_SIDE : 960,
+        quality: isReceiptUpload ? 0.86 : 0.78,
         enhanceReceipt: false,
+        receiptMode: isReceiptUpload,
         rotation: unbakedRotation,
       });
       setOcrProgressText('Sende kompakte Bilddaten an Server-KI …');
@@ -2413,11 +2422,11 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     };
 
     const runReceiptOcrPipeline = async (fallbackType: ScanUploadType): Promise<void> => {
-      const ocrOut = await recognizeReceiptSmart(files.slice(0, 3), {
+      const ocrOut = await recognizeReceiptSmart(files.slice(0, 5), {
         rawFiles,
         hintStore: effectiveStoreHint || guessed.detectedStore,
         rotation: unbakedRotation,
-        alreadyEnhancedFlags: queue.slice(0, 3).map((q) => q.enhanced && q.bakedRotation),
+        alreadyEnhancedFlags: queue.slice(0, 5).map((q) => q.enhanced && q.bakedRotation),
         onProgress: (p) => setOcrProgressText(`${p.message} (${p.progressPct} %)`),
       });
       setOcrProgressText('');
@@ -2436,19 +2445,22 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       const hasReadableReceipt =
         draftEntry.items.length > 0 ||
         draftEntry.cookingTotalEur + draftEntry.snacksTotalEur + draftEntry.otherFoodTotalEur > 0;
+      const isCompleteBrowserParse = isReceiptParseComplete(ocrOut.parsed, ocrOut.rawText);
 
-      if (!hasReadableReceipt && onUploadScanFiles) {
+      if ((!hasReadableReceipt || !isCompleteBrowserParse) && onUploadScanFiles) {
         try {
           const handled = await tryCompactServerScan(
             fallbackType,
-            'Im Browser war kaum Text lesbar — sende kompakte Bilddaten an Server-KI …'
+            hasReadableReceipt
+              ? 'Im Browser nur Teil-Ergebnis erkannt — prüfe scharfe Abschnitte per Server-KI …'
+              : 'Im Browser war kaum Text lesbar — sende scharfe Bon-Abschnitte an Server-KI …'
           );
           if (handled) return;
         } catch (serverErr) {
           setOcrProgressText('');
           setOptInVisionPayload({
             scanType: fallbackType,
-            files: rawFiles.slice(0, 2),
+            files: rawFiles.slice(0, 5),
             store: effectiveStoreHint,
             rotation: unbakedRotation,
           });

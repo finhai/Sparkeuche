@@ -309,3 +309,155 @@ def test_parse_german_receipt_text_pairs_split_price_lines_and_strips_ocr_tax_di
     assert len(parsed["items"]) == 2
     assert parsed["items"][0]["price_eur"] == 1.19
     assert parsed["items"][1]["price_eur"] == 1.79
+
+
+def test_split_tall_receipt_and_prepare_unenhanced_tiles() -> None:
+    import io
+
+    from PIL import Image
+
+    from services.receipt_enhance import prepare_receipt_images, split_tall_receipt
+
+    buf = io.BytesIO()
+    img = Image.new("RGB", (1400, 4200), (240, 244, 248))
+    img.save(buf, format="JPEG", quality=85)
+    raw_bytes = buf.getvalue()
+
+    strips = split_tall_receipt(img)
+    assert 2 <= len(strips) <= 5
+    for s in strips:
+        if s is not img:
+            s.close()
+    img.close()
+
+    natural_tiles = prepare_receipt_images([raw_bytes], max_side=1280, quality=86, max_total_frames=5, enhance=False)
+    assert 2 <= len(natural_tiles) <= 5
+    with Image.open(io.BytesIO(natural_tiles[0])) as tile0:
+        assert tile0.width == 1280
+
+
+def test_sanitize_amount_label_rejects_receipt_price_with_tax_letter() -> None:
+    from db.inventory_repo import sanitize_amount_label
+
+    assert sanitize_amount_label("2.59 A", "Nasi Reis 1kg") == "1 kg"
+    assert sanitize_amount_label("1 x 6.99 B", "Dashi Kombu 113g") == "113 g"
+    assert sanitize_amount_label("1.78", "Mozzarella 200g") == "200 g"
+
+
+def test_sparse_closeup_ocr_forces_low_confidence_and_vision_fallback(monkeypatch) -> None:
+    from services import receipt_ocr
+
+    sparse_text = "\n".join(
+        [
+            "EDEKA Center",
+            "Vollmilch 1L 1,19 A",
+            "Unleserlich 1 ohne Preis",
+            "Unleserlich 2 ohne Preis",
+            "Unleserlich 3 ohne Preis",
+            "Unleserlich 4 ohne Preis",
+            "Unleserlich 5 ohne Preis",
+            "Unleserlich 6 ohne Preis",
+            "Unleserlich 7 ohne Preis",
+            "Unleserlich 8 ohne Preis",
+            "Bio Bananen 1,99 A",
+        ]
+    )
+    parsed = receipt_ocr.parse_german_receipt_text(sparse_text, engine="tesseract_deu")
+    assert len(parsed["items"]) == 2
+    assert parsed["confidence"] == "low"
+
+    monkeypatch.setattr(receipt_ocr, "extract_text_via_local_ocr", lambda _imgs: (sparse_text, "tesseract_deu"))
+    confident, partial, raw_out, cued = receipt_ocr.run_ocr_receipt_with_cues([b"fake-closeup"])
+    assert confident is None
+    assert partial is not None
+    assert "Vollmilch" in raw_out
+    assert cued is True
+
+
+def test_extract_rapidocr_boxes_supports_v3_and_legacy_outputs() -> None:
+    from types import SimpleNamespace
+
+    from services.receipt_ocr import _extract_rapidocr_boxes
+
+    v3_out = SimpleNamespace(
+        boxes=[[[10, 20], [120, 20], [120, 42], [10, 42]], [[200, 22], [260, 22], [260, 44], [200, 44]]],
+        txts=("JA! Vollmilch 1L", "1,19 A"),
+    )
+    parsed_v3 = _extract_rapidocr_boxes(v3_out)
+    assert len(parsed_v3) == 2
+    assert parsed_v3[0][1] == "JA! Vollmilch 1L"
+    assert parsed_v3[1][1] == "1,19 A"
+
+    legacy_out = [([[10, 20], [120, 20], [120, 42], [10, 42]], "Butter 250g", 0.96)]
+    parsed_legacy = _extract_rapidocr_boxes(legacy_out)
+    assert parsed_legacy[0][1] == "Butter 250g"
+
+
+def test_scan_receipt_uses_highres_natural_tiles_ocr_grounding_and_overlap_dedup(monkeypatch) -> None:
+    from schemas import ReceiptScanResult, ScannedFoodItem
+    from services import local_llm, receipt_enhance, receipt_ocr
+
+    client = local_llm.LocalKitchenClient()
+    monkeypatch.setattr(client, "_ensure_vision_ram_guard", lambda *a, **kw: None)
+
+    encode_calls: list[tuple[bytes, int, int]] = []
+    prompt_messages: list[list[dict[str, object]]] = []
+    ctx_seen: list[int] = []
+
+    def _fake_prep(imgs, **kw):
+        if kw.get("enhance") is False:
+            return [b"raw-tile-1", b"raw-tile-2"]
+        return [b"enh-tile-1", b"enh-tile-2"]
+
+    monkeypatch.setattr(receipt_enhance, "prepare_receipt_images", _fake_prep)
+    monkeypatch.setattr(
+        receipt_ocr,
+        "run_ocr_receipt_with_cues",
+        lambda _imgs, **_kw: (
+            None,
+            None,
+            "EDEKA Markt\nVollmilch 1L 1,19 A\nPassierte Tomaten 0,89 A\nZeilen mit unklarem Text",
+            True,
+        ),
+    )
+
+    def _fake_b64(blob, max_side=896, quality=78):
+        encode_calls.append((blob, max_side, quality))
+        return "B64"
+
+    monkeypatch.setattr(local_llm, "prepare_image_base64", _fake_b64)
+
+    def _fake_run_schema(_schema, messages, **kw):
+        prompt_messages.append(list(messages))
+        ctx_seen.append(int(kw.get("num_ctx") or 0))
+        if len(prompt_messages) == 1:
+            return ReceiptScanResult(
+                store="Edeka",
+                source_label="Edeka",
+                items=[
+                    ScannedFoodItem(name="Vollmilch", quantity=1.0, amount="1 l", price_eur=1.19),
+                    ScannedFoodItem(name="Instant Nudeln", quantity=1.0, amount="100 g", price_eur=0.84),
+                    ScannedFoodItem(name="Instant Nudeln", quantity=1.0, amount="100 g", price_eur=0.84),
+                    ScannedFoodItem(name="Passierte Tomaten", quantity=1.0, amount="500 g", price_eur=0.89),
+                ],
+                cooking_total_eur=3.76,
+            )
+        return ReceiptScanResult(
+            store="Edeka",
+            source_label="Edeka",
+            items=[
+                ScannedFoodItem(name="Passierte Tomaten", quantity=1.0, amount="500 g", price_eur=0.89),
+                ScannedFoodItem(name="Basmatireis", quantity=1.0, amount="1 kg", price_eur=2.29),
+            ],
+            cooking_total_eur=3.18,
+        )
+
+    monkeypatch.setattr(client, "_run_schema", _fake_run_schema)
+
+    res = client.scan_receipt([b"input-photo"], allow_vision=True)
+    assert encode_calls == [(b"raw-tile-1", 1280, 85), (b"raw-tile-2", 1280, 85)]
+    assert ctx_seen == [4096, 4096]
+    assert "OCR-Rohtext als Lesehilfe" in str(prompt_messages[0][1]["content"])
+    # Overlap-Duplikat ("Passierte Tomaten") entfernt, aber doppelte Nudeln im selben Streifen behalten
+    assert len(res.items) == 5
+    assert round(res.cooking_total_eur, 2) == 6.05
