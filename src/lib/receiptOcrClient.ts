@@ -88,7 +88,7 @@ function fileToDataUrl(file: File): Promise<string> {
   });
 }
 
-async function terminateWorkerSafely(
+export async function terminateWorkerSafely(
   worker: Awaited<ReturnType<typeof import('tesseract.js')['createWorker']>> | null
 ): Promise<void> {
   if (!worker) return;
@@ -97,6 +97,77 @@ async function terminateWorkerSafely(
   } catch {
     // Ignore worker cleanup timeout
   }
+}
+
+export async function createLocalTesseractWorker(opts?: {
+  psm?: import('tesseract.js').PSM;
+  onRecognizeProgress?: (progress: number) => void;
+  timeoutMs?: number;
+}): Promise<Awaited<ReturnType<typeof import('tesseract.js')['createWorker']>>> {
+  const { createWorker, PSM } = await import('tesseract.js');
+  const isBrowser = typeof window !== 'undefined';
+  const worker = await withTimeout(
+    createWorker(
+      'deu',
+      1,
+      {
+        ...(isBrowser
+          ? {
+              workerPath: '/ocr/worker.min.js',
+              corePath: '/ocr',
+              langPath: '/ocr',
+              workerBlobURL: false,
+            }
+          : {}),
+        logger: (m: { status?: string; progress?: number }) => {
+          if (m.status === 'recognizing text' && typeof m.progress === 'number') {
+            opts?.onRecognizeProgress?.(m.progress);
+          }
+        },
+        errorHandler: () => {
+          // Prevent unhandled background worker promise errors from crashing the page
+        },
+      } as Parameters<typeof createWorker>[2]
+    ),
+    opts?.timeoutMs ?? OCR_WORKER_INIT_TIMEOUT_MS,
+    'Lokale Texterkennung hat beim Start nicht rechtzeitig geantwortet.'
+  );
+
+  await worker.setParameters({
+    tessedit_pageseg_mode: opts?.psm ?? PSM.SINGLE_BLOCK,
+    preserve_interword_spaces: '1',
+  });
+  return worker;
+}
+
+/**
+ * Compresses and downsizes image files strictly in the browser before any optional
+ * server upload so oversized 12-48 MP camera originals never overload server RAM.
+ */
+export async function prepareClientUploadImages(
+  files: File[],
+  opts?: { maxFiles?: number; maxSide?: number; quality?: number; enhanceReceipt?: boolean; rotation?: QuarterTurn }
+): Promise<File[]> {
+  const maxFiles = Math.max(1, opts?.maxFiles ?? 2);
+  const maxSide = Math.max(640, opts?.maxSide ?? 1200);
+  const quality = opts?.quality ?? 0.82;
+  const out: File[] = [];
+  for (const rawFile of files.slice(0, maxFiles)) {
+    try {
+      const normalized = await normalizeAndRotateImageFile(
+        rawFile,
+        opts?.rotation ?? 0,
+        maxSide,
+        quality,
+        Boolean(opts?.enhanceReceipt)
+      );
+      out.push(normalized.file);
+      URL.revokeObjectURL(normalized.previewUrl);
+    } catch {
+      out.push(rawFile);
+    }
+  }
+  return out;
 }
 
 async function runTesseractOnPreparedFiles(
@@ -117,42 +188,16 @@ async function runTesseractOnPreparedFiles(
   const bounded = preparedFiles.slice(0, MAX_OCR_API_IMAGES);
 
   try {
-    const { createWorker, PSM } = await import('tesseract.js');
-    const isBrowser = typeof window !== 'undefined';
-    worker = await withTimeout(
-      createWorker(
-        'deu',
-        1,
-        {
-          ...(isBrowser
-            ? {
-                workerPath: '/ocr/worker.min.js',
-                corePath: '/ocr',
-                langPath: '/ocr',
-                workerBlobURL: false,
-              }
-            : {}),
-          logger: (m: { status?: string; progress?: number }) => {
-            if (m.status === 'recognizing text' && typeof m.progress === 'number') {
-              opts?.onProgress?.({
-                stage: 'ocr',
-                progressPct: Math.min(88, Math.round(35 + m.progress * 53)),
-                message: `Lese Kassenbon-Zeilen (${Math.round(m.progress * 100)} %) …`,
-              });
-            }
-          },
-          errorHandler: () => {
-            // Prevent unhandled background worker promise errors from crashing the page
-          },
-        } as Parameters<typeof createWorker>[2]
-      ),
-      OCR_WORKER_INIT_TIMEOUT_MS,
-      'Lokale Texterkennung hat beim Start nicht rechtzeitig geantwortet.'
-    );
-
-    await worker.setParameters({
-      tessedit_pageseg_mode: PSM.SINGLE_BLOCK,
-      preserve_interword_spaces: '1',
+    const { PSM } = await import('tesseract.js');
+    worker = await createLocalTesseractWorker({
+      psm: PSM.SINGLE_BLOCK,
+      onRecognizeProgress: (progress) => {
+        opts?.onProgress?.({
+          stage: 'ocr',
+          progressPct: Math.min(88, Math.round(35 + progress * 53)),
+          message: `Lese Kassenbon-Zeilen (${Math.round(progress * 100)} %) …`,
+        });
+      },
     });
 
     for (let i = 0; i < bounded.length; i += 1) {

@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import gc
 import io
 import re
+import threading
 from typing import Any
+
+_ENHANCE_LOCK = threading.Lock()
+_MAX_SAFE_IMAGE_PIXELS = 25_000_000
 
 _GAMMA_LUT: list[int] = [
     255 if i >= 232 else min(255, max(0, int(round(((i / 232.0) ** 1.38) * 242))))
@@ -172,36 +177,43 @@ def is_already_high_contrast_monochrome(img: Any) -> bool:
 
 
 def enhance_receipt_image(img: Any) -> Any:
-    """Normalisiert Blaupapier-Stich, Schatten und schwach kontrastierte Thermodruck-Schrift."""
-    from PIL import Image, ImageChops, ImageFilter, ImageMath, ImageOps
+    """Normalisiert Blaupapier-Stich, Schatten und schwach kontrastierte Thermodruck-Schrift speicherschonend."""
+    from PIL import ImageFilter, ImageOps
 
-    rgb = img.convert("RGB")
-    if is_already_high_contrast_monochrome(rgb):
-        return ImageOps.autocontrast(rgb.convert("L"), cutoff=0.5).convert("RGB")
+    if is_already_high_contrast_monochrome(img):
+        gray_mono = img.convert("L")
+        try:
+            auto = ImageOps.autocontrast(gray_mono, cutoff=0.5)
+            try:
+                return auto.convert("RGB")
+            finally:
+                auto.close()
+        finally:
+            gray_mono.close()
 
+    rgb = img if img.mode == "RGB" else img.convert("RGB")
     blue_paper = is_blue_thermal_paper(rgb)
     # Rot/Grün stärker gewichten, um blauen Hintergrund von Blue4est-Papier anzuheben
     weights = (0.56, 0.34, 0.10, 0.0) if blue_paper else (0.42, 0.43, 0.15, 0.0)
     gray = rgb.convert("L", weights)
+    if rgb is not img:
+        rgb.close()
 
-    w, h = gray.size
-    radius = max(12, min(32, int(min(w, h) * 0.028)))
-    bg_blur = gray.filter(ImageFilter.BoxBlur(radius))
-    floor_img = Image.new("L", gray.size, 44)
-    bg_safe = ImageChops.lighter(bg_blur, floor_img)
-
+    normalized = None
+    contrasted = None
+    sharpened = None
     try:
-        flat = ImageMath.eval(
-            "convert(int(min(255, max(0, (float(s) * 244.0) / float(b)))), 'L')",
-            s=gray,
-            b=bg_safe,
-        )
-    except Exception:
-        flat = ImageOps.autocontrast(gray, cutoff=1)
-
-    contrasted = flat.point(_GAMMA_LUT)
-    sharpened = contrasted.filter(ImageFilter.UnsharpMask(radius=1.2, percent=130, threshold=4))
-    return sharpened.convert("RGB")
+        normalized = ImageOps.autocontrast(gray, cutoff=1.5)
+        contrasted = normalized.point(_GAMMA_LUT)
+        sharpened = contrasted.filter(ImageFilter.UnsharpMask(radius=1.1, percent=125, threshold=4))
+        return sharpened.convert("RGB")
+    finally:
+        for handle in (sharpened, contrasted, normalized, gray):
+            if handle is not None:
+                try:
+                    handle.close()
+                except Exception:
+                    pass
 
 
 def split_tall_receipt(img: Any, *, aspect_threshold: float = 2.2, min_height: int = 1400, max_strips: int = 3) -> list[Any]:
@@ -240,9 +252,9 @@ def _fit_strip_dimensions(w: int, h: int, *, max_side: int, max_pixels: int = 2_
 def prepare_receipt_images(
     images: list[bytes],
     *,
-    max_side: int = 1600,
-    quality: int = 86,
-    max_total_frames: int = 3,
+    max_side: int = 1280,
+    quality: int = 84,
+    max_total_frames: int = 2,
 ) -> list[bytes]:
     """Bereitet Kassenbon-Fotos lesbar, speicherschonend und kontrastverstärkt (inkl. Streifen-Tiling) vor."""
     try:
@@ -254,38 +266,48 @@ def prepare_receipt_images(
     try:
         from PIL import Image, ImageOps
 
-        if getattr(Image, "MAX_IMAGE_PIXELS", None) is None or Image.MAX_IMAGE_PIXELS > 48_000_000:
-            Image.MAX_IMAGE_PIXELS = 48_000_000
+        if getattr(Image, "MAX_IMAGE_PIXELS", None) is None or Image.MAX_IMAGE_PIXELS > _MAX_SAFE_IMAGE_PIXELS:
+            Image.MAX_IMAGE_PIXELS = _MAX_SAFE_IMAGE_PIXELS
     except ImportError:
-        return list(images)
+        return list(images[:max_total_frames])
 
+    safe_frames = max(1, min(3, int(max_total_frames or 2)))
     prepared: list[bytes] = []
-    for raw in images:
-        if len(prepared) >= max_total_frames:
-            break
-        try:
-            with Image.open(io.BytesIO(raw)) as img:
-                upright = ImageOps.exif_transpose(img).convert("RGB")
-                strips = split_tall_receipt(upright, max_strips=max_total_frames)
-                for strip in strips:
-                    if len(prepared) >= max_total_frames:
+    with _ENHANCE_LOCK:
+        for raw in images[:safe_frames]:
+            if len(prepared) >= safe_frames:
+                break
+            try:
+                with Image.open(io.BytesIO(raw)) as img:
+                    upright = ImageOps.exif_transpose(img)
+                    # Sofort herunterskalieren, bevor RGB-Umwandlung oder Streifen-Cropping RAM belegen
+                    upright.thumbnail((max_side, max_side * 2), Image.Resampling.LANCZOS)
+                    if upright.mode != "RGB":
+                        rgb_upright = upright.convert("RGB")
+                        upright.close()
+                        upright = rgb_upright
+                    strips = split_tall_receipt(upright, max_strips=safe_frames)
+                    for strip in strips:
+                        if len(prepared) >= safe_frames:
+                            if strip is not upright:
+                                strip.close()
+                            break
+                        sw, sh = strip.size
+                        tw, th = _fit_strip_dimensions(sw, sh, max_side=max_side)
+                        resized = strip if (tw == sw and th == sh) else strip.resize((tw, th), Image.Resampling.LANCZOS)
+                        enhanced = enhance_receipt_image(resized)
+                        buf = io.BytesIO()
+                        enhanced.save(buf, format="JPEG", quality=quality, optimize=True)
+                        prepared.append(buf.getvalue())
+                        buf.close()
+                        enhanced.close()
+                        if resized is not strip:
+                            resized.close()
                         if strip is not upright:
                             strip.close()
-                        break
-                    sw, sh = strip.size
-                    tw, th = _fit_strip_dimensions(sw, sh, max_side=max_side)
-                    resized = strip if (tw == sw and th == sh) else strip.resize((tw, th), Image.Resampling.LANCZOS)
-                    enhanced = enhance_receipt_image(resized)
-                    buf = io.BytesIO()
-                    enhanced.save(buf, format="JPEG", quality=quality, optimize=True)
-                    prepared.append(buf.getvalue())
-                    enhanced.close()
-                    if resized is not strip:
-                        resized.close()
-                    if strip is not upright:
-                        strip.close()
-                upright.close()
-        except Exception:
-            if len(prepared) < max_total_frames:
-                prepared.append(raw)
-    return prepared or list(images)
+                    upright.close()
+            except Exception:
+                if len(prepared) < safe_frames:
+                    prepared.append(raw)
+        gc.collect()
+    return prepared or list(images[:safe_frames])

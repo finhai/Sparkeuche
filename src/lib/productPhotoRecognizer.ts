@@ -1,9 +1,17 @@
-import { cleanOfferDisplayName, resolveIngredientIconKey } from './domain';
+import { cleanOfferDisplayName, resolveIngredientIconKey, sanitizeAmountLabel, sanitizeProductName } from './domain';
 import { normalizeAndRotateImageFile } from './imageOrientation';
+import {
+  createLocalTesseractWorker,
+  terminateWorkerSafely,
+  withTimeout,
+} from './receiptOcrClient';
+import { suggestShelfLifeProfile } from './stock';
 import type {
   BarcodeLookupResult,
   InventoryCategory,
   InventoryItem,
+  StagedScanEntry,
+  StagedScanItem,
   WeeklyOffer,
 } from './types';
 
@@ -445,24 +453,23 @@ export async function recognizeProductFromPhoto(
     }
   }
 
-  // Step 2: Run local Tesseract OCR (deu) on product packaging text
+  // Step 2: Run local self-hosted Tesseract OCR (deu) on product packaging text
   opts.onStatus?.('Lese Produktbeschriftung lokal …');
   let ocrText = '';
+  let worker: Awaited<ReturnType<typeof createLocalTesseractWorker>> | null = null;
   try {
-    const { createWorker, PSM } = await import('tesseract.js');
-    const worker = await createWorker('deu', 1);
-    try {
-      await worker.setParameters({
-        tessedit_pageseg_mode: PSM.AUTO,
-        preserve_interword_spaces: '1',
-      });
-      const result = await worker.recognize(prepared.file);
-      ocrText = (result?.data?.text || '').trim();
-    } finally {
-      await worker.terminate().catch(() => {});
-    }
+    const { PSM } = await import('tesseract.js');
+    worker = await createLocalTesseractWorker({ psm: PSM.AUTO, timeoutMs: 18_000 });
+    const result = await withTimeout(
+      worker.recognize(prepared.file),
+      20_000,
+      'Produkt-Texterkennung dauerte zu lange.'
+    );
+    ocrText = (result?.data?.text || '').trim();
   } catch {
     // Leave ocrText empty so user gets editable prompt + quick presets
+  } finally {
+    await terminateWorkerSafely(worker);
   }
 
   opts.onStatus?.('Ordne Produkt zu …');
@@ -475,5 +482,78 @@ export async function recognizeProductFromPhoto(
   return {
     previewUrl: prepared.previewUrl,
     candidate: ean ? { ...candidate, ean } : candidate,
+  };
+}
+
+/**
+ * Parses fast comma- or newline-separated pantry quick-capture entries such as
+ * "2x Vollmilch 1L, 500g Spaghetti, Passata, 3x Eier" into structured StagedScanItem rows.
+ */
+export function parsePantryQuickListText(
+  rawText: string,
+  inventory: InventoryItem[] = [],
+  offers: WeeklyOffer[] = []
+): StagedScanItem[] {
+  const parts = (rawText || '')
+    .split(/[\r\n,;]+/)
+    .map((p) => p.trim())
+    .filter((p) => p.length >= 2);
+
+  const items: StagedScanItem[] = [];
+  for (const part of parts.slice(0, 40)) {
+    let working = part;
+    let quantity = 1;
+    const prefixQty = working.match(/^(\d+(?:[.,]\d+)?)\s*(?:x|×|\*)\s+(.+)$/i);
+    if (prefixQty) {
+      quantity = Math.max(1, Math.round(Number.parseFloat(prefixQty[1].replace(',', '.')) || 1));
+      working = prefixQty[2].trim();
+    }
+
+    let amount = '';
+    const amountMatch = working.match(/(\d+(?:[.,]\d+)?\s*(?:kg|g|l|ml|stk\.?|st\.?|stück|er|pack|bund|becher|dose|glas))/i);
+    if (amountMatch) {
+      amount = amountMatch[1].replace(/\s+/g, ' ').trim();
+    }
+
+    const matched = matchProductTextToShoppingCandidate(working, inventory, offers);
+    const cleanedRaw = sanitizeProductName(working) || working;
+    const finalName =
+      matched.confidence === 'high' && working.split(/\s+/).length <= 3
+        ? matched.name
+        : cleanedRaw;
+    const category =
+      matched.confidence === 'high' ? matched.category : guessCategoryFromName(finalName);
+    const shelfProfile = suggestShelfLifeProfile(finalName, category, 'auto');
+
+    items.push({
+      name: finalName,
+      quantity,
+      amount: sanitizeAmountLabel(amount || (quantity > 1 ? `${quantity} Stk.` : ''), finalName) || (quantity > 1 ? `${quantity} Stk.` : '1 Stk.'),
+      category,
+      shelfLifeDays: shelfProfile.shelfLifeDays,
+      priceEur: matched.offerPrice ?? 0,
+    });
+  }
+  return items;
+}
+
+export function buildStagedProductScanEntry(
+  items: StagedScanItem[],
+  sourceLabel: string,
+  todayIso: string,
+  previewDataUrl?: string
+): StagedScanEntry {
+  return {
+    id: `scan-prod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    scanType: 'product',
+    sourceLabel: sourceLabel || `Vorrat · ${items[0]?.name || 'Schnellerfassung'}`,
+    createdAt: todayIso,
+    items,
+    offers: [],
+    cookingTotalEur: 0,
+    snacksTotalEur: 0,
+    otherFoodTotalEur: 0,
+    excludedNote: '',
+    previewDataUrl,
   };
 }

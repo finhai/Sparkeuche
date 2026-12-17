@@ -109,10 +109,10 @@ def rotate_image_bytes(
     image_bytes: bytes,
     rotate_deg: int = 0,
     *,
-    max_side: int = 2000,
-    quality: int = 88,
+    max_side: int = 1280,
+    quality: int = 82,
 ) -> bytes:
-    """Wendet EXIF-Ausrichtung und eine optionale 90°-Schritte-Drehung sauber als JPEG an."""
+    """Wendet EXIF-Ausrichtung und eine optionale 90°-Schritte-Drehung speicherschonend als JPEG an."""
     deg = normalize_quarter_turn(rotate_deg)
     if deg == 0:
         return image_bytes
@@ -123,26 +123,39 @@ def rotate_image_bytes(
     except ImportError:
         pass
     from PIL import Image, ImageOps
+    from services.receipt_enhance import _ENHANCE_LOCK, _MAX_SAFE_IMAGE_PIXELS
 
-    with Image.open(io.BytesIO(image_bytes)) as img:
-        img = ImageOps.exif_transpose(img)
-        img = _apply_transpose_clockwise(img, deg, Image)
-        if img.mode not in ("RGB",):
-            img = img.convert("RGB")
-        img.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
-        buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=quality, optimize=True)
-    return buf.getvalue()
+    if getattr(Image, "MAX_IMAGE_PIXELS", None) is None or Image.MAX_IMAGE_PIXELS > _MAX_SAFE_IMAGE_PIXELS:
+        Image.MAX_IMAGE_PIXELS = _MAX_SAFE_IMAGE_PIXELS
+
+    with _ENHANCE_LOCK:
+        with Image.open(io.BytesIO(image_bytes)) as img:
+            upright = ImageOps.exif_transpose(img)
+            upright.thumbnail((max_side * 2, max_side * 2), Image.Resampling.LANCZOS)
+            rotated = _apply_transpose_clockwise(upright, deg, Image)
+            if rotated is not upright:
+                upright.close()
+            if rotated.mode != "RGB":
+                rgb = rotated.convert("RGB")
+                rotated.close()
+                rotated = rgb
+            rotated.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            rotated.save(buf, format="JPEG", quality=quality, optimize=True)
+            data = buf.getvalue()
+            buf.close()
+            rotated.close()
+    return data
 
 
 def prepare_image_base64(
     image_bytes: bytes,
     *,
-    max_side: int = 1400,
-    quality: int = 86,
+    max_side: int = 1280,
+    quality: int = 82,
     rotate_deg: int = 0,
 ) -> str:
-    """Skaliert, EXIF-korrigiert und dreht PNG/JPG/WEBP/HEIC-Uploads auf max. 1400 px JPEG."""
+    """Skaliert, EXIF-korrigiert und dreht PNG/JPG/WEBP/HEIC-Uploads speicherschonend als JPEG."""
     try:
         import pillow_heif
 
@@ -150,16 +163,29 @@ def prepare_image_base64(
     except ImportError:
         pass
     from PIL import Image, ImageOps
+    from services.receipt_enhance import _ENHANCE_LOCK, _MAX_SAFE_IMAGE_PIXELS
 
-    with Image.open(io.BytesIO(image_bytes)) as img:
-        img = ImageOps.exif_transpose(img)
-        img = _apply_transpose_clockwise(img, rotate_deg, Image)
-        if img.mode not in ("RGB",):
-            img = img.convert("RGB")
-        img.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
-        buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=quality, optimize=True)
-    return base64.b64encode(buf.getvalue()).decode("ascii")
+    if getattr(Image, "MAX_IMAGE_PIXELS", None) is None or Image.MAX_IMAGE_PIXELS > _MAX_SAFE_IMAGE_PIXELS:
+        Image.MAX_IMAGE_PIXELS = _MAX_SAFE_IMAGE_PIXELS
+
+    with _ENHANCE_LOCK:
+        with Image.open(io.BytesIO(image_bytes)) as img:
+            upright = ImageOps.exif_transpose(img)
+            upright.thumbnail((max_side * 2, max_side * 2), Image.Resampling.LANCZOS)
+            rotated = _apply_transpose_clockwise(upright, rotate_deg, Image)
+            if rotated is not upright:
+                upright.close()
+            if rotated.mode != "RGB":
+                rgb = rotated.convert("RGB")
+                rotated.close()
+                rotated = rgb
+            rotated.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            rotated.save(buf, format="JPEG", quality=quality, optimize=True)
+            encoded = base64.b64encode(buf.getvalue()).decode("ascii")
+            buf.close()
+            rotated.close()
+            return encoded
 
 
 def _unload_model_best_effort(base_url: str, model_name: str) -> None:
@@ -418,33 +444,69 @@ class LocalKitchenClient:
         )
         return schema_cls.model_validate(data)
 
-    def scan_receipt(self, images: list[bytes], *, hint_store: str = "", **kw: Any):
+    def _vision_min_free_ram_mb(self) -> int:
+        raw = (os.getenv("SPARKUECHE_VISION_MIN_RAM_MB") or "3072").strip()
+        try:
+            return max(1800, int(raw))
+        except ValueError:
+            return 3072
+
+    def _is_vision_scan_enabled(self) -> bool:
+        raw = (os.getenv("SPARKUECHE_VISION_SCAN_ENABLED") or "1").strip().lower()
+        return raw not in ("0", "false", "no", "off")
+
+    def _ensure_vision_ram_guard(self, task_label: str) -> None:
+        if not self._is_vision_scan_enabled():
+            raise LLMOverloadError(
+                f"{task_label}: Server-Vision ist auf diesem Host zum Speicherschutz deaktiviert. "
+                "Bitte PDF-eBon, Browser-OCR oder Barcode-Scan nutzen.",
+                status_code=503,
+                retry_after=30,
+            )
+        min_ram = self._vision_min_free_ram_mb()
+        avail_ram = get_available_ram_mb()
+        if avail_ram is not None and avail_ram < min_ram:
+            raise LLMOverloadError(
+                f"Serverschutz aktiv ({task_label}): Nur {avail_ram:.0f} MB freier RAM verfügbar "
+                f"(Vision benötigt mind. {min_ram} MB). Bitte PDF-eBon, Browser-OCR oder Barcode-Scan nutzen.",
+                status_code=503,
+                retry_after=25,
+            )
+
+    def scan_receipt(self, images: list[bytes], *, hint_store: str = "", allow_vision: bool = True, **kw: Any):
         from schemas import ReceiptScanResult
         from services.prompts import build_receipt_prompt
         from services.receipt_enhance import prepare_receipt_images, sanitize_receipt_store
         from services.receipt_ocr import run_ocr_receipt_with_fallback
 
-        prepared_bytes = prepare_receipt_images(images, max_side=1600, quality=86, max_total_frames=3)
+        prepared_bytes = prepare_receipt_images(images[:2], max_side=1280, quality=82, max_total_frames=2)
         confident_ocr, partial_ocr = run_ocr_receipt_with_fallback(prepared_bytes, hint_store=hint_store)
         if confident_ocr is not None:
             self.last_used_model = f"ocr/{confident_ocr.get('engine') or 'local'}"
             return ReceiptScanResult.model_validate(confident_ocr)
 
-        avail_ram = get_available_ram_mb()
-        if avail_ram is not None and avail_ram < 1800:
+        if not allow_vision:
             if partial_ocr is not None:
                 self.last_used_model = f"ocr/{partial_ocr.get('engine') or 'local'}"
                 return ReceiptScanResult.model_validate(partial_ocr)
             raise LLMOverloadError(
-                f"Serverschutz aktiv: Nur {avail_ram:.0f} MB freier RAM verfügbar (Vision-Scan benötigt mind. 1800 MB). "
-                "Tipp: PDF-eBon direkt hochladen oder kurz warten.",
+                "Kassenbon per Texterkennung nicht eindeutig lesbar (Vision-Fallback wurde zum Serverschutz übersprungen). "
+                "Bitte Browser-OCR, PDF-eBon oder Barcode-Scan nutzen.",
                 status_code=503,
-                retry_after=20,
+                retry_after=15,
             )
 
-        # Vision-Fallback streng speicherschonend: maximal 1 Abschnitt pro Aufruf (max. 960 px),
-        # reduzierter Kontext (4096) und max. 1 Retry, um VRAM-/System-Abstürze zuverlässig zu verhindern.
-        vision_source = prepared_bytes[:3]
+        try:
+            self._ensure_vision_ram_guard("Kassenbon-Vision")
+        except LLMOverloadError:
+            if partial_ocr is not None:
+                self.last_used_model = f"ocr/{partial_ocr.get('engine') or 'local'}"
+                return ReceiptScanResult.model_validate(partial_ocr)
+            raise
+
+        # Vision-Fallback streng speicherschonend: maximal 2 Abschnitte (max. 896 px),
+        # Kontext 2048 und 0 Retries + RAM-Prüfung pro Frame, um OOM-Abstürze zu verhindern.
+        vision_source = prepared_bytes[:2]
         system_prompt = build_receipt_prompt(hint_store=hint_store)
         merged_items: list[Any] = []
         seen_item_keys: set[tuple[str, float]] = set()
@@ -458,7 +520,12 @@ class LocalKitchenClient:
 
         try:
             for frame_idx, frame_blob in enumerate(vision_source):
-                encoded = [prepare_image_base64(frame_blob, max_side=960, quality=80)]
+                if frame_idx > 0:
+                    try:
+                        self._ensure_vision_ram_guard("Kassenbon-Vision")
+                    except LLMOverloadError:
+                        break
+                encoded = [prepare_image_base64(frame_blob, max_side=896, quality=78)]
                 part_hint = (
                     f" (Abschnitt {frame_idx + 1} von {len(vision_source)})" if len(vision_source) > 1 else ""
                 )
@@ -472,9 +539,9 @@ class LocalKitchenClient:
                         messages,
                         model=self.vision_model,
                         task_label="Kassenbon-Scan",
-                        retries=1,
-                        num_ctx=4096,
-                        min_ram_mb=1500,
+                        retries=0,
+                        num_ctx=2048,
+                        min_ram_mb=2400,
                         **kw,
                     )
                 finally:
@@ -527,31 +594,62 @@ class LocalKitchenClient:
         from schemas import ProductScanResult
         from services.prompts import build_product_scan_prompt
 
-        encoded = [prepare_image_base64(img, max_side=1280, quality=84) for img in images[:4]]
+        self._ensure_vision_ram_guard("Produktfoto-Scan")
+        encoded = [prepare_image_base64(img, max_side=896, quality=78) for img in images[:1]]
         messages = [
             {"role": "system", "content": build_product_scan_prompt()},
             {"role": "user", "content": "Erkenne alle Lebensmittel inklusive Bounding-Boxes [ymin, xmin, ymax, xmax] (0-1000).", "images": encoded},
         ]
-        return self._run_schema(ProductScanResult, messages, model=self.vision_model, task_label="Produktfoto-Scan", **kw)
+        try:
+            return self._run_schema(
+                ProductScanResult,
+                messages,
+                model=self.vision_model,
+                task_label="Produktfoto-Scan",
+                retries=0,
+                num_ctx=2048,
+                min_ram_mb=2400,
+                **kw,
+            )
+        finally:
+            encoded.clear()
+            messages.clear()
+            gc.collect()
 
     def scan_flyer(self, images: list[bytes], store: str, **kw: Any):
         from schemas import OfferList
         from services.offer_fetcher import normalize_store_name
         from services.prompts import build_flyer_prompt
 
+        self._ensure_vision_ram_guard("Prospekt-Scan")
         clean_store = normalize_store_name(store)
-        encoded = [prepare_image_base64(img, max_side=1280, quality=84) for img in images[:4]]
+        encoded = [prepare_image_base64(img, max_side=896, quality=78) for img in images[:1]]
         messages = [
             {"role": "system", "content": build_flyer_prompt(clean_store)},
             {"role": "user", "content": f"Extrahiere alle Lebensmittelangebote für {clean_store} als JSON.", "images": encoded},
         ]
-        return self._run_schema(OfferList, messages, model=self.vision_model, task_label="Prospekt-Scan", **kw)
+        try:
+            return self._run_schema(
+                OfferList,
+                messages,
+                model=self.vision_model,
+                task_label="Prospekt-Scan",
+                retries=0,
+                num_ctx=2048,
+                min_ram_mb=2400,
+                **kw,
+            )
+        finally:
+            encoded.clear()
+            messages.clear()
+            gc.collect()
 
     def classify_scan(self, images: list[bytes], **kw: Any):
         from schemas import ScanClassification
         from services.prompts import build_scan_classify_prompt
 
-        encoded = [prepare_image_base64(img, max_side=960, quality=80) for img in images[:1]]
+        self._ensure_vision_ram_guard("Motiv erkennen")
+        encoded = [prepare_image_base64(img, max_side=768, quality=76) for img in images[:1]]
         messages = [
             {"role": "system", "content": build_scan_classify_prompt()},
             {
@@ -566,12 +664,12 @@ class LocalKitchenClient:
                 messages,
                 model=self.vision_model,
                 task_label="Motiv erkennen",
-                retries=1,
-                num_ctx=4096,
-                min_ram_mb=1500,
+                retries=0,
+                num_ctx=1536,
+                min_ram_mb=2400,
                 **kw,
             )
-        except JobCancelledError:
+        except (JobCancelledError, LLMOverloadError):
             raise
         except Exception:
             return ScanClassification(
@@ -580,16 +678,20 @@ class LocalKitchenClient:
                 confidence=0.0,
                 reason="Standard-Auswertung als Vorratsfoto",
             )
+        finally:
+            encoded.clear()
+            messages.clear()
+            gc.collect()
 
-    def scan_auto(self, images: list[bytes], *, hint_store: str = "", **kw: Any):
+    def scan_auto(self, images: list[bytes], *, hint_store: str = "", allow_vision: bool = True, **kw: Any):
         from schemas import ReceiptScanResult, ScanClassification
         from services.offer_fetcher import normalize_store_name
         from services.receipt_enhance import prepare_receipt_images, sanitize_receipt_store
         from services.receipt_ocr import try_ocr_receipt_result
 
-        # Zuerst lokal/deterministisch per Non-LLM-OCR prüfen: vermeidet doppelte Vision-Aufrufe bei Bons
+        # Zuerst lokal/deterministisch per Non-LLM-OCR prüfen: vermeidet Vision-Aufrufe bei Bons vollständig
         if images:
-            quick_prepared = prepare_receipt_images(images[:3], max_side=1600, quality=86, max_total_frames=3)
+            quick_prepared = prepare_receipt_images(images[:2], max_side=1280, quality=82, max_total_frames=2)
             ocr_hit = try_ocr_receipt_result(quick_prepared, hint_store=hint_store)
             if ocr_hit is not None and (len(ocr_hit.get("items") or []) >= 2 or ocr_hit.get("is_payment_slip_only")):
                 self.last_used_model = f"ocr/{ocr_hit.get('engine') or 'local'}"
@@ -608,13 +710,21 @@ class LocalKitchenClient:
                 )
                 return "receipt", res_obj, cls, clean_store
 
-        classification = self.classify_scan(images, **kw)
+        if not allow_vision:
+            raise LLMOverloadError(
+                "Auto-Vision wurde zum Serverschutz übersprungen. Bitte wähle direkt Kassenbon, PDF-eBon oder Barcode.",
+                status_code=503,
+                retry_after=15,
+            )
+
+        self._ensure_vision_ram_guard("Auto-Scan")
+        classification = self.classify_scan(images[:1], **kw)
         detected_type = classification.scan_type
         raw_store = (classification.detected_store or hint_store or "").strip()[:40]
         resolved_store = normalize_store_name(raw_store) if raw_store else ""
 
         if detected_type == "receipt":
-            result = self.scan_receipt(images, hint_store=resolved_store or hint_store, **kw)
+            result = self.scan_receipt(images[:1], hint_store=resolved_store or hint_store, allow_vision=allow_vision, **kw)
             clean_store = sanitize_receipt_store(
                 str(getattr(result, "store", "") or ""),
                 resolved_store,
@@ -626,9 +736,9 @@ class LocalKitchenClient:
             return "receipt", result, classification, resolved_store
         if detected_type == "flyer":
             flyer_store = resolved_store or "Unbekannt"
-            result = self.scan_flyer(images, flyer_store, **kw)
+            result = self.scan_flyer(images[:1], flyer_store, **kw)
             return "flyer", result, classification, flyer_store
-        result = self.scan_products(images, **kw)
+        result = self.scan_products(images[:1], **kw)
         return "product", result, classification, resolved_store
 
     def generate_rescue_recipes(self, prompt_text: str, **kw: Any):

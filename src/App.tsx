@@ -2089,16 +2089,44 @@ export default function App() {
     setState((prev) => ({ ...prev, inbox: [entry, ...prev.inbox] }));
   }
 
+  async function handleStageStructuredScan(entry: StagedScanEntry, taskLabel: string): Promise<StagedScanEntry> {
+    if (!serverMode) {
+      handleStageScan(entry, taskLabel);
+      return entry;
+    }
+    let stagedId = entry.id;
+    let resolvedLabel = entry.sourceLabel;
+    await runServerMutation(
+      async () => {
+        const res = await api.stageStructuredScan({
+          scanType: entry.scanType === 'product' ? 'product' : 'receipt',
+          sourceLabel: entry.sourceLabel,
+          items: entry.items,
+          cookingTotalEur: entry.cookingTotalEur,
+          snacksTotalEur: entry.snacksTotalEur,
+          otherFoodTotalEur: entry.otherFoodTotalEur,
+          excludedNote: entry.excludedNote,
+          engine: 'edge_ocr',
+        });
+        if (res.id) stagedId = res.id;
+        if (res.label) resolvedLabel = res.label;
+      },
+      { trackBusy: true }
+    );
+    return { ...entry, id: stagedId, sourceLabel: resolvedLabel };
+  }
+
   async function handleUploadScanFiles(
     scanType: ScanUploadType,
     files: File[],
     store = '',
-    rotation: QuarterTurn = 0
+    rotation: QuarterTurn = 0,
+    allowVision = true
   ): Promise<ScanUploadResult> {
     let result: ScanUploadResult = { id: '', detectedType: 'product' };
     await runServerMutation(
       async () => {
-        result = await api.uploadScan(scanType, files, store, rotation);
+        result = await api.uploadScan(scanType, files, store, rotation, allowVision);
       },
       { trackBusy: true }
     );
@@ -5930,13 +5958,22 @@ export default function App() {
   const renderInboxTab = () => (
     <InboxTab
       entries={state.inbox}
+      inventory={state.inventory}
+      offers={state.offers}
+      selectedStores={state.preferences.selectedStores}
+      serverMode={serverMode}
+      allowExternalBarcodeLookup={serverMode || !state.preferences.privacy?.localOnlyStrict}
       todayIso={todayIso}
       display={effectiveDisplay}
       onChangeDisplay={handleChangeDisplay}
       onSwitchToMobile={() => setViewMode('mobile')}
       onStageScan={handleStageScan}
+      onStageStructuredScan={handleStageStructuredScan}
+      onUploadScanFiles={serverMode ? handleUploadScanFiles : undefined}
       onUploadReceiptText={serverMode ? handleUploadReceiptText : undefined}
       onUploadReceiptPdf={serverMode ? handleUploadReceiptPdf : undefined}
+      onLookupBarcode={serverMode ? handleLookupBarcodeServer : handleLookupBarcodePreview}
+      onAddFromBarcode={serverMode ? handleAddFromBarcodeServer : handleAddFromBarcodeLocal}
       onUpdateEntry={handleUpdateInboxEntry}
       onCommitScan={handleCommitScan}
       onDiscardScan={handleDiscardScan}
@@ -6912,6 +6949,7 @@ export default function App() {
             onRefresh={handleRefreshSync}
             onFetchWeeklyOffers={(store, opts) => handleFetchWeeklyOffers(store, opts)}
             onUploadScanFiles={serverMode ? handleUploadScanFiles : undefined}
+            onStageStructuredScan={handleStageStructuredScan}
             onStageScan={handleStageScan}
             onUpdateInventoryItems={handleUpdateInventoryItems}
             onToggleShopping={handleToggleShopping}

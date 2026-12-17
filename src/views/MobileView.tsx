@@ -188,7 +188,16 @@ import {
 } from '../lib/plannerLogic';
 import { buildStagedEntryFromParsedReceipt, parseGermanReceiptText } from '../lib/receiptParser';
 import { isPdfFile } from '../lib/pdfReceipt';
-import { importPdfReceiptFile, recognizeReceiptSmart } from '../lib/receiptOcrClient';
+import {
+  importPdfReceiptFile,
+  prepareClientUploadImages,
+  recognizeReceiptSmart,
+} from '../lib/receiptOcrClient';
+import {
+  buildStagedProductScanEntry,
+  parsePantryQuickListText,
+  recognizeProductFromPhoto,
+} from '../lib/productPhotoRecognizer';
 import {
   QUICK_SNACK_PRESETS,
   RECIPE_CATALOG,
@@ -378,8 +387,10 @@ interface MobileViewProps {
     scanType: ScanUploadType,
     files: File[],
     store?: string,
-    rotation?: QuarterTurn
+    rotation?: QuarterTurn,
+    allowVision?: boolean
   ) => Promise<ScanUploadResult>;
+  onStageStructuredScan?: (entry: StagedScanEntry, taskLabel: string) => Promise<StagedScanEntry>;
   onStageScan: (entry: StagedScanEntry, taskLabel: string) => void;
   onUpdateInventoryItems?: (updater: (prev: InventoryItem[]) => InventoryItem[]) => void;
   onToggleShopping: (id: string) => void;
@@ -937,6 +948,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   onRefresh,
   onFetchWeeklyOffers,
   onUploadScanFiles,
+  onStageStructuredScan,
   onStageScan,
   onUpdateInventoryItems,
   onToggleShopping,
@@ -1122,7 +1134,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   };
 
   const [storeHint, setStoreHint] = useState('');
-  const [scanMode, setScanMode] = useState<ScanUploadType>('auto');
+  const [scanMode, setScanMode] = useState<ScanUploadType>('receipt');
   const [contrastBoost, setContrastBoost] = useState(true);
   const [rotation, setRotation] = useState<QuarterTurn>(0);
   const [cameraState, setCameraState] = useState<'idle' | 'starting' | 'active' | 'unavailable'>('idle');
@@ -1299,6 +1311,15 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   const [showMobileEbonInput, setShowMobileEbonInput] = useState(false);
   const [mobileEbonText, setMobileEbonText] = useState('');
   const [mobileEbonBusy, setMobileEbonBusy] = useState(false);
+  const [showQuickPantryInput, setShowQuickPantryInput] = useState(false);
+  const [quickPantryText, setQuickPantryText] = useState('');
+  const [quickPantryBusy, setQuickPantryBusy] = useState(false);
+  const [optInVisionPayload, setOptInVisionPayload] = useState<{
+    scanType: ScanUploadType;
+    files: File[];
+    store: string;
+    rotation: QuarterTurn;
+  } | null>(null);
 
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [checkoutStore, setCheckoutStore] = useState(storeOptions[0] ?? 'Rewe');
@@ -2272,43 +2293,79 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     setSelectedShotId(null);
   }
 
+  async function stageEntrySafe(entry: StagedScanEntry, taskLabel: string): Promise<StagedScanEntry> {
+    if (onStageStructuredScan) {
+      return onStageStructuredScan(entry, taskLabel);
+    }
+    onStageScan(entry, taskLabel);
+    return entry;
+  }
+
+  async function handleOptInServerVision() {
+    if (!onUploadScanFiles || !optInVisionPayload || uploading) return;
+    setUploading(true);
+    setOcrProgressText('Bereite speicherschonende Übertragung vor …');
+    try {
+      const compactFiles = await prepareClientUploadImages(optInVisionPayload.files, {
+        maxFiles: optInVisionPayload.scanType === 'receipt' ? 2 : 1,
+        maxSide: 960,
+        quality: 0.78,
+        enhanceReceipt: optInVisionPayload.scanType === 'receipt',
+        rotation: optInVisionPayload.rotation,
+      });
+      setOcrProgressText('Sende kompakte Bilddaten an Server-KI …');
+      const res = await onUploadScanFiles(
+        optInVisionPayload.scanType,
+        compactFiles,
+        optInVisionPayload.store,
+        0,
+        true
+      );
+      const typeText = formatDetectedScanLabel(res.detectedType);
+      const storeSuffix = res.detectedStore ? ` (${res.detectedStore})` : '';
+      setOptInVisionPayload(null);
+      setReviewEntry(null);
+      clearQueue();
+      setFeedback({
+        tone: 'ok',
+        text: `Server-KI abgeschlossen: ${typeText}${storeSuffix} — liegt in deiner Inbox.`,
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Server-KI konnte das Bild wegen Serverschutz nicht auswerten.',
+      });
+    } finally {
+      setOcrProgressText('');
+      setUploading(false);
+    }
+  }
+
   async function handleSendQueue() {
     if (queue.length === 0 || uploading) return;
     setUploading(true);
     setOcrProgressText('');
+    setOptInVisionPayload(null);
     setFeedback({
       tone: 'info',
       text:
         scanMode === 'receipt'
-          ? 'Bereite Kassenbon auf & lese Positionen …'
-          : 'Erkenne Motiv und werte Aufnahme aus …',
+          ? 'Lese Kassenbon direkt im Browser aus (0 % Server-Last) …'
+          : scanMode === 'product'
+            ? 'Prüfe Barcode & Etikett direkt im Browser …'
+            : 'Bereite sichere Aufnahme-Analyse vor …',
     });
 
     const files = queue.map((q) => q.file);
-    const serverFiles = queue.map((q) => q.rawFile || q.file);
     const first = queue[0];
     const unbakedRotation: QuarterTurn = queue.every((q) => q.bakedRotation) ? 0 : first.rotation;
+    const effectiveStoreHint = storeHint.trim();
 
     try {
-      if (onUploadScanFiles) {
-        const res = await onUploadScanFiles(scanMode, serverFiles, storeHint.trim(), unbakedRotation);
-        const typeText = formatDetectedScanLabel(res.detectedType);
-        const storeSuffix = res.detectedStore ? ` (${res.detectedStore})` : '';
-        clearQueue();
-        setFeedback({
-          tone: 'ok',
-          text:
-            scanMode === 'auto'
-              ? `Automatisch erkannt: ${typeText}${storeSuffix} — liegt in deiner Inbox.`
-              : `Erfolgreich ausgelesen: ${typeText}${storeSuffix} — liegt zur Prüfung in deiner Inbox.`,
-        });
-        return;
-      }
-
       const guessed =
         scanMode === 'auto'
           ? classifyPreviewScan(first.file.name, first.width, first.height, storeHint)
-          : { scanType: scanMode as DetectedScanType, detectedStore: storeHint.trim() };
+          : { scanType: scanMode as DetectedScanType, detectedStore: effectiveStoreHint };
 
       const looksLikeReceipt =
         scanMode === 'receipt' ||
@@ -2316,67 +2373,145 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
         Boolean(first.detectedBluePaper) ||
         (first.width > 0 && first.height / first.width >= 1.45);
 
+      // 1. Receipt path (Server Mode & Preview Mode): ALWAYS run Edge OCR first, send ONLY tiny JSON (< 10 KB)!
       if (looksLikeReceipt) {
-        const ocrOut = await recognizeReceiptSmart(files, {
-          hintStore: storeHint.trim() || guessed.detectedStore,
+        const ocrOut = await recognizeReceiptSmart(files.slice(0, 3), {
+          hintStore: effectiveStoreHint || guessed.detectedStore,
           rotation: unbakedRotation,
-          alreadyEnhancedFlags: queue.map((q) => q.enhanced && q.bakedRotation),
+          alreadyEnhancedFlags: queue.slice(0, 3).map((q) => q.enhanced && q.bakedRotation),
           onProgress: (p) => setOcrProgressText(`${p.message} (${p.progressPct} %)`),
         });
         setOcrProgressText('');
         if (ocrOut.parsed.isPaymentSlipOnly) {
           setFeedback({
             tone: 'err',
-            text: 'Das Foto zeigt nur einen EC-/Kartenbeleg ohne Artikelzeilen. Bitte den eigentlichen Kassenbon fotografieren oder den eBon-Text einfügen.',
+            text: 'Das Foto zeigt nur einen EC-/Kartenbeleg ohne Artikelzeilen. Bitte den eigentlichen Kassenbon fotografieren oder den PDF-eBon nutzen.',
           });
           return;
         }
-        const entry = buildStagedEntryFromParsedReceipt(
+        const draftEntry = buildStagedEntryFromParsedReceipt(
           ocrOut.parsed,
           todayIso,
           ocrOut.previewDataUrl || first.previewUrl
         );
-        onStageScan(entry, 'Kassenbon-Scan');
+        const hasReadableReceipt =
+          draftEntry.items.length > 0 ||
+          draftEntry.cookingTotalEur + draftEntry.snacksTotalEur + draftEntry.otherFoodTotalEur > 0;
+
+        if (!hasReadableReceipt && onUploadScanFiles) {
+          setOptInVisionPayload({
+            scanType: 'receipt',
+            files: files.slice(0, 2),
+            store: effectiveStoreHint,
+            rotation: unbakedRotation,
+          });
+        }
+
+        const staged = hasReadableReceipt
+          ? await stageEntrySafe(draftEntry, 'Kassenbon (Edge-OCR)')
+          : draftEntry;
         clearQueue();
-        setReviewEntry(entry);
+        setReviewEntry(staged);
         setFeedback({
-          tone: entry.items.length > 0 ? 'ok' : 'info',
+          tone: staged.items.length > 0 ? 'ok' : 'info',
           text:
-            entry.items.length > 0
-              ? `Erkannt: ${entry.items.length} Artikel (${entry.sourceLabel}) — direkt prüfen & übernehmen.`
-              : 'Wenig Text erkannt — bitte im Prüffenster kurz ergänzen oder digital als eBon einfügen.',
+            staged.items.length > 0
+              ? `Ohne Server-Last ausgelesen: ${staged.items.length} Artikel (${staged.sourceLabel}) — direkt prüfen & übernehmen.`
+              : 'Im Foto war nur wenig Text lesbar. Bitte kurz ergänzen, PDF-eBon laden oder optional Server-KI nachfordern.',
         });
         return;
       }
 
-      const sample = SAMPLE_SCANS[guessed.scanType]();
-      const suffix = files.length > 1 ? ` (+${files.length - 1} weitere)` : '';
-      const resolvedStore = guessed.detectedStore || storeOptions[0];
-      const entry: StagedScanEntry = {
-        ...sample,
-        sourceLabel:
-          guessed.scanType === 'flyer'
-            ? `Prospekt ${resolvedStore} · ${first.file.name}${suffix}`
-            : `Vorrat · ${first.file.name}${suffix}`,
-        offers:
-          guessed.scanType === 'flyer'
-            ? sample.offers.map((o) => ({ ...o, store: resolvedStore }))
-            : sample.offers,
-        previewDataUrl: first.previewUrl,
-      };
-      onStageScan(entry, `${scanMode === 'auto' ? 'Auto-Scan' : 'Scan'} (${formatDetectedScanLabel(guessed.scanType)})`);
+      // 2. Flyer path: requires Vision or direct App offer fetch -> strictly compress to max 1 <= 1024px image!
+      if (scanMode === 'flyer' || guessed.scanType === 'flyer') {
+        if (onUploadScanFiles) {
+          const compactFlyer = await prepareClientUploadImages(files, {
+            maxFiles: 1,
+            maxSide: 1024,
+            quality: 0.8,
+            enhanceReceipt: false,
+            rotation: unbakedRotation,
+          });
+          const res = await onUploadScanFiles('flyer', compactFlyer, effectiveStoreHint, 0, true);
+          const storeSuffix = res.detectedStore ? ` (${res.detectedStore})` : '';
+          clearQueue();
+          setFeedback({
+            tone: 'ok',
+            text: `Prospekt kompakt hochgeladen${storeSuffix} — Angebote liegen in deiner Inbox.`,
+          });
+          return;
+        }
+        const sample = SAMPLE_SCANS.flyer();
+        const resolvedStore = guessed.detectedStore || storeOptions[0];
+        const entry: StagedScanEntry = {
+          ...sample,
+          sourceLabel: `Prospekt ${resolvedStore} · ${first.file.name}`,
+          offers: sample.offers.map((o) => ({ ...o, store: resolvedStore })),
+          previewDataUrl: first.previewUrl,
+        };
+        onStageScan(entry, 'Prospekt-Scan');
+        clearQueue();
+        setFeedback({
+          tone: 'ok',
+          text: `Prospekt erkannt (${resolvedStore}) — liegt in deiner Inbox.`,
+        });
+        return;
+      }
+
+      // 3. Product / Pantry photo path: Edge Barcode + /ocr/ label matcher FIRST! Never auto-trigger Vision LLM!
+      const recognized = await recognizeProductFromPhoto(first.file, {
+        inventory,
+        offers,
+        onLookupBarcode: effectiveBarcodeLookup,
+        onStatus: (msg) => setOcrProgressText(msg),
+      });
+      setOcrProgressText('');
+
+      const cand = recognized.candidate;
+      const shelfProfile = suggestShelfLifeProfile(cand.name, cand.category, 'auto');
+      const prodEntry = buildStagedProductScanEntry(
+        [
+          {
+            name: cand.confidence === 'low' && cand.name.startsWith('Produkt') ? '' : cand.name,
+            quantity: 1,
+            amount: '1 Stk.',
+            category: cand.category,
+            shelfLifeDays: shelfProfile.shelfLifeDays,
+            priceEur: cand.offerPrice ?? 0,
+            barcode: cand.ean,
+          },
+        ],
+        `Vorrat · ${cand.ean ? `EAN ${cand.ean}` : first.file.name}`,
+        todayIso,
+        recognized.previewUrl || first.previewUrl
+      );
+
+      if (onUploadScanFiles && cand.confidence === 'low') {
+        setOptInVisionPayload({
+          scanType: 'product',
+          files: files.slice(0, 1),
+          store: effectiveStoreHint,
+          rotation: unbakedRotation,
+        });
+      }
+
+      const stagedProd =
+        prodEntry.items[0]?.name
+          ? await stageEntrySafe(prodEntry, 'Vorrat-Scan')
+          : prodEntry;
       clearQueue();
+      setReviewEntry(stagedProd);
       setFeedback({
-        tone: 'ok',
-        text: `Erkannt: ${formatDetectedScanLabel(guessed.scanType)}${
-          resolvedStore ? ` (${resolvedStore})` : ''
-        } — liegt in deiner Inbox.`,
+        tone: stagedProd.items[0]?.name ? 'ok' : 'info',
+        text: stagedProd.items[0]?.name
+          ? `${stagedProd.items[0].name} lokal erkannt — kurz prüfen & in den Vorrat übernehmen.`
+          : 'Etikett nicht eindeutig lesbar — bitte Produktname eingeben oder Barcode scannen.',
       });
     } catch (err) {
       setOcrProgressText('');
       setFeedback({
         tone: 'err',
-        text: err instanceof Error ? err.message : 'Upload fehlgeschlagen.',
+        text: err instanceof Error ? err.message : 'Scan fehlgeschlagen.',
       });
     } finally {
       setUploading(false);
@@ -2646,20 +2781,20 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
         )}
 
         {tab === 'camera' && (
-          <section className="space-y-3" aria-label="Einhand-Kamera mit Kassenbon- und Kontrastmodus">
-            <div className="space-y-0.5">
+          <section className="space-y-3" aria-label="Sicheres Scannen über Browser-OCR, PDF-eBon und Serien-Barcode">
+            <div className="space-y-0.5 min-w-0">
               <h1 className="font-serif text-2xl font-medium text-[#F5EFF3]">Scannen &amp; Bon erfassen</h1>
               <p className="text-xs text-[#A896A3]">
-                Kassenbon, Vorratsartikel oder Prospekt wählen und abfotografieren.
+                Auswertung läuft direkt auf deinem Gerät · ohne Server-Absturz.
               </p>
             </div>
-            <div className="flex items-center justify-center gap-1.5 flex-wrap" role="group" aria-label="Scan-Typ wählen">
+            <div className="grid grid-cols-4 gap-1.5" role="group" aria-label="Scan-Typ wählen">
               {(
                 [
-                  { id: 'auto', label: 'Auto' },
                   { id: 'receipt', label: 'Kassenbon' },
                   { id: 'product', label: 'Vorrat' },
                   { id: 'flyer', label: 'Prospekt' },
+                  { id: 'auto', label: 'Auto' },
                 ] as const
               ).map((opt) => (
                 <button
@@ -2669,7 +2804,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     setScanMode(opt.id);
                     if (opt.id === 'receipt') setContrastBoost(true);
                   }}
-                  className={`min-h-[44px] px-3 rounded-lg border text-xs font-medium transition-colors ${
+                  className={`min-h-[44px] px-2 rounded-lg border text-xs font-medium transition-colors truncate ${
                     scanMode === opt.id
                       ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
                       : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
@@ -2678,25 +2813,6 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   {opt.label}
                 </button>
               ))}
-              <button
-                type="button"
-                aria-pressed={contrastBoost}
-                onClick={() => {
-                  const next = !contrastBoost;
-                  setContrastBoost(next);
-                  if (selectedShot) {
-                    void toggleShotContrast(selectedShot.id);
-                  }
-                }}
-                className={`min-h-[44px] px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
-                  contrastBoost
-                    ? 'bg-[#241B28] border-[#6EC494]/50 text-[#6EC494]'
-                    : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#A896A3]'
-                }`}
-              >
-                <Receipt className="w-3.5 h-3.5" />
-                Kontrast erhöhen
-              </button>
             </div>
 
             {/* Portrait 3:4 viewfinder; compacts cleanly when shots are queued so primary scan CTA stays above bottom nav */}
@@ -2800,12 +2916,27 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   >
                     Vorschau aus
                   </button>
-                ) : rotation !== 0 ? (
-                  <span className="px-2.5 py-1.5 rounded-md bg-black/70 text-[11px] font-medium text-[#F5EFF3] tabular-nums">
-                    Ausrichtung {rotation}°
-                  </span>
                 ) : (
-                  <span />
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      aria-pressed={contrastBoost}
+                      onClick={() => setContrastBoost((v) => !v)}
+                      className={`min-h-[44px] px-2.5 rounded-lg bg-black/70 border text-xs font-medium inline-flex items-center gap-1 transition-colors ${
+                        contrastBoost
+                          ? 'border-[#6EC494]/55 text-[#6EC494]'
+                          : 'border-[#F5EFF3]/20 text-[#CFC1CB]'
+                      }`}
+                    >
+                      <Receipt className="w-3.5 h-3.5" />
+                      Kontrast
+                    </button>
+                    {rotation !== 0 && (
+                      <span className="px-2 py-1.5 rounded-md bg-black/70 text-[11px] font-medium text-[#F5EFF3] tabular-nums">
+                        {rotation}°
+                      </span>
+                    )}
+                  </div>
                 )}
 
                 <div className="flex items-center gap-1.5">
@@ -3079,6 +3210,93 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         className="min-h-[38px] px-3.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] disabled:opacity-50 text-xs font-semibold text-[#F5EFF3]"
                       >
                         {mobileEbonBusy ? 'Prüfe …' : 'Bon zerlegen'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+
+              {/* Schnellerfassung Vorrat (Textliste) */}
+              <div className="w-full rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5">
+                      <Package className="w-3.5 h-3.5 text-[#DE6B9C] shrink-0" />
+                      Schnellliste Vorrat &amp; Serien-Barcode
+                    </span>
+                    <p className="text-[11px] text-[#A896A3] truncate">
+                      Mehrere Artikel per Barcode oder Kommaliste in Sekunden erfassen
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setBarcodeOpen(true)}
+                      className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#C94B82]/45 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5"
+                    >
+                      <ScanBarcode className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                      <span>Serien-EAN</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowQuickPantryInput((v) => !v)}
+                      className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#CFC1CB] shrink-0"
+                    >
+                      {showQuickPantryInput ? 'Schließen' : 'Liste'}
+                    </button>
+                  </div>
+                </div>
+                {showQuickPantryInput && (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      const raw = quickPantryText.trim();
+                      if (!raw || quickPantryBusy) return;
+                      const items = parsePantryQuickListText(raw, inventory, offers);
+                      if (items.length === 0) {
+                        setFeedback({ tone: 'err', text: 'Bitte mindestens einen Artikel eingeben (z. B. „2x Hafermilch 1L, Passata“).' });
+                        return;
+                      }
+                      setQuickPantryBusy(true);
+                      try {
+                        const entry = buildStagedProductScanEntry(
+                          items,
+                          storeHint.trim() ? `Vorrat · ${storeHint.trim()}` : 'Vorrat · Schnellerfassung',
+                          todayIso
+                        );
+                        const staged = await stageEntrySafe(entry, 'Vorrat-Schnellliste');
+                        setQuickPantryText('');
+                        setShowQuickPantryInput(false);
+                        setReviewEntry(staged);
+                        setFeedback({
+                          tone: 'ok',
+                          text: `${staged.items.length} Artikel erkannt — kurz prüfen & übernehmen.`,
+                        });
+                      } catch (err) {
+                        setFeedback({
+                          tone: 'err',
+                          text: err instanceof Error ? err.message : 'Schnellliste konnte nicht übernommen werden.',
+                        });
+                      } finally {
+                        setQuickPantryBusy(false);
+                      }
+                    }}
+                    className="space-y-2"
+                  >
+                    <textarea
+                      rows={3}
+                      value={quickPantryText}
+                      onChange={(e) => setQuickPantryText(e.target.value)}
+                      placeholder={'2x Vollmilch 1L, 500g Spaghetti, 1x Tomatenmark\noder einen Artikel pro Zeile'}
+                      className="w-full rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 py-2 text-xs text-[#F5EFF3] placeholder:text-[#7F6E7B]"
+                    />
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={quickPantryBusy || !quickPantryText.trim()}
+                        className="min-h-[40px] px-3.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] disabled:opacity-50 text-xs font-semibold text-[#F5EFF3]"
+                      >
+                        {quickPantryBusy ? 'Ordne zu …' : 'In Prüffenster übernehmen'}
                       </button>
                     </div>
                   </form>
@@ -11253,20 +11471,43 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
           <div className="w-full max-w-md my-4 rounded-2xl bg-[#1D1620] border border-[#C94B82]/45 p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div>
-                <h2 className="font-serif text-lg text-[#F5EFF3]">Bon prüfen &amp; übernehmen</h2>
+                <h2 className="font-serif text-lg text-[#F5EFF3]">
+                  {reviewEntry.scanType === 'product' ? 'Artikel prüfen & übernehmen' : 'Bon prüfen & übernehmen'}
+                </h2>
                 <p className="text-[11px] text-[#A896A3]">
-                  Kassenbon ausgelesen — Positionen und Markt bei Bedarf kurz korrigieren.
+                  {reviewEntry.scanType === 'product'
+                    ? 'Erkannte Vorratsartikel vor dem Speichern bei Bedarf anpassen.'
+                    : 'Kassenbon ausgelesen — Positionen und Markt bei Bedarf kurz korrigieren.'}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setReviewEntry(null)}
+                onClick={() => {
+                  setReviewEntry(null);
+                  setOptInVisionPayload(null);
+                }}
                 aria-label="Prüffenster schließen"
                 className="min-w-[36px] min-h-[36px] rounded-lg bg-[#241B28] inline-flex items-center justify-center text-[#CFC1CB]"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {optInVisionPayload && onUploadScanFiles && (
+              <div className="rounded-xl bg-[#241B28] border border-[#E4B45C]/35 p-2.5 flex items-center justify-between gap-2">
+                <span className="text-[11px] text-[#CFC1CB] leading-snug">
+                  Wenig Text erkannt? Optional mit kompakter Bildgröße an Server-KI senden.
+                </span>
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={() => void handleOptInServerVision()}
+                  className="min-h-[36px] px-2.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] disabled:opacity-50 text-[11px] font-semibold text-[#F5EFF3] shrink-0"
+                >
+                  {uploading ? 'Sende …' : 'Server-KI'}
+                </button>
+              </div>
+            )}
 
             <div className="space-y-1.5">
               <label className="text-[11px] font-medium text-[#CFC1CB]">Markt</label>

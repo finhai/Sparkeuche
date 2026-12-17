@@ -254,6 +254,7 @@ export interface StagedScanItem {
   shelfLifeDays: number;
   priceEur: number;
   isOpened?: boolean;
+  barcode?: string;
   bbox?: [number, number, number, number];
 }
 

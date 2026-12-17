@@ -1083,6 +1083,17 @@ class ReceiptTextScanBody(BaseModel):
     store: str = ""
 
 
+class StagedScanSubmitBody(BaseModel):
+    scanType: Literal["receipt", "product"] = "receipt"
+    sourceLabel: str = ""
+    items: list[dict[str, Any]] = Field(default_factory=list)
+    cookingTotalEur: float = 0.0
+    snacksTotalEur: float = 0.0
+    otherFoodTotalEur: float = 0.0
+    excludedNote: str = ""
+    engine: str = "edge_ocr"
+
+
 class RescueBody(BaseModel):
     wish: str = ""
 
@@ -2560,6 +2571,117 @@ async def api_scan_receipt_pdf(
     )
 
 
+def _map_frontend_item_to_backend(raw: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "name": str(raw.get("name") or "").strip(),
+        "quantity": raw.get("quantity", 1.0),
+        "amount": str(raw.get("amount") or ""),
+        "category": str(raw.get("category") or "Trocken & Konserven"),
+        "shelf_life_days": raw.get("shelfLifeDays", raw.get("shelf_life_days", 14)),
+        "price_eur": raw.get("priceEur", raw.get("price_eur", 0.0)),
+        "budget_category": str(raw.get("budgetCategory") or raw.get("budget_category") or ""),
+        "is_opened": bool(raw.get("isOpened", raw.get("is_opened", False))),
+        "barcode": str(raw.get("barcode") or raw.get("ean") or ""),
+    }
+
+
+def _stage_structured_scan_impl(body: StagedScanSubmitBody, uid: int) -> dict[str, Any]:
+    from schemas import ProductScanResult, ReceiptScanResult
+    from services.receipt_enhance import sanitize_excluded_note, sanitize_receipt_store
+
+    mapped_items = [
+        _map_frontend_item_to_backend(it)
+        for it in (body.items or [])[:120]
+        if isinstance(it, dict) and str(it.get("name") or "").strip()
+    ]
+    hint_store = (body.sourceLabel or "").strip()[:48]
+
+    if body.scanType == "product":
+        if not mapped_items:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Bitte mindestens einen Artikel übergeben.",
+            )
+        product_res = ProductScanResult.model_validate({"items": mapped_items, "notes": body.excludedNote or ""})
+        label = hint_store or (
+            f"Vorrat · {product_res.items[0].name}"
+            + (f" (+{len(product_res.items) - 1} weitere)" if len(product_res.items) > 1 else "")
+        )
+        entry_id = inbox_repo.enqueue_scan(
+            "product",
+            label[:64],
+            product_res.model_dump(),
+            user_id=uid,
+            excluded_note=(body.excludedNote or "")[:200],
+        )
+        return {
+            "id": str(entry_id),
+            "detectedType": "product",
+            "detectedStore": "",
+            "label": label[:64],
+            "autoDetected": False,
+            "itemCount": len(product_res.items),
+            "engine": body.engine or "edge_ocr",
+        }
+
+    receipt_res = ReceiptScanResult.model_validate(
+        {
+            "store": hint_store,
+            "source_label": hint_store,
+            "items": mapped_items,
+            "cooking_total_eur": body.cookingTotalEur,
+            "snacks_total_eur": body.snacksTotalEur,
+            "other_food_total_eur": body.otherFoodTotalEur,
+            "excluded_note": body.excludedNote or "",
+        }
+    )
+    c_tot = float(receipt_res.cooking_total_eur or 0.0)
+    s_tot = float(receipt_res.snacks_total_eur or 0.0)
+    o_tot = float(receipt_res.other_food_total_eur or 0.0)
+    if not receipt_res.items and (c_tot + s_tot + o_tot) <= 0.0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Bitte mindestens einen Artikel oder einen gültigen Gesamtbetrag übergeben.",
+        )
+
+    clean_store = sanitize_receipt_store(
+        receipt_res.store,
+        receipt_res.source_label or hint_store,
+        hint_store=hint_store,
+        items=receipt_res.items,
+    )
+    label = clean_store or "Unbekannter Markt"
+    combined_note = sanitize_excluded_note(receipt_res.excluded_note or "")
+    entry_id = inbox_repo.enqueue_scan(
+        "receipt",
+        label,
+        receipt_res.model_dump(),
+        user_id=uid,
+        cooking_total_eur=c_tot,
+        snacks_total_eur=s_tot,
+        other_food_total_eur=o_tot,
+        excluded_note=combined_note,
+    )
+    return {
+        "id": str(entry_id),
+        "detectedType": "receipt",
+        "detectedStore": clean_store,
+        "label": label,
+        "autoDetected": False,
+        "itemCount": len(receipt_res.items),
+        "engine": body.engine or "edge_ocr",
+    }
+
+
+@app.post("/api/scans/staged")
+@app.post("/api/scans/receipt-staged")
+def api_scan_staged(
+    body: StagedScanSubmitBody,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    return _stage_structured_scan_impl(body, int(user["id"]))
+
+
 @app.post("/api/scans/{scan_type}")
 async def api_run_scan(
     scan_type: str,
@@ -2567,6 +2689,7 @@ async def api_run_scan(
     files: list[UploadFile] = File(...),
     store: str = Form(""),
     rotation: int = Form(0),
+    allowVision: bool = Form(True),
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
     if scan_type not in ("auto", "receipt", "product", "flyer"):
@@ -2580,7 +2703,7 @@ async def api_run_scan(
             return await api_scan_receipt_pdf(file=files[0], store=store, user=user)
     _enforce_llm_quota(user, "scan", request)
     rotate_deg = normalize_quarter_turn(rotation)
-    loaded = await _read_validated_images(files)
+    loaded = await _read_validated_images(files[:2])
     raw_images = [blob for _, blob in loaded]
     if rotate_deg:
         try:
@@ -2605,20 +2728,34 @@ async def api_run_scan(
     try:
         if scan_type == "auto":
             resolved_type, result, classification, detected_store = await run_in_threadpool(
-                lambda: client.scan_auto(raw_images, hint_store=hint_store)
+                lambda: client.scan_auto(raw_images, hint_store=hint_store, allow_vision=allowVision)
             )
             resolved_store = detected_store or hint_store
             if classification.reason:
                 auto_note = f"Auto-Erkennung: {classification.reason}"
         elif scan_type == "receipt":
-            result = await run_in_threadpool(lambda: client.scan_receipt(raw_images, hint_store=hint_store))
+            result = await run_in_threadpool(
+                lambda: client.scan_receipt(raw_images, hint_store=hint_store, allow_vision=allowVision)
+            )
             resolved_store = str(getattr(result, "store", "") or hint_store or "").strip()[:40]
         elif scan_type == "product":
-            result = await run_in_threadpool(client.scan_products, raw_images)
+            if not allowVision:
+                raise LLMOverloadError(
+                    "Produkt-Vision ist deaktiviert. Bitte Barcode-Scan oder Schnellerfassung nutzen.",
+                    status_code=503,
+                    retry_after=15,
+                )
+            result = await run_in_threadpool(client.scan_products, raw_images[:1])
         else:
+            if not allowVision:
+                raise LLMOverloadError(
+                    "Prospekt-Vision ist deaktiviert. Bitte Live-Angebotsabruf nutzen.",
+                    status_code=503,
+                    retry_after=15,
+                )
             flyer_store = hint_store or "Unbekannt"
             resolved_store = flyer_store
-            result = await run_in_threadpool(client.scan_flyer, raw_images, flyer_store)
+            result = await run_in_threadpool(client.scan_flyer, raw_images[:1], flyer_store)
 
         if resolved_type == "receipt":
             from services.receipt_enhance import sanitize_excluded_note, sanitize_receipt_store

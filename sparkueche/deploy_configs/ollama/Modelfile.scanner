@@ -1,7 +1,7 @@
 FROM qwen3-vl:4b-instruct
 
 PARAMETER temperature 0.1
-PARAMETER num_ctx 8192
+PARAMETER num_ctx 2048
 
 SYSTEM """
 Du bist SparKüche Scanner, ein 100 % lokales deutsches Vision-Modell für Kassenbons, Produktfotos und Supermarkt-Prospekte.

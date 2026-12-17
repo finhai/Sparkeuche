@@ -121,6 +121,11 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
+  const [batchMode, setBatchMode] = useState(false);
+  const [batchHistory, setBatchHistory] = useState<
+    Array<{ ean: string; name: string; action: 'add' | 'consume_one' | 'open_pack' }>
+  >([]);
+  const [batchNotice, setBatchNotice] = useState('');
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -255,6 +260,8 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
     setImageUrl('');
     setImageSource('manual');
     setUploadedFile(null);
+    setBatchHistory([]);
+    setBatchNotice('');
     if (normalizeEan(initialEan)) {
       void runLookup(initialEan);
     }
@@ -443,12 +450,14 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       setSaveError('Bitte einen Produktnamen eingeben.');
       return;
     }
+    const wasLiveCameraActive = scanning || Boolean(streamRef.current);
     setSaving(true);
     setSaveError('');
+    const resolvedName = cleanName || matchedInventoryItem?.name || initialItemName;
     try {
       await onConfirm({
         ean: cleanEan,
-        name: cleanName || matchedInventoryItem?.name || initialItemName,
+        name: resolvedName,
         brand: brand.trim(),
         quantityLabel: quantityLabel.trim(),
         category,
@@ -461,6 +470,30 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
         quickAction,
         existingItemId: matchedInventoryItem?.id,
       });
+
+      if (batchMode && mode === 'add') {
+        setBatchHistory((prev) => [{ ean: cleanEan, name: resolvedName, action: quickAction }, ...prev]);
+        setBatchNotice(
+          quickAction === 'consume_one'
+            ? `${resolvedName}: 1 Einheit verbraucht — bereit für den nächsten Barcode.`
+            : quickAction === 'open_pack'
+              ? `${resolvedName}: als angebrochen gespeichert — bereit für den nächsten Barcode.`
+              : `${resolvedName} im Vorrat gespeichert — bereit für den nächsten Barcode.`
+        );
+        setResult(null);
+        setEanInput('');
+        setName('');
+        setBrand('');
+        setQuantityLabel('');
+        setImageUrl('');
+        setUploadedFile(null);
+        setLookupError('');
+        if (wasLiveCameraActive && allowCamera && isSecure) {
+          void startCamera();
+        }
+        return;
+      }
+
       stopCamera();
       onClose();
     } catch (err) {
@@ -521,6 +554,40 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
         </div>
 
         <div className="p-5 space-y-4 max-h-[82vh] overflow-y-auto">
+          {mode === 'add' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#161119] border border-[#F5EFF3]/10 px-3 py-2">
+              <div className="min-w-0">
+                <span className="text-xs font-medium text-[#F5EFF3]">Serien-Scan (Stapelmodus)</span>
+                <p className="text-[11px] text-[#A896A3]">
+                  Lässt den Scanner nach dem Speichern für mehrere Artikel offen.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={batchMode}
+                onClick={() => {
+                  setBatchMode((v) => !v);
+                  setBatchNotice('');
+                }}
+                className={`min-h-[36px] px-3 rounded-lg border text-xs font-semibold transition-colors ${
+                  batchMode
+                    ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                    : 'bg-[#241B28] border-[#F5EFF3]/15 text-[#CFC1CB]'
+                }`}
+              >
+                {batchMode ? `Aktiv · ${batchHistory.length} erfasst` : 'Aus'}
+              </button>
+            </div>
+          )}
+
+          {batchNotice && (
+            <div role="status" className="rounded-xl bg-[#6EC494]/12 border border-[#6EC494]/35 px-3 py-2 text-xs text-[#6EC494] flex items-center justify-between gap-2">
+              <span className="truncate">{batchNotice}</span>
+              <span className="tabular-nums shrink-0 font-semibold">{batchHistory.length}×</span>
+            </div>
+          )}
+
           {/* Scan actions & manual EAN entry */}
           <div className="flex flex-wrap items-center gap-2">
             {allowCamera && (
@@ -544,22 +611,22 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
                     Live scannen
                   </button>
                 )}
-                <label className="h-11 px-3.5 inline-flex items-center gap-1.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] cursor-pointer">
-                  <ImagePlus className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                  Barcode-Foto
-                  <input
-                    type="file"
-                    accept="image/*"
-                    capture="environment"
-                    className="sr-only"
-                    onChange={(e) => {
-                      void handleDecodeBarcodeImage(e.target.files?.[0]);
-                      e.currentTarget.value = '';
-                    }}
-                  />
-                </label>
               </>
             )}
+            <label className="h-11 px-3.5 inline-flex items-center gap-1.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] cursor-pointer">
+              <ImagePlus className="w-3.5 h-3.5 text-[#DE6B9C]" />
+              Barcode-Foto
+              <input
+                type="file"
+                accept="image/*"
+                {...(allowCamera ? { capture: 'environment' as const } : {})}
+                className="sr-only"
+                onChange={(e) => {
+                  void handleDecodeBarcodeImage(e.target.files?.[0]);
+                  e.currentTarget.value = '';
+                }}
+              />
+            </label>
             <div className="flex-1 min-w-[180px] flex items-center gap-1.5">
               <label htmlFor="barcode-ean-input" className="sr-only">
                 EAN-Nummer eingeben

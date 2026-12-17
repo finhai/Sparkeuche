@@ -1,5 +1,20 @@
-import React, { memo, useMemo, useState } from 'react';
-import { AlertTriangle, Check, Copy, FileText, Pencil, Plus, Smartphone, Trash2, Upload, X } from 'lucide-react';
+import React, { memo, Suspense, lazy, useCallback, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  FileText,
+  ImagePlus,
+  Package,
+  Pencil,
+  Plus,
+  ScanBarcode,
+  Smartphone,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import type { BarcodeConfirmPayload } from '../components/BarcodeScannerModal';
 import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
 import { ProductGlyph } from '../components/ProductGlyph';
 import { SortControl, type SortOption } from '../components/SortControl';
@@ -15,16 +30,37 @@ import {
   sanitizeReceiptExcludedNote,
   sanitizeReceiptStoreLabel,
 } from '../lib/domain';
+import { lookupLocalBarcode } from '../lib/localCatalog';
+import {
+  buildStagedProductScanEntry,
+  parsePantryQuickListText,
+  recognizeProductFromPhoto,
+} from '../lib/productPhotoRecognizer';
 import { buildStagedEntryFromParsedReceipt, parseGermanReceiptText } from '../lib/receiptParser';
 import { isPdfFile } from '../lib/pdfReceipt';
-import { importPdfReceiptFile } from '../lib/receiptOcrClient';
+import {
+  importPdfReceiptFile,
+  prepareClientUploadImages,
+  recognizeReceiptSmart,
+} from '../lib/receiptOcrClient';
+import { suggestShelfLifeProfile } from '../lib/stock';
 import type {
+  BarcodeLookupResult,
   DisplayPreferences,
   InventoryCategory,
+  InventoryItem,
+  QuarterTurn,
+  ScanUploadResult,
+  ScanUploadType,
   SortDirection,
   StagedScanEntry,
   StagedScanItem,
+  WeeklyOffer,
 } from '../lib/types';
+
+const BarcodeScannerModal = lazy(() =>
+  import('../components/BarcodeScannerModal').then((m) => ({ default: m.BarcodeScannerModal }))
+);
 
 type EntrySortKey = 'createdAt' | 'scanType' | 'sourceLabel' | 'count' | 'total';
 type LineSortKey = 'name' | 'price' | 'category' | 'quantity' | 'shelfLife';
@@ -90,11 +126,26 @@ function recalculateReceiptTotals(items: StagedScanItem[]): {
 
 interface InboxTabProps {
   entries: StagedScanEntry[];
+  inventory?: InventoryItem[];
+  offers?: WeeklyOffer[];
+  selectedStores?: string[];
+  serverMode?: boolean;
+  allowExternalBarcodeLookup?: boolean;
   onCommitScan: (entry: StagedScanEntry) => void;
   onUpdateEntry?: (entry: StagedScanEntry) => void;
   onStageScan?: (entry: StagedScanEntry, taskLabel: string) => void;
+  onStageStructuredScan?: (entry: StagedScanEntry, taskLabel: string) => Promise<StagedScanEntry>;
+  onUploadScanFiles?: (
+    scanType: ScanUploadType,
+    files: File[],
+    store?: string,
+    rotation?: QuarterTurn,
+    allowVision?: boolean
+  ) => Promise<ScanUploadResult>;
   onUploadReceiptText?: (text: string, store?: string) => Promise<void>;
   onUploadReceiptPdf?: (file: File, store?: string) => Promise<void>;
+  onLookupBarcode?: (ean: string) => Promise<BarcodeLookupResult>;
+  onAddFromBarcode?: (payload: BarcodeConfirmPayload) => Promise<void>;
   todayIso?: string;
   onDiscardScan: (id: string) => void;
   onSwitchToMobile?: () => void;
@@ -104,11 +155,20 @@ interface InboxTabProps {
 
 export const InboxTab: React.FC<InboxTabProps> = memo(({
   entries,
+  inventory = [],
+  offers = [],
+  selectedStores = DEFAULT_STORES,
+  serverMode = false,
+  allowExternalBarcodeLookup = true,
   onCommitScan,
   onUpdateEntry,
   onStageScan,
+  onStageStructuredScan,
+  onUploadScanFiles,
   onUploadReceiptText,
   onUploadReceiptPdf,
+  onLookupBarcode,
+  onAddFromBarcode,
   todayIso = new Date().toISOString().slice(0, 10),
   onDiscardScan,
   onSwitchToMobile,
@@ -127,9 +187,15 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<StagedScanEntry | null>(null);
   const [showEbonImport, setShowEbonImport] = useState(false);
+  const [showQuickPantry, setShowQuickPantry] = useState(false);
+  const [quickPantryText, setQuickPantryText] = useState('');
   const [ebonText, setEbonText] = useState('');
   const [ebonStore, setEbonStore] = useState('');
   const [ebonImporting, setEbonImporting] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
+  const [desktopPhotoMode, setDesktopPhotoMode] = useState<'receipt' | 'product' | 'flyer'>('receipt');
+  const [barcodeModalOpen, setBarcodeModalOpen] = useState(false);
+  const [optInVisionFiles, setOptInVisionFiles] = useState<File[] | null>(null);
 
   const sortedEntries = useMemo(() => {
     const factor = entrySortDir === 'asc' ? 1 : -1;
@@ -165,6 +231,133 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
       window.setTimeout(() => setCopiedLink(false), 2200);
     } catch {
       // Clipboard unavailable on plain non-focused contexts
+    }
+  }
+
+  const effectiveBarcodeLookup = useCallback(
+    async (ean: string) => {
+      if (onLookupBarcode) return onLookupBarcode(ean);
+      return lookupLocalBarcode(ean);
+    },
+    [onLookupBarcode]
+  );
+
+  async function stageStructuredDesktop(entry: StagedScanEntry, taskLabel: string): Promise<StagedScanEntry> {
+    if (onStageStructuredScan) {
+      return onStageStructuredScan(entry, taskLabel);
+    }
+    onStageScan?.(entry, taskLabel);
+    return entry;
+  }
+
+  async function handleDesktopPhotoFiles(files: File[]) {
+    if (files.length === 0 || ebonImporting) return;
+    setEbonImporting(true);
+    setOptInVisionFiles(null);
+    try {
+      if (desktopPhotoMode === 'flyer') {
+        if (!onUploadScanFiles) {
+          setFeedback('Prospekt-Fotoerkennung benötigt Server-Modus. Im Tab „Angebote“ findest du Live-Angebote.');
+          return;
+        }
+        setFeedback('Komprimiere Prospektfoto für Server-Auswertung …');
+        const compact = await prepareClientUploadImages(files, {
+          maxFiles: 1,
+          maxSide: 1024,
+          quality: 0.8,
+          enhanceReceipt: false,
+        });
+        const res = await onUploadScanFiles('flyer', compact, ebonStore, 0, true);
+        setFeedback(
+          `Prospekt kompakt ausgelesen${res.detectedStore ? ` (${res.detectedStore})` : ''} — Angebote liegen in der Inbox.`
+        );
+        return;
+      }
+
+      if (desktopPhotoMode === 'product') {
+        setFeedback('Prüfe Barcode & Etikett direkt im Browser …');
+        const out = await recognizeProductFromPhoto(files[0], {
+          inventory,
+          offers,
+          onLookupBarcode: effectiveBarcodeLookup,
+          onStatus: (msg) => setFeedback(msg),
+        });
+        const cand = out.candidate;
+        const shelfProfile = suggestShelfLifeProfile(cand.name, cand.category, 'auto');
+        const entry = buildStagedProductScanEntry(
+          [
+            {
+              name: cand.confidence === 'low' && cand.name.startsWith('Produkt') ? 'Artikel (bitte ergänzen)' : cand.name,
+              quantity: 1,
+              amount: '1 Stk.',
+              category: cand.category,
+              shelfLifeDays: shelfProfile.shelfLifeDays,
+              priceEur: cand.offerPrice ?? 0,
+              barcode: cand.ean,
+            },
+          ],
+          `Vorrat · ${cand.ean ? `EAN ${cand.ean}` : files[0].name}`,
+          todayIso,
+          out.previewUrl
+        );
+        await stageStructuredDesktop(entry, 'Vorrat (Browser-Scan)');
+        setFeedback(`Vorratseintrag „${entry.items[0]?.name}“ in die Inbox gelegt.`);
+        return;
+      }
+
+      setFeedback('Lese Kassenbon-Foto direkt im Browser aus (0 % Server-Last) …');
+      const ocrOut = await recognizeReceiptSmart(files.slice(0, 3), {
+        hintStore: ebonStore,
+        onProgress: (p) => setFeedback(`${p.message} (${p.progressPct} %)`),
+      });
+      if (ocrOut.parsed.isPaymentSlipOnly) {
+        setFeedback('Das Foto zeigt nur einen reinen EC-/Kartenbeleg ohne Artikelzeilen.');
+        return;
+      }
+      const draftEntry = buildStagedEntryFromParsedReceipt(
+        ocrOut.parsed,
+        todayIso,
+        ocrOut.previewDataUrl
+      );
+      const hasReadable =
+        draftEntry.items.length > 0 ||
+        draftEntry.cookingTotalEur + draftEntry.snacksTotalEur + draftEntry.otherFoodTotalEur > 0;
+      if (hasReadable) {
+        const staged = await stageStructuredDesktop(draftEntry, 'Kassenbon (Browser-OCR)');
+        setFeedback(
+          `Kassenbon (${staged.sourceLabel}): ${staged.items.length} Artikel lokal ausgelesen — unten in der Inbox prüfen.`
+        );
+      } else {
+        setOptInVisionFiles(onUploadScanFiles ? files.slice(0, 2) : null);
+        setFeedback(
+          'Auf dem Kassenbon war per Browser-OCR kaum Text lesbar. Lade den PDF-eBon hoch oder nutze optional „Mit Server-KI nachlesen“.'
+        );
+      }
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Foto konnte nicht ausgewertet werden.');
+    } finally {
+      setEbonImporting(false);
+    }
+  }
+
+  async function handleDroppedOrPickedFiles(list: FileList | File[] | null) {
+    if (!list) return;
+    const all = Array.from(list);
+    if (all.length === 0) return;
+    const pdfs = all.filter((f) => isPdfFile(f));
+    const texts = all.filter((f) => /\.(txt|csv)$/i.test(f.name) || f.type.startsWith('text/'));
+    const images = all.filter((f) => !isPdfFile(f) && !texts.includes(f));
+
+    if (pdfs.length > 0) {
+      await handleEbonFileUpload(pdfs[0]);
+      return;
+    }
+    if (texts.length > 0) {
+      await handleEbonFileUpload(texts[0]);
+      return;
+    }
+    if (images.length > 0) {
+      await handleDesktopPhotoFiles(images);
     }
   }
 
@@ -215,7 +408,7 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
             todayIso,
             pdfOut.previewDataUrl
           );
-          onStageScan?.(staged, 'PDF-eBon');
+          await stageStructuredDesktop(staged, 'PDF-eBon');
           setFeedback(
             `PDF-eBon (${staged.sourceLabel}, ${pdfOut.pageCount} S.): ${staged.items.length} Artikel (${formatEur(
               staged.cookingTotalEur + staged.snacksTotalEur + staged.otherFoodTotalEur
@@ -296,85 +489,224 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
         )}
       </div>
 
-      {/* Phone-Only Capture Guidance */}
-      <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex items-start gap-3 min-w-0">
-          <div className="w-9 h-9 rounded-lg bg-[#6D214F]/35 border border-[#C94B82]/35 flex items-center justify-center shrink-0">
-            <Smartphone className="w-4 h-4 text-[#DE6B9C]" />
-          </div>
-          <div className="min-w-0 space-y-0.5">
-            <h2 className="text-sm font-semibold text-[#F5EFF3]">
-              Fotos &amp; Scans direkt am Handy aufnehmen
-            </h2>
-            <p className="text-xs text-[#A896A3] max-w-2xl">
-              Kassenbon, Vorrat, Prospekt oder Barcode direkt hochladen — SparKüche erkennt den Typ automatisch.
-            </p>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {onSwitchToMobile && (
-            <button
-              type="button"
-              onClick={onSwitchToMobile}
-              className="h-9 px-3.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5"
-            >
-              <Smartphone className="w-3.5 h-3.5" />
-              Handy-Modus öffnen
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => void handleCopyMobileLink()}
-            className="h-9 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5"
-          >
-            {copiedLink ? <Check className="w-3.5 h-3.5 text-[#6EC494]" /> : <Copy className="w-3.5 h-3.5" />}
-            {copiedLink ? 'Link kopiert' : 'Handy-Link kopieren'}
-          </button>
-        </div>
-      </section>
-
-      {/* Zero-LLM Digital eBon / PDF Import */}
-      <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-[#6EC494]/15 border border-[#6EC494]/35 flex items-center justify-center shrink-0">
+      {/* Unified Desktop Scanner & Import Hub */}
+      <section
+        aria-label="Scanner & Import-Hub"
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragActive(true);
+        }}
+        onDragLeave={() => setDragActive(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragActive(false);
+          void handleDroppedOrPickedFiles(e.dataTransfer.files);
+        }}
+        className={`rounded-xl border p-4 sm:p-5 space-y-4 transition-colors ${
+          dragActive
+            ? 'bg-[#261724] border-[#C94B82] border-dashed'
+            : 'bg-[#1D1620] border-[#F5EFF3]/10'
+        }`}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-lg bg-[#6EC494]/15 border border-[#6EC494]/35 flex items-center justify-center shrink-0">
               <FileText className="w-4 h-4 text-[#6EC494]" />
             </div>
-            <div>
+            <div className="min-w-0 space-y-0.5">
               <h2 className="text-sm font-semibold text-[#F5EFF3]">
-                Digitalen eBon (PDF / Text) hochladen
+                eBon (PDF / Text), Bon-Foto oder Serien-Barcode erfassen
               </h2>
-              <p className="text-xs text-[#A896A3]">
-                Heruntergeladene PDF aus REWE-, Edeka-, Lidl-Plus-, Penny- oder Kaufland-App direkt wählen oder Text einfügen.
+              <p className="text-xs text-[#A896A3] max-w-2xl">
+                PDF-eBon (REWE, Edeka, Lidl Plus, Penny, Kaufland) oder Bon-Foto hier ablegen — Texterkennung läuft direkt im Browser, ohne Server-Absturz.
               </p>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="h-8 px-3 rounded-lg bg-[#6D214F] hover:bg-[#82285f] border border-[#C94B82]/50 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer">
-              <Upload className="w-3.5 h-3.5 text-[#F5EFF3]" />
-              <span>{ebonImporting ? 'Lese PDF …' : 'PDF-eBon hochladen'}</span>
-              <input
-                type="file"
-                accept=".pdf,application/pdf,.txt,.csv,text/plain"
-                disabled={ebonImporting}
-                className="sr-only"
-                onChange={async (ev) => {
-                  const file = ev.target.files?.[0];
-                  ev.currentTarget.value = '';
-                  if (!file) return;
-                  await handleEbonFileUpload(file);
-                }}
-              />
-            </label>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onSwitchToMobile && (
+              <button
+                type="button"
+                onClick={onSwitchToMobile}
+                className="h-9 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5"
+              >
+                <Smartphone className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                Handy-Scanner
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setShowEbonImport((v) => !v)}
-              className="h-8 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3]"
+              onClick={() => void handleCopyMobileLink()}
+              className="h-9 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5"
             >
-              {showEbonImport ? 'Schließen' : 'Text einfügen'}
+              {copiedLink ? <Check className="w-3.5 h-3.5 text-[#6EC494]" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedLink ? 'Kopiert' : 'Handy-Link'}
             </button>
           </div>
         </div>
+
+        {/* Action Strip */}
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="h-9 px-3.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer">
+            <Upload className="w-3.5 h-3.5" />
+            <span>{ebonImporting ? 'Verarbeite …' : 'PDF-eBon / Bon-Foto wählen'}</span>
+            <input
+              type="file"
+              accept=".pdf,application/pdf,.txt,.csv,text/plain,image/*"
+              multiple
+              disabled={ebonImporting}
+              className="sr-only"
+              onChange={(ev) => {
+                const fl = ev.target.files;
+                void handleDroppedOrPickedFiles(fl);
+                ev.currentTarget.value = '';
+              }}
+            />
+          </label>
+
+          {onAddFromBarcode && (
+            <button
+              type="button"
+              onClick={() => setBarcodeModalOpen(true)}
+              className="h-9 px-3.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] border border-[#C94B82]/50 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5"
+            >
+              <ScanBarcode className="w-3.5 h-3.5" />
+              <span>Barcode / Serien-Scan</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowEbonImport((v) => !v);
+              setShowQuickPantry(false);
+            }}
+            className={`h-9 px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 ${
+              showEbonImport
+                ? 'bg-[#6D214F]/50 border-[#C94B82] text-[#F5EFF3]'
+                : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB] hover:text-[#F5EFF3]'
+            }`}
+          >
+            <FileText className="w-3.5 h-3.5 text-[#6EC494]" />
+            <span>eBon-Text</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowQuickPantry((v) => !v);
+              setShowEbonImport(false);
+            }}
+            className={`h-9 px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 ${
+              showQuickPantry
+                ? 'bg-[#6D214F]/50 border-[#C94B82] text-[#F5EFF3]'
+                : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB] hover:text-[#F5EFF3]'
+            }`}
+          >
+            <Package className="w-3.5 h-3.5 text-[#DE6B9C]" />
+            <span>Schnellliste Vorrat</span>
+          </button>
+
+          <div className="ml-auto flex items-center gap-1.5 text-xs text-[#A896A3]">
+            <ImagePlus className="w-3.5 h-3.5 text-[#DE6B9C]" />
+            <span className="hidden sm:inline">Foto-Modus:</span>
+            <select
+              aria-label="Foto-Erkennungsmodus"
+              value={desktopPhotoMode}
+              onChange={(e) => setDesktopPhotoMode(e.target.value as 'receipt' | 'product' | 'flyer')}
+              className="h-8 rounded-md bg-[#140F17] border border-[#F5EFF3]/15 px-2 text-xs text-[#F5EFF3]"
+            >
+              <option value="receipt">Kassenbon (Edge-OCR)</option>
+              <option value="product">Artikel / Packung</option>
+              <option value="flyer">Prospekt (kompakt)</option>
+            </select>
+          </div>
+        </div>
+
+        {optInVisionFiles && onUploadScanFiles && (
+          <div className="rounded-lg bg-[#241B28] border border-[#E4B45C]/35 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-[#CFC1CB]">
+              Optional: Foto auf max. 960 px verkleinern und vom lokalen Server-Vision-Modell nachlesen lassen.
+            </span>
+            <button
+              type="button"
+              disabled={ebonImporting}
+              onClick={async () => {
+                setEbonImporting(true);
+                setFeedback('Verkleinere Foto & sende an Server-KI …');
+                try {
+                  const compact = await prepareClientUploadImages(optInVisionFiles, {
+                    maxFiles: 2,
+                    maxSide: 960,
+                    quality: 0.78,
+                    enhanceReceipt: desktopPhotoMode === 'receipt',
+                  });
+                  const res = await onUploadScanFiles(desktopPhotoMode, compact, ebonStore, 0, true);
+                  setOptInVisionFiles(null);
+                  setFeedback(
+                    `Server-KI abgeschlossen${res.detectedStore ? ` (${res.detectedStore})` : ''} — liegt in der Inbox.`
+                  );
+                } catch (err) {
+                  setFeedback(err instanceof Error ? err.message : 'Server-KI wegen Speicherschutz abgelehnt.');
+                } finally {
+                  setEbonImporting(false);
+                }
+              }}
+              className="h-8 px-3 rounded-md bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3]"
+            >
+              Mit Server-KI nachlesen
+            </button>
+          </div>
+        )}
+
+        {showQuickPantry && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const raw = quickPantryText.trim();
+              if (!raw || ebonImporting) return;
+              const items = parsePantryQuickListText(raw, inventory, offers);
+              if (items.length === 0) {
+                setFeedback('Bitte mindestens einen Artikel eingeben (z. B. „2x Vollmilch 1L, 500g Spaghetti“).');
+                return;
+              }
+              setEbonImporting(true);
+              try {
+                const entry = buildStagedProductScanEntry(
+                  items,
+                  ebonStore ? `Vorrat · ${ebonStore}` : 'Vorrat · Schnellerfassung',
+                  todayIso
+                );
+                await stageStructuredDesktop(entry, 'Vorrat-Schnellliste');
+                setQuickPantryText('');
+                setShowQuickPantry(false);
+                setFeedback(`${items.length} Artikel in die Inbox übernommen.`);
+              } catch (err) {
+                setFeedback(err instanceof Error ? err.message : 'Schnellerfassung fehlgeschlagen.');
+              } finally {
+                setEbonImporting(false);
+              }
+            }}
+            className="space-y-2.5 pt-1"
+          >
+            <textarea
+              rows={3}
+              value={quickPantryText}
+              onChange={(e) => setQuickPantryText(e.target.value)}
+              placeholder={'2x Vollmilch 1L, 500g Spaghetti, 1x Tomatenmark\noder einen Artikel pro Zeile'}
+              className="w-full rounded-lg bg-[#140F17] border border-[#F5EFF3]/15 p-3 text-xs text-[#F5EFF3] placeholder:text-[#7F6E7B]"
+            />
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={ebonImporting || quickPantryText.trim().length < 2}
+                className="h-9 px-4 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-45 text-xs font-semibold text-[#F5EFF3]"
+              >
+                Artikel in Inbox legen
+              </button>
+            </div>
+          </form>
+        )}
 
         {showEbonImport && (
           <form
@@ -465,6 +797,26 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
         <p className="text-xs text-[#6EC494]" role="status">
           {feedback}
         </p>
+      )}
+
+      {barcodeModalOpen && onAddFromBarcode && (
+        <Suspense fallback={null}>
+          <BarcodeScannerModal
+            open={barcodeModalOpen}
+            mode="add"
+            serverMode={serverMode}
+            allowExternalLookup={allowExternalBarcodeLookup}
+            allowCamera={true}
+            selectedStores={selectedStores}
+            inventoryItems={inventory}
+            onClose={() => setBarcodeModalOpen(false)}
+            onLookupBarcode={effectiveBarcodeLookup}
+            onConfirm={async (payload) => {
+              await onAddFromBarcode(payload);
+              setFeedback(`${payload.name} (EAN ${payload.ean}) über Barcode gespeichert.`);
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Staged Inbox */}

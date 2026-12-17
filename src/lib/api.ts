@@ -568,14 +568,16 @@ export const api = {
     scanType: 'auto' | 'receipt' | 'product' | 'flyer',
     files: File[],
     store = '',
-    rotation: 0 | 90 | 180 | 270 = 0
+    rotation: 0 | 90 | 180 | 270 = 0,
+    allowVision = true
   ) => {
     const form = new FormData();
-    for (const file of files) {
+    for (const file of files.slice(0, 2)) {
       form.append('files', file);
     }
     form.append('store', store);
     form.append('rotation', String(rotation));
+    form.append('allowVision', allowVision ? 'true' : 'false');
     return requestJson<{
       id: string;
       detectedType: 'receipt' | 'product' | 'flyer';
@@ -588,6 +590,27 @@ export const api = {
       body: form,
     });
   },
+  stageStructuredScan: (payload: {
+    scanType: 'receipt' | 'product';
+    sourceLabel: string;
+    items: StagedScanEntry['items'];
+    cookingTotalEur?: number;
+    snacksTotalEur?: number;
+    otherFoodTotalEur?: number;
+    excludedNote?: string;
+    engine?: string;
+  }) =>
+    requestJson<{
+      id: string;
+      detectedType: 'receipt' | 'product';
+      detectedStore?: string;
+      label?: string;
+      itemCount?: number;
+      engine?: string;
+    }>('/api/scans/staged', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   uploadReceiptText: (text: string, store = '') =>
     requestJson<{
       id: string;
