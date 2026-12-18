@@ -365,11 +365,13 @@ def auto_crop_receipt_image(img: Any) -> Any:
     border_med = border_vals[len(border_vals) // 2] if border_vals else p20
 
     has_dark_border = (p85 - border_med) >= 18
-    paper_thresh = (
-        max(90, int(round(border_med + (p85 - border_med) * 0.42)))
-        if has_dark_border
-        else max(102, int(round(p50 * 0.84)))
-    )
+    if has_dark_border:
+        if p90 >= 175:
+            paper_thresh = max(115, int(round(border_med + (p90 - border_med) * 0.52)))
+        else:
+            paper_thresh = max(92, int(round(border_med + (p85 - border_med) * 0.45)))
+    else:
+        paper_thresh = max(102, int(round(p50 * 0.84)))
 
     col_active = [False] * tw
     min_col_hits = max(3, int(round(th * 0.22)))
@@ -411,20 +413,10 @@ def auto_crop_receipt_image(img: Any) -> Any:
 
     max_gap_y = max(4, int(round(th * 0.08)))
     y_span = _find_longest_span(row_active, max_gap=max_gap_y)
-    if not y_span or (y_span[1] - y_span[0] + 1) < max(6, int(round(th * 0.18))):
+    if not y_span or (y_span[1] - y_span[0] + 1) < max(6, int(round(th * 0.16))):
         return img
 
     sy0, sy1 = y_span
-    # Sicherheitsnetz für lange, geknickte Bons: wenn ober- oder unterhalb noch Papierzeilen liegen,
-    # nicht vertikal abschneiden, sondern komplette Bonhöhe behalten.
-    if (sy1 - sy0 + 1) < int(round(th * 0.72)):
-        top_paper = any(row_active[y] for y in range(0, sy0))
-        bot_paper = any(row_active[y] for y in range(sy1 + 1, th))
-        if top_paper:
-            sy0 = min(y for y in range(0, sy0) if row_active[y])
-        if bot_paper:
-            sy1 = max(y for y in range(sy1 + 1, th) if row_active[y])
-
     fill_w = (sx1 - sx0 + 1) / float(tw)
     fill_h = (sy1 - sy0 + 1) / float(th)
     if fill_w < 0.20 or (fill_w >= 0.89 and fill_h >= 0.89):

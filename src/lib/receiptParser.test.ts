@@ -821,3 +821,34 @@ test('detectDocumentBoundsFromPixels keeps full long receipt height across a dar
   assert.match(clippedDet.hint, /oben\/unten/i);
 });
 
+test('detectDocumentBoundsFromPixels ignores keyboard and wood desk edge across empty gaps and warns when receipt lies sideways', () => {
+  const w = 160;
+  const h = 120; // 4:3 landscape sensor frame like 1920x1440
+  const rgba = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      let val = 36; // dark desk mat
+      if (y < 24) {
+        val = (x % 12 < 8 && y % 8 < 5) ? 115 : 42; // gray keyboard at top
+      } else if (y >= 52 && y <= 84) {
+        val = (x % 6 === 0 && y % 5 === 0) ? 70 : 228; // sideways white receipt across middle
+      } else if (y >= 112) {
+        val = 148; // wood desk border at bottom
+      }
+      const idx = (y * w + x) * 4;
+      rgba[idx] = val;
+      rgba[idx + 1] = val;
+      rgba[idx + 2] = val;
+      rgba[idx + 3] = 255;
+    }
+  }
+  const det = detectDocumentBoundsFromPixels(rgba, w, h, { mode: 'receipt', externalSharpnessScore: 12 });
+  assert.equal(det.found, true);
+  assert.ok(det.box !== null);
+  assert.ok(det.box.y >= 380, `Should not jump up onto keyboard (y=${det.box.y})`);
+  assert.ok(det.box.y + det.box.h <= 760, `Should not stretch down to desk edge (bottom=${det.box.y + det.box.h})`);
+  assert.equal(det.quality, 'clipped');
+  assert.match(det.hint, /quer/i);
+});
+
+

@@ -1150,6 +1150,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   const [cameraHint, setCameraHint] = useState('');
   const [flashActive, setFlashActive] = useState(false);
   const [liveDetection, setLiveDetection] = useState<DocumentDetectionResult | null>(null);
+  const [videoDims, setVideoDims] = useState<{ w: number; h: number } | null>(null);
   const [videoDimsLabel, setVideoDimsLabel] = useState('');
 
   const [queue, setQueue] = useState<QueuedShot[]>([]);
@@ -1994,6 +1995,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   useEffect(() => {
     if (tab !== 'camera' || cameraState !== 'active' || selectedShotId) {
       setLiveDetection(null);
+      setVideoDims(null);
       setVideoDimsLabel('');
       return;
     }
@@ -2002,6 +2004,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     const runProbe = () => {
       const video = videoRef.current;
       if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+      setVideoDims({ w: video.videoWidth, h: video.videoHeight });
       setVideoDimsLabel(`${video.videoWidth}×${video.videoHeight}`);
       const res = detectDocumentBounds(video, video.videoWidth, video.videoHeight, {
         mode: scanMode,
@@ -3098,15 +3101,101 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               ))}
             </div>
 
-            {/* Portrait 3:4 viewfinder; expands for long receipts and compacts when shots are queued */}
+            {/* Controls sit cleanly above the viewfinder so nothing covers the receipt or detection frame */}
+            <div className="flex items-center justify-between gap-2">
+              {selectedShot ? (
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedShotId(null)}
+                    className="min-h-[40px] px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/18 text-xs font-medium text-[#F5EFF3]"
+                  >
+                    Zurück
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void toggleShotContrast(selectedShot.id)}
+                    className={`min-h-[40px] px-2.5 rounded-lg bg-[#1D1620] border text-xs font-medium ${
+                      selectedShot.enhanced
+                        ? 'border-[#6EC494]/60 text-[#6EC494]'
+                        : 'border-[#F5EFF3]/18 text-[#F5EFF3]'
+                    }`}
+                  >
+                    {selectedShot.enhanced ? 'Kontrast: An' : 'Original'}
+                  </button>
+                </div>
+              ) : cameraState === 'active' ? (
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={stopCamera}
+                    className="min-h-[40px] px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/18 hover:border-[#C94B82]/60 text-xs font-medium text-[#F5EFF3]"
+                  >
+                    Vorschau aus
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRotation((prev) => rotateClockwise(prev))}
+                    className="min-h-[40px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/18 hover:border-[#C94B82]/60 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1"
+                    title="Kamera-Ausrichtung um 90° drehen"
+                  >
+                    <RotateCw className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                    <span>{rotation === 0 ? 'Drehen' : `${rotation}°`}</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <button
+                    type="button"
+                    aria-pressed={contrastBoost}
+                    onClick={() => setContrastBoost((v) => !v)}
+                    className={`min-h-[40px] px-2.5 rounded-lg bg-[#1D1620] border text-xs font-medium inline-flex items-center gap-1 transition-colors ${
+                      contrastBoost
+                        ? 'border-[#6EC494]/55 text-[#6EC494]'
+                        : 'border-[#F5EFF3]/18 text-[#CFC1CB]'
+                    }`}
+                  >
+                    <Receipt className="w-3.5 h-3.5" />
+                    Kontrast
+                  </button>
+                  {rotation !== 0 && (
+                    <span className="px-2 py-1.5 rounded-md bg-[#1D1620] border border-[#F5EFF3]/12 text-[11px] font-medium text-[#F5EFF3] tabular-nums">
+                      {rotation}°
+                    </span>
+                  )}
+                </div>
+              )}
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setApplianceOpen(true)}
+                  className="min-h-[40px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/18 hover:border-[#C94B82]/70 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5"
+                >
+                  <Wrench className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                  Gerät
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBarcodeOpen(true)}
+                  className="min-h-[40px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/18 hover:border-[#C94B82]/70 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5"
+                >
+                  <ScanBarcode className="w-4 h-4 text-[#DE6B9C]" />
+                  Barcode
+                </button>
+              </div>
+            </div>
+
+            {/* Match viewfinder aspect ratio to actual (rotated) camera frame so object-contain shows 100% of the sensor with 1:1 SVG alignment */}
             <div
-              className={`relative rounded-2xl overflow-hidden bg-[#161119] border border-[#F5EFF3]/12 w-full ${
-                queue.length > 0
-                  ? 'h-[32svh] min-h-[200px] max-h-[270px]'
-                  : scanMode === 'receipt'
-                    ? 'aspect-[3/4] max-h-[64svh]'
-                    : 'aspect-[3/4] max-h-[52svh]'
-              }`}
+              className={`relative rounded-2xl overflow-hidden bg-black border border-[#F5EFF3]/12 w-full ${(() => {
+                if (queue.length > 0) return 'h-[32svh] min-h-[200px] max-h-[270px]';
+                const rawLandscape = Boolean(videoDims && videoDims.w > videoDims.h);
+                const isRot90 = rotation === 90 || rotation === 270;
+                const displayLandscape = cameraState === 'active' && !selectedShot && (isRot90 ? !rawLandscape : rawLandscape);
+                if (displayLandscape) return 'aspect-[4/3] max-h-[60svh]';
+                return scanMode === 'receipt' ? 'aspect-[3/4] max-h-[64svh]' : 'aspect-[3/4] max-h-[52svh]';
+              })()}`}
             >
               {selectedShot ? (
                 <img
@@ -3121,7 +3210,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   muted
                   playsInline
                   autoPlay
-                  className={`w-full h-full object-cover transition-transform duration-150 ${
+                  className={`w-full h-full object-contain bg-black transition-transform duration-150 ${
                     cameraState === 'active' ? 'opacity-100' : 'opacity-0'
                   } ${getRotatedVideoClass(rotation)}`}
                 />
@@ -3143,7 +3232,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   {liveDetection?.found && liveDetection.box && (
                     <svg
                       viewBox="0 0 1000 1000"
-                      preserveAspectRatio="none"
+                      preserveAspectRatio="xMidYMid meet"
                       aria-hidden="true"
                       className="pointer-events-none absolute inset-0 w-full h-full"
                     >
@@ -3273,79 +3362,6 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               )}
 
               {flashActive && <div className="pointer-events-none absolute inset-0 bg-white/60" />}
-
-              <div className="absolute inset-x-3 top-3 flex items-center justify-between gap-2">
-                {selectedShot ? (
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedShotId(null)}
-                      className="min-h-[44px] px-3 rounded-lg bg-black/70 border border-[#F5EFF3]/20 text-xs font-medium text-[#F5EFF3]"
-                    >
-                      Zurück
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void toggleShotContrast(selectedShot.id)}
-                      className={`min-h-[44px] px-2.5 rounded-lg bg-black/75 border text-xs font-medium ${
-                        selectedShot.enhanced
-                          ? 'border-[#6EC494]/60 text-[#6EC494]'
-                          : 'border-[#F5EFF3]/20 text-[#F5EFF3]'
-                      }`}
-                    >
-                      {selectedShot.enhanced ? 'Kontrast: An' : 'Original'}
-                    </button>
-                  </div>
-                ) : cameraState === 'active' ? (
-                  <button
-                    type="button"
-                    onClick={stopCamera}
-                    className="min-h-[44px] px-3 rounded-lg bg-black/70 border border-[#F5EFF3]/20 hover:border-[#C94B82]/60 text-xs font-medium text-[#F5EFF3]"
-                  >
-                    Vorschau aus
-                  </button>
-                ) : (
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      aria-pressed={contrastBoost}
-                      onClick={() => setContrastBoost((v) => !v)}
-                      className={`min-h-[44px] px-2.5 rounded-lg bg-black/70 border text-xs font-medium inline-flex items-center gap-1 transition-colors ${
-                        contrastBoost
-                          ? 'border-[#6EC494]/55 text-[#6EC494]'
-                          : 'border-[#F5EFF3]/20 text-[#CFC1CB]'
-                      }`}
-                    >
-                      <Receipt className="w-3.5 h-3.5" />
-                      Kontrast
-                    </button>
-                    {rotation !== 0 && (
-                      <span className="px-2 py-1.5 rounded-md bg-black/70 text-[11px] font-medium text-[#F5EFF3] tabular-nums">
-                        {rotation}°
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setApplianceOpen(true)}
-                    className="min-h-[44px] px-2.5 rounded-lg bg-black/70 border border-[#F5EFF3]/20 hover:border-[#C94B82]/70 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5"
-                  >
-                    <Wrench className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                    Gerät
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setBarcodeOpen(true)}
-                    className="min-h-[44px] px-2.5 rounded-lg bg-black/70 border border-[#F5EFF3]/20 hover:border-[#C94B82]/70 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5"
-                  >
-                    <ScanBarcode className="w-4 h-4 text-[#DE6B9C]" />
-                    Barcode
-                  </button>
-                </div>
-              </div>
             </div>
 
             {queue.length > 0 && (

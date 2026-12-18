@@ -65,7 +65,7 @@ export const RECEIPT_TALL_MAX_PIXELS = 5_500_000;
 export const MAX_SCAN_INPUT_BYTES = 25 * 1024 * 1024;
 export const MIN_RECEIPT_FILL_WIDTH_RATIO = 0.44;
 export const MIN_RECEIPT_CAPTURE_WIDTH_PX = 360;
-export const MIN_RECEIPT_SHARPNESS_SCORE = 4.6;
+export const MIN_RECEIPT_SHARPNESS_SCORE = 5.6;
 
 export interface DocumentBoundsBox {
   /** Normalized coordinates (0..1000) matching SVG viewBox="0 0 1000 1000" */
@@ -650,7 +650,9 @@ export function detectDocumentBoundsFromPixels(
   if (isDocLike && p85 >= 100) {
     const hasDarkerBorder = p85 - borderMed >= 18;
     const paperThresh = hasDarkerBorder
-      ? Math.max(90, Math.round(borderMed + (p85 - borderMed) * 0.42))
+      ? p90 >= 175
+        ? Math.max(115, Math.round(borderMed + (p90 - borderMed) * 0.52))
+        : Math.max(92, Math.round(borderMed + (p85 - borderMed) * 0.45))
       : Math.max(102, Math.round(p50 * 0.84));
 
     const colActive = new Uint8Array(w);
@@ -698,24 +700,8 @@ export function detectDocumentBoundsFromPixels(
       }
       const maxGapY = Math.max(4, Math.round(h * 0.08));
       const ySpan = findLongestContiguousSpan(rowActive, h, maxGapY);
-      if (ySpan && ySpan[1] - ySpan[0] + 1 >= Math.max(6, Math.round(h * 0.18))) {
-        let [sy0, sy1] = ySpan;
-        // Safety net for long creased/folded receipts: extend vertically if active paper rows exist past a fold
-        if (sy1 - sy0 + 1 < Math.round(h * 0.72)) {
-          for (let y = 0; y < sy0; y += 1) {
-            if (rowActive[y]) {
-              sy0 = y;
-              break;
-            }
-          }
-          for (let y = h - 1; y > sy1; y -= 1) {
-            if (rowActive[y]) {
-              sy1 = y;
-              break;
-            }
-          }
-        }
-        boxPx = { minX: sx0, minY: sy0, maxX: sx1, maxY: sy1 };
+      if (ySpan && ySpan[1] - ySpan[0] + 1 >= Math.max(6, Math.round(h * 0.16))) {
+        boxPx = { minX: sx0, minY: ySpan[0], maxX: sx1, maxY: ySpan[1] };
       }
     }
   }
@@ -791,9 +777,16 @@ export function detectDocumentBoundsFromPixels(
       ? 'Bon erkannt · scharf — jetzt auslösen'
       : 'Motiv erkannt · scharf — jetzt auslösen';
 
+  const boxPxW = boxPx.maxX - boxPx.minX + 1;
+  const boxPxH = boxPx.maxY - boxPx.minY + 1;
+  const isSidewaysReceipt = mode === 'receipt' && boxPxW > boxPxH * 1.35;
+
   if (sharpnessScore < MIN_RECEIPT_SHARPNESS_SCORE) {
     quality = 'blurry';
     hint = 'Ruhiger halten — Text noch unscharf';
+  } else if (isSidewaysReceipt) {
+    quality = 'clipped';
+    hint = 'Bon liegt quer — bitte drehen (hochkant) oder rechts tippen';
   } else if (clippedEdges.left || clippedEdges.right) {
     quality = 'clipped';
     hint = 'Seitlicher Rand knapp — minimal ausrichten';
