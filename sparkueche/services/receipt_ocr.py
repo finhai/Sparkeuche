@@ -91,32 +91,43 @@ _ABBREVIATION_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bKÜCHENR\.?\b", re.IGNORECASE), "Küchenrolle"),
     (re.compile(r"\bSPÜLM\.?\b", re.IGNORECASE), "Spülmittel"),
     (re.compile(r"\bGESCHIRRT\.?\b", re.IGNORECASE), "Geschirrspültabs"),
+    (re.compile(r"\bRONANASALAT\b", re.IGNORECASE), "Romanasalat"),
+    (re.compile(r"\bROMANASALAT\b", re.IGNORECASE), "Romanasalat"),
+    (re.compile(r"\bKAFFED?RINK\b", re.IGNORECASE), "Kaffeedrink"),
+    (re.compile(r"\bCAPUC\.?\b", re.IGNORECASE), "Cappuccino"),
+    (re.compile(r"\bGRIESSP\.?\s*M\.?(?=\s|$)", re.IGNORECASE), "Grießpudding mit"),
+    (re.compile(r"\bGLUEHWUERMCHEN\b", re.IGNORECASE), "Glühwürmchen"),
 )
 
 _PAYMENT_SLIP_RE = re.compile(
     r"(kunden?[-\s]*beleg|kunde[-\s]*billeg|zahlungsbeleg|ec[-\s]*cash|girocard|"
-    r"kontaktlos|autorisierung|vu[-\s]*nummer|terminal[-\s]*id|a\.?i\.?d\.?\s*:)",
+    r"kontaktlos|contactless|debit\s+mastercard|zahlung\s+erfolgt|autorisierung|vu[-\s]*n(?:umme)?r\.?|terminal[-\s]*id|a\.?i\.?d\.?\s*:)",
     re.IGNORECASE,
 )
 
 _HEADER_SKIP_RE = re.compile(
     r"^(?:kasse\b|kassierer|bediener|filiale\b|markt\s*\d|tel\.?|telefon|fax|www\.|http|"
-    r"steuernr|ust[-\s]*id|uid\b|datum\b|uhrzeit\b|bon[-\s]*nr|beleg[-\s]*nr|tse\b|"
-    r"signatur|seriennr|transaktion|vielen\s+dank|danke\s+für|öffnungszeiten|mo[-\s]*sa|"
-    r"gmbh|ohg|kg\b|ag\b|str\.|straße|platz\b|plz\b|\d{5}\s+[a-zäöüß])",
+    r"steuernr|ust[-\s]*id|uid\b|datum\b|uhrzeit\b|bon[-\s]*nr|beleg[-\s]*nr|"
+    r"trace[-\s]*nr|vu[-\s]*nr|pos[-\s]*info|as[-\s]*zeit|as[-\s]*proc|capt\.?-\s*ref|"
+    r"tse\b|signatur|seriennr|transaktion|vielen\s+dank|danke\s+für|öffnungszeiten|mo[-\s]*sa|"
+    r"gmbh|ohg|kg\b|ag\b|str\.|straße|platz\b|plz\b|eur\b|bezahlung\b|approved\b|zahlung\s+erfolgt|\d{5}\s+[a-zäöüß])",
     re.IGNORECASE,
 )
 
 _TOTAL_LINE_RE = re.compile(
-    r"\b(?:summe|gesamtbetrag|gesamt|zu\s+zahlen|endbetrag|rechnungsbetrag|total|"
+    r"\b(?:summe|su[mn]{1,2}e|gesamtbetrag|gesamt|zu\s+zahlen|endbetrag|rechnungsbetrag|total|"
     r"bar\s+eur|ec[-\s]*zahlung|kartenzahlung|betrag\s+eur)(?:eur|\b)",
     re.IGNORECASE,
 )
 
+_CORRUPTED_TOTAL_NAME_RE = re.compile(r"^(?:se|su|sum|sme|sume|eur)\s*(?:\d\s*)?(?:er|eur)?$", re.IGNORECASE)
+
 _TAX_OR_CHANGE_RE = re.compile(
     r"\b(?:zwischensumme|mwst|ust\b|steuer|netto|brutto|rückgeld|wechselgeld|"
-    r"geg\.?\s*bar|gegeben|eur\s*=\s*|punkte|payback|deutschlandcard|edeka\s*genuss|"
-    r"bonus|rabattaktion)\b",
+    r"geg\.?\s*(?:bar|mastercard|visa|karte|ec|girocard|debit|kredit|credit|maestro|apple|google|pay)|gegeben|"
+    r"mastercard|visa\b|debit\s+card|debit\s+mastercard|contactless|zahlung\s+erfolgt|approved\b|"
+    r"trace[-\s]*nr|vu[-\s]*nr|pos[-\s]*info|as[-\s]*zeit|as[-\s]*proc|capt\.?-\s*ref|b\s*=\s*\d|"
+    r"eur\s*=\s*|punkte|payback|deutschlandcard|edeka\s*genuss|bonus|rabattaktion)\b",
     re.IGNORECASE,
 )
 
@@ -345,6 +356,8 @@ _DRINKS_RE = _build_boundary_regex(
         "filterkaffee",
         "espresso",
         "cappuccino",
+        "kaffeedrink",
+        "kaffedrink",
         "tee",
         "grüntee",
         "kräutertee",
@@ -397,6 +410,9 @@ _SNACKS_RE = _build_boundary_regex(
         "keks",
         "cookies",
         "gummibärchen",
+        "fruchtgummi",
+        "glühwürmchen",
+        "gluehwuermchen",
         "haribo",
         "bonbon",
         "bonbons",
@@ -607,6 +623,15 @@ _FRESH_RE = _build_boundary_regex(
         "salatgurke",
         "salat",
         "eisbergsalat",
+        "romanasalat",
+        "ronanasalat",
+        "kopfsalat",
+        "feldsalat",
+        "römersalat",
+        "lollosalat",
+        "bataviasalat",
+        "eichblattsalat",
+        "pflücksalat",
         "paprika",
         "karotte",
         "karotten",
@@ -683,12 +708,14 @@ def expand_receipt_abbreviations(raw_name: str) -> str:
 
 def _extract_pack_amount(name: str) -> str:
     m = re.search(
-        r"\b(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l|stk\.?|st\.?|stück|er|pack|beutel|dose|glas)\b",
+        r"\b(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l|stk\.?|st\.?|stück|pack|beutel|dose|glas)\b|\b(2|3|4|5|6|8|10|12|15|16|18|20|24|30|40|50|60|100)er\b",
         name,
         re.IGNORECASE,
     )
     if not m:
         return "1 Stk."
+    if m.group(3):
+        return f"{m.group(3)}er"
     unit_raw = m.group(2).lower().rstrip(".")
     if unit_raw in ("st", "stk", "stück"):
         unit = "Stk."
@@ -894,6 +921,46 @@ def is_suspicious_receipt_price(
     return False
 
 
+_KNOWN_CHAIN_CHECK_RE = re.compile(
+    r"\b(?:edeka|rewe|aldi|lidl|penny|kaufland|netto\s*(?:marken[-\s]*discount|city|markt)|dm|rossmann|müller|mueller|hit|norma|globus|tegut|famila|denn'?s|alnatura|go[\s_-]*asia|mix[\s_-]*markt|marktkauf|e\s*[-\s]?center)\b",
+    re.IGNORECASE,
+)
+
+
+def extract_receipt_date_iso(raw_text: str) -> str | None:
+    text = raw_text or ""
+    m = re.search(r"datum\s*:?\s*(\d{1,2})\s*[./-]\s*(\d{1,2})\s*[./-]\s*(20\d{2})", text, re.IGNORECASE)
+    if not m:
+        m = re.search(r"\b(\d{1,2})\.(\d{1,2})\.(20\d{2})\b", text)
+    if not m:
+        return None
+    day, month, year = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if not (2020 <= year <= 2035 and 1 <= month <= 12 and 1 <= day <= 31):
+        return None
+    return f"{year:04d}-{month:02d}-{day:02d}"
+
+
+def _pick_clean_merchant_line(lines: list[str]) -> str:
+    for raw in lines[:6]:
+        line = re.sub(r"\s+", " ", raw).strip()
+        if not (3 <= len(line) <= 48):
+            continue
+        if re.fullmatch(r"[\d\s.,:/-]+", line):
+            continue
+        if _HEADER_SKIP_RE.search(line) or _TOTAL_LINE_RE.search(line) or _TAX_OR_CHANGE_RE.search(line) or _PAYMENT_SLIP_RE.search(line):
+            continue
+        if re.search(r"\b(?:str\.?|straße|strasse|allee|gasse|weg|platz|ring)\s*\d", line, re.IGNORECASE):
+            continue
+        if re.search(r"\b(?:uid|ust[-\s]*id|steuernr|de\d{9}|\d{5}\s+[a-zäöüß])", line, re.IGNORECASE):
+            continue
+        if re.search(r"\b\d{1,3}[.,]\d{2}\s*(?:€|eur|[ab])?\s*$", line, re.IGNORECASE):
+            continue
+        if is_likely_garbled_ocr_name(line):
+            continue
+        return line
+    return ""
+
+
 def parse_german_receipt_text(
     raw_text: str,
     *,
@@ -909,9 +976,14 @@ def parse_german_receipt_text(
 
     header_slice = " ".join(lines[:8])
     full_joined = " ".join(lines)
-    detected_store = sanitize_receipt_store(header_slice, hint_store=hint_store)
-    if not detected_store:
+    receipt_date_iso = extract_receipt_date_iso(raw_text)
+    if _KNOWN_CHAIN_CHECK_RE.search(header_slice):
+        detected_store = sanitize_receipt_store(header_slice, hint_store=hint_store)
+    elif _KNOWN_CHAIN_CHECK_RE.search(full_joined):
         detected_store = sanitize_receipt_store(full_joined, hint_store=hint_store)
+    else:
+        clean_merchant = _pick_clean_merchant_line(lines)
+        detected_store = sanitize_receipt_store(clean_merchant, hint_store=hint_store)
 
     printed_total: float | None = None
     payment_slip_signals = 0
@@ -919,9 +991,9 @@ def parse_german_receipt_text(
         if _PAYMENT_SLIP_RE.search(line):
             payment_slip_signals += 1
         if _TOTAL_LINE_RE.search(line):
-            m = re.search(r"(\d{1,4}\s*[.,]\s*\d{1,2})", line)
-            if m:
-                val = _parse_de_float(m.group(1))
+            all_matches = re.findall(r"(\d{1,4}\s*[.,]\s*\d{1,2})", line)
+            if all_matches:
+                val = _parse_de_float(all_matches[-1])
                 if val > 0 and (
                     printed_total is None
                     or re.search(r"\b(?:summe|zu\s+zahlen|gesamtbetrag)", line, re.IGNORECASE)
@@ -1008,8 +1080,14 @@ def parse_german_receipt_text(
             pending_qty = None
             continue
 
+        if _CORRUPTED_TOTAL_NAME_RE.match(raw_name.strip()):
+            if printed_total is None and price_eur > 0:
+                printed_total = price_eur
+            pending_qty = None
+            continue
+
         expanded = expand_receipt_abbreviations(raw_name)
-        if len(expanded) < 2 or re.fullmatch(r"\d+[.,]?\d*", expanded):
+        if len(expanded) < 2 or re.fullmatch(r"\d+[.,]?\d*", expanded) or _CORRUPTED_TOTAL_NAME_RE.match(expanded.strip()):
             pending_qty = None
             continue
 
@@ -1138,6 +1216,7 @@ def parse_german_receipt_text(
         "excluded_note": excluded_note,
         "confidence": confidence,
         "engine": engine,
+        **({"receipt_date_iso": receipt_date_iso} if receipt_date_iso else {}),
     }
 
 
@@ -1347,11 +1426,22 @@ def _score_tesseract_receipt_candidate(raw_text: str) -> int:
     items = parsed.get("items") or []
     score = len(items) * 100
     garbled_count = sum(1 for it in items if is_likely_garbled_ocr_name(str(it.get("name") or "")))
-    score -= garbled_count * 75
+    score -= garbled_count * 95
     if parsed.get("is_payment_slip_only"):
         score += 60
-    if parsed.get("printed_total_eur"):
+    printed = parsed.get("printed_total_eur")
+    parsed_sum = float(parsed.get("parsed_items_total_eur") or 0.0)
+    if printed and printed > 0:
         score += 35
+        diff = abs(parsed_sum - float(printed))
+        if diff <= 0.05 and len(items) >= 1:
+            score += 180
+        elif diff <= 0.50 and len(items) >= 1:
+            score += 90
+        elif diff > max(1.0, float(printed) * 0.15):
+            score -= 80
+    if parsed.get("receipt_date_iso"):
+        score += 20
     if parsed.get("confidence") == "high" and len(items) >= 4:
         score += 45
     elif parsed.get("confidence") == "medium":
@@ -1459,7 +1549,7 @@ def _run_local_tesseract_cli(prepared_images: list[bytes]) -> str:
         if not blob:
             continue
         best_out, best_score = _run_tesseract_pass(tess_bin, blob, ("deu", "eng"), ("4", "6", "3"), "", -1)
-        if best_score < 200:
+        if best_score < 380:
             for angle in (90, 270, 180):
                 rotated_blob = _rotate_image_for_ocr(blob, angle)
                 if not rotated_blob:
@@ -1467,7 +1557,7 @@ def _run_local_tesseract_cli(prepared_images: list[bytes]) -> str:
                 best_out, best_score = _run_tesseract_pass(
                     tess_bin, rotated_blob, ("deu",), ("4", "6"), best_out, best_score
                 )
-                if best_score >= 300:
+                if best_score >= 520:
                     break
         if best_score > top_score:
             top_score = best_score

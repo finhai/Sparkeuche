@@ -25,9 +25,11 @@ _GAMMA_LUT: list[int] = [
 
 _RECEIPT_NOISE_RE = re.compile(
     r"(kasse\s*\d*|kassierer(?:in)?|kassiererin\*in|bediener|terminal|kartenzahlung|girocard|maestro|"
+    r"mastercard|visa\b|debit\s+card|contactless|zahlung\s+erfolgt|approved|"
     r"ec[-\s]*beleg|kunden?[-\s]*beleg|kunde[-\s]*billeg|zahlungsbeleg|beleg[-\s]*nr|bon[-\s]*nr|"
-    r"tse[-\s]*(?:signatur|nr|transaktion)?|ust[-\s]*id|steuernr|summe\s+eur|zwischensumme|"
-    r"r[üu]ckgeld|bar\s+eur|geg\.?\s*bar|aufnahme-\d|img[_-]?\d|scan[_-]?\d|"
+    r"trace[-\s]*nr|vu[-\s]*nr|pos[-\s]*info|as[-\s]*zeit|capt\.?-\s*ref|"
+    r"tse[-\s]*(?:signatur|nr|transaktion)?|ust[-\s]*id|uid[-\s]*nr|\buid\b|steuernr|summe\s+eur|zwischensumme|"
+    r"r[üu]ckgeld|bar\s+eur|betrag\s+eur|geg\.?\s*(?:bar|mastercard|visa|karte|ec|debit)|aufnahme-\d|img[_-]?\d|scan[_-]?\d|"
     r"\.(?:jpe?g|png|webp|heic)\b)",
     re.IGNORECASE,
 )
@@ -41,7 +43,7 @@ _CANONICAL_STORES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\blidl(?:\b|markt|plus)", re.IGNORECASE), "Lidl"),
     (re.compile(r"\bpenny(?:\b|markt)", re.IGNORECASE), "Penny"),
     (re.compile(r"\bkaufland(?:\b|markt|filiale)", re.IGNORECASE), "Kaufland"),
-    (re.compile(r"netto\s*marken[-\s]*discount|netto\s*city|\bnetto(?:\b|markt)", re.IGNORECASE), "Netto Marken-Discount"),
+    (re.compile(r"netto\s*marken[-\s]*discount|netto\s*city|\bnetto\s+markt\b|\bnetto\s*-\s*markt\b|(?<!steuer\s)(?<!mwst\s)\bnetto(?!\s*(?:steuer|brutto|mwst|ust|eur|betrag|summe|gesamt|\d+[.,]\d{2}))(?:\b|markt)", re.IGNORECASE), "Netto Marken-Discount"),
     (re.compile(r"\bdm\b[-\s]*(?:drogerie|markt)?", re.IGNORECASE), "dm"),
     (re.compile(r"\brossmann(?:\b|markt)", re.IGNORECASE), "Rossmann"),
     (re.compile(r"\bmüller(?:\b|markt)|\bmueller(?:\b|markt)", re.IGNORECASE), "Müller"),

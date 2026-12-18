@@ -22,6 +22,7 @@ import {
   formatWorkerErrorMessage,
   isOcrPayloadWithinLimit,
   mergeMultiPhotoOcrTexts,
+  needsReceiptOcrRetry,
   parseTesseractTsvWordBoxes,
   pickBetterReceiptOcrCandidate,
   resetServerOcrCacheForTests,
@@ -596,6 +597,118 @@ test('detectDocumentBoundsFromPixels detects receipt paper bounds, flags too_far
   assert.equal(darkDet.found, false);
   assert.equal(darkDet.quality, 'low_contrast');
 });
+
+test('parseGermanReceiptText accurately parses the Shkelqim Lumi oHG receipt upright with exact sum, date, categories, and multiplier', () => {
+  const uprightText = `
+    Shkelqim Lumi oHG
+    Carl-Wery-Str. 35
+    5 9 8 6
+    UID Nr.: DE355994459
+    EUR
+    ROMANASALAT BIO        1,49 B
+    KAFFEDRINK CAPUC       0,75 B
+    GRIESSP.M. ZIMT        0,98 B
+    2 Stk x 0,49
+    WEIZENMEHL T550        1,19 B
+    GLUEHWUERMCHEN         1,09 B
+    SUMME            EUR   5,50
+    Geg. Mastercard  EUR   5,50
+    * * Kundenbeleg * *
+    Datum:       17.12.2026
+    Uhrzeit:     14:14:17 Uhr
+    Beleg-Nr.    1664
+    Trace-Nr.    178486
+    Bezahlung
+    Contactless
+    DEBIT MASTERCARD
+    Zahlung erfolgt
+    Approved
+    Betrag EUR             5,50
+    Steuer %  Netto  Steuer  Brutto
+    B= 7,0%   5,14   0,36    5,50
+    Gesamtbetrag 5,14 0,36   5,50
+  `;
+
+  const parsed = parseGermanReceiptText(uprightText, { engine: 'ocr_deterministic' });
+  assert.equal(parsed.store, 'Shkelqim Lumi oHG');
+  assert.equal(parsed.receiptDateIso, '2026-12-17');
+  assert.equal(parsed.printedTotalEur, 5.5);
+  assert.equal(parsed.parsedItemsTotalEur, 5.5);
+  assert.equal(parsed.items.length, 5);
+  assert.equal(parsed.confidence, 'high');
+  assert.equal(isReceiptParseComplete(parsed, uprightText), true);
+  assert.equal(needsReceiptOcrRetry(parsed, uprightText), false);
+
+  const salad = parsed.items.find((i) => i.name.includes('Romanasalat'));
+  assert.ok(salad, 'Expected Romanasalat Bio');
+  assert.equal(salad.category, 'Frisch & Gemüse');
+  assert.equal(salad.priceEur, 1.49);
+
+  const coffee = parsed.items.find((i) => i.name.includes('Kaffeedrink'));
+  assert.ok(coffee, 'Expected Kaffeedrink Cappuccino');
+  assert.equal(coffee.category, 'Getränke');
+  assert.equal(coffee.priceEur, 0.75);
+
+  const griess = parsed.items.find((i) => i.name.includes('Grießpudding'));
+  assert.ok(griess, 'Expected Grießpudding mit Zimt');
+  assert.equal(griess.quantity, 2);
+  assert.equal(griess.priceEur, 0.98);
+
+  const flour = parsed.items.find((i) => i.name.includes('WEIZENMEHL'));
+  assert.ok(flour, 'Expected WEIZENMEHL T550');
+  assert.equal(flour.category, 'Trocken & Konserven');
+  assert.equal(flour.priceEur, 1.19);
+
+  const worms = parsed.items.find((i) => i.name.includes('Glühwürmchen'));
+  assert.ok(worms, 'Expected Glühwürmchen');
+  assert.equal(worms.category, 'Snacks & Süßes');
+  assert.equal(worms.priceEur, 1.09);
+});
+
+test('sideways garbled OCR ("SE 7 ER 5,50") drops corrupted total item, triggers rotation retry, and loses to upright candidate', () => {
+  const sidewaysGarbled = `
+    hkelaim Lumi oHG
+    Car)-Hery-Str. 35
+    UID N
+    GRIESSP. M. Zimt       0,98
+    RONANASALAT BIO        1,49
+    SE 7 ER                5,50
+  `;
+  const parsedSideways = parseGermanReceiptText(sidewaysGarbled, { engine: 'ocr_deterministic' });
+  assert.ok(
+    !parsedSideways.items.some((it) => /\bSE\b.*ER/i.test(it.name)),
+    'Expected corrupted "SE 7 ER" total line to be excluded from items'
+  );
+  assert.equal(parsedSideways.printedTotalEur, 5.5);
+  assert.equal(parsedSideways.parsedItemsTotalEur, 2.47);
+  assert.equal(isReceiptParseComplete(parsedSideways, sidewaysGarbled), false);
+  assert.equal(needsReceiptOcrRetry(parsedSideways, sidewaysGarbled), true);
+  assert.ok(!parsedSideways.store.includes('UID'), 'Store label must not merge UID header');
+  assert.ok(!parsedSideways.store.includes('Car)'), 'Store label must not merge mangled street line');
+
+  const uprightClean = parseGermanReceiptText(`
+    Shkelqim Lumi oHG
+    ROMANASALAT BIO        1,49 B
+    KAFFEDRINK CAPUC       0,75 B
+    GRIESSP.M. ZIMT        0,98 B
+    2 Stk x 0,49
+    WEIZENMEHL T550        1,19 B
+    GLUEHWUERMCHEN         1,09 B
+    SUMME EUR              5,50
+    Datum: 17.12.2026
+  `);
+  const best = pickBetterReceiptOcrCandidate([
+    { parsed: parsedSideways, rawText: sidewaysGarbled },
+    { parsed: uprightClean, rawText: 'upright' },
+  ]);
+  assert.equal(best.parsed.items.length, 5);
+  assert.equal(best.parsed.parsedItemsTotalEur, 5.5);
+  assert.ok(
+    scoreParsedReceiptQuality(uprightClean, 'upright') >
+      scoreParsedReceiptQuality(parsedSideways, sidewaysGarbled)
+  );
+});
+
 
 
 

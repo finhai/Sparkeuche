@@ -3769,7 +3769,7 @@ export function getStoreEmptyBadgeMeta(
 }
 
 const RECEIPT_NOISE_RE =
-  /(kasse\s*\d*|kassierer(?:in)?|kassiererin\*in|bediener|terminal|kartenzahlung|girocard|maestro|ec[-\s]*beleg|kunden?[-\s]*beleg|kunde[-\s]*billeg|zahlungsbeleg|beleg[-\s]*nr|bon[-\s]*nr|tse[-\s]*(?:signatur|nr|transaktion)?|ust[-\s]*id|steuernr|summe\s+eur|zwischensumme|rückgeld|bar\s+eur|geg\.?\s*bar|aufnahme-\d|img[_-]?\d|scan[_-]?\d|\.(?:jpe?g|png|webp|heic)\b)/i;
+  /(kasse\s*\d*|kassierer(?:in)?|kassiererin\*in|bediener|terminal|kartenzahlung|girocard|maestro|mastercard|visa\b|debit\s+card|contactless|zahlung\s+erfolgt|approved|ec[-\s]*beleg|kunden?[-\s]*beleg|kunde[-\s]*billeg|zahlungsbeleg|beleg[-\s]*nr|bon[-\s]*nr|trace[-\s]*nr|vu[-\s]*nr|pos[-\s]*info|as[-\s]*zeit|capt\.?-\s*ref|tse[-\s]*(?:signatur|nr|transaktion)?|ust[-\s]*id|uid[-\s]*nr|\buid\b|steuernr|summe\s+eur|zwischensumme|rückgeld|bar\s+eur|betrag\s+eur|geg\.?\s*(?:bar|mastercard|visa|karte|ec|debit)|aufnahme-\d|img[_-]?\d|scan[_-]?\d|\.(?:jpe?g|png|webp|heic)\b)/i;
 
 const CANONICAL_RECEIPT_STORES: Array<[RegExp, string]> = [
   [/\bedeka(?:\b|markt|center)|e\s*[-\s]?center|marktkauf/i, 'Edeka'],
@@ -3782,7 +3782,7 @@ const CANONICAL_RECEIPT_STORES: Array<[RegExp, string]> = [
   [/\bkaufland(?:\b|markt|filiale)/i, 'Kaufland'],
   [/netto\s*marken[-\s]*discount/i, 'Netto Marken-Discount'],
   [/netto\s*city/i, 'Netto Marken-Discount'],
-  [/\bnetto(?:\b|markt)/i, 'Netto Marken-Discount'],
+  [/\bnetto\s+markt\b|\bnetto\s*-\s*markt\b|(?<!steuer\s*%?\s*)(?<!mwst\s+)\bnetto(?=\s+(?!steuer|brutto|mwst|ust|eur|betrag|summe|gesamt|\d+[.,]\d{2})\S|\s*$)(?!\s*(?:steuer|brutto|mwst|ust))/i, 'Netto Marken-Discount'],
   [/\bdm\b[-\s]*(?:drogerie|markt)?/i, 'dm'],
   [/\brossmann(?:\b|markt)/i, 'Rossmann'],
   [/\bmüller(?:\b|markt)|\bmueller(?:\b|markt)/i, 'Müller'],

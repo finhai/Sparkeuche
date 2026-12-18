@@ -371,9 +371,23 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
         draftEntry.cookingTotalEur + draftEntry.snacksTotalEur + draftEntry.otherFoodTotalEur > 0;
       if (hasReadable) {
         const staged = await stageStructuredDesktop(draftEntry, 'Kassenbon (Browser-OCR)');
-        setFeedback(
-          `Kassenbon (${staged.sourceLabel}): ${staged.items.length} Artikel lokal ausgelesen — unten in der Inbox prüfen.`
-        );
+        const sumDiff =
+          ocrOut.parsed.printedTotalEur !== null && ocrOut.parsed.printedTotalEur > 0
+            ? Math.abs(ocrOut.parsed.parsedItemsTotalEur - ocrOut.parsed.printedTotalEur)
+            : 0;
+        const hasTotalMismatch = sumDiff > 0.05;
+        if (ocrOut.parsed.confidence === 'low' || hasTotalMismatch) {
+          const expectedNote = hasTotalMismatch
+            ? ` (erkannte Positionen ${ocrOut.parsed.parsedItemsTotalEur.toFixed(2).replace('.', ',')} € ≠ Bon-Summe ${ocrOut.parsed.printedTotalEur!.toFixed(2).replace('.', ',')} €)`
+            : '';
+          setFeedback(
+            `Kassenbon (${staged.sourceLabel}): ${staged.items.length} Artikel lokal ausgelesen — unsichere Erkennung${expectedNote}. Bitte Positionen prüfen, Foto drehen oder PDF-eBon nutzen.`
+          );
+        } else {
+          setFeedback(
+            `Kassenbon (${staged.sourceLabel}): ${staged.items.length} Artikel lokal ausgelesen — unten in der Inbox prüfen.`
+          );
+        }
       } else if (onUploadScanFiles) {
         try {
           const handled = await tryDesktopServerFallback(

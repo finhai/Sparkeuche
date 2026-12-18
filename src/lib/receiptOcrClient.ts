@@ -2,6 +2,7 @@ import { isServerMode } from './api';
 import {
   normalizeAndRotateImageFile,
   RECEIPT_MAX_SIDE,
+  rotateImageFileClockwise,
   splitTallReceiptFileForBrowserOcr,
 } from './imageOrientation';
 import {
@@ -11,6 +12,7 @@ import {
 } from './pdfReceipt';
 import {
   isLikelyGarbledOcrName,
+  isReceiptParseComplete,
   parseGermanReceiptText,
   reconstructLinesFromWordBoxes,
   type OcrWordBox,
@@ -240,18 +242,54 @@ export async function prepareClientUploadImages(
 export function scoreParsedReceiptQuality(parsed: ParsedReceiptResult, rawText = ''): number {
   let score = parsed.items.length * 100;
   const garbledCount = parsed.items.filter((it) => isLikelyGarbledOcrName(it.name)).length;
-  score -= garbledCount * 75;
+  score -= garbledCount * 95;
   if (parsed.isPaymentSlipOnly) score += 60;
-  if (parsed.printedTotalEur !== null && parsed.printedTotalEur > 0) score += 35;
+  if (parsed.printedTotalEur !== null && parsed.printedTotalEur > 0) {
+    score += 35;
+    const diff = Math.abs(parsed.parsedItemsTotalEur - parsed.printedTotalEur);
+    if (diff <= 0.05 && parsed.items.length >= 1) {
+      score += 180;
+    } else if (diff <= 0.5 && parsed.items.length >= 1) {
+      score += 90;
+    } else if (diff > Math.max(1.0, parsed.printedTotalEur * 0.15)) {
+      score -= 80;
+    }
+  }
+  if (parsed.receiptDateIso) score += 20;
   if (parsed.confidence === 'high') score += 45;
   else if (parsed.confidence === 'medium') score += 20;
   score += Math.min(20, Math.floor((rawText || '').trim().length / 20));
   return score;
 }
 
-export function pickBetterReceiptOcrCandidate(
-  candidates: Array<{ parsed: ParsedReceiptResult; rawText: string }>
-): { parsed: ParsedReceiptResult; rawText: string } {
+export function needsReceiptOcrRetry(parsed: ParsedReceiptResult, rawText = ''): boolean {
+  if (parsed.isPaymentSlipOnly) return false;
+  if (!isReceiptParseComplete(parsed, rawText)) return true;
+  if (parsed.items.length < 3 && parsed.printedTotalEur === null) return true;
+  if (
+    parsed.printedTotalEur !== null &&
+    parsed.printedTotalEur > 0 &&
+    Math.abs(parsed.parsedItemsTotalEur - parsed.printedTotalEur) > 0.05
+  ) {
+    return true;
+  }
+  if (parsed.items.some((it) => isLikelyGarbledOcrName(it.name))) return true;
+  return false;
+}
+
+function isStrongReconciledReceipt(parsed: ParsedReceiptResult): boolean {
+  if (parsed.isPaymentSlipOnly) return true;
+  if (parsed.items.length < 2 || parsed.printedTotalEur === null || parsed.printedTotalEur <= 0) {
+    return false;
+  }
+  const diff = Math.abs(parsed.parsedItemsTotalEur - parsed.printedTotalEur);
+  const garbled = parsed.items.filter((it) => isLikelyGarbledOcrName(it.name)).length;
+  return diff <= 0.05 && garbled === 0;
+}
+
+export function pickBetterReceiptOcrCandidate<
+  T extends { parsed: ParsedReceiptResult; rawText: string }
+>(candidates: T[]): T {
   let best = candidates[0];
   let bestScore = scoreParsedReceiptQuality(best.parsed, best.rawText);
   for (let i = 1; i < candidates.length; i += 1) {
@@ -390,8 +428,7 @@ async function recognizeSinglePass(
   ];
 
   if (
-    primaryParsed.items.length < 2 &&
-    !primaryParsed.isPaymentSlipOnly &&
+    needsReceiptOcrRetry(primaryParsed, primaryText) &&
     extraPsmsOnLowItems.length > 0 &&
     bounded.length > 0
   ) {
@@ -417,7 +454,7 @@ async function recognizeSinglePass(
         engine: 'ocr_deterministic',
       });
       candidates.push({ parsed: altParsed, rawText: altText });
-      if (altParsed.items.length >= 2 && altParsed.confidence === 'high') {
+      if (isStrongReconciledReceipt(altParsed)) {
         break;
       }
     }
@@ -433,7 +470,7 @@ async function runTesseractOnPreparedFiles(
     rawFallbackFiles?: File[];
     onProgress?: (p: ReceiptOcrProgress) => void;
   }
-): Promise<{ parsed: ParsedReceiptResult; rawText: string }> {
+): Promise<{ parsed: ParsedReceiptResult; rawText: string; winningFile?: File }> {
   opts?.onProgress?.({
     stage: 'ocr',
     progressPct: 30,
@@ -441,7 +478,8 @@ async function runTesseractOnPreparedFiles(
   });
 
   let worker: Awaited<ReturnType<typeof import('tesseract.js')['createWorker']>> | null = null;
-  const bounded = await expandTallReceiptFilesForBrowser(preparedFiles.slice(0, MAX_OCR_API_IMAGES));
+  const sourceUnsplit = preparedFiles.slice(0, MAX_OCR_API_IMAGES);
+  const bounded = await expandTallReceiptFilesForBrowser(sourceUnsplit);
 
   try {
     const { PSM } = await import('tesseract.js');
@@ -456,6 +494,7 @@ async function runTesseractOnPreparedFiles(
       },
     });
 
+    const candidates: Array<{ parsed: ParsedReceiptResult; rawText: string; winningFile?: File }> = [];
     const enhancedResult = await recognizeSinglePass(
       worker,
       bounded,
@@ -463,17 +502,19 @@ async function runTesseractOnPreparedFiles(
       opts?.hintStore,
       [PSM.SINGLE_COLUMN, PSM.AUTO]
     );
+    candidates.push({ ...enhancedResult, winningFile: sourceUnsplit[0] });
 
+    let bestSoFar = pickBetterReceiptOcrCandidate(candidates);
     const rawCandidatesRaw = (opts?.rawFallbackFiles ?? []).slice(0, MAX_OCR_API_IMAGES);
     if (
-      enhancedResult.parsed.items.length < 2 &&
-      !enhancedResult.parsed.isPaymentSlipOnly &&
+      needsReceiptOcrRetry(bestSoFar.parsed, bestSoFar.rawText) &&
+      !bestSoFar.parsed.isPaymentSlipOnly &&
       rawCandidatesRaw.length > 0
     ) {
       const rawCandidates = await expandTallReceiptFilesForBrowser(rawCandidatesRaw);
       opts?.onProgress?.({
         stage: 'ocr',
-        progressPct: 84,
+        progressPct: 72,
         message: 'Prüfe Originalaufnahme ohne Kontrastfilter …',
       });
       const rawPass = await recognizeSinglePass(
@@ -483,13 +524,53 @@ async function runTesseractOnPreparedFiles(
         opts?.hintStore,
         [PSM.SINGLE_BLOCK]
       );
-      const best = pickBetterReceiptOcrCandidate([enhancedResult, rawPass]);
-      opts?.onProgress?.({
-        stage: 'parsing',
-        progressPct: 95,
-        message: 'Werte Positionen, Mengen & Summe aus …',
-      });
-      return best;
+      candidates.push({ ...rawPass, winningFile: rawCandidatesRaw[0] });
+      bestSoFar = pickBetterReceiptOcrCandidate(candidates);
+    }
+
+    // Automatic orientation recovery for sideways (90°/270°) or upside-down (180°) receipt photos.
+    // Even portrait 1200x1600 photos can contain sideways text when taken flat on a desk without EXIF rotation.
+    if (
+      typeof document !== 'undefined' &&
+      needsReceiptOcrRetry(bestSoFar.parsed, bestSoFar.rawText) &&
+      !bestSoFar.parsed.isPaymentSlipOnly &&
+      !isStrongReconciledReceipt(bestSoFar.parsed) &&
+      sourceUnsplit.length > 0
+    ) {
+      const rotationAngles: QuarterTurn[] = [90, 270, 180];
+      for (let rIdx = 0; rIdx < rotationAngles.length; rIdx += 1) {
+        const angle = rotationAngles[rIdx];
+        opts?.onProgress?.({
+          stage: 'ocr',
+          progressPct: Math.min(92, 76 + rIdx * 5),
+          message: `Prüfe Bon-Ausrichtung (${angle}° gedreht) …`,
+        });
+        const rotatedBatch: File[] = [];
+        const createdPreviewUrls: string[] = [];
+        for (const baseFile of sourceUnsplit) {
+          const rot = await rotateImageFileClockwise(baseFile, angle, RECEIPT_MAX_SIDE, 0.9);
+          rotatedBatch.push(rot.file);
+          createdPreviewUrls.push(rot.previewUrl);
+        }
+        try {
+          const rotResult = await recognizeSinglePass(
+            worker,
+            rotatedBatch,
+            PSM.SINGLE_BLOCK,
+            opts?.hintStore,
+            [PSM.AUTO]
+          );
+          candidates.push({ ...rotResult, winningFile: rotatedBatch[0] });
+          bestSoFar = pickBetterReceiptOcrCandidate(candidates);
+          if (isStrongReconciledReceipt(bestSoFar.parsed)) {
+            break;
+          }
+        } finally {
+          for (const url of createdPreviewUrls) {
+            URL.revokeObjectURL(url);
+          }
+        }
+      }
     }
 
     opts?.onProgress?.({
@@ -497,7 +578,7 @@ async function runTesseractOnPreparedFiles(
       progressPct: 95,
       message: 'Werte Positionen, Mengen & Summe aus …',
     });
-    return enhancedResult;
+    return bestSoFar;
   } catch (err) {
     const detail = err instanceof Error ? err.message : '';
     throw new Error(
@@ -682,16 +763,24 @@ export async function recognizeReceiptSmart(
     }
   }
 
-  const { parsed, rawText } = await runTesseractOnPreparedFiles(enhancedFiles, {
+  const { parsed, rawText, winningFile } = await runTesseractOnPreparedFiles(enhancedFiles, {
     hintStore: opts?.hintStore,
     rawFallbackFiles,
     onProgress: opts?.onProgress,
   });
+  let finalPreviewDataUrl = previewDataUrl;
+  if (winningFile && winningFile !== enhancedFiles[0]) {
+    try {
+      finalPreviewDataUrl = await fileToDataUrl(winningFile);
+    } catch {
+      // Keep original previewDataUrl
+    }
+  }
   return {
     parsed,
     rawText,
     detectedBluePaper,
-    previewDataUrl,
+    previewDataUrl: finalPreviewDataUrl,
   };
 }
 

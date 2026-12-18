@@ -23,6 +23,8 @@ export interface ParsedReceiptResult {
   confidence: 'high' | 'medium' | 'low';
   engine: 'deterministic_text' | 'ocr_deterministic' | 'external_ocr_api';
   rawLineCount: number;
+  /** Auf dem Bon abgedrucktes Kaufdatum im ISO-Format (YYYY-MM-DD), falls lesbar. */
+  receiptDateIso?: string;
 }
 
 const ABBREVIATION_RULES: Array<[RegExp, string]> = [
@@ -85,19 +87,28 @@ const ABBREVIATION_RULES: Array<[RegExp, string]> = [
   [/\bKÜCHENR\.?\b/gi, 'Küchenrolle'],
   [/\bSPÜLM\.?\b/gi, 'Spülmittel'],
   [/\bGESCHIRRT\.?\b/gi, 'Geschirrspültabs'],
+  [/\bRONANASALAT\b/gi, 'Romanasalat'],
+  [/\bROMANASALAT\b/gi, 'Romanasalat'],
+  [/\bKAFFED?RINK\b/gi, 'Kaffeedrink'],
+  [/\bCAPUC\.?\b/gi, 'Cappuccino'],
+  [/\bGRIESSP\.?\s*M\.?(?=\s|$)/gi, 'Grießpudding mit'],
+  [/\bGLUEHWUERMCHEN\b/gi, 'Glühwürmchen'],
 ];
 
 const PAYMENT_SLIP_MARKER_RE =
-  /(kunden?[-\s]*beleg|kunde[-\s]*billeg|zahlungsbeleg|ec[-\s]*cash|girocard|kontaktlos|autorisierung|vu[-\s]*nummer|terminal[-\s]*id|a\.?i\.?d\.?\s*:)/i;
+  /(kunden?[-\s]*beleg|kunde[-\s]*billeg|zahlungsbeleg|ec[-\s]*cash|girocard|kontaktlos|contactless|debit\s+mastercard|zahlung\s+erfolgt|autorisierung|vu[-\s]*n(?:umme)?r\.?|terminal[-\s]*id|a\.?i\.?d\.?\s*:)/i;
 
 const HEADER_SKIP_RE =
-  /^(?:kasse\b|kassierer|bediener|filiale\b|markt\s*\d|tel\.?|telefon|fax|www\.|http|steuernr|ust[-\s]*id|uid\b|datum\b|uhrzeit\b|bon[-\s]*nr|beleg[-\s]*nr|tse\b|signatur|seriennr|transaktion|vielen\s+dank|danke\s+für|öffnungszeiten|mo[-\s]*sa|gmbh|ohg|kg\b|ag\b|str\.|straße|platz\b|plz\b|\d{5}\s+[a-zäöüß])/i;
+  /^(?:kasse\b|kassierer|bediener|filiale\b|markt\s*\d|tel\.?|telefon|fax|www\.|http|steuernr|ust[-\s]*id|uid\b|datum\b|uhrzeit\b|bon[-\s]*nr|beleg[-\s]*nr|trace[-\s]*nr|vu[-\s]*nr|pos[-\s]*info|as[-\s]*zeit|as[-\s]*proc|capt\.?-\s*ref|tse\b|signatur|seriennr|transaktion|vielen\s+dank|danke\s+für|öffnungszeiten|mo[-\s]*sa|gmbh|ohg|kg\b|ag\b|str\.|straße|platz\b|plz\b|eur\b|bezahlung\b|approved\b|zahlung\s+erfolgt|\d{5}\s+[a-zäöüß])/i;
 
 const TOTAL_LINE_RE =
-  /\b(?:summe|gesamtbetrag|gesamt|zu\s+zahlen|endbetrag|rechnungsbetrag|total|bar\s+eur|ec[-\s]*zahlung|kartenzahlung|betrag\s+eur)(?:eur|\b)/i;
+  /\b(?:summe|su[mn]{1,2}e|gesamtbetrag|gesamt|zu\s+zahlen|endbetrag|rechnungsbetrag|total|bar\s+eur|ec[-\s]*zahlung|kartenzahlung|betrag\s+eur)(?:eur|\b)/i;
+
+// Corrupted OCR renderings of "SUMME EUR" (e.g. sideways "SE 7 ER 5,50")
+const CORRUPTED_TOTAL_NAME_RE = /^(?:se|su|sum|sme|sume|eur)\s*(?:\d\s*)?(?:er|eur)?$/i;
 
 const TAX_OR_CHANGE_RE =
-  /\b(?:zwischensumme|mwst|ust\b|steuer|netto|brutto|rückgeld|wechselgeld|geg\.?\s*bar|gegeben|eur\s*=\s*|punkte|payback|deutschlandcard|edeka\s*genuss|bonus|rabattaktion)\b/i;
+  /\b(?:zwischensumme|mwst|ust\b|steuer|netto|brutto|rückgeld|wechselgeld|geg\.?\s*(?:bar|mastercard|visa|karte|ec|girocard|debit|kredit|credit|maestro|apple|google|pay)|gegeben|mastercard|visa\b|debit\s+card|debit\s+mastercard|contactless|zahlung\s+erfolgt|approved\b|trace[-\s]*nr|vu[-\s]*nr|pos[-\s]*info|as[-\s]*zeit|as[-\s]*proc|capt\.?-\s*ref|b\s*=\s*\d|eur\s*=\s*|punkte|payback|deutschlandcard|edeka\s*genuss|bonus|rabattaktion)\b/i;
 
 const EXCLUDED_DEPOSIT_OR_FEE_RE =
   /\b(?:pfand|leergut|einwegpfand|mehrwegpfand|pfandrückgabe|pfandbon|tragetasche|papiertüte|papiertasche|einkaufstasche|beutel|kühlbox|rabatt|sofortrabatt|coupon|gutschein|preisnachlass|storno|preiskorrektur|mitarbeiter[-\s]*rabatt)\b/i;
@@ -244,9 +255,16 @@ export function expandReceiptAbbreviations(rawName: string): string {
 }
 
 function extractPackAndAmount(name: string): { cleanName: string; amount: string } {
-  const match = name.match(/\b(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l|stk\.?|st\.?|stück|er|pack|beutel|dose|glas)\b/i);
+  // Match explicit mass/volume/pack units first; require "er" to be directly attached or a standard pack count
+  // so corrupted OCR currency tokens like "SE 7 ER" (from "EUR") are never mistaken for "7 er".
+  const match = name.match(
+    /\b(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l|stk\.?|st\.?|stück|pack|beutel|dose|glas)\b|\b(2|3|4|5|6|8|10|12|15|16|18|20|24|30|40|50|60|100)er\b/i
+  );
   if (!match) {
     return { cleanName: name, amount: '1 Stk.' };
+  }
+  if (match[3]) {
+    return { cleanName: name, amount: `${match[3]}er` };
   }
   const unitRaw = match[2].toLowerCase().replace('.', '');
   const unit =
@@ -464,6 +482,37 @@ export function isSuspiciousReceiptPrice(
   return false;
 }
 
+export function extractReceiptDateIso(rawText: string): string | undefined {
+  const text = rawText || '';
+  const matchWithLabel = text.match(/datum\s*:?\s*(\d{1,2})\s*[./-]\s*(\d{1,2})\s*[./-]\s*(20\d{2})/i);
+  const matchAny = matchWithLabel || text.match(/\b(\d{1,2})\.(\d{1,2})\.(20\d{2})\b/);
+  if (!matchAny) return undefined;
+  const day = Number.parseInt(matchAny[1], 10);
+  const month = Number.parseInt(matchAny[2], 10);
+  const year = Number.parseInt(matchAny[3], 10);
+  if (year < 2020 || year > 2035 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return undefined;
+  }
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function pickCleanMerchantHeaderLine(lines: string[]): string {
+  for (const raw of lines.slice(0, 6)) {
+    const line = raw.replace(/\s+/g, ' ').trim();
+    if (line.length < 3 || line.length > 48) continue;
+    if (/^[\d\s.,:/-]+$/.test(line)) continue;
+    if (HEADER_SKIP_RE.test(line) || TOTAL_LINE_RE.test(line) || TAX_OR_CHANGE_RE.test(line) || PAYMENT_SLIP_MARKER_RE.test(line)) {
+      continue;
+    }
+    if (/\b(?:str\.?|straße|strasse|allee|gasse|weg|platz|ring)\s*\d/i.test(line)) continue;
+    if (/\b(?:uid|ust[-\s]*id|steuernr|de\d{9}|\d{5}\s+[a-zäöüß])/i.test(line)) continue;
+    if (/\b\d{1,3}[.,]\d{2}\s*(?:€|eur|[ab])?\s*$/i.test(line)) continue;
+    if (isLikelyGarbledOcrName(line)) continue;
+    return line;
+  }
+  return '';
+}
+
 /**
  * Deterministic German supermarket receipt & eBon parser (0% LLM).
  * Handles paper OCR output (including Edeka/Netto Blue4est thermal lines)
@@ -483,12 +532,27 @@ export function parseGermanReceiptText(
     .filter(Boolean);
 
   const engine = opts?.engine ?? 'deterministic_text';
-  const headerSlice = rawLines.slice(0, 8).join(' ');
   const fullJoined = rawLines.join(' ');
+  const receiptDateIso = extractReceiptDateIso(rawText);
 
-  let detectedStore = sanitizeReceiptStoreLabel(headerSlice, opts?.hintStore || '', []);
-  if (detectedStore === 'Unbekannter Markt') {
-    detectedStore = sanitizeReceiptStoreLabel(fullJoined, opts?.hintStore || '', []);
+  // Only match known supermarket chains against multi-line slices; for independent/franchise
+  // receipts (e.g. "Shkelqim Lumi oHG"), pick ONE clean merchant header line instead of merging 8 lines.
+  const knownStoreFromHeader = sanitizeReceiptStoreLabel(
+    rawLines.slice(0, 6).join(' '),
+    '',
+    []
+  );
+  let detectedStore = 'Unbekannter Markt';
+  const headerSliceKnownCheck = /\b(?:edeka|rewe|aldi|lidl|penny|kaufland|netto\s*(?:marken[-\s]*discount|city|markt)|dm|rossmann|müller|mueller|hit|norma|globus|tegut|famila|denn'?s|alnatura|go[\s_-]*asia|mix[\s_-]*markt|marktkauf|e\s*[-\s]?center)\b/i;
+  if (headerSliceKnownCheck.test(rawLines.slice(0, 8).join(' '))) {
+    detectedStore = knownStoreFromHeader;
+  } else if (headerSliceKnownCheck.test(fullJoined)) {
+    detectedStore = sanitizeReceiptStoreLabel(fullJoined, '', []);
+  } else {
+    const cleanMerchant = pickCleanMerchantHeaderLine(rawLines);
+    detectedStore = cleanMerchant
+      ? sanitizeReceiptStoreLabel(cleanMerchant, opts?.hintStore || '', [])
+      : sanitizeReceiptStoreLabel('', opts?.hintStore || '', []);
   }
 
   let printedTotalEur: number | null = null;
@@ -498,7 +562,10 @@ export function parseGermanReceiptText(
       paymentSlipSignalCount += 1;
     }
     if (TOTAL_LINE_RE.test(line)) {
-      const m = line.match(/(\d{1,4}\s*[.,]\s*\d{1,2})/);
+      // Pick the LAST decimal amount on the line so tax-table rows like "Gesamtbetrag 5,14 0,36 5,50"
+      // always extract Brutto (5,50) instead of Netto (5,14).
+      const allMatches = Array.from(line.matchAll(/(\d{1,4}\s*[.,]\s*\d{1,2})/g));
+      const m = allMatches.length > 0 ? allMatches[allMatches.length - 1] : null;
       if (m) {
         const val = parseGermanNumber(m[1].replace(/\s+/g, ''));
         if (val > 0 && (printedTotalEur === null || /\b(?:summe|zu\s+zahlen|gesamtbetrag)/i.test(line))) {
@@ -587,8 +654,16 @@ export function parseGermanReceiptText(
       continue;
     }
 
+    if (CORRUPTED_TOTAL_NAME_RE.test(rawName.trim())) {
+      if (printedTotalEur === null && priceEur > 0) {
+        printedTotalEur = priceEur;
+      }
+      pendingQty = null;
+      continue;
+    }
+
     const expanded = expandReceiptAbbreviations(rawName);
-    if (expanded.length < 2 || /^\d+[.,]?\d*$/.test(expanded)) {
+    if (expanded.length < 2 || /^\d+[.,]?\d*$/.test(expanded) || CORRUPTED_TOTAL_NAME_RE.test(expanded.trim())) {
       pendingQty = null;
       continue;
     }
@@ -715,6 +790,7 @@ export function parseGermanReceiptText(
     confidence,
     engine,
     rawLineCount: rawLines.length,
+    ...(receiptDateIso ? { receiptDateIso } : {}),
   };
 }
 
@@ -748,6 +824,14 @@ export function isReceiptParseComplete(parsed: ParsedReceiptResult, rawText = ''
   ) {
     return false;
   }
+  if (
+    parsed.printedTotalEur !== null &&
+    parsed.printedTotalEur > 0 &&
+    Math.abs(parsed.parsedItemsTotalEur - parsed.printedTotalEur) >
+      Math.max(0.5, parsed.printedTotalEur * 0.1)
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -760,7 +844,7 @@ export function buildStagedEntryFromParsedReceipt(
     id: `scan-ocr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     scanType: 'receipt',
     sourceLabel: parsed.store || 'Unbekannter Markt',
-    createdAt: todayIso,
+    createdAt: parsed.receiptDateIso || todayIso,
     items: parsed.items,
     offers: [],
     cookingTotalEur: parsed.cookingTotalEur,

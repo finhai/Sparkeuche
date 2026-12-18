@@ -1422,6 +1422,78 @@ export async function normalizeAndRotateImageFile(
   }
 }
 
+/**
+ * Rotates an already-prepared receipt image by a quarter-turn clockwise WITHOUT
+ * re-running destructive paper cropping or contrast enhancement, so automatic
+ * orientation recovery preserves every line of sideways thermal receipts.
+ */
+export async function rotateImageFileClockwise(
+  file: File,
+  rotation: QuarterTurn,
+  maxSide = RECEIPT_MAX_SIDE,
+  quality = 0.89
+): Promise<{ file: File; previewUrl: string; width: number; height: number }> {
+  const deg = normalizeQuarterTurn(rotation);
+  if (deg === 0) {
+    return { file, previewUrl: URL.createObjectURL(file), width: 0, height: 0 };
+  }
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      const canvas = drawRotatedToCanvas(
+        bitmap,
+        bitmap.width,
+        bitmap.height,
+        deg,
+        maxSide,
+        RECEIPT_TALL_MAX_PIXELS,
+        false
+      );
+      bitmap.close();
+      try {
+        const blob = await canvasToJpegBlob(canvas, quality);
+        return {
+          file: new File([blob], toJpegFileName(file.name), { type: 'image/jpeg' }),
+          previewUrl: URL.createObjectURL(blob),
+          width: canvas.width,
+          height: canvas.height,
+        };
+      } finally {
+        releaseCanvas(canvas);
+      }
+    } catch {
+      // Fall through to HTMLImageElement
+    }
+  }
+  const rawUrl = URL.createObjectURL(file);
+  try {
+    const img = await loadImageElement(rawUrl);
+    const canvas = drawRotatedToCanvas(
+      img,
+      img.naturalWidth || img.width,
+      img.naturalHeight || img.height,
+      deg,
+      maxSide,
+      RECEIPT_TALL_MAX_PIXELS,
+      false
+    );
+    URL.revokeObjectURL(rawUrl);
+    try {
+      const blob = await canvasToJpegBlob(canvas, quality);
+      return {
+        file: new File([blob], toJpegFileName(file.name), { type: 'image/jpeg' }),
+        previewUrl: URL.createObjectURL(blob),
+        width: canvas.width,
+        height: canvas.height,
+      };
+    } finally {
+      releaseCanvas(canvas);
+    }
+  } catch {
+    return { file, previewUrl: rawUrl, width: 0, height: 0 };
+  }
+}
+
 const RECEIPT_NAME_RE = /(kassenbon|kassenzettel|receipt|quittung|rechnung|beleg|\bbon\b)/i;
 const FLYER_NAME_RE = /(prospekt|flyer|angebot|werbung|handzettel|sale|rabatt|deal|goasia|go-asia)/i;
 const PRODUCT_NAME_RE = /(kuehlschrank|kühlschrank|vorrat|produkt|packung|regal|obst|gemuese|gemüse|einkauf|pantry)/i;
