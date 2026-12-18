@@ -96,7 +96,7 @@ const ABBREVIATION_RULES: Array<[RegExp, string]> = [
   [/\bGR[I1][EF8][S5]{1,2}PUDDING\b/gi, 'Grießpudding'],
   [/\bG?L[UÜ]E?HW[UÜ]E?RMCHEN\b/gi, 'Glühwürmchen'],
   // Common German thermal OCR typos (T->1, I->T, W->N/M, O->0, clipped "Bio" -> "BI")
-  [/\b[WNMH]E[IT1]ZE[NM]MEHL\b/gi, 'WEIZENMEHL'],
+  [/\b(?!weizenmehl\b)[WNMH]E[IT1]ZE[NM]MEHL\b/gi, 'WEIZENMEHL'],
   [/\b(WEIZENMEHL|ROGGENMEHL|DINKELMEHL)\s+[1TI](405|55[0O]|630|050|150|370)\b/gi, '$1 T$2'],
   [/\b(WEIZENMEHL|ROGGENMEHL|DINKELMEHL)\s+T55O\b/gi, '$1 T550'],
   [/\b([A-ZÄÖÜa-zäöüß]{4,})\s+(?:BI|B10|B1O|BI0)$/gi, '$1 BIO'],

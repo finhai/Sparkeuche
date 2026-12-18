@@ -99,7 +99,7 @@ _ABBREVIATION_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bGR[I1][EF8][S5]{1,2}P\.?(?=\s|$)", re.IGNORECASE), "Grießpudding"),
     (re.compile(r"\bGR[I1][EF8][S5]{1,2}PUDDING\b", re.IGNORECASE), "Grießpudding"),
     (re.compile(r"\bG?L[UÜ]E?HW[UÜ]E?RMCHEN\b", re.IGNORECASE), "Glühwürmchen"),
-    (re.compile(r"\b[WNMH]E[IT1]ZE[NM]MEHL\b", re.IGNORECASE), "WEIZENMEHL"),
+    (re.compile(r"\b(?!weizenmehl\b)[WNMH]E[IT1]ZE[NM]MEHL\b", re.IGNORECASE), "WEIZENMEHL"),
     (re.compile(r"\b(WEIZENMEHL|ROGGENMEHL|DINKELMEHL)\s+[1TI](405|55[0O]|630|050|150|370)\b", re.IGNORECASE), r"\1 T\2"),
     (re.compile(r"\b(WEIZENMEHL|ROGGENMEHL|DINKELMEHL)\s+T55O\b", re.IGNORECASE), r"\1 T550"),
     (re.compile(r"\b([A-ZÄÖÜa-zäöüß]{4,})\s+(?:BI|B10|B1O|BI0)$", re.IGNORECASE), r"\1 BIO"),
