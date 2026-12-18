@@ -863,7 +863,7 @@ class LocalKitchenClient:
         clean_ocr_hint = (best_ocr_raw_text or "").strip()
         if len(clean_ocr_hint) >= 25:
             alnum_count = sum(1 for ch in clean_ocr_hint if ch.isalnum())
-            if (alnum_count / max(1, len(clean_ocr_hint))) >= 0.55 and ocr_item_count >= 2:
+            if (alnum_count / max(1, len(clean_ocr_hint))) >= 0.55:
                 ocr_hint_block = (
                     "\n\nOCR-Rohtext als Lesehilfe (prüfe anhand des Fotos auf fehlende Zeilen, "
                     "Tippfehler oder abgeschnittene Produkte — Bild hat immer Vorrang):\n"
