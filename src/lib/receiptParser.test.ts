@@ -1030,3 +1030,25 @@ test('parseGermanReceiptText fixes GRIFSSP, NEIZENMEHL, clipped LUEHWUERMCHEN, a
   assert.equal(parsedFused.items[2]?.priceEur, 1.09);
 });
 
+test('parseGermanReceiptText rejects corrupted payment line "ee TR a CH En astercard E 5,50" and blocks 1-item garbage from completing OCR', () => {
+  const sample = `
+    REWE Markt
+    ee TR a CH En astercard E 5,50
+  `;
+  const parsed = parseGermanReceiptText(sample, { engine: 'ocr_deterministic' });
+  assert.equal(parsed.items.length, 0, 'Truncated Mastercard payment line must never become an item');
+  assert.equal(parsed.printedTotalEur, 5.5, 'Payment line amount should still populate printedTotalEur');
+  assert.equal(isReceiptParseComplete(parsed, sample), false);
+
+  // Also ensure fragmented short-token noise is flagged even without payment words
+  assert.equal(isLikelyGarbledOcrName('ee TR a CH En astercard E'), true);
+  assert.equal(isLikelyGarbledOcrName('aa b C d foo E'), true);
+  assert.equal(isLikelyGarbledOcrName('Grießpudding mit Zimt'), false);
+  assert.equal(isLikelyGarbledOcrName('Tomaten in Saft'), false);
+
+  // Even a hypothetical 1-item OCR parse with an unknown word and no printed total must not skip server fallback
+  const unknownSingle = parseGermanReceiptText('Fooquxbar 5,50', { engine: 'ocr_deterministic' });
+  assert.equal(isReceiptParseComplete(unknownSingle, 'Fooquxbar 5,50'), false);
+});
+
+

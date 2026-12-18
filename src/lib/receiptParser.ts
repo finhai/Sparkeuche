@@ -103,7 +103,7 @@ const ABBREVIATION_RULES: Array<[RegExp, string]> = [
 ];
 
 const PAYMENT_SLIP_MARKER_RE =
-  /(kunden?[-\s]*beleg|kunde[-\s]*billeg|zahlungsbeleg|ec[-\s]*cash|girocard|kontaktlos|contactless|debit\s+mastercard|zahlung\s+erfolgt|autorisierung|vu[-\s]*n(?:umme)?r\.?|terminal[-\s]*id|a\.?i\.?d\.?\s*:)/i;
+  /(kunden?[-\s]*beleg|kunde[-\s]*billeg|zahlungsbeleg|ec[-\s]*cash|gi?ro\s*card|kontaktlos|contactless|(?:debit\s+)?(?:m|n|rn)?aster\s*card|stercard|zahlung\s+erfolgt|autorisierung|vu[-\s]*n(?:umme)?r\.?|terminal[-\s]*id|a\.?i\.?d\.?\s*:)/i;
 
 const HEADER_SKIP_RE =
   /^(?:kasse\b|kassierer|bediener|filiale\b|markt\s*\d|tel\.?|telefon|fax|www\.|http|steuernr|ust[-\s]*id|uid\b|datum\b|uhrzeit\b|bon[-\s]*nr|beleg[-\s]*nr|trace[-\s]*nr|vu[-\s]*nr|pos[-\s]*info|as[-\s]*zeit|as[-\s]*proc|capt\.?-\s*ref|tse\b|signatur|seriennr|transaktion|vielen\s+dank|danke\s+für|öffnungszeiten|mo[-\s]*sa|gmbh|ohg|kg\b|ag\b|str\.|straße|platz\b|plz\b|eur\b|bezahlung\b|approved\b|zahlung\s+erfolgt|\d{5}\s+[a-zäöüß])/i;
@@ -118,7 +118,7 @@ const CORRUPTED_TOTAL_NAME_RE =
 // Markers indicating the universal German fiscal receipt footer (KassenSichV/TSE).
 // Never match "Zwischensumme" since items can continue after a subtotal.
 const FOOTER_STOP_RE =
-  /\b(?:su[mn]{1,2}e|gesamtbetrag|zu\s+zahlen|endbetrag|rechnungsbetrag|bar\s+eur|betrag\s+eur|geg\.?\s*(?:bar|mastercard|visa|karte|ec|girocard|debit|kredit|credit|maestro|apple|google|pay)|kunden?[-\s]*beleg|kunde[-\s]*billeg|zahlungsbeleg|ec[-\s]*beleg|ec[-\s]*zahlung|kartenzahlung|bezahlung\b|zahlung\s+erfolgt|approved\b|debit\s+mastercard|contactless|steuer\s*%|tse[-\s]*(?:signatur|nr|transaktion)|tr(?:ace)?[-\s]*nr)\b/i;
+  /\b(?:su[mn]{1,2}e|gesamtbetrag|zu\s+zahlen|endbetrag|rechnungsbetrag|bar\s+eur|betrag\s+eur|geg\.?\s*(?:bar|mastercard|visa|karte|ec|girocard|debit|kredit|credit|maestro|apple|google|pay)|kunden?[-\s]*beleg|kunde[-\s]*billeg|zahlungsbeleg|ec[-\s]*beleg|ec[-\s]*zahlung|kartenzahlung|bezahlung\b|zahlung\s+erfolgt|approved\b|debit\s+mastercard|contactless|steuer\s*%|tse[-\s]*(?:signatur|nr|transaktion)|tr(?:ace)?[-\s]*nr)\b|(?:m|n|rn)?aster\s*card|stercard|gi?ro\s*card/i;
 
 function isTaxBreakdownLine(line: string): boolean {
   const s = (line || '').trim();
@@ -137,7 +137,7 @@ function isTaxBreakdownLine(line: string): boolean {
 }
 
 const TAX_OR_CHANGE_RE =
-  /\b(?:zwischensumme|mwst|ust\b|steuer|netto|brutto|rückgeld|wechselgeld|geg\.?\s*(?:bar|mastercard|visa|karte|ec|girocard|debit|kredit|credit|maestro|apple|google|pay)|gegeben|mastercard|visa\b|debit\s+card|debit\s+mastercard|contactless|zahlung\s+erfolgt|approved\b|trace[-\s]*nr|vu[-\s]*nr|pos[-\s]*info|as[-\s]*zeit|as[-\s]*proc|capt\.?-\s*ref|b\s*=\s*\d|eur\s*=\s*|punkte|payback|deutschlandcard|edeka\s*genuss|bonus|rabattaktion)\b/i;
+  /\b(?:zwischensumme|mwst|ust\b|steuer|netto|brutto|rückgeld|wechselgeld|geg\.?\s*(?:bar|mastercard|visa|karte|ec|girocard|debit|kredit|credit|maestro|apple|google|pay)|gegeben|mastercard|visa\b|debit\s+card|debit\s+mastercard|contactless|zahlung\s+erfolgt|approved\b|trace[-\s]*nr|vu[-\s]*nr|pos[-\s]*info|as[-\s]*zeit|as[-\s]*proc|capt\.?-\s*ref|b\s*=\s*\d|eur\s*=\s*|punkte|payback|deutschlandcard|edeka\s*genuss|bonus|rabattaktion)\b|(?:m|n|rn)?aster\s*card|stercard|gi?ro\s*card|maestro/i;
 
 const EXCLUDED_DEPOSIT_OR_FEE_RE =
   /\b(?:pfand|leergut|einwegpfand|mehrwegpfand|pfandrückgabe|pfandbon|tragetasche|papiertüte|papiertasche|einkaufstasche|beutel|kühlbox|rabatt|sofortrabatt|coupon|gutschein|preisnachlass|storno|preiskorrektur|mitarbeiter[-\s]*rabatt)\b/i;
@@ -456,14 +456,23 @@ const GARBLED_CLUSTER_RE =
 const KNOWN_DIGIT_WORDS_RE = /^(?:\d+(?:er|fach|g|kg|ml|l|%)?|3d|h2o|7up)$/i;
 
 const KNOWN_REAL_SHORT_FOOD_RE = /^(?:ei|öl|tee|eis|mus|ses|rum|gin|jam)$/i;
+const ALLOWED_SHORT_LABEL_TOKEN_RE = /^(?:in|im|an|am|zu|of|de|la|le|el|du|et|mit|und|von|aus|für|per|bio|ei|öl|dr|st|nr|pf|ok|kg|mg|ml|cl|dl|gr|xl|xs|tk|bbq|m|l|s|g)$/i;
 
 /**
  * Returns true if a parsed receipt item name looks like garbled thermal-print OCR
- * or hallucinated vision text (e.g. "FCYANASALAT BIO", "K-FEEORINK Caplic", "JEHNLERMCHEN", "ER").
+ * or hallucinated vision text (e.g. "FCYANASALAT BIO", "K-FEEORINK Caplic", "JEHNLERMCHEN", "ER",
+ * or fragmented payment noise like "ee TR a CH En astercard E").
  */
 export function isLikelyGarbledOcrName(rawName: string): boolean {
   const name = (rawName || '').trim();
-  if (isTaxBreakdownLine(name) || CORRUPTED_TOTAL_NAME_RE.test(name)) return true;
+  if (
+    isTaxBreakdownLine(name) ||
+    CORRUPTED_TOTAL_NAME_RE.test(name) ||
+    PAYMENT_SLIP_MARKER_RE.test(name) ||
+    TAX_OR_CHANGE_RE.test(name)
+  ) {
+    return true;
+  }
   if (/\b(?:7|19)(?:[.,]0)?\s*%\s*\d/.test(name)) return true;
   const lettersOnly = name.replace(/[^a-zA-ZäöüßÄÖÜ]/g, '');
   if (lettersOnly.length < 2) return true;
@@ -472,6 +481,7 @@ export function isLikelyGarbledOcrName(rawName: string): boolean {
   const tokens = name.split(/[\s/]+/).filter(Boolean);
   let garbledTokens = 0;
   let contentTokens = 0;
+  let shortNoiseTokens = 0;
 
   for (const rawTok of tokens) {
     const tok = rawTok.replace(/^[^a-zA-ZäöüßÄÖÜ0-9]+|[^a-zA-ZäöüßÄÖÜ0-9]+$/g, '');
@@ -525,9 +535,15 @@ export function isLikelyGarbledOcrName(rawName: string): boolean {
         continue;
       }
     }
+    if (/^[a-zA-ZäöüßÄÖÜ]{1,2}$/.test(tok) && !ALLOWED_SHORT_LABEL_TOKEN_RE.test(tok)) {
+      shortNoiseTokens += 1;
+    }
   }
 
   if (contentTokens === 0) return true;
+  if (contentTokens >= 3 && shortNoiseTokens >= 3 && shortNoiseTokens / contentTokens >= 0.5) {
+    return true;
+  }
   return garbledTokens > 0;
 }
 
@@ -630,10 +646,12 @@ export function parseGermanReceiptText(
       : sanitizeReceiptStoreLabel('', opts?.hintStore || '', []);
   }
 
+  const STRICT_PAYMENT_SLIP_RE =
+    /(kunden?[-\s]*beleg|zahlungsbeleg|ec[-\s]*cash|girocard|autorisierung|vu[-\s]*n(?:umme)?r\.?|terminal[-\s]*id|a\.?i\.?d\.?\s*:)/i;
   let printedTotalEur: number | null = null;
   let paymentSlipSignalCount = 0;
   for (const line of rawLines) {
-    if (PAYMENT_SLIP_MARKER_RE.test(line)) {
+    if (STRICT_PAYMENT_SLIP_RE.test(line)) {
       paymentSlipSignalCount += 1;
     }
     if (TOTAL_LINE_RE.test(line)) {
@@ -677,6 +695,13 @@ export function parseGermanReceiptText(
       PAYMENT_SLIP_MARKER_RE.test(line) ||
       isTaxBreakdownLine(line)
     ) {
+      if (printedTotalEur === null && (PAYMENT_SLIP_MARKER_RE.test(line) || /(?:m|n|rn)?aster\s*card|stercard|gi?ro\s*card/i.test(line))) {
+        const payNums = Array.from(line.matchAll(/(\d{1,4}\s*[.,]\s*\d{2})/g));
+        if (payNums.length > 0) {
+          const val = parseGermanNumber(payNums[payNums.length - 1][1].replace(/\s+/g, ''));
+          if (val > 0 && val <= 500) printedTotalEur = val;
+        }
+      }
       pendingQty = null;
       pendingNameWithoutPrice = '';
       continue;
@@ -929,7 +954,15 @@ export function isReceiptParseComplete(parsed: ParsedReceiptResult, rawText = ''
   if (parsed.items.length === 0) return false;
   if (parsed.confidence === 'low') return false;
   const garbledCount = parsed.items.filter((it) => isLikelyGarbledOcrName(it.name)).length;
-  if (garbledCount > 0 && garbledCount / parsed.items.length >= 0.34) return false;
+  if (garbledCount > 0 && (parsed.items.length === 1 || garbledCount / parsed.items.length >= 0.34)) return false;
+  if (
+    parsed.items.length === 1 &&
+    parsed.engine !== 'deterministic_text' &&
+    (parsed.printedTotalEur === null || parsed.printedTotalEur <= 0) &&
+    !inferInventoryCategory(parsed.items[0].name).confident
+  ) {
+    return false;
+  }
   const candidateLines = (rawText || '')
     .replace(/\r\n?/g, '\n')
     .split('\n')

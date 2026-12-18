@@ -684,7 +684,7 @@ export async function recognizeReceiptImagesInBrowser(
         0.89,
         true,
         true,
-        false
+        true
       );
       enhancedFiles.push(enhanced.file);
       if (enhanced.detectedBluePaper) {
@@ -759,7 +759,7 @@ export async function recognizeReceiptSmart(
       0.89,
       true,
       true,
-      false
+      true
     );
     enhancedFiles.push(enhanced.file);
     if (enhanced.detectedBluePaper) {

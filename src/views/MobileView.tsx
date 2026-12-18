@@ -2608,7 +2608,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       }
 
       const staged = hasReadableReceipt
-        ? await stageEntrySafe(draftEntry, 'Kassenbon (Edge-OCR)')
+        ? await stageEntrySafe(draftEntry, 'Kassenbon (Auto)')
         : draftEntry;
       clearQueue();
       setReviewFocusItemIdx(null);

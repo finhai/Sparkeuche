@@ -106,8 +106,8 @@ _ABBREVIATION_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 _PAYMENT_SLIP_RE = re.compile(
-    r"(kunden?[-\s]*beleg|kunde[-\s]*billeg|zahlungsbeleg|ec[-\s]*cash|girocard|"
-    r"kontaktlos|contactless|debit\s+mastercard|zahlung\s+erfolgt|autorisierung|vu[-\s]*n(?:umme)?r\.?|terminal[-\s]*id|a\.?i\.?d\.?\s*:)",
+    r"(kunden?[-\s]*beleg|kunde[-\s]*billeg|zahlungsbeleg|ec[-\s]*cash|gi?ro\s*card|"
+    r"kontaktlos|contactless|(?:debit\s+)?(?:m|n|rn)?aster\s*card|stercard|zahlung\s+erfolgt|autorisierung|vu[-\s]*n(?:umme)?r\.?|terminal[-\s]*id|a\.?i\.?d\.?\s*:)",
     re.IGNORECASE,
 )
 
@@ -136,7 +136,7 @@ _FOOTER_STOP_RE = re.compile(
     r"geg\.?\s*(?:bar|mastercard|visa|karte|ec|girocard|debit|kredit|credit|maestro|apple|google|pay)|"
     r"kunden?[-\s]*beleg|kunde[-\s]*billeg|zahlungsbeleg|ec[-\s]*beleg|ec[-\s]*zahlung|kartenzahlung|"
     r"bezahlung\b|zahlung\s+erfolgt|approved\b|debit\s+mastercard|contactless|steuer\s*%|"
-    r"tse[-\s]*(?:signatur|nr|transaktion)|tr(?:ace)?[-\s]*nr)\b",
+    r"tse[-\s]*(?:signatur|nr|transaktion)|tr(?:ace)?[-\s]*nr)\b|(?:m|n|rn)?aster\s*card|stercard|gi?ro\s*card",
     re.IGNORECASE,
 )
 
@@ -160,7 +160,8 @@ _TAX_OR_CHANGE_RE = re.compile(
     r"geg\.?\s*(?:bar|mastercard|visa|karte|ec|girocard|debit|kredit|credit|maestro|apple|google|pay)|gegeben|"
     r"mastercard|visa\b|debit\s+card|debit\s+mastercard|contactless|zahlung\s+erfolgt|approved\b|"
     r"trace[-\s]*nr|vu[-\s]*nr|pos[-\s]*info|as[-\s]*zeit|as[-\s]*proc|capt\.?-\s*ref|b\s*=\s*\d|"
-    r"eur\s*=\s*|punkte|payback|deutschlandcard|edeka\s*genuss|bonus|rabattaktion)\b",
+    r"eur\s*=\s*|punkte|payback|deutschlandcard|edeka\s*genuss|bonus|rabattaktion)\b|"
+    r"(?:m|n|rn)?aster\s*card|stercard|gi?ro\s*card|maestro",
     re.IGNORECASE,
 )
 
@@ -986,12 +987,21 @@ _KNOWN_DIGIT_WORDS_RE = re.compile(r"^(?:\d+(?:er|fach|g|kg|ml|l|%)?|3d|h2o|7up)
 
 
 _KNOWN_REAL_SHORT_FOOD_RE = re.compile(r"^(?:ei|öl|tee|eis|mus|ses|rum|gin|jam)$", re.IGNORECASE)
+_ALLOWED_SHORT_LABEL_TOKEN_RE = re.compile(
+    r"^(?:in|im|an|am|zu|of|de|la|le|el|du|et|mit|und|von|aus|für|per|bio|ei|öl|dr|st|nr|pf|ok|kg|mg|ml|cl|dl|gr|xl|xs|tk|bbq|m|l|s|g)$",
+    re.IGNORECASE,
+)
 
 
 def is_likely_garbled_ocr_name(raw_name: str) -> bool:
-    """Erkennt verstümmelte OCR-/Vision-Produktnamen (z. B. FCYANASALAT BIO, K-FEEORINK Caplic, JEHNLERMCHEN, ER)."""
+    """Erkennt verstümmelte OCR-/Vision-Produktnamen (z. B. FCYANASALAT BIO, K-FEEORINK Caplic, JEHNLERMCHEN, ER, 'ee TR a CH En astercard E')."""
     name = (raw_name or "").strip()
-    if _is_tax_breakdown_line(name) or _CORRUPTED_TOTAL_NAME_RE.match(name):
+    if (
+        _is_tax_breakdown_line(name)
+        or _CORRUPTED_TOTAL_NAME_RE.match(name)
+        or _PAYMENT_SLIP_RE.search(name)
+        or _TAX_OR_CHANGE_RE.search(name)
+    ):
         return True
     if re.search(r"\b(?:7|19)(?:[.,]0)?\s*%\s*\d", name):
         return True
@@ -1004,6 +1014,7 @@ def is_likely_garbled_ocr_name(raw_name: str) -> bool:
     tokens = [t for t in re.split(r"[\s/]+", name) if t]
     garbled_tokens = 0
     content_tokens = 0
+    short_noise_tokens = 0
 
     for raw_tok in tokens:
         tok = re.sub(r"^[^a-zA-ZäöüßÄÖÜ0-9]+|[^a-zA-ZäöüßÄÖÜ0-9]+$", "", raw_tok)
@@ -1054,6 +1065,11 @@ def is_likely_garbled_ocr_name(raw_name: str) -> bool:
                 garbled_tokens += 1
                 continue
 
+        if re.fullmatch(r"[a-zA-ZäöüßÄÖÜ]{1,2}", tok) and not _ALLOWED_SHORT_LABEL_TOKEN_RE.fullmatch(tok):
+            short_noise_tokens += 1
+
+    if content_tokens >= 3 and short_noise_tokens >= 3 and (short_noise_tokens / content_tokens) >= 0.5:
+        return True
     return content_tokens == 0 or garbled_tokens > 0
 
 
@@ -1148,10 +1164,14 @@ def parse_german_receipt_text(
         clean_merchant = _pick_clean_merchant_line(lines)
         detected_store = sanitize_receipt_store(clean_merchant, hint_store=hint_store)
 
+    strict_payment_slip_re = re.compile(
+        r"(kunden?[-\s]*beleg|zahlungsbeleg|ec[-\s]*cash|girocard|autorisierung|vu[-\s]*n(?:umme)?r\.?|terminal[-\s]*id|a\.?i\.?d\.?\s*:)",
+        re.IGNORECASE,
+    )
     printed_total: float | None = None
     payment_slip_signals = 0
     for line in lines:
-        if _PAYMENT_SLIP_RE.search(line):
+        if strict_payment_slip_re.search(line):
             payment_slip_signals += 1
         if _TOTAL_LINE_RE.search(line):
             all_matches = re.findall(r"(\d{1,4}\s*[.,]\s*\d{1,2})", line)
@@ -1187,6 +1207,15 @@ def parse_german_receipt_text(
             or _PAYMENT_SLIP_RE.search(line)
             or _is_tax_breakdown_line(line)
         ):
+            if printed_total is None and (
+                _PAYMENT_SLIP_RE.search(line)
+                or re.search(r"(?:m|n|rn)?aster\s*card|stercard|gi?ro\s*card", line, re.IGNORECASE)
+            ):
+                pay_nums = re.findall(r"(\d{1,4}\s*[.,]\s*\d{2})", line)
+                if pay_nums:
+                    val = _parse_de_float(pay_nums[-1])
+                    if 0 < val <= 500:
+                        printed_total = val
             pending_qty = None
             pending_name = ""
             continue
