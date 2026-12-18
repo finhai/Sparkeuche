@@ -468,14 +468,16 @@ async function runTesseractOnPreparedFiles(
   preparedFiles: File[],
   opts?: {
     hintStore?: string;
+    autoRotate?: boolean;
     rawFallbackFiles?: File[];
     onProgress?: (p: ReceiptOcrProgress) => void;
   }
 ): Promise<{ parsed: ParsedReceiptResult; rawText: string; winningFile?: File }> {
+  const autoRotate = opts?.autoRotate !== false;
   opts?.onProgress?.({
     stage: 'ocr',
     progressPct: 30,
-    message: 'Lade lokale Texterkennung …',
+    message: 'Lade Texterkennung …',
   });
 
   let worker: Awaited<ReturnType<typeof import('tesseract.js')['createWorker']>> | null = null;
@@ -501,7 +503,7 @@ async function runTesseractOnPreparedFiles(
     // are NOT irreversibly crushed before orientation recovery.
     const rotationBaseUnsplit = rawCandidatesRaw.length > 0 ? rawCandidatesRaw : sourceUnsplit;
     const likelySideways =
-      typeof document !== 'undefined' && rotationBaseUnsplit.length > 0
+      autoRotate && typeof document !== 'undefined' && rotationBaseUnsplit.length > 0
         ? await detectLikelySidewaysReceipt(rotationBaseUnsplit[0])
         : false;
 
@@ -514,7 +516,7 @@ async function runTesseractOnPreparedFiles(
         opts?.onProgress?.({
           stage: 'ocr',
           progressPct: Math.min(92, 62 + rIdx * 10),
-          message: `Prüfe Bon-Ausrichtung (${angle}° gedreht) …`,
+          message: `Drehe Bon automatisch (${angle}°) …`,
         });
         const rotatedBatch: File[] = [];
         const createdPreviewUrls: string[] = [];
@@ -524,9 +526,11 @@ async function runTesseractOnPreparedFiles(
           createdPreviewUrls.push(rot.previewUrl);
         }
         try {
+          // Split tall receipts AFTER rotating upright so prices stay sharp
+          const rotatedExpanded = await expandTallReceiptFilesForBrowser(rotatedBatch);
           const rotResult = await recognizeSinglePass(
             worker!,
-            rotatedBatch,
+            rotatedExpanded,
             PSM.SINGLE_BLOCK,
             opts?.hintStore,
             [PSM.AUTO]
@@ -556,9 +560,9 @@ async function runTesseractOnPreparedFiles(
       };
       await runOrientationSweep([90, 270], rotationBaseUnsplit);
       if (
-        bestSoFar.parsed.items.length === 0 &&
+        !isStrongReconciledReceipt(bestSoFar.parsed) &&
         !bestSoFar.parsed.isPaymentSlipOnly &&
-        bestSoFar.rawText.trim().length < 40 &&
+        needsReceiptOcrRetry(bestSoFar.parsed, bestSoFar.rawText) &&
         sourceUnsplit.length > 0 &&
         sourceUnsplit[0] !== rotationBaseUnsplit[0]
       ) {
@@ -602,6 +606,7 @@ async function runTesseractOnPreparedFiles(
     }
 
     if (
+      autoRotate &&
       typeof document !== 'undefined' &&
       needsReceiptOcrRetry(bestSoFar.parsed, bestSoFar.rawText) &&
       !bestSoFar.parsed.isPaymentSlipOnly &&
@@ -652,6 +657,7 @@ export async function recognizeReceiptImagesInBrowser(
   opts?: {
     hintStore?: string;
     rotation?: QuarterTurn;
+    autoRotate?: boolean;
     skipEnhance?: boolean;
     onProgress?: (p: ReceiptOcrProgress) => void;
   }
@@ -677,7 +683,8 @@ export async function recognizeReceiptImagesInBrowser(
         RECEIPT_MAX_SIDE,
         0.89,
         true,
-        true
+        true,
+        false
       );
       enhancedFiles.push(enhanced.file);
       if (enhanced.detectedBluePaper) {
@@ -700,6 +707,7 @@ export async function recognizeReceiptSmart(
   opts?: {
     hintStore?: string;
     rotation?: QuarterTurn;
+    autoRotate?: boolean;
     alreadyEnhancedFlags?: boolean[];
     rawFiles?: File[];
     onProgress?: (p: ReceiptOcrProgress) => void;
@@ -716,7 +724,7 @@ export async function recognizeReceiptSmart(
     opts?.onProgress?.({
       stage: 'preparing',
       progressPct: 12,
-      message: 'Optimiere Kontrast (inkl. Blue4est-Erkennung) …',
+      message: 'Bereite Kassenbon-Foto vor …',
     });
   }
 
@@ -738,7 +746,8 @@ export async function recognizeReceiptSmart(
       RECEIPT_MAX_SIDE,
       0.88,
       false,
-      true
+      true,
+      false
     );
     rawFallbackFiles.push(rawNormalized.file);
     URL.revokeObjectURL(rawNormalized.previewUrl);
@@ -749,7 +758,8 @@ export async function recognizeReceiptSmart(
       RECEIPT_MAX_SIDE,
       0.89,
       true,
-      true
+      true,
+      false
     );
     enhancedFiles.push(enhanced.file);
     if (enhanced.detectedBluePaper) {
@@ -822,6 +832,7 @@ export async function recognizeReceiptSmart(
 
   const { parsed, rawText, winningFile } = await runTesseractOnPreparedFiles(enhancedFiles, {
     hintStore: opts?.hintStore,
+    autoRotate: opts?.autoRotate,
     rawFallbackFiles,
     onProgress: opts?.onProgress,
   });
@@ -849,6 +860,7 @@ export async function importPdfReceiptFile(
   file: File,
   opts?: {
     hintStore?: string;
+    autoRotate?: boolean;
     onProgress?: (p: ReceiptOcrProgress) => void;
   }
 ): Promise<{
@@ -896,7 +908,7 @@ export async function importPdfReceiptFile(
   opts?.onProgress?.({
     stage: 'preparing',
     progressPct: 40,
-    message: 'PDF enthält kein Text-Layer — wandle Seiten für Texterkennung um …',
+    message: 'PDF enthält ein Bild statt kopierbarem Text — lese Seiten aus …',
   });
 
   const renderedPages = await renderPdfPagesToReceiptImages(bytes, { maxPages: 3, maxSide: RECEIPT_MAX_SIDE });
@@ -911,6 +923,7 @@ export async function importPdfReceiptFile(
 
   const ocrOut = await recognizeReceiptSmart(renderedPages, {
     hintStore: opts?.hintStore,
+    autoRotate: opts?.autoRotate,
     onProgress: opts?.onProgress,
   });
   return {

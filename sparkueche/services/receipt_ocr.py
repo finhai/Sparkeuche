@@ -97,6 +97,9 @@ _ABBREVIATION_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bCAPUC\.?\b", re.IGNORECASE), "Cappuccino"),
     (re.compile(r"\bGRIESSP\.?\s*M\.?(?=\s|$)", re.IGNORECASE), "Grießpudding mit"),
     (re.compile(r"\bGLUEHWUERMCHEN\b", re.IGNORECASE), "Glühwürmchen"),
+    (re.compile(r"\bWETZENMEHL\b", re.IGNORECASE), "WEIZENMEHL"),
+    (re.compile(r"\b(WEIZENMEHL|ROGGENMEHL|DINKELMEHL)\s+1(405|550|630|050|150|370)\b", re.IGNORECASE), r"\1 T\2"),
+    (re.compile(r"\b([A-ZÄÖÜa-zäöüß]{4,})\s+(?:BI|B10|B1O|BI0)$", re.IGNORECASE), r"\1 BIO"),
 )
 
 _PAYMENT_SLIP_RE = re.compile(
@@ -121,7 +124,7 @@ _TOTAL_LINE_RE = re.compile(
 )
 
 _CORRUPTED_TOTAL_NAME_RE = re.compile(
-    r"^(?:se|su|sum|sme|sume|eur|bra|brt|bru|betr|net|mwst|ust|steu)\s*(?:\d\s*)?(?:er|eur)?$",
+    r"^(?:se|su|sum|summ|summe|sme|sume|er|ur|ir|eu|ejr|flr|eur|br|bra|brt|bru|betr|ges|gesa|bar|net|mw|mwst|ust|st|steu|[abce]\s*=)\s*(?:\d\s*)?(?:er|eur)?$",
     re.IGNORECASE,
 )
 
@@ -872,8 +875,11 @@ _GARBLED_CLUSTER_RE = re.compile(
 _KNOWN_DIGIT_WORDS_RE = re.compile(r"^(?:\d+(?:er|fach|g|kg|ml|l|%)?|3d|h2o|7up)$", re.IGNORECASE)
 
 
+_KNOWN_REAL_SHORT_FOOD_RE = re.compile(r"^(?:ei|öl|tee|eis|mus|ses|rum|gin|jam)$", re.IGNORECASE)
+
+
 def is_likely_garbled_ocr_name(raw_name: str) -> bool:
-    """Erkennt verstümmelte OCR-/Vision-Produktnamen (z. B. FCYANASALAT BIO, K-FEEORINK Caplic, JEHNLERMCHEN)."""
+    """Erkennt verstümmelte OCR-/Vision-Produktnamen (z. B. FCYANASALAT BIO, K-FEEORINK Caplic, JEHNLERMCHEN, ER)."""
     name = (raw_name or "").strip()
     if _is_tax_breakdown_line(name) or _CORRUPTED_TOTAL_NAME_RE.match(name):
         return True
@@ -881,6 +887,8 @@ def is_likely_garbled_ocr_name(raw_name: str) -> bool:
         return True
     letters_only = re.sub(r"[^a-zA-ZäöüßÄÖÜ]", "", name)
     if len(letters_only) < 2:
+        return True
+    if len(letters_only) <= 2 and not _KNOWN_REAL_SHORT_FOOD_RE.fullmatch(name):
         return True
 
     tokens = [t for t in re.split(r"[\s/]+", name) if t]
@@ -1147,6 +1155,12 @@ def parse_german_receipt_text(
 
         expanded = expand_receipt_abbreviations(raw_name)
         if len(expanded) < 2 or re.fullmatch(r"\d+[.,]?\d*", expanded) or _CORRUPTED_TOTAL_NAME_RE.match(expanded.strip()):
+            pending_qty = None
+            continue
+        expanded_letters = re.sub(r"[^a-zA-ZäöüßÄÖÜ]", "", expanded)
+        if len(expanded_letters) == 2 and not _KNOWN_REAL_SHORT_FOOD_RE.fullmatch(expanded.strip()):
+            if printed_total is None and price_eur > 0 and re.fullmatch(r"(?:er|ur|ir|eu|br|se|su|ar|tr|mw|st)", expanded_letters, re.IGNORECASE):
+                printed_total = price_eur
             pending_qty = None
             continue
 

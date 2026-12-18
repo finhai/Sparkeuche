@@ -7,6 +7,7 @@ import {
   ImagePlus,
   Package,
   Pencil,
+  RotateCw,
   ScanBarcode,
   Smartphone,
   Trash2,
@@ -169,8 +170,29 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
   const [ebonImporting, setEbonImporting] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [desktopPhotoMode, setDesktopPhotoMode] = useState<'receipt' | 'receipt_llm' | 'product' | 'flyer'>('receipt');
+  const [autoRotate, setAutoRotate] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('sparkueche_scan_auto_rotate');
+      return saved === null ? true : saved !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [manualRotation, setManualRotation] = useState<QuarterTurn>(0);
   const [barcodeModalOpen, setBarcodeModalOpen] = useState(false);
   const [optInVisionFiles, setOptInVisionFiles] = useState<File[] | null>(null);
+
+  const toggleAutoRotate = useCallback(() => {
+    setAutoRotate((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('sparkueche_scan_auto_rotate', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
 
   const sortedEntries = useMemo(() => {
     const factor = entrySortDir === 'asc' ? 1 : -1;
@@ -246,11 +268,11 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
         quality: isReceiptUpload ? 0.86 : 0.78,
         enhanceReceipt: false,
       });
-      const res = await onUploadScanFiles(targetType, compact, ebonStore, 0, true);
+      const res = await onUploadScanFiles(targetType, compact, ebonStore, manualRotation, true);
       const countNote = typeof res.itemCount === 'number' && res.itemCount > 0 ? ` · ${res.itemCount} Positionen` : '';
       setOptInVisionFiles(null);
       setFeedback(
-        `Server-KI abgeschlossen${res.detectedStore ? ` (${res.detectedStore})` : ''}${countNote} — liegt in der Inbox.`
+        `Auswertung abgeschlossen${res.detectedStore ? ` (${res.detectedStore})` : ''}${countNote} — liegt in der Inbox.`
       );
       return true;
     };
@@ -349,9 +371,11 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
         return;
       }
 
-      setFeedback('Lese Kassenbon-Foto direkt im Browser aus (0 % Server-Last) …');
+      setFeedback('Lese Kassenbon-Foto aus …');
       const ocrOut = await recognizeReceiptSmart(files.slice(0, 3), {
         hintStore: ebonStore,
+        rotation: manualRotation,
+        autoRotate,
         onProgress: (p) => setFeedback(`${p.message} (${p.progressPct} %)`),
       });
       if (ocrOut.parsed.isPaymentSlipOnly) {
@@ -393,7 +417,7 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
           const handled = await tryDesktopServerFallback(
             'receipt',
             files.slice(0, 5),
-            `${reasonMsg} — prüfe Kassenbon per Server-OCR & Vision-LLM …`
+            `${reasonMsg} — lese Kassenbon noch einmal genauer nach …`
           );
           if (handled) return;
         } catch (serverErr) {
@@ -502,6 +526,7 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
 
       const pdfOut = await importPdfReceiptFile(file, {
         hintStore: ebonStore,
+        autoRotate,
         onProgress: (p) => setFeedback(`${p.message} (${p.progressPct} %)`),
       });
       const hasResult =
@@ -595,10 +620,13 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
             </div>
             <div className="min-w-0 space-y-0.5">
               <h2 className="text-sm font-semibold text-[#F5EFF3]">
-                eBon (PDF / Text), Bon-Foto oder Serien-Barcode erfassen
+                eBon (PDF / Text), Bon-Foto oder Barcode erfassen
               </h2>
-              <p className="text-xs text-[#A896A3] max-w-2xl">
-                PDF-eBon (REWE, Edeka, Lidl Plus, Penny, Kaufland) oder Bon-Foto hier ablegen — Texterkennung läuft direkt im Browser, ohne Server-Absturz.
+              <p className="text-xs text-[#A896A3] max-w-2xl leading-relaxed">
+                PDF-eBon aus REWE, Edeka, Lidl Plus, Penny oder Kaufland auswählen — oder ein Kassenbon-Foto hier ablegen.
+                <span className="block text-[#8D7D89] mt-0.5">
+                  Tipp für PDF-eBons: In der Supermarkt-App den digitalen Bon öffnen → Teilen / Als PDF speichern → hier hochladen.
+                </span>
               </p>
             </div>
           </div>
@@ -687,19 +715,40 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
             <span>Schnellliste Vorrat</span>
           </button>
 
-          <div className="ml-auto flex items-center gap-1.5 text-xs text-[#A896A3]">
-            <ImagePlus className="w-3.5 h-3.5 text-[#DE6B9C]" />
-            <span className="hidden sm:inline">Foto-Modus:</span>
+          <div className="ml-auto flex flex-wrap items-center gap-1.5 text-xs text-[#A896A3]">
+            <button
+              type="button"
+              aria-pressed={autoRotate}
+              onClick={toggleAutoRotate}
+              className={`h-8 px-2.5 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                autoRotate
+                  ? 'bg-[#17231E] border-[#6EC494]/50 text-[#6EC494]'
+                  : 'bg-[#140F17] border-[#F5EFF3]/15 text-[#A896A3]'
+              }`}
+              title="Schiefe oder quer liegende Kassenbons automatisch drehen"
+            >
+              <RotateCw className="w-3.5 h-3.5" />
+              <span>{autoRotate ? 'Auto-Drehen: An' : 'Auto-Drehen: Aus'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setManualRotation((prev) => (((prev + 90) % 360) as QuarterTurn))}
+              className="h-8 px-2 rounded-md bg-[#140F17] border border-[#F5EFF3]/15 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] tabular-nums"
+              title="Foto vor dem Auslesen manuell um 90° drehen"
+            >
+              {manualRotation === 0 ? '90°' : `${manualRotation}°`}
+            </button>
+            <ImagePlus className="w-3.5 h-3.5 text-[#DE6B9C] ml-1 hidden sm:inline" />
             <select
               aria-label="Foto-Erkennungsmodus"
               value={desktopPhotoMode}
               onChange={(e) => setDesktopPhotoMode(e.target.value as 'receipt' | 'receipt_llm' | 'product' | 'flyer')}
               className="h-8 rounded-md bg-[#140F17] border border-[#F5EFF3]/15 px-2 text-xs text-[#F5EFF3]"
             >
-              <option value="receipt">Kassenbon (Auto + KI-Fallback)</option>
-              {onUploadScanFiles && <option value="receipt_llm">Kassenbon (direkt Server-KI)</option>}
+              <option value="receipt">Kassenbon (Auto)</option>
+              {onUploadScanFiles && <option value="receipt_llm">Kassenbon (Server-Scan)</option>}
               <option value="product">Artikel / Packung</option>
-              <option value="flyer">Prospekt (kompakt)</option>
+              <option value="flyer">Prospekt</option>
             </select>
           </div>
         </div>
@@ -707,7 +756,7 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
         {optInVisionFiles && onUploadScanFiles && (
           <div className="rounded-lg bg-[#241B28] border border-[#E4B45C]/35 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-[#CFC1CB]">
-              Optional: Foto auf max. 1280 px verkleinern und vom lokalen Server-Vision-Modell (LLM) nachlesen lassen.
+              Optional: Foto verkleinert erneut über den lokalen Server nachlesen lassen.
             </span>
             <button
               type="button"
@@ -1149,13 +1198,18 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
                       const pkgLabel = vis.showPackaging
                         ? getPackagingLabel(detectContainerKind(`${it.name} ${it.amount}`, true))
                         : '';
+                      const isSuspect = entry.scanType === 'receipt' && isLikelyGarbledOcrName(it.name);
                       return (
                         <li key={originalIndex}>
                           <button
                             type="button"
                             onClick={() => openReviewModal(entry, originalIndex)}
-                            className="w-full py-2 px-1.5 -mx-1.5 rounded-lg flex flex-wrap items-center justify-between gap-2.5 text-left hover:bg-[#241B28]/70 transition-colors group"
-                            title="Im Prüffenster bearbeiten"
+                            className={`w-full py-2 px-1.5 -mx-1.5 rounded-lg flex flex-wrap items-center justify-between gap-2.5 text-left transition-colors group ${
+                              isSuspect
+                                ? 'bg-[#E4B45C]/[0.08] hover:bg-[#E4B45C]/[0.14]'
+                                : 'hover:bg-[#241B28]/70'
+                            }`}
+                            title={isSuspect ? 'Unsicher erkannt — bitte kurz prüfen' : 'Im Prüffenster bearbeiten'}
                           >
                             <div className="flex items-center gap-2.5 min-w-0">
                               <ProductGlyph
@@ -1165,11 +1219,22 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
                                 size="xs"
                               />
                               <div className="min-w-0">
-                                <span className="text-[#F5EFF3] font-medium group-hover:text-[#DE6B9C] transition-colors">
-                                  {it.name}
+                                <span
+                                  className={`font-medium transition-colors inline-flex items-center gap-1.5 ${
+                                    isSuspect
+                                      ? 'text-[#F3D295] group-hover:text-[#F5EFF3]'
+                                      : 'text-[#F5EFF3] group-hover:text-[#DE6B9C]'
+                                  }`}
+                                >
+                                  <span>{it.name}</span>
+                                  {isSuspect && (
+                                    <span className="inline-flex items-center gap-0.5 text-[11px] font-normal text-[#E4B45C]">
+                                      <AlertTriangle className="w-3 h-3" />
+                                      prüfen
+                                    </span>
+                                  )}
                                 </span>
-                                <span className="text-xs text-[#A896A3]">
-                                  {' · '}
+                                <span className="block text-xs text-[#A896A3]">
                                   {it.quantity} × {it.amount}
                                   {vis.showCategory ? ` · ${it.category}` : ''}
                                   {pkgLabel ? ` · ${pkgLabel}` : ''}

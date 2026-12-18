@@ -93,6 +93,10 @@ const ABBREVIATION_RULES: Array<[RegExp, string]> = [
   [/\bCAPUC\.?\b/gi, 'Cappuccino'],
   [/\bGRIESSP\.?\s*M\.?(?=\s|$)/gi, 'Grießpudding mit'],
   [/\bGLUEHWUERMCHEN\b/gi, 'Glühwürmchen'],
+  // Common German thermal OCR typos (T->1, I->T, clipped "Bio" -> "BI")
+  [/\bWETZENMEHL\b/gi, 'WEIZENMEHL'],
+  [/\b(WEIZENMEHL|ROGGENMEHL|DINKELMEHL)\s+1(405|550|630|050|150|370)\b/gi, '$1 T$2'],
+  [/\b([A-ZÄÖÜa-zäöüß]{4,})\s+(?:BI|B10|B1O|BI0)$/gi, '$1 BIO'],
 ];
 
 const PAYMENT_SLIP_MARKER_RE =
@@ -104,9 +108,9 @@ const HEADER_SKIP_RE =
 const TOTAL_LINE_RE =
   /\b(?:summe|su[mn]{1,2}e|gesamtbetrag|gesamt|zu\s+zahlen|endbetrag|rechnungsbetrag|total|bar\s+eur|ec[-\s]*zahlung|kartenzahlung|betrag\s+eur)(?:eur|\b)/i;
 
-// Corrupted OCR renderings of "SUMME EUR" or truncated payment/tax labels (e.g. "SE 7 ER 5,50", "Bra 5,50")
+// Corrupted OCR renderings of "SUMME EUR" or truncated payment/tax labels (e.g. "SE 7 ER 5,50", "ER 5,50", "Bra 5,50")
 const CORRUPTED_TOTAL_NAME_RE =
-  /^(?:se|su|sum|sme|sume|eur|bra|brt|bru|betr|net|mwst|ust|steu)\s*(?:\d\s*)?(?:er|eur)?$/i;
+  /^(?:se|su|sum|summ|summe|sme|sume|er|ur|ir|eu|ejr|flr|eur|br|bra|brt|bru|betr|ges|gesa|bar|net|mw|mwst|ust|st|steu|[abce]\s*=)\s*(?:\d\s*)?(?:er|eur)?$/i;
 
 // Markers indicating the universal German fiscal receipt footer (KassenSichV/TSE).
 // Never match "Zwischensumme" since items can continue after a subtotal.
@@ -422,9 +426,11 @@ const GARBLED_CLUSTER_RE =
 
 const KNOWN_DIGIT_WORDS_RE = /^(?:\d+(?:er|fach|g|kg|ml|l|%)?|3d|h2o|7up)$/i;
 
+const KNOWN_REAL_SHORT_FOOD_RE = /^(?:ei|öl|tee|eis|mus|ses|rum|gin|jam)$/i;
+
 /**
  * Returns true if a parsed receipt item name looks like garbled thermal-print OCR
- * or hallucinated vision text (e.g. "FCYANASALAT BIO", "K-FEEORINK Caplic", "JEHNLERMCHEN").
+ * or hallucinated vision text (e.g. "FCYANASALAT BIO", "K-FEEORINK Caplic", "JEHNLERMCHEN", "ER").
  */
 export function isLikelyGarbledOcrName(rawName: string): boolean {
   const name = (rawName || '').trim();
@@ -432,6 +438,7 @@ export function isLikelyGarbledOcrName(rawName: string): boolean {
   if (/\b(?:7|19)(?:[.,]0)?\s*%\s*\d/.test(name)) return true;
   const lettersOnly = name.replace(/[^a-zA-ZäöüßÄÖÜ]/g, '');
   if (lettersOnly.length < 2) return true;
+  if (lettersOnly.length <= 2 && !KNOWN_REAL_SHORT_FOOD_RE.test(name)) return true;
 
   const tokens = name.split(/[\s/]+/).filter(Boolean);
   let garbledTokens = 0;
@@ -720,6 +727,14 @@ export function parseGermanReceiptText(
 
     const expanded = expandReceiptAbbreviations(rawName);
     if (expanded.length < 2 || /^\d+[.,]?\d*$/.test(expanded) || CORRUPTED_TOTAL_NAME_RE.test(expanded.trim())) {
+      pendingQty = null;
+      continue;
+    }
+    const expandedLetters = expanded.replace(/[^a-zA-ZäöüßÄÖÜ]/g, '');
+    if (expandedLetters.length === 2 && !KNOWN_REAL_SHORT_FOOD_RE.test(expanded.trim())) {
+      if (printedTotalEur === null && priceEur > 0 && /^(?:er|ur|ir|eu|br|se|su|ar|tr|mw|st)$/i.test(expandedLetters)) {
+        printedTotalEur = priceEur;
+      }
       pendingQty = null;
       continue;
     }

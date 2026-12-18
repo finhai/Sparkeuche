@@ -1146,6 +1146,21 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   const [storeHint, setStoreHint] = useState('');
   const [scanMode, setScanMode] = useState<ScanUploadType>('receipt');
   const [contrastBoost, setContrastBoost] = useState(true);
+  const [autoRotate, setAutoRotate] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('sparkueche_scan_auto_rotate');
+      return saved === null ? true : saved !== '0';
+    } catch {
+      return true;
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('sparkueche_scan_auto_rotate', autoRotate ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [autoRotate]);
   const [rotation, setRotation] = useState<QuarterTurn>(0);
   const [cameraState, setCameraState] = useState<'idle' | 'starting' | 'active' | 'unavailable'>('idle');
   const [cameraHint, setCameraHint] = useState('');
@@ -2160,6 +2175,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
 
       const pdfOut = await importPdfReceiptFile(file, {
         hintStore: storeHint.trim(),
+        autoRotate,
         onProgress: (p) => setFeedback({ tone: 'info', text: `${p.message} (${p.progressPct} %)` }),
       });
 
@@ -2472,10 +2488,10 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       tone: 'info',
       text:
         scanMode === 'receipt'
-          ? 'Lese Kassenbon direkt im Browser aus (0 % Server-Last) …'
+          ? 'Lese Kassenbon direkt auf deinem Gerät aus …'
           : scanMode === 'product'
-            ? 'Prüfe Barcode & Etikett direkt im Browser …'
-            : 'Bereite sichere Aufnahme-Analyse vor …',
+            ? 'Prüfe Barcode & Etikett …'
+            : 'Bereite Aufnahme-Auswertung vor …',
     });
 
     const files = queue.map((q) => q.file);
@@ -2537,6 +2553,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
         rawFiles,
         hintStore: effectiveStoreHint || guessed.detectedStore,
         rotation: unbakedRotation,
+        autoRotate,
         alreadyEnhancedFlags: queue.slice(0, 5).map((q) => q.enhanced && q.bakedRotation),
         onProgress: (p) => setOcrProgressText(`${p.message} (${p.progressPct} %)`),
       });
@@ -3078,7 +3095,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
             <div className="space-y-0.5 min-w-0">
               <h1 className="font-serif text-2xl font-medium text-[#F5EFF3]">Scannen &amp; Bon erfassen</h1>
               <p className="text-xs text-[#A896A3]">
-                Auswertung läuft direkt auf deinem Gerät · ohne Server-Absturz.
+                Läuft direkt auf deinem Gerät · lokal &amp; stabil.
               </p>
             </div>
             <div className="grid grid-cols-4 gap-1.5" role="group" aria-label="Scan-Typ wählen">
@@ -3109,7 +3126,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
             </div>
 
             {/* Controls sit cleanly above the viewfinder so nothing covers the receipt or detection frame */}
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
               {selectedShot ? (
                 <div className="flex items-center gap-1.5 min-w-0">
                   <button
@@ -3136,9 +3153,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   <button
                     type="button"
                     onClick={stopCamera}
-                    className="min-h-[40px] px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/18 hover:border-[#C94B82]/60 text-xs font-medium text-[#F5EFF3]"
+                    className="min-h-[40px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/18 hover:border-[#C94B82]/60 text-xs font-medium text-[#F5EFF3]"
                   >
-                    Vorschau aus
+                    Kamera aus
                   </button>
                   <button
                     type="button"
@@ -3147,7 +3164,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     title="Kamera-Ausrichtung um 90° drehen"
                   >
                     <RotateCw className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                    <span>{rotation === 0 ? 'Drehen' : `${rotation}°`}</span>
+                    <span>{rotation === 0 ? '90°' : `${rotation}°`}</span>
                   </button>
                 </div>
               ) : (
@@ -3156,39 +3173,54 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     type="button"
                     aria-pressed={contrastBoost}
                     onClick={() => setContrastBoost((v) => !v)}
-                    className={`min-h-[40px] px-2.5 rounded-lg bg-[#1D1620] border text-xs font-medium inline-flex items-center gap-1 transition-colors ${
+                    className={`min-h-[38px] px-2 rounded-lg bg-[#1D1620] border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
                       contrastBoost
                         ? 'border-[#6EC494]/55 text-[#6EC494]'
                         : 'border-[#F5EFF3]/18 text-[#CFC1CB]'
                     }`}
                   >
-                    <Receipt className="w-3.5 h-3.5" />
+                    <Receipt className="w-3.5 h-3.5 shrink-0" />
                     Kontrast
                   </button>
                   {rotation !== 0 && (
-                    <span className="px-2 py-1.5 rounded-md bg-[#1D1620] border border-[#F5EFF3]/12 text-[11px] font-medium text-[#F5EFF3] tabular-nums">
+                    <span className="px-1.5 py-1 rounded-md bg-[#1D1620] border border-[#F5EFF3]/12 text-[11px] font-medium text-[#F5EFF3] tabular-nums">
                       {rotation}°
                     </span>
                   )}
                 </div>
               )}
 
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setApplianceOpen(true)}
-                  className="min-h-[40px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/18 hover:border-[#C94B82]/70 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5"
+                  aria-pressed={autoRotate}
+                  onClick={() => setAutoRotate((v) => !v)}
+                  className={`min-h-[38px] px-2 rounded-lg bg-[#1D1620] border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
+                    autoRotate
+                      ? 'border-[#6EC494]/60 text-[#6EC494]'
+                      : 'border-[#F5EFF3]/18 text-[#A896A3]'
+                  }`}
+                  title="Schiefe oder quer liegende Kassenbons automatisch drehen"
                 >
-                  <Wrench className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                  Gerät
+                  <RotateCw className="w-3.5 h-3.5 shrink-0" />
+                  <span>{autoRotate ? 'Auto-Drehen: An' : 'Auto-Drehen: Aus'}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setBarcodeOpen(true)}
-                  className="min-h-[40px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/18 hover:border-[#C94B82]/70 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5"
+                  className="min-h-[38px] px-2 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/18 hover:border-[#C94B82]/70 text-[11px] font-medium text-[#F5EFF3] inline-flex items-center gap-1 whitespace-nowrap"
                 >
-                  <ScanBarcode className="w-4 h-4 text-[#DE6B9C]" />
+                  <ScanBarcode className="w-3.5 h-3.5 text-[#DE6B9C] shrink-0" />
                   Barcode
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setApplianceOpen(true)}
+                  aria-label="Gerät scannen"
+                  className="min-h-[38px] px-2 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/18 hover:border-[#C94B82]/70 text-[11px] font-medium text-[#F5EFF3] inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Wrench className="w-3.5 h-3.5 text-[#DE6B9C] shrink-0" />
+                  <span className="hidden min-[420px]:inline">Gerät</span>
                 </button>
               </div>
             </div>
@@ -3197,6 +3229,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
             <div
               className={`relative rounded-2xl overflow-hidden bg-black border border-[#F5EFF3]/12 w-full ${(() => {
                 if (queue.length > 0) return 'h-[32svh] min-h-[200px] max-h-[270px]';
+                if (!selectedShot && cameraState !== 'active') return 'h-[240px]';
                 const rawLandscape = Boolean(videoDims && videoDims.w > videoDims.h);
                 const isRot90 = rotation === 90 || rotation === 270;
                 const displayLandscape = cameraState === 'active' && !selectedShot && (isRot90 ? !rawLandscape : rawLandscape);
@@ -3236,7 +3269,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     <span className="absolute bottom-0 right-0 w-5 h-5 border-b-2 border-r-2 border-[#F5EFF3]/45 rounded-br-sm" />
                   </div>
 
-                  {liveDetection?.found && liveDetection.box && (
+                  {liveDetection?.found && liveDetection.box && liveDetection.quality !== 'none' && (
                     <svg
                       viewBox="0 0 1000 1000"
                       preserveAspectRatio="xMidYMid meet"
@@ -3246,9 +3279,10 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       {(() => {
                         const b = liveDetection.box;
                         const isReady = liveDetection.quality === 'good';
-                        const stroke = isReady ? '#6EC494' : '#E4B45C';
-                        const fill = isReady ? 'rgba(110, 196, 148, 0.08)' : 'rgba(228, 180, 92, 0.08)';
-                        const cornerLen = Math.min(72, Math.max(28, Math.round(Math.min(b.w, b.h) * 0.22)));
+                        const isSidewaysAuto =
+                          autoRotate && /quer/i.test(liveDetection.hint || '');
+                        const stroke = isReady || isSidewaysAuto ? '#6EC494' : '#E4B45C';
+                        const cornerLen = Math.min(76, Math.max(30, Math.round(Math.min(b.w, b.h) * 0.22)));
                         return (
                           <g>
                             <rect
@@ -3257,37 +3291,37 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               width={b.w}
                               height={b.h}
                               rx={10}
-                              fill={fill}
+                              fill="none"
                               stroke={stroke}
-                              strokeWidth={5}
-                              strokeDasharray={isReady ? undefined : '18 10'}
+                              strokeOpacity={0.35}
+                              strokeWidth={3}
                             />
                             <path
                               d={`M ${b.x} ${b.y + cornerLen} L ${b.x} ${b.y} L ${b.x + cornerLen} ${b.y}`}
                               fill="none"
                               stroke={stroke}
-                              strokeWidth={9}
+                              strokeWidth={8}
                               strokeLinecap="round"
                             />
                             <path
                               d={`M ${b.x + b.w - cornerLen} ${b.y} L ${b.x + b.w} ${b.y} L ${b.x + b.w} ${b.y + cornerLen}`}
                               fill="none"
                               stroke={stroke}
-                              strokeWidth={9}
+                              strokeWidth={8}
                               strokeLinecap="round"
                             />
                             <path
                               d={`M ${b.x} ${b.y + b.h - cornerLen} L ${b.x} ${b.y + b.h} L ${b.x + cornerLen} ${b.y + b.h}`}
                               fill="none"
                               stroke={stroke}
-                              strokeWidth={9}
+                              strokeWidth={8}
                               strokeLinecap="round"
                             />
                             <path
                               d={`M ${b.x + b.w - cornerLen} ${b.y + b.h} L ${b.x + b.w} ${b.y + b.h} L ${b.x + b.w} ${b.y + b.h - cornerLen}`}
                               fill="none"
                               stroke={stroke}
-                              strokeWidth={9}
+                              strokeWidth={8}
                               strokeLinecap="round"
                             />
                           </g>
@@ -3298,31 +3332,35 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
 
                   {liveDetection && (
                     <div className="absolute inset-x-3 bottom-2.5 flex items-center justify-between gap-2">
-                      <div
-                        className={`min-w-0 flex-1 rounded-lg bg-black/75 border px-2.5 py-1.5 text-[11px] font-medium flex items-center gap-1.5 ${
-                          liveDetection.quality === 'good'
-                            ? 'border-[#6EC494]/55 text-[#6EC494]'
-                            : liveDetection.quality === 'none'
-                              ? 'border-[#F5EFF3]/20 text-[#CFC1CB]'
-                              : 'border-[#E4B45C]/55 text-[#E4B45C]'
-                        }`}
-                      >
-                        <span
-                          className={`w-2 h-2 rounded-full shrink-0 ${
-                            liveDetection.quality === 'good'
-                              ? 'bg-[#6EC494]'
-                              : liveDetection.quality === 'none'
-                                ? 'bg-[#A896A3]'
-                                : 'bg-[#E4B45C]'
-                          }`}
-                        />
-                        <span className="truncate">{liveDetection.hint}</span>
-                        {videoDimsLabel && (
-                          <span className="ml-auto text-[10px] text-[#A896A3] tabular-nums shrink-0">
-                            {videoDimsLabel}
-                          </span>
-                        )}
-                      </div>
+                      {(() => {
+                        const isSidewaysAuto = autoRotate && /quer/i.test(liveDetection.hint || '');
+                        const hintText = isSidewaysAuto
+                          ? 'Bon liegt quer — wird automatisch gedreht'
+                          : liveDetection.hint;
+                        const goodTone = liveDetection.quality === 'good' || isSidewaysAuto;
+                        return (
+                          <div
+                            className={`min-w-0 flex-1 rounded-lg bg-black/75 border px-2.5 py-1.5 text-[11px] font-medium flex items-center gap-1.5 ${
+                              goodTone
+                                ? 'border-[#6EC494]/55 text-[#6EC494]'
+                                : liveDetection.quality === 'none'
+                                  ? 'border-[#F5EFF3]/20 text-[#CFC1CB]'
+                                  : 'border-[#E4B45C]/55 text-[#E4B45C]'
+                            }`}
+                          >
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                goodTone
+                                  ? 'bg-[#6EC494]'
+                                  : liveDetection.quality === 'none'
+                                    ? 'bg-[#A896A3]'
+                                    : 'bg-[#E4B45C]'
+                              }`}
+                            />
+                            <span className="truncate">{hintText}</span>
+                          </div>
+                        );
+                      })()}
                       <button
                         type="button"
                         onClick={() => nativeInputRef.current?.click()}
@@ -3537,8 +3575,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       <FileText className="w-3.5 h-3.5 text-[#6EC494] shrink-0" />
                       Digitaler eBon (PDF / Text)
                     </span>
-                    <p className="text-[11px] text-[#A896A3] truncate">
-                      REWE-, Edeka- oder Lidl-PDF direkt laden
+                    <p className="text-[11px] text-[#A896A3] leading-snug">
+                      In REWE, Edeka oder Lidl Plus als PDF speichern und hier laden.
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">

@@ -278,9 +278,9 @@ function isAlreadyMonochromeReceipt(data: Uint8ClampedArray, width: number, heig
 
 export function computeEnhancedThermalLum(norm: number): number {
   if (!Number.isFinite(norm) || norm >= 0.92) return 255;
-  if (norm <= 0.56) return 0;
-  const t = (norm - 0.56) / 0.36;
-  const out = Math.round(Math.pow(t, 1.75) * 232);
+  if (norm <= 0.52) return 0;
+  const t = (norm - 0.52) / 0.4;
+  const out = Math.round(Math.pow(t, 1.85) * 232);
   return out < 0 ? 0 : out > 255 ? 255 : out;
 }
 
@@ -394,19 +394,22 @@ async function buildCapturePairFromCanvas(
     enhanceReceipt: boolean;
     rawQuality: number;
     enhancedQuality: number;
+    /** Optional uncropped upright canvas saved as `raw` so auto-crop never discards receipt edges. */
+    uncroppedRawCanvas?: HTMLCanvasElement | null;
   }
 ): Promise<CapturePairResult> {
   const width = canvas.width;
   const height = canvas.height;
+  const rawSource = opts.uncroppedRawCanvas && opts.uncroppedRawCanvas !== canvas ? opts.uncroppedRawCanvas : canvas;
   try {
-    const rawBlob = await canvasToJpegBlob(canvas, opts.rawQuality);
+    const rawBlob = await canvasToJpegBlob(rawSource, opts.rawQuality);
     const rawFile = new File([rawBlob], fileName, { type: 'image/jpeg' });
     const rawPreviewUrl = URL.createObjectURL(rawBlob);
     const rawCapture: NormalizedCapture = {
       file: rawFile,
       previewUrl: rawPreviewUrl,
-      width,
-      height,
+      width: rawSource.width,
+      height: rawSource.height,
       bakedRotation: true,
     };
 
@@ -444,6 +447,9 @@ async function buildCapturePairFromCanvas(
       enhanced: true,
     };
   } finally {
+    if (opts.uncroppedRawCanvas && opts.uncroppedRawCanvas !== canvas) {
+      releaseCanvas(opts.uncroppedRawCanvas);
+    }
     releaseCanvas(canvas);
   }
 }
@@ -648,12 +654,12 @@ export function detectDocumentBoundsFromPixels(
   const isDocLike = mode === 'receipt' || mode === 'flyer' || mode === 'auto';
 
   if (isDocLike && p85 >= 100) {
-    const hasDarkerBorder = p85 - borderMed >= 18;
+    const hasDarkerBorder = p85 - borderMed >= 24;
     const paperThresh = hasDarkerBorder
       ? p90 >= 175
         ? Math.max(115, Math.round(borderMed + (p90 - borderMed) * 0.52))
         : Math.max(92, Math.round(borderMed + (p85 - borderMed) * 0.45))
-      : Math.max(102, Math.round(p50 * 0.84));
+      : Math.max(108, Math.round(p50 * 0.88));
 
     const colActive = new Uint8Array(w);
     const minColHits = Math.max(3, Math.round(h * 0.22));
@@ -905,19 +911,21 @@ export function cropCanvasToDocumentBounds(
     return { canvas, cropped: false };
   }
   const { box, fillWidthRatio, fillHeightRatio } = bounds;
-  if (fillWidthRatio < 0.2 || (fillWidthRatio >= 0.89 && fillHeightRatio >= 0.89)) {
+  if (fillWidthRatio < 0.24 || (fillWidthRatio >= 0.89 && fillHeightRatio >= 0.89)) {
     return { canvas, cropped: false };
   }
 
   const cw = canvas.width;
   const ch = canvas.height;
-  const padXNorm = Math.max(45, Math.round(box.w * 0.065));
-  const padYNorm = Math.max(55, Math.round(box.h * 0.06));
-  const x0Norm = Math.max(0, box.x - padXNorm);
+  // Never crop horizontally if left/right edges touch the frame (protects first letters & right prices)
+  const keepFullWidth = bounds.clippedEdges.left || bounds.clippedEdges.right;
+  const padXNorm = Math.max(55, Math.round(box.w * 0.08));
+  const padYNorm = Math.max(60, Math.round(box.h * 0.075));
+  const x0Norm = keepFullWidth ? 0 : Math.max(0, box.x - padXNorm);
   // Protect long receipts from vertical truncation when top/bottom is uncertain
-  const keepFullHeight = bounds.clippedEdges.top || bounds.clippedEdges.bottom || box.h >= 680;
+  const keepFullHeight = bounds.clippedEdges.top || bounds.clippedEdges.bottom || box.h >= 660;
   const y0Norm = keepFullHeight ? 0 : Math.max(0, box.y - padYNorm);
-  const x1Norm = Math.min(1000, box.x + box.w + padXNorm);
+  const x1Norm = keepFullWidth ? 1000 : Math.min(1000, box.x + box.w + padXNorm);
   const y1Norm = keepFullHeight ? 1000 : Math.min(1000, box.y + box.h + padYNorm);
 
   const px0 = Math.max(0, Math.floor((x0Norm / 1000) * cw));
@@ -1010,18 +1018,24 @@ export async function splitTallReceiptFileForBrowserOcr(
 function finalizeReceiptCropOnCanvas(
   sourceCanvas: HTMLCanvasElement,
   receiptMode: boolean,
-  maxSide: number
+  maxSide: number,
+  allowAutoCrop = true,
+  keepSourceCanvas = false
 ): { canvas: HTMLCanvasElement; bounds: DocumentDetectionResult; cropped: boolean } {
   const bounds = detectDocumentBounds(sourceCanvas, sourceCanvas.width, sourceCanvas.height, {
     mode: receiptMode ? 'receipt' : 'product',
   });
   let working = sourceCanvas;
   let cropped = false;
-  if (receiptMode) {
+  // Never auto-crop sideways receipts — wait until upright rotation so columns aren't clipped
+  const looksSideways = Boolean(bounds.box && bounds.box.w > bounds.box.h * 1.3);
+  if (receiptMode && allowAutoCrop && !looksSideways && !bounds.clippedEdges.left && !bounds.clippedEdges.right) {
     const croppedRes = cropCanvasToDocumentBounds(sourceCanvas, bounds, { receiptMode: true });
     if (croppedRes.cropped) {
       working = croppedRes.canvas;
-      releaseCanvas(sourceCanvas);
+      if (!keepSourceCanvas) {
+        releaseCanvas(sourceCanvas);
+      }
       cropped = true;
     }
   }
@@ -1037,7 +1051,9 @@ function finalizeReceiptCropOnCanvas(
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(working, 0, 0, working.width, working.height, 0, 0, resized.width, resized.height);
-      releaseCanvas(working);
+      if (working !== sourceCanvas || !keepSourceCanvas) {
+        releaseCanvas(working);
+      }
       working = resized;
     } else {
       releaseCanvas(resized);
@@ -1094,7 +1110,7 @@ export async function captureShotPairFromVideo(
               receiptMode ? RECEIPT_TALL_MAX_PIXELS : RECEIPT_MAX_PIXELS,
               receiptMode
             );
-            const { canvas, bounds, cropped } = finalizeReceiptCropOnCanvas(rawCanvas, receiptMode, maxSide);
+            const { canvas, bounds, cropped } = finalizeReceiptCropOnCanvas(rawCanvas, receiptMode, maxSide, true, true);
             const sharpness = measureCanvasSharpness(canvas);
             const tooFar = receiptMode && bounds.found && bounds.fillWidthRatio < MIN_RECEIPT_FILL_WIDTH_RATIO && !cropped;
             const tooSmall = receiptMode && canvas.width < MIN_RECEIPT_CAPTURE_WIDTH_PX;
@@ -1102,6 +1118,7 @@ export async function captureShotPairFromVideo(
               enhanceReceipt,
               rawQuality: 0.89,
               enhancedQuality: 0.9,
+              uncroppedRawCanvas: cropped ? rawCanvas : null,
             });
             return {
               ...pair,
@@ -1136,7 +1153,7 @@ export async function captureShotPairFromVideo(
     receiptMode ? RECEIPT_TALL_MAX_PIXELS : RECEIPT_MAX_PIXELS,
     receiptMode
   );
-  const { canvas, bounds, cropped } = finalizeReceiptCropOnCanvas(rawCanvas, receiptMode, maxSide);
+  const { canvas, bounds, cropped } = finalizeReceiptCropOnCanvas(rawCanvas, receiptMode, maxSide, true, true);
   const sharpness = measureCanvasSharpness(canvas);
   const tooFar = receiptMode && bounds.found && bounds.fillWidthRatio < MIN_RECEIPT_FILL_WIDTH_RATIO && !cropped;
   const tooSmall = receiptMode && canvas.width < MIN_RECEIPT_CAPTURE_WIDTH_PX;
@@ -1144,6 +1161,7 @@ export async function captureShotPairFromVideo(
     enhanceReceipt,
     rawQuality: 0.88,
     enhancedQuality: 0.89,
+    uncroppedRawCanvas: cropped ? rawCanvas : null,
   });
   return {
     ...pair,
@@ -1197,7 +1215,7 @@ export async function prepareShotPairFromFile(
           receiptMode ? RECEIPT_TALL_MAX_PIXELS : RECEIPT_MAX_PIXELS,
           receiptMode
         );
-        const { canvas, bounds, cropped } = finalizeReceiptCropOnCanvas(rawCanvas, receiptMode, effectiveMax);
+        const { canvas, bounds, cropped } = finalizeReceiptCropOnCanvas(rawCanvas, receiptMode, effectiveMax, false, true);
         const sharpness = measureCanvasSharpness(canvas);
         const tooFar = receiptMode && bounds.found && bounds.fillWidthRatio < MIN_RECEIPT_FILL_WIDTH_RATIO && !cropped;
         const tooSmall = receiptMode && canvas.width < MIN_RECEIPT_CAPTURE_WIDTH_PX;
@@ -1205,6 +1223,7 @@ export async function prepareShotPairFromFile(
           enhanceReceipt: shouldEnhance,
           rawQuality: 0.88,
           enhancedQuality: 0.89,
+          uncroppedRawCanvas: cropped ? rawCanvas : null,
         });
         return {
           ...pair,
@@ -1245,7 +1264,7 @@ export async function prepareShotPairFromFile(
       receiptMode
     );
     URL.revokeObjectURL(rawUrl);
-    const { canvas, bounds, cropped } = finalizeReceiptCropOnCanvas(rawCanvas, receiptMode, effectiveMax);
+    const { canvas, bounds, cropped } = finalizeReceiptCropOnCanvas(rawCanvas, receiptMode, effectiveMax, false, true);
     const sharpness = measureCanvasSharpness(canvas);
     const tooFar = receiptMode && bounds.found && bounds.fillWidthRatio < MIN_RECEIPT_FILL_WIDTH_RATIO && !cropped;
     const tooSmall = receiptMode && canvas.width < MIN_RECEIPT_CAPTURE_WIDTH_PX;
@@ -1253,6 +1272,7 @@ export async function prepareShotPairFromFile(
       enhanceReceipt: shouldEnhance,
       rawQuality: 0.88,
       enhancedQuality: 0.89,
+      uncroppedRawCanvas: cropped ? rawCanvas : null,
     });
     return {
       ...pair,
@@ -1343,7 +1363,8 @@ export async function normalizeAndRotateImageFile(
   maxSide = RECEIPT_MAX_SIDE,
   quality = 0.88,
   enhanceReceipt = false,
-  receiptMode = enhanceReceipt
+  receiptMode = enhanceReceipt,
+  allowAutoCrop = enhanceReceipt
 ): Promise<ReceiptEnhancementResult> {
   if (file.size > MAX_SCAN_INPUT_BYTES) {
     throw new Error('Die ausgewählte Datei ist größer als 25 MB. Bitte ein kleineres Bild wählen.');
@@ -1365,7 +1386,7 @@ export async function normalizeAndRotateImageFile(
         receiptMode
       );
       bitmap.close();
-      const { canvas } = finalizeReceiptCropOnCanvas(rawCanvas, receiptMode, effectiveMax);
+      const { canvas } = finalizeReceiptCropOnCanvas(rawCanvas, receiptMode, effectiveMax, allowAutoCrop);
       try {
         const w = canvas.width;
         const h = canvas.height;
@@ -1408,7 +1429,7 @@ export async function normalizeAndRotateImageFile(
       receiptMode
     );
     URL.revokeObjectURL(rawUrl);
-    const { canvas } = finalizeReceiptCropOnCanvas(rawCanvas, receiptMode, effectiveMax);
+    const { canvas } = finalizeReceiptCropOnCanvas(rawCanvas, receiptMode, effectiveMax, allowAutoCrop);
     try {
       const w = canvas.width;
       const h = canvas.height;

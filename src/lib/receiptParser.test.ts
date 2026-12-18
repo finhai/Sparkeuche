@@ -949,5 +949,33 @@ test('scanReviewHelpers sanitize garbled store pre-fill, recalculate totals, and
   assert.equal(committed.otherFoodTotalEur, 2.2);
 });
 
+test('parseGermanReceiptText rejects bare "ER 5,50" total fragments, fixes "Romanasalat BI" and "WETZENMEHL 1550", and keeps short real food words', () => {
+  const screenshotOcr = `
+    REWE Markt
+    ER                     5,50
+    Romanasalat BI         1,49
+    WETZENMEHL 1550        1,09
+  `;
+  const parsed = parseGermanReceiptText(screenshotOcr, { engine: 'ocr_deterministic' });
+  assert.equal(parsed.store, 'Rewe');
+  assert.equal(parsed.items.length, 2, 'Bare "ER 5,50" must never become a grocery item');
+  assert.equal(parsed.printedTotalEur, 5.5, 'Bare "ER 5,50" should be treated as printed total hint');
+  assert.equal(parsed.items[0]?.name, 'Romanasalat BIO');
+  assert.equal(parsed.items[0]?.priceEur, 1.49);
+  assert.equal(parsed.items[1]?.name, 'WEIZENMEHL T550');
+  assert.equal(parsed.items[1]?.priceEur, 1.09);
+  assert.equal(parsed.confidence, 'low', '2,58 != 5,50 must keep confidence low');
 
+  // Ensure garbled detector catches bare 2-letter OCR junk while keeping real German foods
+  assert.equal(isLikelyGarbledOcrName('ER'), true);
+  assert.equal(isLikelyGarbledOcrName('UR'), true);
+  assert.equal(isLikelyGarbledOcrName('Ei'), false);
+  assert.equal(isLikelyGarbledOcrName('Öl'), false);
+  assert.equal(isLikelyGarbledOcrName('Tee'), false);
+  assert.equal(isLikelyGarbledOcrName('Eis'), false);
+});
 
+test('computeEnhancedThermalLum preserves thin thermal strokes at norm=0.60 instead of crushing to pure black', () => {
+  const midStroke = computeEnhancedThermalLum(0.6);
+  assert.ok(midStroke > 0 && midStroke < 80, `Expected soft dark stroke > 0, got ${midStroke}`);
+});

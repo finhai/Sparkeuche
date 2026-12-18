@@ -260,10 +260,10 @@ def _flatfield_normalize_gray(gray: Any) -> Any:
             norm = (pix * 255) // denom
             if norm >= 232:
                 out[idx] = 255
-            elif norm <= 115:
+            elif norm <= 102:
                 out[idx] = 0
             else:
-                out[idx] = int(((norm - 115) * 255) / 117)
+                out[idx] = int(((norm - 102) * 255) / 130)
         return Image.frombytes("L", (w, h), bytes(out))
     finally:
         bg.close()
@@ -410,14 +410,14 @@ def auto_crop_receipt_image(img: Any) -> Any:
     border_vals.sort()
     border_med = border_vals[len(border_vals) // 2] if border_vals else p20
 
-    has_dark_border = (p85 - border_med) >= 18
+    has_dark_border = (p85 - border_med) >= 24
     if has_dark_border:
         if p90 >= 175:
             paper_thresh = max(115, int(round(border_med + (p90 - border_med) * 0.52)))
         else:
             paper_thresh = max(92, int(round(border_med + (p85 - border_med) * 0.45)))
     else:
-        paper_thresh = max(102, int(round(p50 * 0.84)))
+        paper_thresh = max(108, int(round(p50 * 0.88)))
 
     col_active = [False] * tw
     min_col_hits = max(3, int(round(th * 0.22)))
@@ -465,11 +465,14 @@ def auto_crop_receipt_image(img: Any) -> Any:
     sy0, sy1 = y_span
     fill_w = (sx1 - sx0 + 1) / float(tw)
     fill_h = (sy1 - sy0 + 1) / float(th)
-    if fill_w < 0.20 or (fill_w >= 0.89 and fill_h >= 0.89):
+    # Only crop when a clear dark border surrounds the receipt and left/right edges are safely inside frame
+    if not has_dark_border or fill_w < 0.24 or (fill_w >= 0.89 and fill_h >= 0.89):
+        return img
+    if sx0 <= 2 or sx1 >= tw - 3 or fill_w > fill_h * 1.35:
         return img
 
-    pad_x = max(0.045, fill_w * 0.065)
-    pad_y = max(0.055, fill_h * 0.06)
+    pad_x = max(0.055, fill_w * 0.08)
+    pad_y = max(0.06, fill_h * 0.075)
     px0 = max(0, int(math.floor(((sx0 / float(tw)) - pad_x) * w)))
     py0 = max(0, int(math.floor(((sy0 / float(th)) - pad_y) * h)))
     px1 = min(w, int(math.ceil((((sx1 + 1) / float(tw)) + pad_x) * w)))
