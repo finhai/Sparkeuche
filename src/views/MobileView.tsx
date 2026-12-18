@@ -3098,12 +3098,14 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               ))}
             </div>
 
-            {/* Portrait 3:4 viewfinder; compacts cleanly when shots are queued so primary scan CTA stays above bottom nav */}
+            {/* Portrait 3:4 viewfinder; expands for long receipts and compacts when shots are queued */}
             <div
               className={`relative rounded-2xl overflow-hidden bg-[#161119] border border-[#F5EFF3]/12 w-full ${
                 queue.length > 0
                   ? 'h-[32svh] min-h-[200px] max-h-[270px]'
-                  : 'aspect-[3/4] max-h-[50svh]'
+                  : scanMode === 'receipt'
+                    ? 'aspect-[3/4] max-h-[64svh]'
+                    : 'aspect-[3/4] max-h-[52svh]'
               }`}
             >
               {selectedShot ? (
@@ -3127,7 +3129,11 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
 
               {!selectedShot && cameraState === 'active' && (
                 <>
-                  <div className="pointer-events-none absolute inset-6">
+                  <div
+                    className={`pointer-events-none absolute ${
+                      scanMode === 'receipt' ? 'inset-3' : 'inset-6'
+                    }`}
+                  >
                     <span className="absolute top-0 left-0 w-5 h-5 border-t-2 border-l-2 border-[#F5EFF3]/45 rounded-tl-sm" />
                     <span className="absolute top-0 right-0 w-5 h-5 border-t-2 border-r-2 border-[#F5EFF3]/45 rounded-tr-sm" />
                     <span className="absolute bottom-0 left-0 w-5 h-5 border-b-2 border-l-2 border-[#F5EFF3]/45 rounded-bl-sm" />

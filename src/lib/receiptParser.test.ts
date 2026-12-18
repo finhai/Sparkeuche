@@ -777,3 +777,47 @@ test('detectTextOrientationAxisFromPixels distinguishes horizontal vs 90°-rotat
   assert.equal(horiz.axis, 'horizontal');
   assert.equal(vert.axis, 'vertical');
 });
+
+test('detectDocumentBoundsFromPixels keeps full long receipt height across a dark fold/crease and warns on top/bottom clipping', () => {
+  const w = 120;
+  const h = 160;
+  const rgba = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y += 1) {
+    const isCrease = y >= 72 && y <= 81; // 10px (~6.25%) dark fold across the middle of the receipt
+    for (let x = 0; x < w; x += 1) {
+      const insidePaper = x >= 24 && x <= 96 && y >= 10 && y <= 150;
+      const val = !insidePaper ? 30 : isCrease ? 45 : x % 7 === 0 && y % 6 === 0 ? 60 : 230;
+      const idx = (y * w + x) * 4;
+      rgba[idx] = val;
+      rgba[idx + 1] = val;
+      rgba[idx + 2] = val;
+      rgba[idx + 3] = 255;
+    }
+  }
+  const det = detectDocumentBoundsFromPixels(rgba, w, h, { mode: 'receipt', externalSharpnessScore: 12 });
+  assert.equal(det.found, true);
+  assert.ok(det.box !== null);
+  assert.ok(det.box.y <= 90, `Expected box top near 63 (10/160), got ${det.box.y}`);
+  assert.ok(det.box.y + det.box.h >= 910, `Expected box bottom near 940 (150/160), got ${det.box.y + det.box.h}`);
+
+  // Receipt touching top & bottom edges -> clipped warning mentioning top/bottom
+  const clippedRgba = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const inside = x >= 22 && x <= 98;
+      const val = inside ? (x % 7 === 0 && y % 8 === 0 ? 55 : 230) : 30;
+      const idx = (y * w + x) * 4;
+      clippedRgba[idx] = val;
+      clippedRgba[idx + 1] = val;
+      clippedRgba[idx + 2] = val;
+      clippedRgba[idx + 3] = 255;
+    }
+  }
+  const clippedDet = detectDocumentBoundsFromPixels(clippedRgba, w, h, { mode: 'receipt', externalSharpnessScore: 12 });
+  assert.equal(clippedDet.found, true);
+  assert.equal(clippedDet.clippedEdges.top, true);
+  assert.equal(clippedDet.clippedEdges.bottom, true);
+  assert.equal(clippedDet.quality, 'clipped');
+  assert.match(clippedDet.hint, /oben\/unten/i);
+});
+

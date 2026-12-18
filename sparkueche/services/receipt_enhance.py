@@ -388,14 +388,15 @@ def auto_crop_receipt_image(img: Any) -> Any:
         if bright >= min_col_hits and (has_dark_border or ink >= 3 or bright >= th * 0.48):
             col_active[x] = True
 
-    x_span = _find_longest_span(col_active, max_gap=2)
-    if not x_span or (x_span[1] - x_span[0] + 1) < max(6, int(round(tw * 0.18))):
+    max_gap_x = max(3, int(round(tw * 0.04)))
+    x_span = _find_longest_span(col_active, max_gap=max_gap_x)
+    if not x_span or (x_span[1] - x_span[0] + 1) < max(6, int(round(tw * 0.16))):
         return img
 
     sx0, sx1 = x_span
     span_w = sx1 - sx0 + 1
     row_active = [False] * th
-    min_row_hits = max(3, int(round(span_w * 0.34)))
+    min_row_hits = max(3, int(round(span_w * 0.24)))
     for y in range(th):
         row_off = y * tw
         hits = 0
@@ -405,27 +406,86 @@ def auto_crop_receipt_image(img: Any) -> Any:
                 hits += 1
             if x > sx0 and abs(lum[row_off + x] - lum[row_off + x - 1]) >= 14:
                 row_ink += 1
-        if hits >= min_row_hits or (hits >= span_w * 0.20 and row_ink >= 3):
+        if hits >= min_row_hits or (hits >= span_w * 0.16 and row_ink >= 2):
             row_active[y] = True
 
-    y_span = _find_longest_span(row_active, max_gap=2)
+    max_gap_y = max(4, int(round(th * 0.08)))
+    y_span = _find_longest_span(row_active, max_gap=max_gap_y)
     if not y_span or (y_span[1] - y_span[0] + 1) < max(6, int(round(th * 0.18))):
         return img
 
+    sy0, sy1 = y_span
+    # Sicherheitsnetz für lange, geknickte Bons: wenn ober- oder unterhalb noch Papierzeilen liegen,
+    # nicht vertikal abschneiden, sondern komplette Bonhöhe behalten.
+    if (sy1 - sy0 + 1) < int(round(th * 0.72)):
+        top_paper = any(row_active[y] for y in range(0, sy0))
+        bot_paper = any(row_active[y] for y in range(sy1 + 1, th))
+        if top_paper:
+            sy0 = min(y for y in range(0, sy0) if row_active[y])
+        if bot_paper:
+            sy1 = max(y for y in range(sy1 + 1, th) if row_active[y])
+
     fill_w = (sx1 - sx0 + 1) / float(tw)
-    fill_h = (y_span[1] - y_span[0] + 1) / float(th)
+    fill_h = (sy1 - sy0 + 1) / float(th)
     if fill_w < 0.20 or (fill_w >= 0.89 and fill_h >= 0.89):
         return img
 
-    pad_x = max(0.036, (sx1 - sx0 + 1) / float(tw) * 0.06)
-    pad_y = max(0.026, (y_span[1] - y_span[0] + 1) / float(th) * 0.035)
+    pad_x = max(0.045, fill_w * 0.065)
+    pad_y = max(0.055, fill_h * 0.06)
     px0 = max(0, int(math.floor(((sx0 / float(tw)) - pad_x) * w)))
-    py0 = max(0, int(math.floor(((y_span[0] / float(th)) - pad_y) * h)))
+    py0 = max(0, int(math.floor(((sy0 / float(th)) - pad_y) * h)))
     px1 = min(w, int(math.ceil((((sx1 + 1) / float(tw)) + pad_x) * w)))
-    py1 = min(h, int(math.ceil((((y_span[1] + 1) / float(th)) + pad_y) * h)))
+    py1 = min(h, int(math.ceil((((sy1 + 1) / float(th)) + pad_y) * h)))
     if (px1 - px0) < 220 or (py1 - py0) < 220 or ((px1 - px0) >= w * 0.92 and (py1 - py0) >= h * 0.92):
         return img
     return img.crop((px0, py0, px1, py1))
+
+
+def detect_text_orientation_axis_pil(img: Any) -> str:
+    """Erkennt schnell per Projektionsprofil-Varianz, ob Textzeilen waagerecht ('horizontal') oder quer ('vertical') laufen."""
+    try:
+        thumb = img.convert("L")
+        thumb.thumbnail((220, 220))
+        tw, th = thumb.size
+        if tw < 24 or th < 24:
+            thumb.close()
+            return "ambiguous"
+        raw = thumb.tobytes()
+        thumb.close()
+    except Exception:
+        return "ambiguous"
+
+    x0 = int(tw * 0.14)
+    x1 = int(math.ceil(tw * 0.86))
+    y0 = int(th * 0.14)
+    y1 = int(math.ceil(th * 0.86))
+    inner_w = x1 - x0
+    inner_h = y1 - y0
+    if inner_w < 12 or inner_h < 12:
+        return "ambiguous"
+
+    row_means: list[float] = []
+    col_sums = [0.0] * inner_w
+    for y in range(inner_h):
+        off = (y0 + y) * tw
+        r_sum = 0.0
+        for x in range(inner_w):
+            v = float(raw[off + x0 + x])
+            r_sum += v
+            col_sums[x] += v
+        row_means.append(r_sum / inner_w)
+    col_means = [c / inner_h for c in col_sums]
+
+    row_energy = sum((row_means[i] - row_means[i - 1]) ** 2 for i in range(1, inner_h)) / max(1, inner_h - 1)
+    col_energy = sum((col_means[i] - col_means[i - 1]) ** 2 for i in range(1, inner_w)) / max(1, inner_w - 1)
+    if row_energy < 0.8 and col_energy < 0.8:
+        return "ambiguous"
+    ratio = row_energy / max(0.01, col_energy)
+    if ratio >= 1.28:
+        return "horizontal"
+    if ratio <= (1.0 / 1.28):
+        return "vertical"
+    return "ambiguous"
 
 
 def _fit_strip_dimensions(w: int, h: int, *, max_side: int, max_pixels: int = 2_200_000) -> tuple[int, int]:

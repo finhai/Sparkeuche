@@ -76,7 +76,7 @@ def sanitize_amount_label(amount: str, fallback_name: str = "") -> str:
     base = _WHITESPACE_RE.sub(" ", base).strip(" ·,|/-")
     base = re.sub(r"(\d)\s*(G|KG|ML|L)\b", lambda m: f"{m.group(1)} {m.group(2).lower()}", base)
     base = re.sub(r"(\d)(g|kg|ml|l)\b", r"\1 \2", base)
-    if _BARE_DECIMAL_RE.fullmatch(base):
+    if _BARE_DECIMAL_RE.fullmatch(base) or re.fullmatch(r"\d{1,5}(?:\s*[AB12*]{1,2})?", base, flags=re.IGNORECASE):
         base = extract_pack_amount_from_name(fallback_name) or ("" if existing_tag else "1 Stk.")
     if base and existing_tag:
         return f"{base} ({existing_tag})"
@@ -100,7 +100,7 @@ def normalize_amount_with_fill_tag(
     # Einheitliche Kleinschreibung für Basiseinheiten
     base = re.sub(r"(\d)\s*(G|KG|ML|L)\b", lambda m: f"{m.group(1)} {m.group(2).lower()}", base)
     base = re.sub(r"(\d)(g|kg|ml|l)\b", r"\1 \2", base)
-    if _BARE_DECIMAL_RE.fullmatch(base):
+    if _BARE_DECIMAL_RE.fullmatch(base) or re.fullmatch(r"\d{1,5}(?:\s*[AB12*]{1,2})?", base, flags=re.IGNORECASE):
         base = extract_pack_amount_from_name(fallback_name) or ("" if tag else "1 Stk.")
     if base and tag:
         return f"{base} ({tag})"

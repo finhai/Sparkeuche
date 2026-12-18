@@ -677,12 +677,13 @@ export function detectDocumentBoundsFromPixels(
       }
     }
 
-    const xSpan = findLongestContiguousSpan(colActive, w, 2);
+    const maxGapX = Math.max(3, Math.round(w * 0.04));
+    const xSpan = findLongestContiguousSpan(colActive, w, maxGapX);
     if (xSpan && xSpan[1] - xSpan[0] + 1 >= Math.max(6, Math.round(w * 0.16))) {
       const [sx0, sx1] = xSpan;
       const spanW = sx1 - sx0 + 1;
       const rowActive = new Uint8Array(h);
-      const minRowHits = Math.max(3, Math.round(spanW * 0.34));
+      const minRowHits = Math.max(3, Math.round(spanW * 0.24));
       for (let y = 0; y < h; y += 1) {
         let hits = 0;
         let rowInk = 0;
@@ -691,13 +692,30 @@ export function detectDocumentBoundsFromPixels(
           if (lum[rowOff + x] >= paperThresh) hits += 1;
           if (x > sx0 && Math.abs(lum[rowOff + x] - lum[rowOff + x - 1]) >= 14) rowInk += 1;
         }
-        if (hits >= minRowHits || (hits >= spanW * 0.2 && rowInk >= 3)) {
+        if (hits >= minRowHits || (hits >= spanW * 0.16 && rowInk >= 2)) {
           rowActive[y] = 1;
         }
       }
-      const ySpan = findLongestContiguousSpan(rowActive, h, 2);
+      const maxGapY = Math.max(4, Math.round(h * 0.08));
+      const ySpan = findLongestContiguousSpan(rowActive, h, maxGapY);
       if (ySpan && ySpan[1] - ySpan[0] + 1 >= Math.max(6, Math.round(h * 0.18))) {
-        boxPx = { minX: sx0, minY: ySpan[0], maxX: sx1, maxY: ySpan[1] };
+        let [sy0, sy1] = ySpan;
+        // Safety net for long creased/folded receipts: extend vertically if active paper rows exist past a fold
+        if (sy1 - sy0 + 1 < Math.round(h * 0.72)) {
+          for (let y = 0; y < sy0; y += 1) {
+            if (rowActive[y]) {
+              sy0 = y;
+              break;
+            }
+          }
+          for (let y = h - 1; y > sy1; y -= 1) {
+            if (rowActive[y]) {
+              sy1 = y;
+              break;
+            }
+          }
+        }
+        boxPx = { minX: sx0, minY: sy0, maxX: sx1, maxY: sy1 };
       }
     }
   }
@@ -763,8 +781,8 @@ export function detectDocumentBoundsFromPixels(
   const clippedEdges = {
     left: normX <= 14 && fillWidthRatio < 0.96,
     right: normX + normW >= 986 && fillWidthRatio < 0.96,
-    top: normY <= 14 && fillHeightRatio < 0.96,
-    bottom: normY + normH >= 986 && fillHeightRatio < 0.96,
+    top: normY <= 14 && (fillHeightRatio < 0.96 || fillWidthRatio < 0.9),
+    bottom: normY + normH >= 986 && (fillHeightRatio < 0.96 || fillWidthRatio < 0.9),
   };
 
   let quality: FramingQuality = 'good';
@@ -779,6 +797,9 @@ export function detectDocumentBoundsFromPixels(
   } else if (clippedEdges.left || clippedEdges.right) {
     quality = 'clipped';
     hint = 'Seitlicher Rand knapp — minimal ausrichten';
+  } else if (mode === 'receipt' && (clippedEdges.top || clippedEdges.bottom)) {
+    quality = 'clipped';
+    hint = 'Langer Bon ragt oben/unten hinaus — etwas zurückgehen oder in 2 Fotos teilen';
   } else if (mode === 'receipt' && fillWidthRatio < MIN_RECEIPT_FILL_WIDTH_RATIO) {
     quality = 'too_far';
     hint = `Näher heran — Bon füllt erst ${Math.round(fillWidthRatio * 100)}% Breite`;
@@ -897,12 +918,14 @@ export function cropCanvasToDocumentBounds(
 
   const cw = canvas.width;
   const ch = canvas.height;
-  const padXNorm = Math.max(36, Math.round(box.w * 0.06));
-  const padYNorm = Math.max(26, Math.round(box.h * 0.035));
+  const padXNorm = Math.max(45, Math.round(box.w * 0.065));
+  const padYNorm = Math.max(55, Math.round(box.h * 0.06));
   const x0Norm = Math.max(0, box.x - padXNorm);
-  const y0Norm = Math.max(0, box.y - padYNorm);
+  // Protect long receipts from vertical truncation when top/bottom is uncertain
+  const keepFullHeight = bounds.clippedEdges.top || bounds.clippedEdges.bottom || box.h >= 680;
+  const y0Norm = keepFullHeight ? 0 : Math.max(0, box.y - padYNorm);
   const x1Norm = Math.min(1000, box.x + box.w + padXNorm);
-  const y1Norm = Math.min(1000, box.y + box.h + padYNorm);
+  const y1Norm = keepFullHeight ? 1000 : Math.min(1000, box.y + box.h + padYNorm);
 
   const px0 = Math.max(0, Math.floor((x0Norm / 1000) * cw));
   const py0 = Math.max(0, Math.floor((y0Norm / 1000) * ch));

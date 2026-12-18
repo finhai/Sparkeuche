@@ -589,6 +589,199 @@ class LocalKitchenClient:
         except Exception:
             return False
 
+    @staticmethod
+    def _norm_alnum_de(text: str) -> str:
+        low = (text or "").lower()
+        low = (
+            low.replace("ä", "ae")
+            .replace("ö", "oe")
+            .replace("ü", "ue")
+            .replace("ß", "ss")
+        )
+        return re.sub(r"[^a-z0-9]+", "", low)
+
+    @staticmethod
+    def _char_bigrams(token: str) -> set[str]:
+        if len(token) < 2:
+            return {token} if token else set()
+        return {token[i : i + 2] for i in range(len(token) - 1)}
+
+    @classmethod
+    def _is_item_grounded_in_text(cls, item_name: str, source_text: str) -> bool:
+        """Prüft, ob ein von der Text-KI gelieferter Artikelname tatsächlich Buchstaben-Belege im OCR-/Vision-Text hat."""
+        src_norm = cls._norm_alnum_de(source_text)
+        if not src_norm:
+            return False
+        raw_words = [
+            cls._norm_alnum_de(w)
+            for w in re.split(r"[\s/,()\-·]+", item_name or "")
+        ]
+        # Generische Zusatzwörter nicht allein als Treffer zählen
+        stop_words = {"bio", "mit", "und", "der", "die", "das", "frisch", "natur", "klein", "gross", "stk", "pack"}
+        words = [w for w in raw_words if len(w) >= 3 and w not in stop_words]
+        if not words:
+            words = [w for w in raw_words if len(w) >= 2]
+        if not words:
+            return False
+        src_bigrams = cls._char_bigrams(src_norm)
+        for w in words:
+            if w in src_norm:
+                return True
+            if len(w) >= 4:
+                wb = cls._char_bigrams(w)
+                if wb:
+                    overlap = len(wb & src_bigrams) / len(wb)
+                    if overlap >= 0.62:
+                        return True
+        return False
+
+    @classmethod
+    def _is_llm_repair_grounded(cls, repaired: Any, source_text: str) -> bool:
+        """Verwirft halluzinierte Einkaufslisten (z. B. 'Freier Reiter' + 10 generische Produkte) ohne OCR-Bezug."""
+        items = list(getattr(repaired, "items", []) or [])
+        if not items:
+            return False
+        src_norm = cls._norm_alnum_de(source_text)
+        if len(src_norm) < 12:
+            return False
+        matched = sum(1 for it in items if cls._is_item_grounded_in_text(str(getattr(it, "name", "") or ""), source_text))
+        if len(items) == 1:
+            return matched >= 1 or (
+                # Einzeltreffer mit stark verstümmeltem Wort wie 'Crry-y-St.35' -> 'Currywurst' zulassen,
+                # wenn ein expliziter Preis-Treffer aus source_text übereinstimmt und Name kurz ist.
+                any(
+                    abs(float(getattr(items[0], "price_eur", 0.0) or 0.0) - float(m.replace(",", "."))) <= 0.02
+                    for m in re.findall(r"\b\d{1,3}[.,]\d{2}\b", source_text or "")
+                )
+            )
+        ratio = matched / float(len(items))
+        if len(items) >= 3 and ratio < 0.35:
+            return False
+        return ratio >= 0.30
+
+    @classmethod
+    def _sanitize_llm_receipt_result(cls, res: Any, *, raw_ocr_text: str = "") -> Any:
+        """Bereinigt typische 4B/8B-LLM-Artefakte: Multiplikator-Zeilen, Steuerbuchstabe 'B'->qty 8, T550->1550, Preise in qty, Hausnummern in amount."""
+        from db.inventory_repo import sanitize_amount_label
+
+        mult_only_re = re.compile(
+            r"^\s*\d+(?:[.,]\d+)?\s*(?:stk\.?|st\.?|stück|x|×|\*)?\s*[x×*]\s*\d+[.,]\d{2}\s*(?:€|eur)?\s*$",
+            re.IGNORECASE,
+        )
+        noise_item_re = re.compile(
+            r"^(?:summe|zwischensumme|gesamt(?:betrag)?|zu\s+zahlen|mwst|ust|steuer|netto|brutto|"
+            r"rückgeld|wechselgeld|geg\.?\s*(?:bar|mastercard|visa|ec|karte)|kunden[-\s]*beleg|tse|uid)\b",
+            re.IGNORECASE,
+        )
+        weight_unit_re = re.compile(r"\b(?:kg|g|ml|l|liter|gramm)\b", re.IGNORECASE)
+        raw_has_8x = bool(re.search(r"\b8\s*(?:x|×|\*|stk\.?|st\.?)\b", raw_ocr_text or "", re.IGNORECASE))
+
+        cleaned_items: list[Any] = []
+        for it in list(getattr(res, "items", []) or []):
+            name = str(getattr(it, "name", "") or "").strip()
+            if len(name) < 2 or mult_only_re.match(name) or noise_item_re.match(name):
+                continue
+            price = round(max(0.0, float(getattr(it, "price_eur", 0.0) or 0.0)), 2)
+            qty = float(getattr(it, "quantity", 1.0) or 1.0)
+            amount = sanitize_amount_label(str(getattr(it, "amount", "") or ""), fallback_name=name) or "1 Stk."
+
+            is_weight_amount = bool(weight_unit_re.search(amount)) and not re.match(r"^\d+(?:[.,]\d+)?\s*stk", amount, re.IGNORECASE)
+            # Mehltype T550 -> 1550, unrealistische Großmengen oder negativer Müll
+            if qty >= 50.0 or qty <= 0.0:
+                qty = 1.0
+            # Preis versehentlich in quantity kopiert (z. B. 0.75 für 0,75 €, 1.1 für 1,10 €)
+            elif price > 0.0 and abs(qty - price) <= 0.01 and abs(qty - round(qty)) > 0.01:
+                qty = 1.0
+            # Nicht-ganzzahlige Menge bei Stückartikel ohne Gewichtseinheit (z. B. 1.1 × 1 Stk.)
+            elif not is_weight_amount and abs(qty - round(qty)) > 0.01:
+                qty = 1.0
+            # Klassischer OCR-Fehler: Steuerbuchstabe 'B' wird als quantity=8 gelesen
+            elif abs(qty - 8.0) < 0.01 and not raw_has_8x:
+                qty = 1.0
+
+            it.quantity = round(qty, 2)
+            it.amount = amount
+            cleaned_items.append(it)
+
+        res.items = cleaned_items
+        if cleaned_items:
+            c_sum = 0.0
+            s_sum = 0.0
+            o_sum = 0.0
+            for it in cleaned_items:
+                p = round(max(0.0, float(it.price_eur or 0.0)), 2)
+                bcat = (it.budget_category or "").lower()
+                inv_cat = (it.category or "").lower()
+                if "snack" in bcat or "getränk" in bcat or "snack" in inv_cat or "getränk" in inv_cat:
+                    s_sum += p
+                elif "auswärts" in bcat or "sonstig" in bcat or "bäcker" in bcat:
+                    o_sum += p
+                else:
+                    c_sum += p
+            res.cooking_total_eur = round(c_sum, 2)
+            res.snacks_total_eur = round(s_sum, 2)
+            res.other_food_total_eur = round(o_sum, 2)
+        else:
+            res.cooking_total_eur = 0.0
+            res.snacks_total_eur = 0.0
+            res.other_food_total_eur = 0.0
+        return res
+
+    @staticmethod
+    def _orient_receipt_blob_for_vision(blob: bytes) -> bytes:
+        """Dreht quer fotografierte Kassenbons (90°/270° ohne EXIF) vor dem Vision-LLM aufrecht."""
+        try:
+            import shutil
+
+            from PIL import Image, ImageOps
+
+            from services.receipt_enhance import detect_text_orientation_axis_pil
+            from services.receipt_ocr import _run_tesseract_pass
+
+            with Image.open(io.BytesIO(blob)) as img:
+                upright = ImageOps.exif_transpose(img)
+                try:
+                    axis = detect_text_orientation_axis_pil(upright)
+                    if axis != "vertical":
+                        return blob
+                    candidates: list[tuple[int, bytes]] = []
+                    for angle_ccw in (90, 270):
+                        transpose = (
+                            Image.Transpose.ROTATE_90 if angle_ccw == 90 else Image.Transpose.ROTATE_270
+                        )
+                        rot = upright.transpose(transpose)
+                        try:
+                            if rot.mode != "RGB":
+                                rgb = rot.convert("RGB")
+                                rot.close()
+                                rot = rgb
+                            buf = io.BytesIO()
+                            rot.save(buf, format="JPEG", quality=88)
+                            candidates.append((angle_ccw, buf.getvalue()))
+                        finally:
+                            rot.close()
+                    if not candidates:
+                        return blob
+                    tess_bin = shutil.which("tesseract")
+                    if tess_bin:
+                        best_blob = candidates[0][1]
+                        best_score = -1
+                        for _angle, c_blob in candidates:
+                            _txt, score = _run_tesseract_pass(tess_bin, c_blob, ("deu",), ("6",), "", -1)
+                            if score > best_score:
+                                best_score = score
+                                best_blob = c_blob
+                        return best_blob
+                    # Ohne Tesseract-Binary: 90° im Uhrzeigersinn (== 270° CCW) entspricht der häufigsten Quer-Handyhaltung
+                    for angle_ccw, c_blob in candidates:
+                        if angle_ccw == 270:
+                            return c_blob
+                    return candidates[0][1]
+                finally:
+                    upright.close()
+        except Exception:
+            return blob
+
     def _repair_receipt_ocr_via_text_llm(
         self,
         raw_ocr_text: str,
@@ -598,7 +791,7 @@ class LocalKitchenClient:
     ):
         from schemas import ReceiptScanResult
         from services.prompts import build_receipt_ocr_repair_prompt
-        from services.receipt_enhance import sanitize_receipt_store
+        from services.receipt_enhance import _CANONICAL_STORES, sanitize_receipt_store
 
         cleaned = (raw_ocr_text or "").strip()
         if len(cleaned) < 25 or not re.search(r"\d", cleaned):
@@ -607,7 +800,7 @@ class LocalKitchenClient:
             {"role": "system", "content": build_receipt_ocr_repair_prompt(hint_store=hint_store)},
             {
                 "role": "user",
-                "content": f"Repariere und strukturiere diesen Kassenbon-OCR-Text als JSON:\n\n{cleaned[:3200]}",
+                "content": f"Bereinige ausschließlich tatsächlich lesbare Positionen dieses Kassenbon-OCR-Texts als JSON (nichts erfinden!):\n\n{cleaned[:3200]}",
             },
         ]
         repaired = self._run_schema(
@@ -620,14 +813,29 @@ class LocalKitchenClient:
             num_ctx=4096,
             **kw,
         )
-        repaired.store = sanitize_receipt_store(
+        repaired = self._sanitize_llm_receipt_result(repaired, raw_ocr_text=cleaned)
+        if not self._is_llm_repair_grounded(repaired, cleaned):
+            logger.warning(
+                "OCR-Textreparatur verworfen (Anti-Halluzination): %d Artikel ohne ausreichenden Textbezug (store=%r).",
+                len(repaired.items),
+                repaired.store,
+            )
+            return None
+
+        repaired_store = sanitize_receipt_store(
             repaired.store,
             repaired.source_label or hint_store,
             hint_store=hint_store,
             items=repaired.items,
         )
-        if not repaired.source_label or repaired.source_label == "Kassenbon":
-            repaired.source_label = repaired.store or hint_store or "Kassenbon"
+        # Erfundene Nicht-Ketten-Marktnamen wie 'Freier Reiter' entfernen, falls sie nicht im OCR-Text stehen
+        if repaired_store and repaired_store != hint_store:
+            is_canonical = any(pat.search(repaired_store) for pat, _ in _CANONICAL_STORES)
+            if not is_canonical and not self._is_item_grounded_in_text(repaired_store, cleaned):
+                repaired_store = hint_store or ""
+        repaired.store = repaired_store
+        if not repaired.source_label or repaired.source_label == "Kassenbon" or repaired.store:
+            repaired.source_label = repaired.store or hint_store or "Unbekannter Markt"
         return repaired
 
     def scan_receipt(
@@ -857,7 +1065,7 @@ class LocalKitchenClient:
         else:
             vision_tiles = []
         vision_candidates = vision_tiles if vision_tiles else (raw_tiles if raw_tiles else prepared_bytes)
-        vision_source = vision_candidates[:5]
+        vision_source = [self._orient_receipt_blob_for_vision(b) for b in vision_candidates[:5]]
         system_prompt = build_receipt_prompt(hint_store=hint_store)
         ocr_hint_block = ""
         clean_ocr_hint = (best_ocr_raw_text or "").strip()
@@ -1013,15 +1221,18 @@ class LocalKitchenClient:
                 hint_store=hint_store,
                 items=merged_items,
             )
-            final_res = ReceiptScanResult(
-                store=final_store,
-                source_label=final_store or merged_source or "Unbekannter Markt",
-                is_payment_slip_only=any_payment_slip and len(merged_items) == 0,
-                items=merged_items,
-                cooking_total_eur=round(merged_cooking, 2),
-                snacks_total_eur=round(merged_snacks, 2),
-                other_food_total_eur=round(merged_other, 2),
-                excluded_note=" · ".join(dict.fromkeys(x for x in merged_excluded if x)),
+            final_res = self._sanitize_llm_receipt_result(
+                ReceiptScanResult(
+                    store=final_store,
+                    source_label=final_store or merged_source or "Unbekannter Markt",
+                    is_payment_slip_only=any_payment_slip and len(merged_items) == 0,
+                    items=merged_items,
+                    cooking_total_eur=round(merged_cooking, 2),
+                    snacks_total_eur=round(merged_snacks, 2),
+                    other_food_total_eur=round(merged_other, 2),
+                    excluded_note=" · ".join(dict.fromkeys(x for x in merged_excluded if x)),
+                ),
+                raw_ocr_text=clean_ocr_hint,
             )
 
             best_res = final_res

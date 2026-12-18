@@ -694,3 +694,71 @@ def test_scan_receipt_triggers_text_repair_when_vision_returns_garbled_names_or_
     assert round(res.cooking_total_eur, 2) == 6.99
 
 
+def test_llm_anti_hallucination_rejects_freier_reiter_and_sanitizes_corrupted_quantities(monkeypatch) -> None:
+    from schemas import ReceiptScanResult, ScannedFoodItem
+    from services import local_llm
+
+    client = local_llm.LocalKitchenClient()
+    hallucinated = ReceiptScanResult(
+        store="Freier Reiter",
+        source_label="Freier Reiter",
+        items=[
+            ScannedFoodItem(name="Brot (Weizen)", quantity=1, amount="1 Stk.", price_eur=1.49),
+            ScannedFoodItem(name="Joghurt (Naturschaum, 125 g)", quantity=1, amount="125 g", price_eur=0.99),
+            ScannedFoodItem(name="Kartoffelchips", quantity=1, amount="1 Stk.", price_eur=1.29),
+            ScannedFoodItem(name="Kartoffeln", quantity=1, amount="1 Stk.", price_eur=1.29),
+            ScannedFoodItem(name="Käse (Rahm)", quantity=1, amount="1 Stk.", price_eur=2.95),
+            ScannedFoodItem(name="Möhren", quantity=1, amount="1 Stk.", price_eur=0.89),
+            ScannedFoodItem(name="Schokolade (Milch)", quantity=1, amount="1 Stk.", price_eur=1.49),
+            ScannedFoodItem(name="Tomaten", quantity=1, amount="1 Stk.", price_eur=1.39),
+            ScannedFoodItem(name="Vollmilch (250 ml)", quantity=1, amount="250 ml", price_eur=0.85),
+            ScannedFoodItem(name="Zwiebeln", quantity=1, amount="1 Stk.", price_eur=0.79),
+        ],
+    )
+    noisy_source = "Lumi oHG Carl-Wery-Str. 35\nRONANASALAT BIO 1,49 B\nGRIESSP. M. Zimt 0,98 B\nWeizenmehl T550 1,20 B"
+    assert client._is_llm_repair_grounded(hallucinated, noisy_source) is False
+
+    monkeypatch.setattr(client, "_run_schema", lambda *_a, **_kw: hallucinated)
+    assert client._repair_receipt_ocr_via_text_llm(noisy_source) is None
+
+    # Field leakage sanitization matching the Lumi oHG screenshot
+    dirty = ReceiptScanResult(
+        store="Lumi oHG",
+        source_label="Lumi oHG",
+        items=[
+            ScannedFoodItem(name="2 Stk x 0,49", quantity=1.0, amount="2 Stk.", price_eur=0.49),
+            ScannedFoodItem(name="Glühmüsli-Mürenchen", quantity=1.1, amount="1 Stk.", price_eur=1.10),
+            ScannedFoodItem(name="Grießpudding mit Zimt", quantity=8.0, amount="1 Stk.", price_eur=0.98),
+            ScannedFoodItem(name="Kaffee-Drink Cappuccino", quantity=0.75, amount="35", price_eur=0.75),
+            ScannedFoodItem(name="Romanasalat BIO", quantity=8.0, amount="1 Stk.", price_eur=1.49),
+            ScannedFoodItem(name="Weizenmehl", quantity=1550.0, amount="1 Stk.", price_eur=1.20),
+        ],
+    )
+    cleaned = client._sanitize_llm_receipt_result(dirty, raw_ocr_text=noisy_source)
+    assert [it.name for it in cleaned.items] == [
+        "Glühmüsli-Mürenchen",
+        "Grießpudding mit Zimt",
+        "Kaffee-Drink Cappuccino",
+        "Romanasalat BIO",
+        "Weizenmehl",
+    ]
+    assert [it.quantity for it in cleaned.items] == [1.0, 1.0, 1.0, 1.0, 1.0]
+    assert cleaned.items[2].amount == "1 Stk."
+    assert round(cleaned.cooking_total_eur + cleaned.snacks_total_eur + cleaned.other_food_total_eur, 2) == 5.52
+
+
+def test_auto_crop_receipt_image_preserves_full_height_across_dark_fold() -> None:
+    from PIL import Image, ImageDraw
+
+    from services.receipt_enhance import auto_crop_receipt_image
+
+    img = Image.new("RGB", (600, 1000), (28, 28, 30))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([150, 60, 450, 940], fill=(240, 240, 236))
+    # Dark fold/crease across middle of long receipt
+    draw.rectangle([150, 460, 450, 520], fill=(45, 45, 45))
+    for y in list(range(100, 440, 36)) + list(range(545, 900, 36)):
+        draw.line([180, y, 420, y], fill=(40, 40, 40), width=3)
+    cropped = auto_crop_receipt_image(img)
+    assert cropped.size[1] >= 860
+    assert cropped.size[0] < 460
