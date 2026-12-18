@@ -10,7 +10,9 @@ import {
   Download,
   ExternalLink,
   Laptop,
+  LayoutGrid,
   Link2,
+  List,
   Minus,
   Plus,
   RefreshCw,
@@ -107,6 +109,20 @@ function formatShortGermanDate(iso: string): string {
   return `${parts[2]}.${parts[1]}.`;
 }
 
+function formatAgendaDateParts(iso: string): { weekday: string; dayMonth: string } {
+  const dt = new Date(`${iso.slice(0, 10)}T12:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return { weekday: '', dayMonth: iso };
+  const weekday = new Intl.DateTimeFormat('de-DE', { weekday: 'short', timeZone: 'UTC' })
+    .format(dt)
+    .replace(/\.$/, '');
+  const dayMonth = new Intl.DateTimeFormat('de-DE', {
+    day: '2-digit',
+    month: 'short',
+    timeZone: 'UTC',
+  }).format(dt);
+  return { weekday, dayMonth };
+}
+
 function formatLongGermanDate(iso: string): string {
   const dt = new Date(`${iso.slice(0, 10)}T12:00:00Z`);
   if (Number.isNaN(dt.getTime())) return iso;
@@ -186,8 +202,10 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
   const defaultServings = Math.max(1, preferences.servings || 1);
 
   const [activeSubTab, setActiveSubTab] = useState<CalendarSubTab>('calendar');
+  const [viewMode, setViewMode] = useState<'agenda' | 'grid'>('agenda');
   const [weeksToShow, setWeeksToShow] = useState<2 | 4>(2);
   const [calendarFilter, setCalendarFilter] = useState<CalendarFilterKey>('all');
+  const [agendaStartIso, setAgendaStartIso] = useState(() => todayIso);
   const [anchorMonday, setAnchorMonday] = useState(() => startOfWeekIso(todayIso));
   const [selectedDate, setSelectedDate] = useState(todayIso);
   const [savingDay, setSavingDay] = useState(false);
@@ -275,10 +293,15 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
     [offers, preferences.selectedStores, storageProfile, stockUpStrategy]
   );
 
-  const gridDates = useMemo(() => {
+  const visibleDates = useMemo(() => {
+    if (viewMode === 'agenda') {
+      const total = weeksToShow === 4 ? 14 : 7;
+      return Array.from({ length: total }, (_, idx) => addDaysIso(agendaStartIso, idx));
+    }
     const total = weeksToShow * 7;
     return Array.from({ length: total }, (_, idx) => addDaysIso(anchorMonday, idx));
-  }, [anchorMonday, weeksToShow]);
+  }, [viewMode, agendaStartIso, anchorMonday, weeksToShow]);
+  const gridDates = visibleDates;
 
   const thawDates = useMemo(() => new Set(thawReminders.map((r) => r.thawOnIso)), [thawReminders]);
 
@@ -354,9 +377,17 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
   const stepSelectedDate = (deltaDays: number) => {
     const nextIso = addDaysIso(selectedDate, deltaDays);
     setSelectedDate(nextIso);
-    const gridEnd = addDaysIso(anchorMonday, weeksToShow * 7 - 1);
-    if (nextIso < anchorMonday || nextIso > gridEnd) {
-      setAnchorMonday(startOfWeekIso(nextIso));
+    if (viewMode === 'agenda') {
+      const span = weeksToShow === 4 ? 14 : 7;
+      const agendaEnd = addDaysIso(agendaStartIso, span - 1);
+      if (nextIso < agendaStartIso || nextIso > agendaEnd) {
+        setAgendaStartIso(nextIso);
+      }
+    } else {
+      const gridEnd = addDaysIso(anchorMonday, weeksToShow * 7 - 1);
+      if (nextIso < anchorMonday || nextIso > gridEnd) {
+        setAnchorMonday(startOfWeekIso(nextIso));
+      }
     }
   };
 
@@ -543,7 +574,9 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
       <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#F5EFF3]/10 border-y border-[#F5EFF3]/10 bg-[#18121B]">
         <div className="px-4 py-2.5 flex items-center justify-between gap-3">
           <div>
-            <p className="text-[11px] uppercase tracking-wider text-[#A896A3]">Kochtage ({weeksToShow} W.)</p>
+            <p className="text-[11px] uppercase tracking-wider text-[#A896A3]">
+              Kochtage ({visibleDates.length} T.)
+            </p>
             <p className="mt-0.5 text-sm font-semibold text-[#F5EFF3] tabular-nums">
               {gridStats.activeCookDays} aktiv
               {gridStats.pausedDays > 0 && (
@@ -653,102 +686,641 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
         ]}
       />
 
-      {activeSubTab === 'calendar' && (
-        <div className="grid gap-5 lg:grid-cols-[minmax(0,1.48fr)_minmax(360px,1fr)] items-start">
-          {/* Calendar Grid Card */}
-          <section className="rounded-xl border border-[#F5EFF3]/10 bg-[#1D1620] p-4 space-y-3">
-            {/* Toolbar: Navigation + Span + Focus Filter */}
-            <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#F5EFF3]/[0.08] pb-3">
-              <div className="flex items-center gap-2">
-                <div className="inline-flex items-center rounded-lg border border-[#F5EFF3]/10 bg-[#161119] p-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setAnchorMonday((m) => addDaysIso(m, -7))}
-                    aria-label="Eine Woche zurück"
-                    className="rounded-md p-1.5 text-[#CFC1CB] hover:bg-[#241B28] hover:text-[#F5EFF3]"
-                  >
-                    <ChevronLeft className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAnchorMonday(startOfWeekIso(todayIso));
-                      setSelectedDate(todayIso);
-                    }}
-                    className="rounded-md px-2.5 py-1 text-xs font-medium text-[#F5EFF3] hover:bg-[#241B28]"
-                  >
-                    Heute
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setAnchorMonday((m) => addDaysIso(m, 7))}
-                    aria-label="Eine Woche vor"
-                    className="rounded-md p-1.5 text-[#CFC1CB] hover:bg-[#241B28] hover:text-[#F5EFF3]"
-                  >
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-                <span className="text-sm font-semibold text-[#F5EFF3] tabular-nums">
-                  {formatShortGermanDate(gridDates[0])} – {formatShortGermanDate(gridDates[gridDates.length - 1])}
-                </span>
-              </div>
+      {activeSubTab === 'calendar' && (() => {
+        const spanDays = viewMode === 'agenda' ? (weeksToShow === 4 ? 14 : 7) : weeksToShow * 7;
+        const selectedPlanSlots = (
+          draft.mealSlots?.length ? draft.mealSlots : selectedPlanDay?.slots ?? []
+        ).filter((s) => !resolveDayDisabledSlotIds(selectedDate, preferences.workSchedule, draft).includes(s.slotId));
+        const selectedTripMeta = tripByDate.get(selectedDate);
+        const primaryDayModes: CalendarDayMode[] = ['normal', 'batch', 'quick_reheat', 'away'];
+        const extraDayModes = CALENDAR_DAY_MODES.filter((m) => !primaryDayModes.includes(m.mode));
+        const activeModeIsExtra = extraDayModes.some((m) => m.mode === draft.dayMode);
 
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex rounded-lg border border-[#F5EFF3]/10 bg-[#161119] p-0.5">
-                  {(
-                    [
-                      ['all', 'Alle'],
-                      ['shopping', 'Einkauf'],
-                      ['batch', 'Vorkochen'],
-                      ['off', 'Pause'],
-                    ] as Array<[CalendarFilterKey, string]>
-                  ).map(([fk, label]) => (
+        const inspectorPanel = (
+          <section className={`rounded-xl border border-[#F5EFF3]/10 bg-[#1D1620] p-4 ${viewMode === 'agenda' ? 'lg:sticky lg:top-4' : ''}`}>
+            <form onSubmit={handleSaveCurrentDay} className="space-y-4">
+              {/* Inspector Header */}
+              <div className="flex items-start justify-between gap-2 border-b border-[#F5EFF3]/10 pb-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
                     <button
-                      key={fk}
                       type="button"
-                      onClick={() => setCalendarFilter(fk)}
-                      aria-pressed={calendarFilter === fk}
-                      className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                        calendarFilter === fk
-                          ? 'bg-[#6D214F] text-[#FAF5F8]'
-                          : 'text-[#A896A3] hover:text-[#F5EFF3]'
-                      }`}
+                      onClick={() => stepSelectedDate(-1)}
+                      aria-label="Vorheriger Tag"
+                      className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg border border-[#F5EFF3]/10 bg-[#161119] text-[#CFC1CB] hover:text-[#F5EFF3]"
                     >
-                      {label}
+                      <ChevronLeft className="h-4 w-4" />
                     </button>
-                  ))}
+                    <h2 className="text-sm font-semibold text-[#F5EFF3] truncate">
+                      {formatLongGermanDate(selectedDate)}
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => stepSelectedDate(1)}
+                      aria-label="Nächster Tag"
+                      className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg border border-[#F5EFF3]/10 bg-[#161119] text-[#CFC1CB] hover:text-[#F5EFF3]"
+                    >
+                      <ChevronRight className="h-4 w-4" />
+                    </button>
+                    {selectedDate === todayIso && (
+                      <span className="text-[11px] font-semibold text-[#DE6B9C] shrink-0">Heute</span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-xs text-[#A896A3]">
+                    {draft.skipStorageConsumption
+                      ? 'Kein Kochen · Vorräte bleiben unangetastet'
+                      : `${getDayModeMeta(draft.dayMode).label} · ${draft.servings} ${draft.servings === 1 ? 'Portion' : 'Portionen'}`}
+                  </p>
                 </div>
 
-                <div className="inline-flex rounded-lg border border-[#F5EFF3]/10 bg-[#161119] p-0.5">
-                  {([2, 4] as const).map((w) => (
-                    <button
-                      key={w}
-                      type="button"
-                      onClick={() => setWeeksToShow(w)}
-                      className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors tabular-nums ${
-                        weeksToShow === w ? 'bg-[#6D214F] text-[#FAF5F8]' : 'text-[#A896A3] hover:text-[#F5EFF3]'
-                      }`}
+                {hasExistingOverride && (
+                  <button
+                    type="button"
+                    onClick={() => void onDeleteDay(selectedDate)}
+                    className="min-h-[36px] rounded-lg border border-[#F5EFF3]/10 px-2.5 text-[11px] text-[#A896A3] hover:border-[#E66A6A]/40 hover:text-[#E66A6A] shrink-0"
+                  >
+                    Zurücksetzen
+                  </button>
+                )}
+              </div>
+
+              {savedToastDate === selectedDate && !isDraftDirty && (
+                <p role="status" className="text-xs text-[#6EC494] flex items-center gap-1.5">
+                  <Check className="h-3.5 w-3.5" />
+                  Tagesplanung gespeichert.
+                </p>
+              )}
+
+              {/* Reading First: What's planned for this day */}
+              {!draft.skipStorageConsumption && (selectedPlanSlots.length > 0 || linkedComp || selectedPlanDay?.mealTitle || selectedTripMeta) && (
+                <div className="space-y-2.5">
+                  {selectedPlanSlots.length > 0 ? (
+                    <div className="divide-y divide-[#F5EFF3]/[0.07] border-y border-[#F5EFF3]/[0.08]">
+                      {selectedPlanSlots.map((slot) => (
+                        <div key={slot.id} className="flex items-start justify-between gap-2.5 py-2.5">
+                          <div className="flex items-start gap-2.5 min-w-0">
+                            <MealSlotIconBadge iconKey={slot.iconKey} size="sm" />
+                            <div className="min-w-0">
+                              <p className="text-[11px] font-medium text-[#DE6B9C] tabular-nums">
+                                {slot.label} · {slot.time}
+                                {slot.prepTime ? <span className="text-[#A896A3]"> · {slot.prepTime}</span> : null}
+                              </p>
+                              <p className="text-xs font-medium text-[#F5EFF3] leading-snug mt-0.5">
+                                {slot.title}
+                              </p>
+                              {(slot.usedFromPantry.length > 0 || slot.buyItems.length > 0) && (
+                                <p className="text-[11px] text-[#A896A3] mt-0.5 leading-snug">
+                                  {[
+                                    slot.usedFromPantry.length > 0 ? `Vorrat: ${slot.usedFromPantry.slice(0, 3).join(', ')}` : '',
+                                    slot.buyItems.length > 0 ? `Einkauf: ${slot.buyItems.slice(0, 3).join(', ')}` : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </p>
+                              )}
+                              {(() => {
+                                const safeSlotUrl = extractSafeHttpUrl(slot.sourceUrl);
+                                if (!safeSlotUrl) return null;
+                                return (
+                                  <a
+                                    href={safeSlotUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 text-[11px] text-[#DE6B9C] hover:underline mt-0.5"
+                                  >
+                                    <ExternalLink className="h-3 w-3" />
+                                    {slot.sourceTitle || 'Originalrezept'}
+                                  </a>
+                                );
+                              })()}
+                            </div>
+                          </div>
+                          {draft.mealSlots?.length ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDraft((p) => ({
+                                  ...p,
+                                  mealSlots: (p.mealSlots ?? []).filter((s) => s.id !== slot.id),
+                                }))
+                              }
+                              aria-label={`${slot.title} entfernen`}
+                              className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center text-[#A896A3] hover:text-[#E66A6A] shrink-0"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  ) : linkedComp ? (
+                    <div className="border-y border-[#F5EFF3]/[0.08] py-2.5 text-xs">
+                      <p className="text-[11px] font-medium text-[#6EC494]">Vorgekochte Charge</p>
+                      <p className="font-medium text-[#F5EFF3] mt-0.5">
+                        {linkedComp.name}
+                        {draft.freshBase ? ` + ${draft.freshBase}` : ''}
+                      </p>
+                    </div>
+                  ) : selectedPlanDay?.mealTitle ? (
+                    <div className="border-y border-[#F5EFF3]/[0.08] py-2.5 text-xs">
+                      <p className="font-medium text-[#F5EFF3]">{selectedPlanDay.mealTitle}</p>
+                    </div>
+                  ) : null}
+
+                  {selectedTripMeta && (() => {
+                    const { trip, index } = selectedTripMeta;
+                    const tripItems = (mealPlan?.plannedShoppingList ?? []).filter(
+                      (it) => it.plannedTripId === trip.id || it.plannedBuyDate === selectedDate
+                    );
+                    return (
+                      <div className="rounded-lg border border-[#90C2F0]/30 bg-[#90C2F0]/[0.06] px-3 py-2.5 space-y-1 text-xs">
+                        <div className="flex items-center justify-between gap-2 text-[#90C2F0] font-semibold">
+                          <span className="inline-flex items-center gap-1.5">
+                            <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
+                            Einkauf {index + 1} · {trip.itemKeys.length} Art.
+                          </span>
+                          <span className="text-[#6EC494] tabular-nums">{formatEur(trip.estimatedEur)}</span>
+                        </div>
+                        <p className="text-[11px] text-[#CFC1CB] leading-snug">
+                          {trip.stores.length > 0 ? `${trip.stores.join(', ')} · ` : ''}
+                          {trip.reason}
+                        </p>
+                        {tripItems.length > 0 && (
+                          <p className="text-[11px] text-[#A896A3] leading-snug">
+                            {tripItems.slice(0, 6).map((it) => it.productLabel || it.name).join(', ')}
+                            {tripItems.length > 6 ? ` (+${tripItems.length - 6})` : ''}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
+
+              {/* Compact Day Controls */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-[#F5EFF3]">Tag anpassen</span>
+                  {isDraftDirty && (
+                    <span className="text-[11px] font-medium text-[#E4B45C]">Ungespeichert</span>
+                  )}
+                </div>
+
+                {/* Primary Day Modes + Select for Secondary */}
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    {primaryDayModes.map((mode) => {
+                      const m = getDayModeMeta(mode);
+                      const active = draft.dayMode === mode;
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => handleModePick(mode)}
+                          className={`min-h-[40px] rounded-lg border px-2 text-center text-[11.5px] transition-colors ${
+                            active
+                              ? 'border-[#C94B82] bg-[#6D214F]/55 font-semibold text-[#FAF5F8]'
+                              : 'border-[#F5EFF3]/10 bg-[#161119] text-[#CFC1CB] hover:border-[#F5EFF3]/22'
+                          }`}
+                        >
+                          {m.shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <select
+                      aria-label="Weitere Tages-Typen"
+                      value={activeModeIsExtra ? draft.dayMode : ''}
+                      onChange={(e) => {
+                        if (e.target.value) handleModePick(e.target.value as CalendarDayMode);
+                      }}
+                      className="flex-1 min-h-[38px] rounded-lg border border-[#F5EFF3]/10 bg-[#161119] px-2.5 text-xs text-[#CFC1CB]"
                     >
-                      {w} W.
-                    </button>
-                  ))}
+                      <option value="">Weitere Tages-Typen (Gäste, Einkauf, Auswärts …)</option>
+                      {extraDayModes.map((m) => (
+                        <option key={m.mode} value={m.mode}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <p className="text-[11px] text-[#A896A3]">{getDayModeMeta(draft.dayMode).hint}</p>
+                </div>
+
+                {/* Rhythm, Servings & Meal Slot Toggles */}
+                {!draft.skipStorageConsumption && (
+                  <div className="space-y-3 border-t border-[#F5EFF3]/[0.08] pt-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <label className="block space-y-1 text-xs">
+                        <span className="text-[#CFC1CB]">Zeit-Rhythmus</span>
+                        <select
+                          value={
+                            draft.dayScheduleType ??
+                            selectedPlanDay?.scheduleType ??
+                            resolveDayScheduleType(selectedDate, preferences.workSchedule ?? DEFAULT_WORK_SCHEDULE)
+                          }
+                          onChange={(e) => setDraft((p) => ({ ...p, dayScheduleType: e.target.value as DayScheduleType }))}
+                          className="w-full min-h-[38px] rounded-lg border border-[#F5EFF3]/10 bg-[#161119] px-2.5 text-xs text-[#F5EFF3]"
+                        >
+                          {(['workday', 'homeoffice', 'flexible_focus', 'free', 'shift_busy'] as DayScheduleType[]).map((st) => (
+                            <option key={st} value={st}>
+                              {DAY_SCHEDULE_LABELS[st].label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <div className="space-y-1 text-xs">
+                        <span className="text-[#CFC1CB] block">Portionen</span>
+                        <div className="flex items-center gap-1.5">
+                          <div className="flex-1 inline-flex items-center justify-between rounded-lg border border-[#F5EFF3]/12 bg-[#161119] min-h-[38px] px-1">
+                            <button
+                              type="button"
+                              aria-label="Eine Portion weniger"
+                              onClick={() => setDraft((p) => ({ ...p, servings: Math.max(1, p.servings - 1) }))}
+                              className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center text-[#CFC1CB] hover:text-white"
+                            >
+                              <Minus className="h-3.5 w-3.5" />
+                            </button>
+                            <span className="text-xs font-semibold tabular-nums text-[#F5EFF3]">
+                              {draft.servings} P.
+                            </span>
+                            <button
+                              type="button"
+                              aria-label="Eine Portion mehr"
+                              onClick={() => setDraft((p) => ({ ...p, servings: Math.min(12, p.servings + 1) }))}
+                              className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center text-[#CFC1CB] hover:text-white"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {draft.servings > 1 && (
+                      <div className="grid grid-cols-2 rounded-lg border border-[#F5EFF3]/10 bg-[#161119] p-0.5">
+                        {(
+                          [
+                            ['cook_fresh_for_n', `Frisch für ${draft.servings} kochen`],
+                            ['use_prepped_for_n', `${draft.servings} vorgekochte Port.`],
+                          ] as Array<[ServingsMode, string]>
+                        ).map(([val, label]) => (
+                          <button
+                            key={val}
+                            type="button"
+                            onClick={() => setDraft((p) => ({ ...p, servingsMode: val }))}
+                            className={`min-h-[36px] rounded-md px-2 text-[11px] font-medium ${
+                              draft.servingsMode === val ? 'bg-[#6D214F] text-[#FAF5F8]' : 'text-[#A896A3]'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Meal slot toggles */}
+                    {(() => {
+                      const configuredSlots = (
+                        preferences.mealSlots && preferences.mealSlots.length > 0
+                          ? preferences.mealSlots
+                          : DEFAULT_MEAL_SLOTS
+                      ).filter((s) => s.enabled);
+                      const effectiveDisabledIds = resolveDayDisabledSlotIds(
+                        selectedDate,
+                        preferences.workSchedule,
+                        draft
+                      );
+                      const disabledSet = new Set(effectiveDisabledIds);
+                      if (configuredSlots.length === 0) return null;
+                      return (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] text-[#A896A3] mr-1">Essenszeiten:</span>
+                          {configuredSlots.map((slotCfg) => {
+                            const isActive = !disabledSet.has(slotCfg.id);
+                            return (
+                              <button
+                                key={`cal-slot-toggle-${slotCfg.id}`}
+                                type="button"
+                                aria-pressed={isActive}
+                                aria-label={`${selectedDate}: ${slotCfg.label} ${isActive ? 'aktiv' : 'ausgesetzt'}`}
+                                onClick={() => {
+                                  const nextDisabled = isActive
+                                    ? Array.from(new Set([...effectiveDisabledIds, slotCfg.id]))
+                                    : effectiveDisabledIds.filter((id) => id !== slotCfg.id);
+                                  setDraft((p) => ({
+                                    ...p,
+                                    disabledSlotIds: nextDisabled,
+                                    ...(isActive && p.mealSlots
+                                      ? { mealSlots: p.mealSlots.filter((s) => s.slotId !== slotCfg.id) }
+                                      : {}),
+                                  }));
+                                }}
+                                className={`min-h-[34px] px-2.5 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 transition-colors ${
+                                  isActive
+                                    ? 'border-[#6EC494]/50 bg-[#6EC494]/12 text-[#F5EFF3]'
+                                    : 'border-[#F5EFF3]/10 bg-[#120F14] text-[#A896A3] line-through'
+                                }`}
+                              >
+                                {isActive ? <Check className="h-3 w-3 text-[#6EC494]" /> : <Plus className="h-3 w-3" />}
+                                <span>{slotCfg.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+
+                {/* Shopping flag */}
+                <div className="space-y-2 border-t border-[#F5EFF3]/[0.08] pt-3">
+                  <label className="flex cursor-pointer items-center gap-2.5 text-xs text-[#F5EFF3]">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draft.hasShopping)}
+                      onChange={(e) => setDraft((p) => ({ ...p, hasShopping: e.target.checked }))}
+                      className="h-4 w-4 accent-[#C94B82]"
+                    />
+                    Einkauf an diesem Tag vormerken
+                  </label>
+                  {draft.hasShopping && (
+                    <div className="grid grid-cols-[1fr_96px] gap-2">
+                      <select
+                        value={draft.shoppingStore ?? ''}
+                        onChange={(e) => setDraft((p) => ({ ...p, shoppingStore: e.target.value }))}
+                        className="w-full min-h-[38px] rounded-lg border border-[#F5EFF3]/12 bg-[#161119] px-2.5 text-xs text-[#F5EFF3]"
+                      >
+                        <option value="">Beliebiger Markt</option>
+                        {preferences.selectedStores.map((s) => (
+                          <option key={s} value={s}>
+                            {s}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="time"
+                        value={draft.shoppingTime ?? '17:00'}
+                        onChange={(e) => setDraft((p) => ({ ...p, shoppingTime: e.target.value }))}
+                        className="w-full min-h-[38px] rounded-lg border border-[#F5EFF3]/12 bg-[#161119] px-2.5 text-xs text-[#F5EFF3] tabular-nums"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* Progressive Disclosure: Batch Charge, Custom Title, Time, Note */}
+                <div className="border-t border-[#F5EFF3]/[0.08] pt-2.5 space-y-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowAdvancedFields((v) => !v)}
+                    className="flex w-full min-h-[36px] items-center justify-between py-1 text-left text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3]"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <SlidersHorizontal className="h-3.5 w-3.5 text-[#A896A3]" />
+                      Vorkochen, eigener Titel &amp; Notiz
+                    </span>
+                    <ChevronDown className={`h-3.5 w-3.5 text-[#A896A3] transition-transform ${showAdvancedFields ? 'rotate-180' : ''}`} />
+                  </button>
+
+                  {showAdvancedFields && (
+                    <div className="space-y-3 pt-1">
+                      {!draft.skipStorageConsumption && (
+                        <>
+                          <label className="block space-y-1 text-xs">
+                            <span className="text-[#A896A3]">Vorgekochte Charge aufwärmen (optional)</span>
+                            <select
+                              value={draft.componentId ?? ''}
+                              onChange={(e) => {
+                                const nextId = e.target.value || undefined;
+                                const picked = nextId ? compMap.get(nextId) : undefined;
+                                setDraft((p) => ({
+                                  ...p,
+                                  componentId: nextId,
+                                  freshBase: p.freshBase || picked?.suggestedBases[0] || '',
+                                  needsThawReminder: picked ? picked.storage === 'freezer' : false,
+                                }));
+                              }}
+                              className="w-full min-h-[38px] rounded-lg border border-[#F5EFF3]/12 bg-[#161119] px-2.5 text-xs text-[#F5EFF3]"
+                            >
+                              <option value="">Keine Charge verknüpfen</option>
+                              {activeComponents.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.name} ({c.portionsRemaining} P. · {c.storage === 'freezer' ? 'Gefrierfach' : 'Kühlschrank'})
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+
+                          <div className="space-y-1">
+                            <label className="block space-y-1 text-xs">
+                              <span className="text-[#A896A3]">Frische Beilage dazu (z. B. Nudeln, Reis)</span>
+                              <input
+                                type="text"
+                                value={draft.freshBase ?? ''}
+                                onChange={(e) => setDraft((p) => ({ ...p, freshBase: e.target.value }))}
+                                placeholder="z. B. Frische Spaghetti"
+                                className="w-full min-h-[38px] rounded-lg border border-[#F5EFF3]/12 bg-[#161119] px-2.5 text-xs text-[#F5EFF3] placeholder:text-[#7F6E7B]"
+                              />
+                            </label>
+                            {linkedComp && linkedComp.suggestedBases.length > 0 && (
+                              <div className="flex flex-wrap gap-2 pt-0.5 text-[11px]">
+                                {linkedComp.suggestedBases.map((base) => (
+                                  <button
+                                    key={base}
+                                    type="button"
+                                    onClick={() => setDraft((p) => ({ ...p, freshBase: base }))}
+                                    className="text-[#DE6B9C] hover:underline"
+                                  >
+                                    + {base}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          {linkedComp?.storage === 'freezer' && (
+                            <label className="flex cursor-pointer items-center gap-2.5 text-xs text-[#F0CE86]">
+                              <input
+                                type="checkbox"
+                                checked={draft.needsThawReminder ?? true}
+                                onChange={(e) => setDraft((p) => ({ ...p, needsThawReminder: e.target.checked }))}
+                                className="h-4 w-4 accent-[#C94B82]"
+                              />
+                              Am Vorabend um 19:00 Uhr ans Auftauen erinnern
+                            </label>
+                          )}
+
+                          <div className="grid grid-cols-[1fr_96px] gap-2">
+                            <label className="block space-y-1 text-xs">
+                              <span className="text-[#A896A3]">Eigener Titel (optional)</span>
+                              <input
+                                type="text"
+                                value={draft.plannedTitle ?? ''}
+                                onChange={(e) => setDraft((p) => ({ ...p, plannedTitle: e.target.value }))}
+                                placeholder="z. B. Chili-Soße kochen"
+                                className="w-full min-h-[38px] rounded-lg border border-[#F5EFF3]/12 bg-[#161119] px-2.5 text-xs text-[#F5EFF3] placeholder:text-[#7F6E7B]"
+                              />
+                            </label>
+                            <label className="block space-y-1 text-xs">
+                              <span className="text-[#A896A3]">Uhrzeit</span>
+                              <input
+                                type="time"
+                                value={draft.cookTime ?? ''}
+                                onChange={(e) => setDraft((p) => ({ ...p, cookTime: e.target.value }))}
+                                className="w-full min-h-[38px] rounded-lg border border-[#F5EFF3]/12 bg-[#161119] px-2 text-xs text-[#F5EFF3] tabular-nums"
+                              />
+                            </label>
+                          </div>
+                        </>
+                      )}
+
+                      <label className="block space-y-1 text-xs">
+                        <span className="text-[#A896A3]">Notiz (optional)</span>
+                        <input
+                          type="text"
+                          value={draft.note ?? ''}
+                          onChange={(e) => setDraft((p) => ({ ...p, note: e.target.value }))}
+                          placeholder="z. B. spät zuhause, nur 10 Min. Zeit"
+                          className="w-full min-h-[38px] rounded-lg border border-[#F5EFF3]/12 bg-[#161119] px-2.5 text-xs text-[#F5EFF3] placeholder:text-[#7F6E7B]"
+                        />
+                      </label>
+                    </div>
+                  )}
                 </div>
               </div>
+
+              <button
+                type="submit"
+                disabled={savingDay}
+                className="w-full min-h-[42px] rounded-lg bg-[#C94B82] text-xs font-semibold text-white hover:bg-[#B63E73] disabled:opacity-50 transition-colors"
+              >
+                {savingDay ? 'Speichere …' : isDraftDirty ? 'Änderungen speichern' : 'Tag speichern'}
+              </button>
+            </form>
+          </section>
+        );
+
+        const toolbarNode = (
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#F5EFF3]/[0.08] pb-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center rounded-lg border border-[#F5EFF3]/10 bg-[#161119] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (viewMode === 'agenda') setAgendaStartIso((d) => addDaysIso(d, -7));
+                    else setAnchorMonday((m) => addDaysIso(m, -7));
+                  }}
+                  aria-label="Eine Woche zurück"
+                  className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-md text-[#CFC1CB] hover:bg-[#241B28] hover:text-[#F5EFF3]"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAgendaStartIso(todayIso);
+                    setAnchorMonday(startOfWeekIso(todayIso));
+                    setSelectedDate(todayIso);
+                  }}
+                  className="min-h-[34px] rounded-md px-2.5 text-xs font-medium text-[#F5EFF3] hover:bg-[#241B28]"
+                >
+                  Heute
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (viewMode === 'agenda') setAgendaStartIso((d) => addDaysIso(d, 7));
+                    else setAnchorMonday((m) => addDaysIso(m, 7));
+                  }}
+                  aria-label="Eine Woche vor"
+                  className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-md text-[#CFC1CB] hover:bg-[#241B28] hover:text-[#F5EFF3]"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+              <span className="text-sm font-semibold text-[#F5EFF3] tabular-nums">
+                {formatShortGermanDate(visibleDates[0])} – {formatShortGermanDate(visibleDates[visibleDates.length - 1])}
+              </span>
             </div>
 
-            {/* 7-Column Calendar Matrix */}
-            <div className="overflow-x-auto">
-              <div className="min-w-[580px]">
-                <div className="mb-1.5 grid grid-cols-7 gap-1.5 text-left text-[11px] font-medium text-[#A896A3]">
-                  {WEEKDAYS.map((wd) => (
-                    <div key={wd} className="px-1.5 py-1">
-                      {wd}
-                    </div>
-                  ))}
-                </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-lg border border-[#F5EFF3]/10 bg-[#161119] p-0.5" role="group" aria-label="Kalenderansicht">
+                <button
+                  type="button"
+                  aria-pressed={viewMode === 'agenda'}
+                  onClick={() => setViewMode('agenda')}
+                  className={`min-h-[32px] inline-flex items-center gap-1 rounded-md px-2.5 text-[11px] font-medium transition-colors ${
+                    viewMode === 'agenda' ? 'bg-[#6D214F] text-[#FAF5F8]' : 'text-[#A896A3] hover:text-[#F5EFF3]'
+                  }`}
+                >
+                  <List className="h-3.5 w-3.5" />
+                  Liste
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={viewMode === 'grid'}
+                  onClick={() => setViewMode('grid')}
+                  className={`min-h-[32px] inline-flex items-center gap-1 rounded-md px-2.5 text-[11px] font-medium transition-colors ${
+                    viewMode === 'grid' ? 'bg-[#6D214F] text-[#FAF5F8]' : 'text-[#A896A3] hover:text-[#F5EFF3]'
+                  }`}
+                >
+                  <LayoutGrid className="h-3.5 w-3.5" />
+                  Raster
+                </button>
+              </div>
 
-                <div className="grid grid-cols-7 gap-1.5">
-                  {gridDates.map((iso) => {
+              <div className="inline-flex rounded-lg border border-[#F5EFF3]/10 bg-[#161119] p-0.5">
+                {(
+                  [
+                    ['all', 'Alle'],
+                    ['shopping', 'Einkauf'],
+                    ['batch', 'Vorkochen'],
+                    ['off', 'Pause'],
+                  ] as Array<[CalendarFilterKey, string]>
+                ).map(([fk, label]) => (
+                  <button
+                    key={fk}
+                    type="button"
+                    onClick={() => setCalendarFilter(fk)}
+                    aria-pressed={calendarFilter === fk}
+                    className={`min-h-[32px] rounded-md px-2.5 text-[11px] font-medium transition-colors ${
+                      calendarFilter === fk
+                        ? 'bg-[#6D214F] text-[#FAF5F8]'
+                        : 'text-[#A896A3] hover:text-[#F5EFF3]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="inline-flex rounded-lg border border-[#F5EFF3]/10 bg-[#161119] p-0.5">
+                {([2, 4] as const).map((w) => (
+                  <button
+                    key={w}
+                    type="button"
+                    onClick={() => setWeeksToShow(w)}
+                    className={`min-h-[32px] rounded-md px-2.5 text-[11px] font-medium transition-colors tabular-nums ${
+                      weeksToShow === w ? 'bg-[#6D214F] text-[#FAF5F8]' : 'text-[#A896A3] hover:text-[#F5EFF3]'
+                    }`}
+                  >
+                    {viewMode === 'agenda' ? (w === 4 ? '14 T.' : '7 T.') : `${w} W.`}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        );
+
+        if (viewMode === 'agenda') {
+          return (
+            <div className="grid gap-5 lg:grid-cols-[minmax(0,1.45fr)_minmax(340px,1fr)] items-start">
+              <section className="rounded-xl border border-[#F5EFF3]/10 bg-[#1D1620] p-4 space-y-3">
+                {toolbarNode}
+                <div className="divide-y divide-[#F5EFF3]/[0.07]">
+                  {visibleDates.map((iso) => {
                     const entry = dayMap.get(iso);
                     const plan = planMap.get(iso);
                     const comp = entry?.componentId ? compMap.get(entry.componentId) : undefined;
@@ -771,138 +1343,85 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
                           (s) => !disabledIsoSet.has(s.slotId)
                         )
                       : [];
-                    const mainSlot =
-                      daySlots.find((s) => s.slotId === 'dinner') ?? daySlots[daySlots.length - 1];
-                    const scheduleType =
-                      entry?.dayScheduleType ??
-                      plan?.scheduleType ??
-                      resolveDayScheduleType(iso, preferences.workSchedule ?? DEFAULT_WORK_SCHEDULE);
-                    const headline = isOff
-                      ? meta?.shortLabel ?? 'Kein Kochen'
-                      : entry?.plannedTitle ||
-                        (comp
-                          ? `${comp.name}${entry?.freshBase ? ` + ${entry.freshBase}` : ''}`
-                          : mainSlot?.title || plan?.mealTitle || '');
-                    const showServings = Boolean(!isOff && entry && entry.servings !== defaultServings);
-
                     const matchesFilter =
                       calendarFilter === 'all' ||
                       (calendarFilter === 'shopping' && hasShop) ||
                       (calendarFilter === 'batch' && hasBatch) ||
                       (calendarFilter === 'off' && isOff);
-
-                    const tooltipText =
-                      daySlots.length > 0
-                        ? `${formatLongGermanDate(iso)}: ${daySlots.map((s) => `${s.label}: ${s.title}`).join(' · ')}`
-                        : headline
-                          ? `${formatLongGermanDate(iso)}: ${headline}`
-                          : formatLongGermanDate(iso);
+                    if (!matchesFilter && !isSelected) return null;
+                    const { weekday, dayMonth } = formatAgendaDateParts(iso);
+                    const scheduleType =
+                      entry?.dayScheduleType ??
+                      plan?.scheduleType ??
+                      resolveDayScheduleType(iso, preferences.workSchedule ?? DEFAULT_WORK_SCHEDULE);
+                    const showServings = Boolean(!isOff && entry && entry.servings !== defaultServings);
 
                     return (
                       <button
                         key={iso}
                         type="button"
-                        title={tooltipText}
                         onClick={() => setSelectedDate(iso)}
-                        className={`group flex min-h-[122px] flex-col justify-between rounded-xl border p-2.5 text-left transition-all ${
+                        className={`w-full flex flex-col sm:flex-row sm:items-start gap-2.5 sm:gap-4 px-3 py-3 text-left transition-colors rounded-lg ${
                           isSelected
-                            ? 'border-[#C94B82] bg-[#6D214F]/30 ring-1 ring-[#C94B82]/40'
-                            : isToday
-                              ? 'border-[#DE6B9C]/50 bg-[#17111B] hover:border-[#DE6B9C]'
-                              : isOff
-                                ? 'border-[#F5EFF3]/[0.06] bg-[#130E16] text-[#A896A3] hover:border-[#F5EFF3]/15'
-                                : 'border-[#F5EFF3]/[0.08] bg-[#161119] hover:border-[#F5EFF3]/22'
-                        } ${!matchesFilter && !isSelected ? 'opacity-35' : ''}`}
+                            ? 'bg-[#6D214F]/28 ring-1 ring-inset ring-[#C94B82]/55'
+                            : 'hover:bg-[#241B28]/70'
+                        }`}
                       >
-                        {/* Top Header: Date + Servings / Rhythm */}
-                        <div className="flex items-center justify-between gap-1 text-[11px] tabular-nums">
-                          <span className="inline-flex items-center gap-1.5">
-                            <span
-                              className={
-                                isToday
-                                  ? 'font-bold text-[#DE6B9C]'
-                                  : isSelected
-                                    ? 'font-semibold text-[#F5EFF3]'
-                                    : 'font-medium text-[#CFC1CB]'
-                              }
-                            >
-                              {iso.slice(8, 10)}.{iso.slice(5, 7)}.
-                            </span>
-                            {isToday && (
-                              <span className="h-1.5 w-1.5 rounded-full bg-[#DE6B9C]" title="Heute" />
-                            )}
+                        {/* Date column */}
+                        <div className="sm:w-24 shrink-0 flex sm:flex-col items-baseline sm:items-start gap-1.5 sm:gap-0.5 tabular-nums">
+                          <span className={`text-xs font-semibold ${isToday ? 'text-[#DE6B9C]' : 'text-[#F5EFF3]'}`}>
+                            {weekday} · {dayMonth}
                           </span>
-
-                          {showServings ? (
-                            <span className="text-[10px] font-semibold text-[#E4B45C]">
-                              {entry?.servings} P.
-                            </span>
-                          ) : scheduleType !== 'workday' && !isOff ? (
-                            <span className="text-[10px] text-[#6EC494]">
-                              {DAY_SCHEDULE_LABELS[scheduleType].short}
-                            </span>
-                          ) : dayMap.has(iso) ? (
-                            <span
-                              className="h-1.5 w-1.5 rounded-full bg-[#F5EFF3]/35"
-                              title="Gespeicherte Tagesregel"
-                            />
-                          ) : null}
+                          <span className="text-[11px] text-[#A896A3]">
+                            {isToday ? 'Heute' : DAY_SCHEDULE_LABELS[scheduleType].short}
+                          </span>
                         </div>
 
-                        {/* Middle Body: Clean Meals or Off-day Status */}
-                        <div className="my-1.5 flex-1 flex flex-col justify-center">
+                        {/* Readable Full Meals Column */}
+                        <div className="flex-1 min-w-0 space-y-1">
                           {isOff ? (
-                            <p className="text-[11px] font-medium text-[#A896A3] truncate">
-                              {headline}
+                            <p className="text-xs font-medium text-[#A896A3]">
+                              {meta?.label ?? 'Kein Kochen'}
                             </p>
                           ) : comp ? (
-                            <div className="space-y-0.5">
-                              <p className="text-[11px] font-medium text-[#F5EFF3] line-clamp-2 leading-snug">
-                                {comp.name}
-                              </p>
-                              {entry?.freshBase && (
-                                <p className="text-[10px] text-[#6EC494] truncate">+ {entry.freshBase}</p>
-                              )}
-                            </div>
-                          ) : daySlots.length > 0 ? (
-                            <div className="space-y-1">
-                              {daySlots.slice(0, 3).map((slot) => {
-                                const slotShort =
-                                  slot.slotType === 'breakfast' || slot.slotId === 'breakfast'
-                                    ? 'F'
-                                    : slot.slotType === 'lunch' || slot.slotId === 'lunch'
-                                      ? 'M'
-                                      : slot.slotType === 'dinner' || slot.slotId === 'dinner'
-                                        ? 'A'
-                                        : slot.label.slice(0, 1).toUpperCase();
-                                return (
-                                  <div
-                                    key={slot.id}
-                                    className="flex items-baseline gap-1 text-[10.5px] leading-tight"
-                                  >
-                                    <span className="shrink-0 font-semibold text-[#DE6B9C]/90">
-                                      {slotShort}
-                                    </span>
-                                    <span className="truncate text-[#F5EFF3]/90">{slot.title}</span>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          ) : (
-                            <p className="line-clamp-2 text-[11px] leading-snug text-[#CFC1CB]">
-                              {headline || <span className="text-[#5C4E59]">—</span>}
+                            <p className="text-xs font-medium text-[#F5EFF3] leading-snug">
+                              {comp.name}
+                              {entry?.freshBase ? <span className="text-[#6EC494]"> + {entry.freshBase}</span> : null}
                             </p>
+                          ) : daySlots.length > 0 ? (
+                            <ul className="space-y-1">
+                              {daySlots.map((slot) => (
+                                <li key={slot.id} className="flex items-baseline gap-2 text-xs leading-snug">
+                                  <span className="w-16 shrink-0 text-[11px] font-medium text-[#A896A3]">
+                                    {slot.slotType === 'breakfast'
+                                      ? 'Frühstück'
+                                      : slot.slotType === 'lunch'
+                                        ? 'Mittag'
+                                        : slot.slotType === 'dinner'
+                                          ? 'Abend'
+                                          : slot.label}
+                                  </span>
+                                  <span className="text-[#F5EFF3] font-medium">{slot.title}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : entry?.plannedTitle || plan?.mealTitle ? (
+                            <p className="text-xs font-medium text-[#F5EFF3] leading-snug">
+                              {entry?.plannedTitle || plan?.mealTitle}
+                            </p>
+                          ) : (
+                            <p className="text-xs text-[#7F6E7B]">Noch nichts geplant</p>
                           )}
                         </div>
 
-                        {/* Bottom Hairline Signal Row (No Boxy Pills) */}
-                        {(hasShop || hasThaw || (meta && entry && entry.dayMode !== 'normal' && !isOff)) && (
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 border-t border-[#F5EFF3]/[0.06] pt-1 text-[10px] tabular-nums">
+                        {/* Compact Inline Signals */}
+                        {(hasShop || hasThaw || showServings || (meta && entry && entry.dayMode !== 'normal' && entry.dayMode !== 'shopping' && !isOff)) && (
+                          <div className="sm:w-36 shrink-0 flex flex-wrap sm:flex-col sm:items-end gap-x-2.5 gap-y-0.5 text-[11px] tabular-nums">
                             {hasShop && (
                               <span className="inline-flex items-center gap-1 text-[#90C2F0] font-medium">
                                 <span className="h-1.5 w-1.5 rounded-full bg-[#90C2F0]" />
                                 {tripMeta
-                                  ? `Einkauf ${tripMeta.index + 1} (${tripMeta.trip.itemKeys.length})`
+                                  ? `Einkauf (${tripMeta.trip.itemKeys.length}) · ${formatEur(tripMeta.trip.estimatedEur)}`
                                   : 'Einkauf'}
                               </span>
                             )}
@@ -912,6 +1431,9 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
                                 Auftauen
                               </span>
                             )}
+                            {showServings && (
+                              <span className="text-[#E4B45C] font-medium">{entry?.servings} Portionen</span>
+                            )}
                             {meta && entry && entry.dayMode !== 'normal' && entry.dayMode !== 'shopping' && !isOff && (
                               <span className={`font-medium ${meta.toneClass}`}>{meta.shortLabel}</span>
                             )}
@@ -920,540 +1442,142 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
                       </button>
                     );
                   })}
+                  {visibleDates.every((iso) => {
+                    const entry = dayMap.get(iso);
+                    const plan = planMap.get(iso);
+                    const isOff = Boolean(entry?.skipStorageConsumption);
+                    const hasShop = Boolean(tripByDate.get(iso) || entry?.hasShopping || entry?.dayMode === 'shopping');
+                    const hasBatch = Boolean(entry?.dayMode === 'batch' || entry?.componentId || (plan?.slots ?? []).some((s) => s.isBatchLeftover));
+                    const ok = calendarFilter === 'all' || (calendarFilter === 'shopping' && hasShop) || (calendarFilter === 'batch' && hasBatch) || (calendarFilter === 'off' && isOff);
+                    return !ok && iso !== selectedDate;
+                  }) && (
+                    <p className="py-6 text-center text-xs text-[#A896A3]">
+                      Keine Tage passen in diesen Filter ({spanDays} Tage).
+                    </p>
+                  )}
                 </div>
-              </div>
+              </section>
+              {inspectorPanel}
             </div>
-          </section>
+          );
+        }
 
-          {/* Sticky Right-Hand Day Inspector */}
-          <section className="rounded-xl border border-[#F5EFF3]/10 bg-[#1D1620] p-4 lg:sticky lg:top-4">
-            <form onSubmit={handleSaveCurrentDay} className="space-y-4">
-              {/* Inspector Header with Day Stepper & Top Save/Reset */}
-              <div className="flex items-start justify-between gap-2 border-b border-[#F5EFF3]/10 pb-3">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => stepSelectedDate(-1)}
-                      aria-label="Vorheriger Tag"
-                      className="rounded-md border border-[#F5EFF3]/10 bg-[#161119] p-1 text-[#CFC1CB] hover:text-[#F5EFF3]"
-                    >
-                      <ChevronLeft className="h-3.5 w-3.5" />
-                    </button>
-                    <h2 className="text-sm font-semibold text-[#F5EFF3] truncate">
-                      {formatLongGermanDate(selectedDate)}
-                    </h2>
-                    <button
-                      type="button"
-                      onClick={() => stepSelectedDate(1)}
-                      aria-label="Nächster Tag"
-                      className="rounded-md border border-[#F5EFF3]/10 bg-[#161119] p-1 text-[#CFC1CB] hover:text-[#F5EFF3]"
-                    >
-                      <ChevronRight className="h-3.5 w-3.5" />
-                    </button>
-                    {selectedDate === todayIso && (
-                      <span className="text-[11px] font-semibold text-[#DE6B9C]">Heute</span>
-                    )}
-                  </div>
-                  <p className="mt-1 text-xs text-[#A896A3] truncate">
-                    {draft.skipStorageConsumption
-                      ? 'Kein Kochen · Vorräte bleiben unangetastet'
-                      : selectedPlanDay?.mealTitle
-                        ? `Plan: ${selectedPlanDay.mealTitle}`
-                        : 'Tages-Regeln für Planung & Kalender-Sync'}
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {hasExistingOverride && (
-                    <button
-                      type="button"
-                      onClick={() => void onDeleteDay(selectedDate)}
-                      className="rounded-lg border border-[#F5EFF3]/10 px-2.5 py-1.5 text-[11px] text-[#A896A3] hover:border-[#E66A6A]/40 hover:text-[#E66A6A]"
-                    >
-                      Zurücksetzen
-                    </button>
-                  )}
-                  {isDraftDirty && (
-                    <button
-                      type="submit"
-                      disabled={savingDay}
-                      className="rounded-lg bg-[#C94B82] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#B63E73] disabled:opacity-50"
-                    >
-                      {savingDay ? '…' : 'Speichern'}
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {savedToastDate === selectedDate && !isDraftDirty && (
-                <p role="status" className="text-xs text-[#6EC494] flex items-center gap-1.5">
-                  <Check className="h-3.5 w-3.5" />
-                  Tagesplanung gespeichert.
-                </p>
-              )}
-
-              {/* Quick Day-Mode Presets */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-[#CFC1CB]">Tages-Typ</span>
-                  {isDraftDirty && (
-                    <span className="text-[11px] text-[#E4B45C]">Ungespeichert</span>
-                  )}
-                </div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {CALENDAR_DAY_MODES.map((m) => {
-                    const active = draft.dayMode === m.mode;
-                    return (
-                      <button
-                        key={m.mode}
-                        type="button"
-                        onClick={() => handleModePick(m.mode)}
-                        className={`rounded-lg border px-2 py-2 text-center text-[11.5px] transition-colors ${
-                          active
-                            ? 'border-[#C94B82] bg-[#6D214F]/55 font-semibold text-[#FAF5F8]'
-                            : 'border-[#F5EFF3]/10 bg-[#161119] text-[#CFC1CB] hover:border-[#F5EFF3]/22'
-                        }`}
-                      >
-                        {m.label}
-                      </button>
-                    );
-                  })}
-                </div>
-                <p className="text-[11px] text-[#A896A3]">{getDayModeMeta(draft.dayMode).hint}</p>
-              </div>
-
-              {/* Rhythm & Servings & Meals */}
-              {!draft.skipStorageConsumption && (
-                <div className="space-y-3 border-t border-[#F5EFF3]/10 pt-3">
-                  <div className="space-y-1.5">
-                    <span className="text-xs font-medium text-[#CFC1CB]">Arbeits-/Zeit-Rhythmus</span>
-                    <div className="grid grid-cols-5 gap-1">
-                      {(['workday', 'homeoffice', 'flexible_focus', 'free', 'shift_busy'] as DayScheduleType[]).map((st) => {
-                        const effectiveSt =
-                          draft.dayScheduleType ??
-                          selectedPlanDay?.scheduleType ??
-                          resolveDayScheduleType(selectedDate, preferences.workSchedule ?? DEFAULT_WORK_SCHEDULE);
-                        const active = effectiveSt === st;
-                        return (
-                          <button
-                            key={st}
-                            type="button"
-                            onClick={() => setDraft((p) => ({ ...p, dayScheduleType: st }))}
-                            className={`rounded-md border px-1.5 py-1.5 text-[11px] font-medium transition-colors truncate ${
-                              active
-                                ? 'border-[#6EC494]/60 bg-[#6EC494]/15 text-[#6EC494]'
-                                : 'border-[#F5EFF3]/10 bg-[#161119] text-[#A896A3] hover:text-[#F5EFF3]'
-                            }`}
-                          >
-                            {DAY_SCHEDULE_LABELS[st].short}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Servings */}
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-[#CFC1CB]">Portionen</span>
-                    <div className="flex items-center gap-1.5">
-                      {[1, 2, 4].map((n) => (
-                        <button
-                          key={n}
-                          type="button"
-                          onClick={() => setDraft((p) => ({ ...p, servings: n }))}
-                          className={`rounded-md border px-2 py-1 text-xs tabular-nums ${
-                            draft.servings === n
-                              ? 'border-[#C94B82] bg-[#6D214F]/55 text-[#FAF5F8]'
-                              : 'border-[#F5EFF3]/10 bg-[#161119] text-[#A896A3]'
-                          }`}
-                        >
-                          {n} P.
-                        </button>
-                      ))}
-                      <div className="inline-flex items-center rounded-md border border-[#F5EFF3]/12 bg-[#161119]">
-                        <button
-                          type="button"
-                          aria-label="Eine Portion weniger"
-                          onClick={() => setDraft((p) => ({ ...p, servings: Math.max(1, p.servings - 1) }))}
-                          className="px-2 py-1 text-[#CFC1CB] hover:text-white"
-                        >
-                          <Minus className="h-3 w-3" />
-                        </button>
-                        <span className="min-w-[24px] text-center text-xs font-semibold tabular-nums">{draft.servings}</span>
-                        <button
-                          type="button"
-                          aria-label="Eine Portion mehr"
-                          onClick={() => setDraft((p) => ({ ...p, servings: Math.min(12, p.servings + 1) }))}
-                          className="px-2 py-1 text-[#CFC1CB] hover:text-white"
-                        >
-                          <Plus className="h-3 w-3" />
-                        </button>
+        /* Full-width Raster (7-column Grid) Mode */
+        return (
+          <div className="space-y-5">
+            <section className="rounded-xl border border-[#F5EFF3]/10 bg-[#1D1620] p-4 space-y-3">
+              {toolbarNode}
+              <div className="overflow-x-auto">
+                <div className="min-w-[760px]">
+                  <div className="mb-1.5 grid grid-cols-7 gap-2 text-left text-[11px] font-medium text-[#A896A3]">
+                    {WEEKDAYS.map((wd) => (
+                      <div key={wd} className="px-2 py-1">
+                        {wd}
                       </div>
-                    </div>
+                    ))}
                   </div>
+                  <div className="grid grid-cols-7 gap-2">
+                    {visibleDates.map((iso) => {
+                      const entry = dayMap.get(iso);
+                      const plan = planMap.get(iso);
+                      const comp = entry?.componentId ? compMap.get(entry.componentId) : undefined;
+                      const meta = entry ? getDayModeMeta(entry.dayMode) : null;
+                      const isToday = iso === todayIso;
+                      const isSelected = iso === selectedDate;
+                      const isOff = Boolean(entry?.skipStorageConsumption);
+                      const tripMeta = tripByDate.get(iso);
+                      const hasShop = Boolean(tripMeta || entry?.hasShopping || entry?.dayMode === 'shopping');
+                      const hasThaw = thawDates.has(iso);
+                      const hasBatch = Boolean(
+                        entry?.dayMode === 'batch' ||
+                          entry?.componentId ||
+                          (plan?.slots ?? []).some((s) => s.isBatchLeftover)
+                      );
+                      const disabledForIso = resolveDayDisabledSlotIds(iso, preferences.workSchedule, entry);
+                      const disabledIsoSet = new Set(disabledForIso);
+                      const daySlots: PlannedMealSlot[] = !isOff
+                        ? (entry?.mealSlots?.length ? entry.mealSlots : (plan?.slots ?? [])).filter(
+                            (s) => !disabledIsoSet.has(s.slotId)
+                          )
+                        : [];
+                      const mainSlot =
+                        daySlots.find((s) => s.slotId === 'dinner') ?? daySlots[daySlots.length - 1];
+                      const headline = isOff
+                        ? meta?.shortLabel ?? 'Kein Kochen'
+                        : entry?.plannedTitle ||
+                          (comp
+                            ? `${comp.name}${entry?.freshBase ? ` + ${entry.freshBase}` : ''}`
+                            : mainSlot?.title || plan?.mealTitle || '');
+                      const matchesFilter =
+                        calendarFilter === 'all' ||
+                        (calendarFilter === 'shopping' && hasShop) ||
+                        (calendarFilter === 'batch' && hasBatch) ||
+                        (calendarFilter === 'off' && isOff);
 
-                  {draft.servings > 1 && (
-                    <div className="grid grid-cols-2 rounded-lg border border-[#F5EFF3]/10 bg-[#161119] p-0.5">
-                      {(
-                        [
-                          ['cook_fresh_for_n', `Frisch für ${draft.servings} kochen`],
-                          ['use_prepped_for_n', `${draft.servings} vorgekochte Port.`],
-                        ] as Array<[ServingsMode, string]>
-                      ).map(([val, label]) => (
+                      return (
                         <button
-                          key={val}
+                          key={iso}
                           type="button"
-                          onClick={() => setDraft((p) => ({ ...p, servingsMode: val }))}
-                          className={`rounded-md px-2 py-1.5 text-[11px] font-medium ${
-                            draft.servingsMode === val ? 'bg-[#6D214F] text-[#FAF5F8]' : 'text-[#A896A3]'
-                          }`}
+                          onClick={() => setSelectedDate(iso)}
+                          className={`flex min-h-[118px] flex-col justify-between rounded-xl border p-2.5 text-left transition-colors ${
+                            isSelected
+                              ? 'border-[#C94B82] bg-[#6D214F]/30 ring-1 ring-[#C94B82]/40'
+                              : isToday
+                                ? 'border-[#DE6B9C]/55 bg-[#17111B]'
+                                : isOff
+                                  ? 'border-[#F5EFF3]/[0.06] bg-[#130E16] text-[#A896A3]'
+                                  : 'border-[#F5EFF3]/[0.08] bg-[#161119] hover:border-[#F5EFF3]/25'
+                          } ${!matchesFilter && !isSelected ? 'opacity-30' : ''}`}
                         >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {/* Meal Slots */}
-                  {(() => {
-                    const configuredSlots = (
-                      preferences.mealSlots && preferences.mealSlots.length > 0
-                        ? preferences.mealSlots
-                        : DEFAULT_MEAL_SLOTS
-                    ).filter((s) => s.enabled);
-                    const effectiveDisabledIds = resolveDayDisabledSlotIds(
-                      selectedDate,
-                      preferences.workSchedule,
-                      draft
-                    );
-                    const disabledSet = new Set(effectiveDisabledIds);
-                    const visiblePlannedSlots = (
-                      draft.mealSlots?.length ? draft.mealSlots : selectedPlanDay?.slots ?? []
-                    ).filter((s) => !disabledSet.has(s.slotId));
-
-                    return (
-                      <div className="space-y-2 border-t border-[#F5EFF3]/[0.08] pt-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-medium text-[#CFC1CB]">
-                            Essenszeiten
-                          </span>
-                          <span className="text-[11px] text-[#A896A3] tabular-nums">
-                            {configuredSlots.length - disabledSet.size}/{configuredSlots.length} aktiv
-                          </span>
-                        </div>
-
-                        {configuredSlots.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5">
-                            {configuredSlots.map((slotCfg) => {
-                              const isActive = !disabledSet.has(slotCfg.id);
-                              return (
-                                <button
-                                  key={`cal-slot-toggle-${slotCfg.id}`}
-                                  type="button"
-                                  aria-pressed={isActive}
-                                  aria-label={`${selectedDate}: ${slotCfg.label} ${isActive ? 'aktiv' : 'ausgesetzt'}`}
-                                  onClick={() => {
-                                    const nextDisabled = isActive
-                                      ? Array.from(new Set([...effectiveDisabledIds, slotCfg.id]))
-                                      : effectiveDisabledIds.filter((id) => id !== slotCfg.id);
-                                    setDraft((p) => ({
-                                      ...p,
-                                      disabledSlotIds: nextDisabled,
-                                      ...(isActive && p.mealSlots
-                                        ? { mealSlots: p.mealSlots.filter((s) => s.slotId !== slotCfg.id) }
-                                        : {}),
-                                    }));
-                                  }}
-                                  className={`h-7 px-2.5 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors ${
-                                    isActive
-                                      ? 'border-[#6EC494]/50 bg-[#6EC494]/12 text-[#F5EFF3]'
-                                      : 'border-[#F5EFF3]/10 bg-[#120F14] text-[#A896A3] line-through'
-                                  }`}
-                                >
-                                  {isActive ? <Check className="h-3 w-3 text-[#6EC494]" /> : <Plus className="h-3 w-3" />}
-                                  <span>{slotCfg.label}</span>
-                                </button>
-                              );
-                            })}
+                          <div className="flex items-center justify-between gap-1 text-[11px] tabular-nums">
+                            <span className={isToday ? 'font-bold text-[#DE6B9C]' : 'font-semibold text-[#F5EFF3]'}>
+                              {iso.slice(8, 10)}.{iso.slice(5, 7)}.
+                            </span>
+                            {isToday && <span className="text-[10px] font-medium text-[#DE6B9C]">Heute</span>}
                           </div>
-                        )}
 
-                        {visiblePlannedSlots.length > 0 && (
-                          <div className="divide-y divide-[#F5EFF3]/[0.07] rounded-lg border border-[#F5EFF3]/[0.08] bg-[#161119] px-3">
-                            {visiblePlannedSlots.map((slot) => (
-                              <div key={slot.id} className="flex items-start justify-between gap-2 py-2.5">
-                                <div className="flex items-start gap-2 min-w-0">
-                                  <MealSlotIconBadge iconKey={slot.iconKey} size="sm" />
-                                  <div className="min-w-0">
-                                    <p className="text-xs font-medium text-[#F5EFF3] leading-snug">
-                                      <span className="text-[#DE6B9C]">{slot.label} · {slot.time}</span>
-                                      <span className="mx-1.5 text-[#A896A3]">—</span>
-                                      {slot.title}
-                                    </p>
-                                    {(slot.prepTime || slot.usedFromPantry.length > 0 || slot.buyItems.length > 0) && (
-                                      <p className="text-[11px] text-[#A896A3] mt-0.5 truncate">
-                                        {[
-                                          slot.prepTime,
-                                          slot.usedFromPantry.length > 0 ? `Vorrat: ${slot.usedFromPantry.slice(0, 2).join(', ')}` : '',
-                                          slot.buyItems.length > 0 ? `Einkauf: ${slot.buyItems.slice(0, 2).join(', ')}` : '',
-                                        ]
-                                          .filter(Boolean)
-                                          .join(' · ')}
-                                      </p>
-                                    )}
-                                    {(() => {
-                                      const safeSlotUrl = extractSafeHttpUrl(slot.sourceUrl);
-                                      if (!safeSlotUrl) return null;
-                                      return (
-                                        <a
-                                          href={safeSlotUrl}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          className="inline-flex items-center gap-1 text-[10.5px] text-[#DE6B9C] hover:underline mt-0.5"
-                                        >
-                                          <ExternalLink className="h-2.5 w-2.5" />
-                                          {slot.sourceTitle || 'Originalrezept'}
-                                        </a>
-                                      );
-                                    })()}
-                                  </div>
-                                </div>
-                                {draft.mealSlots?.length ? (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setDraft((p) => ({
-                                        ...p,
-                                        mealSlots: (p.mealSlots ?? []).filter((s) => s.id !== slot.id),
-                                      }))
-                                    }
-                                    aria-label={`${slot.title} entfernen`}
-                                    className="p-1 text-[#A896A3] hover:text-[#E66A6A] shrink-0 cursor-pointer"
-                                  >
-                                    <X className="h-3.5 w-3.5" />
-                                  </button>
-                                ) : null}
+                          <div className="my-1.5 flex-1">
+                            {isOff ? (
+                              <p className="text-[11px] text-[#A896A3]">{headline}</p>
+                            ) : daySlots.length > 0 ? (
+                              <div className="space-y-1">
+                                {daySlots.slice(0, 2).map((slot) => (
+                                  <p key={slot.id} className="text-[11px] leading-snug text-[#F5EFF3]/90 line-clamp-2">
+                                    {slot.title}
+                                  </p>
+                                ))}
+                                {daySlots.length > 2 && (
+                                  <p className="text-[10px] text-[#A896A3]">+{daySlots.length - 2} weitere</p>
+                                )}
                               </div>
-                            ))}
+                            ) : headline ? (
+                              <p className="text-[11px] leading-snug text-[#CFC1CB] line-clamp-3">{headline}</p>
+                            ) : (
+                              <span className="text-[11px] text-[#5C4E59]">Frei</span>
+                            )}
                           </div>
-                        )}
-                      </div>
-                    );
-                  })()}
-                </div>
-              )}
 
-              {/* Shopping Trip Breakdown & Day Shopping Flag */}
-              <div className="space-y-2.5 border-t border-[#F5EFF3]/10 pt-3">
-                {(() => {
-                  const selectedTripMeta = tripByDate.get(selectedDate);
-                  if (!selectedTripMeta) return null;
-                  const { trip, index } = selectedTripMeta;
-                  const tripItems = (mealPlan?.plannedShoppingList ?? []).filter(
-                    (it) => it.plannedTripId === trip.id || it.plannedBuyDate === selectedDate
-                  );
-                  return (
-                    <div className="rounded-lg border border-[#90C2F0]/35 bg-[#90C2F0]/[0.06] p-3 space-y-1.5 text-xs">
-                      <div className="flex items-center justify-between gap-2 text-[#90C2F0] font-semibold">
-                        <span className="inline-flex items-center gap-1.5">
-                          <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
-                          Einkauf {index + 1} · {trip.itemKeys.length} Artikel ({trip.freshCount} frisch)
-                        </span>
-                        <span className="text-[#6EC494] tabular-nums">{formatEur(trip.estimatedEur)}</span>
-                      </div>
-                      <p className="text-[11px] text-[#CFC1CB] leading-snug">
-                        {trip.stores.length > 0 ? `${trip.stores.join(', ')} · ` : ''}
-                        {trip.reason}
-                      </p>
-                      {tripItems.length > 0 && (
-                        <p className="text-[11px] text-[#A896A3] leading-snug">
-                          {tripItems.slice(0, 8).map((it) => it.productLabel || it.name).join(' · ')}
-                          {tripItems.length > 8 ? ` (+${tripItems.length - 8} weitere)` : ''}
-                        </p>
-                      )}
-                      {trip.freshnessWarning && (
-                        <p className="text-[11px] text-[#E4B45C] leading-snug">{trip.freshnessWarning}</p>
-                      )}
-                    </div>
-                  );
-                })()}
-
-                <label className="flex cursor-pointer items-center gap-2.5 text-xs text-[#F5EFF3]">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(draft.hasShopping)}
-                    onChange={(e) => setDraft((p) => ({ ...p, hasShopping: e.target.checked }))}
-                    className="h-4 w-4 accent-[#C94B82]"
-                  />
-                  Einkauf an diesem Tag vormerken
-                </label>
-
-                {draft.hasShopping && (
-                  <div className="grid grid-cols-[1fr_96px] gap-2">
-                    <select
-                      value={draft.shoppingStore ?? ''}
-                      onChange={(e) => setDraft((p) => ({ ...p, shoppingStore: e.target.value }))}
-                      className="w-full rounded-lg border border-[#F5EFF3]/12 bg-[#161119] px-2.5 py-2 text-xs text-[#F5EFF3]"
-                    >
-                      <option value="">Beliebiger Markt</option>
-                      {preferences.selectedStores.map((s) => (
-                        <option key={s} value={s}>
-                          {s}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="time"
-                      value={draft.shoppingTime ?? '17:00'}
-                      onChange={(e) => setDraft((p) => ({ ...p, shoppingTime: e.target.value }))}
-                      className="w-full rounded-lg border border-[#F5EFF3]/12 bg-[#161119] px-2 py-2 text-xs text-[#F5EFF3] tabular-nums"
-                    />
-                  </div>
-                )}
-              </div>
-
-              {/* Progressive Disclosure: Batch Charge, Custom Title, Time, Note */}
-              <div className="border-t border-[#F5EFF3]/10 pt-2.5 space-y-2.5">
-                <button
-                  type="button"
-                  onClick={() => setShowAdvancedFields((v) => !v)}
-                  className="flex w-full items-center justify-between py-1 text-left text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3]"
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    <SlidersHorizontal className="h-3.5 w-3.5 text-[#A896A3]" />
-                    Vorkochen, eigener Titel &amp; Notiz
-                  </span>
-                  <ChevronDown className={`h-3.5 w-3.5 text-[#A896A3] transition-transform ${showAdvancedFields ? 'rotate-180' : ''}`} />
-                </button>
-
-                {showAdvancedFields && (
-                  <div className="space-y-3 pt-1">
-                    {!draft.skipStorageConsumption && (
-                      <>
-                        <label className="flex cursor-pointer items-center gap-2.5 text-xs text-[#A896A3]">
-                          <input
-                            type="checkbox"
-                            checked={draft.skipStorageConsumption}
-                            onChange={(e) => setDraft((p) => ({ ...p, skipStorageConsumption: e.target.checked }))}
-                            className="h-4 w-4 accent-[#C94B82]"
-                          />
-                          Keinen Vorrat verbrauchen / nicht kochen
-                        </label>
-
-                        <label className="block space-y-1 text-xs">
-                          <span className="text-[#A896A3]">Vorgekochte Charge aufwärmen (optional)</span>
-                          <select
-                            value={draft.componentId ?? ''}
-                            onChange={(e) => {
-                              const nextId = e.target.value || undefined;
-                              const picked = nextId ? compMap.get(nextId) : undefined;
-                              setDraft((p) => ({
-                                ...p,
-                                componentId: nextId,
-                                freshBase: p.freshBase || picked?.suggestedBases[0] || '',
-                                needsThawReminder: picked ? picked.storage === 'freezer' : false,
-                              }));
-                            }}
-                            className="w-full rounded-lg border border-[#F5EFF3]/12 bg-[#161119] px-2.5 py-2 text-xs text-[#F5EFF3]"
-                          >
-                            <option value="">Keine Charge verknüpfen</option>
-                            {activeComponents.map((c) => (
-                              <option key={c.id} value={c.id}>
-                                {c.name} ({c.portionsRemaining} P. · {c.storage === 'freezer' ? 'Gefrierfach' : 'Kühlschrank'})
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-
-                        <div className="space-y-1">
-                          <label className="block space-y-1 text-xs">
-                            <span className="text-[#A896A3]">Frische Beilage dazu (z. B. Nudeln, Reis)</span>
-                            <input
-                              type="text"
-                              value={draft.freshBase ?? ''}
-                              onChange={(e) => setDraft((p) => ({ ...p, freshBase: e.target.value }))}
-                              placeholder="z. B. Frische Spaghetti"
-                              className="w-full rounded-lg border border-[#F5EFF3]/12 bg-[#161119] px-2.5 py-2 text-xs text-[#F5EFF3] placeholder:text-[#7F6E7B]"
-                            />
-                          </label>
-                          {linkedComp && linkedComp.suggestedBases.length > 0 && (
-                            <div className="flex flex-wrap gap-2 pt-0.5 text-[11px]">
-                              {linkedComp.suggestedBases.map((base) => (
-                                <button
-                                  key={base}
-                                  type="button"
-                                  onClick={() => setDraft((p) => ({ ...p, freshBase: base }))}
-                                  className="text-[#DE6B9C] hover:underline"
-                                >
-                                  + {base}
-                                </button>
-                              ))}
+                          {(hasShop || hasThaw) && (
+                            <div className="flex flex-wrap items-center gap-x-2 border-t border-[#F5EFF3]/[0.06] pt-1 text-[10px] tabular-nums">
+                              {hasShop && (
+                                <span className="text-[#90C2F0] font-medium">
+                                  {tripMeta ? `Einkauf (${tripMeta.trip.itemKeys.length})` : 'Einkauf'}
+                                </span>
+                              )}
+                              {hasThaw && <span className="text-[#E4B45C] font-medium">Auftauen</span>}
                             </div>
                           )}
-                        </div>
-
-                        {linkedComp?.storage === 'freezer' && (
-                          <label className="flex cursor-pointer items-center gap-2.5 text-xs text-[#F0CE86]">
-                            <input
-                              type="checkbox"
-                              checked={draft.needsThawReminder ?? true}
-                              onChange={(e) => setDraft((p) => ({ ...p, needsThawReminder: e.target.checked }))}
-                              className="h-4 w-4 accent-[#C94B82]"
-                            />
-                            Am Vorabend um 19:00 Uhr ans Auftauen erinnern
-                          </label>
-                        )}
-
-                        <div className="grid grid-cols-[1fr_96px] gap-2">
-                          <label className="block space-y-1 text-xs">
-                            <span className="text-[#A896A3]">Eigener Titel (optional)</span>
-                            <input
-                              type="text"
-                              value={draft.plannedTitle ?? ''}
-                              onChange={(e) => setDraft((p) => ({ ...p, plannedTitle: e.target.value }))}
-                              placeholder="z. B. Chili-Soße kochen"
-                              className="w-full rounded-lg border border-[#F5EFF3]/12 bg-[#161119] px-2.5 py-2 text-xs text-[#F5EFF3] placeholder:text-[#7F6E7B]"
-                            />
-                          </label>
-                          <label className="block space-y-1 text-xs">
-                            <span className="text-[#A896A3]">Uhrzeit</span>
-                            <input
-                              type="time"
-                              value={draft.cookTime ?? ''}
-                              onChange={(e) => setDraft((p) => ({ ...p, cookTime: e.target.value }))}
-                              className="w-full rounded-lg border border-[#F5EFF3]/12 bg-[#161119] px-2 py-2 text-xs text-[#F5EFF3] tabular-nums"
-                            />
-                          </label>
-                        </div>
-                      </>
-                    )}
-
-                    <label className="block space-y-1 text-xs">
-                      <span className="text-[#A896A3]">Notiz (optional)</span>
-                      <input
-                        type="text"
-                        value={draft.note ?? ''}
-                        onChange={(e) => setDraft((p) => ({ ...p, note: e.target.value }))}
-                        placeholder="z. B. spät zuhause, nur 10 Min. Zeit"
-                        className="w-full rounded-lg border border-[#F5EFF3]/12 bg-[#161119] px-2.5 py-2 text-xs text-[#F5EFF3] placeholder:text-[#7F6E7B]"
-                      />
-                    </label>
+                        </button>
+                      );
+                    })}
                   </div>
-                )}
+                </div>
               </div>
-
-              <button
-                type="submit"
-                disabled={savingDay}
-                className="w-full rounded-lg bg-[#C94B82] py-2.5 text-xs font-semibold text-white hover:bg-[#B63E73] disabled:opacity-50 transition-colors"
-              >
-                {savingDay ? 'Speichere …' : isDraftDirty ? 'Änderungen speichern' : 'Tag speichern'}
-              </button>
-            </form>
-          </section>
-        </div>
-      )}
+            </section>
+            {inspectorPanel}
+          </div>
+        );
+      })()}
 
       {/* Batch-Prep Components */}
       {activeSubTab === 'components' && (

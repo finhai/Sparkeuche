@@ -1669,17 +1669,40 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   const {
     schedulable: mobileUrgentSchedulable,
     unmatchable: mobileUrgentUnmatchable,
+    attemptedUnscheduled: mobileUrgentAttempted,
   } = useMemo(() => {
     if (tab !== 'shopping' || shoppingSubTab !== 'planner' || !mealPlan) {
-      return { schedulable: [] as InventoryItem[], unmatchable: [] as InventoryItem[] };
+      return {
+        schedulable: [] as InventoryItem[],
+        unmatchable: [] as InventoryItem[],
+        attemptedUnscheduled: [] as InventoryItem[],
+      };
     }
-    const items = findUnscheduledUrgentPantryItems(inventory, mealPlan.days, mobileDismissedUrgentIds, 12);
-    return partitionUnscheduledUrgentPantryItems(items, {
+    const items = findUnscheduledUrgentPantryItems(
+      inventory,
+      mealPlan.days,
+      mobileDismissedUrgentIds,
+      12,
+      todayIso
+    );
+    const partitioned = partitionUnscheduledUrgentPantryItems(items, {
       preferences,
       excludedRules,
       equipment,
       todayIso,
     });
+    const attemptedSet = new Set(mealPlan.unschedulablePantryIds ?? []);
+    const actionable: InventoryItem[] = [];
+    const attempted: InventoryItem[] = [];
+    for (const item of partitioned.schedulable) {
+      if (attemptedSet.has(item.id)) attempted.push(item);
+      else actionable.push(item);
+    }
+    return {
+      schedulable: actionable,
+      unmatchable: partitioned.unmatchable,
+      attemptedUnscheduled: attempted,
+    };
   }, [tab, shoppingSubTab, inventory, mealPlan, mobileDismissedUrgentIds, preferences, excludedRules, equipment, todayIso]);
   const mobileUnscheduledUrgentItems = mobileUrgentSchedulable;
 
@@ -5097,15 +5120,18 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       </div>
                     )}
 
-                    {(mobileUrgentSchedulable.length > 0 || mobileUrgentUnmatchable.length > 0) && (() => {
+                    {(mobileUrgentSchedulable.length > 0 ||
+                      mobileUrgentUnmatchable.length > 0 ||
+                      mobileUrgentAttempted.length > 0) && (() => {
                       const selectedUrgentIds = mobileUrgentSchedulable
                         .filter((item) => !mobileDeselectedUrgentIds[item.id])
                         .map((item) => item.id);
                       const allUrgentSelected =
                         mobileUrgentSchedulable.length > 0 &&
                         selectedUrgentIds.length === mobileUrgentSchedulable.length;
+                      const mobileInfoOnly = [...mobileUrgentAttempted, ...mobileUrgentUnmatchable];
                       return (
-                        <div className="rounded-xl bg-[#241B28] border border-[#E4B45C]/45 p-3 space-y-2 text-xs">
+                        <div className="rounded-xl bg-[#241B28] border border-[#E4B45C]/45 p-3 space-y-2.5 text-xs">
                           <div className="flex items-start justify-between gap-2">
                             <div className="flex items-start gap-2 min-w-0">
                               <AlertTriangle className="w-4 h-4 text-[#E4B45C] shrink-0 mt-0.5" />
@@ -5113,12 +5139,12 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                 <p className="font-semibold text-[#F5EFF3]">
                                   {mobileUrgentSchedulable.length > 0
                                     ? `Dringende / offene Vorräte noch nicht im Plan (${mobileUrgentSchedulable.length})`
-                                    : `Offene Vorräte ohne passendes Katalog-Rezept (${mobileUrgentUnmatchable.length})`}
+                                    : `Offene Vorräte ohne automatische Einplanung (${mobileInfoOnly.length})`}
                                 </p>
                                 <p className="text-[11px] text-[#CFC1CB]">
                                   {mobileUrgentSchedulable.length > 0
-                                    ? 'Auswählen und direkt verbindlich mit in den Plan aufnehmen.'
-                                    : 'Diese Artikel passen aktuell zu keinem Rezept unter Diät/Ausschluss — lassen sich direkt einem Tag zuordnen.'}
+                                    ? 'Nur gewünschte Artikel auswählen — Budget & Regeln bleiben aktiv.'
+                                    : 'Bereits geprüft — passt aktuell nicht zu Budget, Regeln oder Rezepten.'}
                                 </p>
                               </div>
                             </div>
@@ -5127,13 +5153,13 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               onClick={() => {
                                 setMobileDismissedUrgentIds((prev) => {
                                   const next = { ...prev };
-                                  for (const item of [...mobileUrgentSchedulable, ...mobileUrgentUnmatchable]) {
+                                  for (const item of [...mobileUrgentSchedulable, ...mobileInfoOnly]) {
                                     next[item.id] = true;
                                   }
                                   return next;
                                 });
                               }}
-                              className="px-2 py-1 rounded-md border border-[#F5EFF3]/12 text-[11px] text-[#CFC1CB]"
+                              className="min-h-[38px] px-2.5 rounded-lg border border-[#F5EFF3]/12 text-[11px] text-[#CFC1CB] shrink-0"
                             >
                               Ausblenden
                             </button>
@@ -5151,7 +5177,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                     setMobileDeselectedUrgentIds({});
                                   }
                                 }}
-                                className="min-h-[28px] px-2 rounded-md border border-[#F5EFF3]/12 bg-[#1D1620] text-[11px] text-[#CFC1CB]"
+                                className="min-h-[36px] px-2.5 rounded-lg border border-[#F5EFF3]/12 bg-[#1D1620] text-[11px] text-[#CFC1CB]"
                               >
                                 {allUrgentSelected ? 'Alle abwählen' : 'Alle auswählen'}
                               </button>
@@ -5170,7 +5196,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                         [item.id]: isSelected,
                                       }))
                                     }
-                                    className={`min-h-[28px] px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 ${
+                                    className={`min-h-[36px] px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 ${
                                       isSelected
                                         ? 'bg-[#6D214F]/45 border-[#E4B45C]/65 text-[#F5EFF3]'
                                         : 'bg-[#1D1620] border-[#F5EFF3]/10 text-[#A896A3]'
@@ -5185,6 +5211,11 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                 );
                               })}
                             </div>
+                          )}
+                          {mobileUrgentAttempted.length > 0 && (
+                            <p className="text-[11px] text-[#A896A3]">
+                              Bereits geprüft (kein passender Budget-/Regel-Slot): {mobileUrgentAttempted.map((i) => i.name).join(', ')}
+                            </p>
                           )}
                           {mobileUrgentUnmatchable.length > 0 && (
                             <p className="text-[11px] text-[#A896A3]">
@@ -5202,15 +5233,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                 );
                                 setMobileDismissedUrgentIds({});
                                 setMobileDeselectedUrgentIds({});
-                                setFeedback({
-                                  tone: 'ok',
-                                  text:
-                                    selectedUrgentIds.length > 0
-                                      ? `${selectedUrgentIds.length} dringende Vorräte im Plan synchronisiert.`
-                                      : 'Wochenplan mit aktuellem Vorrat optimiert.',
-                                });
                               }}
-                              className="w-full min-h-[34px] px-3 rounded-lg bg-[#E4B45C]/20 border border-[#E4B45C]/50 text-[11px] font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-1.5"
+                              className="w-full min-h-[44px] px-3 rounded-lg bg-[#E4B45C]/20 border border-[#E4B45C]/50 text-xs font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-1.5"
                             >
                               <RefreshCw className="w-3.5 h-3.5 text-[#E4B45C]" />
                               {selectedUrgentIds.length > 0
@@ -10554,16 +10578,26 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                           day: '2-digit',
                           month: '2-digit',
                         });
-                        const mealSummary = isOff
+                        const slotRows =
+                          !isOff && planDay?.slots && planDay.slots.length > 0
+                            ? planDay.slots.map((s) => ({
+                                id: s.id || s.label,
+                                label:
+                                  s.label === 'Mittagessen'
+                                    ? 'Mittag'
+                                    : s.label === 'Abendessen'
+                                      ? 'Abend'
+                                      : s.label,
+                                title: s.title,
+                              }))
+                            : [];
+                        const fallbackTitle = isOff
                           ? 'Kein Kochen / Vorräte pausiert'
-                          : existing?.plannedTitle ||
-                            (planDay?.slots && planDay.slots.length > 0
-                              ? planDay.slots.map((s) => s.title).slice(0, 2).join(' · ')
-                              : planDay?.mealTitle || '');
+                          : existing?.plannedTitle || planDay?.mealTitle || '';
                         return (
                           <div
                             key={dateIso}
-                            className={`rounded-xl border p-3 space-y-2 ${
+                            className={`rounded-xl border p-3 space-y-2.5 ${
                               dateIso === todayIso
                                 ? 'bg-[#1D1620] border-[#DE6B9C]/45'
                                 : 'bg-[#1D1620] border-[#F5EFF3]/10'
@@ -10585,14 +10619,28 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               )}
                             </div>
 
-                            {mealSummary && (
-                              <p className={`text-[11px] truncate ${isOff ? 'text-[#A896A3]' : 'text-[#CFC1CB]'}`}>
-                                {mealSummary}
-                              </p>
+                            {slotRows.length > 0 ? (
+                              <div className="space-y-1">
+                                {slotRows.map((row) => (
+                                  <div
+                                    key={row.id}
+                                    className="grid grid-cols-[62px_minmax(0,1fr)] gap-2 items-baseline text-[11.5px] leading-snug"
+                                  >
+                                    <span className="text-[#A896A3] font-medium">{row.label}</span>
+                                    <span className="text-[#EDE3EA]">{row.title}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              fallbackTitle && (
+                                <p className={`text-[11.5px] leading-snug ${isOff ? 'text-[#A896A3]' : 'text-[#EDE3EA]'}`}>
+                                  {fallbackTitle}
+                                </p>
+                              )
                             )}
 
                             {onSaveCalendarDay && (
-                              <div className="grid grid-cols-5 gap-1">
+                              <div className="grid grid-cols-5 gap-1 pt-0.5">
                                 {(
                                   [
                                     { id: 'normal', label: 'Normal' },
@@ -10616,7 +10664,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                         plannedTitle: existing?.plannedTitle,
                                       })
                                     }
-                                    className={`min-h-[34px] px-1 rounded-lg border text-[10.5px] font-medium ${
+                                    className={`min-h-[38px] px-1 rounded-lg border text-[10.5px] font-medium ${
                                       mode === opt.id
                                         ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
                                         : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB]'
@@ -10638,7 +10686,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                       plannedTitle: existing?.plannedTitle,
                                     })
                                   }
-                                  className={`min-h-[34px] px-1 rounded-lg border text-[10.5px] font-medium ${
+                                  className={`min-h-[38px] px-1 rounded-lg border text-[10.5px] font-medium ${
                                     existing?.hasShopping
                                       ? 'bg-[#90C2F0]/20 border-[#90C2F0]/55 text-[#90C2F0]'
                                       : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#A896A3]'

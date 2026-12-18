@@ -678,6 +678,7 @@ export interface MealPlan {
   shoppingSchedule?: ShoppingScheduleConfig;
   skippedBuyKeys?: string[];
   mustIncludePantryIds?: string[];
+  unschedulablePantryIds?: string[];
   offerOverrides?: Record<string, MealPlanOfferOverride>;
   planDaysCount?: number;
   planBudgetEur?: number;

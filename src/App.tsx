@@ -5393,9 +5393,6 @@ export default function App() {
         !isShelfStableNonCriticalItem(item) &&
         isItemUrgentOrCriticalFood(item, { includeOpen: true, refIso: todayIso })
     );
-    const priorMustIds = (prev.mealPlan.mustIncludePantryIds ?? []).filter((id) =>
-      prev.inventory.some((i) => i.id === id && i.quantity > 0)
-    );
     const seenIds = new Set<string>();
     const mergedCandidateItems: InventoryItem[] = [];
     const pushById = (id: string) => {
@@ -5406,9 +5403,12 @@ export default function App() {
         mergedCandidateItems.push(found);
       }
     };
-    for (const id of explicitIds) pushById(id);
-    for (const id of priorMustIds) pushById(id);
-    for (const item of allActiveUrgentItems) pushById(item.id);
+    if (isTargetedUrgentReplan) {
+      // Honor the user's explicit selection — never silently force unchecked items back in.
+      for (const id of explicitIds) pushById(id);
+    } else {
+      for (const item of allActiveUrgentItems) pushById(item.id);
+    }
 
     const { schedulable: schedulableUrgent } = partitionUnscheduledUrgentPantryItems(
       mergedCandidateItems,
@@ -5424,7 +5424,7 @@ export default function App() {
         ? schedulableUrgent.map((i) => i.id)
         : explicitIds.length > 0
           ? explicitIds
-          : findUnscheduledUrgentPantryItems(prev.inventory, prev.mealPlan.days, undefined, 12).map((i) => i.id)
+          : []
     ).slice(0, 14);
 
     const prevFirstIso = prev.mealPlan.days[0]?.dateIso;
@@ -5481,22 +5481,25 @@ export default function App() {
       requestedItems,
       draftPlan.days,
       undefined,
-      12
+      Math.max(12, requestedItems.length),
+      todayIso
     );
     const stillMissingIds = new Set(stillMissingRequested.map((i) => i.id));
     const scheduledNames = requestedItems
       .filter((i) => !stillMissingIds.has(i.id))
       .map((i) => i.name);
+    const formatListWithOverflow = (names: string[], max = 4) =>
+      names.length > max ? `${names.slice(0, max).join(', ')} (+${names.length - max} weitere)` : names.join(', ');
 
     let replanNotice: string;
     if (requestedItems.length === 0) {
       replanNotice = `Wochenplan-Entwurf mit aktuellem Vorrat (${prev.inventory.filter((i) => i.quantity > 0).length} Artikel) & Präferenzen neu optimiert — Einkaufsliste noch unverändert.`;
     } else if (stillMissingRequested.length === 0) {
-      replanNotice = `Wochenplan mit aktuellem Vorrat optimiert — eingeplant: ${scheduledNames.slice(0, 4).join(', ')}.`;
+      replanNotice = `Wochenplan mit aktuellem Vorrat optimiert — eingeplant: ${formatListWithOverflow(scheduledNames, 5)}.`;
     } else if (scheduledNames.length > 0) {
-      replanNotice = `Wochenplan optimiert (${scheduledNames.slice(0, 3).join(', ')} eingeplant). Offen ohne Rezept-/Budget-Match: ${stillMissingRequested.map((i) => i.name).slice(0, 3).join(', ')}.`;
+      replanNotice = `Wochenplan optimiert (${formatListWithOverflow(scheduledNames, 3)} eingeplant). Offen ohne Budget-/Regel-Match: ${formatListWithOverflow(stillMissingRequested.map((i) => i.name), 3)} — wird nicht erneut in die Optimierungs-Schleife geschoben.`;
     } else {
-      replanNotice = `Kein passendes Rezept innerhalb von Diät/Ausschluss/Budget für ${stillMissingRequested.map((i) => i.name).slice(0, 3).join(', ')} gefunden — Artikel ggf. manuell einem Gericht zuordnen oder Hinweis ausblenden.`;
+      replanNotice = `Kein passendes Rezept innerhalb von Diät/Ausschluss/Budget für ${formatListWithOverflow(stillMissingRequested.map((i) => i.name), 3)} gefunden — Artikel ggf. manuell einem Gericht zuordnen oder Hinweis ausblenden.`;
     }
 
     setState((cur) => ({

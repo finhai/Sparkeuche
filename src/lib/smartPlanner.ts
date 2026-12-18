@@ -705,7 +705,8 @@ export function findUnscheduledUrgentPantryItems(
   inventory: InventoryItem[],
   mealPlanDays: MealPlanDay[],
   dismissedIds?: Record<string, boolean>,
-  limit = 12
+  limit = 12,
+  refIso?: string
 ): InventoryItem[] {
   const plannedChunks: string[] = [];
   const cleanPantryPhrase = (s: string) => s.replace(/\s*\(statt\b[^)]*\)/gi, '').trim();
@@ -763,7 +764,7 @@ export function findUnscheduledUrgentPantryItems(
       if (item.quantity <= 0) return false;
       if (dismissedIds?.[item.id]) return false;
       if (isLongLifeCondimentItem(item) || isShelfStableNonCriticalItem(item)) return false;
-      if (!isItemUrgentOrCriticalFood(item)) return false;
+      if (!isItemUrgentOrCriticalFood(item, { includeOpen: true, refIso })) return false;
       return !matchesPlanned(item);
     })
     .slice(0, limit);
@@ -4537,6 +4538,7 @@ export function sanitizeMealPlan(
       : {}),
     ...(Array.isArray(plan.skippedBuyKeys) ? { skippedBuyKeys: plan.skippedBuyKeys } : {}),
     ...(Array.isArray(plan.mustIncludePantryIds) ? { mustIncludePantryIds: plan.mustIncludePantryIds } : {}),
+    ...(Array.isArray(plan.unschedulablePantryIds) ? { unschedulablePantryIds: plan.unschedulablePantryIds } : {}),
     ...(plan.offerOverrides && typeof plan.offerOverrides === 'object'
       ? { offerOverrides: plan.offerOverrides }
       : {}),
@@ -5191,7 +5193,10 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
                     : matchesWithSynonyms(mustItem.name, det.name))
               );
             if (hitInPantry) {
-              score += i <= 6 ? 1200 : 900;
+              // Strong enough to prefer compatible dishes over unprioritized ones,
+              // while staying balanced so budget, time, variety, and offers still differentiate candidates.
+              const isCriticalNow = mustItem.status === 'Kritisch (1-2 Tage)';
+              score += i <= 2 ? (isCriticalNow ? 380 : 320) : i <= 6 ? 280 : 210;
             }
           }
 
@@ -6967,6 +6972,17 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     shoppingSchedule: scheduledTrips.shoppingSchedule,
     ...(skippedBuyKeys.length > 0 ? { skippedBuyKeys } : {}),
     ...(mustIncludeIds.length > 0 ? { mustIncludePantryIds: mustIncludeIds } : {}),
+    ...(() => {
+      if (mustIncludeItems.length === 0) return {};
+      const stillUnscheduled = findUnscheduledUrgentPantryItems(
+        mustIncludeItems,
+        days,
+        undefined,
+        mustIncludeItems.length,
+        input.todayIso
+      ).map((it) => it.id);
+      return stillUnscheduled.length > 0 ? { unschedulablePantryIds: stillUnscheduled } : {};
+    })(),
     ...(offerOverrides && Object.keys(offerOverrides).length > 0 ? { offerOverrides } : {}),
     planDaysCount: daysCount,
     planBudgetEur,
@@ -7303,6 +7319,21 @@ export function refreshMealPlanWithLiveData(
     ...(mealPlan.mustIncludePantryIds && mealPlan.mustIncludePantryIds.length > 0
       ? { mustIncludePantryIds: mealPlan.mustIncludePantryIds }
       : { mustIncludePantryIds: undefined }),
+    ...(() => {
+      const prevUnsched = mealPlan.unschedulablePantryIds ?? [];
+      if (prevUnsched.length === 0) return { unschedulablePantryIds: undefined };
+      const prevItems = inventory.filter((it) => prevUnsched.includes(it.id) && it.quantity > 0);
+      const stillUnsched = findUnscheduledUrgentPantryItems(
+        prevItems,
+        syncedDays,
+        undefined,
+        prevItems.length,
+        todayIso
+      ).map((it) => it.id);
+      return stillUnsched.length > 0
+        ? { unschedulablePantryIds: stillUnsched }
+        : { unschedulablePantryIds: undefined };
+    })(),
     ...(mealPlan.offerOverrides && Object.keys(mealPlan.offerOverrides).length > 0
       ? { offerOverrides: mealPlan.offerOverrides }
       : { offerOverrides: undefined }),

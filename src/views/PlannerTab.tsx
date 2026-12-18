@@ -447,20 +447,46 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   const {
     schedulable: schedulableUrgentItems,
     unmatchable: unmatchableUrgentItems,
+    attemptedUnscheduled: attemptedUnscheduledUrgentItems,
   } = useMemo(() => {
     const rawUrgent = findUnscheduledUrgentPantryItems(
       inventory,
       displayMealPlan.days,
       dismissedUrgentIds,
-      12
+      12,
+      todayIso
     );
-    return partitionUnscheduledUrgentPantryItems(rawUrgent, {
+    const partitioned = partitionUnscheduledUrgentPantryItems(rawUrgent, {
       preferences: livePlanningPrefs,
       excludedRules,
       equipment,
       todayIso,
     });
-  }, [inventory, displayMealPlan.days, dismissedUrgentIds, livePlanningPrefs, excludedRules, equipment, todayIso]);
+    const attemptedSet = new Set(
+      !isPlanPantryStale ? (displayMealPlan.unschedulablePantryIds ?? []) : []
+    );
+    const actionable: InventoryItem[] = [];
+    const attempted: InventoryItem[] = [];
+    for (const item of partitioned.schedulable) {
+      if (attemptedSet.has(item.id)) attempted.push(item);
+      else actionable.push(item);
+    }
+    return {
+      schedulable: actionable,
+      unmatchable: partitioned.unmatchable,
+      attemptedUnscheduled: attempted,
+    };
+  }, [
+    inventory,
+    displayMealPlan.days,
+    displayMealPlan.unschedulablePantryIds,
+    isPlanPantryStale,
+    dismissedUrgentIds,
+    livePlanningPrefs,
+    excludedRules,
+    equipment,
+    todayIso,
+  ]);
   const unscheduledUrgentItems = schedulableUrgentItems;
   const [stagedPlanActions, setStagedPlanActions] = useState<Record<string, PlannedShoppingRowAction>>({});
   const [stagedFavorites, setStagedFavorites] = useState<Record<string, string>>({});
@@ -1471,13 +1497,17 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
             </Suspense>
           )}
 
-          {(isPlanPantryStale || schedulableUrgentItems.length > 0 || unmatchableUrgentItems.length > 0) && (() => {
+          {(isPlanPantryStale ||
+            schedulableUrgentItems.length > 0 ||
+            unmatchableUrgentItems.length > 0 ||
+            attemptedUnscheduledUrgentItems.length > 0) && (() => {
             const selectedUrgentIds = schedulableUrgentItems
               .filter((item) => !deselectedUrgentIds[item.id])
               .map((item) => item.id);
             const allUrgentSelected =
               schedulableUrgentItems.length > 0 && selectedUrgentIds.length === schedulableUrgentItems.length;
-            const allShownUrgent = [...schedulableUrgentItems, ...unmatchableUrgentItems];
+            const infoOnlyUrgent = [...attemptedUnscheduledUrgentItems, ...unmatchableUrgentItems];
+            const allShownUrgent = [...schedulableUrgentItems, ...infoOnlyUrgent];
 
             return (
               <div className="rounded-xl bg-[#241B28] border border-[#E4B45C]/45 px-4 py-3 space-y-2.5 text-xs">
@@ -1488,15 +1518,15 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                       <p className="font-semibold text-[#F5EFF3]">
                         {schedulableUrgentItems.length > 0
                           ? `Dringende / offene Vorräte noch nicht im Plan (${schedulableUrgentItems.length})`
-                          : unmatchableUrgentItems.length > 0
-                            ? `Offene Vorräte ohne passendes Katalog-Rezept (${unmatchableUrgentItems.length})`
+                          : infoOnlyUrgent.length > 0
+                            ? `Offene Vorräte ohne automatische Einplanung (${infoOnlyUrgent.length})`
                             : 'Vorräte wurden seit der letzten Plan-Erstellung geändert'}
                       </p>
                       <p className="text-[#CFC1CB]">
                         {schedulableUrgentItems.length > 0
-                          ? 'Wähle die Artikel aus, die verbindlich mit in den Plan aufgenommen werden sollen.'
-                          : unmatchableUrgentItems.length > 0
-                            ? 'Für diese Artikel gibt es unter aktueller Diät/Ausschluss kein Katalog-Rezept — bei Bedarf direkt bei einem Tag als Schnelleintrag ergänzen.'
+                          ? 'Wähle nur die Artikel aus, die zusätzlich berücksichtigt werden sollen — Budget, Zeit & Regeln bleiben aktiv.'
+                          : infoOnlyUrgent.length > 0
+                            ? 'Bereits geprüft — diese Artikel passen aktuell nicht zu Budget, Regeln oder Katalog-Rezepten. Bei Bedarf direkt als Schnelleintrag ergänzen.'
                             : 'Zutaten-Status wurde live abgeglichen. Bei Bedarf den Wochenplan mit dem aktuellen Vorrat neu optimieren.'}
                       </p>
                     </div>
@@ -1598,6 +1628,15 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                       );
                     })}
                   </div>
+                )}
+
+                {attemptedUnscheduledUrgentItems.length > 0 && (
+                  <p className="text-[11px] text-[#A896A3] pl-6">
+                    Bereits geprüft (aktuell kein passender Slot innerhalb von Budget/Regeln):{' '}
+                    <span className="text-[#CFC1CB]">
+                      {attemptedUnscheduledUrgentItems.map((i) => i.name).join(', ')}
+                    </span>
+                  </p>
                 )}
 
                 {unmatchableUrgentItems.length > 0 && (

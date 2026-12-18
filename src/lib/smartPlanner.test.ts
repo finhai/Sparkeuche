@@ -4563,3 +4563,112 @@ test('partitionUnscheduledUrgentPantryItems separates matchable items from catal
   );
 });
 
+test('generateGuidedMealPlan records unschedulablePantryIds and refreshMealPlanWithLiveData clears resolved IDs', () => {
+  const initial = createInitialState();
+  const exoticUnmatchable: InventoryItem = {
+    id: 'inv-unsched-exotic',
+    name: 'Drachenfrucht-Gelee Spezial',
+    category: 'Frisch & Gemüse',
+    storageLocation: 'Kühlschrank',
+    quantity: 1,
+    amount: '1 Glas',
+    status: 'Kritisch (1-2 Tage)',
+    shelfLifeDays: 4,
+    expiresAt: TODAY_ISO,
+    iconKey: 'gemuese',
+    photoVerified: true,
+    addedAt: TODAY_ISO,
+  };
+
+  const plan = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 7,
+    planBudgetEur: 60,
+    calendarDays: [],
+    inventory: [...initial.inventory, exoticUnmatchable],
+    offers: initial.offers,
+    preferences: { ...initial.preferences, servings: 2 },
+    excludedRules: [],
+    cookedComponents: [],
+    mustIncludePantryIds: [exoticUnmatchable.id],
+    todayIso: TODAY_ISO,
+  });
+
+  assert.deepEqual(plan.unschedulablePantryIds, [exoticUnmatchable.id]);
+
+  // Once the item is consumed (quantity: 0), live refresh clears it from unschedulablePantryIds.
+  const refreshed = refreshMealPlanWithLiveData(plan, {
+    inventory: [...initial.inventory, { ...exoticUnmatchable, quantity: 0 }],
+    offers: initial.offers,
+    preferences: { ...initial.preferences, servings: 2 },
+    todayIso: TODAY_ISO,
+  });
+  assert.deepEqual(refreshed.unschedulablePantryIds ?? [], []);
+});
+
+test('findUnscheduledUrgentPantryItems honors explicit refIso for open-unit urgency', () => {
+  const openItem: InventoryItem = {
+    id: 'inv-open-refiso',
+    name: 'Avocado',
+    category: 'Frisch & Gemüse',
+    storageLocation: 'Kühlschrank',
+    quantity: 1,
+    amount: '1 Stk.',
+    status: 'Vorrat (haltbar)',
+    shelfLifeDays: 14,
+    expiresAt: '2026-12-30',
+    iconKey: 'gemuese',
+    photoVerified: true,
+    addedAt: '2026-12-10',
+    stock: {
+      packSize: 1,
+      packUnit: 'stk',
+      sealedCount: 0,
+      openUnits: [
+        {
+          id: 'open-1',
+          remainingAmount: 0.5,
+          unit: 'stk',
+          fillPercent: 50,
+          openedAt: '2026-12-15',
+          expiresAt: '2026-12-17',
+        },
+      ],
+    },
+  };
+
+  // On 2026-12-17, the opened unit expires (urgent!)
+  const urgentOn17 = findUnscheduledUrgentPantryItems(
+    [openItem],
+    [],
+    undefined,
+    12,
+    '2026-12-17'
+  );
+  assert.deepEqual(
+    urgentOn17.map((i) => i.id),
+    [openItem.id]
+  );
+
+  // On 2026-12-10 (without open unit / far from expiry), not urgent
+  const sealedItem: InventoryItem = {
+    ...openItem,
+    stock: {
+      packSize: 1,
+      packUnit: 'stk',
+      sealedCount: 1,
+      openUnits: [],
+    },
+  };
+  const urgentOn10 = findUnscheduledUrgentPantryItems(
+    [sealedItem],
+    [],
+    undefined,
+    12,
+    '2026-12-10'
+  );
+  assert.deepEqual(urgentOn10, []);
+});
+
+
+
