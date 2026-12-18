@@ -36,7 +36,12 @@ import {
   parsePantryQuickListText,
   recognizeProductFromPhoto,
 } from '../lib/productPhotoRecognizer';
-import { buildStagedEntryFromParsedReceipt, parseGermanReceiptText } from '../lib/receiptParser';
+import {
+  buildStagedEntryFromParsedReceipt,
+  isLikelyGarbledOcrName,
+  isReceiptParseComplete,
+  parseGermanReceiptText,
+} from '../lib/receiptParser';
 import { isPdfFile } from '../lib/pdfReceipt';
 import {
   importPdfReceiptFile,
@@ -193,7 +198,7 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
   const [ebonStore, setEbonStore] = useState('');
   const [ebonImporting, setEbonImporting] = useState(false);
   const [dragActive, setDragActive] = useState(false);
-  const [desktopPhotoMode, setDesktopPhotoMode] = useState<'receipt' | 'product' | 'flyer'>('receipt');
+  const [desktopPhotoMode, setDesktopPhotoMode] = useState<'receipt' | 'receipt_llm' | 'product' | 'flyer'>('receipt');
   const [barcodeModalOpen, setBarcodeModalOpen] = useState(false);
   const [optInVisionFiles, setOptInVisionFiles] = useState<File[] | null>(null);
 
@@ -352,6 +357,28 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
         return;
       }
 
+      if (desktopPhotoMode === 'receipt_llm') {
+        if (!onUploadScanFiles) {
+          setFeedback('Direkter KI-Scan benötigt den Server-Modus. Wechsle auf „Kassenbon (Auto)“.');
+          return;
+        }
+        try {
+          await tryDesktopServerFallback(
+            'receipt',
+            files.slice(0, 5),
+            'Sende Kassenbon direkt an lokale Server-KI (Vision-LLM) …'
+          );
+        } catch (serverErr) {
+          setOptInVisionFiles(files.slice(0, 5));
+          setFeedback(
+            serverErr instanceof Error
+              ? serverErr.message
+              : 'Server-KI konnte das Bild nicht auswerten. Du kannst unten erneut versuchen.'
+          );
+        }
+        return;
+      }
+
       setFeedback('Lese Kassenbon-Foto direkt im Browser aus (0 % Server-Last) …');
       const ocrOut = await recognizeReceiptSmart(files.slice(0, 3), {
         hintStore: ebonStore,
@@ -369,14 +396,53 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
       const hasReadable =
         draftEntry.items.length > 0 ||
         draftEntry.cookingTotalEur + draftEntry.snacksTotalEur + draftEntry.otherFoodTotalEur > 0;
+      const sumDiff =
+        ocrOut.parsed.printedTotalEur !== null && ocrOut.parsed.printedTotalEur > 0
+          ? Math.abs(ocrOut.parsed.parsedItemsTotalEur - ocrOut.parsed.printedTotalEur)
+          : 0;
+      const hasTotalMismatch = sumDiff > 0.05;
+      const hasGarbledItem = ocrOut.parsed.items.some((it) => isLikelyGarbledOcrName(it.name));
+      const isCompleteBrowserParse = isReceiptParseComplete(ocrOut.parsed, ocrOut.rawText);
+      const needsServerFallback =
+        !hasReadable ||
+        !isCompleteBrowserParse ||
+        hasTotalMismatch ||
+        hasGarbledItem ||
+        ocrOut.parsed.confidence === 'low';
+
+      if (needsServerFallback && onUploadScanFiles) {
+        try {
+          const reasonMsg = !hasReadable
+            ? 'Auf dem Kassenbon war lokal kaum Text lesbar'
+            : hasTotalMismatch
+              ? `Summe stimmt lokal nicht überein (${ocrOut.parsed.parsedItemsTotalEur
+                  .toFixed(2)
+                  .replace('.', ',')} € ≠ ${ocrOut.parsed.printedTotalEur!.toFixed(2).replace('.', ',')} €)`
+              : 'Browser-OCR war unsicher oder unvollständig';
+          const handled = await tryDesktopServerFallback(
+            'receipt',
+            files.slice(0, 5),
+            `${reasonMsg} — prüfe Kassenbon per Server-OCR & Vision-LLM …`
+          );
+          if (handled) return;
+        } catch (serverErr) {
+          setOptInVisionFiles(files.slice(0, 5));
+          if (hasReadable) {
+            await stageStructuredDesktop(draftEntry, 'Kassenbon (Browser-OCR, prüfen)');
+          }
+          setFeedback(
+            serverErr instanceof Error
+              ? `${serverErr.message}${hasReadable ? ' Vorläufiges Browser-Ergebnis liegt zum Prüfen in der Inbox.' : ''}`
+              : 'Server-KI konnte das Bild nicht auswerten. Du kannst unten erneut „Mit Server-KI nachlesen“ klicken.'
+          );
+          return;
+        }
+      }
+
       if (hasReadable) {
         const staged = await stageStructuredDesktop(draftEntry, 'Kassenbon (Browser-OCR)');
-        const sumDiff =
-          ocrOut.parsed.printedTotalEur !== null && ocrOut.parsed.printedTotalEur > 0
-            ? Math.abs(ocrOut.parsed.parsedItemsTotalEur - ocrOut.parsed.printedTotalEur)
-            : 0;
-        const hasTotalMismatch = sumDiff > 0.05;
-        if (ocrOut.parsed.confidence === 'low' || hasTotalMismatch) {
+        if (ocrOut.parsed.confidence === 'low' || hasTotalMismatch || hasGarbledItem) {
+          setOptInVisionFiles(onUploadScanFiles ? files.slice(0, 5) : null);
           const expectedNote = hasTotalMismatch
             ? ` (erkannte Positionen ${ocrOut.parsed.parsedItemsTotalEur.toFixed(2).replace('.', ',')} € ≠ Bon-Summe ${ocrOut.parsed.printedTotalEur!.toFixed(2).replace('.', ',')} €)`
             : '';
@@ -388,22 +454,6 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
             `Kassenbon (${staged.sourceLabel}): ${staged.items.length} Artikel lokal ausgelesen — unten in der Inbox prüfen.`
           );
         }
-      } else if (onUploadScanFiles) {
-        try {
-          const handled = await tryDesktopServerFallback(
-            'receipt',
-            files.slice(0, 5),
-            'Auf dem Kassenbon war lokal kaum Text lesbar — sende kompaktes Foto an Server-KI …'
-          );
-          if (handled) return;
-        } catch (serverErr) {
-          setOptInVisionFiles(files.slice(0, 5));
-          setFeedback(
-            serverErr instanceof Error
-              ? serverErr.message
-              : 'Server-KI konnte das Bild nicht auswerten. Du kannst unten erneut „Mit Server-KI nachlesen“ klicken.'
-          );
-        }
       } else {
         setOptInVisionFiles(null);
         setFeedback(
@@ -412,15 +462,16 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
       }
     } catch (err) {
       if (onUploadScanFiles && !serverAttempted && desktopPhotoMode !== 'flyer') {
+        const fallbackType: ScanUploadType = desktopPhotoMode === 'receipt_llm' ? 'receipt' : desktopPhotoMode;
         try {
           const handled = await tryDesktopServerFallback(
-            desktopPhotoMode,
-            files.slice(0, desktopPhotoMode === 'receipt' ? 5 : 1),
+            fallbackType,
+            files.slice(0, fallbackType === 'receipt' ? 5 : 1),
             'Browser-OCR fehlgeschlagen — sende kompaktes Foto an Server-KI …'
           );
           if (handled) return;
         } catch (serverErr) {
-          setOptInVisionFiles(files.slice(0, desktopPhotoMode === 'receipt' ? 5 : 1));
+          setOptInVisionFiles(files.slice(0, fallbackType === 'receipt' ? 5 : 1));
           setFeedback(
             serverErr instanceof Error ? serverErr.message : 'Foto konnte nicht ausgewertet werden.'
           );
@@ -706,10 +757,11 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
             <select
               aria-label="Foto-Erkennungsmodus"
               value={desktopPhotoMode}
-              onChange={(e) => setDesktopPhotoMode(e.target.value as 'receipt' | 'product' | 'flyer')}
+              onChange={(e) => setDesktopPhotoMode(e.target.value as 'receipt' | 'receipt_llm' | 'product' | 'flyer')}
               className="h-8 rounded-md bg-[#140F17] border border-[#F5EFF3]/15 px-2 text-xs text-[#F5EFF3]"
             >
-              <option value="receipt">Kassenbon (Edge-OCR)</option>
+              <option value="receipt">Kassenbon (Auto + KI-Fallback)</option>
+              {onUploadScanFiles && <option value="receipt_llm">Kassenbon (direkt Server-KI)</option>}
               <option value="product">Artikel / Packung</option>
               <option value="flyer">Prospekt (kompakt)</option>
             </select>
@@ -719,7 +771,7 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
         {optInVisionFiles && onUploadScanFiles && (
           <div className="rounded-lg bg-[#241B28] border border-[#E4B45C]/35 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-[#CFC1CB]">
-              Optional: Foto auf max. 960 px verkleinern und vom lokalen Server-Vision-Modell nachlesen lassen.
+              Optional: Foto auf max. 1280 px verkleinern und vom lokalen Server-Vision-Modell (LLM) nachlesen lassen.
             </span>
             <button
               type="button"
@@ -728,16 +780,20 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
                 setEbonImporting(true);
                 setFeedback('Verkleinere Foto & sende an Server-KI …');
                 try {
+                  const targetType: ScanUploadType =
+                    desktopPhotoMode === 'receipt_llm' ? 'receipt' : desktopPhotoMode;
                   const compact = await prepareClientUploadImages(optInVisionFiles, {
-                    maxFiles: 2,
-                    maxSide: 960,
-                    quality: 0.78,
-                    enhanceReceipt: desktopPhotoMode === 'receipt',
+                    maxFiles: targetType === 'receipt' ? 3 : 1,
+                    maxSide: targetType === 'receipt' ? 1280 : 960,
+                    quality: 0.85,
+                    enhanceReceipt: false,
                   });
-                  const res = await onUploadScanFiles(desktopPhotoMode, compact, ebonStore, 0, true);
+                  const res = await onUploadScanFiles(targetType, compact, ebonStore, 0, true);
                   setOptInVisionFiles(null);
                   setFeedback(
-                    `Server-KI abgeschlossen${res.detectedStore ? ` (${res.detectedStore})` : ''} — liegt in der Inbox.`
+                    `Server-KI abgeschlossen${res.detectedStore ? ` (${res.detectedStore})` : ''}${
+                      typeof res.itemCount === 'number' && res.itemCount > 0 ? ` · ${res.itemCount} Positionen` : ''
+                    } — liegt in der Inbox.`
                   );
                 } catch (err) {
                   setFeedback(err instanceof Error ? err.message : 'Server-KI wegen Speicherschutz abgelehnt.');

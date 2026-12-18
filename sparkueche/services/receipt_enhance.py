@@ -452,6 +452,7 @@ def prepare_receipt_images(
     quality: int = 86,
     max_total_frames: int = 5,
     enhance: bool = True,
+    allow_split: bool = True,
 ) -> list[bytes]:
     """Bereitet Kassenbon-Fotos überlappend gekachelt, aufrecht und optional kontrastverstärkt vor."""
     try:
@@ -492,7 +493,11 @@ def prepare_receipt_images(
                         upright.close()
                         upright = rgb_upright
                     remaining_slots = max(1, safe_frames - len(prepared))
-                    strips = split_tall_receipt(upright, max_strips=remaining_slots)
+                    strips = (
+                        split_tall_receipt(upright, max_strips=remaining_slots)
+                        if allow_split
+                        else [upright]
+                    )
                     for strip in strips:
                         if len(prepared) >= safe_frames:
                             if strip is not upright:

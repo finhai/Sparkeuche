@@ -1494,6 +1494,107 @@ export async function rotateImageFileClockwise(
   }
 }
 
+export interface TextOrientationAxisResult {
+  axis: 'horizontal' | 'vertical' | 'ambiguous';
+  ratio: number;
+}
+
+/**
+ * Pure pixel-buffer detector estimating whether printed text lines run horizontally (0°/180°)
+ * or vertically (90°/270° rotated receipt inside a portrait/landscape frame) via projection
+ * profile derivative variance in the inner document region.
+ */
+export function detectTextOrientationAxisFromPixels(
+  data: Uint8ClampedArray,
+  w: number,
+  h: number
+): TextOrientationAxisResult {
+  if (w < 24 || h < 24 || data.length < w * h * 4) {
+    return { axis: 'ambiguous', ratio: 1 };
+  }
+  const x0 = Math.floor(w * 0.14);
+  const x1 = Math.ceil(w * 0.86);
+  const y0 = Math.floor(h * 0.14);
+  const y1 = Math.ceil(h * 0.86);
+  const innerW = x1 - x0;
+  const innerH = y1 - y0;
+  if (innerW < 12 || innerH < 12) return { axis: 'ambiguous', ratio: 1 };
+
+  const lum = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i += 1) {
+    const p = i * 4;
+    lum[i] = 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
+  }
+
+  // Average |horizontal gradient| per column vs |vertical gradient| per row across ink rows.
+  // Horizontal text lines create strong row-to-row mean shifts (rowEnergy >> colEnergy).
+  const rowMeans = new Float32Array(innerH);
+  const colMeans = new Float32Array(innerW);
+  for (let y = 0; y < innerH; y += 1) {
+    const off = (y0 + y) * w;
+    let sum = 0;
+    for (let x = 0; x < innerW; x += 1) {
+      const v = lum[off + x0 + x];
+      sum += v;
+      colMeans[x] += v;
+    }
+    rowMeans[y] = sum / innerW;
+  }
+  for (let x = 0; x < innerW; x += 1) {
+    colMeans[x] /= innerH;
+  }
+
+  let rowDiffSq = 0;
+  for (let y = 1; y < innerH; y += 1) {
+    const d = rowMeans[y] - rowMeans[y - 1];
+    rowDiffSq += d * d;
+  }
+  let colDiffSq = 0;
+  for (let x = 1; x < innerW; x += 1) {
+    const d = colMeans[x] - colMeans[x - 1];
+    colDiffSq += d * d;
+  }
+
+  const rowEnergy = rowDiffSq / Math.max(1, innerH - 1);
+  const colEnergy = colDiffSq / Math.max(1, innerW - 1);
+  if (rowEnergy < 0.8 && colEnergy < 0.8) {
+    return { axis: 'ambiguous', ratio: 1 };
+  }
+  const ratio = rowEnergy / Math.max(0.01, colEnergy);
+  if (ratio >= 1.28) return { axis: 'horizontal', ratio };
+  if (ratio <= 1 / 1.28) return { axis: 'vertical', ratio };
+  return { axis: 'ambiguous', ratio };
+}
+
+/**
+ * Fast browser helper (~5 ms) predicting whether a receipt photo contains sideways (90°/270°) text
+ * even when its file dimensions are portrait (e.g. 1200x1600 flat desk shot with no EXIF rotation).
+ */
+export async function detectLikelySidewaysReceipt(file: File): Promise<boolean> {
+  if (typeof document === 'undefined' || typeof createImageBitmap !== 'function') {
+    return false;
+  }
+  let bitmap: ImageBitmap | null = null;
+  const canvas = document.createElement('canvas');
+  try {
+    bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    const dim = 220;
+    const scale = dim / Math.max(1, bitmap.width, bitmap.height);
+    canvas.width = Math.max(24, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(24, Math.round(bitmap.height * scale));
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return false;
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    return detectTextOrientationAxisFromPixels(pixels, canvas.width, canvas.height).axis === 'vertical';
+  } catch {
+    return false;
+  } finally {
+    bitmap?.close();
+    releaseCanvas(canvas);
+  }
+}
+
 const RECEIPT_NAME_RE = /(kassenbon|kassenzettel|receipt|quittung|rechnung|beleg|\bbon\b)/i;
 const FLYER_NAME_RE = /(prospekt|flyer|angebot|werbung|handzettel|sale|rabatt|deal|goasia|go-asia)/i;
 const PRODUCT_NAME_RE = /(kuehlschrank|kühlschrank|vorrat|produkt|packung|regal|obst|gemuese|gemüse|einkauf|pantry)/i;

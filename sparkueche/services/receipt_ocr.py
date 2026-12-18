@@ -120,7 +120,34 @@ _TOTAL_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 
-_CORRUPTED_TOTAL_NAME_RE = re.compile(r"^(?:se|su|sum|sme|sume|eur)\s*(?:\d\s*)?(?:er|eur)?$", re.IGNORECASE)
+_CORRUPTED_TOTAL_NAME_RE = re.compile(
+    r"^(?:se|su|sum|sme|sume|eur|bra|brt|bru|betr|net|mwst|ust|steu)\s*(?:\d\s*)?(?:er|eur)?$",
+    re.IGNORECASE,
+)
+
+_FOOTER_STOP_RE = re.compile(
+    r"\b(?:su[mn]{1,2}e|gesamtbetrag|zu\s+zahlen|endbetrag|rechnungsbetrag|bar\s+eur|betrag\s+eur|"
+    r"geg\.?\s*(?:bar|mastercard|visa|karte|ec|girocard|debit|kredit|credit|maestro|apple|google|pay)|"
+    r"kunden?[-\s]*beleg|kunde[-\s]*billeg|zahlungsbeleg|ec[-\s]*beleg|ec[-\s]*zahlung|kartenzahlung|"
+    r"bezahlung\b|zahlung\s+erfolgt|approved\b|debit\s+mastercard|contactless|steuer\s*%|"
+    r"tse[-\s]*(?:signatur|nr|transaktion)|tr(?:ace)?[-\s]*nr)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_tax_breakdown_line(line: str) -> bool:
+    s = (line or "").strip()
+    if not s:
+        return False
+    if re.search(r"(?:^|\s)(?:[abceABCE8]|[abceABCE]\s*=)\s*(?:7|19|0|5|16)(?:[.,]0)?\s*%(?=\s|$|\d)", s):
+        return True
+    if re.search(r"\b(?:7|19)(?:[.,]0)?\s*%(?=\s|$)", s):
+        if len(re.findall(r"\d{1,4}[.,]\d{1,2}", s)) >= 2 or re.search(
+            r"\b(?:mwst|ust|steuer|netto|brutto|gesamt|b\s*=|a\s*=)\b", s, re.IGNORECASE
+        ):
+            return True
+    return False
+
 
 _TAX_OR_CHANGE_RE = re.compile(
     r"\b(?:zwischensumme|mwst|ust\b|steuer|netto|brutto|rückgeld|wechselgeld|"
@@ -848,6 +875,10 @@ _KNOWN_DIGIT_WORDS_RE = re.compile(r"^(?:\d+(?:er|fach|g|kg|ml|l|%)?|3d|h2o|7up)
 def is_likely_garbled_ocr_name(raw_name: str) -> bool:
     """Erkennt verstümmelte OCR-/Vision-Produktnamen (z. B. FCYANASALAT BIO, K-FEEORINK Caplic, JEHNLERMCHEN)."""
     name = (raw_name or "").strip()
+    if _is_tax_breakdown_line(name) or _CORRUPTED_TOTAL_NAME_RE.match(name):
+        return True
+    if re.search(r"\b(?:7|19)(?:[.,]0)?\s*%\s*\d", name):
+        return True
     letters_only = re.sub(r"[^a-zA-ZäöüßÄÖÜ]", "", name)
     if len(letters_only) < 2:
         return True
@@ -877,7 +908,12 @@ def is_likely_garbled_ocr_name(raw_name: str) -> bool:
             garbled_tokens += 1
             continue
 
-        alpha_tok = re.sub(r"[^a-zA-ZäöüßÄÖÜ]", "", tok)
+        alpha_source = (
+            tok[2:]
+            if re.fullmatch(r"(?:h-milch|k-classic|e-center|u-brot|t-shirt)", tok, re.IGNORECASE)
+            else tok
+        )
+        alpha_tok = re.sub(r"[^a-zA-ZäöüßÄÖÜ]", "", alpha_source)
         if (
             len(alpha_tok) >= 4
             and not re.search(r"[aeiouyäöü]", alpha_tok, re.IGNORECASE)
@@ -943,11 +979,20 @@ def extract_receipt_date_iso(raw_text: str) -> str | None:
 def _pick_clean_merchant_line(lines: list[str]) -> str:
     for raw in lines[:6]:
         line = re.sub(r"\s+", " ", raw).strip()
+        line = re.sub(r"^[|!\\/[\](){}*·•\-:,;]\s*", "", line)
+        line = re.sub(r"\s*[/\\|*_.,:;]+$", "", line)
+        line = re.sub(r"^[a-zA-Z]\s+(?=[A-ZÄÖÜ][a-zäöüß]{2,})", "", line).strip()
         if not (3 <= len(line) <= 48):
             continue
         if re.fullmatch(r"[\d\s.,:/-]+", line):
             continue
-        if _HEADER_SKIP_RE.search(line) or _TOTAL_LINE_RE.search(line) or _TAX_OR_CHANGE_RE.search(line) or _PAYMENT_SLIP_RE.search(line):
+        if (
+            _HEADER_SKIP_RE.search(line)
+            or _TOTAL_LINE_RE.search(line)
+            or _TAX_OR_CHANGE_RE.search(line)
+            or _PAYMENT_SLIP_RE.search(line)
+            or _is_tax_breakdown_line(line)
+        ):
             continue
         if re.search(r"\b(?:str\.?|straße|strasse|allee|gasse|weg|platz|ring)\s*\d", line, re.IGNORECASE):
             continue
@@ -1005,11 +1050,25 @@ def parse_german_receipt_text(
     seen_reasons: set[str] = set()
     pending_qty: dict[str, Any] | None = None
     pending_name = ""
+    in_footer_section = False
 
     for line in lines:
         if len(line) < 2:
             continue
-        if _TOTAL_LINE_RE.search(line) or _TAX_OR_CHANGE_RE.search(line) or _PAYMENT_SLIP_RE.search(line):
+        is_subtotal = bool(re.search(r"\bzwischensumme\b", line, re.IGNORECASE))
+        if not is_subtotal and len(items) >= 1 and _FOOTER_STOP_RE.search(line):
+            in_footer_section = True
+            pending_qty = None
+            pending_name = ""
+            continue
+        if in_footer_section:
+            continue
+        if (
+            _TOTAL_LINE_RE.search(line)
+            or _TAX_OR_CHANGE_RE.search(line)
+            or _PAYMENT_SLIP_RE.search(line)
+            or _is_tax_breakdown_line(line)
+        ):
             pending_qty = None
             pending_name = ""
             continue
@@ -1187,18 +1246,23 @@ def parse_german_receipt_text(
         reasonably_dense = len(items) >= 3 or candidate_content_lines <= len(items) * 2 + 3
         if sparse_against_body:
             confidence = "low"
-        elif printed_total is not None:
-            confidence = (
-                "high"
-                if abs(printed_total - parsed_sum) <= max(2.5, printed_total * 0.25)
-                else "medium"
-            )
+        elif printed_total is not None and printed_total > 0:
+            diff = abs(printed_total - parsed_sum)
+            if diff <= max(0.10, printed_total * 0.03) and garbled_count == 0:
+                confidence = "high"
+            elif diff <= max(1.00, printed_total * 0.15) and garbled_count == 0:
+                confidence = "medium"
+            else:
+                confidence = "low"
         elif len(items) >= 3 and reasonably_dense and garbled_count == 0:
             confidence = "high"
         else:
             confidence = "medium"
     elif len(items) == 1:
-        confidence = "low" if candidate_content_lines >= 6 else "medium"
+        if printed_total is not None and printed_total > 0 and abs(printed_total - parsed_sum) > max(0.10, printed_total * 0.05):
+            confidence = "low"
+        else:
+            confidence = "low" if candidate_content_lines >= 6 else "medium"
 
     excluded_note_raw = f"Herausgerechnet: {', '.join(excluded_reasons)}" if excluded_reasons else ""
     excluded_note = sanitize_excluded_note(excluded_note_raw)
@@ -1667,9 +1731,26 @@ def run_ocr_receipt_with_cues(
         if slip_hits >= 2 and price_lines <= 1 and not re.search(r"\b(?:brutto|uid|tse)\b", raw_text, re.IGNORECASE):
             return parsed, parsed, raw_text, True
         return None, parsed, raw_text, True
-    if parsed["items"] and parsed["confidence"] in ("high", "medium"):
+    items_list = parsed.get("items") or []
+    printed_tot = parsed.get("printed_total_eur")
+    parsed_sum = float(parsed.get("parsed_items_total_eur") or 0.0)
+    has_garbled = any(is_likely_garbled_ocr_name(str(it.get("name") or "")) for it in items_list)
+    total_reconciled = (
+        printed_tot is None
+        or float(printed_tot) <= 0.0
+        or abs(parsed_sum - float(printed_tot)) <= 0.05
+    )
+    if (
+        items_list
+        and not has_garbled
+        and total_reconciled
+        and (
+            parsed["confidence"] == "high"
+            or (parsed["confidence"] == "medium" and printed_tot is None and len(items_list) >= 3)
+        )
+    ):
         return parsed, parsed, raw_text, True
-    if parsed["items"] or parsed.get("printed_total_eur") is not None:
+    if items_list or printed_tot is not None:
         return None, parsed, raw_text, True
     return None, None, raw_text, cued
 

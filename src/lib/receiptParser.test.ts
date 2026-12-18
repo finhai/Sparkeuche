@@ -7,6 +7,7 @@ import {
   computeBoundedReceiptSize,
   computeEnhancedThermalLum,
   detectDocumentBoundsFromPixels,
+  detectTextOrientationAxisFromPixels,
   RECEIPT_MAX_HEIGHT,
   RECEIPT_MAX_PIXELS,
   RECEIPT_MAX_SIDE,
@@ -709,6 +710,70 @@ test('sideways garbled OCR ("SE 7 ER 5,50") drops corrupted total item, triggers
   );
 });
 
+test('parseGermanReceiptText drops OCR VAT row "8 7,0% 5.4 We 5,50", truncated "Bra 5,50", trims merchant noise, and forces LLM fallback', () => {
+  const brokenScreenshotOcr = `
+    V Shkelgim Lumi /
+    GLUEHWUERMCHEN         1,09 B
+    SUMME            EUR   5,50
+    Bra                    5,50
+    8 7,0% 5.4 We          5,50
+    B= 7,0%  5,14  0,36    5,50
+  `;
+  const parsed = parseGermanReceiptText(brokenScreenshotOcr, { engine: 'ocr_deterministic' });
+  assert.equal(parsed.store, 'Shkelgim Lumi');
+  assert.equal(parsed.printedTotalEur, 5.5);
+  assert.equal(parsed.items.length, 1);
+  assert.equal(parsed.items[0].name, 'Glühwürmchen');
+  assert.equal(parsed.items[0].priceEur, 1.09);
+  assert.equal(parsed.confidence, 'low');
+  assert.equal(isReceiptParseComplete(parsed, brokenScreenshotOcr), false);
+  assert.equal(needsReceiptOcrRetry(parsed, brokenScreenshotOcr), true);
+});
 
+test('parseGermanReceiptText keeps food items with fat/cocoa percentages and honors Zwischensumme without dropping later items', () => {
+  const text = `
+    REWE Markt
+    H-Milch 1,5%           1,19 A
+    Vollmilch 3,5%         1,35 A
+    Saure Sahne 10%        0,89 A
+    Zwischensumme          3,43
+    Schokolade 70%         1,99 B
+    SUMME EUR              5,42
+    Geg. Mastercard        5,42
+    B= 7,0% 3,21 0,22      3,43
+    A= 19,0% 1,67 0,32     1,99
+    Extra Postfooter Row   9,99
+  `;
+  const parsed = parseGermanReceiptText(text, { engine: 'deterministic_text' });
+  assert.equal(parsed.store, 'Rewe');
+  assert.equal(parsed.items.length, 4);
+  assert.equal(parsed.parsedItemsTotalEur, 5.42);
+  assert.equal(parsed.printedTotalEur, 5.42);
+  assert.equal(parsed.confidence, 'high');
+  assert.equal(parsed.items.some((i) => i.name.includes('Extra Postfooter')), false);
+});
 
+test('detectTextOrientationAxisFromPixels distinguishes horizontal vs 90°-rotated vertical text lines', () => {
+  const makeTextLike = (w: number, h: number, vertical: boolean) => {
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        const inside = x >= 12 && x < w - 12 && y >= 12 && y < h - 12;
+        const coord = vertical ? x : y;
+        const isInkRow = inside && coord % 8 >= 2 && coord % 8 <= 4;
+        const val = isInkRow ? 40 : 235;
+        const idx = (y * w + x) * 4;
+        rgba[idx] = val;
+        rgba[idx + 1] = val;
+        rgba[idx + 2] = val;
+        rgba[idx + 3] = 255;
+      }
+    }
+    return rgba;
+  };
 
+  const horiz = detectTextOrientationAxisFromPixels(makeTextLike(120, 160, false), 120, 160);
+  const vert = detectTextOrientationAxisFromPixels(makeTextLike(120, 160, true), 120, 160);
+  assert.equal(horiz.axis, 'horizontal');
+  assert.equal(vert.axis, 'vertical');
+});

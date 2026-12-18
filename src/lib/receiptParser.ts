@@ -104,8 +104,30 @@ const HEADER_SKIP_RE =
 const TOTAL_LINE_RE =
   /\b(?:summe|su[mn]{1,2}e|gesamtbetrag|gesamt|zu\s+zahlen|endbetrag|rechnungsbetrag|total|bar\s+eur|ec[-\s]*zahlung|kartenzahlung|betrag\s+eur)(?:eur|\b)/i;
 
-// Corrupted OCR renderings of "SUMME EUR" (e.g. sideways "SE 7 ER 5,50")
-const CORRUPTED_TOTAL_NAME_RE = /^(?:se|su|sum|sme|sume|eur)\s*(?:\d\s*)?(?:er|eur)?$/i;
+// Corrupted OCR renderings of "SUMME EUR" or truncated payment/tax labels (e.g. "SE 7 ER 5,50", "Bra 5,50")
+const CORRUPTED_TOTAL_NAME_RE =
+  /^(?:se|su|sum|sme|sume|eur|bra|brt|bru|betr|net|mwst|ust|steu)\s*(?:\d\s*)?(?:er|eur)?$/i;
+
+// Markers indicating the universal German fiscal receipt footer (KassenSichV/TSE).
+// Never match "Zwischensumme" since items can continue after a subtotal.
+const FOOTER_STOP_RE =
+  /\b(?:su[mn]{1,2}e|gesamtbetrag|zu\s+zahlen|endbetrag|rechnungsbetrag|bar\s+eur|betrag\s+eur|geg\.?\s*(?:bar|mastercard|visa|karte|ec|girocard|debit|kredit|credit|maestro|apple|google|pay)|kunden?[-\s]*beleg|kunde[-\s]*billeg|zahlungsbeleg|ec[-\s]*beleg|ec[-\s]*zahlung|kartenzahlung|bezahlung\b|zahlung\s+erfolgt|approved\b|debit\s+mastercard|contactless|steuer\s*%|tse[-\s]*(?:signatur|nr|transaktion)|tr(?:ace)?[-\s]*nr)\b/i;
+
+function isTaxBreakdownLine(line: string): boolean {
+  const s = (line || '').trim();
+  if (!s) return false;
+  // VAT table header or rows like "B= 7,0% 5,14 0,36 5,50" or OCR "8 7,0% 5.4 We 5,50"
+  if (/(?:^|\s)(?:[abceABCE8]|[abceABCE]\s*=)\s*(?:7|19|0|5|16)(?:[.,]0)?\s*%(?=\s|$|\d)/.test(s)) {
+    return true;
+  }
+  if (/\b(?:7|19)(?:[.,]0)?\s*%(?=\s|$)/.test(s)) {
+    const decimalCount = (s.match(/\d{1,4}[.,]\d{1,2}/g) || []).length;
+    if (decimalCount >= 2 || /\b(?:mwst|ust|steuer|netto|brutto|gesamt|b\s*=|a\s*=)\b/i.test(s)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 const TAX_OR_CHANGE_RE =
   /\b(?:zwischensumme|mwst|ust\b|steuer|netto|brutto|rückgeld|wechselgeld|geg\.?\s*(?:bar|mastercard|visa|karte|ec|girocard|debit|kredit|credit|maestro|apple|google|pay)|gegeben|mastercard|visa\b|debit\s+card|debit\s+mastercard|contactless|zahlung\s+erfolgt|approved\b|trace[-\s]*nr|vu[-\s]*nr|pos[-\s]*info|as[-\s]*zeit|as[-\s]*proc|capt\.?-\s*ref|b\s*=\s*\d|eur\s*=\s*|punkte|payback|deutschlandcard|edeka\s*genuss|bonus|rabattaktion)\b/i;
@@ -406,6 +428,8 @@ const KNOWN_DIGIT_WORDS_RE = /^(?:\d+(?:er|fach|g|kg|ml|l|%)?|3d|h2o|7up)$/i;
  */
 export function isLikelyGarbledOcrName(rawName: string): boolean {
   const name = (rawName || '').trim();
+  if (isTaxBreakdownLine(name) || CORRUPTED_TOTAL_NAME_RE.test(name)) return true;
+  if (/\b(?:7|19)(?:[.,]0)?\s*%\s*\d/.test(name)) return true;
   const lettersOnly = name.replace(/[^a-zA-ZäöüßÄÖÜ]/g, '');
   if (lettersOnly.length < 2) return true;
 
@@ -437,7 +461,14 @@ export function isLikelyGarbledOcrName(rawName: string): boolean {
       continue;
     }
 
-    const alphaTok = tok.replace(/[^a-zA-ZäöüßÄÖÜ]/g, '');
+    const alphaSource =
+      /^[a-zA-Z]-[a-zA-ZäöüßÄÖÜ]{3,}$/.test(tok) &&
+      !/^(?:h-milch|k-classic|e-center|u-brot|t-shirt)$/i.test(tok)
+        ? tok
+        : tok.includes('-') && /^[a-zA-Z]-/i.test(tok)
+          ? tok.slice(2)
+          : tok;
+    const alphaTok = alphaSource.replace(/[^a-zA-ZäöüßÄÖÜ]/g, '');
     if (alphaTok.length >= 4 && !/[aeiouyäöü]/i.test(alphaTok) && !/^(?:gmbh|mwst|inkl|exkl|brt)$/i.test(alphaTok)) {
       garbledTokens += 1;
       continue;
@@ -498,10 +529,16 @@ export function extractReceiptDateIso(rawText: string): string | undefined {
 
 function pickCleanMerchantHeaderLine(lines: string[]): string {
   for (const raw of lines.slice(0, 6)) {
-    const line = raw.replace(/\s+/g, ' ').trim();
+    const line = raw
+      .replace(/\s+/g, ' ')
+      .replace(/^[|!\\/[\](){}*·•\-:,;]\s*/, '')
+      .replace(/\s*[/\\|*_.,:;]+$/, '')
+      // Strip isolated single-letter OCR edge noise like "V Shkelqim Lumi"
+      .replace(/^[a-zA-Z]\s+(?=[A-ZÄÖÜ][a-zäöüß]{2,})/, '')
+      .trim();
     if (line.length < 3 || line.length > 48) continue;
     if (/^[\d\s.,:/-]+$/.test(line)) continue;
-    if (HEADER_SKIP_RE.test(line) || TOTAL_LINE_RE.test(line) || TAX_OR_CHANGE_RE.test(line) || PAYMENT_SLIP_MARKER_RE.test(line)) {
+    if (HEADER_SKIP_RE.test(line) || TOTAL_LINE_RE.test(line) || TAX_OR_CHANGE_RE.test(line) || PAYMENT_SLIP_MARKER_RE.test(line) || isTaxBreakdownLine(line)) {
       continue;
     }
     if (/\b(?:str\.?|straße|strasse|allee|gasse|weg|platz|ring)\s*\d/i.test(line)) continue;
@@ -579,12 +616,29 @@ export function parseGermanReceiptText(
   const excludedReasons = new Set<string>();
   let pendingQty: QtySpec | null = null;
   let pendingNameWithoutPrice = '';
+  let inFooterSection = false;
 
   for (let i = 0; i < rawLines.length; i += 1) {
     const line = rawLines[i];
     if (line.length < 2) continue;
 
-    if (TOTAL_LINE_RE.test(line) || TAX_OR_CHANGE_RE.test(line) || PAYMENT_SLIP_MARKER_RE.test(line)) {
+    const isSubtotalLine = /\bzwischensumme\b/i.test(line);
+    if (!isSubtotalLine && items.length >= 1 && FOOTER_STOP_RE.test(line)) {
+      inFooterSection = true;
+      pendingQty = null;
+      pendingNameWithoutPrice = '';
+      continue;
+    }
+    if (inFooterSection) {
+      continue;
+    }
+
+    if (
+      TOTAL_LINE_RE.test(line) ||
+      TAX_OR_CHANGE_RE.test(line) ||
+      PAYMENT_SLIP_MARKER_RE.test(line) ||
+      isTaxBreakdownLine(line)
+    ) {
       pendingQty = null;
       pendingNameWithoutPrice = '';
       continue;
@@ -757,18 +811,30 @@ export function parseGermanReceiptText(
     const reasonablyDense = items.length >= 3 || candidateContentLines <= items.length * 2 + 3;
     if (sparseAgainstBody) {
       confidence = 'low';
-    } else if (printedTotalEur !== null) {
-      confidence =
-        Math.abs(printedTotalEur - parsedItemsTotalEur) <= Math.max(2.5, printedTotalEur * 0.25)
-          ? 'high'
-          : 'medium';
+    } else if (printedTotalEur !== null && printedTotalEur > 0) {
+      const diff = Math.abs(printedTotalEur - parsedItemsTotalEur);
+      if (diff <= Math.max(0.1, printedTotalEur * 0.03) && garbledItemCount === 0) {
+        confidence = 'high';
+      } else if (diff <= Math.max(1.0, printedTotalEur * 0.15) && garbledItemCount === 0) {
+        confidence = 'medium';
+      } else {
+        confidence = 'low';
+      }
     } else if (items.length >= 3 && reasonablyDense && garbledItemCount === 0) {
       confidence = 'high';
     } else {
       confidence = 'medium';
     }
   } else if (items.length === 1) {
-    confidence = candidateContentLines >= 6 ? 'low' : 'medium';
+    if (
+      printedTotalEur !== null &&
+      printedTotalEur > 0 &&
+      Math.abs(printedTotalEur - parsedItemsTotalEur) > Math.max(0.1, printedTotalEur * 0.05)
+    ) {
+      confidence = 'low';
+    } else {
+      confidence = candidateContentLines >= 6 ? 'low' : 'medium';
+    }
   }
 
   const excludedNoteRaw =

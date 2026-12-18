@@ -1,5 +1,6 @@
 import { isServerMode } from './api';
 import {
+  detectLikelySidewaysReceipt,
   normalizeAndRotateImageFile,
   RECEIPT_MAX_SIDE,
   rotateImageFileClockwise,
@@ -495,66 +496,33 @@ async function runTesseractOnPreparedFiles(
     });
 
     const candidates: Array<{ parsed: ParsedReceiptResult; rawText: string; winningFile?: File }> = [];
-    const enhancedResult = await recognizeSinglePass(
-      worker,
-      bounded,
-      PSM.SINGLE_BLOCK,
-      opts?.hintStore,
-      [PSM.SINGLE_COLUMN, PSM.AUTO]
-    );
-    candidates.push({ ...enhancedResult, winningFile: sourceUnsplit[0] });
-
-    let bestSoFar = pickBetterReceiptOcrCandidate(candidates);
     const rawCandidatesRaw = (opts?.rawFallbackFiles ?? []).slice(0, MAX_OCR_API_IMAGES);
-    if (
-      needsReceiptOcrRetry(bestSoFar.parsed, bestSoFar.rawText) &&
-      !bestSoFar.parsed.isPaymentSlipOnly &&
-      rawCandidatesRaw.length > 0
-    ) {
-      const rawCandidates = await expandTallReceiptFilesForBrowser(rawCandidatesRaw);
-      opts?.onProgress?.({
-        stage: 'ocr',
-        progressPct: 72,
-        message: 'Prüfe Originalaufnahme ohne Kontrastfilter …',
-      });
-      const rawPass = await recognizeSinglePass(
-        worker,
-        rawCandidates,
-        PSM.AUTO,
-        opts?.hintStore,
-        [PSM.SINGLE_BLOCK]
-      );
-      candidates.push({ ...rawPass, winningFile: rawCandidatesRaw[0] });
-      bestSoFar = pickBetterReceiptOcrCandidate(candidates);
-    }
+    // Prefer rotating clean unenhanced images so faint thermal characters inside shadow creases
+    // are NOT irreversibly crushed before orientation recovery.
+    const rotationBaseUnsplit = rawCandidatesRaw.length > 0 ? rawCandidatesRaw : sourceUnsplit;
+    const likelySideways =
+      typeof document !== 'undefined' && rotationBaseUnsplit.length > 0
+        ? await detectLikelySidewaysReceipt(rotationBaseUnsplit[0])
+        : false;
 
-    // Automatic orientation recovery for sideways (90°/270°) or upside-down (180°) receipt photos.
-    // Even portrait 1200x1600 photos can contain sideways text when taken flat on a desk without EXIF rotation.
-    if (
-      typeof document !== 'undefined' &&
-      needsReceiptOcrRetry(bestSoFar.parsed, bestSoFar.rawText) &&
-      !bestSoFar.parsed.isPaymentSlipOnly &&
-      !isStrongReconciledReceipt(bestSoFar.parsed) &&
-      sourceUnsplit.length > 0
-    ) {
-      const rotationAngles: QuarterTurn[] = [90, 270, 180];
-      for (let rIdx = 0; rIdx < rotationAngles.length; rIdx += 1) {
-        const angle = rotationAngles[rIdx];
+    const runOrientationSweep = async (angles: QuarterTurn[]): Promise<void> => {
+      for (let rIdx = 0; rIdx < angles.length; rIdx += 1) {
+        const angle = angles[rIdx];
         opts?.onProgress?.({
           stage: 'ocr',
-          progressPct: Math.min(92, 76 + rIdx * 5),
+          progressPct: Math.min(92, 62 + rIdx * 10),
           message: `Prüfe Bon-Ausrichtung (${angle}° gedreht) …`,
         });
         const rotatedBatch: File[] = [];
         const createdPreviewUrls: string[] = [];
-        for (const baseFile of sourceUnsplit) {
+        for (const baseFile of rotationBaseUnsplit) {
           const rot = await rotateImageFileClockwise(baseFile, angle, RECEIPT_MAX_SIDE, 0.9);
           rotatedBatch.push(rot.file);
           createdPreviewUrls.push(rot.previewUrl);
         }
         try {
           const rotResult = await recognizeSinglePass(
-            worker,
+            worker!,
             rotatedBatch,
             PSM.SINGLE_BLOCK,
             opts?.hintStore,
@@ -570,6 +538,77 @@ async function runTesseractOnPreparedFiles(
             URL.revokeObjectURL(url);
           }
         }
+      }
+    };
+
+    let bestSoFar: { parsed: ParsedReceiptResult; rawText: string; winningFile?: File };
+
+    if (likelySideways) {
+      // Sideways receipt detected via projection profile: test 90° / 270° FIRST on clean images
+      // before burning time on guaranteed-garbled 0° passes.
+      bestSoFar = {
+        parsed: parseGermanReceiptText('', { hintStore: opts?.hintStore, engine: 'ocr_deterministic' }),
+        rawText: '',
+        winningFile: rotationBaseUnsplit[0],
+      };
+      await runOrientationSweep([90, 270]);
+    } else {
+      const enhancedResult = await recognizeSinglePass(
+        worker,
+        bounded,
+        PSM.SINGLE_BLOCK,
+        opts?.hintStore,
+        [PSM.SINGLE_COLUMN, PSM.AUTO]
+      );
+      candidates.push({ ...enhancedResult, winningFile: sourceUnsplit[0] });
+      bestSoFar = pickBetterReceiptOcrCandidate(candidates);
+    }
+
+    if (
+      needsReceiptOcrRetry(bestSoFar.parsed, bestSoFar.rawText) &&
+      !bestSoFar.parsed.isPaymentSlipOnly &&
+      !isStrongReconciledReceipt(bestSoFar.parsed) &&
+      rawCandidatesRaw.length > 0 &&
+      !likelySideways
+    ) {
+      const rawCandidates = await expandTallReceiptFilesForBrowser(rawCandidatesRaw);
+      opts?.onProgress?.({
+        stage: 'ocr',
+        progressPct: 68,
+        message: 'Prüfe Originalaufnahme ohne Kontrastfilter …',
+      });
+      const rawPass = await recognizeSinglePass(
+        worker,
+        rawCandidates,
+        PSM.AUTO,
+        opts?.hintStore,
+        [PSM.SINGLE_BLOCK]
+      );
+      candidates.push({ ...rawPass, winningFile: rawCandidatesRaw[0] });
+      bestSoFar = pickBetterReceiptOcrCandidate(candidates);
+    }
+
+    if (
+      typeof document !== 'undefined' &&
+      needsReceiptOcrRetry(bestSoFar.parsed, bestSoFar.rawText) &&
+      !bestSoFar.parsed.isPaymentSlipOnly &&
+      !isStrongReconciledReceipt(bestSoFar.parsed) &&
+      rotationBaseUnsplit.length > 0
+    ) {
+      if (likelySideways) {
+        const uprightFallback = await recognizeSinglePass(
+          worker,
+          bounded,
+          PSM.SINGLE_BLOCK,
+          opts?.hintStore,
+          [PSM.AUTO]
+        );
+        candidates.push({ ...uprightFallback, winningFile: sourceUnsplit[0] });
+        bestSoFar = pickBetterReceiptOcrCandidate(candidates);
+      }
+      if (!isStrongReconciledReceipt(bestSoFar.parsed)) {
+        const remainingAngles: QuarterTurn[] = likelySideways ? [180] : [90, 270, 180];
+        await runOrientationSweep(remainingAngles);
       }
     }
 

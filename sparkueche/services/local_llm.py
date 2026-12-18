@@ -831,26 +831,42 @@ class LocalKitchenClient:
             )
             raise
 
-        # Für qwen3-vl liefern natürliche (unbinarisierte) 1280px-Streifen deutlich sauberere Kleinbuchstaben
-        if not raw_tiles and input_images:
-            raw_tiles = prepare_receipt_images(
+        # Für qwen3-vl liefern natürliche (unbinarisierte, ungeschnittene) 1280px-Bilder deutlich sauberere
+        # Ergebnisse — insbesondere wenn der Kassenbon quer liegt (90°/270° gedreht in 3:4-Foto), damit
+        # keine Textzeile mitten durchgeschnitten wird.
+        if input_images:
+            should_split_for_vision = False
+            try:
+                from PIL import Image, ImageOps
+
+                for blob in input_images[:1]:
+                    with Image.open(io.BytesIO(blob)) as _im:
+                        _up = ImageOps.exif_transpose(_im)
+                        _w, _h = _up.size
+                        should_split_for_vision = _w > 0 and (_h / float(_w)) > 2.35
+            except Exception:
+                should_split_for_vision = False
+            vision_tiles = prepare_receipt_images(
                 input_images,
                 max_side=1280,
-                quality=86,
+                quality=88,
                 max_total_frames=5,
                 enhance=False,
+                allow_split=should_split_for_vision,
             )
-        vision_candidates = raw_tiles if raw_tiles else prepared_bytes
+        else:
+            vision_tiles = []
+        vision_candidates = vision_tiles if vision_tiles else (raw_tiles if raw_tiles else prepared_bytes)
         vision_source = vision_candidates[:5]
         system_prompt = build_receipt_prompt(hint_store=hint_store)
         ocr_hint_block = ""
         clean_ocr_hint = (best_ocr_raw_text or "").strip()
         if len(clean_ocr_hint) >= 25:
             alnum_count = sum(1 for ch in clean_ocr_hint if ch.isalnum())
-            if (alnum_count / max(1, len(clean_ocr_hint))) >= 0.45:
+            if (alnum_count / max(1, len(clean_ocr_hint))) >= 0.55 and ocr_item_count >= 2:
                 ocr_hint_block = (
                     "\n\nOCR-Rohtext als Lesehilfe (prüfe anhand des Fotos auf fehlende Zeilen, "
-                    "Tippfehler oder abgeschnittene Produkte — Bild hat Vorrang):\n"
+                    "Tippfehler oder abgeschnittene Produkte — Bild hat immer Vorrang):\n"
                     f"{clean_ocr_hint[:2400]}"
                 )
 
