@@ -95,10 +95,13 @@ _ABBREVIATION_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bROMANASALAT\b", re.IGNORECASE), "Romanasalat"),
     (re.compile(r"\bKAFFED?RINK\b", re.IGNORECASE), "Kaffeedrink"),
     (re.compile(r"\bCAPUC\.?\b", re.IGNORECASE), "Cappuccino"),
-    (re.compile(r"\bGRIESSP\.?\s*M\.?(?=\s|$)", re.IGNORECASE), "Grießpudding mit"),
-    (re.compile(r"\bGLUEHWUERMCHEN\b", re.IGNORECASE), "Glühwürmchen"),
-    (re.compile(r"\bWETZENMEHL\b", re.IGNORECASE), "WEIZENMEHL"),
-    (re.compile(r"\b(WEIZENMEHL|ROGGENMEHL|DINKELMEHL)\s+1(405|550|630|050|150|370)\b", re.IGNORECASE), r"\1 T\2"),
+    (re.compile(r"\bGR[I1][EF8][S5]{1,2}P\.?\s*M\.?(?=\s|$)", re.IGNORECASE), "Grießpudding mit"),
+    (re.compile(r"\bGR[I1][EF8][S5]{1,2}P\.?(?=\s|$)", re.IGNORECASE), "Grießpudding"),
+    (re.compile(r"\bGR[I1][EF8][S5]{1,2}PUDDING\b", re.IGNORECASE), "Grießpudding"),
+    (re.compile(r"\bG?L[UÜ]E?HW[UÜ]E?RMCHEN\b", re.IGNORECASE), "Glühwürmchen"),
+    (re.compile(r"\b[WNMH]E[IT1]ZE[NM]MEHL\b", re.IGNORECASE), "WEIZENMEHL"),
+    (re.compile(r"\b(WEIZENMEHL|ROGGENMEHL|DINKELMEHL)\s+[1TI](405|55[0O]|630|050|150|370)\b", re.IGNORECASE), r"\1 T\2"),
+    (re.compile(r"\b(WEIZENMEHL|ROGGENMEHL|DINKELMEHL)\s+T55O\b", re.IGNORECASE), r"\1 T550"),
     (re.compile(r"\b([A-ZÄÖÜa-zäöüß]{4,})\s+(?:BI|B10|B1O|BI0)$", re.IGNORECASE), r"\1 BIO"),
 )
 
@@ -858,6 +861,113 @@ def _extract_trailing_price_line(line: str) -> dict[str, Any] | None:
     return {"item_text": item_text, "price_eur": price_eur, "inline_qty": inline_qty}
 
 
+def _extract_fused_trailing_multiplier(line: str) -> dict[str, Any] | None:
+    """Erkennt eine Artikelzeile, an die OCR die Multiplikator-Zeile des Vorartikels angehängt hat (z. B. 'NEIZENMEHL T550 2 x 0,49')."""
+    m = re.match(
+        r"^(.+?)\s+(\d{1,2})\s*(?:stk\.?|st\.?|stück)?\s*[x×*]\s*(\d{1,4}[.,]\d{2})\s*(?:€|eur|euro)?\s*$",
+        line or "",
+        re.IGNORECASE,
+    )
+    if not m:
+        return None
+    item_text = sanitize_product_name(m.group(1).strip()) or m.group(1).strip()
+    qty = int(m.group(2))
+    unit_price = _parse_de_float(m.group(3))
+    if len(item_text) < 2 or not (2 <= qty <= 99) or unit_price <= 0:
+        return None
+    return {
+        "item_text": item_text,
+        "quantity": float(qty),
+        "unit_price": unit_price,
+        "expected_total_eur": round(qty * unit_price, 2),
+    }
+
+
+def reconcile_shifted_receipt_multipliers(items: list[Any], raw_ocr_text: str = "") -> list[Any]:
+    """Korrigiert verschobene Multiplikator-Zeilen in LLM-/OCR-Ausgaben.
+
+    Beispiel: 'Grießpudding mit Zimt' (1× 0,98 €) gefolgt von '2 Stk x 0,49' und
+    'WEIZENMEHL T550' (fälschlich als 2× 0,49 € eingelesen). Wenn der Rohtext belegt,
+    dass der Multiplikator hinter dem Vorartikel steht (oder der Einzelpreis exakt q * curr = prev ergibt
+    und der Vorartikel quantity==1 hat), wird quantity sauber auf den Vorartikel verschoben.
+    """
+    if len(items) < 2:
+        return items
+    raw_lines = [
+        re.sub(r"\s+", " ", ln).strip()
+        for ln in (raw_ocr_text or "").replace("\r", "\n").split("\n")
+        if ln.strip()
+    ]
+
+    def _get(obj: Any, key: str, default: Any = None) -> Any:
+        return obj.get(key, default) if isinstance(obj, dict) else getattr(obj, key, default)
+
+    def _set(obj: Any, key: str, value: Any) -> None:
+        if isinstance(obj, dict):
+            obj[key] = value
+        else:
+            setattr(obj, key, value)
+
+    def _find_line_index(name: str, start: int = 0) -> int:
+        tokens = [
+            t.lower()
+            for t in re.split(r"[^a-zA-ZäöüßÄÖÜ0-9]+", name or "")
+            if len(t) >= 4
+        ]
+        if not tokens:
+            return -1
+        for i in range(start, len(raw_lines)):
+            low = raw_lines[i].lower()
+            exp_low = expand_receipt_abbreviations(raw_lines[i]).lower()
+            if any(t[:5] in low or t[:5] in exp_low for t in tokens):
+                return i
+        return -1
+
+    def _find_mult_index(qty: int, unit_price: float, start: int = 0) -> int:
+        pat = re.compile(rf"\b{qty}\s*(?:stk\.?|st\.?|stück)?\s*[x×*]\s*(\d{{1,4}}[.,]\d{{2}})\b", re.IGNORECASE)
+        for i in range(start, len(raw_lines)):
+            for m in pat.finditer(raw_lines[i]):
+                if abs(_parse_de_float(m.group(1)) - unit_price) <= 0.02:
+                    return i
+        return -1
+
+    for idx in range(1, len(items)):
+        prev = items[idx - 1]
+        curr = items[idx]
+        prev_qty = float(_get(prev, "quantity", 1.0) or 1.0)
+        curr_qty = float(_get(curr, "quantity", 1.0) or 1.0)
+        prev_price = float(_get(prev, "price_eur", 0.0) or 0.0)
+        curr_price = float(_get(curr, "price_eur", 0.0) or 0.0)
+
+        if abs(prev_qty - 1.0) > 0.01 or curr_qty < 2.0 or abs(curr_qty - round(curr_qty)) > 0.01:
+            continue
+        q = int(round(curr_qty))
+        if prev_price <= 0 or curr_price <= 0 or abs(prev_price - (q * curr_price)) > 0.04:
+            continue
+
+        # Beweis im Rohtext suchen: steht "q x curr_price" vor oder auf der Zeile von curr (und nicht dahinter)?
+        should_shift = False
+        prev_i = -1
+        curr_i = -1
+        if raw_lines:
+            prev_i = _find_line_index(str(_get(prev, "name", "")))
+            curr_i = _find_line_index(str(_get(curr, "name", "")), max(0, prev_i + 1)) if prev_i >= 0 else -1
+            mult_i = _find_mult_index(q, curr_price, max(0, prev_i))
+            if mult_i >= 0 and (curr_i < 0 or mult_i <= curr_i):
+                should_shift = True
+            elif mult_i >= 0 and prev_i >= 0 and mult_i == prev_i + 1:
+                should_shift = True
+        if should_shift:
+            _set(prev, "quantity", float(q))
+            _set(curr, "quantity", 1.0)
+            # Wenn curr auf seiner eigenen Rohtextzeile einen anderen echten Preis trägt (z. B. 1,19 €), wiederherstellen
+            if raw_lines and curr_i >= 0:
+                tr = _extract_trailing_price_line(raw_lines[curr_i])
+                if tr and tr["price_eur"] > 0 and abs(float(tr["price_eur"]) - curr_price) > 0.05:
+                    _set(curr, "price_eur", round(float(tr["price_eur"]), 2))
+    return items
+
+
 _IMPOSSIBLE_ONSET_RE = re.compile(
     r"^(?:fc|fn|fp|fq|ft|fz|gb|gd|gf|gj|gk|gm|gp|gq|gt|gv|gz|hb|hc|hd|hf|hg|hj|hk|hl|hm|hn|hp|hq|hr|hs|ht|hv|hw|hz|"
     r"jb|jc|jd|jf|jg|jh|jk|jl|jm|jn|jp|jq|jr|js|jt|jv|jw|jx|jy|jz|kb|kc|kd|kf|kg|kh|kj|km|kp|kq|ks|kt|kv|kw|kz|"
@@ -1086,16 +1196,31 @@ def parse_german_receipt_text(
             prev = items[-1] if items else None
             matches_prev = (
                 prev is not None
+                and abs(float(prev["quantity"]) - 1.0) <= 0.01
                 and qty_spec.get("expected_total_eur") is not None
                 and abs(float(prev["price_eur"]) - float(qty_spec["expected_total_eur"])) <= 0.04
             )
-            if prev is not None and not pending_name and matches_prev:
+            if prev is not None and matches_prev:
                 prev["quantity"] = qty_spec["quantity"]
                 if qty_spec["amount_hint"] and prev["amount"] == "1 Stk.":
                     prev["amount"] = qty_spec["amount_hint"]
             else:
                 pending_qty = qty_spec
             continue
+
+        fused_mult = _extract_fused_trailing_multiplier(line)
+        if fused_mult is not None:
+            prev = items[-1] if items else None
+            matches_prev = (
+                prev is not None
+                and abs(float(prev["quantity"]) - 1.0) <= 0.01
+                and abs(float(prev["price_eur"]) - float(fused_mult["expected_total_eur"])) <= 0.04
+            )
+            if prev is not None and matches_prev:
+                prev["quantity"] = fused_mult["quantity"]
+                pending_name = fused_mult["item_text"]
+                pending_qty = None
+                continue
 
         trailing = _extract_trailing_price_line(line)
         if trailing is None and pending_name:

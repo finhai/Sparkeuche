@@ -979,3 +979,54 @@ test('computeEnhancedThermalLum preserves thin thermal strokes at norm=0.60 inst
   const midStroke = computeEnhancedThermalLum(0.6);
   assert.ok(midStroke > 0 && midStroke < 80, `Expected soft dark stroke > 0, got ${midStroke}`);
 });
+
+test('parseGermanReceiptText fixes GRIFSSP, NEIZENMEHL, clipped LUEHWUERMCHEN, and attaches multiplier to Grießpudding even with an unpriced or fused flour line', () => {
+  const screenshotVariant = `
+    REWE Markt
+    ROMANASALAT BIO        1,49 B
+    KAFFEDRINK Capuc       0,75 B
+    GRIFSSP M Zimt         0,98 B
+    NEIZENMEHL T550
+    2 Stk x 0,49
+    1,19 B
+    LUEHWUERMCHEN          1,09 B
+    SUMME            EUR   5,50
+  `;
+  const parsed = parseGermanReceiptText(screenshotVariant, { engine: 'ocr_deterministic' });
+  assert.equal(parsed.items.length, 5);
+  assert.equal(parsed.parsedItemsTotalEur, 5.5);
+  assert.equal(parsed.items[0]?.name, 'Romanasalat BIO');
+  assert.equal(parsed.items[0]?.category, 'Frisch & Gemüse');
+  assert.equal(parsed.items[1]?.name, 'Kaffeedrink Cappuccino');
+  assert.equal(parsed.items[1]?.category, 'Getränke');
+  assert.equal(parsed.items[2]?.name, 'Grießpudding mit Zimt');
+  assert.equal(parsed.items[2]?.quantity, 2, '2 Stk x 0,49 must attach to Grießpudding (0,98 €), not flour');
+  assert.equal(parsed.items[2]?.priceEur, 0.98);
+  assert.equal(parsed.items[3]?.name, 'WEIZENMEHL T550');
+  assert.equal(parsed.items[3]?.quantity, 1, 'Flour must stay quantity 1');
+  assert.equal(parsed.items[3]?.priceEur, 1.19);
+  assert.equal(parsed.items[3]?.category, 'Trocken & Konserven');
+  assert.equal(parsed.items[4]?.name, 'Glühwürmchen');
+  assert.equal(parsed.items[4]?.category, 'Snacks & Süßes');
+  assert.equal(parsed.items[4]?.priceEur, 1.09);
+
+  // Also handle OCR fusing "2 x 0,49" directly onto the flour line
+  const fusedVariant = `
+    REWE Markt
+    GRIFSSP M Zimt         0,98 B
+    NEIZENMEHL T550 2 x 0,49
+    1,19 B
+    LUEHWUERMCHEN          1,09 B
+  `;
+  const parsedFused = parseGermanReceiptText(fusedVariant, { engine: 'ocr_deterministic' });
+  assert.equal(parsedFused.items.length, 3);
+  assert.equal(parsedFused.items[0]?.name, 'Grießpudding mit Zimt');
+  assert.equal(parsedFused.items[0]?.quantity, 2);
+  assert.equal(parsedFused.items[0]?.priceEur, 0.98);
+  assert.equal(parsedFused.items[1]?.name, 'WEIZENMEHL T550');
+  assert.equal(parsedFused.items[1]?.quantity, 1);
+  assert.equal(parsedFused.items[1]?.priceEur, 1.19);
+  assert.equal(parsedFused.items[2]?.name, 'Glühwürmchen');
+  assert.equal(parsedFused.items[2]?.priceEur, 1.09);
+});
+

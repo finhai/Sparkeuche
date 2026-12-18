@@ -91,11 +91,14 @@ const ABBREVIATION_RULES: Array<[RegExp, string]> = [
   [/\bROMANASALAT\b/gi, 'Romanasalat'],
   [/\bKAFFED?RINK\b/gi, 'Kaffeedrink'],
   [/\bCAPUC\.?\b/gi, 'Cappuccino'],
-  [/\bGRIESSP\.?\s*M\.?(?=\s|$)/gi, 'Grießpudding mit'],
-  [/\bGLUEHWUERMCHEN\b/gi, 'Glühwürmchen'],
-  // Common German thermal OCR typos (T->1, I->T, clipped "Bio" -> "BI")
-  [/\bWETZENMEHL\b/gi, 'WEIZENMEHL'],
-  [/\b(WEIZENMEHL|ROGGENMEHL|DINKELMEHL)\s+1(405|550|630|050|150|370)\b/gi, '$1 T$2'],
+  [/\bGR[I1][EF8][S5]{1,2}P\.?\s*M\.?(?=\s|$)/gi, 'Grießpudding mit'],
+  [/\bGR[I1][EF8][S5]{1,2}P\.?(?=\s|$)/gi, 'Grießpudding'],
+  [/\bGR[I1][EF8][S5]{1,2}PUDDING\b/gi, 'Grießpudding'],
+  [/\bG?L[UÜ]E?HW[UÜ]E?RMCHEN\b/gi, 'Glühwürmchen'],
+  // Common German thermal OCR typos (T->1, I->T, W->N/M, O->0, clipped "Bio" -> "BI")
+  [/\b[WNMH]E[IT1]ZE[NM]MEHL\b/gi, 'WEIZENMEHL'],
+  [/\b(WEIZENMEHL|ROGGENMEHL|DINKELMEHL)\s+[1TI](405|55[0O]|630|050|150|370)\b/gi, '$1 T$2'],
+  [/\b(WEIZENMEHL|ROGGENMEHL|DINKELMEHL)\s+T55O\b/gi, '$1 T550'],
   [/\b([A-ZÄÖÜa-zäöüß]{4,})\s+(?:BI|B10|B1O|BI0)$/gi, '$1 BIO'],
 ];
 
@@ -418,6 +421,32 @@ function extractTrailingPriceLine(line: string): {
   return { itemText, priceEur, inlineQty };
 }
 
+/**
+ * Detects an item line that accidentally fused a preceding multiplier token on the right,
+ * e.g. "NEIZENMEHL T550 2 x 0,49" or "WEIZENMEHL T550 2 Stk x 0,49".
+ */
+function extractFusedTrailingMultiplier(line: string): {
+  itemText: string;
+  quantity: number;
+  unitPrice: number;
+  expectedTotalEur: number;
+} | null {
+  const m = (line || '').match(
+    /^(.+?)\s+(\d{1,2})\s*(?:stk\.?|st\.?|stück)?\s*[x×*]\s*(\d{1,4}[.,]\d{2})\s*(?:€|eur|euro)?\s*$/i
+  );
+  if (!m) return null;
+  const itemText = sanitizeProductName(m[1].trim()) || m[1].trim();
+  const quantity = Number.parseInt(m[2], 10);
+  const unitPrice = parseGermanNumber(m[3]);
+  if (itemText.length < 2 || quantity < 2 || quantity > 99 || unitPrice <= 0) return null;
+  return {
+    itemText,
+    quantity,
+    unitPrice,
+    expectedTotalEur: Math.round(quantity * unitPrice * 100) / 100,
+  };
+}
+
 const IMPOSSIBLE_ONSET_RE =
   /^(?:fc|fn|fp|fq|ft|fz|gb|gd|gf|gj|gk|gm|gp|gq|gt|gv|gz|hb|hc|hd|hf|hg|hj|hk|hl|hm|hn|hp|hq|hr|hs|ht|hv|hw|hz|jb|jc|jd|jf|jg|jh|jk|jl|jm|jn|jp|jq|jr|js|jt|jv|jw|jx|jy|jz|kb|kc|kd|kf|kg|kh|kj|km|kp|kq|ks|kt|kv|kw|kz|lb|lc|ld|lf|lg|lk|lm|ln|lp|lq|lr|ls|lt|lv|lz|mb|md|mf|mg|mh|mj|mk|ml|mn|mp|mq|mr|ms|mt|mv|mz|nb|nc|nd|nf|ng|nh|nj|nk|nl|nm|np|nq|nr|ns|nt|nv|nz|pb|pc|pd|pg|pj|pk|pm|pn|pq|pt|pv|pw|pz|qb|qc|qd|qe|qf|qg|qh|qi|qj|qk|ql|qm|qn|qo|qp|qr|qs|qt|qv|qw|qx|qy|qz|rb|rc|rd|rf|rg|rj|rk|rl|rm|rn|rp|rq|rs|rt|rv|rz|tb|tc|td|tf|tg|tj|tk|tl|tm|tn|tp|tq|tv|tz|vb|vc|vd|vf|vg|vh|vj|vk|vl|vm|vn|vp|vq|vr|vs|vt|vw|vz|xb|xc|xd|xf|xg|xh|xj|xk|xl|xm|xn|xp|xq|xr|xs|xt|xv|xw|xz|zb|zc|zd|zf|zg|zh|zj|zk|zl|zm|zn|zp|zq|zr|zs|zt|zv|zx)/i;
 
@@ -658,10 +687,11 @@ export function parseGermanReceiptText(
       const prev = items.length > 0 ? items[items.length - 1] : null;
       const matchesPrevTotal =
         prev !== null &&
+        prev.quantity === 1 &&
         qtySpec.expectedTotalEur !== undefined &&
         Math.abs(prev.priceEur - qtySpec.expectedTotalEur) <= 0.04;
-      if (prev && pendingNameWithoutPrice === '' && matchesPrevTotal) {
-        // Multiplier line appeared right below the item (common on Edeka/Rewe thermal printers)
+      if (prev && matchesPrevTotal) {
+        // Multiplier line belongs to the item directly above (even if an unpriced item line sat in between due to OCR)
         prev.quantity = qtySpec.quantity;
         if (qtySpec.amountHint && prev.amount === '1 Stk.') {
           prev.amount = sanitizeAmountLabel(qtySpec.amountHint, prev.name) || prev.amount;
@@ -670,6 +700,23 @@ export function parseGermanReceiptText(
         pendingQty = qtySpec;
       }
       continue;
+    }
+
+    // Handle OCR fusing the previous item's multiplier onto the next item name:
+    // e.g. "GRIESSP.M. ZIMT 0,98 B" followed by "NEIZENMEHL T550 2 x 0,49"
+    const fusedMult = extractFusedTrailingMultiplier(line);
+    if (fusedMult) {
+      const prev = items.length > 0 ? items[items.length - 1] : null;
+      const matchesPrevTotal =
+        prev !== null &&
+        prev.quantity === 1 &&
+        Math.abs(prev.priceEur - fusedMult.expectedTotalEur) <= 0.04;
+      if (prev && matchesPrevTotal) {
+        prev.quantity = fusedMult.quantity;
+        pendingNameWithoutPrice = fusedMult.itemText;
+        pendingQty = null;
+        continue;
+      }
     }
 
     let trailing = extractTrailingPriceLine(line);

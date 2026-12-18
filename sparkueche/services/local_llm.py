@@ -663,6 +663,12 @@ class LocalKitchenClient:
     def _sanitize_llm_receipt_result(cls, res: Any, *, raw_ocr_text: str = "") -> Any:
         """Bereinigt typische 4B/8B-LLM-Artefakte: Multiplikator-Zeilen, Steuerbuchstabe 'B'->qty 8, T550->1550, Preise in qty, Hausnummern in amount."""
         from db.inventory_repo import sanitize_amount_label
+        from services.offers.base import infer_inventory_category
+        from services.receipt_ocr import (
+            _classify_item,
+            expand_receipt_abbreviations,
+            reconcile_shifted_receipt_multipliers,
+        )
 
         mult_only_re = re.compile(
             r"^\s*\d+(?:[.,]\d+)?\s*(?:stk\.?|st\.?|stück|x|×|\*)?\s*[x×*]\s*\d+[.,]\d{2}\s*(?:€|eur)?\s*$",
@@ -678,9 +684,10 @@ class LocalKitchenClient:
 
         cleaned_items: list[Any] = []
         for it in list(getattr(res, "items", []) or []):
-            name = str(getattr(it, "name", "") or "").strip()
-            if len(name) < 2 or mult_only_re.match(name) or noise_item_re.match(name):
+            raw_name = str(getattr(it, "name", "") or "").strip()
+            if len(raw_name) < 2 or mult_only_re.match(raw_name) or noise_item_re.match(raw_name):
                 continue
+            name = expand_receipt_abbreviations(raw_name) or raw_name
             price = round(max(0.0, float(getattr(it, "price_eur", 0.0) or 0.0)), 2)
             qty = float(getattr(it, "quantity", 1.0) or 1.0)
             amount = sanitize_amount_label(str(getattr(it, "amount", "") or ""), fallback_name=name) or "1 Stk."
@@ -699,10 +706,20 @@ class LocalKitchenClient:
             elif abs(qty - 8.0) < 0.01 and not raw_has_8x:
                 qty = 1.0
 
+            it.name = name
             it.quantity = round(qty, 2)
             it.amount = amount
+            # Deterministische Kategorie-Korrektur, damit z. B. Romanasalat BIO nicht in Kühlung
+            # oder WEIZENMEHL T550 / Glühwürmchen nicht in Backwaren/Kühlung landen.
+            _inferred_cat, _inferred_days, confident = infer_inventory_category(name)
+            if confident:
+                inv_cat, shelf_days, budget_cat = _classify_item(name)
+                it.category = inv_cat
+                it.shelf_life_days = shelf_days
+                it.budget_category = budget_cat
             cleaned_items.append(it)
 
+        cleaned_items = reconcile_shifted_receipt_multipliers(cleaned_items, raw_ocr_text)
         res.items = cleaned_items
         if cleaned_items:
             c_sum = 0.0
