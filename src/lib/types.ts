@@ -273,6 +273,7 @@ export interface StagedScanEntry {
   otherFoodTotalEur: number;
   excludedNote: string;
   previewDataUrl?: string;
+  rawOcrText?: string;
 }
 
 export interface WeeklyOffer {

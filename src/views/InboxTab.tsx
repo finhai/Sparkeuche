@@ -7,21 +7,19 @@ import {
   ImagePlus,
   Package,
   Pencil,
-  Plus,
   ScanBarcode,
   Smartphone,
   Trash2,
   Upload,
-  X,
 } from 'lucide-react';
 import type { BarcodeConfirmPayload } from '../components/BarcodeScannerModal';
 import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
 import { ProductGlyph } from '../components/ProductGlyph';
+import { ScanEntryReviewModal } from '../components/ScanEntryReviewModal';
 import { SortControl, type SortOption } from '../components/SortControl';
 import { DEFAULT_DISPLAY_PREFERENCES } from '../lib/catalogs';
 import {
   DEFAULT_STORES,
-  INVENTORY_CATEGORIES,
   detectContainerKind,
   formatEur,
   getPackagingLabel,
@@ -52,14 +50,12 @@ import { suggestShelfLifeProfile } from '../lib/stock';
 import type {
   BarcodeLookupResult,
   DisplayPreferences,
-  InventoryCategory,
   InventoryItem,
   QuarterTurn,
   ScanUploadResult,
   ScanUploadType,
   SortDirection,
   StagedScanEntry,
-  StagedScanItem,
   WeeklyOffer,
 } from '../lib/types';
 
@@ -101,32 +97,6 @@ function entryTotal(entry: StagedScanEntry): number {
     return entry.offers.reduce((sum, o) => sum + o.price, 0);
   }
   return entry.cookingTotalEur + entry.snacksTotalEur + entry.otherFoodTotalEur;
-}
-
-function recalculateReceiptTotals(items: StagedScanItem[]): {
-  cookingTotalEur: number;
-  snacksTotalEur: number;
-  otherFoodTotalEur: number;
-} {
-  let cooking = 0;
-  let snacks = 0;
-  let other = 0;
-  for (const it of items) {
-    const p = Math.max(0, Number(it.priceEur) || 0);
-    if (p <= 0) continue;
-    if (it.category === 'Snacks & Süßes' || it.category === 'Getränke') {
-      snacks += p;
-    } else if (it.category === 'Backwaren & Sonstiges') {
-      other += p;
-    } else {
-      cooking += p;
-    }
-  }
-  return {
-    cookingTotalEur: Math.round(cooking * 100) / 100,
-    snacksTotalEur: Math.round(snacks * 100) / 100,
-    otherFoodTotalEur: Math.round(other * 100) / 100,
-  };
 }
 
 interface InboxTabProps {
@@ -189,8 +159,8 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
   const [lineSort, setLineSort] = useState<LineSortKey>('name');
   const [lineSortDir, setLineSortDir] = useState<SortDirection>('asc');
 
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [draft, setDraft] = useState<StagedScanEntry | null>(null);
+  const [reviewEntry, setReviewEntry] = useState<StagedScanEntry | null>(null);
+  const [reviewFocusItemIdx, setReviewFocusItemIdx] = useState<number | null>(null);
   const [showEbonImport, setShowEbonImport] = useState(false);
   const [showQuickPantry, setShowQuickPantry] = useState(false);
   const [quickPantryText, setQuickPantryText] = useState('');
@@ -391,7 +361,8 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
       const draftEntry = buildStagedEntryFromParsedReceipt(
         ocrOut.parsed,
         todayIso,
-        ocrOut.previewDataUrl
+        ocrOut.previewDataUrl,
+        ocrOut.rawText
       );
       const hasReadable =
         draftEntry.items.length > 0 ||
@@ -577,44 +548,9 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
     }
   }
 
-  function startEditing(entry: StagedScanEntry) {
-    const cleanedStore =
-      entry.scanType === 'receipt'
-        ? sanitizeReceiptStoreLabel(entry.sourceLabel, '', entry.items)
-        : entry.sourceLabel;
-    setEditingId(entry.id);
-    setDraft({
-      ...entry,
-      sourceLabel: cleanedStore === 'Unbekannter Markt' && !isReceiptNoiseLabel(entry.sourceLabel)
-        ? entry.sourceLabel
-        : cleanedStore,
-      excludedNote: entry.scanType === 'receipt' ? sanitizeReceiptExcludedNote(entry.excludedNote) : entry.excludedNote,
-      items: entry.items.map((it) => ({ ...it })),
-      offers: entry.offers.map((o) => ({ ...o })),
-    });
-  }
-
-  function cancelEditing() {
-    setEditingId(null);
-    setDraft(null);
-  }
-
-  function saveDraft(andCommit = false) {
-    if (!draft) return;
-    const cleaned: StagedScanEntry = {
-      ...draft,
-      sourceLabel: draft.sourceLabel.trim() || 'Unbekannter Markt',
-      items: draft.items.filter((it) => it.name.trim().length > 0),
-    };
-    onUpdateEntry?.(cleaned);
-    setEditingId(null);
-    setDraft(null);
-    if (andCommit) {
-      onCommitScan(cleaned);
-      setFeedback(`„${cleaned.sourceLabel}“ wurde korrigiert und übernommen.`);
-    } else {
-      setFeedback(`Änderungen an „${cleaned.sourceLabel}“ gespeichert.`);
-    }
+  function openReviewModal(entry: StagedScanEntry, focusIdx: number | null = null) {
+    setReviewFocusItemIdx(focusIdx);
+    setReviewEntry(entry);
   }
 
   return (
@@ -999,29 +935,27 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
           </div>
         ) : (
           sortedEntries.map((entry) => {
-            const isEditing = editingId === entry.id && draft !== null;
-            const activeEntry = isEditing && draft ? draft : entry;
             const displayLabel =
-              activeEntry.scanType === 'receipt'
-                ? sanitizeReceiptStoreLabel(activeEntry.sourceLabel, '', activeEntry.items)
-                : activeEntry.sourceLabel;
+              entry.scanType === 'receipt'
+                ? sanitizeReceiptStoreLabel(entry.sourceLabel, '', entry.items)
+                : entry.sourceLabel;
             const cleanedExcludedNote =
-              activeEntry.scanType === 'receipt'
-                ? sanitizeReceiptExcludedNote(activeEntry.excludedNote)
-                : activeEntry.excludedNote;
+              entry.scanType === 'receipt'
+                ? sanitizeReceiptExcludedNote(entry.excludedNote)
+                : entry.excludedNote;
             const isEmptyReceipt =
-              activeEntry.scanType === 'receipt' &&
-              activeEntry.items.length === 0 &&
-              entryTotal(activeEntry) <= 0;
+              entry.scanType === 'receipt' &&
+              entry.items.length === 0 &&
+              entryTotal(entry) <= 0;
             const hasNoisyStore =
-              activeEntry.scanType === 'receipt' &&
-              (isReceiptNoiseLabel(activeEntry.sourceLabel) || displayLabel === 'Unbekannter Markt');
+              entry.scanType === 'receipt' &&
+              (isReceiptNoiseLabel(entry.sourceLabel) || displayLabel === 'Unbekannter Markt');
 
             const factor = lineSortDir === 'asc' ? 1 : -1;
             const flyerSortKey = lineSort === 'price' || lineSort === 'category' ? lineSort : 'name';
             const sortedOffers =
-              activeEntry.scanType === 'flyer'
-                ? [...activeEntry.offers].sort((a, b) => {
+              entry.scanType === 'flyer'
+                ? [...entry.offers].sort((a, b) => {
                     let cmp = 0;
                     if (flyerSortKey === 'price') cmp = a.price - b.price;
                     else if (flyerSortKey === 'category') cmp = a.offerCategory.localeCompare(b.offerCategory, 'de');
@@ -1030,16 +964,18 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
                   })
                 : [];
             const sortedItems =
-              activeEntry.scanType !== 'flyer'
-                ? [...activeEntry.items].sort((a, b) => {
-                    let cmp = 0;
-                    if (lineSort === 'price') cmp = a.priceEur - b.priceEur;
-                    else if (lineSort === 'category') cmp = a.category.localeCompare(b.category, 'de');
-                    else if (lineSort === 'quantity') cmp = a.quantity - b.quantity;
-                    else if (lineSort === 'shelfLife') cmp = a.shelfLifeDays - b.shelfLifeDays;
-                    else cmp = a.name.localeCompare(b.name, 'de');
-                    return cmp * factor;
-                  })
+              entry.scanType !== 'flyer'
+                ? entry.items
+                    .map((item, originalIndex) => ({ item, originalIndex }))
+                    .sort((a, b) => {
+                      let cmp = 0;
+                      if (lineSort === 'price') cmp = a.item.priceEur - b.item.priceEur;
+                      else if (lineSort === 'category') cmp = a.item.category.localeCompare(b.item.category, 'de');
+                      else if (lineSort === 'quantity') cmp = a.item.quantity - b.item.quantity;
+                      else if (lineSort === 'shelfLife') cmp = a.item.shelfLifeDays - b.item.shelfLifeDays;
+                      else cmp = a.item.name.localeCompare(b.item.name, 'de');
+                      return cmp * factor;
+                    })
                 : [];
 
             return (
@@ -1050,28 +986,28 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
                     <h3 className="text-base font-semibold text-[#F5EFF3]">
-                      {isEditing ? activeEntry.sourceLabel : displayLabel}
+                      {displayLabel}
                     </h3>
                     <p className="text-xs text-[#A896A3] mt-0.5 tabular-nums">
-                      {activeEntry.scanType === 'receipt'
+                      {entry.scanType === 'receipt'
                         ? 'Kassenbon'
-                        : activeEntry.scanType === 'product'
+                        : entry.scanType === 'product'
                           ? 'Produktfoto'
                           : 'Prospekt'}
                       {' · '}
-                      {activeEntry.createdAt}
+                      {entry.createdAt}
                       {' · '}
-                      {entryCount(activeEntry)} Positionen
-                      {activeEntry.scanType === 'receipt' && (
+                      {entryCount(entry)} Positionen
+                      {entry.scanType === 'receipt' && (
                         <>
                           {' · '}
                           <span className="text-[#F5EFF3] font-medium">
-                            Gesamt {formatEur(entryTotal(activeEntry))}
+                            Gesamt {formatEur(entryTotal(entry))}
                           </span>
-                          {' ('}Kochen {formatEur(activeEntry.cookingTotalEur)} · Snacks{' '}
-                          {formatEur(activeEntry.snacksTotalEur)}
-                          {activeEntry.otherFoodTotalEur > 0 &&
-                            ` · Sonstiges ${formatEur(activeEntry.otherFoodTotalEur)}`}
+                          {' ('}Kochen {formatEur(entry.cookingTotalEur)} · Snacks{' '}
+                          {formatEur(entry.snacksTotalEur)}
+                          {entry.otherFoodTotalEur > 0 &&
+                            ` · Sonstiges ${formatEur(entry.otherFoodTotalEur)}`}
                           {')'}
                         </>
                       )}
@@ -1088,7 +1024,7 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
                         </span>
                       </p>
                     )}
-                    {!isEmptyReceipt && hasNoisyStore && !isEditing && (
+                    {!isEmptyReceipt && hasNoisyStore && (
                       <p className="mt-2 text-xs text-[#E4B45C] bg-[#E4B45C]/10 border border-[#E4B45C]/25 rounded-lg px-3 py-1.5 inline-flex items-center gap-1.5">
                         <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                         Marktname war auf dem Bon unklar — über „Bearbeiten“ kurz den Supermarkt wählen.
@@ -1097,82 +1033,54 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    {!isEditing && entryCount(activeEntry) > 1 && (
+                    {entryCount(entry) > 1 && (
                       <SortControl
                         id={`inbox-lines-${entry.id}`}
                         label={`Positionen in ${displayLabel} sortieren`}
-                        options={activeEntry.scanType === 'flyer' ? FLYER_SORT_OPTIONS : LINE_SORT_OPTIONS}
-                        value={activeEntry.scanType === 'flyer' ? flyerSortKey : lineSort}
+                        options={entry.scanType === 'flyer' ? FLYER_SORT_OPTIONS : LINE_SORT_OPTIONS}
+                        value={entry.scanType === 'flyer' ? flyerSortKey : lineSort}
                         direction={lineSortDir}
                         onChangeValue={(next) => setLineSort(next)}
                         onToggleDirection={() => setLineSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
                       />
                     )}
-                    {!isEditing ? (
-                      <>
-                        {activeEntry.scanType !== 'flyer' && (
-                          <button
-                            type="button"
-                            onClick={() => startEditing(entry)}
-                            className="h-9 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3]"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                            Bearbeiten
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          disabled={isEmptyReceipt}
-                          onClick={() => {
-                            const toCommit =
-                              activeEntry.scanType === 'receipt'
-                                ? {
-                                    ...activeEntry,
-                                    sourceLabel: displayLabel,
-                                    excludedNote: cleanedExcludedNote,
-                                  }
-                                : activeEntry;
-                            onCommitScan(toCommit);
-                            setFeedback(`„${toCommit.sourceLabel}“ wurde erfolgreich übernommen.`);
-                          }}
-                          className="h-9 px-4 inline-flex items-center gap-1.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-45 disabled:cursor-not-allowed text-xs font-semibold text-[#F5EFF3]"
-                        >
-                          <Check className="w-3.5 h-3.5" />
-                          In {activeEntry.scanType === 'flyer' ? 'Angebote' : 'Vorrat & Budget'} übernehmen
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => saveDraft(false)}
-                          className="h-9 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#241B28] border border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3]"
-                        >
-                          <Check className="w-3.5 h-3.5 text-[#6EC494]" />
-                          Speichern
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => saveDraft(true)}
-                          className="h-9 px-3.5 inline-flex items-center gap-1.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3]"
-                        >
-                          <Check className="w-3.5 h-3.5" />
-                          Speichern &amp; Übernehmen
-                        </button>
-                        <button
-                          type="button"
-                          onClick={cancelEditing}
-                          className="h-9 px-2.5 inline-flex items-center gap-1 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#CFC1CB]"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                          Abbrechen
-                        </button>
-                      </>
+                    {entry.scanType !== 'flyer' && (
+                      <button
+                        type="button"
+                        onClick={() => openReviewModal(entry, null)}
+                        className="h-9 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3]"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        Bearbeiten
+                      </button>
                     )}
                     <button
                       type="button"
+                      disabled={isEmptyReceipt}
                       onClick={() => {
-                        if (isEditing) cancelEditing();
+                        const toCommit =
+                          entry.scanType === 'receipt'
+                            ? {
+                                ...entry,
+                                sourceLabel: displayLabel,
+                                excludedNote: cleanedExcludedNote,
+                              }
+                            : entry;
+                        onCommitScan(toCommit);
+                        setFeedback(`„${toCommit.sourceLabel}“ wurde erfolgreich übernommen.`);
+                      }}
+                      className="h-9 px-4 inline-flex items-center gap-1.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-45 disabled:cursor-not-allowed text-xs font-semibold text-[#F5EFF3]"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      In {entry.scanType === 'flyer' ? 'Angebote' : 'Vorrat & Budget'} übernehmen
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (reviewEntry?.id === entry.id) {
+                          setReviewEntry(null);
+                          setReviewFocusItemIdx(null);
+                        }
                         onDiscardScan(entry.id);
                       }}
                       aria-label={`${displayLabel} verwerfen`}
@@ -1184,276 +1092,82 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
                   </div>
                 </div>
 
-                {isEditing && draft && (
-                  <div className="rounded-xl bg-[#140F17] border border-[#C94B82]/35 p-4 space-y-4">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      <label className="block space-y-1 text-xs">
-                        <span className="text-[#CFC1CB]">Markt / Quelle</span>
-                        <input
-                          type="text"
-                          value={draft.sourceLabel}
-                          onChange={(e) => setDraft({ ...draft, sourceLabel: e.target.value })}
-                          placeholder="z. B. Edeka, Rewe, Penny"
-                          className="w-full h-9 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/15 px-3 text-sm text-[#F5EFF3]"
-                        />
-                      </label>
-                      {draft.scanType === 'receipt' && (
-                        <div className="space-y-1 text-xs">
-                          <span className="text-[#CFC1CB]">Schnellwahl Markt</span>
-                          <div className="flex flex-wrap gap-1.5">
-                            {DEFAULT_STORES.slice(0, 7).map((st) => (
-                              <button
-                                key={st}
-                                type="button"
-                                onClick={() => setDraft({ ...draft, sourceLabel: st })}
-                                className={`h-7 px-2.5 rounded-md border text-[11px] transition-colors ${
-                                  draft.sourceLabel.toLowerCase() === st.toLowerCase()
-                                    ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
-                                    : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB] hover:border-[#C94B82]/50'
-                                }`}
-                              >
-                                {st}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-
-                    {draft.scanType === 'receipt' && (
-                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
-                        <label className="block space-y-1 text-xs">
-                          <span className="text-[#CFC1CB]">Kochen (€)</span>
-                          <input
-                            type="number"
-                            step="0.01"
-                            min="0"
-                            value={draft.cookingTotalEur}
-                            onChange={(e) =>
-                              setDraft({ ...draft, cookingTotalEur: Math.max(0, Number(e.target.value) || 0) })
-                            }
-                            className="w-full h-9 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/15 px-2.5 text-sm text-[#F5EFF3] tabular-nums"
-                          />
-                        </label>
-                        <label className="block space-y-1 text-xs">
-                          <span className="text-[#CFC1CB]">Snacks &amp; Getränke (€)</span>
-                          <input
-                            type="number"
-                            step="0.01"
-                            min="0"
-                            value={draft.snacksTotalEur}
-                            onChange={(e) =>
-                              setDraft({ ...draft, snacksTotalEur: Math.max(0, Number(e.target.value) || 0) })
-                            }
-                            className="w-full h-9 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/15 px-2.5 text-sm text-[#F5EFF3] tabular-nums"
-                          />
-                        </label>
-                        <label className="block space-y-1 text-xs">
-                          <span className="text-[#CFC1CB]">Sonstiges (€)</span>
-                          <input
-                            type="number"
-                            step="0.01"
-                            min="0"
-                            value={draft.otherFoodTotalEur}
-                            onChange={(e) =>
-                              setDraft({ ...draft, otherFoodTotalEur: Math.max(0, Number(e.target.value) || 0) })
-                            }
-                            className="w-full h-9 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/15 px-2.5 text-sm text-[#F5EFF3] tabular-nums"
-                          />
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => setDraft({ ...draft, ...recalculateReceiptTotals(draft.items) })}
-                          className="h-9 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#C94B82]/50 text-xs text-[#CFC1CB] hover:text-[#F5EFF3]"
-                        >
-                          Aus Artikeln summieren
-                        </button>
-                      </div>
-                    )}
-
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-medium text-[#CFC1CB]">
-                          Artikelpositionen ({draft.items.length})
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDraft({
-                              ...draft,
-                              items: [
-                                ...draft.items,
-                                {
-                                  name: '',
-                                  quantity: 1,
-                                  amount: '1 Stk.',
-                                  category: 'Trocken & Konserven',
-                                  shelfLifeDays: 14,
-                                  priceEur: 0,
-                                },
-                              ],
-                            })
-                          }
-                          className="h-7 px-2.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/15 text-[11px] text-[#DE6B9C] inline-flex items-center gap-1"
-                        >
-                          <Plus className="w-3 h-3" />
-                          Zeile hinzufügen
-                        </button>
-                      </div>
-
-                      <div className="divide-y divide-[#F5EFF3]/[0.07] rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 max-h-80 overflow-y-auto">
-                        {draft.items.map((it, idx) => (
-                          <div
-                            key={idx}
-                            className="grid grid-cols-12 gap-2 items-center p-2"
-                          >
-                            <input
-                              type="text"
-                              value={it.name}
-                              aria-label={`Artikelname ${idx + 1}`}
-                              placeholder="Produktname"
-                              onChange={(e) => {
-                                const next = [...draft.items];
-                                next[idx] = { ...it, name: e.target.value };
-                                setDraft({ ...draft, items: next });
-                              }}
-                              className="col-span-12 sm:col-span-4 h-8 rounded bg-[#140F17] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
-                            />
-                            <input
-                              type="number"
-                              step="0.5"
-                              min="0.1"
-                              value={it.quantity}
-                              aria-label={`Menge ${idx + 1}`}
-                              onChange={(e) => {
-                                const next = [...draft.items];
-                                next[idx] = { ...it, quantity: Math.max(0.1, Number(e.target.value) || 1) };
-                                setDraft({ ...draft, items: next });
-                              }}
-                              className="col-span-3 sm:col-span-1 h-8 rounded bg-[#140F17] border border-[#F5EFF3]/12 px-1.5 text-xs text-[#F5EFF3] tabular-nums"
-                            />
-                            <input
-                              type="text"
-                              value={it.amount}
-                              aria-label={`Packung ${idx + 1}`}
-                              placeholder="500 g"
-                              onChange={(e) => {
-                                const next = [...draft.items];
-                                next[idx] = { ...it, amount: e.target.value };
-                                setDraft({ ...draft, items: next });
-                              }}
-                              className="col-span-4 sm:col-span-2 h-8 rounded bg-[#140F17] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
-                            />
-                            <select
-                              value={it.category}
-                              aria-label={`Kategorie ${idx + 1}`}
-                              onChange={(e) => {
-                                const next = [...draft.items];
-                                next[idx] = { ...it, category: e.target.value as InventoryCategory };
-                                setDraft({ ...draft, items: next });
-                              }}
-                              className="col-span-12 sm:col-span-3 h-8 rounded bg-[#140F17] border border-[#F5EFF3]/12 px-1.5 text-xs text-[#CFC1CB]"
-                            >
-                              {INVENTORY_CATEGORIES.map((cat) => (
-                                <option key={cat} value={cat}>
-                                  {cat}
-                                </option>
-                              ))}
-                            </select>
-                            <input
-                              type="number"
-                              step="0.01"
-                              min="0"
-                              value={it.priceEur}
-                              aria-label={`Preis Euro ${idx + 1}`}
-                              onChange={(e) => {
-                                const next = [...draft.items];
-                                next[idx] = { ...it, priceEur: Math.max(0, Number(e.target.value) || 0) };
-                                setDraft({ ...draft, items: next });
-                              }}
-                              className="col-span-4 sm:col-span-1 h-8 rounded bg-[#140F17] border border-[#F5EFF3]/12 px-1.5 text-xs text-[#F5EFF3] tabular-nums"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const next = draft.items.filter((_, j) => j !== idx);
-                                setDraft({ ...draft, items: next });
-                              }}
-                              aria-label={`Zeile ${idx + 1} löschen`}
-                              className="col-span-1 h-8 rounded text-[#A896A3] hover:text-[#E66A6A] inline-flex items-center justify-center"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
                 {entry.previewDataUrl && (
-                  <img
-                    src={entry.previewDataUrl}
-                    alt={`Vorschau ${displayLabel}`}
-                    referrerPolicy="no-referrer"
-                    className="max-h-40 rounded-lg border border-[#F5EFF3]/10 object-contain bg-[#140F17] p-1"
-                  />
+                  <button
+                    type="button"
+                    onClick={() => openReviewModal(entry, null)}
+                    className="block rounded-lg border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 bg-[#140F17] p-1 transition-colors"
+                    title="Aufnahme & Positionen im Prüffenster öffnen"
+                  >
+                    <img
+                      src={entry.previewDataUrl}
+                      alt={`Vorschau ${displayLabel}`}
+                      referrerPolicy="no-referrer"
+                      className="max-h-40 rounded object-contain"
+                    />
+                  </button>
                 )}
 
-                {!isEditing &&
-                  (activeEntry.scanType === 'flyer' ? (
-                    <ul className="divide-y divide-[#F5EFF3]/[0.06] text-sm">
-                      {sortedOffers.map((off, idx) => {
-                        const pkgLabel = vis.showPackaging
-                          ? getPackagingLabel(detectContainerKind(`${off.product} ${off.unit}`, true))
-                          : '';
-                        return (
-                          <li key={idx} className="py-2 flex items-center justify-between gap-2.5">
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <ProductGlyph
-                                iconKey={off.iconKey || resolveIngredientIconKey(off.product)}
-                                customImageDataUrl={off.imageUrl}
-                                label={off.product}
-                                amount={off.unit}
-                                size="xs"
-                                zoomable
-                              />
-                              <span className="text-[#F5EFF3] truncate">
-                                {off.product}{' '}
-                                <span className="text-xs text-[#A896A3]">
-                                  {off.unit ? `· ${off.unit}` : ''}
-                                  {vis.showCategory ? ` · ${off.offerCategory}` : ''}
-                                  {pkgLabel ? ` · ${pkgLabel}` : ''}
-                                </span>
+                {entry.scanType === 'flyer' ? (
+                  <ul className="divide-y divide-[#F5EFF3]/[0.06] text-sm">
+                    {sortedOffers.map((off, idx) => {
+                      const pkgLabel = vis.showPackaging
+                        ? getPackagingLabel(detectContainerKind(`${off.product} ${off.unit}`, true))
+                        : '';
+                      return (
+                        <li key={idx} className="py-2 flex items-center justify-between gap-2.5">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <ProductGlyph
+                              iconKey={off.iconKey || resolveIngredientIconKey(off.product)}
+                              customImageDataUrl={off.imageUrl}
+                              label={off.product}
+                              amount={off.unit}
+                              size="xs"
+                              zoomable
+                            />
+                            <span className="text-[#F5EFF3] truncate">
+                              {off.product}{' '}
+                              <span className="text-xs text-[#A896A3]">
+                                {off.unit ? `· ${off.unit}` : ''}
+                                {vis.showCategory ? ` · ${off.offerCategory}` : ''}
+                                {pkgLabel ? ` · ${pkgLabel}` : ''}
                               </span>
-                            </div>
-                            {vis.showPrice && (
-                              <span className="tabular-nums font-medium text-[#DE6B9C] shrink-0">
-                                {formatEur(off.price)}
-                              </span>
-                            )}
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  ) : (
-                    <ul className="divide-y divide-[#F5EFF3]/[0.06] text-sm">
-                      {sortedItems.map((it, idx) => {
-                        const pkgLabel = vis.showPackaging
-                          ? getPackagingLabel(detectContainerKind(`${it.name} ${it.amount}`, true))
-                          : '';
-                        return (
-                          <li key={idx} className="py-2 flex flex-wrap items-center justify-between gap-2.5">
+                            </span>
+                          </div>
+                          {vis.showPrice && (
+                            <span className="tabular-nums font-medium text-[#DE6B9C] shrink-0">
+                              {formatEur(off.price)}
+                            </span>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : (
+                  <ul className="divide-y divide-[#F5EFF3]/[0.06] text-sm">
+                    {sortedItems.map(({ item: it, originalIndex }) => {
+                      const pkgLabel = vis.showPackaging
+                        ? getPackagingLabel(detectContainerKind(`${it.name} ${it.amount}`, true))
+                        : '';
+                      return (
+                        <li key={originalIndex}>
+                          <button
+                            type="button"
+                            onClick={() => openReviewModal(entry, originalIndex)}
+                            className="w-full py-2 px-1.5 -mx-1.5 rounded-lg flex flex-wrap items-center justify-between gap-2.5 text-left hover:bg-[#241B28]/70 transition-colors group"
+                            title="Im Prüffenster bearbeiten"
+                          >
                             <div className="flex items-center gap-2.5 min-w-0">
                               <ProductGlyph
                                 iconKey={resolveIngredientIconKey(it.name)}
                                 label={it.name}
                                 amount={it.amount}
                                 size="xs"
-                                zoomable
                               />
                               <div className="min-w-0">
-                                <span className="text-[#F5EFF3] font-medium">{it.name}</span>
+                                <span className="text-[#F5EFF3] font-medium group-hover:text-[#DE6B9C] transition-colors">
+                                  {it.name}
+                                </span>
                                 <span className="text-xs text-[#A896A3]">
                                   {' · '}
                                   {it.quantity} × {it.amount}
@@ -1465,21 +1179,51 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
                                 </span>
                               </div>
                             </div>
-                            {vis.showPrice && it.priceEur > 0 && (
-                              <span className="text-xs tabular-nums text-[#CFC1CB] shrink-0">
-                                {formatEur(it.priceEur)}
-                              </span>
-                            )}
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  ))}
+                            <div className="flex items-center gap-2 shrink-0">
+                              {vis.showPrice && it.priceEur > 0 && (
+                                <span className="text-xs tabular-nums text-[#CFC1CB]">
+                                  {formatEur(it.priceEur)}
+                                </span>
+                              )}
+                              <Pencil className="w-3.5 h-3.5 text-[#7F6E7B] group-hover:text-[#DE6B9C] transition-colors" />
+                            </div>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
               </article>
             );
           })
         )}
       </section>
+
+      {reviewEntry && (
+        <ScanEntryReviewModal
+          entry={reviewEntry}
+          focusItemIndex={reviewFocusItemIdx}
+          storeOptions={selectedStores}
+          onClose={() => {
+            setReviewEntry(null);
+            setReviewFocusItemIdx(null);
+          }}
+          onSave={
+            onUpdateEntry
+              ? (cleaned) => {
+                  onUpdateEntry(cleaned);
+                  setFeedback(`Änderungen an „${cleaned.sourceLabel}“ gespeichert.`);
+                }
+              : undefined
+          }
+          onCommit={(cleaned) => {
+            onUpdateEntry?.(cleaned);
+            onCommitScan(cleaned);
+            setFeedback(`„${cleaned.sourceLabel}“ wurde korrigiert und übernommen.`);
+          }}
+          onDiscard={onDiscardScan}
+        />
+      )}
     </div>
   );
 });

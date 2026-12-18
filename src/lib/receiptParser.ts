@@ -545,7 +545,9 @@ function pickCleanMerchantHeaderLine(lines: string[]): string {
     if (/\b(?:uid|ust[-\s]*id|steuernr|de\d{9}|\d{5}\s+[a-zäöüß])/i.test(line)) continue;
     if (/\b\d{1,3}[.,]\d{2}\s*(?:€|eur|[ab])?\s*$/i.test(line)) continue;
     if (isLikelyGarbledOcrName(line)) continue;
-    return line;
+    const sanitized = sanitizeReceiptStoreLabel(line, '', []);
+    if (!sanitized || sanitized === 'Unbekannter Markt') continue;
+    return sanitized;
   }
   return '';
 }
@@ -904,8 +906,10 @@ export function isReceiptParseComplete(parsed: ParsedReceiptResult, rawText = ''
 export function buildStagedEntryFromParsedReceipt(
   parsed: ParsedReceiptResult,
   todayIso: string,
-  previewDataUrl?: string
+  previewDataUrl?: string,
+  rawOcrText?: string
 ): StagedScanEntry {
+  const cleanRaw = (rawOcrText || '').trim();
   return {
     id: `scan-ocr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     scanType: 'receipt',
@@ -918,5 +922,6 @@ export function buildStagedEntryFromParsedReceipt(
     otherFoodTotalEur: parsed.otherFoodTotalEur,
     excludedNote: parsed.excludedNote,
     previewDataUrl,
+    ...(cleanRaw ? { rawOcrText: cleanRaw.slice(0, 4000) } : {}),
   };
 }

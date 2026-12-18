@@ -3813,12 +3813,56 @@ const PRIVATE_LABEL_TO_STORE: Array<[RegExp, string]> = [
 const PROMPT_ECHO_NOTE_RE =
   /pfand,?\s*leergut,?\s*tragetaschen,?\s*rabattzeilen\s+und\s+reines\s+non-food\s+ausgeschlossen\.?/gi;
 
+function isLikelyGarbledStoreFragment(clean: string): boolean {
+  // Strip outer OCR punctuation noise before token inspection
+  const stripped = clean.replace(/^[^a-zA-ZäöüßÄÖÜ0-9]+|[^a-zA-ZäöüßÄÖÜ0-9]+$/g, '').trim();
+  if (!stripped) return true;
+  const lettersOnly = stripped.replace(/[^a-zA-ZäöüßÄÖÜ]/g, '');
+  if (lettersOnly.length < 2) return true;
+  const compact = stripped.replace(/\s+/g, '');
+  if (compact.length > 0 && lettersOnly.length / compact.length < 0.52) return true;
+
+  const tokens = stripped.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return true;
+
+  let singleCharTokens = 0;
+  let shortTokens = 0;
+  let digitOnlyTokens = 0;
+  for (const tok of tokens) {
+    const core = tok.replace(/[^a-zA-ZäöüßÄÖÜ0-9]/g, '');
+    if (!core) continue;
+    if (/^\d+$/.test(core)) {
+      digitOnlyTokens += 1;
+      shortTokens += 1;
+      if (core.length <= 1) singleCharTokens += 1;
+      continue;
+    }
+    if (core.length === 1) {
+      singleCharTokens += 1;
+      shortTokens += 1;
+    } else if (core.length === 2) {
+      shortTokens += 1;
+    }
+  }
+
+  // Catch OCR header garbage like "A A öl ES 7", "X Y z", "B 8 1"
+  if (tokens.length >= 2 && singleCharTokens >= 2) return true;
+  if (tokens.length >= 3 && shortTokens / tokens.length >= 0.75) return true;
+  if (tokens.length >= 2 && shortTokens === tokens.length && digitOnlyTokens >= 1) return true;
+  return false;
+}
+
 export function isReceiptNoiseLabel(text: string): boolean {
   const clean = (text || '').trim();
   if (!clean) return true;
   if (clean.length <= 2) return true;
   if (/^[\d\s.,:/-]+$/.test(clean)) return true;
-  return RECEIPT_NOISE_RE.test(clean);
+  if (RECEIPT_NOISE_RE.test(clean)) return true;
+  // Canonical stores (e.g. "dm", "Hit", "Go Asia") are handled in extractCanonicalStore before this
+  for (const [pattern] of CANONICAL_RECEIPT_STORES) {
+    if (pattern.test(clean)) return false;
+  }
+  return isLikelyGarbledStoreFragment(clean);
 }
 
 export function inferStoreFromReceiptItems(items: Array<{ name: string }>): string {

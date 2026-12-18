@@ -75,13 +75,59 @@ _PROMPT_ECHO_RE = re.compile(
 )
 
 
+def _is_likely_garbled_store_fragment(clean: str) -> bool:
+    stripped = re.sub(r"^[^a-zA-ZäöüßÄÖÜ0-9]+|[^a-zA-ZäöüßÄÖÜ0-9]+$", "", clean).strip()
+    if not stripped:
+        return True
+    letters_only = re.sub(r"[^a-zA-ZäöüßÄÖÜ]", "", stripped)
+    if len(letters_only) < 2:
+        return True
+    compact = re.sub(r"\s+", "", stripped)
+    if compact and (len(letters_only) / len(compact)) < 0.52:
+        return True
+
+    tokens = [tok for tok in stripped.split() if tok]
+    if not tokens:
+        return True
+    single_char_tokens = 0
+    short_tokens = 0
+    digit_only_tokens = 0
+    for tok in tokens:
+        core = re.sub(r"[^a-zA-ZäöüßÄÖÜ0-9]", "", tok)
+        if not core:
+            continue
+        if core.isdigit():
+            digit_only_tokens += 1
+            short_tokens += 1
+            if len(core) <= 1:
+                single_char_tokens += 1
+            continue
+        if len(core) == 1:
+            single_char_tokens += 1
+            short_tokens += 1
+        elif len(core) == 2:
+            short_tokens += 1
+
+    if len(tokens) >= 2 and single_char_tokens >= 2:
+        return True
+    if len(tokens) >= 3 and (short_tokens / len(tokens)) >= 0.75:
+        return True
+    if len(tokens) >= 2 and short_tokens == len(tokens) and digit_only_tokens >= 1:
+        return True
+    return False
+
+
 def is_receipt_noise_label(text: str) -> bool:
     clean = (text or "").strip()
     if len(clean) <= 2:
         return True
     if re.fullmatch(r"[\d\s.,:/-]+", clean):
         return True
-    return bool(_RECEIPT_NOISE_RE.search(clean))
+    if _RECEIPT_NOISE_RE.search(clean):
+        return True
+    if any(pattern.search(clean) for pattern, _ in _CANONICAL_STORES):
+        return False
+    return _is_likely_garbled_store_fragment(clean)
 
 
 def infer_store_from_items(items: list[Any]) -> str:

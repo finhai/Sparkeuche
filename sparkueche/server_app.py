@@ -2892,12 +2892,18 @@ async def api_run_scan(
                             "Bitte fotografiere den eigentlichen Kassenbon mit Artikeln und Preisen."
                         ),
                     )
+                engine_note = (
+                    f" (Stufe: {client.last_used_model})"
+                    if client.last_used_model
+                    else (" (nur Texterkennung, Server-KI aus)" if not allowVision else "")
+                )
                 raise HTTPException(
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                     detail=(
-                        "Auf dem Kassenbon waren leider keine Artikel oder Beträge lesbar. "
-                        "Bei blauen/blassen Edeka- oder Netto-Bons hilft: 'Kontrast-Bon (Blau)' aktivieren, "
-                        "ohne Blitz bei hellem indirektem Licht fotografieren und lange Bons in 2–3 Abschnitten aufnehmen."
+                        f"Auf dem Kassenbon waren leider keine Artikel oder Beträge lesbar{engine_note}. "
+                        "Bitte den Bon hochkant und flach bei hellem indirektem Licht fotografieren, "
+                        "bei blauen/blassen Edeka- oder Netto-Bons 'Kontrast' aktivieren, "
+                        "lange Bons in 2–3 Abschnitten aufnehmen oder den digitalen PDF-eBon laden."
                     ),
                 )
 

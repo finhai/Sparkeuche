@@ -505,7 +505,10 @@ async function runTesseractOnPreparedFiles(
         ? await detectLikelySidewaysReceipt(rotationBaseUnsplit[0])
         : false;
 
-    const runOrientationSweep = async (angles: QuarterTurn[]): Promise<void> => {
+    const runOrientationSweep = async (
+      angles: QuarterTurn[],
+      baseBatch: File[] = rotationBaseUnsplit
+    ): Promise<void> => {
       for (let rIdx = 0; rIdx < angles.length; rIdx += 1) {
         const angle = angles[rIdx];
         opts?.onProgress?.({
@@ -515,7 +518,7 @@ async function runTesseractOnPreparedFiles(
         });
         const rotatedBatch: File[] = [];
         const createdPreviewUrls: string[] = [];
-        for (const baseFile of rotationBaseUnsplit) {
+        for (const baseFile of baseBatch) {
           const rot = await rotateImageFileClockwise(baseFile, angle, RECEIPT_MAX_SIDE, 0.9);
           rotatedBatch.push(rot.file);
           createdPreviewUrls.push(rot.previewUrl);
@@ -551,7 +554,17 @@ async function runTesseractOnPreparedFiles(
         rawText: '',
         winningFile: rotationBaseUnsplit[0],
       };
-      await runOrientationSweep([90, 270]);
+      await runOrientationSweep([90, 270], rotationBaseUnsplit);
+      if (
+        bestSoFar.parsed.items.length === 0 &&
+        !bestSoFar.parsed.isPaymentSlipOnly &&
+        bestSoFar.rawText.trim().length < 40 &&
+        sourceUnsplit.length > 0 &&
+        sourceUnsplit[0] !== rotationBaseUnsplit[0]
+      ) {
+        // Sideways AND pale/blue receipt: also test 90° / 270° on enhanced contrast copy
+        await runOrientationSweep([90, 270], sourceUnsplit);
+      }
     } else {
       const enhancedResult = await recognizeSinglePass(
         worker,
@@ -608,7 +621,7 @@ async function runTesseractOnPreparedFiles(
       }
       if (!isStrongReconciledReceipt(bestSoFar.parsed)) {
         const remainingAngles: QuarterTurn[] = likelySideways ? [180] : [90, 270, 180];
-        await runOrientationSweep(remainingAngles);
+        await runOrientationSweep(remainingAngles, rotationBaseUnsplit);
       }
     }
 
@@ -745,18 +758,23 @@ export async function recognizeReceiptSmart(
     URL.revokeObjectURL(enhanced.previewUrl);
   }
 
+  let ocrUploadDataUrl: string | undefined;
   let previewDataUrl: string | undefined;
   try {
-    previewDataUrl = await fileToDataUrl(enhancedFiles[0]);
+    const naturalPreviewFile = rawFallbackFiles[0] || enhancedFiles[0];
+    previewDataUrl = await fileToDataUrl(naturalPreviewFile);
+    ocrUploadDataUrl =
+      naturalPreviewFile === enhancedFiles[0] ? previewDataUrl : await fileToDataUrl(enhancedFiles[0]);
   } catch {
     previewDataUrl = undefined;
+    ocrUploadDataUrl = undefined;
   }
 
   if (shouldTryServerReceiptOcr()) {
     try {
       const dataUrls: string[] = [];
       for (let i = 0; i < enhancedFiles.length; i += 1) {
-        dataUrls.push(i === 0 && previewDataUrl ? previewDataUrl : await fileToDataUrl(enhancedFiles[i]));
+        dataUrls.push(i === 0 && ocrUploadDataUrl ? ocrUploadDataUrl : await fileToDataUrl(enhancedFiles[i]));
       }
       if (isOcrPayloadWithinLimit(dataUrls)) {
         const res = await fetch('/api/receipts/ocr', {
@@ -808,7 +826,7 @@ export async function recognizeReceiptSmart(
     onProgress: opts?.onProgress,
   });
   let finalPreviewDataUrl = previewDataUrl;
-  if (winningFile && winningFile !== enhancedFiles[0]) {
+  if (winningFile && winningFile !== enhancedFiles[0] && winningFile !== rawFallbackFiles[0]) {
     try {
       finalPreviewDataUrl = await fileToDataUrl(winningFile);
     } catch {
