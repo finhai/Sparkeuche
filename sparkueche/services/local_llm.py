@@ -1277,38 +1277,28 @@ class LocalKitchenClient:
             )
 
             best_res = final_res
-            # Anti-Halluzination auch für Vision-LLM: Wenn brauchbarer OCR-Rohtext mit Preisen vorliegt
-            # und die Vision-Antwort mehrere Produkte liefert, die keinerlei Bezug zum OCR-Text haben
-            # (z. B. "Freier Reiter" + generische Einkaufsliste), verwerfen und stattdessen Partial-OCR nutzen.
-            ocr_price_hits = len(re.findall(r"\b\d{1,3}[.,]\d{2}\b", clean_ocr_hint))
-            if (
-                len(clean_ocr_hint) >= 45
-                and ocr_price_hits >= 2
-                and len(best_res.items) >= 3
-                and not self._is_llm_repair_grounded(best_res, clean_ocr_hint)
-            ):
-                logger.warning(
-                    "Vision-LLM-Ergebnis verworfen (Anti-Halluzination): %d Artikel ohne OCR-Bezug (store=%r).",
-                    len(best_res.items),
-                    best_res.store,
-                )
-                if partial_ocr is not None and partial_ocr.get("items"):
-                    self.last_used_model = f"ocr/{partial_ocr.get('engine') or 'local'}"
-                    return ReceiptScanResult.model_validate(partial_ocr)
-                return ReceiptScanResult(
-                    store=hint_store or "",
-                    source_label=hint_store or "Unbekannter Markt",
-                    is_payment_slip_only=False,
-                    items=[],
-                    cooking_total_eur=0.0,
-                    snacks_total_eur=0.0,
-                    other_food_total_eur=0.0,
-                    excluded_note="Automatische KI-Auswertung wirkte unsicher — bitte Positionen anhand des Fotos kurz ergänzen.",
-                )
-
             best_g, best_s = _receipt_quality_issues(best_res)
-            vision_compromised = bool(best_res.items) and (
-                (best_g / len(best_res.items)) >= 0.34 or best_s > 0
+            ocr_price_hits = len(re.findall(r"\b\d{1,3}[.,]\d{2}\b", clean_ocr_hint))
+            vision_matched = (
+                sum(
+                    1
+                    for it in best_res.items
+                    if self._is_item_grounded_in_text(str(getattr(it, "name", "") or ""), clean_ocr_hint)
+                )
+                if clean_ocr_hint and best_res.items
+                else 0
+            )
+            vision_ungrounded = (
+                len(clean_ocr_hint) >= 45
+                and ocr_price_hits >= 3
+                and len(best_res.items) >= 3
+                and (
+                    vision_matched == 0
+                    or (ocr_price_hits >= 4 and (vision_matched / float(len(best_res.items))) < 0.20)
+                )
+            )
+            vision_compromised = vision_ungrounded or (
+                bool(best_res.items) and ((best_g / len(best_res.items)) >= 0.34 or best_s > 0)
             )
             if vision_compromised:
                 if partial_ocr is not None and partial_ocr.get("items"):
@@ -1322,8 +1312,8 @@ class LocalKitchenClient:
                     except Exception:
                         pass
 
-                still_compromised = bool(best_res.items) and (
-                    (best_g / len(best_res.items)) >= 0.34 or best_s > 0
+                still_compromised = vision_ungrounded or (
+                    bool(best_res.items) and ((best_g / len(best_res.items)) >= 0.34 or best_s > 0)
                 )
                 if still_compromised:
                     vision_lines = "\n".join(
@@ -1342,7 +1332,7 @@ class LocalKitchenClient:
                         )
                         if repaired is not None and repaired.items:
                             rep_g, rep_s = _receipt_quality_issues(repaired)
-                            if (rep_g + rep_s) < (best_g + best_s):
+                            if vision_ungrounded or (rep_g + rep_s) < (best_g + best_s):
                                 record_scan_diagnostic(
                                     scan_type="receipt",
                                     stage="ocr_text_repair_after_garbled_vision",
@@ -1361,6 +1351,22 @@ class LocalKitchenClient:
                                 return repaired
                     except Exception as repair_exc:
                         logger.warning("Text-Reparatur nach verrauschter Vision-Antwort fehlgeschlagen: %s", repair_exc)
+                if vision_ungrounded and best_res is final_res:
+                    logger.warning(
+                        "Vision-LLM-Ergebnis verworfen (Anti-Halluzination): %d Artikel ohne OCR-Bezug (store=%r).",
+                        len(best_res.items),
+                        best_res.store,
+                    )
+                    return ReceiptScanResult(
+                        store=hint_store or "",
+                        source_label=hint_store or "Unbekannter Markt",
+                        is_payment_slip_only=False,
+                        items=[],
+                        cooking_total_eur=0.0,
+                        snacks_total_eur=0.0,
+                        other_food_total_eur=0.0,
+                        excluded_note="Automatische KI-Auswertung wirkte unsicher — bitte Positionen anhand des Fotos kurz ergänzen.",
+                    )
 
             record_scan_diagnostic(
                 scan_type="receipt",
