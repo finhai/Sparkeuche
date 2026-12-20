@@ -147,9 +147,9 @@ def _is_tax_breakdown_line(line: str) -> bool:
         return False
     if re.search(r"(?:^|\s)(?:[abceABCE8]|[abceABCE]\s*=)\s*(?:7|19|0|5|16)(?:[.,]0)?\s*%(?=\s|$|\d)", s):
         return True
-    if re.search(r"\b(?:7|19)(?:[.,]0)?\s*%(?=\s|$)", s):
-        if len(re.findall(r"\d{1,4}[.,]\d{1,2}", s)) >= 2 or re.search(
-            r"\b(?:mwst|ust|steuer|netto|brutto|gesamt|b\s*=|a\s*=)\b", s, re.IGNORECASE
+    if re.search(r"\b(?:7|19)(?:[.,]0)?\s*%(?=\s|$|\d)", s):
+        if len(re.findall(r"\d{1,4}[.,]\d{1,2}", s)) >= 1 or re.search(
+            r"\b(?:mwst|ust|steuer|netto|brutto|bra|gesamt|we\b|b\s*=|a\s*=)\b", s, re.IGNORECASE
         ):
             return True
     return False
@@ -1549,29 +1549,65 @@ def _extract_rapidocr_boxes(raw_out: Any) -> list[tuple[Any, str]]:
 
 
 def _reconstruct_rows_from_word_boxes(words: list[tuple[float, float, float, float, str]]) -> str:
-    """Gruppiert OCR-Wortboxen (x0, y0, x1, y1, text) anhand überlappender Zeilenhöhen in lesbare Bon-Zeilen."""
+    """Gruppiert OCR-Wortboxen (x0, y0, x1, y1, text) mit leichter Schräglagen-Kompensation in lesbare Bon-Zeilen."""
     if not words:
         return ""
     heights = sorted(max(4.0, y1 - y0) for _, y0, _, y1, _ in words)
     median_h = heights[len(heights) // 2] if heights else 20.0
     row_tol = max(10.0, median_h * 0.62)
 
-    sorted_words = sorted(words, key=lambda item: (((item[1] + item[3]) / 2.0), item[0]))
-    rows: list[list[Any]] = []  # [anchor_y, list[tuple]]
-    for tok in sorted_words:
+    # Schätze kleine Dokument-Neigung aus Nachbar-Wortboxen auf gleicher Höhe,
+    # damit bei leicht schief fotografierten Bons Artikelname (links) und Preis (rechts)
+    # zuverlässig auf derselben Zeile landen.
+    slopes: list[float] = []
+    if len(words) >= 6:
+        sample = sorted(words, key=lambda w: w[0])
+        xs_mid = [(w[0] + w[2]) / 2.0 for w in sample]
+        x_span = max(xs_mid) - min(xs_mid) if xs_mid else 0.0
+        if x_span > median_h * 4.0:
+            for i in range(len(sample)):
+                a = sample[i]
+                ax, ay = (a[0] + a[2]) / 2.0, (a[1] + a[3]) / 2.0
+                for j in range(i + 1, min(len(sample), i + 10)):
+                    b = sample[j]
+                    bx, by = (b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0
+                    dx = bx - ax
+                    dy = by - ay
+                    if dx > median_h * 3.0 and abs(dy) <= dx * 0.14:
+                        slopes.append(dy / dx)
+                        if len(slopes) >= 40:
+                            break
+                if len(slopes) >= 40:
+                    break
+    slope = 0.0
+    if len(slopes) >= 4:
+        slopes.sort()
+        med = slopes[len(slopes) // 2]
+        if 0.008 <= abs(med) <= 0.12:
+            slope = med
+    x_ref = sum((w[0] + w[2]) / 2.0 for w in words) / len(words)
+
+    def _y_adj(tok: tuple[float, float, float, float, str]) -> float:
+        x_mid = (tok[0] + tok[2]) / 2.0
         y_mid = (tok[1] + tok[3]) / 2.0
+        return y_mid - slope * (x_mid - x_ref)
+
+    sorted_words = sorted(words, key=lambda item: (_y_adj(item), item[0]))
+    rows: list[list[Any]] = []  # [anchor_y_adj, list[tuple]]
+    for tok in sorted_words:
+        ya = _y_adj(tok)
         best_row = None
         best_dist = float("inf")
         for candidate in rows[-6:]:
-            dist = abs(candidate[0] - y_mid)
+            dist = abs(candidate[0] - ya)
             if dist <= row_tol and dist < best_dist:
                 best_dist = dist
                 best_row = candidate
         if best_row is None:
-            rows.append([y_mid, [tok]])
+            rows.append([ya, [tok]])
         else:
             best_row[1].append(tok)
-            best_row[0] = sum((t[1] + t[3]) / 2.0 for t in best_row[1]) / len(best_row[1])
+            best_row[0] = sum(_y_adj(t) for t in best_row[1]) / len(best_row[1])
 
     rows.sort(key=lambda r: r[0])
     out_lines: list[str] = []
@@ -1819,8 +1855,17 @@ def extract_text_via_local_ocr(prepared_images: list[bytes]) -> tuple[str, str]:
     if rapid_text:
         rapid_score = _score_tesseract_receipt_candidate(rapid_text)
         candidates.append((rapid_text, "rapidocr_onnx", rapid_score))
-        # Wenn RapidOCR bereits >= 2 Artikel + hohe/mittlere Qualität liefert, reicht das ohne zusätzlichen Tesseract-Lauf
-        if rapid_score >= 220:
+        # Nur früh abbrechen, wenn die erkannte Artikelsumme auch wirklich zur gedruckten Gesamtsumme passt
+        rapid_parsed = parse_german_receipt_text(rapid_text, engine="rapidocr_onnx")
+        rapid_printed = rapid_parsed.get("printed_total_eur")
+        rapid_sum = float(rapid_parsed.get("parsed_items_total_eur") or 0.0)
+        total_reconciles = (
+            rapid_printed is not None
+            and float(rapid_printed) > 0
+            and abs(rapid_sum - float(rapid_printed)) <= 0.15
+            and len(rapid_parsed.get("items") or []) >= 2
+        )
+        if total_reconciles and rapid_score >= 340:
             return rapid_text, "rapidocr_onnx"
 
     tess_text = _run_local_tesseract_cli(prepared_images)

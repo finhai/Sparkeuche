@@ -416,3 +416,215 @@ def reset_all_users_history_keep_inventory(
         "usersReset": len(user_ids),
         "counts": totals,
     }
+
+
+def _normalize_custom_recipe_fields(recipe: dict[str, Any]) -> dict[str, Any]:
+    title = str(recipe.get("title") or "").strip()[:120]
+    if not title:
+        raise ValueError("Bitte einen Rezepttitel eingeben.")
+    prep_minutes = max(1, min(1440, int(recipe.get("prepMinutes") or recipe.get("prep_minutes") or 25)))
+    prep_time = str(recipe.get("prepTime") or recipe.get("prep_time") or f"{prep_minutes} Min.").strip()[:40]
+    servings = max(1, min(32, int(recipe.get("servings") or 2)))
+    cuisine = str(recipe.get("cuisine") or "Eigene Küche").strip()[:48] or "Eigene Küche"
+    difficulty = str(recipe.get("difficulty") or "einfach").strip().lower()
+    if difficulty not in ("einfach", "mittel", "anspruchsvoll"):
+        difficulty = "einfach"
+    spice_level = str(recipe.get("spiceLevel") or recipe.get("spice_level") or "mild").strip().lower()
+    if spice_level not in ("mild", "mittel", "scharf", "sehr scharf"):
+        spice_level = "mild"
+    ingredients_raw = recipe.get("ingredients") if isinstance(recipe.get("ingredients"), list) else []
+    ingredients = []
+    for ing in ingredients_raw[:80]:
+        if isinstance(ing, dict):
+            name = str(ing.get("name") or "").strip()[:120]
+            if not name:
+                continue
+            amount = str(ing.get("amount") or "").strip()[:48]
+            ingredients.append(
+                {
+                    "name": name,
+                    "amount": amount,
+                    "amountNoScale": str(ing.get("amountNoScale") or amount).strip()[:48],
+                    "status": "vorrat",
+                }
+            )
+        elif isinstance(ing, str) and ing.strip():
+            ingredients.append({"name": ing.strip()[:120], "amount": "", "amountNoScale": "", "status": "vorrat"})
+    steps_raw = recipe.get("steps") if isinstance(recipe.get("steps"), list) else []
+    steps = [str(s).strip()[:800] for s in steps_raw[:50] if str(s).strip()]
+    diet_tags = [str(t).strip()[:36] for t in (recipe.get("dietTags") or recipe.get("diet_tags") or [])[:20] if str(t).strip()]
+    tags = [str(t).strip()[:36] for t in (recipe.get("tags") or [])[:20] if str(t).strip()]
+    meal_types = [str(t).strip()[:32] for t in (recipe.get("mealTypes") or recipe.get("meal_types") or [])[:12] if str(t).strip()]
+    req_eq = [str(e).strip()[:48] for e in (recipe.get("requiredEquipment") or recipe.get("required_equipment") or [])[:20] if str(e).strip()]
+    summary = str(recipe.get("summary") or "").strip()[:500]
+    equipment_notes = str(recipe.get("equipmentNotes") or recipe.get("equipment_notes") or "").strip()[:300]
+    source_title = str(recipe.get("sourceTitle") or recipe.get("source_title") or "").strip()[:100]
+    source_url = str(recipe.get("sourceUrl") or recipe.get("source_url") or "").strip()[:500]
+    image_url = str(recipe.get("imageUrl") or recipe.get("image_url") or "").strip()[:500]
+    notes = str(recipe.get("notes") or "").strip()[:1000]
+    is_direct = 1 if (recipe.get("isDirectSource") or recipe.get("is_direct_source")) and source_url else 0
+    return {
+        "title": title,
+        "prep_time": prep_time,
+        "prep_minutes": prep_minutes,
+        "servings": servings,
+        "cuisine": cuisine,
+        "difficulty": difficulty,
+        "spice_level": spice_level,
+        "diet_tags_json": json.dumps(diet_tags, ensure_ascii=False),
+        "tags_json": json.dumps(tags, ensure_ascii=False),
+        "meal_types_json": json.dumps(meal_types, ensure_ascii=False),
+        "required_equipment_json": json.dumps(req_eq, ensure_ascii=False),
+        "summary": summary,
+        "ingredients_json": json.dumps(ingredients, ensure_ascii=False),
+        "steps_json": json.dumps(steps, ensure_ascii=False),
+        "equipment_notes": equipment_notes,
+        "source_title": source_title,
+        "source_url": source_url,
+        "is_direct_source": is_direct,
+        "image_url": image_url,
+        "notes": notes,
+    }
+
+
+def list_custom_recipes(*, user_id: int = 1, db_path: str | Path | None = None) -> list[dict[str, Any]]:
+    with get_connection(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM custom_recipes WHERE user_id = ? ORDER BY updated_at DESC, id DESC",
+            (int(user_id),),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_custom_recipe(recipe_id: int, *, user_id: int = 1, db_path: str | Path | None = None) -> dict[str, Any] | None:
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM custom_recipes WHERE id = ? AND user_id = ?",
+            (int(recipe_id), int(user_id)),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def create_custom_recipe(
+    recipe: dict[str, Any],
+    *,
+    user_id: int = 1,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    fields = _normalize_custom_recipe_fields(recipe)
+    with get_connection(db_path) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO custom_recipes (
+                user_id, title, prep_time, prep_minutes, servings, cuisine, difficulty, spice_level,
+                diet_tags_json, tags_json, meal_types_json, required_equipment_json,
+                summary, ingredients_json, steps_json, equipment_notes,
+                source_title, source_url, is_direct_source, image_url, notes,
+                created_at, updated_at
+            ) VALUES (
+                ?, ?, ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, ?,
+                ?, ?, ?, ?,
+                ?, ?, ?, ?, ?,
+                datetime('now', 'localtime'), datetime('now', 'localtime')
+            )
+            """,
+            (
+                int(user_id),
+                fields["title"],
+                fields["prep_time"],
+                fields["prep_minutes"],
+                fields["servings"],
+                fields["cuisine"],
+                fields["difficulty"],
+                fields["spice_level"],
+                fields["diet_tags_json"],
+                fields["tags_json"],
+                fields["meal_types_json"],
+                fields["required_equipment_json"],
+                fields["summary"],
+                fields["ingredients_json"],
+                fields["steps_json"],
+                fields["equipment_notes"],
+                fields["source_title"],
+                fields["source_url"],
+                fields["is_direct_source"],
+                fields["image_url"],
+                fields["notes"],
+            ),
+        )
+        new_id = int(cur.lastrowid)
+        row = conn.execute(
+            "SELECT * FROM custom_recipes WHERE id = ? AND user_id = ?",
+            (new_id, int(user_id)),
+        ).fetchone()
+    return dict(row) if row else {"id": new_id, **fields}
+
+
+def update_custom_recipe(
+    recipe_id: int,
+    recipe: dict[str, Any],
+    *,
+    user_id: int = 1,
+    db_path: str | Path | None = None,
+) -> dict[str, Any] | None:
+    fields = _normalize_custom_recipe_fields(recipe)
+    with get_connection(db_path) as conn:
+        cur = conn.execute(
+            """
+            UPDATE custom_recipes SET
+                title = ?, prep_time = ?, prep_minutes = ?, servings = ?, cuisine = ?,
+                difficulty = ?, spice_level = ?, diet_tags_json = ?, tags_json = ?,
+                meal_types_json = ?, required_equipment_json = ?, summary = ?,
+                ingredients_json = ?, steps_json = ?, equipment_notes = ?,
+                source_title = ?, source_url = ?, is_direct_source = ?, image_url = ?, notes = ?,
+                updated_at = datetime('now', 'localtime')
+            WHERE id = ? AND user_id = ?
+            """,
+            (
+                fields["title"],
+                fields["prep_time"],
+                fields["prep_minutes"],
+                fields["servings"],
+                fields["cuisine"],
+                fields["difficulty"],
+                fields["spice_level"],
+                fields["diet_tags_json"],
+                fields["tags_json"],
+                fields["meal_types_json"],
+                fields["required_equipment_json"],
+                fields["summary"],
+                fields["ingredients_json"],
+                fields["steps_json"],
+                fields["equipment_notes"],
+                fields["source_title"],
+                fields["source_url"],
+                fields["is_direct_source"],
+                fields["image_url"],
+                fields["notes"],
+                int(recipe_id),
+                int(user_id),
+            ),
+        )
+        if not cur.rowcount:
+            return None
+        row = conn.execute(
+            "SELECT * FROM custom_recipes WHERE id = ? AND user_id = ?",
+            (int(recipe_id), int(user_id)),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def delete_custom_recipe(
+    recipe_id: int,
+    *,
+    user_id: int = 1,
+    db_path: str | Path | None = None,
+) -> bool:
+    with get_connection(db_path) as conn:
+        cur = conn.execute(
+            "DELETE FROM custom_recipes WHERE id = ? AND user_id = ?",
+            (int(recipe_id), int(user_id)),
+        )
+        return bool(cur.rowcount)
+

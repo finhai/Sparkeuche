@@ -472,6 +472,15 @@ export interface RecipeCard {
   occasionTags?: string[];
   dishesCount?: 'one_pot' | 'normal' | 'multi';
   isGuestFriendly?: boolean;
+  isCustom?: boolean;
+  imageUrl?: string;
+  updatedAt?: string;
+}
+
+export interface RecipeImportResponse {
+  recipe: RecipeCard;
+  importMethod: 'jsonld' | 'llm';
+  warning?: string;
 }
 
 export interface RecipeVerifyHit {
@@ -1223,6 +1232,7 @@ export interface AppState {
   lastOfferFetchReport?: OfferFetchReport | null;
   plannedRecipes: PlannedRecipe[];
   cookedRecipes: CookedRecipeLog[];
+  customRecipes?: RecipeCard[];
   activeCookRecipeId: string | null;
   checkedCookSteps: Record<string, boolean>;
   mealPlan: MealPlan;

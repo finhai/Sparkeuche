@@ -616,23 +616,36 @@ class LocalKitchenClient:
             cls._norm_alnum_de(w)
             for w in re.split(r"[\s/,()\-·]+", item_name or "")
         ]
-        # Generische Zusatzwörter nicht allein als Treffer zählen
         stop_words = {"bio", "mit", "und", "der", "die", "das", "frisch", "natur", "klein", "gross", "stk", "pack"}
         words = [w for w in raw_words if len(w) >= 3 and w not in stop_words]
         if not words:
             words = [w for w in raw_words if len(w) >= 2]
         if not words:
             return False
-        src_bigrams = cls._char_bigrams(src_norm)
+        src_tokens = [
+            cls._norm_alnum_de(t)
+            for t in re.split(r"[\s/,()\-·:;]+", source_text or "")
+        ]
+        src_tokens = [t for t in src_tokens if len(t) >= 3]
         for w in words:
-            if w in src_norm:
-                return True
-            if len(w) >= 4:
-                wb = cls._char_bigrams(w)
-                if wb:
-                    overlap = len(wb & src_bigrams) / len(wb)
-                    if overlap >= 0.62:
+            # Kurze Wörter exakt als Worttoken prüfen
+            if len(w) <= 3:
+                if any(w == st for st in src_tokens):
+                    return True
+                continue
+            # Direkter Treffer innerhalb eines einzelnen OCR-Tokens (verhindert "Weizen" -> "Weizenmehl" Zufallstreffer nur wenn w < 0.65 * st)
+            for st in src_tokens:
+                if w == st:
+                    return True
+                if len(w) >= 4 and len(st) >= 4:
+                    if (w in st or st in w) and (min(len(w), len(st)) / max(len(w), len(st))) >= 0.65:
                         return True
+                    wb = cls._char_bigrams(w)
+                    sb = cls._char_bigrams(st)
+                    if wb and sb:
+                        overlap = len(wb & sb) / max(len(wb), len(sb))
+                        if overlap >= 0.68:
+                            return True
         return False
 
     @classmethod
@@ -655,9 +668,9 @@ class LocalKitchenClient:
                 )
             )
         ratio = matched / float(len(items))
-        if len(items) >= 3 and ratio < 0.35:
+        if len(items) >= 3 and ratio < 0.45:
             return False
-        return ratio >= 0.30
+        return ratio >= 0.35
 
     @classmethod
     def _sanitize_llm_receipt_result(cls, res: Any, *, raw_ocr_text: str = "") -> Any:
@@ -665,7 +678,9 @@ class LocalKitchenClient:
         from db.inventory_repo import sanitize_amount_label
         from services.offers.base import infer_inventory_category
         from services.receipt_ocr import (
+            _CORRUPTED_TOTAL_NAME_RE,
             _classify_item,
+            _is_tax_breakdown_line,
             expand_receipt_abbreviations,
             reconcile_shifted_receipt_multipliers,
         )
@@ -675,17 +690,26 @@ class LocalKitchenClient:
             re.IGNORECASE,
         )
         noise_item_re = re.compile(
-            r"^(?:summe|zwischensumme|gesamt(?:betrag)?|zu\s+zahlen|mwst|ust|steuer|netto|brutto|"
-            r"rückgeld|wechselgeld|geg\.?\s*(?:bar|mastercard|visa|ec|karte)|kunden[-\s]*beleg|tse|uid)\b",
+            r"^(?:summe|zwischensumme|gesamt(?:betrag)?|zu\s+zahlen|mwst|ust|steuer|netto|brutto|bra|bru|brt|"
+            r"rückgeld|wechselgeld|geg\.?\s*(?:bar|mastercard|visa|ec|karte)|kunden[-\s]*beleg|tse|uid|"
+            r"[abce8]\s*(?:=)?\s*(?:7|19|0|5|16)(?:[.,]0)?\s*%)\b",
             re.IGNORECASE,
         )
+        vat_pct_only_re = re.compile(r"\b(?:7|19)(?:[.,]0)?\s*%", re.IGNORECASE)
         weight_unit_re = re.compile(r"\b(?:kg|g|ml|l|liter|gramm)\b", re.IGNORECASE)
         raw_has_8x = bool(re.search(r"\b8\s*(?:x|×|\*|stk\.?|st\.?)\b", raw_ocr_text or "", re.IGNORECASE))
 
         cleaned_items: list[Any] = []
         for it in list(getattr(res, "items", []) or []):
             raw_name = str(getattr(it, "name", "") or "").strip()
-            if len(raw_name) < 2 or mult_only_re.match(raw_name) or noise_item_re.match(raw_name):
+            if (
+                len(raw_name) < 2
+                or mult_only_re.match(raw_name)
+                or noise_item_re.match(raw_name)
+                or _is_tax_breakdown_line(raw_name)
+                or _CORRUPTED_TOTAL_NAME_RE.match(raw_name)
+                or (vat_pct_only_re.search(raw_name) and re.search(r"\d[.,]\d", raw_name))
+            ):
                 continue
             name = expand_receipt_abbreviations(raw_name) or raw_name
             price = round(max(0.0, float(getattr(it, "price_eur", 0.0) or 0.0)), 2)
@@ -1253,6 +1277,35 @@ class LocalKitchenClient:
             )
 
             best_res = final_res
+            # Anti-Halluzination auch für Vision-LLM: Wenn brauchbarer OCR-Rohtext mit Preisen vorliegt
+            # und die Vision-Antwort mehrere Produkte liefert, die keinerlei Bezug zum OCR-Text haben
+            # (z. B. "Freier Reiter" + generische Einkaufsliste), verwerfen und stattdessen Partial-OCR nutzen.
+            ocr_price_hits = len(re.findall(r"\b\d{1,3}[.,]\d{2}\b", clean_ocr_hint))
+            if (
+                len(clean_ocr_hint) >= 45
+                and ocr_price_hits >= 2
+                and len(best_res.items) >= 3
+                and not self._is_llm_repair_grounded(best_res, clean_ocr_hint)
+            ):
+                logger.warning(
+                    "Vision-LLM-Ergebnis verworfen (Anti-Halluzination): %d Artikel ohne OCR-Bezug (store=%r).",
+                    len(best_res.items),
+                    best_res.store,
+                )
+                if partial_ocr is not None and partial_ocr.get("items"):
+                    self.last_used_model = f"ocr/{partial_ocr.get('engine') or 'local'}"
+                    return ReceiptScanResult.model_validate(partial_ocr)
+                return ReceiptScanResult(
+                    store=hint_store or "",
+                    source_label=hint_store or "Unbekannter Markt",
+                    is_payment_slip_only=False,
+                    items=[],
+                    cooking_total_eur=0.0,
+                    snacks_total_eur=0.0,
+                    other_food_total_eur=0.0,
+                    excluded_note="Automatische KI-Auswertung wirkte unsicher — bitte Positionen anhand des Fotos kurz ergänzen.",
+                )
+
             best_g, best_s = _receipt_quality_issues(best_res)
             vision_compromised = bool(best_res.items) and (
                 (best_g / len(best_res.items)) >= 0.34 or best_s > 0

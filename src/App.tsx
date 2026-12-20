@@ -5270,6 +5270,60 @@ export default function App() {
     handleUpdatePreferences({ favoriteDishes: nextFavorites });
   }
 
+  async function handleSaveCustomRecipe(recipe: RecipeCard, isEdit: boolean) {
+    if (serverMode) {
+      setServerBusy((c) => c + 1);
+      try {
+        const numericId = recipe.id.replace(/^custom-/, '');
+        const res =
+          isEdit && /^\d+$/.test(numericId)
+            ? await api.updateCustomRecipe(numericId, recipe)
+            : await api.createCustomRecipe(recipe);
+        const saved = res.recipe;
+        setState((prev) => {
+          const list = prev.customRecipes ?? [];
+          const next = isEdit
+            ? list.map((r) => (r.id === recipe.id || r.id === saved.id ? saved : r))
+            : [saved, ...list.filter((r) => r.id !== saved.id)];
+          return { ...prev, customRecipes: next };
+        });
+      } finally {
+        setServerBusy((c) => Math.max(0, c - 1));
+      }
+      return;
+    }
+    setState((prev) => {
+      const list = prev.customRecipes ?? [];
+      const localCard: RecipeCard = { ...recipe, isCustom: true };
+      const next = isEdit
+        ? list.map((r) => (r.id === localCard.id ? localCard : r))
+        : [localCard, ...list];
+      return { ...prev, customRecipes: next };
+    });
+  }
+
+  async function handleDeleteCustomRecipe(id: string) {
+    setState((prev) => ({
+      ...prev,
+      customRecipes: (prev.customRecipes ?? []).filter((r) => r.id !== id),
+    }));
+    if (serverMode) {
+      const numericId = id.replace(/^custom-/, '');
+      if (/^\d+$/.test(numericId)) {
+        await runServerMutation(() => api.deleteCustomRecipe(numericId), { refresh: false }).catch(() => {});
+      }
+    }
+  }
+
+  async function handleImportRecipeUrl(url: string) {
+    setServerBusy((c) => c + 1);
+    try {
+      return await api.importRecipeFromUrl(url, true);
+    } finally {
+      setServerBusy((c) => Math.max(0, c - 1));
+    }
+  }
+
   function handleGeneratePlanFromFavorites(daysCount: number) {
     const prev = stateRef.current;
     const favs = prev.preferences.favoriteDishes ?? [];
@@ -6065,9 +6119,13 @@ export default function App() {
       excludedRules={state.excludedRules}
       plannedRecipes={state.plannedRecipes}
       cookedRecipes={state.cookedRecipes}
+      customRecipes={state.customRecipes ?? []}
       activeCookRecipeId={state.activeCookRecipeId}
       checkedSteps={state.checkedCookSteps}
       onPlanRecipe={handlePlanRecipe}
+      onSaveCustomRecipe={handleSaveCustomRecipe}
+      onDeleteCustomRecipe={handleDeleteCustomRecipe}
+      onImportRecipeUrl={serverMode ? handleImportRecipeUrl : undefined}
       onAddToShopping={(itemName, note) => {
         handleQuickAddShopping({
           item: itemName,

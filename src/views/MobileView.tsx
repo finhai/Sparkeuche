@@ -3279,9 +3279,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       {(() => {
                         const b = liveDetection.box;
                         const isReady = liveDetection.quality === 'good';
-                        const isSidewaysAuto =
-                          autoRotate && /quer/i.test(liveDetection.hint || '');
-                        const stroke = isReady || isSidewaysAuto ? '#6EC494' : '#E4B45C';
+                        const isSideways = /quer/i.test(liveDetection.hint || '');
+                        const stroke = isReady && !isSideways ? '#6EC494' : '#E4B45C';
                         const cornerLen = Math.min(76, Math.max(30, Math.round(Math.min(b.w, b.h) * 0.22)));
                         return (
                           <g>

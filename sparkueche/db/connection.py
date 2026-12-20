@@ -25,6 +25,7 @@ _USER_SCOPED_ID_TABLES: tuple[str, ...] = (
     "scan_inbox",
     "cooked_recipes",
     "planned_recipes",
+    "custom_recipes",
     "receipts",
     "shopping_list",
     "excluded_items",
@@ -249,6 +250,34 @@ CREATE TABLE IF NOT EXISTS planned_recipes (
     created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
 
+CREATE TABLE IF NOT EXISTS custom_recipes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL DEFAULT 1,
+    title TEXT NOT NULL,
+    prep_time TEXT NOT NULL DEFAULT '25 Min.',
+    prep_minutes INTEGER NOT NULL DEFAULT 25,
+    servings INTEGER NOT NULL DEFAULT 2,
+    cuisine TEXT NOT NULL DEFAULT 'Alltagsküche',
+    difficulty TEXT NOT NULL DEFAULT 'einfach',
+    spice_level TEXT NOT NULL DEFAULT 'mild',
+    diet_tags_json TEXT NOT NULL DEFAULT '[]',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    meal_types_json TEXT NOT NULL DEFAULT '[]',
+    required_equipment_json TEXT NOT NULL DEFAULT '[]',
+    summary TEXT NOT NULL DEFAULT '',
+    ingredients_json TEXT NOT NULL DEFAULT '[]',
+    steps_json TEXT NOT NULL DEFAULT '[]',
+    equipment_notes TEXT NOT NULL DEFAULT '',
+    source_title TEXT NOT NULL DEFAULT '',
+    source_url TEXT NOT NULL DEFAULT '',
+    is_direct_source INTEGER NOT NULL DEFAULT 0,
+    image_url TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS receipts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL DEFAULT 1,
@@ -420,6 +449,7 @@ CREATE INDEX IF NOT EXISTS idx_inventory_user_barcode ON inventory(user_id, barc
 CREATE INDEX IF NOT EXISTS idx_expenses_user_spent_at ON expenses(user_id, spent_at);
 CREATE INDEX IF NOT EXISTS idx_offers_store_week ON offers(store, week_key);
 CREATE INDEX IF NOT EXISTS idx_planned_recipes_user_cook_date ON planned_recipes(user_id, cook_date);
+CREATE INDEX IF NOT EXISTS idx_custom_recipes_user_updated ON custom_recipes(user_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_shopping_list_user_checked ON shopping_list(user_id, checked);
 CREATE INDEX IF NOT EXISTS idx_scan_inbox_user_created ON scan_inbox(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_receipts_user_scanned ON receipts(user_id, scanned_at);

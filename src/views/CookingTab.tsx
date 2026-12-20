@@ -1,14 +1,17 @@
 import React, { memo, useMemo, useState } from 'react';
 import {
   Ban,
+  BookOpen,
   CalendarPlus,
   CheckCircle2,
   ExternalLink,
   Filter,
   Flame,
   History,
+  Link2,
   Loader2,
   Minus,
+  Pencil,
   Plus,
   RotateCcw,
   Search,
@@ -16,14 +19,17 @@ import {
   ShoppingCart,
   Sun,
   ThumbsUp,
+  Trash2,
   Utensils,
   X,
 } from 'lucide-react';
+import { CustomRecipeModal } from '../components/CustomRecipeModal';
 import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
 import { PreferenceSuggestionCard } from '../components/PreferenceSuggestionCard';
 import { SortControl, type SortOption } from '../components/SortControl';
 import { SubTabBar } from '../components/SubTabBar';
 import { DEFAULT_DISPLAY_PREFERENCES, SPICE_LEVEL_OPTIONS } from '../lib/catalogs';
+import { matchCustomRecipeAgainstInventory } from '../lib/customRecipes';
 import { answerCookingQuestion, formatEur, rankRescueRecipes, scaleIngredientAmount } from '../lib/domain';
 import { RECIPE_CATALOG, REFERENCE_TODAY_ISO } from '../lib/seedData';
 import {
@@ -43,12 +49,13 @@ import type {
   PlannedRecipe,
   PreferenceSuggestion,
   RecipeCard,
+  RecipeImportResponse,
   RecipeVerifyHit,
   SortDirection,
   SpiceLevel,
 } from '../lib/types';
 
-type CookingSubTab = 'rescue' | 'active' | 'history';
+type CookingSubTab = 'rescue' | 'custom' | 'active' | 'history';
 type RecipeSortKey = 'score' | 'missing' | 'prep_time' | 'cost' | 'servings' | 'title' | 'spice';
 type PlannedSortKey = 'cookDate' | 'priority' | 'title' | 'prep_time' | 'cost';
 type HistorySortKey = 'cookedAt' | 'title' | 'prep_time' | 'deducted';
@@ -110,9 +117,13 @@ interface CookingTabProps {
   excludedRules: ExcludedRule[];
   plannedRecipes: PlannedRecipe[];
   cookedRecipes: CookedRecipeLog[];
+  customRecipes?: RecipeCard[];
   activeCookRecipeId: string | null;
   checkedSteps: Record<string, boolean>;
   onPlanRecipe: (recipe: RecipeCard) => void;
+  onSaveCustomRecipe?: (recipe: RecipeCard, isEdit: boolean) => Promise<void> | void;
+  onDeleteCustomRecipe?: (id: string) => Promise<void> | void;
+  onImportRecipeUrl?: (url: string) => Promise<RecipeImportResponse>;
   onAddToShopping?: (itemName: string, note?: string) => void;
   onRemovePlanned: (id: string) => void;
   onSelectActiveCook: (id: string | null) => void;
@@ -151,9 +162,13 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
   excludedRules,
   plannedRecipes,
   cookedRecipes,
+  customRecipes = [],
   activeCookRecipeId,
   checkedSteps,
   onPlanRecipe,
+  onSaveCustomRecipe,
+  onDeleteCustomRecipe,
+  onImportRecipeUrl,
   onAddToShopping,
   onRemovePlanned,
   onSelectActiveCook,
@@ -208,6 +223,9 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
   const [liveRecipes, setLiveRecipes] = useState<RecipeCard[] | null>(null);
   const [liveCombo, setLiveCombo] = useState<{ titles: string[]; note: string } | null>(null);
   const [activeSubTab, setActiveSubTab] = useState<CookingSubTab>('rescue');
+  const [customModalOpen, setCustomModalOpen] = useState(false);
+  const [customModalFocusUrl, setCustomModalFocusUrl] = useState(false);
+  const [editingCustomRecipe, setEditingCustomRecipe] = useState<RecipeCard | null>(null);
   const [servingsByKey, setServingsByKey] = useState<Record<string, number>>({});
   const [leftoverPortions, setLeftoverPortions] = useState(0);
   const [leftoverStorage, setLeftoverStorage] = useState<'fridge' | 'freezer'>('fridge');
@@ -471,9 +489,39 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
             </span>
           </p>
         </div>
-        {onChangeDisplay && (
-          <DisplayOptionsMenu section="cooking" display={display} onChangeDisplay={onChangeDisplay} />
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {onSaveCustomRecipe && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingCustomRecipe(null);
+                  setCustomModalFocusUrl(false);
+                  setCustomModalOpen(true);
+                }}
+                className="h-9 px-3 rounded-lg bg-[#DE6B9C] hover:bg-[#E77FAA] text-xs font-medium text-[#1A131D] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Eigenes Rezept
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingCustomRecipe(null);
+                  setCustomModalFocusUrl(true);
+                  setCustomModalOpen(true);
+                }}
+                className="h-9 px-3 rounded-lg bg-[#241B28] border border-[#DE6B9C]/35 hover:border-[#DE6B9C]/70 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Link2 className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                Aus Link importieren
+              </button>
+            </>
+          )}
+          {onChangeDisplay && (
+            <DisplayOptionsMenu section="cooking" display={display} onChangeDisplay={onChangeDisplay} />
+          )}
+        </div>
       </div>
 
       {statusMsg && (
@@ -529,6 +577,12 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
         onChange={setActiveSubTab}
         items={[
           { key: 'rescue', label: 'Reste-Retter', icon: <Flame className="w-3.5 h-3.5" />, badge: ranked.length },
+          {
+            key: 'custom',
+            label: 'Eigene Rezepte',
+            icon: <BookOpen className="w-3.5 h-3.5" />,
+            badge: customRecipes.length,
+          },
           {
             key: 'active',
             label: 'Aktiver Koch-Modus',
@@ -1459,6 +1513,205 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
             </ul>
           )}
         </section>
+      )}
+
+      {/* Eigene Rezepte & Importierte Rezepte */}
+      {activeSubTab === 'custom' && (
+        <section className="space-y-4" aria-label="Eigene Rezepte">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm text-[#CFC1CB]">
+              Deine gespeicherten &amp; aus Links importierten Rezepte — direkt abgleichbar mit deinem Vorrat.
+            </p>
+            {onSaveCustomRecipe && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingCustomRecipe(null);
+                    setCustomModalFocusUrl(true);
+                    setCustomModalOpen(true);
+                  }}
+                  className="h-9 px-3 rounded-lg bg-[#241B28] border border-[#DE6B9C]/35 hover:border-[#DE6B9C]/70 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Link2 className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                  Link importieren
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingCustomRecipe(null);
+                    setCustomModalFocusUrl(false);
+                    setCustomModalOpen(true);
+                  }}
+                  className="h-9 px-3 rounded-lg bg-[#DE6B9C] hover:bg-[#E77FAA] text-xs font-medium text-[#1A131D] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Neues Rezept
+                </button>
+              </div>
+            )}
+          </div>
+
+          {customRecipes.length === 0 ? (
+            <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-6 text-center space-y-2">
+              <p className="text-sm font-medium text-[#F5EFF3]">Noch keine eigenen Rezepte angelegt</p>
+              <p className="text-xs text-[#A896A3]">
+                Erstelle dein erstes eigenes Rezept oder füge einen Link (z. B. Chefkoch, REWE, Edeka) ein.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {customRecipes.map((rawRecipe) => {
+                const { recipe, inStockCount, missingCount } = matchCustomRecipeAgainstInventory(
+                  rawRecipe,
+                  inventory
+                );
+                const safeUrl = extractSafeHttpUrl(recipe.sourceUrl || '');
+                const domain = safeUrl ? formatRecipeDomain(safeUrl) : '';
+                return (
+                  <article
+                    key={recipe.id}
+                    className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 flex flex-col gap-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <h3 className="font-serif text-lg font-medium text-[#F5EFF3] truncate">
+                          {recipe.title}
+                        </h3>
+                        <p className="text-xs text-[#A896A3] mt-0.5">
+                          {recipe.prepTime} · {recipe.servings} Port. · {recipe.cuisine}
+                          {recipe.difficulty ? ` · ${recipe.difficulty}` : ''}
+                        </p>
+                      </div>
+                      <span className="shrink-0 text-[11px] px-2 py-0.5 rounded bg-[#241B28] border border-[#F5EFF3]/12 text-[#CFC1CB] tabular-nums">
+                        {inStockCount} da · {missingCount} fehlt
+                      </span>
+                    </div>
+
+                    {recipe.summary && (
+                      <p className="text-xs text-[#CFC1CB] line-clamp-2">{recipe.summary}</p>
+                    )}
+
+                    {recipe.ingredients.length > 0 && (
+                      <div className="space-y-1">
+                        <p className="text-[11px] uppercase tracking-wider text-[#A896A3]">Zutaten</p>
+                        <ul className="flex flex-wrap gap-1.5">
+                          {recipe.ingredients.slice(0, 10).map((ing, idx) => (
+                            <li
+                              key={`${recipe.id}-ing-${idx}`}
+                              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] border ${
+                                ing.status === 'vorrat'
+                                  ? 'bg-[#172821] border-[#6EC494]/30 text-[#B6E8CA]'
+                                  : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB]'
+                              }`}
+                            >
+                              <span>
+                                {ing.amount ? `${ing.amount} ` : ''}
+                                {ing.name}
+                              </span>
+                              {ing.status === 'fehlt' && onAddToShopping && (
+                                <button
+                                  type="button"
+                                  title="Auf die Einkaufsliste"
+                                  aria-label={`${ing.name} zur Einkaufsliste hinzufügen`}
+                                  onClick={() => {
+                                    onAddToShopping(ing.name, recipe.title);
+                                    setStatusMsg(`„${ing.name}“ zur Einkaufsliste hinzugefügt.`);
+                                  }}
+                                  className="text-[#DE6B9C] hover:text-[#F5EFF3] cursor-pointer"
+                                >
+                                  <ShoppingCart className="w-2.5 h-2.5" />
+                                </button>
+                              )}
+                            </li>
+                          ))}
+                          {recipe.ingredients.length > 10 && (
+                            <li className="text-[11px] text-[#A896A3] self-center">
+                              +{recipe.ingredients.length - 10} weitere
+                            </li>
+                          )}
+                        </ul>
+                      </div>
+                    )}
+
+                    <div className="mt-auto pt-2 border-t border-[#F5EFF3]/[0.08] flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onPlanRecipe(recipe);
+                          setActiveSubTab('active');
+                          setStatusMsg(`„${recipe.title}“ eingeplant und im Koch-Modus geöffnet.`);
+                        }}
+                        className="h-8 px-3 rounded-md bg-[#6D214F] hover:bg-[#82285E] text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <CalendarPlus className="w-3.5 h-3.5" />
+                        Einplanen
+                      </button>
+                      {safeUrl && (
+                        <a
+                          href={safeUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="h-8 px-2.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#DE6B9C]/40 text-xs text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1"
+                        >
+                          {domain || 'Quelle'}
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                      <div className="ml-auto flex items-center gap-1.5">
+                        {onSaveCustomRecipe && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingCustomRecipe(rawRecipe);
+                              setCustomModalFocusUrl(false);
+                              setCustomModalOpen(true);
+                            }}
+                            aria-label={`„${recipe.title}“ bearbeiten`}
+                            className="h-8 w-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#DE6B9C]/50 text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {onDeleteCustomRecipe && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await onDeleteCustomRecipe(recipe.id);
+                              setStatusMsg(`„${recipe.title}“ gelöscht.`);
+                            }}
+                            aria-label={`„${recipe.title}“ löschen`}
+                            className="h-8 w-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#F27D8A]/60 text-[#A896A3] hover:text-[#F27D8A] inline-flex items-center justify-center cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {onSaveCustomRecipe && (
+        <CustomRecipeModal
+          open={customModalOpen}
+          initialRecipe={editingCustomRecipe}
+          focusUrlImport={customModalFocusUrl}
+          onClose={() => {
+            setCustomModalOpen(false);
+            setEditingCustomRecipe(null);
+          }}
+          onSave={async (recipe, isEdit) => {
+            await onSaveCustomRecipe(recipe, isEdit);
+            setActiveSubTab('custom');
+            setStatusMsg(isEdit ? `„${recipe.title}“ aktualisiert.` : `„${recipe.title}“ gespeichert.`);
+          }}
+          onImportUrl={onImportRecipeUrl}
+        />
       )}
     </div>
   );

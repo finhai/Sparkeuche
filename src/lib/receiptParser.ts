@@ -127,9 +127,9 @@ function isTaxBreakdownLine(line: string): boolean {
   if (/(?:^|\s)(?:[abceABCE8]|[abceABCE]\s*=)\s*(?:7|19|0|5|16)(?:[.,]0)?\s*%(?=\s|$|\d)/.test(s)) {
     return true;
   }
-  if (/\b(?:7|19)(?:[.,]0)?\s*%(?=\s|$)/.test(s)) {
+  if (/\b(?:7|19)(?:[.,]0)?\s*%(?=\s|$|\d)/.test(s)) {
     const decimalCount = (s.match(/\d{1,4}[.,]\d{1,2}/g) || []).length;
-    if (decimalCount >= 2 || /\b(?:mwst|ust|steuer|netto|brutto|gesamt|b\s*=|a\s*=)\b/i.test(s)) {
+    if (decimalCount >= 1 || /\b(?:mwst|ust|steuer|netto|brutto|bra|gesamt|we\b|b\s*=|a\s*=)\b/i.test(s)) {
       return true;
     }
   }

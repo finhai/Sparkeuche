@@ -929,6 +929,54 @@ def serialize_recipe_card(raw: dict[str, Any], *, fallback_id: str) -> dict[str,
     }
 
 
+def serialize_custom_recipe_row(row: dict[str, Any]) -> dict[str, Any]:
+    ingredients = _safe_json_loads(row.get("ingredients_json"), [])
+    steps = _safe_json_loads(row.get("steps_json"), [])
+    diet_tags = _safe_json_loads(row.get("diet_tags_json"), [])
+    tags = _safe_json_loads(row.get("tags_json"), [])
+    meal_types = _safe_json_loads(row.get("meal_types_json"), [])
+    req_eq = _safe_json_loads(row.get("required_equipment_json"), [])
+    card = serialize_recipe_card(
+        {
+            "id": f"custom-{row['id']}",
+            "title": row.get("title") or "Eigenes Rezept",
+            "prep_time": row.get("prep_time") or f"{int(row.get('prep_minutes') or 25)} Min.",
+            "prep_minutes": int(row.get("prep_minutes") or 25),
+            "servings": max(1, int(row.get("servings") or 2)),
+            "diet_tags": diet_tags if isinstance(diet_tags, list) else [],
+            "cuisine": row.get("cuisine") or "Eigene Küche",
+            "required_equipment": req_eq if isinstance(req_eq, list) else [],
+            "estimated_extra_cost_eur": 0.0,
+            "summary": row.get("summary") or row.get("notes") or "",
+            "ingredients": ingredients if isinstance(ingredients, list) else [],
+            "steps": steps if isinstance(steps, list) else [],
+            "used_ingredients": [],
+            "missing_ingredients": [],
+            "equipment_notes": row.get("equipment_notes") or "",
+            "source_title": row.get("source_title") or "",
+            "source_url": row.get("source_url") or "",
+        },
+        fallback_id=f"custom-{row['id']}",
+    )
+    diff = str(row.get("difficulty") or "einfach").strip().lower()
+    if diff not in ("einfach", "mittel", "anspruchsvoll"):
+        diff = "einfach"
+    spice = str(row.get("spice_level") or "mild").strip().lower()
+    if spice not in ("mild", "mittel", "scharf", "sehr scharf"):
+        spice = "mild"
+    card["isCustom"] = True
+    card["difficulty"] = diff
+    card["spiceLevel"] = spice
+    card["tags"] = [str(t) for t in tags if str(t).strip()] if isinstance(tags, list) else []
+    card["mealTypes"] = [str(m) for m in meal_types if str(m).strip()] if isinstance(meal_types, list) else []
+    card["isDirectSource"] = bool(row.get("is_direct_source")) and bool(card["sourceUrl"])
+    safe_img = _safe_http_url(str(row.get("image_url") or ""))
+    if safe_img:
+        card["imageUrl"] = safe_img
+    card["updatedAt"] = str(row.get("updated_at") or row.get("created_at") or "")
+    return card
+
+
 def serialize_planned_recipe_row(row: dict[str, Any]) -> dict[str, Any]:
     orig = _safe_json_loads(row.get("original_recipe_json"), {})
     if not orig:

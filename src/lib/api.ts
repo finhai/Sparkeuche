@@ -713,6 +713,30 @@ export const api = {
     }),
   verifyRecipe: (query: string) =>
     requestJson<{ results: RecipeVerifyHit[] }>(`/api/recipes/verify?q=${encodeURIComponent(query.trim())}`),
+  listCustomRecipes: () =>
+    requestJson<{ recipes: RecipeCard[] }>('/api/recipes/custom'),
+  createCustomRecipe: (recipe: RecipeCard) =>
+    requestJson<{ recipe: RecipeCard }>('/api/recipes/custom', {
+      method: 'POST',
+      body: JSON.stringify({ recipe }),
+    }),
+  updateCustomRecipe: (numericId: string, recipe: RecipeCard) =>
+    requestJson<{ recipe: RecipeCard }>(`/api/recipes/custom/${encodeURIComponent(numericId)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ recipe }),
+    }),
+  deleteCustomRecipe: (numericId: string) =>
+    requestJson<{ ok: boolean }>(`/api/recipes/custom/${encodeURIComponent(numericId)}`, {
+      method: 'DELETE',
+    }),
+  importRecipeFromUrl: (url: string, useLlmFallback = true) =>
+    requestJson<{ recipe: RecipeCard; importMethod: 'jsonld' | 'llm'; warning?: string }>(
+      '/api/recipes/import-url',
+      {
+        method: 'POST',
+        body: JSON.stringify({ url: url.trim(), useLlmFallback }),
+      }
+    ),
   planRecipe: (recipe: RecipeCard, cookDate: string) =>
     requestJson<{ id: string }>('/api/planned-recipes', {
       method: 'POST',

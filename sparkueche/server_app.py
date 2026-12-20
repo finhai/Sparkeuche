@@ -69,6 +69,7 @@ from server_helpers import (
     sanitize_string_list,
     serialize_catalog_row,
     serialize_cooked_recipe_row,
+    serialize_custom_recipe_row,
     serialize_excluded_row,
     serialize_expense_row,
     serialize_inbox_row,
@@ -900,6 +901,7 @@ def _build_app_state(uid: int) -> dict[str, Any]:
         "lastOfferFetchReport": stores_repo.load_last_offer_fetch_report(user_id=uid),
         "plannedRecipes": planned,
         "cookedRecipes": cooked,
+        "customRecipes": [serialize_custom_recipe_row(r) for r in budget_repo.list_custom_recipes(user_id=uid)],
         "activeCookRecipeId": planned[0]["id"] if planned else None,
         "checkedCookSteps": {},
         "mealPlan": serialize_meal_plan_row(offers_repo.get_latest_meal_plan(user_id=uid), week_key=wk),
@@ -1176,6 +1178,15 @@ class CookedRecipeBody(BaseModel):
     servingsScale: float = 1.0
     leftoverPortions: int = 0
     leftoverStorage: str = "fridge"
+
+
+class CustomRecipeBody(BaseModel):
+    recipe: dict[str, Any]
+
+
+class ImportRecipeUrlBody(BaseModel):
+    url: str
+    useLlmFallback: bool = True
 
 
 class OfferFetchBody(BaseModel):
@@ -3176,6 +3187,81 @@ async def api_recipes_verify(q: str = Query(..., min_length=2, max_length=160), 
             for h in hits
         ]
     }
+
+
+@app.get("/api/recipes/custom")
+def api_custom_recipes_list(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    uid = int(user["id"])
+    rows = budget_repo.list_custom_recipes(user_id=uid)
+    return {"recipes": [serialize_custom_recipe_row(r) for r in rows]}
+
+
+@app.post("/api/recipes/custom")
+def api_custom_recipes_create(body: CustomRecipeBody, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    uid = int(user["id"])
+    try:
+        row = budget_repo.create_custom_recipe(body.recipe, user_id=uid)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return {"recipe": serialize_custom_recipe_row(row)}
+
+
+@app.put("/api/recipes/custom/{recipe_id}")
+def api_custom_recipes_update(
+    recipe_id: int,
+    body: CustomRecipeBody,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    uid = int(user["id"])
+    try:
+        row = budget_repo.update_custom_recipe(recipe_id, body.recipe, user_id=uid)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Rezept nicht gefunden.")
+    return {"recipe": serialize_custom_recipe_row(row)}
+
+
+@app.delete("/api/recipes/custom/{recipe_id}")
+def api_custom_recipes_delete(recipe_id: int, user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    uid = int(user["id"])
+    ok = budget_repo.delete_custom_recipe(recipe_id, user_id=uid)
+    if not ok:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Rezept nicht gefunden.")
+    return {"ok": True}
+
+
+@app.post("/api/recipes/import-url")
+async def api_recipes_import_url(
+    body: ImportRecipeUrlBody,
+    request: Request,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    from services.recipe_importer import import_recipe_from_url
+
+    raw_url = (body.url or "").strip()
+    if not raw_url:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Bitte eine Rezept-URL eingeben.")
+    if len(raw_url) > 500:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="URL ist zu lang.")
+    client = _make_llm_client(user) if body.useLlmFallback else None
+    if client is not None:
+        # Nur ein leichtes Quota prüfen, falls der LLM-Fallback genutzt werden darf
+        try:
+            _enforce_llm_quota(user, "followup", request)
+        except HTTPException:
+            client = None
+    try:
+        result = await run_in_threadpool(import_recipe_from_url, raw_url, llm_client=client)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.warning("Rezept-URL-Import fehlgeschlagen: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Die Rezeptseite konnte nicht abgerufen werden. Bitte Link prüfen oder später erneut versuchen.",
+        ) from exc
+    return result
 
 
 @app.post("/api/planned-recipes")
