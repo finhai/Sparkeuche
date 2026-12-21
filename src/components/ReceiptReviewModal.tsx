@@ -251,6 +251,13 @@ export const ReceiptReviewModal: React.FC<ReceiptReviewModalProps> = ({
                   {entry.excludedNote && (
                     <div className="mt-0.5 text-[11px] opacity-80">Separat gezählt: {entry.excludedNote}</div>
                   )}
+                  {checksum.status !== 'matched' &&
+                    (entry.ocrEngine || '').toLowerCase().startsWith('tesseract') && (
+                      <div className="mt-1 text-[11px] opacity-85">
+                        Hinweis: Auf dem Server lief nur der Tesseract-Fallback. Für deutlich bessere Thermobon-Erkennung bitte{' '}
+                        <span className="font-mono">rapidocr</span> installieren, sehr lange Bons in 2–5 nahen, überlappenden Abschnitten fotografieren oder den PDF-eBon nutzen.
+                      </div>
+                    )}
                 </div>
               </div>
             )}

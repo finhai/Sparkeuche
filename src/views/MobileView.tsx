@@ -2592,10 +2592,21 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       setOcrProgressText('');
       setOptInVisionPayload(null);
 
+      let persistentPreviewUrl = '';
+      const previewBlob = uprightFiles[0] || first.rawFile;
+      if (previewBlob) {
+        persistentPreviewUrl = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+          reader.onerror = () => resolve('');
+          reader.readAsDataURL(previewBlob);
+        });
+      }
+
       const entryWithPreview: StagedScanEntry | null = res.entry
         ? {
             ...res.entry,
-            previewDataUrl: res.entry.previewDataUrl || first.previewUrl,
+            previewDataUrl: res.entry.previewDataUrl || persistentPreviewUrl || undefined,
           }
         : null;
       clearQueue();

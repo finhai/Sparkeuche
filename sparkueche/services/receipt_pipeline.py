@@ -34,7 +34,7 @@ _CACHED_ENGINES: dict[str, Any] = {}
 _ENGINE_PROBED: set[str] = set()
 
 _MAX_WIDTH = 2000
-_MAX_HEIGHT = 3600
+_MAX_HEIGHT = 5400
 _MAX_SAFE_PIXELS = 25_000_000
 
 
@@ -166,6 +166,7 @@ _PAYMENT_SLIP_ONLY_RE = re.compile(
 )
 _TAX_OR_NOISE_RE = re.compile(
     r"(?:\b(?:7|19)(?:[.,]0)?\s*%\s*(?:mw\s*st|ust|steuer)?\b|\b(?:mwst|ust|steuer\s*satz|brutto|netto|bra\b|eur\b|rückgeld|rueckgeld|wechselgeld|"
+    r"gesamt\s*betrag|gesamt|summe|zwischensumme|endbetrag|zu\s+zahlen|rechnungssumme|kartenbetrag|barzahlung|total|"
     r"gegeben|geg\.|bar\s+eur|kartenzahlung|girocard|mastercard|visa|maestro|debit|payback|punkte|iban|bic|"
     r"kasse\s*\d+|kassierer|bediener|bon[-\s]*nr|beleg[-\s]*nr|filiale|tel\.|telefon|öffnungszeiten|"
     r"strasse|straße|str\.\s*\d|\d{5}\s+[a-zäöü]{3,}|www\.|http://|https://|@|ust[-\s]*id|uid[-\s]*nr|tse[-\s]|"
@@ -340,23 +341,24 @@ def _extract_printed_total(lines: list[str]) -> float:
 
 
 def _extract_store_name(lines: list[str], *, hint_store: str = "", items: list[dict[str, Any]] | None = None) -> str:
-    from services.receipt_enhance import sanitize_receipt_store
+    """Erkennt ausschließlich bekannte deutsche Märkte oder Eigenmarken — kein OCR-Kopf-Kauderwelsch wie 'Shkolain Luni'."""
+    from services.receipt_enhance import _CANONICAL_STORES, infer_store_from_items, sanitize_receipt_store
 
     if hint_store:
         sanitized_hint = sanitize_receipt_store(hint_store)
         if sanitized_hint:
             return sanitized_hint
-    header_joined = "\n".join(lines[:10])
-    for line in lines[:10]:
-        candidate = sanitize_receipt_store(line)
-        if candidate:
-            return candidate
+    for line in lines[:12]:
+        for pattern, canonical in _CANONICAL_STORES:
+            if pattern.search(line):
+                return canonical
+    header_joined = "\n".join(lines[:12])
     if header_joined:
-        candidate = sanitize_receipt_store(header_joined)
-        if candidate:
-            return candidate
+        for pattern, canonical in _CANONICAL_STORES:
+            if pattern.search(header_joined):
+                return canonical
     if items:
-        return sanitize_receipt_store("", items=items)
+        return infer_store_from_items(items)
     return ""
 
 
@@ -1008,7 +1010,7 @@ def _evaluate_image_bytes(
             except Exception as exc:
                 logger.warning("RapidOCR fehlgeschlagen (%s): %s", variant_name, exc)
         if has_tess:
-            for psm in (4, 6):
+            for psm in (4, 6, 3):
                 boxes = _run_tesseract_boxes(img, psm=psm)
                 if boxes:
                     engine_runs.append((f"tesseract_psm{psm}:{variant_name}", boxes))
@@ -1034,61 +1036,49 @@ def _evaluate_image_bytes(
     return best_score, best_out
 
 
-def scan_receipt_images_deterministic(
-    raw_images: list[bytes],
-    *,
-    hint_store: str = "",
-    base_rotation: int = 0,
-) -> ReceiptPipelineOutput:
-    """Liest 1–5 Kassenbon-Fotos rein deterministisch (ohne LLM) aus und gleicht die Summe ab."""
-    if not raw_images:
+def split_tall_image_into_tiles(pil_img: Any, *, max_tiles: int = 5, overlap_ratio: float = 0.24) -> list[Any]:
+    """Teilt sehr lange Kassenbons (h/w > 2.2) in überlappende Abschnitte auf, damit OCR-Zeichen groß genug bleiben."""
+    from PIL import Image
+
+    w, h = pil_img.size
+    if w <= 0 or h <= 0 or (h / w) <= 2.2:
+        return [pil_img]
+
+    tile_h = max(900, min(1600, int(round(w * 1.45))))
+    step = max(400, int(round(tile_h * (1.0 - overlap_ratio))))
+    tiles: list[Any] = []
+    y = 0
+    while y < h and len(tiles) < max_tiles:
+        bottom = min(h, y + tile_h)
+        if len(tiles) == max_tiles - 1:
+            bottom = h
+        crop = pil_img.crop((0, y, w, bottom))
+        cw, ch = crop.size
+        if cw < 900:
+            scale = min(1.8, 1000.0 / max(1, cw))
+            crop = crop.resize((int(round(cw * scale)), int(round(ch * scale))), Image.Resampling.LANCZOS)
+        tiles.append(crop)
+        if bottom >= h:
+            break
+        y += step
+    return tiles
+
+
+def _norm_item_key(item: dict[str, Any]) -> tuple[str, float]:
+    return (
+        re.sub(r"[^a-z0-9äöüß]+", "", str(item.get("name") or "").lower()),
+        round(float(item.get("price_eur") or 0.0), 2),
+    )
+
+
+def merge_receipt_sections(sections: list[ReceiptPipelineOutput]) -> ReceiptPipelineOutput:
+    """Führt überlappende Fotos/Kacheln eines langen Bons zusammen und entfernt nur echte Grenz-Überlappungen."""
+    if not sections:
         return ReceiptPipelineOutput(ocr_engine="none")
+    if len(sections) == 1:
+        return sections[0]
 
-    paddle = _get_paddleocr()
-    rapid = _get_rapidocr()
-    has_tess = _has_tesseract()
-    if paddle is None and rapid is None and not has_tess:
-        raise RuntimeError(
-            "Auf dem Server ist aktuell keine lokale OCR-Engine installiert "
-            "(PaddleOCR, RapidOCR oder Tesseract). Bitte `pip install -r sparkueche/requirements-ocr.txt` "
-            "oder `apt install tesseract-ocr tesseract-ocr-deu` ausführen."
-        )
-
-    all_sections: list[ReceiptPipelineOutput] = []
-    for raw_blob in raw_images[:5]:
-        best_score, best_out = _evaluate_image_bytes(
-            raw_blob,
-            hint_store=hint_store,
-            rotation=base_rotation,
-            paddle=paddle,
-            rapid=rapid,
-            has_tess=has_tess,
-        )
-        # Nur wenn aufrecht wenig/keine saubere Summe gefunden wurde, 90°/270°/180° prüfen
-        if best_out.checksum_status != "matched" and len(best_out.items) < 2:
-            for alt_rot in (90, 270, 180):
-                test_rot = (base_rotation + alt_rot) % 360
-                alt_score, alt_out = _evaluate_image_bytes(
-                    raw_blob,
-                    hint_store=hint_store,
-                    rotation=test_rot,
-                    paddle=paddle,
-                    rapid=rapid,
-                    has_tess=has_tess,
-                )
-                if alt_score > best_score + 6.0:
-                    best_score = alt_score
-                    best_out = alt_out
-                    if best_out.checksum_status == "matched":
-                        break
-        all_sections.append(best_out)
-
-    if len(all_sections) == 1:
-        return all_sections[0]
-
-    # Mehrseitige/gestückelte lange Bons zusammenführen & Duplikate an Überlappungen entfernen
     merged_items: list[dict[str, Any]] = []
-    seen_keys: set[tuple[str, float]] = set()
     store = ""
     receipt_date = ""
     printed_total = 0.0
@@ -1098,7 +1088,7 @@ def scan_receipt_images_deterministic(
     raw_chunks: list[str] = []
     engines: list[str] = []
 
-    for idx, sec in enumerate(all_sections):
+    for idx, sec in enumerate(sections):
         if sec.store and not store:
             store = sec.store
         if sec.receipt_date and not receipt_date:
@@ -1109,15 +1099,21 @@ def scan_receipt_images_deterministic(
         bag_total += sec.bag_total_eur
         discount_total += sec.discount_total_eur
         if sec.raw_ocr_text:
-            raw_chunks.append(f"--- Seite {idx + 1} ({sec.ocr_engine}) ---\n{sec.raw_ocr_text}")
+            raw_chunks.append(f"--- Abschnitt {idx + 1} ({sec.ocr_engine}) ---\n{sec.raw_ocr_text}")
         if sec.ocr_engine and sec.ocr_engine not in engines:
             engines.append(sec.ocr_engine)
-        for it in sec.items:
-            key = (re.sub(r"[^a-z0-9äöüß]+", "", str(it.get("name") or "").lower()), round(float(it.get("price_eur") or 0.0), 2))
-            if key in seen_keys:
-                continue
-            seen_keys.add(key)
-            merged_items.append(it)
+
+        # Überlappungs-Abgleich: Ende der bisherigen Liste gegen Anfang dieses Abschnitts prüfen
+        sec_items = list(sec.items or [])
+        overlap_len = 0
+        max_k = min(6, len(merged_items), len(sec_items))
+        for k in range(max_k, 0, -1):
+            tail_keys = [_norm_item_key(x) for x in merged_items[-k:]]
+            head_keys = [_norm_item_key(x) for x in sec_items[:k]]
+            if tail_keys == head_keys:
+                overlap_len = k
+                break
+        merged_items.extend(sec_items[overlap_len:])
 
     cooking = round(sum(float(i["price_eur"]) for i in merged_items if str(i.get("budget_category", "")).startswith("🍳")), 2)
     snacks = round(sum(float(i["price_eur"]) for i in merged_items if str(i.get("budget_category", "")).startswith("🍿")), 2)
@@ -1143,7 +1139,7 @@ def scan_receipt_images_deterministic(
         store=store,
         source_label=store or "Unbekannter Markt",
         receipt_date=receipt_date,
-        is_payment_slip_only=all(s.is_payment_slip_only for s in all_sections) and not merged_items,
+        is_payment_slip_only=all(s.is_payment_slip_only for s in sections) and not merged_items,
         items=merged_items,
         cooking_total_eur=cooking,
         snacks_total_eur=snacks,
@@ -1156,8 +1152,78 @@ def scan_receipt_images_deterministic(
         checksum_diff_eur=diff,
         checksum_status=status,
         ocr_engine="+".join(engines) if engines else "none",
-        rotation_applied=all_sections[0].rotation_applied,
+        rotation_applied=sections[0].rotation_applied,
         pfand_total_eur=round(pfand_total, 2),
         bag_total_eur=round(bag_total, 2),
         discount_total_eur=round(discount_total, 2),
     )
+
+
+def _pil_to_png_bytes(pil_img: Any) -> bytes:
+    buf = io.BytesIO()
+    pil_img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def scan_receipt_images_deterministic(
+    raw_images: list[bytes],
+    *,
+    hint_store: str = "",
+    base_rotation: int = 0,
+) -> ReceiptPipelineOutput:
+    """Liest 1–5 Kassenbon-Fotos (oder automatisch gekachelte lange Bons) rein deterministisch ohne LLM aus."""
+    if not raw_images:
+        return ReceiptPipelineOutput(ocr_engine="none")
+
+    paddle = _get_paddleocr()
+    rapid = _get_rapidocr()
+    has_tess = _has_tesseract()
+    if paddle is None and rapid is None and not has_tess:
+        raise RuntimeError(
+            "Auf dem Server ist aktuell keine lokale OCR-Engine installiert "
+            "(PaddleOCR, RapidOCR oder Tesseract). Bitte `pip install -r sparkueche/requirements-ocr.txt` "
+            "oder `apt install tesseract-ocr tesseract-ocr-deu` ausführen."
+        )
+
+    all_sections: list[ReceiptPipelineOutput] = []
+    for raw_blob in raw_images[:5]:
+        # Sehr lange Einzelbilder automatisch in überlappende Streifen kacheln
+        tiled_blobs: list[bytes] = [raw_blob]
+        try:
+            loaded = _load_pil_rgb(raw_blob, rotation=base_rotation)
+            tiles = split_tall_image_into_tiles(loaded)
+            if len(tiles) > 1:
+                tiled_blobs = [_pil_to_png_bytes(t) for t in tiles]
+        except Exception:
+            tiled_blobs = [raw_blob]
+
+        tile_rotation = 0 if len(tiled_blobs) > 1 else base_rotation
+        for blob in tiled_blobs:
+            best_score, best_out = _evaluate_image_bytes(
+                blob,
+                hint_store=hint_store,
+                rotation=tile_rotation,
+                paddle=paddle,
+                rapid=rapid,
+                has_tess=has_tess,
+            )
+            # Nur bei Einzelbildern mit wenig Treffern 90°/270°/180° testen
+            if len(tiled_blobs) == 1 and best_out.checksum_status != "matched" and len(best_out.items) < 2:
+                for alt_rot in (90, 270, 180):
+                    test_rot = (base_rotation + alt_rot) % 360
+                    alt_score, alt_out = _evaluate_image_bytes(
+                        blob,
+                        hint_store=hint_store,
+                        rotation=test_rot,
+                        paddle=paddle,
+                        rapid=rapid,
+                        has_tess=has_tess,
+                    )
+                    if alt_score > best_score + 6.0:
+                        best_score = alt_score
+                        best_out = alt_out
+                        if best_out.checksum_status == "matched":
+                            break
+            all_sections.append(best_out)
+
+    return merge_receipt_sections(all_sections)

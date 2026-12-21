@@ -13,9 +13,11 @@ if str(ROOT) not in sys.path:
 from services.receipt_pipeline import (  # noqa: E402
     OcrBox,
     _parse_rapidocr_result,
+    merge_receipt_sections,
     parse_receipt_text_deterministic,
     reconstruct_rows_from_boxes,
     score_receipt_candidate,
+    split_tall_image_into_tiles,
 )
 
 
@@ -154,4 +156,48 @@ def test_parse_rapidocr_result_supports_modern_and_legacy_formats() -> None:
     assert len(l_boxes) == 1
     assert l_boxes[0].text == "1,29 B"
     assert abs(l_boxes[0].conf - 0.91) < 1e-6
+
+
+def test_total_line_and_gibberish_store_are_rejected() -> None:
+    sample = """
+    Shkolain Luni
+    Gesamtbetrag us    5,50
+    """
+    out = parse_receipt_text_deterministic(sample)
+    assert out.store == ""
+    assert out.source_label == "Unbekannter Markt"
+    assert out.items == []
+    assert out.printed_total_eur == 5.50
+
+
+def test_merge_receipt_sections_dedups_seam_overlap_but_keeps_real_duplicates() -> None:
+    sec1 = parse_receipt_text_deterministic(
+        "REWE\nBio Äpfel   2,49 B\nBio Äpfel   2,49 B\nVollmilch   1,29 B\n",
+        engine="rapidocr:natural",
+    )
+    sec2 = parse_receipt_text_deterministic(
+        "Vollmilch   1,29 B\nHaferflocken   0,79 B\nSUMME EUR   7,06\n",
+        engine="rapidocr:natural",
+    )
+    merged = merge_receipt_sections([sec1, sec2])
+    assert len(merged.items) == 4
+    assert [it["name"] for it in merged.items] == ["Bio Äpfel", "Bio Äpfel", "Vollmilch", "Haferflocken"]
+    assert merged.checksum_status == "matched"
+
+
+def test_split_tall_image_into_tiles_creates_overlapping_bands() -> None:
+    class _FakeImg:
+        def __init__(self, size: tuple[int, int]) -> None:
+            self.size = size
+
+        def crop(self, box: tuple[int, int, int, int]) -> _FakeImg:
+            return _FakeImg((box[2] - box[0], box[3] - box[1]))
+
+        def resize(self, new_size: tuple[int, int], _resample: object = None) -> _FakeImg:
+            return _FakeImg(new_size)
+
+    tiles = split_tall_image_into_tiles(_FakeImg((800, 4000)))
+    assert len(tiles) >= 3
+    assert all(t.size[0] >= 900 for t in tiles)
+
 
