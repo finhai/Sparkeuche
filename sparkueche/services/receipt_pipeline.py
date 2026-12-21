@@ -739,7 +739,7 @@ def _enhance_with_pillow(pil_rgb: Any) -> Any:
         g_bytes = gray.tobytes()
         b_bytes = bg.tobytes()
         flat_bytes = bytearray(len(g_bytes))
-        for i, (gv, bv) in enumerate(zip(g_bytes, b_bytes)):
+        for i, (gv, bv) in enumerate(zip(g_bytes, b_bytes, strict=False)):
             if bv < 20:
                 flat_bytes[i] = gv
             else:
@@ -852,7 +852,7 @@ def _parse_rapidocr_result(result: Any) -> list[OcrBox]:
         if r_boxes is None:
             return boxes
         scores_seq = r_scores if r_scores is not None else [1.0] * len(r_txts)
-        for pts, txt, conf in zip(r_boxes, r_txts, scores_seq):
+        for pts, txt, conf in zip(r_boxes, r_txts, scores_seq, strict=False):
             try:
                 s_txt = str(txt).strip()
                 if not s_txt:

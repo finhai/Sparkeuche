@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from services.receipt_pipeline import (
+from services.receipt_pipeline import (  # noqa: E402
     OcrBox,
+    _parse_rapidocr_result,
     parse_receipt_text_deterministic,
     reconstruct_rows_from_boxes,
     score_receipt_candidate,
@@ -137,9 +139,6 @@ def test_multiplier_attaches_weight_or_qty_to_pending_name() -> None:
 
 
 def test_parse_rapidocr_result_supports_modern_and_legacy_formats() -> None:
-    from types import SimpleNamespace
-    from services.receipt_pipeline import _parse_rapidocr_result
-
     modern = SimpleNamespace(
         boxes=[[[10, 20], [100, 20], [100, 40], [10, 40]]],
         txts=("Vollmilch 1L",),
