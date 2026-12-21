@@ -1,53 +1,26 @@
-import React, { memo, Suspense, lazy, useCallback, useMemo, useState } from 'react';
+import React, { memo, Suspense, lazy, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
-  Copy,
   FileText,
   ImagePlus,
-  Package,
+  Loader2,
   Pencil,
   RotateCw,
   ScanBarcode,
   Smartphone,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import type { BarcodeConfirmPayload } from '../components/BarcodeScannerModal';
-import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
-import { ProductGlyph } from '../components/ProductGlyph';
-import { ScanEntryReviewModal } from '../components/ScanEntryReviewModal';
-import { SortControl, type SortOption } from '../components/SortControl';
-import { DEFAULT_DISPLAY_PREFERENCES } from '../lib/catalogs';
+import { ReceiptReviewModal } from '../components/ReceiptReviewModal';
+import { DEFAULT_STORES, formatEur } from '../lib/domain';
 import {
-  DEFAULT_STORES,
-  detectContainerKind,
-  formatEur,
-  getPackagingLabel,
-  isReceiptNoiseLabel,
-  resolveIngredientIconKey,
-  sanitizeReceiptExcludedNote,
-  sanitizeReceiptStoreLabel,
-} from '../lib/domain';
-import { lookupLocalBarcode } from '../lib/localCatalog';
-import {
-  buildStagedProductScanEntry,
-  parsePantryQuickListText,
-  recognizeProductFromPhoto,
-} from '../lib/productPhotoRecognizer';
-import {
-  buildStagedEntryFromParsedReceipt,
-  isLikelyGarbledOcrName,
-  isReceiptParseComplete,
-  parseGermanReceiptText,
-} from '../lib/receiptParser';
-import { isPdfFile } from '../lib/pdfReceipt';
-import {
-  importPdfReceiptFile,
-  prepareClientUploadImages,
-  recognizeReceiptSmart,
-} from '../lib/receiptOcrClient';
-import { suggestShelfLifeProfile } from '../lib/stock';
+  computeChecksumSummary,
+  formatEngineLabel,
+  parseSimpleReceiptTextLines,
+} from '../lib/receiptReviewHelpers';
 import type {
   BarcodeLookupResult,
   DisplayPreferences,
@@ -55,7 +28,6 @@ import type {
   QuarterTurn,
   ScanUploadResult,
   ScanUploadType,
-  SortDirection,
   StagedScanEntry,
   WeeklyOffer,
 } from '../lib/types';
@@ -63,42 +35,6 @@ import type {
 const BarcodeScannerModal = lazy(() =>
   import('../components/BarcodeScannerModal').then((m) => ({ default: m.BarcodeScannerModal }))
 );
-
-type EntrySortKey = 'createdAt' | 'scanType' | 'sourceLabel' | 'count' | 'total';
-type LineSortKey = 'name' | 'price' | 'category' | 'quantity' | 'shelfLife';
-
-const ENTRY_SORT_OPTIONS: Array<SortOption<EntrySortKey>> = [
-  { value: 'createdAt', label: 'Datum' },
-  { value: 'scanType', label: 'Typ' },
-  { value: 'sourceLabel', label: 'Quelle' },
-  { value: 'count', label: 'Positionen' },
-  { value: 'total', label: 'Summe' },
-];
-
-const LINE_SORT_OPTIONS: Array<SortOption<LineSortKey>> = [
-  { value: 'name', label: 'Name' },
-  { value: 'price', label: 'Preis' },
-  { value: 'category', label: 'Kategorie' },
-  { value: 'quantity', label: 'Menge' },
-  { value: 'shelfLife', label: 'Haltbarkeit' },
-];
-
-const FLYER_SORT_OPTIONS: Array<SortOption<'name' | 'price' | 'category'>> = [
-  { value: 'name', label: 'Name' },
-  { value: 'price', label: 'Preis' },
-  { value: 'category', label: 'Kategorie' },
-];
-
-function entryCount(entry: StagedScanEntry): number {
-  return entry.scanType === 'flyer' ? entry.offers.length : entry.items.length;
-}
-
-function entryTotal(entry: StagedScanEntry): number {
-  if (entry.scanType === 'flyer') {
-    return entry.offers.reduce((sum, o) => sum + o.price, 0);
-  }
-  return entry.cookingTotalEur + entry.snacksTotalEur + entry.otherFoodTotalEur;
-}
 
 interface InboxTabProps {
   entries: StagedScanEntry[];
@@ -129,1166 +65,585 @@ interface InboxTabProps {
   onChangeDisplay?: (next: DisplayPreferences) => void;
 }
 
+interface PendingPhotoDraft {
+  files: File[];
+  previewUrls: string[];
+  rotation: QuarterTurn;
+  storeHint: string;
+}
+
 export const InboxTab: React.FC<InboxTabProps> = memo(({
   entries,
   inventory = [],
-  offers = [],
   selectedStores = DEFAULT_STORES,
   serverMode = false,
   allowExternalBarcodeLookup = true,
   onCommitScan,
   onUpdateEntry,
   onStageScan,
-  onStageStructuredScan,
   onUploadScanFiles,
   onUploadReceiptText,
   onUploadReceiptPdf,
   onLookupBarcode,
   onAddFromBarcode,
-  todayIso = new Date().toISOString().slice(0, 10),
   onDiscardScan,
   onSwitchToMobile,
-  display = DEFAULT_DISPLAY_PREFERENCES,
-  onChangeDisplay,
 }) => {
-  const vis = display.inbox;
-  const [copiedLink, setCopiedLink] = useState(false);
-  const [feedback, setFeedback] = useState('');
+  const [busyMessage, setBusyMessage] = useState('');
+  const [feedback, setFeedback] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const [reviewState, setReviewState] = useState<{
+    entryId: string;
+    focusIndex: number | null;
+  } | null>(null);
+  const [showTextBox, setShowTextBox] = useState(false);
+  const [rawTextInput, setRawTextInput] = useState('');
+  const [textStoreHint, setTextStoreHint] = useState('');
+  const [showBarcodeModal, setShowBarcodeModal] = useState(false);
+  const [pendingPhoto, setPendingPhoto] = useState<PendingPhotoDraft | null>(null);
 
-  const [entrySort, setEntrySort] = useState<EntrySortKey>('createdAt');
-  const [entrySortDir, setEntrySortDir] = useState<SortDirection>('desc');
-  const [lineSort, setLineSort] = useState<LineSortKey>('name');
-  const [lineSortDir, setLineSortDir] = useState<SortDirection>('asc');
+  const pdfInputRef = useRef<HTMLInputElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [reviewEntry, setReviewEntry] = useState<StagedScanEntry | null>(null);
-  const [reviewFocusItemIdx, setReviewFocusItemIdx] = useState<number | null>(null);
-  const [showEbonImport, setShowEbonImport] = useState(false);
-  const [showQuickPantry, setShowQuickPantry] = useState(false);
-  const [quickPantryText, setQuickPantryText] = useState('');
-  const [ebonText, setEbonText] = useState('');
-  const [ebonStore, setEbonStore] = useState('');
-  const [ebonImporting, setEbonImporting] = useState(false);
-  const [dragActive, setDragActive] = useState(false);
-  const [desktopPhotoMode, setDesktopPhotoMode] = useState<'receipt' | 'receipt_llm' | 'product' | 'flyer'>('receipt');
-  const [autoRotate, setAutoRotate] = useState<boolean>(() => {
-    try {
-      const saved = window.localStorage.getItem('sparkueche_scan_auto_rotate');
-      return saved === null ? true : saved !== '0';
-    } catch {
-      return true;
-    }
-  });
-  const [manualRotation, setManualRotation] = useState<QuarterTurn>(0);
-  const [barcodeModalOpen, setBarcodeModalOpen] = useState(false);
-  const [optInVisionFiles, setOptInVisionFiles] = useState<File[] | null>(null);
-
-  const toggleAutoRotate = useCallback(() => {
-    setAutoRotate((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem('sparkueche_scan_auto_rotate', next ? '1' : '0');
-      } catch {
-        // ignore storage errors
-      }
-      return next;
-    });
-  }, []);
-
-  const sortedEntries = useMemo(() => {
-    const factor = entrySortDir === 'asc' ? 1 : -1;
-    return [...entries].sort((a, b) => {
-      let cmp = 0;
-      switch (entrySort) {
-        case 'scanType':
-          cmp = a.scanType.localeCompare(b.scanType, 'de');
-          break;
-        case 'sourceLabel':
-          cmp = a.sourceLabel.localeCompare(b.sourceLabel, 'de');
-          break;
-        case 'count':
-          cmp = entryCount(a) - entryCount(b);
-          break;
-        case 'total':
-          cmp = entryTotal(a) - entryTotal(b);
-          break;
-        case 'createdAt':
-        default:
-          cmp = a.createdAt.localeCompare(b.createdAt);
-          break;
-      }
-      return cmp * factor || b.createdAt.localeCompare(a.createdAt);
-    });
-  }, [entries, entrySort, entrySortDir]);
-
-  async function handleCopyMobileLink() {
-    if (typeof window === 'undefined' || !navigator.clipboard?.writeText) return;
-    try {
-      await navigator.clipboard.writeText(`${window.location.origin}/?view=mobile`);
-      setCopiedLink(true);
-      window.setTimeout(() => setCopiedLink(false), 2200);
-    } catch {
-      // Clipboard unavailable on plain non-focused contexts
-    }
-  }
-
-  const effectiveBarcodeLookup = useCallback(
-    async (ean: string) => {
-      if (onLookupBarcode) return onLookupBarcode(ean);
-      return lookupLocalBarcode(ean);
-    },
-    [onLookupBarcode]
+  const activeReviewEntry = useMemo(
+    () => (reviewState ? entries.find((e) => e.id === reviewState.entryId) ?? null : null),
+    [entries, reviewState]
   );
 
-  async function stageStructuredDesktop(entry: StagedScanEntry, taskLabel: string): Promise<StagedScanEntry> {
-    if (onStageStructuredScan) {
-      return onStageStructuredScan(entry, taskLabel);
+  const clearPendingPhoto = () => {
+    if (pendingPhoto) {
+      pendingPhoto.previewUrls.forEach((url) => URL.revokeObjectURL(url));
     }
-    onStageScan?.(entry, taskLabel);
-    return entry;
-  }
+    setPendingPhoto(null);
+  };
 
-  async function handleDesktopPhotoFiles(files: File[]) {
-    if (files.length === 0 || ebonImporting) return;
-    setEbonImporting(true);
-    setOptInVisionFiles(null);
-
-    let serverAttempted = false;
-    const tryDesktopServerFallback = async (
-      targetType: ScanUploadType,
-      sourceFiles: File[],
-      statusText: string
-    ): Promise<boolean> => {
-      if (!onUploadScanFiles) return false;
-      serverAttempted = true;
-      setFeedback(statusText);
-      const isReceiptUpload = targetType === 'receipt' || targetType === 'auto';
-      const compact = await prepareClientUploadImages(sourceFiles, {
-        maxFiles: isReceiptUpload ? 5 : 1,
-        maxSide: isReceiptUpload ? 1600 : 960,
-        quality: isReceiptUpload ? 0.86 : 0.78,
-        enhanceReceipt: false,
+  const handleSelectPdf = async (file: File | undefined) => {
+    if (!file) return;
+    setFeedback(null);
+    if (!serverMode || !onUploadReceiptPdf) {
+      setFeedback({
+        kind: 'error',
+        text: 'PDF-eBon-Import benötigt den lokalen SparKüche-Server. Alternativ kannst du den Bon-Text unten einfügen.',
       });
-      const res = await onUploadScanFiles(targetType, compact, ebonStore, manualRotation, true);
-      const countNote = typeof res.itemCount === 'number' && res.itemCount > 0 ? ` · ${res.itemCount} Positionen` : '';
-      setOptInVisionFiles(null);
-      setFeedback(
-        `Auswertung abgeschlossen${res.detectedStore ? ` (${res.detectedStore})` : ''}${countNote} — liegt in der Inbox.`
-      );
-      return true;
-    };
-
+      return;
+    }
+    setBusyMessage('PDF-eBon wird exakt ausgelesen …');
     try {
-      if (desktopPhotoMode === 'flyer') {
-        if (!onUploadScanFiles) {
-          setFeedback('Prospekt-Fotoerkennung benötigt Server-Modus. Im Tab „Angebote“ findest du Live-Angebote.');
-          return;
-        }
-        serverAttempted = true;
-        setFeedback('Komprimiere Prospektfoto für Server-Auswertung …');
-        const compact = await prepareClientUploadImages(files, {
-          maxFiles: 1,
-          maxSide: 1024,
-          quality: 0.8,
-          enhanceReceipt: false,
-        });
-        const res = await onUploadScanFiles('flyer', compact, ebonStore, 0, true);
-        setFeedback(
-          `Prospekt kompakt ausgelesen${res.detectedStore ? ` (${res.detectedStore})` : ''} — Angebote liegen in der Inbox.`
-        );
-        return;
-      }
-
-      if (desktopPhotoMode === 'product') {
-        setFeedback('Prüfe Barcode & Etikett direkt im Browser …');
-        const out = await recognizeProductFromPhoto(files[0], {
-          inventory,
-          offers,
-          onLookupBarcode: effectiveBarcodeLookup,
-          onStatus: (msg) => setFeedback(msg),
-        });
-        const cand = out.candidate;
-        if (cand.confidence === 'low' && onUploadScanFiles) {
-          try {
-            const handled = await tryDesktopServerFallback(
-              'product',
-              files.slice(0, 1),
-              'Etikett/Barcode nicht eindeutig — sende kompaktes Foto an Server-KI …'
-            );
-            if (handled) return;
-          } catch (serverErr) {
-            setOptInVisionFiles(files.slice(0, 1));
-            setFeedback(
-              serverErr instanceof Error
-                ? `${serverErr.message} — du kannst „Mit Server-KI nachlesen“ erneut versuchen.`
-                : 'Server-KI wegen Speicherschutz abgelehnt.'
-            );
-            return;
-          }
-        }
-        const shelfProfile = suggestShelfLifeProfile(cand.name, cand.category, 'auto');
-        const entry = buildStagedProductScanEntry(
-          [
-            {
-              name: cand.confidence === 'low' && cand.name.startsWith('Produkt') ? 'Artikel (bitte ergänzen)' : cand.name,
-              quantity: 1,
-              amount: '1 Stk.',
-              category: cand.category,
-              shelfLifeDays: shelfProfile.shelfLifeDays,
-              priceEur: cand.offerPrice ?? 0,
-              barcode: cand.ean,
-            },
-          ],
-          `Vorrat · ${cand.ean ? `EAN ${cand.ean}` : files[0].name}`,
-          todayIso,
-          out.previewUrl
-        );
-        await stageStructuredDesktop(entry, 'Vorrat (Browser-Scan)');
-        if (!serverAttempted) {
-          setFeedback(`Vorratseintrag „${entry.items[0]?.name}“ in die Inbox gelegt.`);
-        }
-        return;
-      }
-
-      if (desktopPhotoMode === 'receipt_llm') {
-        if (!onUploadScanFiles) {
-          setFeedback('Direkter KI-Scan benötigt den Server-Modus. Wechsle auf „Kassenbon (Auto)“.');
-          return;
-        }
-        try {
-          await tryDesktopServerFallback(
-            'receipt',
-            files.slice(0, 5),
-            'Sende Kassenbon direkt an lokale Server-KI (Vision-LLM) …'
-          );
-        } catch (serverErr) {
-          setOptInVisionFiles(files.slice(0, 5));
-          setFeedback(
-            serverErr instanceof Error
-              ? serverErr.message
-              : 'Server-KI konnte das Bild nicht auswerten. Du kannst unten erneut versuchen.'
-          );
-        }
-        return;
-      }
-
-      setFeedback('Lese Kassenbon-Foto aus …');
-      const ocrOut = await recognizeReceiptSmart(files.slice(0, 3), {
-        hintStore: ebonStore,
-        rotation: manualRotation,
-        autoRotate,
-        onProgress: (p) => setFeedback(`${p.message} (${p.progressPct} %)`),
-      });
-      if (ocrOut.parsed.isPaymentSlipOnly) {
-        setFeedback('Das Foto zeigt nur einen reinen EC-/Kartenbeleg ohne Artikelzeilen.');
-        return;
-      }
-      const draftEntry = buildStagedEntryFromParsedReceipt(
-        ocrOut.parsed,
-        todayIso,
-        ocrOut.previewDataUrl,
-        ocrOut.rawText
-      );
-      const hasReadable =
-        draftEntry.items.length > 0 ||
-        draftEntry.cookingTotalEur + draftEntry.snacksTotalEur + draftEntry.otherFoodTotalEur > 0;
-      const sumDiff =
-        ocrOut.parsed.printedTotalEur !== null && ocrOut.parsed.printedTotalEur > 0
-          ? Math.abs(ocrOut.parsed.parsedItemsTotalEur - ocrOut.parsed.printedTotalEur)
-          : 0;
-      const hasTotalMismatch = sumDiff > 0.05;
-      const hasGarbledItem = ocrOut.parsed.items.some((it) => isLikelyGarbledOcrName(it.name));
-      const isCompleteBrowserParse = isReceiptParseComplete(ocrOut.parsed, ocrOut.rawText);
-      const needsServerFallback =
-        !hasReadable ||
-        !isCompleteBrowserParse ||
-        hasTotalMismatch ||
-        hasGarbledItem ||
-        ocrOut.parsed.confidence === 'low';
-
-      if (needsServerFallback && onUploadScanFiles) {
-        try {
-          const reasonMsg = !hasReadable
-            ? 'Auf dem Kassenbon war lokal kaum Text lesbar'
-            : hasTotalMismatch
-              ? `Summe stimmt lokal nicht überein (${ocrOut.parsed.parsedItemsTotalEur
-                  .toFixed(2)
-                  .replace('.', ',')} € ≠ ${ocrOut.parsed.printedTotalEur!.toFixed(2).replace('.', ',')} €)`
-              : 'Browser-OCR war unsicher oder unvollständig';
-          const handled = await tryDesktopServerFallback(
-            'receipt',
-            files.slice(0, 5),
-            `${reasonMsg} — lese Kassenbon noch einmal genauer nach …`
-          );
-          if (handled) return;
-        } catch (serverErr) {
-          setOptInVisionFiles(files.slice(0, 5));
-          if (hasReadable) {
-            await stageStructuredDesktop(draftEntry, 'Kassenbon (Browser-OCR, prüfen)');
-          }
-          setFeedback(
-            serverErr instanceof Error
-              ? `${serverErr.message}${hasReadable ? ' Vorläufiges Browser-Ergebnis liegt zum Prüfen in der Inbox.' : ''}`
-              : 'Server-KI konnte das Bild nicht auswerten. Du kannst unten erneut „Mit Server-KI nachlesen“ klicken.'
-          );
-          return;
-        }
-      }
-
-      if (hasReadable) {
-        const staged = await stageStructuredDesktop(draftEntry, 'Kassenbon (Browser-OCR)');
-        if (ocrOut.parsed.confidence === 'low' || hasTotalMismatch || hasGarbledItem) {
-          setOptInVisionFiles(onUploadScanFiles ? files.slice(0, 5) : null);
-          const expectedNote = hasTotalMismatch
-            ? ` (erkannte Positionen ${ocrOut.parsed.parsedItemsTotalEur.toFixed(2).replace('.', ',')} € ≠ Bon-Summe ${ocrOut.parsed.printedTotalEur!.toFixed(2).replace('.', ',')} €)`
-            : '';
-          setFeedback(
-            `Kassenbon (${staged.sourceLabel}): ${staged.items.length} Artikel lokal ausgelesen — unsichere Erkennung${expectedNote}. Bitte Positionen prüfen, Foto drehen oder PDF-eBon nutzen.`
-          );
-        } else {
-          setFeedback(
-            `Kassenbon (${staged.sourceLabel}): ${staged.items.length} Artikel lokal ausgelesen — unten in der Inbox prüfen.`
-          );
-        }
-      } else {
-        setOptInVisionFiles(null);
-        setFeedback(
-          'Auf dem Kassenbon war per Browser-OCR kaum Text lesbar. Lade bitte den PDF-eBon hoch oder prüfe die Foto-Ausrichtung.'
-        );
-      }
+      await onUploadReceiptPdf(file, '');
+      setFeedback({ kind: 'ok', text: 'PDF-eBon wurde exakt ausgelesen und in die Inbox gelegt.' });
     } catch (err) {
-      if (onUploadScanFiles && !serverAttempted && desktopPhotoMode !== 'flyer') {
-        const fallbackType: ScanUploadType = desktopPhotoMode === 'receipt_llm' ? 'receipt' : desktopPhotoMode;
-        try {
-          const handled = await tryDesktopServerFallback(
-            fallbackType,
-            files.slice(0, fallbackType === 'receipt' ? 5 : 1),
-            'Browser-OCR fehlgeschlagen — sende kompaktes Foto an Server-KI …'
-          );
-          if (handled) return;
-        } catch (serverErr) {
-          setOptInVisionFiles(files.slice(0, fallbackType === 'receipt' ? 5 : 1));
-          setFeedback(
-            serverErr instanceof Error ? serverErr.message : 'Foto konnte nicht ausgewertet werden.'
-          );
-          return;
-        }
-      }
-      setFeedback(err instanceof Error ? err.message : 'Foto konnte nicht ausgewertet werden.');
+      setFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'PDF-eBon konnte nicht gelesen werden.',
+      });
     } finally {
-      setEbonImporting(false);
+      setBusyMessage('');
     }
-  }
+  };
 
-  async function handleDroppedOrPickedFiles(list: FileList | File[] | null) {
-    if (!list) return;
-    const all = Array.from(list);
-    if (all.length === 0) return;
-    const pdfs = all.filter((f) => isPdfFile(f));
-    const texts = all.filter((f) => /\.(txt|csv)$/i.test(f.name) || f.type.startsWith('text/'));
-    const images = all.filter((f) => !isPdfFile(f) && !texts.includes(f));
+  const handlePickPhotos = (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList).slice(0, 5);
+    clearPendingPhoto();
+    const previewUrls = files.map((f) => URL.createObjectURL(f));
+    setPendingPhoto({ files, previewUrls, rotation: 0, storeHint: '' });
+    setFeedback(null);
+  };
 
-    if (pdfs.length > 0) {
-      await handleEbonFileUpload(pdfs[0]);
+  const handleSubmitPendingPhoto = async () => {
+    if (!pendingPhoto) return;
+    if (!serverMode || !onUploadScanFiles) {
+      setFeedback({
+        kind: 'error',
+        text: 'Die deterministische Server-OCR läuft auf deinem SparKüche-Server. Im lokalen Browser-Modus nutze bitte „eBon-Text einfügen“.',
+      });
       return;
     }
-    if (texts.length > 0) {
-      await handleEbonFileUpload(texts[0]);
-      return;
-    }
-    if (images.length > 0) {
-      await handleDesktopPhotoFiles(images);
-    }
-  }
-
-  async function handleEbonFileUpload(file: File) {
-    if (ebonImporting) return;
-    if (!isPdfFile(file)) {
-      const content = await file.text();
-      setEbonText(content);
-      setShowEbonImport(true);
-      setFeedback(`Textdatei „${file.name}“ geladen — kurz prüfen und auf „Auslesen & prüfen“ klicken.`);
-      return;
-    }
-
-    setEbonImporting(true);
-    setFeedback(`Lese PDF-eBon „${file.name}“ …`);
+    setBusyMessage('Bon wird per deterministischer Server-OCR ausgelesen (ohne KI) …');
+    setFeedback(null);
     try {
-      if (onUploadReceiptPdf) {
-        try {
-          await onUploadReceiptPdf(file, ebonStore);
-          setFeedback(`PDF-eBon „${file.name}“ wurde ausgelesen und in die Inbox gelegt.`);
-          setShowEbonImport(false);
-          return;
-        } catch {
-          // Fall back to client-side PDF text + rendered-page OCR extraction (e.g., scanned image-only PDFs)
-        }
-      }
-
-      const pdfOut = await importPdfReceiptFile(file, {
-        hintStore: ebonStore,
-        autoRotate,
-        onProgress: (p) => setFeedback(`${p.message} (${p.progressPct} %)`),
+      const res = await onUploadScanFiles(
+        'receipt',
+        pendingPhoto.files,
+        pendingPhoto.storeHint.trim(),
+        pendingPhoto.rotation,
+        false
+      );
+      clearPendingPhoto();
+      setFeedback({
+        kind: 'ok',
+        text: `${res.label || 'Kassenbon'} ausgelesen (${res.itemCount ?? 0} Artikel · ${formatEngineLabel(res.engine)}).`,
       });
-      const hasResult =
-        pdfOut.parsed.items.length > 0 ||
-        (pdfOut.parsed.printedTotalEur !== null && pdfOut.parsed.printedTotalEur > 0);
-
-      if (pdfOut.parsed.isPaymentSlipOnly) {
-        setFeedback('Die PDF enthält nur einen reinen EC-/Kartenbeleg ohne Artikelzeilen.');
-        return;
-      }
-
-      if (hasResult) {
-        if (onUploadReceiptText && pdfOut.rawText.trim().length >= 4 && !pdfOut.usedImageFallback) {
-          await onUploadReceiptText(pdfOut.rawText, ebonStore);
-          setFeedback(`PDF-eBon „${file.name}“ (${pdfOut.pageCount} S.) ausgelesen und in die Inbox gelegt.`);
-        } else {
-          const staged = buildStagedEntryFromParsedReceipt(
-            pdfOut.parsed,
-            todayIso,
-            pdfOut.previewDataUrl
-          );
-          await stageStructuredDesktop(staged, 'PDF-eBon');
-          setFeedback(
-            `PDF-eBon (${staged.sourceLabel}, ${pdfOut.pageCount} S.): ${staged.items.length} Artikel (${formatEur(
-              staged.cookingTotalEur + staged.snacksTotalEur + staged.otherFoodTotalEur
-            )}) erkannt.`
-          );
-        }
-        setEbonText('');
-        setShowEbonImport(false);
-      } else {
-        setEbonText(pdfOut.rawText || '');
-        setShowEbonImport(true);
-        setFeedback(
-          pdfOut.rawText.trim()
-            ? 'PDF-Text geladen — keine eindeutigen Artikelzeilen erkannt. Bitte Text kurz prüfen.'
-            : 'In dieser PDF wurden keine lesbaren Artikelzeilen gefunden.'
-        );
-      }
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'PDF-eBon konnte nicht gelesen werden.');
+      setFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Kassenbon konnte nicht gelesen werden.',
+      });
     } finally {
-      setEbonImporting(false);
+      setBusyMessage('');
     }
-  }
+  };
 
-  function openReviewModal(entry: StagedScanEntry, focusIdx: number | null = null) {
-    setReviewFocusItemIdx(focusIdx);
-    setReviewEntry(entry);
-  }
+  const handleSubmitText = async () => {
+    const trimmed = rawTextInput.trim();
+    if (trimmed.length < 4) {
+      setFeedback({ kind: 'error', text: 'Bitte füge zuerst einige Zeilen aus deinem eBon ein.' });
+      return;
+    }
+    setFeedback(null);
+    if (serverMode && onUploadReceiptText) {
+      setBusyMessage('eBon-Text wird exakt ausgewertet …');
+      try {
+        await onUploadReceiptText(trimmed, textStoreHint.trim());
+        setRawTextInput('');
+        setTextStoreHint('');
+        setShowTextBox(false);
+        setFeedback({ kind: 'ok', text: 'eBon-Text wurde in die Inbox übernommen.' });
+      } catch (err) {
+        setFeedback({
+          kind: 'error',
+          text: err instanceof Error ? err.message : 'eBon-Text konnte nicht ausgewertet werden.',
+        });
+      } finally {
+        setBusyMessage('');
+      }
+      return;
+    }
+    if (onStageScan) {
+      const parsed = parseSimpleReceiptTextLines(trimmed, textStoreHint);
+      const localEntry: StagedScanEntry = {
+        id: `local-${Date.now()}`,
+        scanType: 'receipt',
+        sourceLabel: parsed.store,
+        createdAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
+        items: parsed.items,
+        offers: [],
+        cookingTotalEur: parsed.cookingTotalEur,
+        snacksTotalEur: parsed.snacksTotalEur,
+        otherFoodTotalEur: parsed.otherFoodTotalEur,
+        excludedNote: '',
+        rawOcrText: trimmed,
+        printedTotalEur: parsed.printedTotalEur || undefined,
+        parsedItemsTotalEur: parsed.cookingTotalEur + parsed.snacksTotalEur + parsed.otherFoodTotalEur,
+        checksumStatus: parsed.checksumStatus,
+        checksumDiffEur: parsed.checksumDiffEur,
+        ocrEngine: 'deterministic_text',
+      };
+      onStageScan(localEntry, 'eBon-Text');
+      setRawTextInput('');
+      setTextStoreHint('');
+      setShowTextBox(false);
+      setReviewState({ entryId: localEntry.id, focusIndex: null });
+    }
+  };
+
+  const handleSaveDraft = (updated: StagedScanEntry) => {
+    onUpdateEntry?.(updated);
+    setReviewState(null);
+    setFeedback({ kind: 'ok', text: 'Änderungen gespeichert.' });
+  };
+
+  const handleCommitFromModal = (updated: StagedScanEntry) => {
+    onUpdateEntry?.(updated);
+    onCommitScan(updated);
+    setReviewState(null);
+  };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="mx-auto max-w-4xl space-y-5 pb-16">
+      {/* Header */}
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="font-serif text-2xl sm:text-3xl font-medium tracking-tight text-[#F5EFF3]">
-            Inbox
-          </h1>
-          <p className="mt-1 text-sm text-[#CFC1CB]">
-            Handy-Scans von Bons, Vorräten oder Prospekten kurz prüfen und übernehmen.
+          <h1 className="font-serif text-2xl font-semibold text-white">Scan-Inbox</h1>
+          <p className="mt-1 text-sm text-white/60">
+            Deterministisch & ohne KI: PDF-eBon (exakt), Server-OCR für Bon-Fotos oder eBon-Text.
           </p>
         </div>
-        {onChangeDisplay && (
-          <DisplayOptionsMenu section="inbox" display={display} onChangeDisplay={onChangeDisplay} />
+        {onSwitchToMobile && (
+          <button
+            type="button"
+            onClick={onSwitchToMobile}
+            className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-white/5 px-3.5 py-2 text-xs font-medium text-white/85 hover:bg-white/10"
+          >
+            <Smartphone className="h-4 w-4 text-rose-300" />
+            Handy-Kamera öffnen
+          </button>
         )}
       </div>
 
-      {/* Unified Desktop Scanner & Import Hub */}
-      <section
-        aria-label="Scanner & Import-Hub"
-        onDragOver={(e) => {
-          e.preventDefault();
-          setDragActive(true);
+      {/* Hidden inputs */}
+      <input
+        ref={pdfInputRef}
+        type="file"
+        accept="application/pdf,.pdf"
+        className="hidden"
+        onChange={(ev) => {
+          void handleSelectPdf(ev.target.files?.[0]);
+          ev.target.value = '';
         }}
-        onDragLeave={() => setDragActive(false)}
-        onDrop={(e) => {
-          e.preventDefault();
-          setDragActive(false);
-          void handleDroppedOrPickedFiles(e.dataTransfer.files);
+      />
+      <input
+        ref={photoInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        onChange={(ev) => {
+          handlePickPhotos(ev.target.files);
+          ev.target.value = '';
         }}
-        className={`rounded-xl border p-4 sm:p-5 space-y-4 transition-colors ${
-          dragActive
-            ? 'bg-[#261724] border-[#C94B82] border-dashed'
-            : 'bg-[#1D1620] border-[#F5EFF3]/10'
-        }`}
-      >
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-start gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-lg bg-[#6EC494]/15 border border-[#6EC494]/35 flex items-center justify-center shrink-0">
-              <FileText className="w-4 h-4 text-[#6EC494]" />
-            </div>
-            <div className="min-w-0 space-y-0.5">
-              <h2 className="text-sm font-semibold text-[#F5EFF3]">
-                eBon (PDF / Text), Bon-Foto oder Barcode erfassen
-              </h2>
-              <p className="text-xs text-[#A896A3] max-w-2xl leading-relaxed">
-                PDF-eBon aus REWE, Edeka, Lidl Plus, Penny oder Kaufland auswählen — oder ein Kassenbon-Foto hier ablegen.
-                <span className="block text-[#8D7D89] mt-0.5">
-                  Tipp für PDF-eBons: In der Supermarkt-App den digitalen Bon öffnen → Teilen / Als PDF speichern → hier hochladen.
-                </span>
-              </p>
-            </div>
-          </div>
+      />
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {onSwitchToMobile && (
-              <button
-                type="button"
-                onClick={onSwitchToMobile}
-                className="h-9 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5"
-              >
-                <Smartphone className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                Handy-Scanner
-              </button>
-            )}
+      {/* 3 Clear Capture Actions */}
+      <div className="grid gap-3 sm:grid-cols-3">
+        <button
+          type="button"
+          onClick={() => pdfInputRef.current?.click()}
+          disabled={Boolean(busyMessage)}
+          className="flex flex-col items-start gap-1.5 rounded-2xl border border-emerald-400/25 bg-emerald-500/[0.08] p-4 text-left transition hover:bg-emerald-500/[0.14] disabled:opacity-50"
+        >
+          <div className="flex items-center gap-2 text-emerald-200">
+            <FileText className="h-5 w-5" />
+            <span className="font-semibold">PDF-eBon laden</span>
+          </div>
+          <span className="text-xs text-white/65">100 % exakter Text & Summenabgleich</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => photoInputRef.current?.click()}
+          disabled={Boolean(busyMessage)}
+          className="flex flex-col items-start gap-1.5 rounded-2xl border border-rose-400/25 bg-rose-500/[0.08] p-4 text-left transition hover:bg-rose-500/[0.14] disabled:opacity-50"
+        >
+          <div className="flex items-center gap-2 text-rose-200">
+            <ImagePlus className="h-5 w-5" />
+            <span className="font-semibold">Bon-Foto scannen</span>
+          </div>
+          <span className="text-xs text-white/65">Server-OCR ohne KI · bis 5 Abschnitte</span>
+        </button>
+
+        <div className="flex flex-col gap-2">
+          <button
+            type="button"
+            onClick={() => setShowTextBox((v) => !v)}
+            className="flex flex-1 items-center gap-2 rounded-xl border border-white/15 bg-white/[0.04] px-3.5 py-2.5 text-left text-sm font-medium text-white transition hover:bg-white/[0.09]"
+          >
+            <Upload className="h-4 w-4 text-white/75" />
+            eBon-Text einfügen
+          </button>
+          {onAddFromBarcode && onLookupBarcode && (
             <button
               type="button"
-              onClick={() => void handleCopyMobileLink()}
-              className="h-9 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5"
+              onClick={() => setShowBarcodeModal(true)}
+              className="flex flex-1 items-center gap-2 rounded-xl border border-white/15 bg-white/[0.04] px-3.5 py-2.5 text-left text-sm font-medium text-white transition hover:bg-white/[0.09]"
             >
-              {copiedLink ? <Check className="w-3.5 h-3.5 text-[#6EC494]" /> : <Copy className="w-3.5 h-3.5" />}
-              {copiedLink ? 'Kopiert' : 'Handy-Link'}
-            </button>
-          </div>
-        </div>
-
-        {/* Action Strip */}
-        <div className="flex flex-wrap items-center gap-2">
-          <label className="h-9 px-3.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer">
-            <Upload className="w-3.5 h-3.5" />
-            <span>{ebonImporting ? 'Verarbeite …' : 'PDF-eBon / Bon-Foto wählen'}</span>
-            <input
-              type="file"
-              accept=".pdf,application/pdf,.txt,.csv,text/plain,image/*"
-              multiple
-              disabled={ebonImporting}
-              className="sr-only"
-              onChange={(ev) => {
-                const fl = ev.target.files;
-                void handleDroppedOrPickedFiles(fl);
-                ev.currentTarget.value = '';
-              }}
-            />
-          </label>
-
-          {onAddFromBarcode && (
-            <button
-              type="button"
-              onClick={() => setBarcodeModalOpen(true)}
-              className="h-9 px-3.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] border border-[#C94B82]/50 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5"
-            >
-              <ScanBarcode className="w-3.5 h-3.5" />
-              <span>Barcode / Serien-Scan</span>
+              <ScanBarcode className="h-4 w-4 text-white/75" />
+              Barcode scannen
             </button>
           )}
+        </div>
+      </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setShowEbonImport((v) => !v);
-              setShowQuickPantry(false);
-            }}
-            className={`h-9 px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 ${
-              showEbonImport
-                ? 'bg-[#6D214F]/50 border-[#C94B82] text-[#F5EFF3]'
-                : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB] hover:text-[#F5EFF3]'
-            }`}
-          >
-            <FileText className="w-3.5 h-3.5 text-[#6EC494]" />
-            <span>eBon-Text</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setShowQuickPantry((v) => !v);
-              setShowEbonImport(false);
-            }}
-            className={`h-9 px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 ${
-              showQuickPantry
-                ? 'bg-[#6D214F]/50 border-[#C94B82] text-[#F5EFF3]'
-                : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB] hover:text-[#F5EFF3]'
-            }`}
-          >
-            <Package className="w-3.5 h-3.5 text-[#DE6B9C]" />
-            <span>Schnellliste Vorrat</span>
-          </button>
-
-          <div className="ml-auto flex flex-wrap items-center gap-1.5 text-xs text-[#A896A3]">
+      {/* Pending Photo Preview & Manual Rotate BEFORE Upload */}
+      {pendingPhoto && (
+        <div className="rounded-2xl border border-rose-400/30 bg-[#1e141d] p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-sm font-semibold text-white">
+              Vorschau vor dem Auslesen ({pendingPhoto.files.length}{' '}
+              {pendingPhoto.files.length === 1 ? 'Foto' : 'Fotos'})
+            </div>
             <button
               type="button"
-              aria-pressed={autoRotate}
-              onClick={toggleAutoRotate}
-              className={`h-8 px-2.5 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
-                autoRotate
-                  ? 'bg-[#17231E] border-[#6EC494]/50 text-[#6EC494]'
-                  : 'bg-[#140F17] border-[#F5EFF3]/15 text-[#A896A3]'
-              }`}
-              title="Schiefe oder quer liegende Kassenbons automatisch drehen"
+              onClick={clearPendingPhoto}
+              className="rounded-lg p-1 text-white/55 hover:bg-white/10 hover:text-white"
+              aria-label="Vorschau verwerfen"
             >
-              <RotateCw className="w-3.5 h-3.5" />
-              <span>{autoRotate ? 'Auto-Drehen: An' : 'Auto-Drehen: Aus'}</span>
+              <X className="h-4 w-4" />
             </button>
+          </div>
+          <div className="flex gap-3 overflow-x-auto pb-1">
+            {pendingPhoto.previewUrls.map((url, idx) => (
+              <div
+                key={url}
+                className="flex h-36 w-28 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-black/50 p-1"
+              >
+                <img
+                  src={url}
+                  alt={`Bon-Abschnitt ${idx + 1}`}
+                  className="max-h-full max-w-full object-contain transition-transform duration-150"
+                  style={{ transform: `rotate(${pendingPhoto.rotation}deg)` }}
+                />
+              </div>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setManualRotation((prev) => (((prev + 90) % 360) as QuarterTurn))}
-              className="h-8 px-2 rounded-md bg-[#140F17] border border-[#F5EFF3]/15 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] tabular-nums"
-              title="Foto vor dem Auslesen manuell um 90° drehen"
+              onClick={() =>
+                setPendingPhoto((prev) =>
+                  prev ? { ...prev, rotation: ((prev.rotation + 90) % 360) as QuarterTurn } : null
+                )
+              }
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-medium text-white hover:bg-white/10"
             >
-              {manualRotation === 0 ? '90°' : `${manualRotation}°`}
+              <RotateCw className="h-3.5 w-3.5" />
+              Um 90° drehen ({pendingPhoto.rotation}°)
             </button>
-            <ImagePlus className="w-3.5 h-3.5 text-[#DE6B9C] ml-1 hidden sm:inline" />
-            <select
-              aria-label="Foto-Erkennungsmodus"
-              value={desktopPhotoMode}
-              onChange={(e) => setDesktopPhotoMode(e.target.value as 'receipt' | 'receipt_llm' | 'product' | 'flyer')}
-              className="h-8 rounded-md bg-[#140F17] border border-[#F5EFF3]/15 px-2 text-xs text-[#F5EFF3]"
+            <input
+              type="text"
+              value={pendingPhoto.storeHint}
+              onChange={(ev) =>
+                setPendingPhoto((prev) => (prev ? { ...prev, storeHint: ev.target.value } : null))
+              }
+              placeholder="Markt optional (z. B. Rewe)"
+              className="min-w-[170px] flex-1 rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-xs text-white placeholder:text-white/35 focus:border-rose-400/60 focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => void handleSubmitPendingPhoto()}
+              disabled={Boolean(busyMessage)}
+              className="rounded-xl bg-[#b44c77] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#c55986] disabled:opacity-50"
             >
-              <option value="receipt">Kassenbon (Auto)</option>
-              {onUploadScanFiles && <option value="receipt_llm">Kassenbon (Server-Scan)</option>}
-              <option value="product">Artikel / Packung</option>
-              <option value="flyer">Prospekt</option>
-            </select>
+              Jetzt auslesen
+            </button>
           </div>
         </div>
-
-        {optInVisionFiles && onUploadScanFiles && (
-          <div className="rounded-lg bg-[#241B28] border border-[#E4B45C]/35 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="text-[#CFC1CB]">
-              Optional: Foto verkleinert erneut über den lokalen Server nachlesen lassen.
-            </span>
-            <button
-              type="button"
-              disabled={ebonImporting}
-              onClick={async () => {
-                setEbonImporting(true);
-                setFeedback('Verkleinere Foto & sende an Server-KI …');
-                try {
-                  const targetType: ScanUploadType =
-                    desktopPhotoMode === 'receipt_llm' ? 'receipt' : desktopPhotoMode;
-                  const compact = await prepareClientUploadImages(optInVisionFiles, {
-                    maxFiles: targetType === 'receipt' ? 3 : 1,
-                    maxSide: targetType === 'receipt' ? 1280 : 960,
-                    quality: 0.85,
-                    enhanceReceipt: false,
-                  });
-                  const res = await onUploadScanFiles(targetType, compact, ebonStore, 0, true);
-                  setOptInVisionFiles(null);
-                  setFeedback(
-                    `Server-KI abgeschlossen${res.detectedStore ? ` (${res.detectedStore})` : ''}${
-                      typeof res.itemCount === 'number' && res.itemCount > 0 ? ` · ${res.itemCount} Positionen` : ''
-                    } — liegt in der Inbox.`
-                  );
-                } catch (err) {
-                  setFeedback(err instanceof Error ? err.message : 'Server-KI wegen Speicherschutz abgelehnt.');
-                } finally {
-                  setEbonImporting(false);
-                }
-              }}
-              className="h-8 px-3 rounded-md bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3]"
-            >
-              Mit Server-KI nachlesen
-            </button>
-          </div>
-        )}
-
-        {showQuickPantry && (
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              const raw = quickPantryText.trim();
-              if (!raw || ebonImporting) return;
-              const items = parsePantryQuickListText(raw, inventory, offers);
-              if (items.length === 0) {
-                setFeedback('Bitte mindestens einen Artikel eingeben (z. B. „2x Vollmilch 1L, 500g Spaghetti“).');
-                return;
-              }
-              setEbonImporting(true);
-              try {
-                const entry = buildStagedProductScanEntry(
-                  items,
-                  ebonStore ? `Vorrat · ${ebonStore}` : 'Vorrat · Schnellerfassung',
-                  todayIso
-                );
-                await stageStructuredDesktop(entry, 'Vorrat-Schnellliste');
-                setQuickPantryText('');
-                setShowQuickPantry(false);
-                setFeedback(`${items.length} Artikel in die Inbox übernommen.`);
-              } catch (err) {
-                setFeedback(err instanceof Error ? err.message : 'Schnellerfassung fehlgeschlagen.');
-              } finally {
-                setEbonImporting(false);
-              }
-            }}
-            className="space-y-2.5 pt-1"
-          >
-            <textarea
-              rows={3}
-              value={quickPantryText}
-              onChange={(e) => setQuickPantryText(e.target.value)}
-              placeholder={'2x Vollmilch 1L, 500g Spaghetti, 1x Tomatenmark\noder einen Artikel pro Zeile'}
-              className="w-full rounded-lg bg-[#140F17] border border-[#F5EFF3]/15 p-3 text-xs text-[#F5EFF3] placeholder:text-[#7F6E7B]"
-            />
-            <div className="flex justify-end">
-              <button
-                type="submit"
-                disabled={ebonImporting || quickPantryText.trim().length < 2}
-                className="h-9 px-4 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-45 text-xs font-semibold text-[#F5EFF3]"
-              >
-                Artikel in Inbox legen
-              </button>
-            </div>
-          </form>
-        )}
-
-        {showEbonImport && (
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              const raw = ebonText.trim();
-              if (!raw || ebonImporting) return;
-              setEbonImporting(true);
-              try {
-                if (onUploadReceiptText) {
-                  await onUploadReceiptText(raw, ebonStore);
-                  setFeedback('Digitaler eBon ausgelesen und in die Inbox gelegt.');
-                } else {
-                  const parsed = parseGermanReceiptText(raw, {
-                    hintStore: ebonStore,
-                    engine: 'deterministic_text',
-                  });
-                  const staged = buildStagedEntryFromParsedReceipt(parsed, todayIso);
-                  onStageScan?.(staged, 'Digitaler eBon');
-                  setFeedback(
-                    `eBon (${staged.sourceLabel}): ${staged.items.length} Artikel (${formatEur(
-                      staged.cookingTotalEur + staged.snacksTotalEur + staged.otherFoodTotalEur
-                    )}) erkannt.`
-                  );
-                }
-                setEbonText('');
-                setShowEbonImport(false);
-              } catch (err) {
-                setFeedback(err instanceof Error ? err.message : 'eBon konnte nicht ausgelesen werden.');
-              } finally {
-                setEbonImporting(false);
-              }
-            }}
-            className="space-y-3 pt-1"
-          >
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                aria-label="Markt optional vorgeben"
-                value={ebonStore}
-                onChange={(e) => setEbonStore(e.target.value)}
-                className="h-9 rounded-lg bg-[#140F17] border border-[#F5EFF3]/15 px-2.5 text-xs text-[#F5EFF3]"
-              >
-                <option value="">Markt automatisch erkennen</option>
-                {DEFAULT_STORES.map((st) => (
-                  <option key={st} value={st}>
-                    {st}
-                  </option>
-                ))}
-              </select>
-              <label className="h-9 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer">
-                <Upload className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                <span>PDF oder .txt wählen</span>
-                <input
-                  type="file"
-                  accept=".pdf,application/pdf,.txt,.csv,text/plain"
-                  disabled={ebonImporting}
-                  className="sr-only"
-                  onChange={async (ev) => {
-                    const file = ev.target.files?.[0];
-                    ev.currentTarget.value = '';
-                    if (!file) return;
-                    await handleEbonFileUpload(file);
-                  }}
-                />
-              </label>
-            </div>
-            <textarea
-              rows={5}
-              value={ebonText}
-              onChange={(e) => setEbonText(e.target.value)}
-              placeholder={'EDEKA Markt\nG&G TOM.PASS. 500G   0,89 A\nHAFERDR. BARISTA     1,49 A\n2 x 1,49             2,98\nSUMME                3,87'}
-              className="w-full rounded-lg bg-[#140F17] border border-[#F5EFF3]/15 p-3 text-xs font-mono text-[#F5EFF3] placeholder:text-[#7F6E7B]"
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                type="submit"
-                disabled={ebonImporting || ebonText.trim().length < 4}
-                className="h-9 px-4 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-45 text-xs font-semibold text-[#F5EFF3]"
-              >
-                {ebonImporting ? 'Lese aus …' : 'Auslesen & prüfen'}
-              </button>
-            </div>
-          </form>
-        )}
-      </section>
-
-      {feedback && (
-        <p className="text-xs text-[#6EC494]" role="status">
-          {feedback}
-        </p>
       )}
 
-      {barcodeModalOpen && onAddFromBarcode && (
+      {/* Paste eBon Text Composer */}
+      {showTextBox && (
+        <div className="rounded-2xl border border-white/15 bg-[#1e141d] p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <span className="text-sm font-semibold text-white">eBon-Text einfügen</span>
+            <button
+              type="button"
+              onClick={() => setShowTextBox(false)}
+              className="rounded-lg p-1 text-white/55 hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <input
+            type="text"
+            value={textStoreHint}
+            onChange={(ev) => setTextStoreHint(ev.target.value)}
+            placeholder="Markt optional (z. B. Edeka, Lidl, Aldi Süd)"
+            className="w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white placeholder:text-white/35 focus:border-rose-400/60 focus:outline-none"
+          />
+          <textarea
+            value={rawTextInput}
+            onChange={(ev) => setRawTextInput(ev.target.value)}
+            rows={6}
+            placeholder={'Beispiel:\nREWE\nVollmilch 1L   1,29 B\nBio Bananen    1,99 B\nSUMME EUR      3,28'}
+            className="w-full rounded-xl border border-white/10 bg-black/30 p-3 font-mono text-xs text-white placeholder:text-white/35 focus:border-rose-400/60 focus:outline-none"
+          />
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => void handleSubmitText()}
+              disabled={Boolean(busyMessage)}
+              className="rounded-xl bg-[#b44c77] px-4 py-2 text-sm font-semibold text-white hover:bg-[#c55986] disabled:opacity-50"
+            >
+              Auswerten & prüfen
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Status / Feedback */}
+      {busyMessage && (
+        <div className="flex items-center gap-2.5 rounded-xl border border-white/15 bg-white/[0.06] px-4 py-3 text-sm text-white/90">
+          <Loader2 className="h-4 w-4 animate-spin text-rose-300" />
+          <span>{busyMessage}</span>
+        </div>
+      )}
+      {feedback && !busyMessage && (
+        <div
+          className={`flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${
+            feedback.kind === 'ok'
+              ? 'border-emerald-400/30 bg-emerald-500/10 text-emerald-100'
+              : 'border-rose-400/35 bg-rose-500/10 text-rose-100'
+          }`}
+        >
+          <span>{feedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="rounded p-0.5 opacity-70 hover:opacity-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Queue List */}
+      {entries.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-white/15 bg-white/[0.02] px-6 py-12 text-center">
+          <p className="text-sm font-medium text-white/75">Deine Scan-Inbox ist leer.</p>
+          <p className="mt-1 text-xs text-white/45">
+            Lade einen PDF-eBon, ein Bon-Foto oder füge einen eBon-Text ein — jeder Eintrag kann vor dem Übernehmen sauber geprüft werden.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {entries.map((entry) => {
+            const isReceipt = entry.scanType === 'receipt';
+            const totalEur =
+              entry.scanType === 'flyer'
+                ? entry.offers.reduce((s, o) => s + o.price, 0)
+                : entry.cookingTotalEur + entry.snacksTotalEur + entry.otherFoodTotalEur;
+            const checksum = isReceipt ? computeChecksumSummary(entry) : null;
+
+            return (
+              <div
+                key={entry.id}
+                className="overflow-hidden rounded-2xl border border-white/10 bg-[#1a1219]"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/10 px-4 py-3.5">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-serif text-lg font-semibold text-white">
+                        {entry.sourceLabel || 'Unbekannter Markt'}
+                      </span>
+                      {isReceipt && checksum && (
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium ${
+                            checksum.status === 'matched'
+                              ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200'
+                              : checksum.status === 'mismatch'
+                                ? 'border-amber-400/35 bg-amber-500/15 text-amber-200'
+                                : 'border-white/15 bg-white/5 text-white/65'
+                          }`}
+                        >
+                          {checksum.status === 'matched' ? (
+                            <Check className="h-3 w-3" />
+                          ) : (
+                            <AlertTriangle className="h-3 w-3" />
+                          )}
+                          {checksum.status === 'matched'
+                            ? 'Summe stimmt'
+                            : checksum.status === 'mismatch'
+                              ? `Abweichung ${checksum.diffEur > 0 ? '+' : ''}${checksum.diffEur
+                                  .toFixed(2)
+                                  .replace('.', ',')} €`
+                              : 'Summe prüfen'}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs text-white/55">
+                      {formatEngineLabel(entry.ocrEngine)}
+                      {entry.receiptDate ? ` · Bon vom ${entry.receiptDate}` : entry.createdAt ? ` · ${entry.createdAt.slice(0, 16)}` : ''}
+                      {entry.excludedNote ? ` · ${entry.excludedNote}` : ''}
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-base font-semibold tabular-nums text-white">
+                      {formatEur(totalEur)}
+                    </div>
+                    <div className="text-[11px] text-white/50">
+                      {entry.scanType === 'flyer'
+                        ? `${entry.offers.length} Angebote`
+                        : `${entry.items.length} Positionen`}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Clickable item rows open ReceiptReviewModal directly focused on that item */}
+                {entry.scanType !== 'flyer' && entry.items.length > 0 && (
+                  <div className="divide-y divide-white/[0.06]">
+                    {entry.items.slice(0, 12).map((item, idx) => (
+                      <button
+                        key={`${entry.id}-${idx}`}
+                        type="button"
+                        onClick={() => setReviewState({ entryId: entry.id, focusIndex: idx })}
+                        className="flex w-full items-center justify-between gap-3 px-4 py-2 text-left text-sm transition hover:bg-white/[0.05]"
+                      >
+                        <span className="min-w-0 flex-1 truncate text-white/90">
+                          {item.name}
+                          <span className="ml-2 text-xs text-white/45">{item.amount}</span>
+                        </span>
+                        <span className="shrink-0 tabular-nums text-white/80">
+                          {formatEur(item.priceEur)}
+                        </span>
+                      </button>
+                    ))}
+                    {entry.items.length > 12 && (
+                      <button
+                        type="button"
+                        onClick={() => setReviewState({ entryId: entry.id, focusIndex: 0 })}
+                        className="w-full px-4 py-2 text-center text-xs text-rose-200 hover:bg-white/[0.04]"
+                      >
+                        Alle {entry.items.length} Positionen öffnen …
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Actions */}
+                <div className="flex flex-wrap items-center justify-end gap-2 border-t border-white/10 bg-black/25 px-4 py-2.5">
+                  <button
+                    type="button"
+                    onClick={() => onDiscardScan(entry.id)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-1.5 text-xs text-white/65 hover:bg-rose-500/15 hover:text-rose-200"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Verwerfen
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReviewState({ entryId: entry.id, focusIndex: null })}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/10"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    Prüfen & bearbeiten
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onCommitScan(entry)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#b44c77] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#c55986]"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    Übernehmen
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Review Modal */}
+      {activeReviewEntry && (
+        <ReceiptReviewModal
+          entry={activeReviewEntry}
+          selectedStores={selectedStores}
+          initialFocusIndex={reviewState?.focusIndex ?? null}
+          onClose={() => setReviewState(null)}
+          onSaveDraft={handleSaveDraft}
+          onCommit={handleCommitFromModal}
+        />
+      )}
+
+      {/* Barcode Modal */}
+      {showBarcodeModal && onAddFromBarcode && onLookupBarcode && (
         <Suspense fallback={null}>
           <BarcodeScannerModal
-            open={barcodeModalOpen}
+            open={showBarcodeModal}
             mode="add"
             serverMode={serverMode}
             allowExternalLookup={allowExternalBarcodeLookup}
-            allowCamera={true}
             selectedStores={selectedStores}
             inventoryItems={inventory}
-            onClose={() => setBarcodeModalOpen(false)}
-            onLookupBarcode={effectiveBarcodeLookup}
+            onClose={() => setShowBarcodeModal(false)}
+            onLookupBarcode={onLookupBarcode}
             onConfirm={async (payload) => {
               await onAddFromBarcode(payload);
-              setFeedback(`${payload.name} (EAN ${payload.ean}) über Barcode gespeichert.`);
+              setShowBarcodeModal(false);
             }}
           />
         </Suspense>
       )}
-
-      {/* Staged Inbox */}
-      <section className="space-y-3" aria-label="Offene Einträge in der Scan-Inbox">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-[#F5EFF3]">
-            Offen zur Prüfung ({entries.length})
-          </h2>
-          {entries.length > 1 && (
-            <SortControl
-              id="inbox-entry-sort"
-              label="Scans sortieren"
-              options={ENTRY_SORT_OPTIONS}
-              value={entrySort}
-              direction={entrySortDir}
-              onChangeValue={(next) => {
-                setEntrySort(next);
-                setEntrySortDir(next === 'sourceLabel' || next === 'scanType' ? 'asc' : 'desc');
-              }}
-              onToggleDirection={() => setEntrySortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
-            />
-          )}
-        </div>
-
-        {sortedEntries.length === 0 ? (
-          <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-8 text-center text-sm text-[#CFC1CB] space-y-1">
-            <p className="font-medium text-[#F5EFF3]">Die Inbox ist leer — alles ist bereits gebucht.</p>
-            <p className="text-xs text-[#A896A3]">
-              Neue Fotos von Kassenbons, Vorräten oder Prospekten vom Handy erscheinen hier zuerst zur kurzen Kontrolle, bevor sie deinen Vorrat oder das Budget verändern.
-            </p>
-          </div>
-        ) : (
-          sortedEntries.map((entry) => {
-            const displayLabel =
-              entry.scanType === 'receipt'
-                ? sanitizeReceiptStoreLabel(entry.sourceLabel, '', entry.items)
-                : entry.sourceLabel;
-            const cleanedExcludedNote =
-              entry.scanType === 'receipt'
-                ? sanitizeReceiptExcludedNote(entry.excludedNote)
-                : entry.excludedNote;
-            const isEmptyReceipt =
-              entry.scanType === 'receipt' &&
-              entry.items.length === 0 &&
-              entryTotal(entry) <= 0;
-            const hasNoisyStore =
-              entry.scanType === 'receipt' &&
-              (isReceiptNoiseLabel(entry.sourceLabel) || displayLabel === 'Unbekannter Markt');
-
-            const factor = lineSortDir === 'asc' ? 1 : -1;
-            const flyerSortKey = lineSort === 'price' || lineSort === 'category' ? lineSort : 'name';
-            const sortedOffers =
-              entry.scanType === 'flyer'
-                ? [...entry.offers].sort((a, b) => {
-                    let cmp = 0;
-                    if (flyerSortKey === 'price') cmp = a.price - b.price;
-                    else if (flyerSortKey === 'category') cmp = a.offerCategory.localeCompare(b.offerCategory, 'de');
-                    else cmp = a.product.localeCompare(b.product, 'de');
-                    return cmp * factor;
-                  })
-                : [];
-            const sortedItems =
-              entry.scanType !== 'flyer'
-                ? entry.items
-                    .map((item, originalIndex) => ({ item, originalIndex }))
-                    .sort((a, b) => {
-                      let cmp = 0;
-                      if (lineSort === 'price') cmp = a.item.priceEur - b.item.priceEur;
-                      else if (lineSort === 'category') cmp = a.item.category.localeCompare(b.item.category, 'de');
-                      else if (lineSort === 'quantity') cmp = a.item.quantity - b.item.quantity;
-                      else if (lineSort === 'shelfLife') cmp = a.item.shelfLifeDays - b.item.shelfLifeDays;
-                      else cmp = a.item.name.localeCompare(b.item.name, 'de');
-                      return cmp * factor;
-                    })
-                : [];
-
-            return (
-              <article
-                key={entry.id}
-                className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/12 p-5 space-y-4"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0 flex-1">
-                    <h3 className="text-base font-semibold text-[#F5EFF3]">
-                      {displayLabel}
-                    </h3>
-                    <p className="text-xs text-[#A896A3] mt-0.5 tabular-nums">
-                      {entry.scanType === 'receipt'
-                        ? 'Kassenbon'
-                        : entry.scanType === 'product'
-                          ? 'Produktfoto'
-                          : 'Prospekt'}
-                      {' · '}
-                      {entry.createdAt}
-                      {' · '}
-                      {entryCount(entry)} Positionen
-                      {entry.scanType === 'receipt' && (
-                        <>
-                          {' · '}
-                          <span className="text-[#F5EFF3] font-medium">
-                            Gesamt {formatEur(entryTotal(entry))}
-                          </span>
-                          {' ('}Kochen {formatEur(entry.cookingTotalEur)} · Snacks{' '}
-                          {formatEur(entry.snacksTotalEur)}
-                          {entry.otherFoodTotalEur > 0 &&
-                            ` · Sonstiges ${formatEur(entry.otherFoodTotalEur)}`}
-                          {')'}
-                        </>
-                      )}
-                    </p>
-                    {cleanedExcludedNote && (
-                      <p className="text-xs text-[#E4B45C] mt-1">{cleanedExcludedNote}</p>
-                    )}
-                    {isEmptyReceipt && (
-                      <p className="mt-2 text-xs text-[#F5B5B5] bg-[#E66A6A]/10 border border-[#E66A6A]/30 rounded-lg px-3 py-2 inline-flex items-start gap-2">
-                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#E66A6A]" />
-                        <span>
-                          Keine Artikel oder Beträge erkannt (oft bei reinem EC-/Kunden-Beleg oder stark verblasstem Blaupapier).
-                          Du kannst den Beleg verwerfen oder über „Bearbeiten“ manuell nachtragen.
-                        </span>
-                      </p>
-                    )}
-                    {!isEmptyReceipt && hasNoisyStore && (
-                      <p className="mt-2 text-xs text-[#E4B45C] bg-[#E4B45C]/10 border border-[#E4B45C]/25 rounded-lg px-3 py-1.5 inline-flex items-center gap-1.5">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                        Marktname war auf dem Bon unklar — über „Bearbeiten“ kurz den Supermarkt wählen.
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    {entryCount(entry) > 1 && (
-                      <SortControl
-                        id={`inbox-lines-${entry.id}`}
-                        label={`Positionen in ${displayLabel} sortieren`}
-                        options={entry.scanType === 'flyer' ? FLYER_SORT_OPTIONS : LINE_SORT_OPTIONS}
-                        value={entry.scanType === 'flyer' ? flyerSortKey : lineSort}
-                        direction={lineSortDir}
-                        onChangeValue={(next) => setLineSort(next)}
-                        onToggleDirection={() => setLineSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
-                      />
-                    )}
-                    {entry.scanType !== 'flyer' && (
-                      <button
-                        type="button"
-                        onClick={() => openReviewModal(entry, null)}
-                        className="h-9 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3]"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                        Bearbeiten
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={isEmptyReceipt}
-                      onClick={() => {
-                        const toCommit =
-                          entry.scanType === 'receipt'
-                            ? {
-                                ...entry,
-                                sourceLabel: displayLabel,
-                                excludedNote: cleanedExcludedNote,
-                              }
-                            : entry;
-                        onCommitScan(toCommit);
-                        setFeedback(`„${toCommit.sourceLabel}“ wurde erfolgreich übernommen.`);
-                      }}
-                      className="h-9 px-4 inline-flex items-center gap-1.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-45 disabled:cursor-not-allowed text-xs font-semibold text-[#F5EFF3]"
-                    >
-                      <Check className="w-3.5 h-3.5" />
-                      In {entry.scanType === 'flyer' ? 'Angebote' : 'Vorrat & Budget'} übernehmen
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (reviewEntry?.id === entry.id) {
-                          setReviewEntry(null);
-                          setReviewFocusItemIdx(null);
-                        }
-                        onDiscardScan(entry.id);
-                      }}
-                      aria-label={`${displayLabel} verwerfen`}
-                      className="h-9 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#E66A6A]/50 text-xs text-[#CFC1CB] hover:text-[#E66A6A]"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      Verwerfen
-                    </button>
-                  </div>
-                </div>
-
-                {entry.previewDataUrl && (
-                  <button
-                    type="button"
-                    onClick={() => openReviewModal(entry, null)}
-                    className="block rounded-lg border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 bg-[#140F17] p-1 transition-colors"
-                    title="Aufnahme & Positionen im Prüffenster öffnen"
-                  >
-                    <img
-                      src={entry.previewDataUrl}
-                      alt={`Vorschau ${displayLabel}`}
-                      referrerPolicy="no-referrer"
-                      className="max-h-40 rounded object-contain"
-                    />
-                  </button>
-                )}
-
-                {entry.scanType === 'flyer' ? (
-                  <ul className="divide-y divide-[#F5EFF3]/[0.06] text-sm">
-                    {sortedOffers.map((off, idx) => {
-                      const pkgLabel = vis.showPackaging
-                        ? getPackagingLabel(detectContainerKind(`${off.product} ${off.unit}`, true))
-                        : '';
-                      return (
-                        <li key={idx} className="py-2 flex items-center justify-between gap-2.5">
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <ProductGlyph
-                              iconKey={off.iconKey || resolveIngredientIconKey(off.product)}
-                              customImageDataUrl={off.imageUrl}
-                              label={off.product}
-                              amount={off.unit}
-                              size="xs"
-                              zoomable
-                            />
-                            <span className="text-[#F5EFF3] truncate">
-                              {off.product}{' '}
-                              <span className="text-xs text-[#A896A3]">
-                                {off.unit ? `· ${off.unit}` : ''}
-                                {vis.showCategory ? ` · ${off.offerCategory}` : ''}
-                                {pkgLabel ? ` · ${pkgLabel}` : ''}
-                              </span>
-                            </span>
-                          </div>
-                          {vis.showPrice && (
-                            <span className="tabular-nums font-medium text-[#DE6B9C] shrink-0">
-                              {formatEur(off.price)}
-                            </span>
-                          )}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                ) : (
-                  <ul className="divide-y divide-[#F5EFF3]/[0.06] text-sm">
-                    {sortedItems.map(({ item: it, originalIndex }) => {
-                      const pkgLabel = vis.showPackaging
-                        ? getPackagingLabel(detectContainerKind(`${it.name} ${it.amount}`, true))
-                        : '';
-                      const isSuspect = entry.scanType === 'receipt' && isLikelyGarbledOcrName(it.name);
-                      return (
-                        <li key={originalIndex}>
-                          <button
-                            type="button"
-                            onClick={() => openReviewModal(entry, originalIndex)}
-                            className={`w-full py-2 px-1.5 -mx-1.5 rounded-lg flex flex-wrap items-center justify-between gap-2.5 text-left transition-colors group ${
-                              isSuspect
-                                ? 'bg-[#E4B45C]/[0.08] hover:bg-[#E4B45C]/[0.14]'
-                                : 'hover:bg-[#241B28]/70'
-                            }`}
-                            title={isSuspect ? 'Unsicher erkannt — bitte kurz prüfen' : 'Im Prüffenster bearbeiten'}
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <ProductGlyph
-                                iconKey={resolveIngredientIconKey(it.name)}
-                                label={it.name}
-                                amount={it.amount}
-                                size="xs"
-                              />
-                              <div className="min-w-0">
-                                <span
-                                  className={`font-medium transition-colors inline-flex items-center gap-1.5 ${
-                                    isSuspect
-                                      ? 'text-[#F3D295] group-hover:text-[#F5EFF3]'
-                                      : 'text-[#F5EFF3] group-hover:text-[#DE6B9C]'
-                                  }`}
-                                >
-                                  <span>{it.name}</span>
-                                  {isSuspect && (
-                                    <span className="inline-flex items-center gap-0.5 text-[11px] font-normal text-[#E4B45C]">
-                                      <AlertTriangle className="w-3 h-3" />
-                                      prüfen
-                                    </span>
-                                  )}
-                                </span>
-                                <span className="block text-xs text-[#A896A3]">
-                                  {it.quantity} × {it.amount}
-                                  {vis.showCategory ? ` · ${it.category}` : ''}
-                                  {pkgLabel ? ` · ${pkgLabel}` : ''}
-                                  {vis.showOpenedFlag && it.isOpened ? (
-                                    <span className="text-[#E4B45C]"> · angebrochen erkannt</span>
-                                  ) : null}
-                                </span>
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-2 shrink-0">
-                              {vis.showPrice && it.priceEur > 0 && (
-                                <span className="text-xs tabular-nums text-[#CFC1CB]">
-                                  {formatEur(it.priceEur)}
-                                </span>
-                              )}
-                              <Pencil className="w-3.5 h-3.5 text-[#7F6E7B] group-hover:text-[#DE6B9C] transition-colors" />
-                            </div>
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </article>
-            );
-          })
-        )}
-      </section>
-
-      {reviewEntry && (
-        <ScanEntryReviewModal
-          entry={reviewEntry}
-          focusItemIndex={reviewFocusItemIdx}
-          storeOptions={selectedStores}
-          onClose={() => {
-            setReviewEntry(null);
-            setReviewFocusItemIdx(null);
-          }}
-          onSave={
-            onUpdateEntry
-              ? (cleaned) => {
-                  onUpdateEntry(cleaned);
-                  setFeedback(`Änderungen an „${cleaned.sourceLabel}“ gespeichert.`);
-                }
-              : undefined
-          }
-          onCommit={(cleaned) => {
-            onUpdateEntry?.(cleaned);
-            onCommitScan(cleaned);
-            setFeedback(`„${cleaned.sourceLabel}“ wurde korrigiert und übernommen.`);
-          }}
-          onDiscard={onDiscardScan}
-        />
-      )}
     </div>
   );
 });
+
+InboxTab.displayName = 'InboxTab';

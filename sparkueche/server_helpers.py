@@ -875,7 +875,7 @@ def serialize_inbox_row(row: dict[str, Any]) -> dict[str, Any]:
     )
     raw_note = str(row.get("excluded_note") or "")
     excluded_note = sanitize_excluded_note(raw_note) if scan_type == "receipt" else raw_note
-    return {
+    out: dict[str, Any] = {
         "id": str(row["id"]),
         "scanType": scan_type,
         "sourceLabel": source_label,
@@ -887,6 +887,32 @@ def serialize_inbox_row(row: dict[str, Any]) -> dict[str, Any]:
         "otherFoodTotalEur": round(float(row.get("other_food_total_eur") or 0.0), 2),
         "excludedNote": excluded_note,
     }
+    if scan_type == "receipt":
+        r_date = str(payload.get("receipt_date") or payload.get("receiptDate") or "").strip()[:10]
+        if r_date:
+            out["receiptDate"] = r_date
+        raw_ocr = str(payload.get("raw_ocr_text") or payload.get("rawOcrText") or "")
+        if raw_ocr:
+            out["rawOcrText"] = raw_ocr[:16000]
+        printed_tot = float(payload.get("printed_total_eur") if "printed_total_eur" in payload else payload.get("printedTotalEur") or 0.0)
+        parsed_tot = float(payload.get("parsed_items_total_eur") if "parsed_items_total_eur" in payload else payload.get("parsedItemsTotalEur") or 0.0)
+        reconciled_tot = float(payload.get("reconciled_total_eur") if "reconciled_total_eur" in payload else payload.get("reconciledTotalEur") or 0.0)
+        diff_tot = float(payload.get("checksum_diff_eur") if "checksum_diff_eur" in payload else payload.get("checksumDiffEur") or 0.0)
+        if printed_tot > 0:
+            out["printedTotalEur"] = round(printed_tot, 2)
+        if parsed_tot > 0:
+            out["parsedItemsTotalEur"] = round(parsed_tot, 2)
+        if reconciled_tot > 0:
+            out["reconciledTotalEur"] = round(reconciled_tot, 2)
+        cs_status = str(payload.get("checksum_status") or payload.get("checksumStatus") or "").strip()
+        if cs_status in ("matched", "mismatch", "unknown"):
+            out["checksumStatus"] = cs_status
+        if cs_status in ("matched", "mismatch"):
+            out["checksumDiffEur"] = round(diff_tot, 2)
+        ocr_eng = str(payload.get("ocr_engine") or payload.get("ocrEngine") or "").strip()[:80]
+        if ocr_eng:
+            out["ocrEngine"] = ocr_eng
+    return out
 
 
 def serialize_recipe_card(raw: dict[str, Any], *, fallback_id: str) -> dict[str, Any]:

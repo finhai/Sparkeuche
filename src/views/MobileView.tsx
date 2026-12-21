@@ -82,7 +82,7 @@ import { MealSlotIconBadge } from '../components/MealSlotIcon';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { ProductGlyph } from '../components/ProductGlyph';
 import { QuickOpenDeductBar } from '../components/QuickOpenDeductBar';
-import { ScanEntryReviewModal } from '../components/ScanEntryReviewModal';
+import { ReceiptReviewModal } from '../components/ReceiptReviewModal';
 
 const ApplianceIdentifyModal = lazy(() =>
   import('../components/ApplianceIdentifyModal').then((m) => ({ default: m.ApplianceIdentifyModal }))
@@ -2488,7 +2488,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       tone: 'info',
       text:
         scanMode === 'receipt'
-          ? 'Lese Kassenbon direkt auf deinem Gerät aus …'
+          ? 'Sende Bon an deterministische Server-OCR (ohne KI) …'
           : scanMode === 'product'
             ? 'Prüfe Barcode & Etikett …'
             : 'Bereite Aufnahme-Auswertung vor …',
@@ -2548,77 +2548,66 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       return true;
     };
 
-    const runReceiptOcrPipeline = async (fallbackType: ScanUploadType): Promise<void> => {
-      const ocrOut = await recognizeReceiptSmart(files.slice(0, 5), {
-        rawFiles,
-        hintStore: effectiveStoreHint || guessed.detectedStore,
-        rotation: unbakedRotation,
-        autoRotate,
-        alreadyEnhancedFlags: queue.slice(0, 5).map((q) => q.enhanced && q.bakedRotation),
-        onProgress: (p) => setOcrProgressText(`${p.message} (${p.progressPct} %)`),
-      });
-      setOcrProgressText('');
-      if (ocrOut.parsed.isPaymentSlipOnly) {
+    const runReceiptOcrPipeline = async (_fallbackType: ScanUploadType): Promise<void> => {
+      // Rein deterministischer, LLM-freier Bon-Scanner:
+      // Kein Browser-Tesseract.js, keine harte Schwarz-Weiß-Binarisierung, kein Vision-LLM!
+      if (!onUploadScanFiles) {
+        setOcrProgressText('');
+        const emptyDraft: StagedScanEntry = {
+          id: `local-${Date.now()}`,
+          scanType: 'receipt',
+          sourceLabel: effectiveStoreHint || guessed.detectedStore || 'Unbekannter Markt',
+          createdAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
+          items: [],
+          offers: [],
+          cookingTotalEur: 0,
+          snacksTotalEur: 0,
+          otherFoodTotalEur: 0,
+          excludedNote: '',
+          previewDataUrl: first.previewUrl,
+          ocrEngine: 'manual',
+        };
+        clearQueue();
+        setReviewFocusItemIdx(null);
+        setReviewEntry(emptyDraft);
         setFeedback({
-          tone: 'err',
-          text: 'Das Foto zeigt nur einen EC-/Kartenbeleg ohne Artikelzeilen. Bitte den eigentlichen Kassenbon fotografieren oder den PDF-eBon nutzen.',
+          tone: 'info',
+          text: 'Die deterministische Server-OCR läuft auf deinem SparKüche-Server. Du kannst hier manuell ergänzen oder in der Inbox eBon-Text einfügen.',
         });
         return;
       }
-      const draftEntry = buildStagedEntryFromParsedReceipt(
-        ocrOut.parsed,
-        todayIso,
-        ocrOut.previewDataUrl || first.previewUrl,
-        ocrOut.rawText
-      );
-      const hasReadableReceipt =
-        draftEntry.items.length > 0 ||
-        draftEntry.cookingTotalEur + draftEntry.snacksTotalEur + draftEntry.otherFoodTotalEur > 0;
-      const isCompleteBrowserParse = isReceiptParseComplete(ocrOut.parsed, ocrOut.rawText);
 
-      if ((!hasReadableReceipt || !isCompleteBrowserParse) && onUploadScanFiles) {
-        try {
-          const handled = await tryCompactServerScan(
-            fallbackType,
-            hasReadableReceipt
-              ? 'Im Browser nur Teil-Ergebnis erkannt — prüfe scharfe Abschnitte per Server-KI …'
-              : 'Im Browser war kaum Text lesbar — sende scharfe Bon-Abschnitte an Server-KI …'
-          );
-          if (handled) return;
-        } catch (serverErr) {
-          setOcrProgressText('');
-          setOptInVisionPayload({
-            scanType: fallbackType,
-            files: rawFiles.slice(0, 5),
-            store: effectiveStoreHint,
-            rotation: unbakedRotation,
-          });
-          clearQueue();
-          setReviewFocusItemIdx(null);
-          setReviewEntry(draftEntry);
-          setFeedback({
-            tone: 'err',
-            text:
-              serverErr instanceof Error
-                ? serverErr.message
-                : 'Server-KI konnte das Bild wegen Serverschutz nicht auswerten — du kannst unten erneut versuchen oder manuell ergänzen.',
-          });
-          return;
-        }
-      }
+      serverAttempted = true;
+      setOcrProgressText('Bereite natürliches Bon-Foto vor …');
+      const uprightFiles = await prepareClientUploadImages(rawFiles, {
+        maxFiles: 5,
+        maxSide: RECEIPT_MAX_SIDE,
+        quality: 0.9,
+        enhanceReceipt: false,
+        receiptMode: true,
+        rotation: unbakedRotation,
+      });
+      setOcrProgressText('Lese Kassenbon per Server-OCR aus (ohne KI) …');
+      const res = await onUploadScanFiles('receipt', uprightFiles, effectiveStoreHint, 0, false);
+      setOcrProgressText('');
+      setOptInVisionPayload(null);
 
-      const staged = hasReadableReceipt
-        ? await stageEntrySafe(draftEntry, 'Kassenbon (Auto)')
-        : draftEntry;
+      const entryWithPreview: StagedScanEntry | null = res.entry
+        ? {
+            ...res.entry,
+            previewDataUrl: res.entry.previewDataUrl || first.previewUrl,
+          }
+        : null;
       clearQueue();
       setReviewFocusItemIdx(null);
-      setReviewEntry(staged);
+      if (entryWithPreview) {
+        setReviewEntry(entryWithPreview);
+      }
+      const countNote = typeof res.itemCount === 'number' ? ` · ${res.itemCount} Positionen` : '';
+      const storeNote = res.detectedStore ? ` (${res.detectedStore})` : '';
       setFeedback({
-        tone: staged.items.length > 0 ? 'ok' : 'info',
-        text:
-          staged.items.length > 0
-            ? `Ohne Server-Last ausgelesen: ${staged.items.length} Artikel (${staged.sourceLabel}) — direkt prüfen & übernehmen.`
-            : 'Im Foto war nur wenig Text lesbar. Bitte kurz ergänzen oder PDF-eBon laden.',
+        tone: 'ok',
+        text: `Bon ausgelesen${storeNote}${countNote} — direkt prüfen & übernehmen.`,
       });
     };
 
@@ -3269,7 +3258,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     <span className="absolute bottom-0 right-0 w-5 h-5 border-b-2 border-r-2 border-[#F5EFF3]/45 rounded-br-sm" />
                   </div>
 
-                  {liveDetection?.found && liveDetection.box && liveDetection.quality !== 'none' && (
+                  {scanMode !== 'receipt' && liveDetection?.found && liveDetection.box && liveDetection.quality !== 'none' && (
                     <svg
                       viewBox="0 0 1000 1000"
                       preserveAspectRatio="xMidYMid meet"
@@ -3329,37 +3318,11 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     </svg>
                   )}
 
-                  {liveDetection && (
+                  {scanMode === 'receipt' ? (
                     <div className="absolute inset-x-3 bottom-2.5 flex items-center justify-between gap-2">
-                      {(() => {
-                        const isSidewaysAuto = autoRotate && /quer/i.test(liveDetection.hint || '');
-                        const hintText = isSidewaysAuto
-                          ? 'Bon liegt quer — wird automatisch gedreht'
-                          : liveDetection.hint;
-                        const goodTone = liveDetection.quality === 'good' || isSidewaysAuto;
-                        return (
-                          <div
-                            className={`min-w-0 flex-1 rounded-lg bg-black/75 border px-2.5 py-1.5 text-[11px] font-medium flex items-center gap-1.5 ${
-                              goodTone
-                                ? 'border-[#6EC494]/55 text-[#6EC494]'
-                                : liveDetection.quality === 'none'
-                                  ? 'border-[#F5EFF3]/20 text-[#CFC1CB]'
-                                  : 'border-[#E4B45C]/55 text-[#E4B45C]'
-                            }`}
-                          >
-                            <span
-                              className={`w-2 h-2 rounded-full shrink-0 ${
-                                goodTone
-                                  ? 'bg-[#6EC494]'
-                                  : liveDetection.quality === 'none'
-                                    ? 'bg-[#A896A3]'
-                                    : 'bg-[#E4B45C]'
-                              }`}
-                            />
-                            <span className="truncate">{hintText}</span>
-                          </div>
-                        );
-                      })()}
+                      <div className="min-w-0 flex-1 rounded-lg bg-black/75 border border-[#F5EFF3]/20 px-2.5 py-1.5 text-[11px] font-medium text-[#E5DAE2] truncate">
+                        Bon hochkant komplett im Rahmen — oder PDF-eBon nutzen
+                      </div>
                       <button
                         type="button"
                         onClick={() => nativeInputRef.current?.click()}
@@ -3368,6 +3331,47 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         HD-Kamera
                       </button>
                     </div>
+                  ) : (
+                    liveDetection && (
+                      <div className="absolute inset-x-3 bottom-2.5 flex items-center justify-between gap-2">
+                        {(() => {
+                          const isSidewaysAuto = autoRotate && /quer/i.test(liveDetection.hint || '');
+                          const hintText = isSidewaysAuto
+                            ? 'Bon liegt quer — wird automatisch gedreht'
+                            : liveDetection.hint;
+                          const goodTone = liveDetection.quality === 'good' || isSidewaysAuto;
+                          return (
+                            <div
+                              className={`min-w-0 flex-1 rounded-lg bg-black/75 border px-2.5 py-1.5 text-[11px] font-medium flex items-center gap-1.5 ${
+                                goodTone
+                                  ? 'border-[#6EC494]/55 text-[#6EC494]'
+                                  : liveDetection.quality === 'none'
+                                    ? 'border-[#F5EFF3]/20 text-[#CFC1CB]'
+                                    : 'border-[#E4B45C]/55 text-[#E4B45C]'
+                              }`}
+                            >
+                              <span
+                                className={`w-2 h-2 rounded-full shrink-0 ${
+                                  goodTone
+                                    ? 'bg-[#6EC494]'
+                                    : liveDetection.quality === 'none'
+                                      ? 'bg-[#A896A3]'
+                                      : 'bg-[#E4B45C]'
+                                }`}
+                              />
+                              <span className="truncate">{hintText}</span>
+                            </div>
+                          );
+                        })()}
+                        <button
+                          type="button"
+                          onClick={() => nativeInputRef.current?.click()}
+                          className="min-h-[34px] px-2.5 rounded-lg bg-black/80 border border-[#F5EFF3]/25 hover:border-[#C94B82]/70 text-[11px] font-semibold text-[#F5EFF3] shrink-0"
+                        >
+                          HD-Kamera
+                        </button>
+                      </div>
+                    )
                   )}
                 </>
               )}
@@ -11994,46 +11998,36 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       )}
 
       {reviewEntry && (
-        <ScanEntryReviewModal
+        <ReceiptReviewModal
           entry={reviewEntry}
-          focusItemIndex={reviewFocusItemIdx}
-          storeOptions={storeOptions}
+          selectedStores={storeOptions}
+          initialFocusIndex={reviewFocusItemIdx}
           onClose={() => {
             setReviewEntry(null);
             setReviewFocusItemIdx(null);
             setOptInVisionPayload(null);
           }}
-          onSave={
-            onUpdateInboxEntry
-              ? (cleaned) => {
-                  onUpdateInboxEntry(cleaned);
-                  setFeedback({
-                    tone: 'ok',
-                    text: `Änderungen an „${cleaned.sourceLabel}“ gespeichert.`,
-                  });
-                }
-              : undefined
-          }
+          onSaveDraft={(cleaned) => {
+            onUpdateInboxEntry?.(cleaned);
+            setReviewEntry(null);
+            setReviewFocusItemIdx(null);
+            setFeedback({
+              tone: 'ok',
+              text: `Änderungen an „${cleaned.sourceLabel}“ gespeichert.`,
+            });
+          }}
           onCommit={(cleaned) => {
+            onUpdateInboxEntry?.(cleaned);
             if (onCommitScan) {
               onCommitScan(cleaned);
-            } else {
-              onUpdateInboxEntry?.(cleaned);
             }
+            setReviewEntry(null);
+            setReviewFocusItemIdx(null);
             setFeedback({
               tone: 'ok',
               text: `„${cleaned.sourceLabel}“ (${cleaned.items.length} Artikel) in Vorrat & Budget übernommen.`,
             });
           }}
-          onDiscard={onDiscardScan}
-          optInServerVision={
-            optInVisionPayload && onUploadScanFiles
-              ? {
-                  busy: uploading,
-                  onTrigger: (extraRot) => void handleOptInServerVision(extraRot ?? 0),
-                }
-              : null
-          }
         />
       )}
       {catalogModalOpen && onListCatalog && onUploadCatalogPhoto && onDeleteCatalogEntry && (

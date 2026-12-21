@@ -2549,10 +2549,10 @@ def _stage_receipt_text_result(
 ) -> dict[str, Any]:
     from schemas import ReceiptScanResult
     from services.receipt_enhance import sanitize_excluded_note, sanitize_receipt_store
-    from services.receipt_ocr import parse_german_receipt_text
+    from services.receipt_pipeline import parse_receipt_text_deterministic
 
-    parsed = parse_german_receipt_text(raw_text, hint_store=hint_store, engine=engine)
-    result = ReceiptScanResult.model_validate(parsed)
+    pipeline_out = parse_receipt_text_deterministic(raw_text, hint_store=hint_store, engine=engine)
+    result = ReceiptScanResult.model_validate(pipeline_out.to_receipt_payload())
     c_tot = float(result.cooking_total_eur or 0.0)
     s_tot = float(result.snacks_total_eur or 0.0)
     o_tot = float(result.other_food_total_eur or 0.0)
@@ -2575,10 +2575,22 @@ def _stage_receipt_text_result(
     )
     label = clean_store or "Unbekannter Markt"
     combined_note = sanitize_excluded_note(result.excluded_note or "")
+    payload_dump = result.model_dump()
+    if pipeline_out.raw_ocr_text:
+        payload_dump["raw_ocr_text"] = pipeline_out.raw_ocr_text[:16000]
+    payload_dump["printed_total_eur"] = round(pipeline_out.printed_total_eur, 2)
+    payload_dump["parsed_items_total_eur"] = round(pipeline_out.parsed_items_total_eur, 2)
+    payload_dump["reconciled_total_eur"] = round(pipeline_out.reconciled_total_eur, 2)
+    payload_dump["checksum_diff_eur"] = round(pipeline_out.checksum_diff_eur, 2)
+    payload_dump["checksum_status"] = pipeline_out.checksum_status
+    payload_dump["ocr_engine"] = pipeline_out.ocr_engine
+    if pipeline_out.receipt_date:
+        payload_dump["receipt_date"] = pipeline_out.receipt_date
+
     entry_id = inbox_repo.enqueue_scan(
         "receipt",
         label,
-        result.model_dump(),
+        payload_dump,
         user_id=uid,
         cooking_total_eur=c_tot,
         snacks_total_eur=s_tot,
@@ -2595,7 +2607,7 @@ def _stage_receipt_text_result(
         "label": label,
         "autoDetected": False,
         "itemCount": len(result.items),
-        "engine": engine,
+        "engine": pipeline_out.ocr_engine or engine,
         **({"entry": serialized_entry} if serialized_entry is not None else {}),
     }
 
@@ -2814,7 +2826,8 @@ async def api_run_scan(
         first_ct = (files[0].content_type or "").lower()
         if first_name.endswith(".pdf") or "pdf" in first_ct:
             return await api_scan_receipt_pdf(file=files[0], store=store, user=user)
-    _enforce_llm_quota(user, "scan", request)
+    if scan_type != "receipt":
+        _enforce_llm_quota(user, "scan", request)
     rotate_deg = normalize_quarter_turn(rotation)
     max_upload_files = 5 if scan_type in ("auto", "receipt") else 1
     loaded = await _read_validated_images(files[:max_upload_files])
@@ -2833,6 +2846,109 @@ async def api_run_scan(
             ) from exc
     hint_store = (store or "").strip()[:40]
     uid = int(user["id"])
+
+    # Rein deterministischer, LLM-freier Kassenbon-Scanner (kein Vision-LLM, kein Text-Repair!)
+    if scan_type == "receipt":
+        from schemas import ReceiptScanResult
+        from services.receipt_enhance import sanitize_excluded_note, sanitize_receipt_store
+        from services.receipt_pipeline import scan_receipt_images_deterministic
+
+        scan_t0 = time.monotonic()
+        try:
+            pipeline_out = await run_in_threadpool(
+                lambda: scan_receipt_images_deterministic(raw_images, hint_store=hint_store, base_rotation=0)
+            )
+            result = ReceiptScanResult.model_validate(pipeline_out.to_receipt_payload())
+            c_tot = float(result.cooking_total_eur or 0.0)
+            s_tot = float(result.snacks_total_eur or 0.0)
+            o_tot = float(result.other_food_total_eur or 0.0)
+            result_items = list(result.items or [])
+            if not result_items and (c_tot + s_tot + o_tot) <= 0.0:
+                if pipeline_out.is_payment_slip_only:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail=(
+                            "Das Foto zeigt nur einen EC-/Kartenbeleg ohne Artikelzeilen. "
+                            "Bitte fotografiere den eigentlichen Kassenbon oder lade den PDF-eBon hoch."
+                        ),
+                    )
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=(
+                        f"Auf dem Kassenbon waren keine eindeutigen Artikel oder Beträge lesbar "
+                        f"(Engine: {pipeline_out.ocr_engine}). Bitte den Bon flach und hochkant bei hellem "
+                        "indirektem Licht fotografieren, ggf. um 90° drehen oder direkt den PDF-eBon nutzen."
+                    ),
+                )
+            clean_store = sanitize_receipt_store(
+                result.store,
+                result.source_label or hint_store,
+                hint_store=hint_store,
+                items=result_items,
+            )
+            label = clean_store or "Unbekannter Markt"
+            combined_note = sanitize_excluded_note(result.excluded_note or "")
+            payload_dump = result.model_dump()
+            if pipeline_out.raw_ocr_text:
+                payload_dump["raw_ocr_text"] = pipeline_out.raw_ocr_text[:16000]
+            payload_dump["printed_total_eur"] = round(pipeline_out.printed_total_eur, 2)
+            payload_dump["parsed_items_total_eur"] = round(pipeline_out.parsed_items_total_eur, 2)
+            payload_dump["reconciled_total_eur"] = round(pipeline_out.reconciled_total_eur, 2)
+            payload_dump["checksum_diff_eur"] = round(pipeline_out.checksum_diff_eur, 2)
+            payload_dump["checksum_status"] = pipeline_out.checksum_status
+            payload_dump["ocr_engine"] = pipeline_out.ocr_engine
+            if pipeline_out.receipt_date:
+                payload_dump["receipt_date"] = pipeline_out.receipt_date
+            entry_id = inbox_repo.enqueue_scan(
+                "receipt",
+                label,
+                payload_dump,
+                user_id=uid,
+                cooking_total_eur=c_tot,
+                snacks_total_eur=s_tot,
+                other_food_total_eur=o_tot,
+                excluded_note=combined_note,
+            )
+            record_scan_diagnostic(
+                scan_type="receipt",
+                stage="ok",
+                engine=pipeline_out.ocr_engine,
+                status=pipeline_out.checksum_status,
+                duration_ms=int((time.monotonic() - scan_t0) * 1000),
+                frames=len(raw_images),
+                store=clean_store,
+                model="deterministic_ocr",
+                error="",
+            )
+        except HTTPException:
+            raise
+        except RuntimeError as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.warning("Deterministischer Bon-Scan fehlgeschlagen: %s", exc)
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Der Kassenbon konnte deterministisch nicht gelesen werden. Bitte Foto prüfen oder PDF-eBon nutzen.",
+            ) from exc
+        finally:
+            raw_images.clear()
+            gc.collect()
+            trim_process_heap()
+
+        _notify_user_state_changed(uid, "inbox")
+        created_row = next((r for r in inbox_repo.list_inbox(user_id=uid) if int(r["id"]) == int(entry_id)), None)
+        serialized_entry = serialize_inbox_row(created_row) if created_row else None
+        return {
+            "id": str(entry_id),
+            "detectedType": "receipt",
+            "detectedStore": clean_store,
+            "label": label,
+            "autoDetected": False,
+            "itemCount": len(result_items),
+            "engine": pipeline_out.ocr_engine,
+            **({"entry": serialized_entry} if serialized_entry is not None else {}),
+        }
+
     client = _make_llm_client(user)
 
     scan_t0 = time.monotonic()
@@ -2850,11 +2966,6 @@ async def api_run_scan(
             resolved_store = detected_store or hint_store
             if classification.reason:
                 auto_note = f"Auto-Erkennung: {classification.reason}"
-        elif scan_type == "receipt":
-            result = await run_in_threadpool(
-                lambda: client.scan_receipt(raw_images, hint_store=hint_store, allow_vision=allowVision)
-            )
-            resolved_store = str(getattr(result, "store", "") or hint_store or "").strip()[:40]
         elif scan_type == "product":
             if not allowVision:
                 raise LLMOverloadError(

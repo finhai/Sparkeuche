@@ -298,12 +298,21 @@ class ScannedFoodItem(BaseModel):
 class ReceiptScanResult(BaseModel):
     store: str = ""
     source_label: str = ""
+    receipt_date: str = ""
     is_payment_slip_only: bool = False
     items: list[ScannedFoodItem] = Field(default_factory=list)
     cooking_total_eur: float = 0.0
     snacks_total_eur: float = 0.0
     other_food_total_eur: float = 0.0
     excluded_note: str = ""
+    raw_ocr_text: str = ""
+    printed_total_eur: float = 0.0
+    parsed_items_total_eur: float = 0.0
+    reconciled_total_eur: float = 0.0
+    checksum_diff_eur: float = 0.0
+    checksum_status: str = "unknown"
+    ocr_engine: str = ""
+    rotation_applied: int = 0
 
     @model_validator(mode="before")
     @classmethod

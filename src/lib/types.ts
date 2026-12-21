@@ -274,6 +274,13 @@ export interface StagedScanEntry {
   excludedNote: string;
   previewDataUrl?: string;
   rawOcrText?: string;
+  receiptDate?: string;
+  printedTotalEur?: number;
+  parsedItemsTotalEur?: number;
+  reconciledTotalEur?: number;
+  checksumStatus?: 'matched' | 'mismatch' | 'unknown';
+  checksumDiffEur?: number;
+  ocrEngine?: string;
 }
 
 export interface WeeklyOffer {
