@@ -90,12 +90,6 @@ from services.bg_jobs import (
     submit_background_job,
 )
 from services.ical_export import render_ics_feed
-from services.invite_mailer import (
-    build_invite_email,
-    is_smtp_configured,
-    resolve_public_app_url,
-    send_invite_email_smtp,
-)
 from services.ingredient_icons import (
     detect_container_kind,
     detect_known_brands,
@@ -105,6 +99,12 @@ from services.ingredient_icons import (
     resolve_ingredient_icon_key,
     sanitize_product_name,
     save_photo_meta,
+)
+from services.invite_mailer import (
+    build_invite_email,
+    is_smtp_configured,
+    resolve_public_app_url,
+    send_invite_email_smtp,
 )
 from services.llm_queue import LLMOverloadError, get_available_ram_mb, get_llm_queue_status, get_total_ram_mb
 from services.local_llm import (
