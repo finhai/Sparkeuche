@@ -2018,8 +2018,8 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
               ? getPackagingLabel(detectContainerKind(`${offer.product} ${offer.unit}`, true))
               : '';
             return (
-              <li key={offer.id} className="px-4 py-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0 flex-1">
+              <li key={offer.id} className="px-4 py-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 sm:gap-3 min-w-0">
+                <div className="flex items-center gap-3 min-w-0 w-full sm:w-auto sm:flex-1">
                   {vis.showPhoto && (
                     <ProductGlyph
                       iconKey={iconKey}
@@ -2079,8 +2079,8 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
                     </p>
                   </div>
                 </div>
-                <div className="flex items-center gap-3 shrink-0">
-                  <div className="text-right tabular-nums">
+                <div className="flex flex-wrap sm:flex-nowrap items-center justify-between sm:justify-end gap-2 sm:gap-3 w-full sm:w-auto sm:shrink-0">
+                  <div className="text-left sm:text-right tabular-nums">
                     <div className="flex items-baseline justify-end gap-1.5">
                       {vis.showDiscount && discountPct > 0 && (
                         <span className="text-[11px] font-semibold text-[#6EC494]">−{discountPct} %</span>

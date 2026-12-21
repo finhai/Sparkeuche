@@ -2064,7 +2064,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   }
 
   const shouldEnhanceCapture =
-    scanMode === 'receipt' || (scanMode === 'auto' && contrastBoost && /edeka|netto/i.test(storeHint));
+    scanMode === 'auto' && contrastBoost && /edeka|netto/i.test(storeHint);
 
   async function handleCaptureLiveFrame() {
     if (cameraState !== 'active' || !videoRef.current) {
@@ -2264,7 +2264,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
         const maxDim = scanMode === 'receipt' ? RECEIPT_MAX_SIDE : 1600;
         const pair = await prepareShotPairFromFile(raw, rotation, {
           maxSide: maxDim,
-          enhanceReceipt: scanMode === 'receipt' && contrastBoost,
+          enhanceReceipt: false,
           receiptMode: scanMode === 'receipt',
           autoDetectReceipt: (w, h) =>
             scanMode === 'auto' &&
@@ -3091,11 +3091,13 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
         )}
 
         {tab === 'camera' && (
-          <section className="space-y-3" aria-label="Sicheres Scannen über Browser-OCR, PDF-eBon und Serien-Barcode">
+          <section className="space-y-3" aria-label="Scannen über Server-OCR, PDF-eBon und Serien-Barcode">
             <div className="space-y-0.5 min-w-0">
               <h1 className="font-serif text-2xl font-medium text-[#F5EFF3]">Scannen &amp; Bon erfassen</h1>
               <p className="text-xs text-[#A896A3]">
-                Läuft direkt auf deinem Gerät · lokal &amp; stabil.
+                {scanMode === 'receipt'
+                  ? 'Kassenbons über Server-OCR & PDF-eBon · ohne KI.'
+                  : 'Vorrat, Prospekt & Barcode lokal erfassen.'}
               </p>
             </div>
             <div className="grid grid-cols-4 gap-1.5" role="group" aria-label="Scan-Typ wählen">
@@ -3136,17 +3138,19 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   >
                     Zurück
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => void toggleShotContrast(selectedShot.id)}
-                    className={`min-h-[40px] px-2.5 rounded-lg bg-[#1D1620] border text-xs font-medium ${
-                      selectedShot.enhanced
-                        ? 'border-[#6EC494]/60 text-[#6EC494]'
-                        : 'border-[#F5EFF3]/18 text-[#F5EFF3]'
-                    }`}
-                  >
-                    {selectedShot.enhanced ? 'Kontrast: An' : 'Original'}
-                  </button>
+                  {scanMode !== 'receipt' && (
+                    <button
+                      type="button"
+                      onClick={() => void toggleShotContrast(selectedShot.id)}
+                      className={`min-h-[40px] px-2.5 rounded-lg bg-[#1D1620] border text-xs font-medium ${
+                        selectedShot.enhanced
+                          ? 'border-[#6EC494]/60 text-[#6EC494]'
+                          : 'border-[#F5EFF3]/18 text-[#F5EFF3]'
+                      }`}
+                    >
+                      {selectedShot.enhanced ? 'Kontrast: An' : 'Original'}
+                    </button>
+                  )}
                 </div>
               ) : cameraState === 'active' ? (
                 <div className="flex items-center gap-1.5 min-w-0">
@@ -3169,19 +3173,21 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                 </div>
               ) : (
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <button
-                    type="button"
-                    aria-pressed={contrastBoost}
-                    onClick={() => setContrastBoost((v) => !v)}
-                    className={`min-h-[38px] px-2 rounded-lg bg-[#1D1620] border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
-                      contrastBoost
-                        ? 'border-[#6EC494]/55 text-[#6EC494]'
-                        : 'border-[#F5EFF3]/18 text-[#CFC1CB]'
-                    }`}
-                  >
-                    <Receipt className="w-3.5 h-3.5 shrink-0" />
-                    Kontrast
-                  </button>
+                  {scanMode !== 'receipt' && (
+                    <button
+                      type="button"
+                      aria-pressed={contrastBoost}
+                      onClick={() => setContrastBoost((v) => !v)}
+                      className={`min-h-[38px] px-2 rounded-lg bg-[#1D1620] border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
+                        contrastBoost
+                          ? 'border-[#6EC494]/55 text-[#6EC494]'
+                          : 'border-[#F5EFF3]/18 text-[#CFC1CB]'
+                      }`}
+                    >
+                      <Receipt className="w-3.5 h-3.5 shrink-0" />
+                      Kontrast
+                    </button>
+                  )}
                   {rotation !== 0 && (
                     <span className="px-1.5 py-1 rounded-md bg-[#1D1620] border border-[#F5EFF3]/12 text-[11px] font-medium text-[#F5EFF3] tabular-nums">
                       {rotation}°
@@ -3191,20 +3197,22 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               )}
 
               <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  aria-pressed={autoRotate}
-                  onClick={() => setAutoRotate((v) => !v)}
-                  className={`min-h-[38px] px-2 rounded-lg bg-[#1D1620] border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
-                    autoRotate
-                      ? 'border-[#6EC494]/60 text-[#6EC494]'
-                      : 'border-[#F5EFF3]/18 text-[#A896A3]'
-                  }`}
-                  title="Schiefe oder quer liegende Kassenbons automatisch drehen"
-                >
-                  <RotateCw className="w-3.5 h-3.5 shrink-0" />
-                  <span>{autoRotate ? 'Auto-Drehen: An' : 'Auto-Drehen: Aus'}</span>
-                </button>
+                {scanMode !== 'receipt' && (
+                  <button
+                    type="button"
+                    aria-pressed={autoRotate}
+                    onClick={() => setAutoRotate((v) => !v)}
+                    className={`min-h-[38px] px-2 rounded-lg bg-[#1D1620] border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
+                      autoRotate
+                        ? 'border-[#6EC494]/60 text-[#6EC494]'
+                        : 'border-[#F5EFF3]/18 text-[#A896A3]'
+                    }`}
+                    title="Schiefe oder quer liegende Kassenbons automatisch drehen"
+                  >
+                    <RotateCw className="w-3.5 h-3.5 shrink-0" />
+                    <span>{autoRotate ? 'Auto-Drehen: An' : 'Auto-Drehen: Aus'}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setBarcodeOpen(true)}
@@ -11632,7 +11640,14 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               <button
                 key={key}
                 type="button"
-                onClick={() => setTab(key)}
+                onClick={() => {
+                  if (key === 'more' && tab === 'more') {
+                    setActiveMoreSection(null);
+                    setMobileMorePage('hub');
+                  } else {
+                    setTab(key);
+                  }
+                }}
                 aria-current={active ? 'page' : undefined}
                 className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
                   active ? 'text-[#DE6B9C]' : 'text-[#A896A3] hover:text-[#F5EFF3]'
