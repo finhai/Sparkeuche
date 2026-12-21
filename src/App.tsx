@@ -7,7 +7,7 @@ import {
   signOut,
   type User as FirebaseUser,
 } from 'firebase/auth';
-import { ArrowRightLeft, Link2, LogOut, Monitor, RefreshCw, Smartphone, WifiOff, X } from 'lucide-react';
+import { ArrowRightLeft, Link2, LogOut, Monitor, Redo2, RefreshCw, Smartphone, Undo2, WifiOff, X } from 'lucide-react';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
 import type { IntroSetupSavePayload } from './components/IntroSetupModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
@@ -119,6 +119,18 @@ import {
   suggestShelfLifeProfile,
   syncItemWithStock,
 } from './lib/stock';
+import {
+  EMPTY_INVENTORY_HISTORY,
+  INVENTORY_HISTORY_STORAGE_KEY,
+  jumpInventoryHistoryToFuture,
+  jumpInventoryHistoryToPast,
+  parseInventoryHistoryFromStorage,
+  pushInventoryHistory,
+  redoInventoryHistory,
+  serializeInventoryHistoryForStorage,
+  undoInventoryHistory,
+  type InventoryHistoryState,
+} from './lib/inventoryHistory';
 import {
   deleteLocalCatalogEntry,
   lookupLocalBarcode,
@@ -928,11 +940,71 @@ export default function App() {
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const [lastSyncedFrom, setLastSyncedFrom] = useState('');
   const [handoffNotice, setHandoffNotice] = useState('');
+  const [inventoryHistory, setInventoryHistory] = useState<InventoryHistoryState>(() => {
+    if (typeof window === 'undefined') return EMPTY_INVENTORY_HISTORY;
+    try {
+      return parseInventoryHistoryFromStorage(
+        window.localStorage.getItem(INVENTORY_HISTORY_STORAGE_KEY)
+      );
+    } catch {
+      return EMPTY_INVENTORY_HISTORY;
+    }
+  });
+  const inventoryHistoryRef = useRef<InventoryHistoryState>(inventoryHistory);
+  inventoryHistoryRef.current = inventoryHistory;
+  const [inventoryToast, setInventoryToast] = useState<{
+    id: number;
+    message: string;
+    tone: 'change' | 'undo' | 'redo';
+  } | null>(null);
+  const inventoryToastPausedRef = useRef(false);
+  const inventoryToastTimerRef = useRef<number | null>(null);
   const pendingPairCodeRef = useRef(persistedPairCode);
   const syncVersionRef = useRef(1);
   const applyingRemoteRef = useRef(false);
   const lastPushedJsonRef = useRef('');
   const lastHandledCommandNonceRef = useRef(0);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      writeLocalStorageWithQuotaRecovery(
+        INVENTORY_HISTORY_STORAGE_KEY,
+        serializeInventoryHistoryForStorage(inventoryHistory),
+        { storage: window.localStorage }
+      );
+    } catch {
+      // Ignore quota or storage restriction failures; in-memory undo/redo still works.
+    }
+  }, [inventoryHistory]);
+
+  const showInventoryToast = useCallback(
+    (message: string, tone: 'change' | 'undo' | 'redo' = 'change') => {
+      if (inventoryToastTimerRef.current !== null) {
+        window.clearTimeout(inventoryToastTimerRef.current);
+        inventoryToastTimerRef.current = null;
+      }
+      setInventoryToast({ id: Date.now(), message, tone });
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!inventoryToast || inventoryToastPausedRef.current) return;
+    if (inventoryToastTimerRef.current !== null) {
+      window.clearTimeout(inventoryToastTimerRef.current);
+    }
+    inventoryToastTimerRef.current = window.setTimeout(() => {
+      setInventoryToast(null);
+      inventoryToastTimerRef.current = null;
+    }, 7000);
+    return () => {
+      if (inventoryToastTimerRef.current !== null) {
+        window.clearTimeout(inventoryToastTimerRef.current);
+        inventoryToastTimerRef.current = null;
+      }
+    };
+  }, [inventoryToast]);
 
   const handleApiFailure = useCallback((err: unknown, fallback = 'Aktion fehlgeschlagen.') => {
     if (err instanceof ApiError && err.status === 401) {
@@ -1951,9 +2023,42 @@ export default function App() {
     ).catch(() => {});
   }
 
-  function handleUpdateInventoryItems(updater: (prev: InventoryItem[]) => InventoryItem[]) {
+  const applyRestoredInventorySnapshot = useCallback(
+    (nextInventory: InventoryItem[], prevInventory: InventoryItem[]) => {
+      stateRef.current = { ...stateRef.current, inventory: nextInventory };
+      setState((prev) => ({
+        ...prev,
+        inventory: nextInventory,
+        mealPlan: refreshMealPlanWithLiveData(prev.mealPlan, {
+          inventory: nextInventory,
+          offers: prev.offers,
+          preferences: prev.preferences,
+          todayIso,
+        }),
+      }));
+      syncInventoryDiffToServer(prevInventory, nextInventory);
+    },
+    [todayIso]
+  );
+
+  function handleUpdateInventoryItems(
+    updater: (prev: InventoryItem[]) => InventoryItem[],
+    historyLabel?: string
+  ) {
     const before = stateRef.current.inventory;
     const after = updater(before);
+    const { history: nextHistory, entry } = pushInventoryHistory(
+      inventoryHistoryRef.current,
+      before,
+      after,
+      { label: historyLabel }
+    );
+    if (entry) {
+      inventoryHistoryRef.current = nextHistory;
+      setInventoryHistory(nextHistory);
+      showInventoryToast(entry.label, 'change');
+    }
+    stateRef.current = { ...stateRef.current, inventory: after };
     setState((prev) => ({
       ...prev,
       inventory: after,
@@ -1966,6 +2071,106 @@ export default function App() {
     }));
     syncInventoryDiffToServer(before, after);
   }
+
+  const handleUndoInventory = useCallback(() => {
+    const res = undoInventoryHistory(inventoryHistoryRef.current);
+    if (!res) return;
+    const prevInventory = stateRef.current.inventory;
+    inventoryHistoryRef.current = res.history;
+    setInventoryHistory(res.history);
+    applyRestoredInventorySnapshot(res.nextItems, prevInventory);
+    showInventoryToast(`Rückgängig: ${res.entry.label}`, 'undo');
+  }, [applyRestoredInventorySnapshot, showInventoryToast]);
+
+  const handleRedoInventory = useCallback(() => {
+    const res = redoInventoryHistory(inventoryHistoryRef.current);
+    if (!res) return;
+    const prevInventory = stateRef.current.inventory;
+    inventoryHistoryRef.current = res.history;
+    setInventoryHistory(res.history);
+    applyRestoredInventorySnapshot(res.nextItems, prevInventory);
+    showInventoryToast(`Wiederholt: ${res.entry.label}`, 'redo');
+  }, [applyRestoredInventorySnapshot, showInventoryToast]);
+
+  const handleJumpInventoryPast = useCallback(
+    (pastIndex: number) => {
+      const stepsBack = inventoryHistoryRef.current.past.length - pastIndex;
+      const res = jumpInventoryHistoryToPast(inventoryHistoryRef.current, pastIndex);
+      if (!res) return;
+      const prevInventory = stateRef.current.inventory;
+      inventoryHistoryRef.current = res.history;
+      setInventoryHistory(res.history);
+      applyRestoredInventorySnapshot(res.nextItems, prevInventory);
+      showInventoryToast(
+        stepsBack > 1
+          ? `${stepsBack} Schritte zurück: ${res.entry.label}`
+          : `Rückgängig: ${res.entry.label}`,
+        'undo'
+      );
+    },
+    [applyRestoredInventorySnapshot, showInventoryToast]
+  );
+
+  const handleJumpInventoryFuture = useCallback(
+    (futureIndex: number) => {
+      const stepsForward = futureIndex + 1;
+      const res = jumpInventoryHistoryToFuture(inventoryHistoryRef.current, futureIndex);
+      if (!res) return;
+      const prevInventory = stateRef.current.inventory;
+      inventoryHistoryRef.current = res.history;
+      setInventoryHistory(res.history);
+      applyRestoredInventorySnapshot(res.nextItems, prevInventory);
+      showInventoryToast(
+        stepsForward > 1
+          ? `${stepsForward} Schritte wiederholt: ${res.entry.label}`
+          : `Wiederholt: ${res.entry.label}`,
+        'redo'
+      );
+    },
+    [applyRestoredInventorySnapshot, showInventoryToast]
+  );
+
+  const handleClearInventoryHistory = useCallback(() => {
+    inventoryHistoryRef.current = EMPTY_INVENTORY_HISTORY;
+    setInventoryHistory(EMPTY_INVENTORY_HISTORY);
+    try {
+      window.localStorage.removeItem(INVENTORY_HISTORY_STORAGE_KEY);
+    } catch {
+      // Ignore storage failures.
+    }
+    showInventoryToast('Vorrats-Verlauf geleert.', 'change');
+  }, [showInventoryToast]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key !== 'z' && key !== 'y') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const inPantryContext = activeTab === 'vorrat' || Boolean(inventoryToast);
+      if (!inPantryContext) return;
+      if (key === 'z' && !e.shiftKey) {
+        if (inventoryHistoryRef.current.past.length === 0) return;
+        e.preventDefault();
+        handleUndoInventory();
+      } else if ((key === 'z' && e.shiftKey) || key === 'y') {
+        if (inventoryHistoryRef.current.future.length === 0) return;
+        e.preventDefault();
+        handleRedoInventory();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeTab, inventoryToast, handleUndoInventory, handleRedoInventory]);
 
   function applyPendingShoppingActions(fromTabLeave = false) {
     const entries = Object.entries(pendingShopping).filter(([, act]) => act !== 'keep');
@@ -4307,6 +4512,12 @@ export default function App() {
         }
       }}
       onUpdateItems={handleUpdateInventoryItems}
+      inventoryHistory={inventoryHistory}
+      onUndoInventory={handleUndoInventory}
+      onRedoInventory={handleRedoInventory}
+      onJumpInventoryPast={handleJumpInventoryPast}
+      onJumpInventoryFuture={handleJumpInventoryFuture}
+      onClearInventoryHistory={handleClearInventoryHistory}
       onAddToShopping={(item) => {
         handleQuickAddShopping({
           item: item.name,
@@ -7111,6 +7322,12 @@ export default function App() {
             onStageStructuredScan={handleStageStructuredScan}
             onStageScan={handleStageScan}
             onUpdateInventoryItems={handleUpdateInventoryItems}
+            inventoryHistory={inventoryHistory}
+            onUndoInventory={handleUndoInventory}
+            onRedoInventory={handleRedoInventory}
+            onJumpInventoryPast={handleJumpInventoryPast}
+            onJumpInventoryFuture={handleJumpInventoryFuture}
+            onClearInventoryHistory={handleClearInventoryHistory}
             onToggleShopping={handleToggleShopping}
             onAddShoppingItem={(itemName, store, extra) => {
               handleQuickAddShopping({
@@ -7335,6 +7552,71 @@ export default function App() {
         >
           <ArrowRightLeft className="w-3.5 h-3.5 text-[#DE6B9C]" />
           <span>{handoffNotice}</span>
+        </div>
+      )}
+
+      {inventoryToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          onMouseEnter={() => {
+            inventoryToastPausedRef.current = true;
+            if (inventoryToastTimerRef.current !== null) {
+              window.clearTimeout(inventoryToastTimerRef.current);
+              inventoryToastTimerRef.current = null;
+            }
+          }}
+          onMouseLeave={() => {
+            inventoryToastPausedRef.current = false;
+            if (inventoryToastTimerRef.current !== null) {
+              window.clearTimeout(inventoryToastTimerRef.current);
+            }
+            inventoryToastTimerRef.current = window.setTimeout(() => {
+              setInventoryToast(null);
+              inventoryToastTimerRef.current = null;
+            }, 4500);
+          }}
+          className={`fixed ${
+            handoffNotice ? 'bottom-28 sm:bottom-16' : 'bottom-20 sm:bottom-5'
+          } left-3 right-3 sm:left-auto sm:right-5 sm:max-w-md z-50 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 rounded-xl border bg-[#1D1620] px-3.5 py-2.5 text-xs text-[#FAF5F8] shadow-2xl ${
+            inventoryToast.tone === 'undo'
+              ? 'border-[#DE6B9C]/55'
+              : inventoryToast.tone === 'redo'
+                ? 'border-[#6EC494]/55'
+                : 'border-[#C94B82]/45'
+          }`}
+        >
+          <span className="min-w-0 flex-1 truncate font-medium">{inventoryToast.message}</span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {inventoryHistory.past.length > 0 && (
+              <button
+                type="button"
+                onClick={handleUndoInventory}
+                className="h-7 px-2.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-[#F5EFF3] font-semibold inline-flex items-center gap-1 transition-colors"
+              >
+                <Undo2 className="w-3 h-3" />
+                <span>Rückgängig</span>
+              </button>
+            )}
+            {inventoryHistory.future.length > 0 && (
+              <button
+                type="button"
+                onClick={handleRedoInventory}
+                className="h-7 px-2.5 rounded-lg bg-[#241B28] border border-[#6EC494]/40 hover:border-[#6EC494] text-[#6EC494] font-semibold inline-flex items-center gap-1 transition-colors"
+              >
+                <Redo2 className="w-3 h-3" />
+                <span>Wiederholen</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setInventoryToast(null)}
+              aria-label="Meldung schließen"
+              className="w-7 h-7 rounded-lg hover:bg-[#241B28] inline-flex items-center justify-center text-[#A896A3] hover:text-[#F5EFF3]"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       )}
 

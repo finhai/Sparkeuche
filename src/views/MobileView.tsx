@@ -67,6 +67,7 @@ import {
   Sun,
   Tag,
   Trash2,
+  Undo2,
   Upload,
   Utensils,
   Wallet,
@@ -77,6 +78,7 @@ import {
 import type { BarcodeConfirmPayload } from '../components/BarcodeScannerModal';
 import { AppErrorBoundary } from '../components/AppErrorBoundary';
 import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
+import { InventoryHistoryControls } from '../components/InventoryHistoryControls';
 import { InventoryStockEditor } from '../components/InventoryStockEditor';
 import { MealSlotIconBadge } from '../components/MealSlotIcon';
 import { PWAInstallButton } from '../components/PWAInstallButton';
@@ -229,14 +231,16 @@ import {
 import {
   addSealedPacks,
   computeStockMetrics,
-  consumeOneUnit,
+  consumeOnePieceOrUnit,
   getEffectiveUrgencyStatus,
+  isDiscreteCountPack,
   isItemCriticalFood,
   isShelfStableNonCriticalItem,
   openSealedPack,
   suggestShelfLifeAfterOpen,
   suggestShelfLifeProfile,
 } from '../lib/stock';
+import type { InventoryHistoryState } from '../lib/inventoryHistory';
 import { extractSafeHttpUrl } from '../lib/tasteLearning';
 import type { WeekPlanChatContextInput } from '../lib/weekPlanChat';
 import type {
@@ -402,7 +406,13 @@ interface MobileViewProps {
   ) => Promise<ScanUploadResult>;
   onStageStructuredScan?: (entry: StagedScanEntry, taskLabel: string) => Promise<StagedScanEntry>;
   onStageScan: (entry: StagedScanEntry, taskLabel: string) => void;
-  onUpdateInventoryItems?: (updater: (prev: InventoryItem[]) => InventoryItem[]) => void;
+  onUpdateInventoryItems?: (updater: (prev: InventoryItem[]) => InventoryItem[], historyLabel?: string) => void;
+  inventoryHistory?: InventoryHistoryState;
+  onUndoInventory?: () => void;
+  onRedoInventory?: () => void;
+  onJumpInventoryPast?: (pastIndex: number) => void;
+  onJumpInventoryFuture?: (futureIndex: number) => void;
+  onClearInventoryHistory?: () => void;
   onToggleShopping: (id: string) => void;
   onAddShoppingItem?: (
     itemName: string,
@@ -961,6 +971,12 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   onStageStructuredScan,
   onStageScan,
   onUpdateInventoryItems,
+  inventoryHistory,
+  onUndoInventory,
+  onRedoInventory,
+  onJumpInventoryPast,
+  onJumpInventoryFuture,
+  onClearInventoryHistory,
   onToggleShopping,
   onAddShoppingItem,
   onRemoveShoppingItem,
@@ -2850,14 +2866,24 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
 
   function handleConsumeOneMobile(item: InventoryItem) {
     if (!onUpdateInventoryItems) return;
+    const discrete = isDiscreteCountPack(item);
+    const previewNext = consumeOnePieceOrUnit(item, todayIso);
     onUpdateInventoryItems((prev) =>
       prev.flatMap((it) => {
         if (it.id !== item.id) return [it];
-        const next = consumeOneUnit(it, todayIso);
+        const next = consumeOnePieceOrUnit(it, todayIso);
         return next ? [next] : [];
       })
     );
-    setInvFeedback(`${item.name}: 1 Einheit verbraucht.`);
+    if (discrete) {
+      setInvFeedback(
+        previewNext
+          ? `${item.name}: −1 entnommen (${computeStockMetrics(previewNext).compactLabel}).`
+          : `${item.name} vollständig aufgebraucht.`
+      );
+    } else {
+      setInvFeedback(`${item.name}: 1 Einheit verbraucht.`);
+    }
   }
 
   const effectiveBarcodeLookup = useCallback(
@@ -3905,6 +3931,18 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       <ScanBarcode className="w-3.5 h-3.5 text-[#DE6B9C]" />
                       <span>Barcode</span>
                     </button>
+                    {inventoryHistory && onUndoInventory && onRedoInventory && (
+                      <InventoryHistoryControls
+                        history={inventoryHistory}
+                        onUndo={onUndoInventory}
+                        onRedo={onRedoInventory}
+                        onJumpToPast={onJumpInventoryPast}
+                        onJumpToFuture={onJumpInventoryFuture}
+                        onClearHistory={onClearInventoryHistory}
+                        compact
+                        align="left"
+                      />
+                    )}
                     <button
                       type="button"
                       aria-expanded={showMobileInvOptions}
@@ -4514,15 +4552,30 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     role="status"
                     className="rounded-lg bg-[#6EC494]/12 border border-[#6EC494]/35 px-3 py-2 text-xs text-[#6EC494] flex items-center justify-between gap-2"
                   >
-                    <span>{invFeedback}</span>
-                    <button
-                      type="button"
-                      onClick={() => setInvFeedback('')}
-                      aria-label="Hinweis schließen"
-                      className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
+                    <span className="min-w-0 flex-1">{invFeedback}</span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {inventoryHistory && onUndoInventory && inventoryHistory.past.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onUndoInventory();
+                            setInvFeedback('');
+                          }}
+                          className="min-h-[34px] px-2.5 rounded-md bg-[#6D214F]/65 border border-[#C94B82]/45 text-[#F5EFF3] font-medium inline-flex items-center gap-1"
+                        >
+                          <Undo2 className="w-3 h-3" />
+                          <span>Rückgängig</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setInvFeedback('')}
+                        aria-label="Hinweis schließen"
+                        className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 )}
 

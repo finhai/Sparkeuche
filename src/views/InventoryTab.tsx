@@ -18,9 +18,11 @@ import {
   Search,
   ShoppingCart,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
 import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
+import { InventoryHistoryControls } from '../components/InventoryHistoryControls';
 import { InventoryStockEditor } from '../components/InventoryStockEditor';
 
 const ProductCatalogModal = lazy(() =>
@@ -68,14 +70,16 @@ import {
 import {
   addSealedPacks,
   computeStockMetrics,
-  consumeOneUnit,
+  consumeOnePieceOrUnit,
   getEffectiveUrgencyStatus,
+  isDiscreteCountPack,
   isShelfStableNonCriticalItem,
   parsePackSpec,
   suggestShelfLifeAfterOpen,
   suggestShelfLifeProfile,
   syncItemWithStock,
 } from '../lib/stock';
+import type { InventoryHistoryState } from '../lib/inventoryHistory';
 import {
   deleteLocalCatalogEntry,
   findLocalCatalogMatch,
@@ -124,7 +128,13 @@ interface InventoryTabProps {
   serverMode?: boolean;
   onChangeDisplay?: (next: DisplayPreferences) => void;
   onChangeView: (view: InventoryViewStyle) => void;
-  onUpdateItems: (updater: (prev: InventoryItem[]) => InventoryItem[]) => void;
+  onUpdateItems: (updater: (prev: InventoryItem[]) => InventoryItem[], historyLabel?: string) => void;
+  inventoryHistory?: InventoryHistoryState;
+  onUndoInventory?: () => void;
+  onRedoInventory?: () => void;
+  onJumpInventoryPast?: (pastIndex: number) => void;
+  onJumpInventoryFuture?: (futureIndex: number) => void;
+  onClearInventoryHistory?: () => void;
   onAddToShopping?: (item: InventoryItem) => void;
   onAddStapleToShopping?: (item: string, store: string, category: InventoryCategory) => void;
   onUpdateStapleRules?: (next: StapleRule[]) => void;
@@ -202,6 +212,12 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
   onChangeDisplay,
   onChangeView,
   onUpdateItems,
+  inventoryHistory,
+  onUndoInventory,
+  onRedoInventory,
+  onJumpInventoryPast,
+  onJumpInventoryFuture,
+  onClearInventoryHistory,
   onAddToShopping,
   onAddStapleToShopping,
   onUpdateStapleRules,
@@ -1016,6 +1032,17 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {inventoryHistory && onUndoInventory && onRedoInventory && (
+            <InventoryHistoryControls
+              history={inventoryHistory}
+              onUndo={onUndoInventory}
+              onRedo={onRedoInventory}
+              onJumpToPast={onJumpInventoryPast}
+              onJumpToFuture={onJumpInventoryFuture}
+              onClearHistory={onClearInventoryHistory}
+              align="right"
+            />
+          )}
           <button
             type="button"
             onClick={() => setCatalogModalOpen(true)}
@@ -1091,14 +1118,29 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
       {quickFeedback && (
         <div role="status" className="flex items-center justify-between gap-2 text-xs text-[#6EC494]">
           <span>{quickFeedback}</span>
-          <button
-            type="button"
-            onClick={() => setQuickFeedback('')}
-            className="text-[#A896A3] hover:text-[#F5EFF3]"
-            aria-label="Hinweis schließen"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {inventoryHistory && onUndoInventory && inventoryHistory.past.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onUndoInventory();
+                  setQuickFeedback('');
+                }}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#6D214F]/45 hover:bg-[#6D214F] border border-[#C94B82]/45 text-[#F5EFF3] font-medium"
+              >
+                <Undo2 className="w-3 h-3" />
+                <span>Rückgängig</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setQuickFeedback('')}
+              className="text-[#A896A3] hover:text-[#F5EFF3]"
+              aria-label="Hinweis schließen"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -3039,9 +3081,30 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
                     )}
                     <button
                       type="button"
-                      onClick={() => replaceItem(item.id, consumeOneUnit(item, todayIso))}
-                      aria-label={`Eine Einheit von ${item.name} verbrauchen`}
-                      title={m.hasOpened ? 'Geöffnete Einheit aufbrauchen (FIFO)' : '1 Packung verbrauchen'}
+                      onClick={() => {
+                        const discrete = isDiscreteCountPack(m.stock);
+                        const next = consumeOnePieceOrUnit(item, todayIso);
+                        replaceItem(item.id, next);
+                        if (discrete) {
+                          setQuickFeedback(
+                            next
+                              ? `${item.name}: −1 entnommen (${computeStockMetrics(next).compactLabel}).`
+                              : `${item.name} vollständig aufgebraucht.`
+                          );
+                        }
+                      }}
+                      aria-label={
+                        isDiscreteCountPack(m.stock)
+                          ? `1 Stück von ${item.name} entnehmen`
+                          : `Eine Einheit von ${item.name} verbrauchen`
+                      }
+                      title={
+                        isDiscreteCountPack(m.stock)
+                          ? '1 Stück entnehmen (Packung bleibt erhalten)'
+                          : m.hasOpened
+                            ? 'Geöffnete Einheit aufbrauchen (FIFO)'
+                            : '1 Packung verbrauchen'
+                      }
                       className="w-8 h-8 rounded-lg hover:bg-[#241B28] inline-flex items-center justify-center text-[#CFC1CB] hover:text-[#F5EFF3] transition-colors cursor-pointer"
                     >
                       <Minus className="w-3.5 h-3.5" />

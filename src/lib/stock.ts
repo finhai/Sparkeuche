@@ -1277,6 +1277,23 @@ export function consumeOneUnit(item: InventoryItem, refIso: string): InventoryIt
   return null;
 }
 
+/**
+ * Einzelabzug für die Schnell-Taste „−“:
+ * Bei Stück-Packungen (z. B. 10 Stk. Eier, 12 Scheiben Käse, 20 Tabs) wird
+ * genau 1 Stück/Scheibe/Tab entnommen statt die ganze Packung zu löschen.
+ */
+export function consumeOnePieceOrUnit(item: InventoryItem, refIso: string): InventoryItem | null {
+  const st = getEffectiveStock(item);
+  if (isDiscreteCountPack(st) && st.packUnit) {
+    return openPackAndDeduct(item, refIso, {
+      consumeAmount: 1,
+      consumeUnit: st.packUnit,
+      shelfLifeAfterOpenDays: st.shelfLifeAfterOpenDays,
+    });
+  }
+  return consumeOneUnit(item, refIso);
+}
+
 export interface DeductResult {
   item: InventoryItem | null;
   openedNewPacks: number;
