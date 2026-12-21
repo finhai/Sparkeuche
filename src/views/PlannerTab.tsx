@@ -74,6 +74,7 @@ import {
 } from '../lib/plannerLogic';
 import { QUICK_SNACK_PRESETS, RECIPE_CATALOG, type QuickSnackPreset } from '../lib/seedData';
 import {
+  auditMealPlanVariety,
   canonicalBuyKey,
   countPlannedItemsPendingForShopping,
   evaluatePlanStapleAdvisories,
@@ -1683,9 +1684,35 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                     .replace(/^\d+-Tage-Plan(?:\s*\([^)]+\))?\s*/i, '')
                     .replace(/^\(([^)]+)\)\s*/, '$1 ')
                     .trim();
-                  return compactSum ? (
-                    <p className="text-xs text-[#A896A3] mt-0.5">{compactSum}</p>
-                  ) : null;
+                  const varietyAudit = displayMealPlan.days.length > 0 ? auditMealPlanVariety(displayMealPlan) : null;
+                  return (
+                    <>
+                      {compactSum && <p className="text-xs text-[#A896A3] mt-0.5">{compactSum}</p>}
+                      {varietyAudit && varietyAudit.totalMainSlots >= 2 && (
+                        <p
+                          className={`text-xs mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 ${
+                            varietyAudit.warnings.length > 0 ? 'text-[#E4B45C]' : 'text-[#6EC494]'
+                          }`}
+                          title={[
+                            varietyAudit.cuisineLabels.length > 0
+                              ? `Küchen: ${varietyAudit.cuisineLabels.join(', ')}`
+                              : '',
+                            varietyAudit.formatLabels.length > 0
+                              ? `Gerichtsarten: ${varietyAudit.formatLabels.join(', ')}`
+                              : '',
+                            ...varietyAudit.warnings,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        >
+                          <span>Abwechslung: {varietyAudit.summary}</span>
+                          {varietyAudit.warnings.length > 0 && (
+                            <span className="text-[#E4B45C]/90">· {varietyAudit.warnings[0]}</span>
+                          )}
+                        </p>
+                      )}
+                    </>
+                  );
                 })()}
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">

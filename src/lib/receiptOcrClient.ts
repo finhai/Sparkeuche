@@ -87,9 +87,42 @@ export async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, mes
   }
 }
 
+function normalizeOverlapLine(line: string): string {
+  return line
+    .toLowerCase()
+    .replace(/€/g, '')
+    .replace(/(\d)[.,](\d{2})\b/g, '$1.$2')
+    .replace(/\s+[ab84]\s*$/i, '')
+    .replace(/[^a-z0-9äöüß.]/g, '')
+    .trim();
+}
+
+function overlapLinesMatch(a: string, b: string): boolean {
+  const na = normalizeOverlapLine(a);
+  const nb = normalizeOverlapLine(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  if (na.length < 5 || nb.length < 5) return false;
+  const shorter = na.length <= nb.length ? na : nb;
+  const longer = na.length <= nb.length ? nb : na;
+  if (longer.includes(shorter) && shorter.length / longer.length >= 0.78) {
+    return true;
+  }
+  // Lightweight positional character similarity for minor OCR noise (e.g. 1/l, 0/O, tax digit)
+  const maxLen = Math.max(na.length, nb.length);
+  if (Math.abs(na.length - nb.length) > Math.max(2, Math.floor(maxLen * 0.18))) return false;
+  let matches = 0;
+  const minLen = Math.min(na.length, nb.length);
+  for (let i = 0; i < minLen; i += 1) {
+    if (na[i] === nb[i]) matches += 1;
+  }
+  return matches / maxLen >= 0.8;
+}
+
 /**
- * Merges raw OCR lines from overlapping multi-photo receipt strips
- * while avoiding duplicate adjacent lines from top/bottom overlap zones.
+ * Merges raw OCR lines from overlapping multi-photo receipt strips into one receipt,
+ * aligning the bottom overlap of section N with the top overlap of section N+1
+ * even when Tesseract introduces minor noise differences.
  */
 export function mergeMultiPhotoOcrTexts(pages: string[]): string {
   if (pages.length <= 1) return pages[0] || '';
@@ -99,18 +132,51 @@ export function mergeMultiPhotoOcrTexts(pages: string[]): string {
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
+    if (lines.length === 0) continue;
     if (merged.length === 0) {
       merged.push(...lines);
       continue;
     }
-    const tail = new Set(merged.slice(-6).map((l) => l.toLowerCase()));
-    for (const line of lines) {
-      if (tail.has(line.toLowerCase())) {
-        tail.delete(line.toLowerCase());
-        continue;
+
+    const tailWindowSize = Math.min(12, merged.length);
+    const headWindowSize = Math.min(12, lines.length);
+    const maxOverlap = Math.min(tailWindowSize, headWindowSize);
+
+    let bestOverlap = 0;
+    for (let len = maxOverlap; len >= 2; len -= 1) {
+      let matchedCount = 0;
+      for (let k = 0; k < len; k += 1) {
+        if (overlapLinesMatch(merged[merged.length - len + k], lines[k])) {
+          matchedCount += 1;
+        }
       }
-      merged.push(line);
+      if (matchedCount >= Math.max(2, Math.ceil(len * 0.75))) {
+        bestOverlap = len;
+        break;
+      }
     }
+
+    if (bestOverlap > 0) {
+      merged.push(...lines.slice(bestOverlap));
+      continue;
+    }
+
+    // Fallback: skip individual overlapping header lines matching recent tail lines
+    const tail = merged.slice(-8);
+    const consumedTailIdx = new Set<number>();
+    let startIdx = 0;
+    for (let i = 0; i < Math.min(6, lines.length); i += 1) {
+      const matchPos = tail.findIndex(
+        (tLine, tIdx) => !consumedTailIdx.has(tIdx) && overlapLinesMatch(tLine, lines[i])
+      );
+      if (matchPos >= 0) {
+        consumedTailIdx.add(matchPos);
+        startIdx = i + 1;
+      } else if (startIdx > 0) {
+        break;
+      }
+    }
+    merged.push(...lines.slice(startIdx));
   }
   return merged.join('\n');
 }

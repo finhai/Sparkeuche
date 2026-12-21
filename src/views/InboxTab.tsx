@@ -21,6 +21,14 @@ import {
   formatEngineLabel,
   parseSimpleReceiptTextLines,
 } from '../lib/receiptReviewHelpers';
+import {
+  MAX_GUIDED_RECEIPT_SECTIONS,
+  assessReceiptBatch,
+  getNextReceiptSectionGuidance,
+  getReceiptSectionLabel,
+} from '../lib/receiptCaptureGuide';
+import { recognizeReceiptSmart } from '../lib/receiptOcrClient';
+import { buildStagedEntryFromParsedReceipt } from '../lib/receiptParser';
 import type {
   BarcodeLookupResult,
   DisplayPreferences,
@@ -68,8 +76,18 @@ interface InboxTabProps {
 interface PendingPhotoDraft {
   files: File[];
   previewUrls: string[];
+  dims: Array<{ width: number; height: number }>;
   rotation: QuarterTurn;
   storeHint: string;
+}
+
+function readImageDimensions(url: string): Promise<{ width: number; height: number }> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve({ width: img.naturalWidth || 0, height: img.naturalHeight || 0 });
+    img.onerror = () => resolve({ width: 0, height: 0 });
+    img.src = url;
+  });
 }
 
 export const InboxTab: React.FC<InboxTabProps> = memo(({
@@ -140,43 +158,134 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
     }
   };
 
-  const handlePickPhotos = (fileList: FileList | null) => {
+  const appendPhotoRef = useRef(false);
+
+  const pendingAssessment = useMemo(() => {
+    if (!pendingPhoto) return null;
+    return assessReceiptBatch(pendingPhoto.dims);
+  }, [pendingPhoto]);
+
+  const handlePickPhotos = async (fileList: FileList | null, append = false) => {
     if (!fileList || fileList.length === 0) return;
-    const files = Array.from(fileList).slice(0, 5);
-    clearPendingPhoto();
-    const previewUrls = files.map((f) => URL.createObjectURL(f));
-    setPendingPhoto({ files, previewUrls, rotation: 0, storeHint: '' });
-    setFeedback(null);
+    const incoming = Array.from(fileList);
+    if (!append || !pendingPhoto) {
+      const files = incoming.slice(0, MAX_GUIDED_RECEIPT_SECTIONS);
+      clearPendingPhoto();
+      const previewUrls = files.map((f) => URL.createObjectURL(f));
+      const dims = await Promise.all(previewUrls.map((url) => readImageDimensions(url)));
+      setPendingPhoto({ files, previewUrls, dims, rotation: 0, storeHint: '' });
+      setFeedback(null);
+      return;
+    }
+
+    const remaining = Math.max(0, MAX_GUIDED_RECEIPT_SECTIONS - pendingPhoto.files.length);
+    if (remaining === 0) {
+      setFeedback({
+        kind: 'error',
+        text: `Maximal ${MAX_GUIDED_RECEIPT_SECTIONS} Abschnitte für einen Bon möglich.`,
+      });
+      return;
+    }
+    const extraFiles = incoming.slice(0, remaining);
+    const extraUrls = extraFiles.map((f) => URL.createObjectURL(f));
+    const extraDims = await Promise.all(extraUrls.map((url) => readImageDimensions(url)));
+    setPendingPhoto((prev) =>
+      prev
+        ? {
+            ...prev,
+            files: [...prev.files, ...extraFiles],
+            previewUrls: [...prev.previewUrls, ...extraUrls],
+            dims: [...prev.dims, ...extraDims],
+          }
+        : null
+    );
+    setFeedback({
+      kind: 'ok',
+      text: `${extraFiles.length} weiterer Bon-Abschnitt ergänzt — alle Teile werden gemeinsam als 1 Bon ausgelesen.`,
+    });
+  };
+
+  const removePendingPhotoAt = (idx: number) => {
+    setPendingPhoto((prev) => {
+      if (!prev) return null;
+      const url = prev.previewUrls[idx];
+      if (url) URL.revokeObjectURL(url);
+      const nextFiles = prev.files.filter((_, i) => i !== idx);
+      if (nextFiles.length === 0) return null;
+      return {
+        ...prev,
+        files: nextFiles,
+        previewUrls: prev.previewUrls.filter((_, i) => i !== idx),
+        dims: prev.dims.filter((_, i) => i !== idx),
+      };
+    });
   };
 
   const handleSubmitPendingPhoto = async () => {
     if (!pendingPhoto) return;
-    if (!serverMode || !onUploadScanFiles) {
-      setFeedback({
-        kind: 'error',
-        text: 'Die deterministische Server-OCR läuft auf deinem SparKüche-Server. Im lokalen Browser-Modus nutze bitte „eBon-Text einfügen“.',
-      });
+    const sectionCount = pendingPhoto.files.length;
+    setFeedback(null);
+    if (serverMode && onUploadScanFiles) {
+      setBusyMessage(
+        sectionCount > 1
+          ? `Alle ${sectionCount} Abschnitte werden als ein Bon ausgelesen …`
+          : 'Bon wird per deterministischer Server-OCR ausgelesen (ohne KI) …'
+      );
+      try {
+        const res = await onUploadScanFiles(
+          'receipt',
+          pendingPhoto.files,
+          pendingPhoto.storeHint.trim(),
+          pendingPhoto.rotation,
+          false
+        );
+        clearPendingPhoto();
+        setFeedback({
+          kind: 'ok',
+          text: `${res.label || 'Kassenbon'} ausgelesen (${res.itemCount ?? 0} Artikel · ${formatEngineLabel(res.engine)}).`,
+        });
+      } catch (err) {
+        setFeedback({
+          kind: 'error',
+          text: err instanceof Error ? err.message : 'Kassenbon konnte nicht gelesen werden.',
+        });
+      } finally {
+        setBusyMessage('');
+      }
       return;
     }
-    setBusyMessage('Bon wird per deterministischer Server-OCR ausgelesen (ohne KI) …');
-    setFeedback(null);
+
+    // Local browser OCR fallback for multi-photo receipt scanning (merges all sections as one receipt)
+    setBusyMessage(
+      sectionCount > 1
+        ? `Lese ${sectionCount} Abschnitte lokal als einen Bon aus …`
+        : 'Lese Bon lokal im Browser aus …'
+    );
     try {
-      const res = await onUploadScanFiles(
-        'receipt',
-        pendingPhoto.files,
-        pendingPhoto.storeHint.trim(),
-        pendingPhoto.rotation,
-        false
+      const smartOut = await recognizeReceiptSmart(pendingPhoto.files, {
+        hintStore: pendingPhoto.storeHint.trim(),
+        rotation: pendingPhoto.rotation,
+        onProgress: (p) => setBusyMessage(p.message),
+      });
+      const staged = buildStagedEntryFromParsedReceipt(
+        smartOut.parsed,
+        new Date().toISOString().slice(0, 10),
+        smartOut.previewDataUrl
       );
+      if (sectionCount > 1) {
+        staged.sourceLabel = `${staged.sourceLabel} (${sectionCount} Teile)`;
+      }
+      onStageScan?.(staged, sectionCount > 1 ? `Kassenbon (${sectionCount} Teile)` : 'Kassenbon');
       clearPendingPhoto();
+      setReviewState({ entryId: staged.id, focusIndex: null });
       setFeedback({
         kind: 'ok',
-        text: `${res.label || 'Kassenbon'} ausgelesen (${res.itemCount ?? 0} Artikel · ${formatEngineLabel(res.engine)}).`,
+        text: `${staged.items.length} Artikel aus ${sectionCount === 1 ? '1 Foto' : `${sectionCount} zusammengeführten Abschnitten`} erkannt.`,
       });
     } catch (err) {
       setFeedback({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'Kassenbon konnte nicht gelesen werden.',
+        text: err instanceof Error ? err.message : 'Lokale Texterkennung fehlgeschlagen. Alternativ eBon-Text einfügen.',
       });
     } finally {
       setBusyMessage('');
@@ -288,7 +397,9 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
         multiple
         className="hidden"
         onChange={(ev) => {
-          handlePickPhotos(ev.target.files);
+          const shouldAppend = appendPhotoRef.current;
+          appendPhotoRef.current = false;
+          void handlePickPhotos(ev.target.files, shouldAppend);
           ev.target.value = '';
         }}
       />
@@ -318,7 +429,7 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
             <ImagePlus className="h-5 w-5" />
             <span className="font-semibold">Bon-Foto scannen</span>
           </div>
-          <span className="text-xs text-white/65">Server-OCR ohne KI · bis 5 Abschnitte</span>
+          <span className="text-xs text-white/65">1–5 überlappende Fotos als 1 Bon</span>
         </button>
 
         <div className="flex flex-col gap-2">
@@ -348,8 +459,9 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
         <div className="rounded-2xl border border-rose-400/30 bg-[#1e141d] p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="text-sm font-semibold text-white">
-              Vorschau vor dem Auslesen ({pendingPhoto.files.length}{' '}
-              {pendingPhoto.files.length === 1 ? 'Foto' : 'Fotos'})
+              {pendingPhoto.files.length > 1
+                ? `${pendingPhoto.files.length} Abschnitte als 1 Kassenbon`
+                : 'Vorschau vor dem Auslesen (1 Foto)'}
             </div>
             <button
               type="button"
@@ -360,20 +472,75 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
               <X className="h-4 w-4" />
             </button>
           </div>
+
+          {pendingAssessment?.anyTooLong && (
+            <div className="rounded-xl border border-[#E4B45C]/40 bg-[#E4B45C]/10 px-3.5 py-2.5 text-xs text-[#F4D89B] flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="font-semibold">
+                  Langer Bon erkannt ({pendingAssessment.maxAspectRatio.toFixed(1)}:1) — besser in{' '}
+                  {pendingAssessment.recommendedSections} überlappende Fotos teilen
+                </p>
+                <p className="text-[#E9D8B8]">
+                  {getNextReceiptSectionGuidance(
+                    pendingPhoto.files.length,
+                    pendingAssessment.recommendedSections
+                  ).instruction}
+                </p>
+              </div>
+              {pendingPhoto.files.length < MAX_GUIDED_RECEIPT_SECTIONS && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    appendPhotoRef.current = true;
+                    photoInputRef.current?.click();
+                  }}
+                  className="rounded-lg bg-[#E4B45C]/20 border border-[#E4B45C]/55 hover:bg-[#E4B45C]/30 px-3 py-1.5 font-semibold text-[#FAF0D7] shrink-0"
+                >
+                  + Teilfoto ergänzen
+                </button>
+              )}
+            </div>
+          )}
+
           <div className="flex gap-3 overflow-x-auto pb-1">
             {pendingPhoto.previewUrls.map((url, idx) => (
-              <div
-                key={url}
-                className="flex h-36 w-28 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-black/50 p-1"
-              >
-                <img
-                  src={url}
-                  alt={`Bon-Abschnitt ${idx + 1}`}
-                  className="max-h-full max-w-full object-contain transition-transform duration-150"
-                  style={{ transform: `rotate(${pendingPhoto.rotation}deg)` }}
-                />
+              <div key={url} className="relative shrink-0 space-y-1">
+                <div className="flex h-36 w-28 items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-black/50 p-1">
+                  <img
+                    src={url}
+                    alt={getReceiptSectionLabel(idx, pendingPhoto.previewUrls.length)}
+                    className="max-h-full max-w-full object-contain transition-transform duration-150"
+                    style={{ transform: `rotate(${pendingPhoto.rotation}deg)` }}
+                  />
+                </div>
+                <p className="text-center text-[10px] font-medium text-white/70">
+                  {getReceiptSectionLabel(idx, pendingPhoto.previewUrls.length)}
+                </p>
+                {pendingPhoto.files.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => removePendingPhotoAt(idx)}
+                    aria-label={`Abschnitt ${idx + 1} entfernen`}
+                    className="absolute -top-1.5 -right-1.5 h-6 w-6 rounded-full border border-white/20 bg-[#161119] inline-flex items-center justify-center text-white/80 hover:text-white"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
               </div>
             ))}
+            {pendingPhoto.files.length < MAX_GUIDED_RECEIPT_SECTIONS && (
+              <button
+                type="button"
+                onClick={() => {
+                  appendPhotoRef.current = true;
+                  photoInputRef.current?.click();
+                }}
+                className="flex h-36 w-24 shrink-0 flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-white/20 bg-white/[0.03] px-2 text-center text-[11px] font-medium text-white/70 hover:border-rose-400/50 hover:text-white transition"
+              >
+                <ImagePlus className="h-4 w-4 text-rose-300" />
+                <span>Weiterer Abschnitt</span>
+              </button>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -403,7 +570,9 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
               disabled={Boolean(busyMessage)}
               className="rounded-xl bg-[#b44c77] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#c55986] disabled:opacity-50"
             >
-              Jetzt auslesen
+              {pendingPhoto.files.length > 1
+                ? `Alle ${pendingPhoto.files.length} Teile als 1 Bon auslesen`
+                : 'Jetzt auslesen'}
             </button>
           </div>
         </div>

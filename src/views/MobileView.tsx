@@ -206,6 +206,13 @@ import {
   recognizeReceiptSmart,
 } from '../lib/receiptOcrClient';
 import {
+  MAX_GUIDED_RECEIPT_SECTIONS,
+  assessReceiptBatch,
+  assessReceiptLength,
+  getNextReceiptSectionGuidance,
+  getReceiptSectionLabel,
+} from '../lib/receiptCaptureGuide';
+import {
   buildStagedProductScanEntry,
   parsePantryQuickListText,
   recognizeProductFromPhoto,
@@ -1186,6 +1193,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   const [videoDimsLabel, setVideoDimsLabel] = useState('');
 
   const [queue, setQueue] = useState<QueuedShot[]>([]);
+  const [multiSectionMode, setMultiSectionMode] = useState(false);
   const [selectedShotId, setSelectedShotId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'info' | 'err'; text: string } | null>(null);
@@ -2127,7 +2135,28 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       };
       setQueue((prev) => [...prev, shot]);
       setSelectedShotId(null);
-      if (pair.blurry) {
+      const lengthCheck = assessReceiptLength({
+        width: shot.width,
+        height: shot.height,
+        clippedTop: liveDetection?.clippedEdges.top,
+        clippedBottom: liveDetection?.clippedEdges.bottom,
+        boxWidth: liveDetection?.box?.w,
+        boxHeight: liveDetection?.box?.h,
+      });
+      if (isReceiptShot && (lengthCheck.isTooLong || multiSectionMode)) {
+        if (lengthCheck.isTooLong && !multiSectionMode) {
+          setMultiSectionMode(true);
+        }
+        const nextCount = queueRef.current.length + 1;
+        const guidance = getNextReceiptSectionGuidance(nextCount, Math.max(2, lengthCheck.suggestedSections));
+        setFeedback({
+          tone: 'info',
+          text:
+            nextCount === 1
+              ? `${lengthCheck.headline}. ${guidance.instruction}`
+              : `Teil ${nextCount} gespeichert. ${guidance.instruction}`,
+        });
+      } else if (pair.blurry) {
         setFeedback({
           tone: 'info',
           text: 'Foto wirkt leicht weich — für schärfere Bon-Ziffern ggf. näher auslösen oder Systemkamera (HD) wählen.',
@@ -2306,7 +2335,18 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       if (cameraState !== 'active' && added.length > 0) {
         setSelectedShotId(added[added.length - 1].id);
       }
-      if (foundBluePaper) {
+      const batchCheck = assessReceiptBatch(added.map((a) => ({ width: a.width, height: a.height })));
+      if (scanMode === 'receipt' && batchCheck.anyTooLong) {
+        setMultiSectionMode(true);
+        const guide = getNextReceiptSectionGuidance(
+          queueRef.current.length + added.length,
+          batchCheck.recommendedSections
+        );
+        setFeedback({
+          tone: 'info',
+          text: `Langer Bon erkannt (${batchCheck.maxAspectRatio.toFixed(1)}:1). ${guide.instruction}`,
+        });
+      } else if (foundBluePaper) {
         setFeedback({
           tone: 'ok',
           text: 'Blaues Öko-Thermopapier (Edeka/Netto) erkannt — Kontrast für bessere Lesbarkeit verstärkt.',
@@ -2568,28 +2608,65 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       // Rein deterministischer, LLM-freier Bon-Scanner:
       // Kein Browser-Tesseract.js, keine harte Schwarz-Weiß-Binarisierung, kein Vision-LLM!
       if (!onUploadScanFiles) {
-        setOcrProgressText('');
-        const emptyDraft: StagedScanEntry = {
-          id: `local-${Date.now()}`,
-          scanType: 'receipt',
-          sourceLabel: effectiveStoreHint || guessed.detectedStore || 'Unbekannter Markt',
-          createdAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
-          items: [],
-          offers: [],
-          cookingTotalEur: 0,
-          snacksTotalEur: 0,
-          otherFoodTotalEur: 0,
-          excludedNote: '',
-          previewDataUrl: first.previewUrl,
-          ocrEngine: 'manual',
-        };
-        clearQueue();
-        setReviewFocusItemIdx(null);
-        setReviewEntry(emptyDraft);
-        setFeedback({
-          tone: 'info',
-          text: 'Die deterministische Server-OCR läuft auf deinem SparKüche-Server. Du kannst hier manuell ergänzen oder in der Inbox eBon-Text einfügen.',
-        });
+        const count = rawFiles.length;
+        setOcrProgressText(
+          count > 1
+            ? `Führe ${count} Bon-Abschnitte als einen Bon zusammen …`
+            : 'Lese Kassenbon lokal im Browser aus …'
+        );
+        try {
+          const smartOut = await recognizeReceiptSmart(rawFiles, {
+            hintStore: effectiveStoreHint || guessed.detectedStore,
+            rotation: unbakedRotation,
+            rawFiles,
+            onProgress: (p) => setOcrProgressText(p.message),
+          });
+          const staged = buildStagedEntryFromParsedReceipt(
+            smartOut.parsed,
+            todayIso,
+            smartOut.previewDataUrl ?? first.previewUrl
+          );
+          if (count > 1) {
+            staged.sourceLabel = `${staged.sourceLabel} (${count} Teile)`;
+          }
+          clearQueue();
+          setMultiSectionMode(false);
+          setOcrProgressText('');
+          setReviewFocusItemIdx(null);
+          onStageScan(staged, count > 1 ? `Kassenbon (${count} Teile)` : 'Kassenbon');
+          setReviewEntry(staged);
+          setFeedback({
+            tone: staged.items.length > 0 ? 'ok' : 'info',
+            text:
+              staged.items.length > 0
+                ? `${staged.items.length} Artikel aus ${count === 1 ? '1 Foto' : `${count} Abschnitten`} als ein Bon erkannt.`
+                : 'Bon ausgewertet, aber keine klaren Artikelzeilen gefunden — bitte kurz prüfen oder weitere Abschnitte nutzen.',
+          });
+        } catch {
+          setOcrProgressText('');
+          const emptyDraft: StagedScanEntry = {
+            id: `local-${Date.now()}`,
+            scanType: 'receipt',
+            sourceLabel: effectiveStoreHint || guessed.detectedStore || 'Unbekannter Markt',
+            createdAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
+            items: [],
+            offers: [],
+            cookingTotalEur: 0,
+            snacksTotalEur: 0,
+            otherFoodTotalEur: 0,
+            excludedNote: '',
+            previewDataUrl: first.previewUrl,
+            ocrEngine: 'manual',
+          };
+          clearQueue();
+          setMultiSectionMode(false);
+          setReviewFocusItemIdx(null);
+          setReviewEntry(emptyDraft);
+          setFeedback({
+            tone: 'info',
+            text: 'Die lokale Erkennung konnte nicht starten. Ergänze den Bon manuell oder füge eBon-Text ein.',
+          });
+        }
         return;
       }
 
@@ -3363,20 +3440,75 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     </svg>
                   )}
 
-                  {scanMode === 'receipt' ? (
-                    <div className="absolute inset-x-3 bottom-2.5 flex items-center justify-between gap-2">
-                      <div className="min-w-0 flex-1 rounded-lg bg-black/75 border border-[#F5EFF3]/20 px-2.5 py-1.5 text-[11px] font-medium text-[#E5DAE2] truncate">
-                        Bon hochkant komplett im Rahmen — oder PDF-eBon nutzen
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => nativeInputRef.current?.click()}
-                        className="min-h-[34px] px-2.5 rounded-lg bg-black/80 border border-[#F5EFF3]/25 hover:border-[#C94B82]/70 text-[11px] font-semibold text-[#F5EFF3] shrink-0"
-                      >
-                        HD-Kamera
-                      </button>
-                    </div>
-                  ) : (
+                  {scanMode === 'receipt' ? (() => {
+                    const liveLen = liveDetection?.found
+                      ? assessReceiptLength({
+                          width: videoDims?.w || 1080,
+                          height: videoDims?.h || 1920,
+                          clippedTop: liveDetection.clippedEdges.top,
+                          clippedBottom: liveDetection.clippedEdges.bottom,
+                          boxWidth: liveDetection.box?.w,
+                          boxHeight: liveDetection.box?.h,
+                        })
+                      : null;
+                    const showOverlapGuide = multiSectionMode && queue.length > 0;
+                    const guidance = getNextReceiptSectionGuidance(
+                      queue.length,
+                      Math.max(2, liveLen?.suggestedSections ?? 2),
+                      MAX_GUIDED_RECEIPT_SECTIONS
+                    );
+                    const needsMultiTip = Boolean(liveLen?.isTooLong && !multiSectionMode);
+                    return (
+                      <>
+                        {showOverlapGuide && (
+                          <div className="pointer-events-none absolute inset-x-3 top-3 h-[20%] rounded-t-md border-b-2 border-dashed border-[#E4B45C]/80 bg-[#E4B45C]/12 flex items-end justify-center pb-1">
+                            <span className="rounded bg-black/75 px-2 py-0.5 text-[10px] font-medium text-[#F4D89B]">
+                              Letzte Zeile von Teil {queue.length} hier überlappen
+                            </span>
+                          </div>
+                        )}
+                        <div className="absolute inset-x-3 bottom-2.5 flex items-center justify-between gap-2">
+                          <div
+                            className={`min-w-0 flex-1 rounded-lg bg-black/80 border px-2.5 py-1.5 text-[11px] font-medium flex items-center gap-1.5 ${
+                              showOverlapGuide || needsMultiTip
+                                ? 'border-[#E4B45C]/65 text-[#F4D89B]'
+                                : 'border-[#F5EFF3]/20 text-[#E5DAE2]'
+                            }`}
+                          >
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                showOverlapGuide || needsMultiTip ? 'bg-[#E4B45C]' : 'bg-[#6EC494]'
+                              }`}
+                            />
+                            <span className="truncate">
+                              {showOverlapGuide
+                                ? `${guidance.label}: ~20 % überlappen lassen`
+                                : needsMultiTip
+                                  ? liveLen!.headline
+                                  : 'Bon hochkant im Rahmen — lange Bons in Teilen'}
+                            </span>
+                          </div>
+                          {needsMultiTip ? (
+                            <button
+                              type="button"
+                              onClick={() => setMultiSectionMode(true)}
+                              className="min-h-[34px] px-2.5 rounded-lg bg-[#E4B45C]/25 border border-[#E4B45C]/70 text-[11px] font-semibold text-[#FAF0D7] shrink-0"
+                            >
+                              In Teilen
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => nativeInputRef.current?.click()}
+                              className="min-h-[34px] px-2.5 rounded-lg bg-black/80 border border-[#F5EFF3]/25 hover:border-[#C94B82]/70 text-[11px] font-semibold text-[#F5EFF3] shrink-0"
+                            >
+                              HD-Kamera
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    );
+                  })() : (
                     liveDetection && (
                       <div className="absolute inset-x-3 bottom-2.5 flex items-center justify-between gap-2">
                         {(() => {
@@ -3457,8 +3589,41 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               {flashActive && <div className="pointer-events-none absolute inset-0 bg-white/60" />}
             </div>
 
-            {queue.length > 0 && (
+            {queue.length > 0 && (() => {
+              const queueBatch = assessReceiptBatch(
+                queue.map((q) => ({ width: q.width, height: q.height }))
+              );
+              const nextGuide = getNextReceiptSectionGuidance(
+                queue.length,
+                Math.max(2, queueBatch.recommendedSections),
+                MAX_GUIDED_RECEIPT_SECTIONS
+              );
+              const showSectionGuide =
+                scanMode === 'receipt' && (multiSectionMode || queueBatch.anyTooLong || queue.length > 1);
+              return (
               <div className="space-y-2.5">
+                {showSectionGuide && (
+                  <div className="rounded-xl border border-[#E4B45C]/40 bg-[#E4B45C]/10 px-3 py-2.5 text-xs text-[#F4D89B] flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <p className="font-semibold">{nextGuide.label}</p>
+                      <p className="text-[11px] text-[#E9D8B8] leading-snug">{nextGuide.instruction}</p>
+                    </div>
+                    {nextGuide.canAddMore && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          cameraState === 'active'
+                            ? void handleCaptureLiveFrame()
+                            : nativeInputRef.current?.click()
+                        }
+                        className="min-h-[36px] px-2.5 rounded-lg bg-[#E4B45C]/25 border border-[#E4B45C]/65 text-[11px] font-semibold text-[#FAF0D7] shrink-0"
+                      >
+                        + Teil {queue.length + 1}
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 <button
                   type="button"
                   disabled={uploading}
@@ -3475,7 +3640,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       <Send className="w-4 h-4" />
                       <span>
                         {scanMode === 'receipt'
-                          ? `Kassenbon auslesen (${queue.length})`
+                          ? queue.length > 1
+                            ? `Alle ${queue.length} Teile als 1 Bon auslesen`
+                            : 'Kassenbon auslesen (1)'
                           : `Erkennen & prüfen (${queue.length})`}
                       </span>
                     </>
@@ -3485,32 +3652,38 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                 <div className="flex items-center gap-2 overflow-x-auto py-1">
                   {queue.map((shot, idx) => {
                     const active = selectedShotId === shot.id;
+                    const secLabel = getReceiptSectionLabel(idx, queue.length);
                     return (
-                      <div key={shot.id} className="relative shrink-0">
+                      <div key={shot.id} className="relative shrink-0 space-y-1">
                         <button
                           type="button"
                           onClick={() => setSelectedShotId(active ? null : shot.id)}
-                          aria-label={`Aufnahme ${idx + 1} ansehen`}
-                          className={`w-14 h-[74px] rounded-lg overflow-hidden bg-black border-2 transition-colors ${
+                          aria-label={`${secLabel} ansehen`}
+                          className={`block w-14 h-[74px] rounded-lg overflow-hidden bg-black border-2 transition-colors ${
                             active ? 'border-[#C94B82]' : 'border-[#F5EFF3]/15'
                           }`}
                         >
                           <img
                             src={shot.previewUrl}
-                            alt={`Aufnahme ${idx + 1}`}
+                            alt={secLabel}
                             referrerPolicy="no-referrer"
                             className={`w-full h-full object-cover ${getRotatedVideoClass(shot.rotation)}`}
                           />
                         </button>
+                        {scanMode === 'receipt' && (
+                          <p className="text-center text-[9px] font-medium text-[#CFC1CB] leading-none truncate w-14">
+                            {secLabel.replace(/^Teil /, '')}
+                          </p>
+                        )}
                         {shot.enhanced && (
-                          <span className="absolute left-1 bottom-1 px-1 rounded bg-black/80 text-[9px] font-semibold text-[#6EC494]">
+                          <span className="absolute left-1 bottom-4 px-1 rounded bg-black/80 text-[9px] font-semibold text-[#6EC494]">
                             {shot.detectedBluePaper ? 'BLAU' : 'SW'}
                           </span>
                         )}
                         <button
                           type="button"
                           onClick={() => removeShot(shot.id)}
-                          aria-label={`Aufnahme ${idx + 1} entfernen`}
+                          aria-label={`${secLabel} entfernen`}
                           className="absolute -top-1.5 -right-1.5 w-7 h-7 rounded-full bg-[#161119] border border-[#F5EFF3]/25 inline-flex items-center justify-center text-[#F5EFF3]"
                         >
                           <X className="w-3.5 h-3.5" />
@@ -3520,7 +3693,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   })}
                 </div>
               </div>
-            )}
+              );
+            })()}
 
             {feedback && (
               <p
