@@ -3,6 +3,8 @@ import {
   ArrowLeft,
   ArrowRight,
   Box,
+  Camera,
+  CalendarDays,
   Check,
   ChefHat,
   Eye,
@@ -10,6 +12,7 @@ import {
   Palette,
   PiggyBank,
   Search,
+  Smartphone,
   Sparkles,
   Store,
   Utensils,
@@ -76,6 +79,7 @@ interface IntroSetupModalProps {
 }
 
 const STEP_META = [
+  { id: 'welcome', title: 'Kurz erklärt: Was ist SparKüche?', short: 'Start', icon: Sparkles },
   { id: 'theme', title: 'Design & Ansicht', short: 'Design', icon: Palette },
   { id: 'location', title: 'Standort & Märkte', short: 'Märkte', icon: MapPin },
   { id: 'taste', title: 'Ernährung & Stil', short: 'Küche', icon: Utensils },
@@ -350,13 +354,17 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
           <div>
             <p className="text-[11px] font-medium text-[#DE6B9C] inline-flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5" />
-              Ersteinrichtung · Schritt {step + 1} von {STEP_META.length}
+              {step === 0
+                ? 'Willkommen · Kurze Einführung'
+                : `Ersteinrichtung · Schritt ${step} von ${STEP_META.length - 1}`}
             </p>
             <h2 id="intro-setup-title" className="font-serif text-xl sm:text-2xl font-medium text-[#F5EFF3] mt-0.5">
-              Mach SparKüche zu deiner eigenen Küche
+              {step === 0 ? 'Schön, dass du bei SparKüche bist!' : 'Mach SparKüche zu deiner eigenen Küche'}
             </h2>
             <p className="text-xs text-[#A896A3] mt-0.5">
-              Lege Design, Standort, Geschmack &amp; Budget einmal fest — danach lernt die App ruhig im Alltag mit.
+              {step === 0
+                ? 'Hier ein ganz kurzer Überblick — danach richtest du in etwa einer Minute das Wichtigste ein.'
+                : 'Lege Design, Standort, Geschmack & Budget einmal fest — danach lernt die App ruhig im Alltag mit.'}
             </p>
           </div>
           <button
@@ -390,7 +398,7 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
                 }`}
               >
                 {done ? <Check className="w-3.5 h-3.5" /> : <Icon className="w-3.5 h-3.5" />}
-                <span>{idx + 1}. {meta.short}</span>
+                <span>{idx === 0 ? meta.short : `${idx}. ${meta.short}`}</span>
               </button>
             );
           })}
@@ -403,8 +411,66 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
             <span>{activeStepMeta.title}</span>
           </div>
 
-          {/* STEP 1: Theme, Density, Photos, Mobile Start */}
+          {/* STEP 0: Short German Introduction */}
           {step === 0 && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 p-4 space-y-1.5">
+                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#6EC494]">
+                    <Box className="w-4 h-4" />
+                    1. Vorrat &amp; Haltbarkeit
+                  </div>
+                  <p className="text-xs text-[#CFC1CB] leading-relaxed">
+                    Sieh auf einen Blick, was zu Hause ist und bald verbraucht werden sollte — inklusive einfachem Rückgängig-Verlauf.
+                  </p>
+                </div>
+
+                <div className="rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 p-4 space-y-1.5">
+                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#DE6B9C]">
+                    <Camera className="w-4 h-4" />
+                    2. Kassenbons &amp; Barcodes
+                  </div>
+                  <p className="text-xs text-[#CFC1CB] leading-relaxed">
+                    Fotografiere Einkaufsbons (lange Zettel bequem in mehreren Teilfotos) oder scanne Barcodes direkt in deinen Vorrat.
+                  </p>
+                </div>
+
+                <div className="rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 p-4 space-y-1.5">
+                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#E4B45C]">
+                    <CalendarDays className="w-4 h-4" />
+                    3. Wochenplan &amp; Angebote
+                  </div>
+                  <p className="text-xs text-[#CFC1CB] leading-relaxed">
+                    Plane abwechslungsreiche Gerichte passend zu deinem Vorrat, Budget und den aktuellen Supermarkt-Angeboten.
+                  </p>
+                </div>
+
+                <div className="rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 p-4 space-y-1.5">
+                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#90C2F0]">
+                    <Smartphone className="w-4 h-4" />
+                    4. Handy &amp; Desktop
+                  </div>
+                  <p className="text-xs text-[#CFC1CB] leading-relaxed">
+                    Nutze SparKüche unterwegs im Markt als Handy-App und zu Hause entspannt im Browser am Computer.
+                  </p>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-[#6D214F]/20 border border-[#C94B82]/35 p-3.5 text-xs text-[#CFC1CB] flex items-start gap-3">
+                <Smartphone className="w-4 h-4 text-[#DE6B9C] shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <p className="font-semibold text-[#F5EFF3]">Tipp: Als App aufs Handy speichern</p>
+                  <p className="text-[11px] text-[#CFC1CB]">
+                    <strong className="text-[#F5EFF3]">iPhone (Safari):</strong> Teilen → „Zum Home-Bildschirm“.{' '}
+                    <strong className="text-[#F5EFF3]">Android (Chrome):</strong> Menü (⋮) → „App installieren“.
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* STEP 1: Theme, Density, Photos, Mobile Start */}
+          {step === 1 && (
             <div className="space-y-5">
               <div>
                 <p className="text-xs font-medium text-[#CFC1CB] mb-2">
@@ -534,7 +600,7 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
           )}
 
           {/* STEP 2: Location & Stores */}
-          {step === 1 && (
+          {step === 2 && (
             <div className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
                 <label className="sm:col-span-2 space-y-1 text-xs">
@@ -721,7 +787,7 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
           )}
 
           {/* STEP 3: Diet, Taste, Cooking Rhythm & Adaptive Learning */}
-          {step === 2 && (
+          {step === 3 && (
             <div className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                 <label className="space-y-1">
@@ -918,7 +984,7 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
           )}
 
           {/* STEP 4: Equipment & Storage Strategy */}
-          {step === 3 && (
+          {step === 4 && (
             <div className="space-y-4">
               <div>
                 <p className="text-xs font-medium text-[#CFC1CB] mb-2">
@@ -1022,7 +1088,7 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
           )}
 
           {/* STEP 5: Budget & Privacy */}
-          {step === 4 && (
+          {step === 5 && (
             <div className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 {BUDGET_CATEGORIES.map((cat) => (
@@ -1139,7 +1205,7 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
                 Zurück
               </>
             ) : (
-              'Überspringen'
+              'Direkt starten'
             )}
           </button>
 
@@ -1150,7 +1216,7 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
                 onClick={() => setStep((s) => Math.min(STEP_META.length - 1, s + 1))}
                 className="h-10 px-4 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5"
               >
-                Weiter
+                {step === 0 ? 'Kurz einrichten (ca. 1 Min.)' : 'Weiter'}
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             ) : (

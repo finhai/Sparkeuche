@@ -74,6 +74,7 @@ const TAB_LABELS: Record<TabKey, string> = {
   kalender: 'Kalender',
   budget: 'Budget & Bilanz',
   einstellungen: 'Einstellungen',
+  admin: 'Verwaltung',
 };
 
 function formatLastSeen(ms: number): { text: string; online: boolean } {

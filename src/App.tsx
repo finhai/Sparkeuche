@@ -9,9 +9,12 @@ import {
 } from 'firebase/auth';
 import { ArrowRightLeft, Link2, LogOut, Monitor, Redo2, RefreshCw, Smartphone, Undo2, WifiOff, X } from 'lucide-react';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
+import { ForcePasswordChangeModal } from './components/ForcePasswordChangeModal';
 import type { IntroSetupSavePayload } from './components/IntroSetupModal';
+import { InviteEmailLoginModal } from './components/InviteEmailLoginModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { ApiError, api, getLocalTodayIso, isServerMode, type AuthUser, type QueueResponse } from './lib/api';
+import { inviteClient, type InviteAuthUser } from './lib/inviteClient';
 import { lazyWithRetry, writeLocalStorageWithQuotaRecovery } from './lib/crashRecovery';
 import {
   enqueueOfflineMutation,
@@ -273,6 +276,9 @@ const PlannerTab = lazyWithRetry(() =>
 const SettingsTab = lazyWithRetry(() =>
   import('./views/SettingsTab').then((m) => ({ default: m.SettingsTab }))
 );
+const AdminTab = lazyWithRetry(() =>
+  import('./views/AdminTab').then((m) => ({ default: m.AdminTab }))
+);
 
 const VIEW_SUSPENSE_FALLBACK = (
   <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-6 text-center text-xs text-[#A896A3]">
@@ -297,6 +303,7 @@ const TABS: Array<{ key: TabKey; label: string }> = [
   { key: 'kalender', label: 'Kalender' },
   { key: 'budget', label: 'Budget' },
   { key: 'einstellungen', label: 'Einstellungen' },
+  { key: 'admin', label: 'Verwaltung' },
 ];
 
 interface PersistedUiSession {
@@ -375,6 +382,7 @@ function readInitialQuery(): {
   explicitView: boolean;
   pairCode: string;
   inviteToken: string;
+  inviteEmail: string;
   resetToken: string;
   quickCal: CalendarSyncScope | null;
   setup: '1' | '0' | null;
@@ -405,6 +413,7 @@ function readInitialQuery(): {
   }
   const pairCode = (params.get('pair') || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
   const inviteToken = (params.get('invite') || '').trim();
+  const inviteEmail = (params.get('invite_email') || '').trim().toLowerCase().slice(0, 160);
   const resetToken = (params.get('reset') || '').trim();
   const rawQuickCal = params.get('quickcal');
   const quickCal: CalendarSyncScope | null =
@@ -418,7 +427,7 @@ function readInitialQuery(): {
       : params.get('autostart') === '1'
         ? '0'
         : null;
-  return { tab, view, explicitTab, explicitView, pairCode, inviteToken, resetToken, quickCal, setup };
+  return { tab, view, explicitTab, explicitView, pairCode, inviteToken, inviteEmail, resetToken, quickCal, setup };
 }
 
 function validatePreviewStoreUrl(raw: string): string {
@@ -911,6 +920,67 @@ export default function App() {
   const [needsSetup, setNeedsSetup] = useState(false);
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [offlineFallbackMode, setOfflineFallbackMode] = useState(false);
+
+  // Email-invite session held strictly in memory (never localStorage/sessionStorage)
+  const [inviteAuthToken, setInviteAuthToken] = useState<string | null>(null);
+  const [inviteUser, setInviteUser] = useState<InviteAuthUser | null>(null);
+  const [inviteLoginModalOpen, setInviteLoginModalOpen] = useState<boolean>(
+    () => !serverMode && Boolean(initialQuery.inviteEmail)
+  );
+  const [forcePwBusy, setForcePwBusy] = useState(false);
+  const [forcePwError, setForcePwError] = useState('');
+  const [settingsSubTab, setSettingsSubTab] = useState<'display' | 'system' | undefined>(undefined);
+  const isAnyAdmin = Boolean(
+    (serverMode && currentUser?.role === 'admin') ||
+      (!serverMode && inviteUser?.role === 'admin' && !inviteUser.mustChangePassword)
+  );
+
+  const handleInviteAuthChange = useCallback((token: string | null, user: InviteAuthUser | null) => {
+    setInviteAuthToken(token);
+    setInviteUser(user);
+    setForcePwError('');
+  }, []);
+
+  const handleForceChangePasswordSubmit = useCallback(
+    async (currentPassword: string, newPassword: string) => {
+      if (!inviteAuthToken) return;
+      setForcePwBusy(true);
+      setForcePwError('');
+      try {
+        const res = await inviteClient.changePassword(inviteAuthToken, {
+          currentPassword,
+          newPassword,
+        });
+        setInviteAuthToken(res.token);
+        setInviteUser(res.user);
+        try {
+          const params = new URLSearchParams(window.location.search);
+          if (params.has('invite_email')) {
+            params.delete('invite_email');
+            const qs = params.toString();
+            window.history.replaceState(null, '', qs ? `${window.location.pathname}?${qs}` : window.location.pathname);
+          }
+        } catch {
+          // Ignore URL cleanup errors
+        }
+        // Directly launch the short German introduction & first-time setup after password change
+        setSetupModalNonce((n) => n + 1);
+        setSetupModalOpen(true);
+      } catch (err) {
+        setForcePwError(err instanceof Error ? err.message : 'Passwortänderung fehlgeschlagen.');
+      } finally {
+        setForcePwBusy(false);
+      }
+    },
+    [inviteAuthToken]
+  );
+
+  const handleForceLogout = useCallback(() => {
+    void inviteClient.logout(inviteAuthToken).catch(() => {});
+    setInviteAuthToken(null);
+    setInviteUser(null);
+    setForcePwError('');
+  }, [inviteAuthToken]);
   const [lastSnapshotAt, setLastSnapshotAt] = useState<string>(
     () => initialServerSnapshot?.savedAt ?? ''
   );
@@ -6937,6 +7007,12 @@ export default function App() {
       linkedDeviceCount={linkedDevices.length}
       onOpenLinkedDevices={() => setDevicesModalOpen(true)}
       onOpenIntroSetup={handleOpenIntroSetup}
+      inviteAuthToken={inviteAuthToken}
+      inviteUser={inviteUser}
+      inviteInitialEmail={initialQuery.inviteEmail}
+      onInviteAuthChange={handleInviteAuthChange}
+      onOpenAdminTab={() => handleSelectTab('admin')}
+      initialSubTab={settingsSubTab}
       onAccountDeleted={() => {
         clearDeviceCaches();
         setCurrentUser(null);
@@ -6949,6 +7025,21 @@ export default function App() {
         } catch {
           // Ignore storage restriction
         }
+      }}
+    />
+  );
+
+  const renderAdminTab = () => (
+    <AdminTab
+      serverMode={serverMode}
+      authToken={inviteAuthToken}
+      currentUser={inviteUser}
+      initialEmail={initialQuery.inviteEmail}
+      onAuthChange={handleInviteAuthChange}
+      onOpenIntroSetup={handleOpenIntroSetup}
+      onOpenSettingsSystem={() => {
+        setSettingsSubTab('system');
+        handleSelectTab('einstellungen');
       }}
     />
   );
@@ -6982,6 +7073,10 @@ export default function App() {
         break;
       case 'einstellungen':
         setMobileJumpTarget({ tab: 'more', section: 'settings', nonce });
+        break;
+      case 'admin':
+        setViewMode('desktop');
+        setActiveTab('admin');
         break;
     }
   };
@@ -7169,7 +7264,7 @@ export default function App() {
               aria-label="Hauptnavigation"
               className="flex items-center lg:flex-wrap gap-1 border-t border-[#F5EFF3]/[0.06]"
             >
-              {TABS.map((tab) => {
+              {TABS.filter((tab) => tab.key !== 'admin' || isAnyAdmin).map((tab) => {
                 const selected = activeTab === tab.key;
                 const badge = tab.key === 'inbox' && state.inbox.length > 0 ? ` (${state.inbox.length})` : '';
                 return (
@@ -7539,7 +7634,9 @@ export default function App() {
                           ? renderCalendarTab()
                           : activeTab === 'budget'
                             ? renderBudgetTab()
-                            : renderSettingsTab()}
+                            : activeTab === 'admin'
+                              ? renderAdminTab()
+                              : renderSettingsTab()}
           </AppErrorBoundary>
         )}
         </Suspense>
@@ -7780,6 +7877,30 @@ export default function App() {
           />
         </Suspense>
         </AppErrorBoundary>
+      )}
+
+      {inviteLoginModalOpen && !inviteUser && (
+        <InviteEmailLoginModal
+          open={inviteLoginModalOpen}
+          initialEmail={initialQuery.inviteEmail}
+          onClose={() => setInviteLoginModalOpen(false)}
+          onAuthenticated={(token, user) => {
+            setInviteLoginModalOpen(false);
+            handleInviteAuthChange(token, user);
+          }}
+        />
+      )}
+
+      {inviteUser?.mustChangePassword && (
+        <ForcePasswordChangeModal
+          open={true}
+          userEmail={inviteUser.email}
+          userDisplayName={inviteUser.displayName}
+          busy={forcePwBusy}
+          error={forcePwError}
+          onSubmit={handleForceChangePasswordSubmit}
+          onLogout={handleForceLogout}
+        />
       )}
     </div>
     </PhotoEnrichmentContext.Provider>

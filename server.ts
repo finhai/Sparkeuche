@@ -32,6 +32,32 @@ import {
   lookupPostalCodePreview,
 } from './src/server/previewHelpers';
 import { extractSafeHttpUrl } from './src/lib/tasteLearning';
+import {
+  authenticateBearer,
+  changeUserPassword,
+  checkRateLimit,
+  claimInitialAdmin,
+  clearRateLimit,
+  createOrReplaceEmailInvite,
+  getInviteAdminSettings,
+  getInviteAuditLog,
+  hasConfiguredEnvAdminPasscode,
+  isAdminSetupAvailable,
+  isSmtpConfigured,
+  listEmailInvites,
+  listManagedUsers,
+  loginWithEmailPassword,
+  normalizeEmail,
+  resendEmailInvite,
+  resetManagedUserPassword,
+  revokeEmailInvite,
+  revokeManagedUserSessions,
+  revokeSessionToken,
+  toPublicUser,
+  updateInviteAdminSettings,
+  updateManagedUser,
+  type InviteRole,
+} from './src/server/emailInvites';
 import type { PackagingKind, PhotoCandidate } from './src/lib/types';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -916,6 +942,337 @@ async function createServer() {
       }
     })
   );
+
+  function resolveRequestAppUrl(req: express.Request): string {
+    const envPublic = extractSafeHttpUrl((process.env.APP_PUBLIC_URL || '').trim());
+    if (envPublic) return envPublic.replace(/\/+$/, '');
+    const protoHeader = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+    const proto = protoHeader === 'https' ? 'https' : 'http';
+    const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    const safeHost = /^[a-zA-Z0-9.\-:\[\]]+$/.test(hostHeader) ? hostHeader : `localhost:${PORT}`;
+    return extractSafeHttpUrl(`${proto}://${safeHost}`)?.replace(/\/+$/, '') ?? `http://localhost:${PORT}`;
+  }
+
+  function resolveClientIp(req: express.Request): string {
+    return String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown')
+      .split(',')[0]
+      .trim()
+      .slice(0, 64);
+  }
+
+  function requireInviteSession(req: express.Request, res: express.Response) {
+    const auth = authenticateBearer(req.headers.authorization);
+    if (!auth) {
+      res.status(401).json({ error: 'unauthorized', detail: 'Bitte zuerst anmelden.' });
+      return null;
+    }
+    return auth;
+  }
+
+  function requireInviteAdmin(req: express.Request, res: express.Response) {
+    const auth = requireInviteSession(req, res);
+    if (!auth) return null;
+    if (auth.user.mustChangePassword) {
+      res.status(403).json({
+        error: 'password_change_required',
+        detail: 'Bitte ändere zuerst dein Startpasswort, bevor du diese Aktion ausführst.',
+      });
+      return null;
+    }
+    if (auth.user.role !== 'admin') {
+      res.status(403).json({ error: 'forbidden', detail: 'Nur Administratoren dürfen Einladungen verwalten.' });
+      return null;
+    }
+    return auth;
+  }
+
+  app.get('/api/invite-auth/me', (req, res) => {
+    const auth = authenticateBearer(req.headers.authorization);
+    res.json({
+      adminSetupAvailable: isAdminSetupAvailable(),
+      envPasscodeConfigured: hasConfiguredEnvAdminPasscode(),
+      smtpConfigured: isSmtpConfigured(),
+      inviteOnly: true,
+      user: auth ? toPublicUser(auth.user) : null,
+    });
+  });
+
+  app.post('/api/invite-auth/admin-setup', (req, res) => {
+    const ip = resolveClientIp(req);
+    if (!checkRateLimit(`admin-setup:${ip}`, 8)) {
+      res.status(429).json({ error: 'rate_limited', detail: 'Zu viele Versuche. Bitte später erneut versuchen.' });
+      return;
+    }
+    const body = (req.body || {}) as { email?: unknown; password?: unknown; displayName?: unknown };
+    const result = claimInitialAdmin({
+      email: typeof body.email === 'string' ? body.email : '',
+      password: typeof body.password === 'string' ? body.password : '',
+      displayName: typeof body.displayName === 'string' ? body.displayName : '',
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: 'admin_setup_failed', detail: result.error });
+      return;
+    }
+    res.status(201).json({
+      token: result.token,
+      user: toPublicUser(result.user),
+      smtpConfigured: isSmtpConfigured(),
+    });
+  });
+
+  app.post('/api/invite-auth/login', (req, res) => {
+    const body = (req.body || {}) as { email?: unknown; password?: unknown };
+    const ip = resolveClientIp(req);
+    const email = normalizeEmail(body.email);
+    const rateKey = `login:${ip}:${email || 'anon'}`;
+    if (!checkRateLimit(rateKey)) {
+      res.status(429).json({
+        error: 'rate_limited',
+        detail: 'Zu viele Anmeldeversuche. Bitte 15 Minuten warten.',
+      });
+      return;
+    }
+    const result = loginWithEmailPassword({
+      email,
+      password: typeof body.password === 'string' ? body.password : '',
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: 'login_failed', detail: result.error });
+      return;
+    }
+    clearRateLimit(rateKey);
+    res.json({
+      token: result.token,
+      user: toPublicUser(result.user),
+      smtpConfigured: isSmtpConfigured(),
+    });
+  });
+
+  app.post('/api/invite-auth/change-password', (req, res) => {
+    const auth = requireInviteSession(req, res);
+    if (!auth) return;
+    const body = (req.body || {}) as { currentPassword?: unknown; newPassword?: unknown };
+    const result = changeUserPassword({
+      user: auth.user,
+      currentPassword: typeof body.currentPassword === 'string' ? body.currentPassword : '',
+      newPassword: typeof body.newPassword === 'string' ? body.newPassword : '',
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: 'change_password_failed', detail: result.error });
+      return;
+    }
+    res.json({
+      token: result.token,
+      user: toPublicUser(result.user),
+      smtpConfigured: isSmtpConfigured(),
+    });
+  });
+
+  app.post('/api/invite-auth/logout', (req, res) => {
+    const auth = authenticateBearer(req.headers.authorization);
+    if (auth) {
+      revokeSessionToken(auth.token);
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/invites/settings', (req, res) => {
+    const auth = requireInviteAdmin(req, res);
+    if (!auth) return;
+    res.json({
+      settings: getInviteAdminSettings(),
+      smtpConfigured: isSmtpConfigured(),
+      appUrl: resolveRequestAppUrl(req),
+    });
+  });
+
+  app.patch('/api/invites/settings', (req, res) => {
+    const auth = requireInviteAdmin(req, res);
+    if (!auth) return;
+    const body = (req.body || {}) as {
+      invitesEnabled?: unknown;
+      defaultRole?: unknown;
+      defaultExpiryHours?: unknown;
+      maxPendingInvites?: unknown;
+      defaultPersonalNote?: unknown;
+    };
+    const settings = updateInviteAdminSettings(body, auth.user.email);
+    res.json({
+      settings,
+      smtpConfigured: isSmtpConfigured(),
+    });
+  });
+
+  app.get('/api/invites/audit', (req, res) => {
+    const auth = requireInviteAdmin(req, res);
+    if (!auth) return;
+    const rawLimit = typeof req.query.limit === 'string' ? Number.parseInt(req.query.limit, 10) : 80;
+    res.json({
+      logs: getInviteAuditLog(Number.isFinite(rawLimit) ? rawLimit : 80),
+    });
+  });
+
+  app.get('/api/invites', (req, res) => {
+    const auth = requireInviteAdmin(req, res);
+    if (!auth) return;
+    res.json({
+      invites: listEmailInvites(),
+      users: listManagedUsers(),
+      settings: getInviteAdminSettings(),
+      smtpConfigured: isSmtpConfigured(),
+      appUrl: resolveRequestAppUrl(req),
+    });
+  });
+
+  app.post(
+    '/api/invites',
+    asyncHandler(async (req, res) => {
+      const auth = requireInviteAdmin(req, res);
+      if (!auth) return;
+      const body = (req.body || {}) as {
+        email?: unknown;
+        displayName?: unknown;
+        role?: unknown;
+        expiresHours?: unknown;
+        personalNote?: unknown;
+      };
+      const role: InviteRole | undefined =
+        body.role === 'admin' ? 'admin' : body.role === 'member' ? 'member' : undefined;
+      const result = await createOrReplaceEmailInvite({
+        email: typeof body.email === 'string' ? body.email : '',
+        displayName: typeof body.displayName === 'string' ? body.displayName : '',
+        role,
+        expiresHours:
+          typeof body.expiresHours === 'number'
+            ? body.expiresHours
+            : body.expiresHours !== undefined
+              ? Number(body.expiresHours)
+              : undefined,
+        personalNote: typeof body.personalNote === 'string' ? body.personalNote : undefined,
+        invitedBy: auth.user.displayName || auth.user.email,
+        actorEmail: auth.user.email,
+        appUrl: resolveRequestAppUrl(req),
+      });
+      if (!result.ok) {
+        res.status(result.status).json({ error: 'invite_create_failed', detail: result.error });
+        return;
+      }
+      res.status(201).json({
+        invitation: result.invitation,
+        temporaryPassword: result.temporaryPassword,
+        emailPreview: result.emailPreview,
+        deliveryNote: result.deliveryNote,
+        smtpConfigured: isSmtpConfigured(),
+      });
+    })
+  );
+
+  app.patch('/api/invites/:id', (req, res) => {
+    const auth = requireInviteAdmin(req, res);
+    if (!auth) return;
+    const inviteId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    const body = (req.body || {}) as {
+      role?: unknown;
+      displayName?: unknown;
+      revoked?: unknown;
+    };
+    const role: InviteRole | undefined =
+      body.role === 'admin' ? 'admin' : body.role === 'member' ? 'member' : undefined;
+    const result = updateManagedUser({
+      id: inviteId,
+      actorUser: auth.user,
+      role,
+      displayName: typeof body.displayName === 'string' ? body.displayName : undefined,
+      revoked: typeof body.revoked === 'boolean' ? body.revoked : undefined,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: 'invite_update_failed', detail: result.error });
+      return;
+    }
+    res.json({ ok: true, user: result.user });
+  });
+
+  app.post(
+    '/api/invites/:id/reset-password',
+    asyncHandler(async (req, res) => {
+      const auth = requireInviteAdmin(req, res);
+      if (!auth) return;
+      const inviteId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+      const body = (req.body || {}) as { expiresHours?: unknown };
+      const result = await resetManagedUserPassword({
+        id: inviteId,
+        actorUser: auth.user,
+        appUrl: resolveRequestAppUrl(req),
+        expiresHours: typeof body.expiresHours === 'number' ? body.expiresHours : undefined,
+      });
+      if (!result.ok) {
+        res.status(result.status).json({ error: 'password_reset_failed', detail: result.error });
+        return;
+      }
+      res.json({
+        invitation: result.invitation,
+        temporaryPassword: result.temporaryPassword,
+        emailPreview: result.emailPreview,
+        deliveryNote: result.deliveryNote,
+        smtpConfigured: isSmtpConfigured(),
+      });
+    })
+  );
+
+  app.post('/api/invites/:id/revoke-sessions', (req, res) => {
+    const auth = requireInviteAdmin(req, res);
+    if (!auth) return;
+    const inviteId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    const result = revokeManagedUserSessions({
+      id: inviteId,
+      actorUser: auth.user,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: 'revoke_sessions_failed', detail: result.error });
+      return;
+    }
+    res.json({ ok: true, user: result.user, revokedCount: result.revokedCount });
+  });
+
+  app.post(
+    '/api/invites/:id/resend',
+    asyncHandler(async (req, res) => {
+      const auth = requireInviteAdmin(req, res);
+      if (!auth) return;
+      const inviteId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+      const body = (req.body || {}) as { expiresHours?: unknown };
+      const result = await resendEmailInvite({
+        id: inviteId,
+        invitedBy: auth.user.displayName || auth.user.email,
+        actorEmail: auth.user.email,
+        appUrl: resolveRequestAppUrl(req),
+        expiresHours: typeof body.expiresHours === 'number' ? body.expiresHours : undefined,
+      });
+      if (!result.ok) {
+        res.status(result.status).json({ error: 'invite_resend_failed', detail: result.error });
+        return;
+      }
+      res.json({
+        invitation: result.invitation,
+        temporaryPassword: result.temporaryPassword,
+        emailPreview: result.emailPreview,
+        deliveryNote: result.deliveryNote,
+        smtpConfigured: isSmtpConfigured(),
+      });
+    })
+  );
+
+  app.delete('/api/invites/:id', (req, res) => {
+    const auth = requireInviteAdmin(req, res);
+    if (!auth) return;
+    const inviteId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    const result = revokeEmailInvite(inviteId, auth.user.email);
+    if (!result.ok) {
+      res.status(result.status).json({ error: 'invite_revoke_failed', detail: result.error });
+      return;
+    }
+    res.json({ ok: true, invitation: result.invitation });
+  });
 
   app.use('/api/*', (_req, res) => {
     res.status(404).json({ error: 'api_not_found', detail: 'API-Route nicht gefunden.' });

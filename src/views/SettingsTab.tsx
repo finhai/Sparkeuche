@@ -33,10 +33,12 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { EmailInvitePanel } from '../components/EmailInvitePanel';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { QrCodeBox } from '../components/QrCodeBox';
 import { SortControl, type SortOption } from '../components/SortControl';
 import { SubTabBar, type SubTabItem } from '../components/SubTabBar';
+import type { InviteAuthUser } from '../lib/inviteClient';
 import {
   api,
   type AccountSummaryResponse,
@@ -202,6 +204,12 @@ interface SettingsTabProps {
   onOpenLinkedDevices?: () => void;
   onOpenIntroSetup?: () => void;
   onAccountDeleted?: () => void;
+  inviteAuthToken?: string | null;
+  inviteUser?: InviteAuthUser | null;
+  inviteInitialEmail?: string;
+  onInviteAuthChange?: (token: string | null, user: InviteAuthUser | null) => void;
+  onOpenAdminTab?: () => void;
+  initialSubTab?: SettingsSubTab;
 }
 
 export const SettingsTab: React.FC<SettingsTabProps> = memo(({
@@ -233,8 +241,19 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
   onOpenLinkedDevices,
   onOpenIntroSetup,
   onAccountDeleted,
+  inviteAuthToken = null,
+  inviteUser = null,
+  inviteInitialEmail = '',
+  onInviteAuthChange,
+  onOpenAdminTab,
+  initialSubTab,
 }) => {
-  const [activeSubTab, setActiveSubTab] = useState<SettingsSubTab>('display');
+  const [activeSubTab, setActiveSubTab] = useState<SettingsSubTab>(initialSubTab ?? 'display');
+  useEffect(() => {
+    if (initialSubTab) {
+      setActiveSubTab(initialSubTab);
+    }
+  }, [initialSubTab]);
   const [term, setTerm] = useState('');
   const [mode, setMode] = useState<ExcludedRule['mode']>('never');
   const [param, setParam] = useState('');
@@ -1370,30 +1389,42 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
 
       {/* SUB-TAB 6: System & Konto (Teil 1) */}
       {activeSubTab === 'system' && !serverMode && (
-        <section className="rounded-xl bg-[#1D1620] border border-[#C94B82]/35 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <h2 className="text-sm font-semibold text-[#F5EFF3]">
-              Self-Hosted Server v3.0 — FastAPI + SQLite + Ollama (sparkueche.local)
-            </h2>
-            <p className="text-xs text-[#CFC1CB] max-w-2xl">
-              Enthält den FastAPI-Server (<code className="text-[#F5EFF3]">server_app.py</code>) mit Invite-Only-Zugang,
-              TOTP-2FA, Reset-Links, DSGVO-Export/-Löschung, Fair-Queuing-LLM-Warteschlange, Tages-Kontingenten und
-              automatischer Update-Migration per <code className="text-[#F5EFF3]">./scripts/migrate_to_local_server.sh --pull</code>.
-            </p>
-          </div>
-          <div className="flex flex-col items-stretch sm:items-end gap-1.5 shrink-0">
-            <button
-              type="button"
-              disabled={downloading}
-              onClick={handleDownloadBundle}
-              className="h-10 px-4 inline-flex items-center justify-center gap-2 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-60 text-xs font-semibold text-[#F5EFF3] cursor-pointer"
-            >
-              <Download className="w-4 h-4" />
-              {downloading ? 'Lade Paket …' : 'Server-Paket v3.0 laden (.tar.gz)'}
-            </button>
-            {downloadError && <span className="text-[11px] text-[#E66A6A]">{downloadError}</span>}
-          </div>
-        </section>
+        <>
+          {onInviteAuthChange && (
+            <EmailInvitePanel
+              authToken={inviteAuthToken}
+              currentUser={inviteUser}
+              initialEmail={inviteInitialEmail}
+              onAuthChange={onInviteAuthChange}
+              onOpenIntroSetup={onOpenIntroSetup}
+              onOpenAdminTab={onOpenAdminTab}
+            />
+          )}
+          <section className="rounded-xl bg-[#1D1620] border border-[#C94B82]/35 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h2 className="text-sm font-semibold text-[#F5EFF3]">
+                Self-Hosted Server v3.0 — FastAPI + SQLite + Ollama (sparkueche.local)
+              </h2>
+              <p className="text-xs text-[#CFC1CB] max-w-2xl">
+                Enthält den FastAPI-Server (<code className="text-[#F5EFF3]">server_app.py</code>) mit Invite-Only-Zugang,
+                TOTP-2FA, Reset-Links, DSGVO-Export/-Löschung, Fair-Queuing-LLM-Warteschlange, Tages-Kontingenten und
+                automatischer Update-Migration per <code className="text-[#F5EFF3]">./scripts/migrate_to_local_server.sh --pull</code>.
+              </p>
+            </div>
+            <div className="flex flex-col items-stretch sm:items-end gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={downloading}
+                onClick={handleDownloadBundle}
+                className="h-10 px-4 inline-flex items-center justify-center gap-2 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-60 text-xs font-semibold text-[#F5EFF3] cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                {downloading ? 'Lade Paket …' : 'Server-Paket v3.0 laden (.tar.gz)'}
+              </button>
+              {downloadError && <span className="text-[11px] text-[#E66A6A]">{downloadError}</span>}
+            </div>
+          </section>
+        </>
       )}
 
       {/* Server Mode: Account & Change Password */}

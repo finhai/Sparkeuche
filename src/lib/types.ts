@@ -7,7 +7,8 @@ export type TabKey =
   | 'angebote'
   | 'wochenplan'
   | 'budget'
-  | 'einstellungen';
+  | 'einstellungen'
+  | 'admin';
 
 export type ScanUploadType = 'auto' | 'receipt' | 'product' | 'flyer';
 export type DetectedScanType = 'receipt' | 'product' | 'flyer';
