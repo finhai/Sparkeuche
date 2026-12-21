@@ -134,3 +134,25 @@ def test_multiplier_attaches_weight_or_qty_to_pending_name() -> None:
     assert out.items[1]["quantity"] == 2.0
     assert out.items[1]["price_eur"] == 1.58
     assert out.checksum_status == "matched"
+
+
+def test_parse_rapidocr_result_supports_modern_and_legacy_formats() -> None:
+    from types import SimpleNamespace
+    from services.receipt_pipeline import _parse_rapidocr_result
+
+    modern = SimpleNamespace(
+        boxes=[[[10, 20], [100, 20], [100, 40], [10, 40]]],
+        txts=("Vollmilch 1L",),
+        scores=(0.94,),
+    )
+    m_boxes = _parse_rapidocr_result(modern)
+    assert len(m_boxes) == 1
+    assert m_boxes[0].text == "Vollmilch 1L"
+    assert abs(m_boxes[0].conf - 0.94) < 1e-6
+
+    legacy = ([[[[10, 20], [100, 20], [100, 40], [10, 40]], "1,29 B", 0.91]], 0.12)
+    l_boxes = _parse_rapidocr_result(legacy)
+    assert len(l_boxes) == 1
+    assert l_boxes[0].text == "1,29 B"
+    assert abs(l_boxes[0].conf - 0.91) < 1e-6
+

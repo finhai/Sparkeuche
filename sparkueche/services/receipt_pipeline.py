@@ -796,11 +796,20 @@ def _get_rapidocr() -> Any | None:
         if os.environ.get("SPARKUECHE_DISABLE_RAPIDOCR") == "1":
             return None
         try:
+            from rapidocr import RapidOCR
+
+            engine = RapidOCR()
+            _CACHED_ENGINES["rapid"] = engine
+            logger.info("RapidOCR (modern `rapidocr`) geladen.")
+            return engine
+        except Exception:
+            pass
+        try:
             from rapidocr_onnxruntime import RapidOCR
 
             engine = RapidOCR()
             _CACHED_ENGINES["rapid"] = engine
-            logger.info("RapidOCR (ONNX) geladen.")
+            logger.info("RapidOCR (`rapidocr_onnxruntime`) geladen.")
             return engine
         except Exception:
             return None
@@ -831,22 +840,50 @@ def _run_paddleocr_boxes(engine: Any, pil_img: Any) -> list[OcrBox]:
     return boxes
 
 
+def _parse_rapidocr_result(result: Any) -> list[OcrBox]:
+    boxes: list[OcrBox] = []
+    if result is None:
+        return boxes
+    # Modern `rapidocr` v2/v3 gibt RapidOCROutput mit .boxes / .txts / .scores zurück
+    if hasattr(result, "boxes") and hasattr(result, "txts"):
+        r_boxes = getattr(result, "boxes", None)
+        r_txts = getattr(result, "txts", None) or ()
+        r_scores = getattr(result, "scores", None)
+        if r_boxes is None:
+            return boxes
+        scores_seq = r_scores if r_scores is not None else [1.0] * len(r_txts)
+        for pts, txt, conf in zip(r_boxes, r_txts, scores_seq):
+            try:
+                s_txt = str(txt).strip()
+                if not s_txt:
+                    continue
+                xs = [float(p[0]) for p in pts]
+                ys = [float(p[1]) for p in pts]
+                boxes.append(OcrBox(min(xs), min(ys), max(xs), max(ys), s_txt, float(conf or 0.0)))
+            except Exception:
+                continue
+        return boxes
+    # Legacy `rapidocr_onnxruntime` gibt (raw_list, elapse) zurück
+    raw = result[0] if isinstance(result, tuple) and len(result) >= 1 else result
+    for entry in raw or []:
+        try:
+            pts, txt, conf = entry[0], entry[1], entry[2]
+            s_txt = str(txt).strip()
+            if not s_txt:
+                continue
+            xs = [float(p[0]) for p in pts]
+            ys = [float(p[1]) for p in pts]
+            boxes.append(OcrBox(min(xs), min(ys), max(xs), max(ys), s_txt, float(conf or 0.0)))
+        except Exception:
+            continue
+    return boxes
+
+
 def _run_rapidocr_boxes(engine: Any, pil_img: Any) -> list[OcrBox]:
     import numpy as np
 
     arr = np.array(pil_img)
-    raw, _ = engine(arr)
-    boxes: list[OcrBox] = []
-    for entry in raw or []:
-        try:
-            pts, txt, conf = entry[0], entry[1], entry[2]
-            xs = [float(p[0]) for p in pts]
-            ys = [float(p[1]) for p in pts]
-            if str(txt).strip():
-                boxes.append(OcrBox(min(xs), min(ys), max(xs), max(ys), str(txt).strip(), float(conf or 0.0)))
-        except Exception:
-            continue
-    return boxes
+    return _parse_rapidocr_result(engine(arr))
 
 
 def _parse_tesseract_tsv(tsv_text: str) -> list[OcrBox]:
