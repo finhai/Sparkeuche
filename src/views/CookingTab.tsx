@@ -26,6 +26,7 @@ import {
 import { CustomRecipeModal } from '../components/CustomRecipeModal';
 import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
 import { PreferenceSuggestionCard } from '../components/PreferenceSuggestionCard';
+import { RecipeShoppingOptimizer } from '../components/RecipeShoppingOptimizer';
 import { SortControl, type SortOption } from '../components/SortControl';
 import { SubTabBar } from '../components/SubTabBar';
 import { DEFAULT_DISPLAY_PREFERENCES, SPICE_LEVEL_OPTIONS } from '../lib/catalogs';
@@ -53,9 +54,11 @@ import type {
   RecipeVerifyHit,
   SortDirection,
   SpiceLevel,
+  StorePlaceMeta,
+  WeeklyOffer,
 } from '../lib/types';
 
-type CookingSubTab = 'rescue' | 'custom' | 'active' | 'history';
+type CookingSubTab = 'rescue' | 'shop_plan' | 'custom' | 'active' | 'history';
 type RecipeSortKey = 'score' | 'missing' | 'prep_time' | 'cost' | 'servings' | 'title' | 'spice';
 type PlannedSortKey = 'cookDate' | 'priority' | 'title' | 'prep_time' | 'cost';
 type HistorySortKey = 'cookedAt' | 'title' | 'prep_time' | 'deducted';
@@ -118,6 +121,9 @@ interface CookingTabProps {
   plannedRecipes: PlannedRecipe[];
   cookedRecipes: CookedRecipeLog[];
   customRecipes?: RecipeCard[];
+  offers?: WeeklyOffer[];
+  storePlaces?: Record<string, StorePlaceMeta>;
+  selectedStores?: string[];
   activeCookRecipeId: string | null;
   checkedSteps: Record<string, boolean>;
   onPlanRecipe: (recipe: RecipeCard) => void;
@@ -163,6 +169,9 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
   plannedRecipes,
   cookedRecipes,
   customRecipes = [],
+  offers = [],
+  storePlaces,
+  selectedStores = [],
   activeCookRecipeId,
   checkedSteps,
   onPlanRecipe,
@@ -577,6 +586,11 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
         onChange={setActiveSubTab}
         items={[
           { key: 'rescue', label: 'Reste-Retter', icon: <Flame className="w-3.5 h-3.5" />, badge: ranked.length },
+          {
+            key: 'shop_plan',
+            label: 'Einkauf planen',
+            icon: <ShoppingCart className="w-3.5 h-3.5" />,
+          },
           {
             key: 'custom',
             label: 'Eigene Rezepte',
@@ -1694,6 +1708,39 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
             </div>
           )}
         </section>
+      )}
+
+      {/* Rezept-basierte Einkaufsplanung */}
+      {activeSubTab === 'shop_plan' && (
+        <RecipeShoppingOptimizer
+          customRecipes={customRecipes}
+          catalogRecipes={RECIPE_CATALOG}
+          inventory={inventory}
+          todayIso={todayIso}
+          offers={offers}
+          storePlaces={storePlaces}
+          selectedStores={selectedStores}
+          onAddToShopping={onAddToShopping}
+          onOpenNewCustomRecipe={
+            onSaveCustomRecipe
+              ? () => {
+                  setEditingCustomRecipe(null);
+                  setCustomModalFocusUrl(false);
+                  setCustomModalOpen(true);
+                }
+              : undefined
+          }
+          onOpenUrlImport={
+            onSaveCustomRecipe
+              ? () => {
+                  setEditingCustomRecipe(null);
+                  setCustomModalFocusUrl(true);
+                  setCustomModalOpen(true);
+                }
+              : undefined
+          }
+          onStatusMessage={(msg) => setStatusMsg(msg)}
+        />
       )}
 
       {onSaveCustomRecipe && (

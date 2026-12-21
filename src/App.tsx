@@ -751,6 +751,7 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
     mealPlanChat: Array.isArray(incoming.mealPlanChat)
       ? incoming.mealPlanChat
       : (base.mealPlanChat ?? []),
+    customRecipes: Array.isArray(incoming.customRecipes) ? incoming.customRecipes : (base.customRecipes ?? []),
     historyResetVersion:
       typeof incoming.historyResetVersion === 'number'
         ? incoming.historyResetVersion
@@ -1345,6 +1346,8 @@ export default function App() {
       prevPersist.mealPlanChat !== state.mealPlanChat ||
       prevPersist.checkedCookSteps !== state.checkedCookSteps ||
       prevPersist.lastOfferFetchReport !== state.lastOfferFetchReport ||
+      prevPersist.customRecipes !== state.customRecipes ||
+      prevPersist.cookedRecipes !== state.cookedRecipes ||
       prevPersist.historyResetVersion !== state.historyResetVersion;
 
     if (!persistChanged) return;
@@ -1374,6 +1377,8 @@ export default function App() {
       mealPlanChat: state.mealPlanChat,
       checkedCookSteps: state.checkedCookSteps,
       lastOfferFetchReport: state.lastOfferFetchReport,
+      customRecipes: state.customRecipes,
+      cookedRecipes: state.cookedRecipes,
       historyResetVersion: state.historyResetVersion,
     };
 
@@ -1676,6 +1681,8 @@ export default function App() {
       prevSlices.customStores !== state.customStores ||
       prevSlices.savingsLog !== state.savingsLog ||
       prevSlices.stapleRules !== state.stapleRules ||
+      prevSlices.customRecipes !== state.customRecipes ||
+      prevSlices.cookedRecipes !== state.cookedRecipes ||
       prevSlices.historyResetVersion !== state.historyResetVersion;
     if (!hasSliceChange) return;
 
@@ -1704,6 +1711,8 @@ export default function App() {
         customStores: latest.customStores,
         savingsLog: latest.savingsLog,
         stapleRules: latest.stapleRules,
+        customRecipes: latest.customRecipes,
+        cookedRecipes: latest.cookedRecipes,
         historyResetVersion: latest.historyResetVersion,
       };
       const latestJson = JSON.stringify(sanitizeStateForFirestore(latest));
@@ -6120,6 +6129,9 @@ export default function App() {
       plannedRecipes={state.plannedRecipes}
       cookedRecipes={state.cookedRecipes}
       customRecipes={state.customRecipes ?? []}
+      offers={state.offers}
+      storePlaces={state.preferences.storePlaces}
+      selectedStores={state.preferences.selectedStores}
       activeCookRecipeId={state.activeCookRecipeId}
       checkedSteps={state.checkedCookSteps}
       onPlanRecipe={handlePlanRecipe}
