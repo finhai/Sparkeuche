@@ -197,6 +197,10 @@ interface SettingsTabProps {
   onResetTasteMemory?: () => void;
   onResetHistoryKeepInventory?: (opts?: { clearOffers?: boolean }) => Promise<void> | void;
   onResetDemoData: () => void;
+  budgetTestMode?: boolean;
+  onEnterBudgetTestMode?: () => void;
+  onResetBudgetTestMode?: () => void;
+  onExitBudgetTestMode?: () => void;
   serverMode?: boolean;
   currentUser?: AuthUser | null;
   syncConnected?: boolean;
@@ -234,6 +238,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
   onResetTasteMemory,
   onResetHistoryKeepInventory,
   onResetDemoData,
+  budgetTestMode = false,
+  onEnterBudgetTestMode,
+  onResetBudgetTestMode,
+  onExitBudgetTestMode,
   serverMode = false,
   currentUser = null,
   syncConnected = false,
@@ -4749,6 +4757,65 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
               )}
             </div>
           </section>
+
+          {!serverMode && (
+            <section className="rounded-xl bg-[#1D1620] border border-[#E4B45C]/25 p-5 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="max-w-2xl">
+                  <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-[#E4B45C]" />
+                    Budget-Testkonto (€0 Spar-Simulation)
+                  </h2>
+                  <p className="text-xs text-[#A896A3] mt-1">
+                    {budgetTestMode
+                      ? 'Das isolierte Testkonto ist gerade aktiv. Alle Änderungen bleiben vom echten Konto getrennt — deine vorherigen lokalen Daten sind sicher gespeichert.'
+                      : 'Teste Vorrats-Rettung, Undo/Redo, Kassenbon-Inbox, Discounter-Angebote, 160-€-Monatsbudget und abwechslungsreiche Spar-Wochenpläne mit realistischen Beispieldaten — ohne echtes Geld auszugeben.'}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {budgetTestMode ? (
+                    <>
+                      {onResetBudgetTestMode && (
+                        <button
+                          type="button"
+                          onClick={onResetBudgetTestMode}
+                          className="h-9 px-3 rounded-lg border border-[#F5EFF3]/15 hover:border-[#E4B45C]/50 text-xs text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          Testdaten neu laden
+                        </button>
+                      )}
+                      {onExitBudgetTestMode && (
+                        <button
+                          type="button"
+                          onClick={onExitBudgetTestMode}
+                          className="h-9 px-3.5 rounded-lg bg-[#6D214F] hover:bg-[#822960] text-xs font-semibold text-[#FAF5F8] cursor-pointer"
+                        >
+                          Zurück zum echten Konto
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    onEnterBudgetTestMode && (
+                      <button
+                        type="button"
+                        onClick={onEnterBudgetTestMode}
+                        className="h-9 px-3.5 rounded-lg bg-[#6D214F] hover:bg-[#822960] text-xs font-semibold text-[#FAF5F8] inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        Testkonto starten
+                      </button>
+                    )
+                  )}
+                </div>
+              </div>
+              {budgetTestMode && (
+                <p className="text-[11px] text-[#E4B45C]/90">
+                  Enthält 22 Vorräte (4 kritisch, mehrere angebrochen &amp; 6 einzelne Eier), 2 Test-Kassenbons in der Inbox, 12 Wochenangebote, 160-€-Budget mit Vergleichsmonaten, 23,90 € Monatsersparnis &amp; 7-Tage-Sparplan.
+                </p>
+              )}
+            </section>
+          )}
 
           {!serverMode && (
             <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 flex flex-wrap items-center justify-between gap-3">

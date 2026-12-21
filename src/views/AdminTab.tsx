@@ -53,6 +53,10 @@ interface AdminTabProps {
   onAuthChange: (token: string | null, user: InviteAuthUser | null) => void;
   onOpenIntroSetup?: () => void;
   onOpenSettingsSystem?: () => void;
+  budgetTestMode?: boolean;
+  onEnterBudgetTestMode?: () => void;
+  onResetBudgetTestMode?: () => void;
+  onExitBudgetTestMode?: () => void;
 }
 
 const DEFAULT_SETTINGS: InviteAdminSettings = {
@@ -120,6 +124,10 @@ export const AdminTab: React.FC<AdminTabProps> = ({
   onAuthChange,
   onOpenIntroSetup,
   onOpenSettingsSystem,
+  budgetTestMode = false,
+  onEnterBudgetTestMode,
+  onResetBudgetTestMode,
+  onExitBudgetTestMode,
 }) => {
   const [subTab, setSubTab] = useState<AdminSubTab>('users');
   const [loadingMe, setLoadingMe] = useState(!serverMode);
@@ -570,6 +578,58 @@ export const AdminTab: React.FC<AdminTabProps> = ({
           </div>
         )}
       </div>
+
+      {!serverMode && (onEnterBudgetTestMode || onExitBudgetTestMode) && (
+        <section className="rounded-xl bg-[#1D1620] border border-[#E4B45C]/25 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5 max-w-2xl">
+            <p className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-[#E4B45C]" />
+              Budget-Testkonto (€0 Spar-Simulation)
+            </p>
+            <p className="text-xs text-[#A896A3]">
+              {budgetTestMode
+                ? 'Aktiv: Du testest gerade mit isolierten Spardaten. Deine echten lokalen Daten bleiben gesichert.'
+                : 'Starte eine isolierte Spar-Testumgebung mit vollem Vorrat, Test-Bons, 160-€-Budget & Wochenplan — ohne echte Einkäufe.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {budgetTestMode ? (
+              <>
+                {onResetBudgetTestMode && (
+                  <button
+                    type="button"
+                    onClick={onResetBudgetTestMode}
+                    className="h-9 px-3 rounded-lg border border-[#F5EFF3]/15 hover:border-[#E4B45C]/50 text-xs text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Neu laden
+                  </button>
+                )}
+                {onExitBudgetTestMode && (
+                  <button
+                    type="button"
+                    onClick={onExitBudgetTestMode}
+                    className="h-9 px-3.5 rounded-lg bg-[#6D214F] hover:bg-[#822960] text-xs font-semibold text-[#FAF5F8] cursor-pointer"
+                  >
+                    Zurück zum echten Konto
+                  </button>
+                )}
+              </>
+            ) : (
+              onEnterBudgetTestMode && (
+                <button
+                  type="button"
+                  onClick={onEnterBudgetTestMode}
+                  className="h-9 px-3.5 rounded-lg bg-[#6D214F] hover:bg-[#822960] text-xs font-semibold text-[#FAF5F8] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Testkonto starten
+                </button>
+              )
+            )}
+          </div>
+        </section>
+      )}
 
       {loadingMe ? (
         <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-6 text-xs text-[#A896A3]">

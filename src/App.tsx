@@ -7,7 +7,7 @@ import {
   signOut,
   type User as FirebaseUser,
 } from 'firebase/auth';
-import { ArrowRightLeft, Link2, LogOut, Monitor, Redo2, RefreshCw, Smartphone, Undo2, WifiOff, X } from 'lucide-react';
+import { ArrowRightLeft, Link2, LogOut, Monitor, Redo2, RefreshCw, RotateCcw, Smartphone, Sparkles, Undo2, WifiOff, X } from 'lucide-react';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
 import { ForcePasswordChangeModal } from './components/ForcePasswordChangeModal';
 import type { IntroSetupSavePayload } from './components/IntroSetupModal';
@@ -134,6 +134,14 @@ import {
   undoInventoryHistory,
   type InventoryHistoryState,
 } from './lib/inventoryHistory';
+import {
+  backupRealStateBeforeTestMode,
+  buildBudgetTestState,
+  clearRealStateBackup,
+  isBudgetTestModeActive,
+  loadRealStateBackup,
+  setBudgetTestModeActive,
+} from './lib/budgetTestAccount';
 import {
   deleteLocalCatalogEntry,
   lookupLocalBarcode,
@@ -798,6 +806,9 @@ function loadState(): AppState {
   } catch {
     // Fallback to clean deterministic seed data
   }
+  if (isBudgetTestModeActive()) {
+    return hydrateState(buildBudgetTestState(today), base);
+  }
   return wipeHistoryKeepInventoryState(hydrateState(base, base), { todayIso: today });
 }
 
@@ -930,6 +941,47 @@ export default function App() {
   const [forcePwBusy, setForcePwBusy] = useState(false);
   const [forcePwError, setForcePwError] = useState('');
   const [settingsSubTab, setSettingsSubTab] = useState<'display' | 'system' | undefined>(undefined);
+  const [budgetTestMode, setBudgetTestMode] = useState<boolean>(
+    () => !serverMode && isBudgetTestModeActive()
+  );
+
+  const handleEnterBudgetTestMode = useCallback(() => {
+    if (serverMode) return;
+    backupRealStateBeforeTestMode(stateRef.current);
+    setBudgetTestModeActive(true);
+    setBudgetTestMode(true);
+    const next = hydrateState(buildBudgetTestState(todayIso), createInitialState());
+    writeLocalStorageWithQuotaRecovery(STORAGE_KEY, JSON.stringify(next));
+    setState(next);
+    setPendingShopping({});
+    setSetupModalOpen(false);
+    setActiveTab('home');
+  }, [serverMode, todayIso]);
+
+  const handleResetBudgetTestMode = useCallback(() => {
+    if (serverMode) return;
+    const next = hydrateState(buildBudgetTestState(todayIso), createInitialState());
+    writeLocalStorageWithQuotaRecovery(STORAGE_KEY, JSON.stringify(next));
+    setState(next);
+    setPendingShopping({});
+    setSetupModalOpen(false);
+  }, [serverMode, todayIso]);
+
+  const handleExitBudgetTestMode = useCallback(() => {
+    if (serverMode) return;
+    const base = createInitialState();
+    const backup = loadRealStateBackup();
+    const restored = backup
+      ? hydrateState(backup, base)
+      : wipeHistoryKeepInventoryState(hydrateState(base, base), { todayIso });
+    setBudgetTestModeActive(false);
+    setBudgetTestMode(false);
+    clearRealStateBackup();
+    writeLocalStorageWithQuotaRecovery(STORAGE_KEY, JSON.stringify(restored));
+    setState(restored);
+    setPendingShopping({});
+    setActiveTab('home');
+  }, [serverMode, todayIso]);
   const isAnyAdmin = Boolean(
     (serverMode && currentUser?.role === 'admin' && !currentUser.mustChangePassword) ||
       (!serverMode && inviteUser?.role === 'admin' && !inviteUser.mustChangePassword)
@@ -7007,11 +7059,19 @@ export default function App() {
       onResetTasteMemory={handleResetTasteMemory}
       onResetHistoryKeepInventory={handleResetHistoryKeepInventory}
       onResetDemoData={() => {
+        if (budgetTestMode) {
+          handleResetBudgetTestMode();
+          return;
+        }
         window.localStorage.removeItem(STORAGE_KEY);
         clearDeviceCaches();
         setState(wipeHistoryKeepInventoryState(createInitialState(), { todayIso }));
         setPendingShopping({});
       }}
+      budgetTestMode={budgetTestMode}
+      onEnterBudgetTestMode={handleEnterBudgetTestMode}
+      onResetBudgetTestMode={handleResetBudgetTestMode}
+      onExitBudgetTestMode={handleExitBudgetTestMode}
       syncConnected={Boolean((serverMode && currentUser) || (firebaseUser && syncGroupId))}
       linkedDeviceCount={linkedDevices.length}
       onOpenLinkedDevices={() => setDevicesModalOpen(true)}
@@ -7051,6 +7111,10 @@ export default function App() {
         setSettingsSubTab('system');
         handleSelectTab('einstellungen');
       }}
+      budgetTestMode={budgetTestMode}
+      onEnterBudgetTestMode={handleEnterBudgetTestMode}
+      onResetBudgetTestMode={handleResetBudgetTestMode}
+      onExitBudgetTestMode={handleExitBudgetTestMode}
     />
   );
 
@@ -7380,6 +7444,37 @@ export default function App() {
                 className="px-2.5 py-1 rounded bg-[#1D1620] border border-[#F5EFF3]/15 text-[#CFC1CB] hover:text-[#F5EFF3]"
               >
                 Anmelden
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {!serverMode && budgetTestMode && (
+        <div className="bg-[#261B15] border-b border-[#E4B45C]/35 px-4 py-2 text-xs text-[#F5E1B8]">
+          <div className="max-w-[1320px] mx-auto flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-2">
+              <Sparkles className="w-3.5 h-3.5 text-[#E4B45C] shrink-0" />
+              <span>
+                <strong className="font-semibold text-[#FAF0D7]">Budget-Testkonto aktiv</strong>
+                {' · '}Realistische Spardaten (€0 Testkosten) — deine echten lokalen Daten sind gesichert.
+              </span>
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleResetBudgetTestMode}
+                className="px-2.5 py-1 rounded bg-[#1D1620] border border-[#E4B45C]/35 text-[#F5E1B8] hover:border-[#E4B45C]/70 hover:text-[#FAF5F8] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Testdaten zurücksetzen
+              </button>
+              <button
+                type="button"
+                onClick={handleExitBudgetTestMode}
+                className="px-2.5 py-1 rounded bg-[#6D214F] hover:bg-[#822B60] text-[#FAF5F8] font-medium cursor-pointer"
+              >
+                Zurück zum echten Konto
               </button>
             </div>
           </div>
