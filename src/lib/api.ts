@@ -34,10 +34,49 @@ export interface AuthUser {
   id: number;
   username: string;
   displayName: string;
+  displayLabel?: string;
+  email?: string;
+  emailHint?: string;
+  isSelf?: boolean;
   role: 'admin' | 'member';
   isActive: boolean;
+  mustChangePassword?: boolean;
+  profileCompleted?: boolean;
+  inviteExpiresAt?: string;
+  invitedBy?: string;
+  lastLoginAt?: string;
+  activeSessionCount?: number;
   createdAt: string;
   totpEnabled?: boolean;
+}
+
+export interface ServerInviteSettings {
+  invitesEnabled: boolean;
+  defaultRole: 'admin' | 'member';
+  defaultExpiryHours: number;
+  maxPendingInvites: number;
+  defaultPersonalNote: string;
+  updatedAt?: string | null;
+  updatedBy?: string | null;
+}
+
+export interface ServerEmailInviteResponse {
+  user: AuthUser;
+  temporaryPassword: string;
+  expiresAt: string;
+  resent?: boolean;
+  delivery: {
+    mode: 'smtp' | 'preview' | 'failed';
+    message: string;
+  };
+  emailPreview: {
+    subject: string;
+    html: string;
+    text: string;
+    mailtoUrl: string;
+    loginUrl: string;
+  };
+  smtpConfigured: boolean;
 }
 
 export interface LoginResult {
@@ -393,10 +432,24 @@ export const api = {
       body: JSON.stringify({ resetToken: resetToken.trim(), newPassword }),
     }),
   logout: () => requestJson<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
-  changePassword: (currentPassword: string, newPassword: string) =>
-    requestJson<{ ok: boolean }>('/api/auth/change-password', {
+  changePassword: (
+    currentPassword: string,
+    newPassword: string,
+    profile?: { newUsername?: string; displayName?: string }
+  ) =>
+    requestJson<{ ok: boolean; user?: AuthUser }>('/api/auth/change-password', {
       method: 'POST',
-      body: JSON.stringify({ currentPassword, newPassword }),
+      body: JSON.stringify({
+        currentPassword,
+        newPassword,
+        ...(profile?.newUsername !== undefined ? { newUsername: profile.newUsername } : {}),
+        ...(profile?.displayName !== undefined ? { displayName: profile.displayName } : {}),
+      }),
+    }),
+  updateOwnProfile: (payload: { username?: string; displayName?: string }) =>
+    requestJson<{ ok: boolean; user: AuthUser }>('/api/account/profile', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
     }),
   getAccountSummary: () => requestJson<AccountSummaryResponse>('/api/account/summary'),
   exportAccountData: () => requestJson<Record<string, unknown>>('/api/account/export'),
@@ -418,11 +471,57 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ isActive }),
     }),
+  updateUserRole: (userId: number, role: 'admin' | 'member') =>
+    requestJson<{ ok: boolean; user: AuthUser }>(`/api/admin/users/${userId}/role`, {
+      method: 'PATCH',
+      body: JSON.stringify({ role }),
+    }),
+  revokeUserSessions: (userId: number) =>
+    requestJson<{ ok: boolean; revokedSessions: number }>(
+      `/api/admin/users/${userId}/revoke-sessions`,
+      { method: 'POST' }
+    ),
   resetUserPassword: (userId: number, newPassword: string) =>
     requestJson<{ ok: boolean }>(`/api/admin/users/${userId}/reset-password`, {
       method: 'POST',
       body: JSON.stringify({ newPassword }),
     }),
+  resetUserTempPassword: (
+    userId: number,
+    payload: {
+      expiresHours?: number;
+      recipientEmail?: string;
+      personalNote?: string;
+      sendEmail?: boolean;
+    } = {}
+  ) =>
+    requestJson<ServerEmailInviteResponse>(`/api/admin/users/${userId}/reset-temp-password`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  createEmailInvite: (payload: {
+    email: string;
+    role?: 'admin' | 'member';
+    expiresHours?: number;
+    personalNote?: string;
+    sendEmail?: boolean;
+  }) =>
+    requestJson<ServerEmailInviteResponse>('/api/admin/email-invites', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getInviteSettings: () =>
+    requestJson<{ settings: ServerInviteSettings; smtpConfigured: boolean; publicAppUrl: string }>(
+      '/api/admin/invite-settings'
+    ),
+  updateInviteSettings: (payload: Partial<ServerInviteSettings>) =>
+    requestJson<{ settings: ServerInviteSettings; smtpConfigured: boolean; publicAppUrl: string }>(
+      '/api/admin/invite-settings',
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
   createUserResetLink: (userId: number) =>
     requestJson<PasswordResetLinkResponse>(`/api/admin/users/${userId}/reset-link`, {
       method: 'POST',

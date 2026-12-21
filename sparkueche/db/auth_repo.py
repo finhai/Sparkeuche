@@ -19,9 +19,18 @@ from urllib.parse import quote
 from db.connection import get_connection, seed_user_defaults
 
 _USERNAME_RE = re.compile(r"^[a-z0-9._-]{2,32}$")
+_EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,24}$")
+_TEMP_PW_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 _VALID_ROLES = frozenset({"admin", "member"})
 _MIN_PASSWORD_LEN = 10
 _MAX_PASSWORD_LEN = 256
+_INVITE_SETTING_DEFAULTS: dict[str, Any] = {
+    "invitesEnabled": True,
+    "defaultRole": "member",
+    "defaultExpiryHours": 168,
+    "maxPendingInvites": 50,
+    "defaultPersonalNote": "",
+}
 _MAX_FAILED_ATTEMPTS = 5
 _LOCKOUT_SECONDS = 300
 _SCRYPT_N = 1 << 14
@@ -70,6 +79,44 @@ def normalize_username(username: str) -> str:
     if not _USERNAME_RE.match(cleaned):
         raise ValueError("Benutzername darf 2–32 Zeichen (a–z, 0–9, ., _, -) enthalten.")
     return cleaned
+
+
+def normalize_email(email: str) -> str:
+    cleaned = (email or "").strip().lower()
+    if not cleaned or len(cleaned) > 160 or not _EMAIL_RE.match(cleaned):
+        raise ValueError("Bitte eine gültige E-Mail-Adresse eingeben.")
+    if any(ch in cleaned for ch in ("\r", "\n", "\0")):
+        raise ValueError("Ungültige Zeichen in der E-Mail-Adresse.")
+    return cleaned
+
+
+def generate_temporary_password() -> str:
+    groups = [
+        "".join(secrets.choice(_TEMP_PW_ALPHABET) for _ in range(4))
+        for _ in range(3)
+    ]
+    return "SK-" + "-".join(groups)
+
+
+def hash_email(email: str) -> str:
+    return hashlib.sha256(normalize_email(email).encode("utf-8")).hexdigest()
+
+
+def mask_email_hint(email: str) -> str:
+    cleaned = normalize_email(email)
+    local, _, domain = cleaned.partition("@")
+    dom_name, dot, tld = domain.partition(".")
+    masked_local = f"{local[0]}***" if local else "***"
+    masked_dom = f"{dom_name[0]}***" if dom_name else "***"
+    suffix = f"{dot}{tld}" if dot and tld else ""
+    return f"{masked_local}@{masked_dom}{suffix}"
+
+
+def _generate_placeholder_username(conn: sqlite3.Connection) -> str:
+    while True:
+        candidate = f"gast-{secrets.token_hex(4)}"
+        if not conn.execute("SELECT 1 FROM users WHERE username = ?", (candidate,)).fetchone():
+            return candidate
 
 
 def validate_password(password: str) -> str:
@@ -131,15 +178,66 @@ def hash_session_token(token: str) -> str:
     return hashlib.sha256((token or "").encode("utf-8")).hexdigest()
 
 
-def _public_user(row: sqlite3.Row) -> dict[str, Any]:
-    return {
+def _public_user(row: sqlite3.Row, *, active_session_count: int | None = None) -> dict[str, Any]:
+    keys = set(row.keys())
+    profile_completed = bool(row["profile_completed"]) if "profile_completed" in keys else True
+    result: dict[str, Any] = {
         "id": int(row["id"]),
         "username": str(row["username"]),
-        "display_name": str(row["display_name"] or row["username"]),
+        "display_name": str(row["display_name"] or ("" if not profile_completed else row["username"])),
+        "email": str(row["email"] or "") if "email" in keys else "",
+        "email_hint": str(row["email_hint"] or "") if "email_hint" in keys else "",
         "role": str(row["role"]),
         "is_active": bool(row["is_active"]),
+        "must_change_password": bool(row["must_change_password"]) if "must_change_password" in keys else False,
+        "profile_completed": profile_completed,
+        "invite_expires_at": str(row["invite_expires_at"] or "") if "invite_expires_at" in keys else "",
+        "invited_by": str(row["invited_by"] or "") if "invited_by" in keys else "",
+        "last_login_at": str(row["last_login_at"] or "") if "last_login_at" in keys else "",
+        "created_at": str(row["created_at"] or ""),
+        "display_label": str(row["display_name"] or row["username"]),
+        "is_self": True,
+    }
+    if active_session_count is not None:
+        result["active_session_count"] = int(active_session_count)
+    return result
+
+
+def _admin_user_summary(
+    row: sqlite3.Row,
+    *,
+    actor_user_id: int,
+    active_session_count: int | None = None,
+) -> dict[str, Any]:
+    """Reduzierte Ansicht für Admins: private Daten anderer Konten (Benutzername, Name, E-Mail) bleiben verborgen."""
+    uid = int(row["id"])
+    if uid == int(actor_user_id):
+        return _public_user(row, active_session_count=active_session_count)
+    keys = set(row.keys())
+    profile_completed = bool(row["profile_completed"]) if "profile_completed" in keys else True
+    must_change = bool(row["must_change_password"]) if "must_change_password" in keys else False
+    # Masked email hint is only shown while the initial invite has not yet been completed.
+    safe_hint = str(row["email_hint"] or "") if ("email_hint" in keys and must_change and not profile_completed) else ""
+    result: dict[str, Any] = {
+        "id": uid,
+        "username": "",
+        "display_name": "",
+        "email": "",
+        "email_hint": safe_hint,
+        "display_label": f"Konto #{uid}",
+        "is_self": False,
+        "role": str(row["role"]),
+        "is_active": bool(row["is_active"]),
+        "must_change_password": must_change,
+        "profile_completed": profile_completed,
+        "invite_expires_at": str(row["invite_expires_at"] or "") if "invite_expires_at" in keys else "",
+        "invited_by": str(row["invited_by"] or "") if "invited_by" in keys else "",
+        "last_login_at": str(row["last_login_at"] or "") if "last_login_at" in keys else "",
         "created_at": str(row["created_at"] or ""),
     }
+    if active_session_count is not None:
+        result["active_session_count"] = int(active_session_count)
+    return result
 
 
 def _require_active_admin(conn: sqlite3.Connection, actor_user_id: int) -> None:
@@ -220,12 +318,35 @@ def create_user(
 
 
 def list_users(actor_user_id: int, *, db_path: str | Path | None = None) -> list[dict[str, Any]]:
+    now_iso = _iso_utc(_utc_now())
     with get_connection(db_path) as conn:
         _require_active_admin(conn, actor_user_id)
-        rows = conn.execute(
-            "SELECT id, username, display_name, role, is_active, created_at FROM users ORDER BY id ASC"
+        session_rows = conn.execute(
+            "SELECT user_id, COUNT(*) AS cnt FROM sessions WHERE expires_at > ? GROUP BY user_id",
+            (now_iso,),
         ).fetchall()
-    return [_public_user(r) for r in rows]
+        session_counts = {int(sr["user_id"]): int(sr["cnt"]) for sr in session_rows}
+        rows = conn.execute("SELECT * FROM users ORDER BY id ASC").fetchall()
+    return [
+        _admin_user_summary(r, actor_user_id=actor_user_id, active_session_count=session_counts.get(int(r["id"]), 0))
+        for r in rows
+    ]
+
+
+def _ensure_not_last_active_admin(conn: sqlite3.Connection, target_user_id: int) -> None:
+    target = conn.execute(
+        "SELECT role, is_active FROM users WHERE id = ?",
+        (int(target_user_id),),
+    ).fetchone()
+    if not target:
+        raise ValueError("Zielkonto wurde nicht gefunden.")
+    if str(target["role"]) == "admin" and bool(target["is_active"]):
+        other = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND is_active = 1 AND id != ?",
+            (int(target_user_id),),
+        ).fetchone()
+        if not other or int(other["cnt"]) == 0:
+            raise ValueError("Das letzte aktive Administrator-Konto darf nicht herabgestuft oder deaktiviert werden.")
 
 
 def set_user_active(
@@ -239,12 +360,78 @@ def set_user_active(
         raise ValueError("Du kannst dein eigenes aktives Admin-Konto nicht deaktivieren.")
     with get_connection(db_path) as conn:
         _require_active_admin(conn, actor_user_id)
-        conn.execute(
+        if not is_active:
+            _ensure_not_last_active_admin(conn, target_user_id)
+        cur = conn.execute(
             "UPDATE users SET is_active = ? WHERE id = ?",
             (1 if is_active else 0, int(target_user_id)),
         )
+        if cur.rowcount == 0:
+            raise ValueError("Zielkonto wurde nicht gefunden.")
         if not is_active:
             conn.execute("DELETE FROM sessions WHERE user_id = ?", (int(target_user_id),))
+
+
+def update_user_role(
+    actor_user_id: int,
+    target_user_id: int,
+    role: str,
+    *,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    clean_role = (role or "").strip().lower()
+    if clean_role not in _VALID_ROLES:
+        raise ValueError("Ungültige Rolle. Erlaubt sind 'admin' oder 'member'.")
+    if int(actor_user_id) == int(target_user_id) and clean_role != "admin":
+        raise ValueError("Du kannst deine eigene Administrator-Rolle nicht entfernen.")
+    with get_connection(db_path) as conn:
+        _require_active_admin(conn, actor_user_id)
+        if clean_role != "admin":
+            _ensure_not_last_active_admin(conn, target_user_id)
+        target = conn.execute("SELECT * FROM users WHERE id = ?", (int(target_user_id),)).fetchone()
+        if not target:
+            raise ValueError("Zielkonto wurde nicht gefunden.")
+        previous_role = str(target["role"])
+        conn.execute(
+            "UPDATE users SET role = ? WHERE id = ?",
+            (clean_role, int(target_user_id)),
+        )
+        if previous_role != clean_role:
+            conn.execute("DELETE FROM sessions WHERE user_id = ?", (int(target_user_id),))
+        updated = conn.execute("SELECT * FROM users WHERE id = ?", (int(target_user_id),)).fetchone()
+    return _admin_user_summary(
+        updated,
+        actor_user_id=actor_user_id,
+        active_session_count=0 if previous_role != clean_role else None,
+    )
+
+
+def update_own_profile(
+    user_id: int,
+    *,
+    username: str | None = None,
+    display_name: str | None = None,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    with get_connection(db_path) as conn:
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
+        if not row or not row["is_active"]:
+            raise ValueError("Benutzerkonto wurde nicht gefunden.")
+        next_username = normalize_username(username) if username is not None and username.strip() else str(row["username"])
+        next_name = (
+            (display_name or "").strip()[:60]
+            if display_name is not None
+            else str(row["display_name"] or "")
+        )
+        try:
+            conn.execute(
+                "UPDATE users SET username = ?, display_name = ?, profile_completed = 1 WHERE id = ?",
+                (next_username, next_name, int(user_id)),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise ValueError("Dieser Benutzername ist bereits vergeben. Bitte wähle einen anderen.") from exc
+        updated = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
+    return _public_user(updated)
 
 
 def reset_password(
@@ -252,16 +439,272 @@ def reset_password(
     target_user_id: int,
     new_password: str,
     *,
+    require_change: bool = False,
     db_path: str | Path | None = None,
 ) -> None:
     pw_hash = hash_password(new_password)
     with get_connection(db_path) as conn:
         _require_active_admin(conn, actor_user_id)
+        cur = conn.execute(
+            """
+            UPDATE users
+            SET password_hash = ?, must_change_password = ?, failed_attempts = 0, locked_until = ''
+            WHERE id = ?
+            """,
+            (pw_hash, 1 if require_change else 0, int(target_user_id)),
+        )
+        if cur.rowcount == 0:
+            raise ValueError("Zielkonto wurde nicht gefunden.")
+        conn.execute("DELETE FROM sessions WHERE user_id = ?", (int(target_user_id),))
+
+
+def reset_user_with_temp_password(
+    actor_user_id: int,
+    target_user_id: int,
+    *,
+    expires_hours: int = 168,
+    now: datetime | None = None,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    ref = now or _utc_now()
+    ttl = max(1, min(720, int(expires_hours)))
+    expires_iso = _iso_utc(ref + timedelta(hours=ttl))
+    temp_password = generate_temporary_password()
+    pw_hash = hash_password(temp_password)
+    with get_connection(db_path) as conn:
+        _require_active_admin(conn, actor_user_id)
+        target = conn.execute("SELECT * FROM users WHERE id = ?", (int(target_user_id),)).fetchone()
+        if not target:
+            raise ValueError("Zielkonto wurde nicht gefunden.")
         conn.execute(
-            "UPDATE users SET password_hash = ?, failed_attempts = 0, locked_until = '' WHERE id = ?",
-            (pw_hash, int(target_user_id)),
+            """
+            UPDATE users
+            SET password_hash = ?,
+                must_change_password = 1,
+                invite_expires_at = ?,
+                is_active = 1,
+                failed_attempts = 0,
+                locked_until = ''
+            WHERE id = ?
+            """,
+            (pw_hash, expires_iso, int(target_user_id)),
         )
         conn.execute("DELETE FROM sessions WHERE user_id = ?", (int(target_user_id),))
+        updated = conn.execute("SELECT * FROM users WHERE id = ?", (int(target_user_id),)).fetchone()
+    return {
+        "user": _admin_user_summary(updated, actor_user_id=actor_user_id, active_session_count=0),
+        "temporaryPassword": temp_password,
+        "expiresAt": expires_iso,
+    }
+
+
+def revoke_sessions_for_other_user(
+    actor_user_id: int,
+    target_user_id: int,
+    *,
+    keep_token: str | None = None,
+    db_path: str | Path | None = None,
+) -> int:
+    with get_connection(db_path) as conn:
+        _require_active_admin(conn, actor_user_id)
+        target = conn.execute("SELECT id FROM users WHERE id = ?", (int(target_user_id),)).fetchone()
+        if not target:
+            raise ValueError("Zielkonto wurde nicht gefunden.")
+        if keep_token and int(actor_user_id) == int(target_user_id):
+            cur = conn.execute(
+                "DELETE FROM sessions WHERE user_id = ? AND token_hash != ?",
+                (int(target_user_id), hash_session_token(keep_token)),
+            )
+        else:
+            cur = conn.execute("DELETE FROM sessions WHERE user_id = ?", (int(target_user_id),))
+        return int(cur.rowcount or 0)
+
+
+def _read_invite_settings(conn: sqlite3.Connection) -> dict[str, Any]:
+    settings = dict(_INVITE_SETTING_DEFAULTS)
+    updated_at = ""
+    updated_by = ""
+    rows = conn.execute(
+        "SELECT key, value, updated_at, updated_by FROM admin_settings WHERE key LIKE 'invite.%'"
+    ).fetchall()
+    for row in rows:
+        k = str(row["key"])
+        v = str(row["value"] or "")
+        if row["updated_at"] and str(row["updated_at"]) > updated_at:
+            updated_at = str(row["updated_at"])
+            updated_by = str(row["updated_by"] or "")
+        if k == "invite.invitesEnabled":
+            settings["invitesEnabled"] = v != "0"
+        elif k == "invite.defaultRole" and v in _VALID_ROLES:
+            settings["defaultRole"] = v
+        elif k == "invite.defaultExpiryHours":
+            try:
+                settings["defaultExpiryHours"] = max(1, min(720, int(v)))
+            except ValueError:
+                pass
+        elif k == "invite.maxPendingInvites":
+            try:
+                settings["maxPendingInvites"] = max(1, min(500, int(v)))
+            except ValueError:
+                pass
+        elif k == "invite.defaultPersonalNote":
+            settings["defaultPersonalNote"] = v[:400]
+    settings["updatedAt"] = updated_at or None
+    settings["updatedBy"] = updated_by or None
+    return settings
+
+
+def get_invite_settings(*, db_path: str | Path | None = None) -> dict[str, Any]:
+    with get_connection(db_path) as conn:
+        return _read_invite_settings(conn)
+
+
+def update_invite_settings(
+    actor_user_id: int,
+    *,
+    invites_enabled: bool | None = None,
+    default_role: str | None = None,
+    default_expiry_hours: int | None = None,
+    max_pending_invites: int | None = None,
+    default_personal_note: str | None = None,
+    now: datetime | None = None,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    ref = now or _utc_now()
+    now_iso = _iso_utc(ref)
+    updates: dict[str, str] = {}
+    if invites_enabled is not None:
+        updates["invite.invitesEnabled"] = "1" if invites_enabled else "0"
+    if default_role is not None:
+        clean_role = default_role.strip().lower()
+        if clean_role not in _VALID_ROLES:
+            raise ValueError("Ungültige Standard-Rolle.")
+        updates["invite.defaultRole"] = clean_role
+    if default_expiry_hours is not None:
+        updates["invite.defaultExpiryHours"] = str(max(1, min(720, int(default_expiry_hours))))
+    if max_pending_invites is not None:
+        updates["invite.maxPendingInvites"] = str(max(1, min(500, int(max_pending_invites))))
+    if default_personal_note is not None:
+        updates["invite.defaultPersonalNote"] = (default_personal_note or "").replace("\0", "").strip()[:400]
+
+    with get_connection(db_path) as conn:
+        _require_active_admin(conn, actor_user_id)
+        actor_row = conn.execute("SELECT username FROM users WHERE id = ?", (int(actor_user_id),)).fetchone()
+        actor_name = str(actor_row["username"]) if actor_row else str(actor_user_id)
+        for key, value in updates.items():
+            conn.execute(
+                """
+                INSERT INTO admin_settings (key, value, updated_at, updated_by)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    updated_at = excluded.updated_at,
+                    updated_by = excluded.updated_by
+                """,
+                (key, value, now_iso, actor_name),
+            )
+        return _read_invite_settings(conn)
+
+
+def create_email_invite_user(
+    actor_user_id: int,
+    *,
+    email: str,
+    role: str = "member",
+    expires_hours: int = 168,
+    now: datetime | None = None,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Erstellt oder erneuert eine datenschutzfreundliche E-Mail-Einladung (nur E-Mail-Hash + Hinweis)."""
+    clean_email = normalize_email(email)
+    email_digest = hashlib.sha256(clean_email.encode("utf-8")).hexdigest()
+    email_hint = mask_email_hint(clean_email)
+    clean_role = (role or "member").strip().lower()
+    if clean_role not in _VALID_ROLES:
+        raise ValueError("Ungültige Rolle. Erlaubt sind 'admin' oder 'member'.")
+    ttl_hours = max(1, min(720, int(expires_hours)))
+    ref = now or _utc_now()
+    now_iso = _iso_utc(ref)
+    expires_iso = _iso_utc(ref + timedelta(hours=ttl_hours))
+    temp_password = generate_temporary_password()
+    pw_hash = hash_password(temp_password)
+
+    with get_connection(db_path) as conn:
+        _require_active_admin(conn, actor_user_id)
+        settings = _read_invite_settings(conn)
+        if not settings["invitesEnabled"]:
+            raise ValueError("Neue Einladungen sind aktuell pausiert. Aktiviere sie unter „Einladungs-Regeln“.")
+        actor_row = conn.execute("SELECT id, username FROM users WHERE id = ?", (int(actor_user_id),)).fetchone()
+        inviter_label = f"Admin #{actor_row['id']}" if actor_row else "Admin"
+
+        existing = conn.execute(
+            "SELECT * FROM users WHERE email_hash = ? OR (email != '' AND LOWER(email) = ?)",
+            (email_digest, clean_email),
+        ).fetchone()
+
+        if existing:
+            if not bool(existing["must_change_password"]) and bool(existing["is_active"]):
+                raise ValueError(
+                    "Für diese E-Mail-Adresse existiert bereits ein aktives Konto."
+                )
+            conn.execute(
+                """
+                UPDATE users
+                SET password_hash = ?,
+                    email = '',
+                    email_hash = ?,
+                    email_hint = ?,
+                    role = ?,
+                    is_active = 1,
+                    must_change_password = 1,
+                    invite_expires_at = ?,
+                    invited_by = ?,
+                    failed_attempts = 0,
+                    locked_until = ''
+                WHERE id = ?
+                """,
+                (pw_hash, email_digest, email_hint, clean_role, expires_iso, inviter_label, int(existing["id"])),
+            )
+            conn.execute("DELETE FROM sessions WHERE user_id = ?", (int(existing["id"]),))
+            user_id = int(existing["id"])
+            resent = True
+        else:
+            pending_row = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt FROM users
+                WHERE must_change_password = 1 AND is_active = 1 AND (invite_expires_at = '' OR invite_expires_at > ?)
+                """,
+                (now_iso,),
+            ).fetchone()
+            pending_count = int(pending_row["cnt"]) if pending_row else 0
+            if pending_count >= int(settings["maxPendingInvites"]):
+                raise ValueError(
+                    f"Das Limit von {settings['maxPendingInvites']} offenen Einladungen ist erreicht."
+                )
+            placeholder_username = _generate_placeholder_username(conn)
+            cur = conn.execute(
+                """
+                INSERT INTO users (
+                    username, display_name, email, email_hash, email_hint, password_hash, role,
+                    is_active, must_change_password, profile_completed, invite_expires_at, invited_by, created_at
+                )
+                VALUES (?, '', '', ?, ?, ?, ?, 1, 1, 0, ?, ?, ?)
+                """,
+                (placeholder_username, email_digest, email_hint, pw_hash, clean_role, expires_iso, inviter_label, now_iso),
+            )
+            user_id = int(cur.lastrowid)
+            seed_user_defaults(user_id, conn)
+            resent = False
+
+        user_row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    return {
+        "user": _admin_user_summary(user_row, actor_user_id=actor_user_id, active_session_count=0),
+        "temporaryPassword": temp_password,
+        "expiresAt": expires_iso,
+        "inviterName": "dem SparKüche-Admin",
+        "resent": resent,
+        "emailHint": email_hint,
+    }
 
 
 def change_own_password(
@@ -269,21 +712,47 @@ def change_own_password(
     current_password: str,
     new_password: str,
     *,
+    new_username: str | None = None,
+    display_name: str | None = None,
     keep_token: str | None = None,
     db_path: str | Path | None = None,
-) -> None:
+) -> dict[str, Any]:
+    if current_password == new_password:
+        raise ValueError("Das neue Passwort muss sich vom bisherigen Passwort unterscheiden.")
     pw_hash = hash_password(new_password)
     with get_connection(db_path) as conn:
-        row = conn.execute(
-            "SELECT password_hash, is_active FROM users WHERE id = ?",
-            (int(user_id),),
-        ).fetchone()
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
         if not row or not row["is_active"] or not verify_password(current_password, str(row["password_hash"])):
             raise ValueError("Aktuelles Passwort stimmt nicht.")
-        conn.execute(
-            "UPDATE users SET password_hash = ?, failed_attempts = 0, locked_until = '' WHERE id = ?",
-            (pw_hash, int(user_id)),
-        )
+        keys = set(row.keys())
+        profile_completed = bool(row["profile_completed"]) if "profile_completed" in keys else True
+        next_username = str(row["username"])
+        next_display_name = str(row["display_name"] or "")
+        if new_username is not None and new_username.strip():
+            next_username = normalize_username(new_username)
+        elif not profile_completed:
+            raise ValueError("Bitte wähle deinen eigenen Benutzernamen (2–32 Zeichen: a–z, 0–9, ., _, -).")
+        if display_name is not None:
+            next_display_name = display_name.strip()[:60]
+        try:
+            conn.execute(
+                """
+                UPDATE users
+                SET username = ?,
+                    display_name = ?,
+                    email_hint = '',
+                    password_hash = ?,
+                    must_change_password = 0,
+                    profile_completed = 1,
+                    invite_expires_at = '',
+                    failed_attempts = 0,
+                    locked_until = ''
+                WHERE id = ?
+                """,
+                (next_username, next_display_name, pw_hash, int(user_id)),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise ValueError("Dieser Benutzername ist bereits vergeben. Bitte wähle einen anderen.") from exc
         if keep_token:
             conn.execute(
                 "DELETE FROM sessions WHERE user_id = ? AND token_hash != ?",
@@ -291,6 +760,8 @@ def change_own_password(
             )
         else:
             conn.execute("DELETE FROM sessions WHERE user_id = ?", (int(user_id),))
+        updated = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
+    return _public_user(updated)
 
 
 def authenticate_user(
@@ -300,17 +771,26 @@ def authenticate_user(
     now: datetime | None = None,
     db_path: str | Path | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
-    """Prüft Zugangsdaten mit Sperre nach 5 Fehlversuchen. Gibt (user, fehlermeldung) zurück."""
+    """Prüft Zugangsdaten per Benutzername oder E-Mail mit Sperre nach 5 Fehlversuchen."""
     ref = now or _utc_now()
     cleaned = (username or "").strip().lower()
     if not cleaned or not password:
-        return None, "Bitte Benutzername und Passwort eingeben."
+        return None, "Bitte Benutzername oder E-Mail und Passwort eingeben."
 
     with get_connection(db_path) as conn:
-        row = conn.execute("SELECT * FROM users WHERE username = ?", (cleaned,)).fetchone()
+        email_digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest() if "@" in cleaned else ""
+        row = conn.execute(
+            """
+            SELECT * FROM users
+            WHERE username = ?
+               OR (? != '' AND email_hash = ?)
+               OR (email != '' AND LOWER(email) = ?)
+            """,
+            (cleaned, email_digest, email_digest, cleaned),
+        ).fetchone()
         if not row:
             verify_password(password, _DUMMY_HASH)
-            return None, "Benutzername oder Passwort ist falsch."
+            return None, "Benutzername/E-Mail oder Passwort ist falsch."
 
         if not row["is_active"]:
             verify_password(password, _DUMMY_HASH)
@@ -320,6 +800,12 @@ def authenticate_user(
         if locked_dt and locked_dt > ref:
             wait_min = max(1, int((locked_dt - ref).total_seconds() + 59) // 60)
             return None, f"Zu viele Fehlversuche. Bitte in ca. {wait_min} Minute(n) erneut versuchen."
+
+        if bool(row["must_change_password"]) and str(row["invite_expires_at"] or ""):
+            exp_dt = _parse_iso_utc(str(row["invite_expires_at"]))
+            if exp_dt and exp_dt <= ref:
+                verify_password(password, _DUMMY_HASH)
+                return None, "Diese Einladung ist abgelaufen. Bitte fordere eine neue E-Mail-Einladung beim Admin an."
 
         if not verify_password(password, str(row["password_hash"])):
             attempts = int(row["failed_attempts"] or 0) + 1
@@ -334,13 +820,15 @@ def authenticate_user(
                 "UPDATE users SET failed_attempts = ?, locked_until = '' WHERE id = ?",
                 (attempts, int(row["id"])),
             )
-            return None, "Benutzername oder Passwort ist falsch."
+            return None, "Benutzername/E-Mail oder Passwort ist falsch."
 
+        now_iso = _iso_utc(ref)
         conn.execute(
-            "UPDATE users SET failed_attempts = 0, locked_until = '' WHERE id = ?",
-            (int(row["id"]),),
+            "UPDATE users SET failed_attempts = 0, locked_until = '', last_login_at = ? WHERE id = ?",
+            (now_iso, int(row["id"])),
         )
-        return _public_user(row), ""
+        updated = conn.execute("SELECT * FROM users WHERE id = ?", (int(row["id"]),)).fetchone()
+        return _public_user(updated), ""
 
 
 def create_session(user_id: int, *, now: datetime | None = None, db_path: str | Path | None = None) -> str:
@@ -375,7 +863,7 @@ def get_user_by_session_token(
     with get_connection(db_path) as conn:
         row = conn.execute(
             """
-            SELECT u.id, u.username, u.display_name, u.role, u.is_active, u.created_at, s.expires_at
+            SELECT u.*, s.expires_at
             FROM sessions s
             JOIN users u ON u.id = s.user_id
             WHERE s.token_hash = ?
@@ -435,7 +923,7 @@ def _serialize_invitation_row(row: sqlite3.Row, *, now: datetime | None = None) 
         "usesCount": uses_count,
         "revoked": revoked,
         "status": inv_status,
-        "usedBy": str(row["used_by_name"] or ""),
+        "usedBy": f"Konto #{row['used_by_user_id']}" if row["used_by_user_id"] else "",
         "usedAt": str(row["used_at"] or ""),
     }
 
@@ -952,7 +1440,7 @@ def create_password_reset_token(
         "token": raw_token,
         "codeHint": code_hint,
         "expiresAt": expires_iso,
-        "username": str(target["username"]),
+        "username": f"Konto #{int(target['id'])}",
     }
 
 
@@ -1022,7 +1510,7 @@ def redeem_password_reset_token(
             raise ValueError("Dieser Passwort-Reset-Link ist abgelaufen.")
         uid = int(row["user_id"])
         conn.execute(
-            "UPDATE users SET password_hash = ?, failed_attempts = 0, locked_until = '' WHERE id = ?",
+            "UPDATE users SET password_hash = ?, must_change_password = 0, invite_expires_at = '', failed_attempts = 0, locked_until = '' WHERE id = ?",
             (pw_hash, uid),
         )
         upd = conn.execute(

@@ -5,6 +5,7 @@ import { ApiError, api, type AuthUser, type InvitationInfo, type ResetTokenInfo 
 interface AuthScreenProps {
   needsSetup: boolean;
   initialInviteToken?: string;
+  initialInviteEmail?: string;
   initialResetToken?: string;
   onResetComplete?: () => void;
   onAuthenticated: (user: AuthUser) => void;
@@ -38,6 +39,7 @@ function extractQueryParamToken(raw: string, key: 'invite' | 'reset'): string {
 export const AuthScreen: React.FC<AuthScreenProps> = ({
   needsSetup,
   initialInviteToken = '',
+  initialInviteEmail = '',
   initialResetToken = '',
   onResetComplete,
   onAuthenticated,
@@ -66,7 +68,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [totpCode, setTotpCode] = useState('');
 
   const [displayName, setDisplayName] = useState('');
-  const [username, setUsername] = useState('');
+  const [username, setUsername] = useState(
+    !needsSetup && !cleanInitialToken && !cleanInitialReset ? initialInviteEmail.trim().toLowerCase() : ''
+  );
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -156,6 +160,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     const params = new URLSearchParams(window.location.search);
     params.delete('auth');
     params.delete('invite');
+    params.delete('invite_email');
     params.delete('reset');
     if (!params.get('tab')) params.set('tab', 'vorrat');
     window.history.replaceState(null, '', `${window.location.pathname}?${params.toString()}`);
@@ -229,7 +234,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
     const cleanUser = username.trim().toLowerCase();
     if (!cleanUser || !password) {
-      setError('Bitte Benutzername und Passwort eingeben.');
+      setError(
+        isRegisteringAccount
+          ? 'Bitte Benutzername und Passwort eingeben.'
+          : 'Bitte Benutzername oder E-Mail und Passwort eingeben.'
+      );
       return;
     }
     if (inviteMode) {
@@ -490,7 +499,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             {!resetMode && (
               <div>
                 <label htmlFor="auth-username" className="block text-xs text-[#CFC1CB] mb-1">
-                  Benutzername
+                  {isRegisteringAccount ? 'Benutzername' : 'Benutzername oder E-Mail'}
                 </label>
                 <input
                   id="auth-username"
@@ -503,7 +512,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   autoComplete="username"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder="z. B. faule"
+                  placeholder={isRegisteringAccount ? 'z. B. faule' : 'z. B. name@beispiel.de oder faule'}
                   className="w-full h-11 rounded-lg bg-[#241B28] border border-[#F5EFF3]/14 px-3 text-sm text-[#F5EFF3] focus:outline-none focus:border-[#C94B82]"
                 />
               </div>

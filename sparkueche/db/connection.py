@@ -36,12 +36,27 @@ CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     username TEXT NOT NULL UNIQUE,
     display_name TEXT NOT NULL DEFAULT '',
+    email TEXT NOT NULL DEFAULT '',
+    email_hash TEXT NOT NULL DEFAULT '',
+    email_hint TEXT NOT NULL DEFAULT '',
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('admin', 'member')),
     is_active INTEGER NOT NULL DEFAULT 1,
+    must_change_password INTEGER NOT NULL DEFAULT 0,
+    profile_completed INTEGER NOT NULL DEFAULT 1,
+    invite_expires_at TEXT NOT NULL DEFAULT '',
+    invited_by TEXT NOT NULL DEFAULT '',
+    last_login_at TEXT NOT NULL DEFAULT '',
     failed_attempts INTEGER NOT NULL DEFAULT 0,
     locked_until TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now', 'utc'))
+);
+
+CREATE TABLE IF NOT EXISTS admin_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '',
+    updated_by TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -465,6 +480,8 @@ CREATE INDEX IF NOT EXISTS idx_mfa_challenges_expires ON mfa_challenges(expires_
 CREATE INDEX IF NOT EXISTS idx_pw_reset_user ON password_reset_tokens(user_id, expires_at);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON security_audit_logs(id DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_event ON security_audit_logs(event_type, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_nonempty ON users(LOWER(email)) WHERE email != '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_hash_nonempty ON users(email_hash) WHERE email_hash != '';
 """
 
 
@@ -649,6 +666,14 @@ def _migrate_legacy_tables(conn: sqlite3.Connection) -> None:
         ("calendar_days", "day_schedule_type", "TEXT NOT NULL DEFAULT ''"),
         ("calendar_days", "disabled_slots_json", "TEXT NOT NULL DEFAULT ''"),
         ("calendar_days", "meal_slots_json", "TEXT NOT NULL DEFAULT ''"),
+        ("users", "email", "TEXT NOT NULL DEFAULT ''"),
+        ("users", "email_hash", "TEXT NOT NULL DEFAULT ''"),
+        ("users", "email_hint", "TEXT NOT NULL DEFAULT ''"),
+        ("users", "must_change_password", "INTEGER NOT NULL DEFAULT 0"),
+        ("users", "profile_completed", "INTEGER NOT NULL DEFAULT 1"),
+        ("users", "invite_expires_at", "TEXT NOT NULL DEFAULT ''"),
+        ("users", "invited_by", "TEXT NOT NULL DEFAULT ''"),
+        ("users", "last_login_at", "TEXT NOT NULL DEFAULT ''"),
     )
     cached_cols: dict[str, set[str]] = {}
     for table, col_name, col_def in v23_columns:

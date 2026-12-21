@@ -26,6 +26,8 @@ import {
   Users,
 } from 'lucide-react';
 import { SubTabBar, type SubTabItem } from '../components/SubTabBar';
+import { ServerAdminDashboard } from '../components/ServerAdminDashboard';
+import type { AuthUser } from '../lib/api';
 import {
   inviteClient,
   type EmailInviteRecord,
@@ -44,6 +46,7 @@ type UserSortKey = 'displayName' | 'email' | 'role' | 'status' | 'lastLoginAt';
 
 interface AdminTabProps {
   serverMode?: boolean;
+  serverUser?: AuthUser | null;
   authToken: string | null;
   currentUser: InviteAuthUser | null;
   initialEmail?: string;
@@ -110,6 +113,7 @@ function formatGermanDateTime(iso?: string | null): string {
 
 export const AdminTab: React.FC<AdminTabProps> = ({
   serverMode = false,
+  serverUser = null,
   authToken,
   currentUser,
   initialEmail = '',
@@ -508,36 +512,10 @@ export const AdminTab: React.FC<AdminTabProps> = ({
 
   if (serverMode) {
     return (
-      <div className="space-y-5">
-        <div>
-          <h1 className="font-serif text-2xl sm:text-3xl font-medium tracking-tight text-[#F5EFF3]">
-            Verwaltung
-          </h1>
-          <p className="mt-1 text-sm text-[#CFC1CB]">
-            Im Self-Hosted Server-Modus werden Haushaltskonten, Einladungslinks, 2FA und Audit-Logs zentral verwaltet.
-          </p>
-        </div>
-        <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 flex flex-wrap items-center justify-between gap-4">
-          <div className="space-y-1 max-w-2xl">
-            <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
-              <Shield className="w-4 h-4 text-[#DE6B9C]" />
-              Server-Kontoverwaltung öffnen
-            </h2>
-            <p className="text-xs text-[#A896A3]">
-              Wechsle zu „Einstellungen → System &amp; Konto“, um Server-Benutzer, Einmal-Einladungslinks, Passwort-Resets und das Sicherheitsprotokoll zu steuern.
-            </p>
-          </div>
-          {onOpenSettingsSystem && (
-            <button
-              type="button"
-              onClick={onOpenSettingsSystem}
-              className="h-9 px-4 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] cursor-pointer"
-            >
-              Zu System &amp; Konto
-            </button>
-          )}
-        </section>
-      </div>
+      <ServerAdminDashboard
+        currentUser={serverUser}
+        onOpenSettingsSystem={onOpenSettingsSystem}
+      />
     );
   }
 

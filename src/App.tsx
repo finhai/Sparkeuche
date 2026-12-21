@@ -931,7 +931,7 @@ export default function App() {
   const [forcePwError, setForcePwError] = useState('');
   const [settingsSubTab, setSettingsSubTab] = useState<'display' | 'system' | undefined>(undefined);
   const isAnyAdmin = Boolean(
-    (serverMode && currentUser?.role === 'admin') ||
+    (serverMode && currentUser?.role === 'admin' && !currentUser.mustChangePassword) ||
       (!serverMode && inviteUser?.role === 'admin' && !inviteUser.mustChangePassword)
   );
 
@@ -942,7 +942,11 @@ export default function App() {
   }, []);
 
   const handleForceChangePasswordSubmit = useCallback(
-    async (currentPassword: string, newPassword: string) => {
+    async (
+      currentPassword: string,
+      newPassword: string,
+      profile?: { newUsername?: string; displayName?: string }
+    ) => {
       if (!inviteAuthToken) return;
       setForcePwBusy(true);
       setForcePwError('');
@@ -1242,8 +1246,10 @@ export default function App() {
       if (res.user) {
         setOfflineFallbackMode(false);
         setApiError('');
-        await replayOfflineQueue({ force: true });
-        await refreshServerState({ silent: true });
+        if (!res.user.mustChangePassword) {
+          await replayOfflineQueue({ force: true });
+          await refreshServerState({ silent: true });
+        }
       } else {
         setOfflineFallbackMode(false);
       }
@@ -1273,7 +1279,7 @@ export default function App() {
         setNeedsSetup(res.needsSetup);
         setCurrentUser(res.user);
         setOfflineFallbackMode(false);
-        if (res.user) {
+        if (res.user && !res.user.mustChangePassword) {
           void refreshServerState();
         }
       })
@@ -3918,6 +3924,7 @@ export default function App() {
           <AuthScreen
             needsSetup={needsSetup}
             initialInviteToken={persistedInviteToken}
+            initialInviteEmail={initialQuery.inviteEmail}
             initialResetToken={persistedResetToken}
             onResetComplete={() => {
               try {
@@ -3936,7 +3943,9 @@ export default function App() {
               setNeedsSetup(false);
               setOfflineFallbackMode(false);
               setCurrentUser(user);
-              void refreshServerState();
+              if (!user.mustChangePassword) {
+                void refreshServerState();
+              }
             }}
           />
         </Suspense>
@@ -7032,6 +7041,7 @@ export default function App() {
   const renderAdminTab = () => (
     <AdminTab
       serverMode={serverMode}
+      serverUser={currentUser}
       authToken={inviteAuthToken}
       currentUser={inviteUser}
       initialEmail={initialQuery.inviteEmail}
@@ -7891,7 +7901,43 @@ export default function App() {
         />
       )}
 
-      {inviteUser?.mustChangePassword && (
+      {serverMode && currentUser?.mustChangePassword && (
+        <ForcePasswordChangeModal
+          open={true}
+          userEmail={currentUser.emailHint || ''}
+          userDisplayName={currentUser.displayName || ''}
+          requireUsernameSetup={currentUser.profileCompleted === false}
+          busy={forcePwBusy}
+          error={forcePwError}
+          onSubmit={async (currentPassword, newPassword, profile) => {
+            setForcePwBusy(true);
+            setForcePwError('');
+            try {
+              const res = await api.changePassword(currentPassword, newPassword, profile);
+              if (res.user) {
+                setCurrentUser(res.user);
+              } else {
+                const me = await api.me();
+                setCurrentUser(me.user);
+              }
+              void refreshServerState();
+              setSetupModalNonce((n) => n + 1);
+              setSetupModalOpen(true);
+            } catch (err) {
+              setForcePwError(err instanceof Error ? err.message : 'Speichern fehlgeschlagen.');
+            } finally {
+              setForcePwBusy(false);
+            }
+          }}
+          onLogout={() => {
+            void api.logout().catch(() => {});
+            setCurrentUser(null);
+            setForcePwError('');
+          }}
+        />
+      )}
+
+      {!serverMode && inviteUser?.mustChangePassword && (
         <ForcePasswordChangeModal
           open={true}
           userEmail={inviteUser.email}

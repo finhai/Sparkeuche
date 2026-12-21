@@ -90,6 +90,12 @@ from services.bg_jobs import (
     submit_background_job,
 )
 from services.ical_export import render_ics_feed
+from services.invite_mailer import (
+    build_invite_email,
+    is_smtp_configured,
+    resolve_public_app_url,
+    send_invite_email_smtp,
+)
 from services.ingredient_icons import (
     detect_container_kind,
     detect_known_brands,
@@ -414,22 +420,55 @@ def _raise_for_llm_or_overload(exc: Exception, default_detail: str) -> None:
 
 def _public_user_dto(user: dict[str, Any]) -> dict[str, Any]:
     uid = int(user["id"])
-    return {
+    is_self = bool(user.get("is_self", True))
+    dto: dict[str, Any] = {
         "id": uid,
-        "username": str(user["username"]),
-        "displayName": str(user.get("display_name") or user["username"]),
+        "username": str(user["username"]) if is_self else "",
+        "displayName": str(user.get("display_name") or "") if is_self else "",
+        "displayLabel": str(user.get("display_label") or (user.get("display_name") or user["username"] if is_self else f"Konto #{uid}")),
+        "email": str(user.get("email") or "") if is_self else "",
+        "emailHint": str(user.get("email_hint") or ""),
+        "isSelf": is_self,
         "role": str(user["role"]),
         "isActive": bool(user.get("is_active", True)),
-        "totpEnabled": auth_repo.is_totp_enabled(uid),
+        "mustChangePassword": bool(user.get("must_change_password", False)),
+        "profileCompleted": bool(user.get("profile_completed", True)),
+        "inviteExpiresAt": str(user.get("invite_expires_at") or ""),
+        "invitedBy": str(user.get("invited_by") or ""),
+        "lastLoginAt": str(user.get("last_login_at") or ""),
+        "totpEnabled": auth_repo.is_totp_enabled(uid) if is_self else False,
         "createdAt": str(user.get("created_at") or ""),
     }
+    if "active_session_count" in user:
+        dto["activeSessionCount"] = int(user["active_session_count"])
+    return dto
 
 
-def require_user(request: Request) -> dict[str, Any]:
+def _request_origin_url(request: Request) -> str:
+    origin = (request.headers.get("origin") or "").strip()
+    if origin.startswith(("http://", "https://")):
+        return resolve_public_app_url(origin)
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip()
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+    if proto in ("http", "https") and host:
+        return resolve_public_app_url(f"{proto}://{host}")
+    return resolve_public_app_url("")
+
+
+def require_session_user(request: Request) -> dict[str, Any]:
     token = request.cookies.get(SESSION_COOKIE_NAME, "")
     user = auth_repo.get_user_by_session_token(token)
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Bitte melde dich an.")
+    return user
+
+
+def require_user(user: dict[str, Any] = Depends(require_session_user)) -> dict[str, Any]:
+    if user.get("must_change_password"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Bitte ändere zuerst dein einmaliges Startpasswort.",
+        )
     return user
 
 
@@ -1027,6 +1066,13 @@ class LoginBody(BaseModel):
 class ChangePasswordBody(BaseModel):
     currentPassword: str
     newPassword: str
+    newUsername: str | None = None
+    displayName: str | None = None
+
+
+class OwnProfilePatchBody(BaseModel):
+    username: str | None = None
+    displayName: str | None = None
 
 
 class CreateUserBody(BaseModel):
@@ -1040,8 +1086,35 @@ class ToggleActiveBody(BaseModel):
     isActive: bool
 
 
+class UpdateUserRoleBody(BaseModel):
+    role: Literal["admin", "member"]
+
+
 class ResetPasswordBody(BaseModel):
     newPassword: str
+
+
+class ResetTempPasswordBody(BaseModel):
+    expiresHours: int | None = None
+    recipientEmail: str = ""
+    personalNote: str = ""
+    sendEmail: bool = True
+
+
+class EmailInviteCreateBody(BaseModel):
+    email: str
+    role: Literal["admin", "member"] = "member"
+    expiresHours: int | None = None
+    personalNote: str = ""
+    sendEmail: bool = True
+
+
+class InviteSettingsPatchBody(BaseModel):
+    invitesEnabled: bool | None = None
+    defaultRole: Literal["admin", "member"] | None = None
+    defaultExpiryHours: int | None = None
+    maxPendingInvites: int | None = None
+    defaultPersonalNote: str | None = None
 
 
 class InvitationCreateBody(BaseModel):
@@ -1694,21 +1767,53 @@ def api_auth_logout(request: Request, response: Response) -> dict[str, bool]:
 def api_change_password(
     body: ChangePasswordBody,
     request: Request,
-    user: dict[str, Any] = Depends(require_user),
-) -> dict[str, bool]:
+    user: dict[str, Any] = Depends(require_session_user),
+) -> dict[str, Any]:
     token = request.cookies.get(SESSION_COOKIE_NAME, "")
     uid = int(user["id"])
     try:
-        auth_repo.change_own_password(uid, body.currentPassword, body.newPassword, keep_token=token)
+        updated = auth_repo.change_own_password(
+            uid,
+            body.currentPassword,
+            body.newPassword,
+            new_username=body.newUsername,
+            display_name=body.displayName,
+            keep_token=token,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     governance_repo.record_audit_event(
         "password_changed",
         actor_user_id=uid,
-        actor_label=str(user["username"]),
+        actor_label=f"Konto #{uid}",
+        client_ip=_client_ip(request),
+        detail="first_login_completed" if user.get("must_change_password") else "",
+    )
+    return {"ok": True, "user": _public_user_dto(updated)}
+
+
+@app.patch("/api/account/profile")
+def api_update_own_profile(
+    body: OwnProfilePatchBody,
+    request: Request,
+    user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    uid = int(user["id"])
+    try:
+        updated = auth_repo.update_own_profile(
+            uid,
+            username=body.username,
+            display_name=body.displayName,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    governance_repo.record_audit_event(
+        "profile_updated",
+        actor_user_id=uid,
+        actor_label=f"Konto #{uid}",
         client_ip=_client_ip(request),
     )
-    return {"ok": True}
+    return {"ok": True, "user": _public_user_dto(updated)}
 
 
 @app.get("/api/account/summary")
@@ -1853,6 +1958,219 @@ def api_admin_reset_password(
         client_ip=_client_ip(request),
     )
     return {"ok": True}
+
+
+@app.patch("/api/admin/users/{target_id}/role")
+def api_admin_update_role(
+    target_id: str,
+    body: UpdateUserRoleBody,
+    request: Request,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    uid = _parse_id_or_400(target_id)
+    try:
+        updated = auth_repo.update_user_role(int(admin["id"]), uid, body.role)
+    except (ValueError, PermissionError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    governance_repo.record_audit_event(
+        "user_role_changed",
+        actor_user_id=int(admin["id"]),
+        target_user_id=uid,
+        actor_label=f"Admin #{admin['id']}",
+        client_ip=_client_ip(request),
+        detail=f"target=Konto #{uid},role={updated['role']}",
+    )
+    return {"ok": True, "user": _public_user_dto(updated)}
+
+
+@app.post("/api/admin/users/{target_id}/revoke-sessions")
+def api_admin_revoke_sessions(
+    target_id: str,
+    request: Request,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    uid = _parse_id_or_400(target_id)
+    current_token = request.cookies.get(SESSION_COOKIE_NAME, "")
+    try:
+        revoked = auth_repo.revoke_sessions_for_other_user(
+            int(admin["id"]),
+            uid,
+            keep_token=current_token,
+        )
+    except (ValueError, PermissionError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    governance_repo.record_audit_event(
+        "sessions_revoked",
+        actor_user_id=int(admin["id"]),
+        target_user_id=uid,
+        actor_label=f"Admin #{admin['id']}",
+        client_ip=_client_ip(request),
+        detail=f"target=Konto #{uid},revoked={revoked}",
+    )
+    return {"ok": True, "revokedSessions": revoked}
+
+
+@app.post("/api/admin/users/{target_id}/reset-temp-password")
+def api_admin_reset_temp_password(
+    target_id: str,
+    body: ResetTempPasswordBody,
+    request: Request,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    uid = _parse_id_or_400(target_id)
+    settings = auth_repo.get_invite_settings()
+    ttl = body.expiresHours if body.expiresHours is not None else int(settings["defaultExpiryHours"])
+    try:
+        res = auth_repo.reset_user_with_temp_password(int(admin["id"]), uid, expires_hours=ttl)
+    except (ValueError, PermissionError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    target = res["user"]
+    recipient = ""
+    if body.recipientEmail.strip():
+        try:
+            recipient = auth_repo.normalize_email(body.recipientEmail)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    app_url = _request_origin_url(request)
+    note = (body.personalNote or "").strip() or str(settings.get("defaultPersonalNote") or "")
+    email_preview = build_invite_email(
+        recipient_email=recipient,
+        recipient_name="",
+        inviter_name="dem SparKüche-Admin",
+        temporary_password=str(res["temporaryPassword"]),
+        app_url=app_url,
+        expires_at_iso=str(res["expiresAt"]),
+        role=str(target.get("role") or "member"),
+        personal_note=note,
+    )
+    delivery: dict[str, Any] = {
+        "mode": "preview",
+        "message": "Einmal-Startpasswort erstellt – teile es sicher oder sende die Vorschau manuell.",
+    }
+    if body.sendEmail and recipient:
+        delivery = send_invite_email_smtp(
+            to_email=recipient,
+            subject=email_preview["subject"],
+            text_body=email_preview["text"],
+            html_body=email_preview["html"],
+        )
+    governance_repo.record_audit_event(
+        "temp_password_issued",
+        actor_user_id=int(admin["id"]),
+        target_user_id=uid,
+        actor_label=f"Admin #{admin['id']}",
+        client_ip=_client_ip(request),
+        detail=f"target=Konto #{uid},delivery={delivery['mode']}",
+    )
+    return {
+        "user": _public_user_dto(target),
+        "temporaryPassword": res["temporaryPassword"],
+        "expiresAt": res["expiresAt"],
+        "delivery": delivery,
+        "emailPreview": email_preview,
+        "smtpConfigured": is_smtp_configured(),
+    }
+
+
+@app.post("/api/admin/email-invites")
+def api_admin_create_email_invite(
+    body: EmailInviteCreateBody,
+    request: Request,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    settings = auth_repo.get_invite_settings()
+    ttl = body.expiresHours if body.expiresHours is not None else int(settings["defaultExpiryHours"])
+    try:
+        clean_email = auth_repo.normalize_email(body.email)
+        res = auth_repo.create_email_invite_user(
+            int(admin["id"]),
+            email=clean_email,
+            role=body.role,
+            expires_hours=ttl,
+        )
+    except (ValueError, PermissionError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    target = res["user"]
+    app_url = _request_origin_url(request)
+    note = (body.personalNote or "").strip() or str(settings.get("defaultPersonalNote") or "")
+    email_preview = build_invite_email(
+        recipient_email=clean_email,
+        recipient_name="",
+        inviter_name=str(res["inviterName"]),
+        temporary_password=str(res["temporaryPassword"]),
+        app_url=app_url,
+        expires_at_iso=str(res["expiresAt"]),
+        role=str(target.get("role") or "member"),
+        personal_note=note,
+    )
+    delivery: dict[str, Any] = {
+        "mode": "preview",
+        "message": "Einladung erstellt – bereit zum Kopieren oder Öffnen im E-Mail-Programm. Es wurden nur E-Mail-Hash und maskierter Hinweis gespeichert.",
+    }
+    if body.sendEmail:
+        delivery = send_invite_email_smtp(
+            to_email=clean_email,
+            subject=email_preview["subject"],
+            text_body=email_preview["text"],
+            html_body=email_preview["html"],
+        )
+    governance_repo.record_audit_event(
+        "email_invite_resent" if res.get("resent") else "email_invite_created",
+        actor_user_id=int(admin["id"]),
+        target_user_id=int(target["id"]),
+        actor_label=f"Admin #{admin['id']}",
+        client_ip=_client_ip(request),
+        detail=f"target=Konto #{target['id']},role={target['role']},delivery={delivery['mode']}",
+    )
+    return {
+        "user": _public_user_dto(target),
+        "temporaryPassword": res["temporaryPassword"],
+        "expiresAt": res["expiresAt"],
+        "resent": bool(res.get("resent")),
+        "delivery": delivery,
+        "emailPreview": email_preview,
+        "smtpConfigured": is_smtp_configured(),
+    }
+
+
+@app.get("/api/admin/invite-settings")
+def api_admin_get_invite_settings(_admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    return {
+        "settings": auth_repo.get_invite_settings(),
+        "smtpConfigured": is_smtp_configured(),
+        "publicAppUrl": resolve_public_app_url(""),
+    }
+
+
+@app.patch("/api/admin/invite-settings")
+def api_admin_update_invite_settings(
+    body: InviteSettingsPatchBody,
+    request: Request,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    try:
+        updated = auth_repo.update_invite_settings(
+            int(admin["id"]),
+            invites_enabled=body.invitesEnabled,
+            default_role=body.defaultRole,
+            default_expiry_hours=body.defaultExpiryHours,
+            max_pending_invites=body.maxPendingInvites,
+            default_personal_note=body.defaultPersonalNote,
+        )
+    except (ValueError, PermissionError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    governance_repo.record_audit_event(
+        "invite_settings_updated",
+        actor_user_id=int(admin["id"]),
+        actor_label=f"Admin #{admin['id']}",
+        client_ip=_client_ip(request),
+        detail=f"enabled={updated['invitesEnabled']},max={updated['maxPendingInvites']},role={updated['defaultRole']}",
+    )
+    return {
+        "settings": updated,
+        "smtpConfigured": is_smtp_configured(),
+        "publicAppUrl": resolve_public_app_url(""),
+    }
 
 
 @app.post("/api/admin/users/{target_id}/reset-link")
