@@ -219,10 +219,10 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = memo(({
         : 'w-16 h-16 rounded-xl';
 
   if (activeSrc) {
-    const isLightBackedPackshot = Boolean(isRealPhoto && !isBundledStudio);
+    const isPackshotStage = Boolean(isRealPhoto && !isBundledStudio);
     const frameClass = `${dim} shrink-0 ${
-      isLightBackedPackshot
-        ? 'bg-[#F6F3F6] border border-[#F5EFF3]/20 p-1'
+      isPackshotStage
+        ? 'sk-product-stage border p-1'
         : isRealPhoto
           ? 'bg-[#1F1823] border border-[#C94B82]/35 p-0.5'
           : 'bg-[#1F1823] border border-[#F5EFF3]/12 p-0.5'
@@ -250,7 +250,7 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = memo(({
           if (e.currentTarget.naturalWidth === 0) markLoadError();
         }}
         onError={markLoadError}
-        className="w-full h-full object-contain"
+        className={`w-full h-full object-contain ${isPackshotStage ? 'rounded-[5px] sk-product-stage-img' : ''}`}
       />
     );
 
@@ -307,15 +307,15 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = memo(({
                   <X className="w-4 h-4" />
                 </button>
                 <div
-                  className={`aspect-square w-full rounded-xl overflow-hidden border border-[#F5EFF3]/10 flex items-center justify-center ${
-                    isLightBackedPackshot ? 'bg-[#F6F3F6] p-4' : 'bg-[#1F1823] p-2'
+                  className={`aspect-square w-full rounded-xl overflow-hidden border flex items-center justify-center ${
+                    isPackshotStage ? 'sk-product-stage p-4' : 'bg-[#1F1823] border-[#F5EFF3]/10 p-2'
                   }`}
                 >
                   <img
                     src={displaySrc ?? activeSrc}
                     alt={label}
                     referrerPolicy="no-referrer"
-                    className="w-full h-full object-contain"
+                    className={`w-full h-full object-contain ${isPackshotStage ? 'rounded-lg sk-product-stage-img-lg' : ''}`}
                   />
                 </div>
                 <div className="flex items-baseline justify-between gap-3">

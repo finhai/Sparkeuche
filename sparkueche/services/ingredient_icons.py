@@ -752,8 +752,8 @@ def score_product_photo_candidate(
     }
 
 
-def strip_white_outer_background(image_bytes: bytes, *, threshold: int = 242, size: int = 384) -> bytes:
-    """Entfernt opake, nahezu weiße Außenränder per Flood-Fill und liefert ein 384x384 RGBA PNG."""
+def strip_white_outer_background(image_bytes: bytes, *, threshold: int = 232, size: int = 384) -> bytes:
+    """Entfernt opake, nahezu weiße/hellgraue Außenränder per Flood-Fill (inkl. weicher 1-px-Kante) und liefert ein 384x384 RGBA PNG."""
     from PIL import Image, ImageOps
 
     with Image.open(io.BytesIO(image_bytes)) as raw:
@@ -762,9 +762,14 @@ def strip_white_outer_background(image_bytes: bytes, *, threshold: int = 242, si
         pixels = img.load()
         visited = bytearray(w * h)
         queue: deque[tuple[int, int]] = deque()
+        min_ch_floor = max(200, threshold - 8)
 
         def _is_near_white(px: tuple[int, int, int, int]) -> bool:
-            return px[3] > 20 and px[0] >= threshold and px[1] >= threshold and px[2] >= threshold
+            if px[3] <= 20:
+                return False
+            hi = max(px[0], px[1], px[2])
+            lo = min(px[0], px[1], px[2])
+            return hi >= threshold and lo >= min_ch_floor and (hi - lo) <= 16
 
         for x in range(w):
             for y in (0, h - 1):
@@ -790,6 +795,28 @@ def strip_white_outer_background(image_bytes: bytes, *, threshold: int = 242, si
                     if not visited[idx] and _is_near_white(pixels[nx, ny]):
                         visited[idx] = 1
                         queue.append((nx, ny))
+
+        # 1-px weiche Anti-Aliasing-Kante gegen weiße Halos auf dunklen Themes
+        for cy in range(h):
+            row_off = cy * w
+            for cx in range(w):
+                if visited[row_off + cx]:
+                    continue
+                px = pixels[cx, cy]
+                if px[3] <= 20:
+                    continue
+                hi = max(px[0], px[1], px[2])
+                lo = min(px[0], px[1], px[2])
+                if hi >= 205 and (hi - lo) <= 24:
+                    touches_bg = False
+                    for nx, ny in ((cx + 1, cy), (cx - 1, cy), (cx, cy + 1), (cx, cy - 1)):
+                        if 0 <= nx < w and 0 <= ny < h and visited[ny * w + nx]:
+                            touches_bg = True
+                            break
+                    if touches_bg:
+                        # Neutralen hellen Rand pixelweise abschwächen, damit dunkler Hintergrund weich durchscheint
+                        fade = max(0.0, min(1.0, (240 - hi) / 35.0))
+                        pixels[cx, cy] = (px[0], px[1], px[2], int(px[3] * fade))
 
         bbox = img.getbbox()
         if bbox:
