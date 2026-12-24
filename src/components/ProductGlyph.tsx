@@ -456,6 +456,28 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = memo(({
                     )}
                   </div>
                 </div>
+                <div
+                  className="rounded-xl border px-3 py-2.5 space-y-1 text-left"
+                  style={{
+                    backgroundColor: 'var(--sk-bg-soft, rgba(255,255,255,0.03))',
+                    borderColor: 'var(--sk-photo-border)',
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold" style={{ color: 'var(--sk-ink-bright)' }}>
+                      {storageGuidance.locationLabel}
+                    </span>
+                    <span className="text-[10px] font-medium" style={{ color: 'var(--sk-accent-soft)' }}>
+                      Lagerung
+                    </span>
+                  </div>
+                  <p className="text-[11px] leading-relaxed" style={{ color: 'var(--sk-ink-muted)' }}>
+                    {storageGuidance.tip}
+                  </p>
+                  <p className="text-[10px] leading-snug" style={{ color: 'var(--sk-ink-dim)' }}>
+                    {storageGuidance.shelfSummary} · {storageGuidance.packagingReminder}
+                  </p>
+                </div>
               </div>
             </div>,
             document.body

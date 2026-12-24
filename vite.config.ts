@@ -37,6 +37,12 @@ export default defineConfig(() => {
           ],
           shortcuts: [
             {
+              name: 'Vorrat',
+              short_name: 'Vorrat',
+              url: '/?tab=vorrat&view=mobile',
+              icons: [{src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png'}],
+            },
+            {
               name: 'Einkaufsliste',
               short_name: 'Einkauf',
               url: '/?tab=wochenplan&view=mobile',

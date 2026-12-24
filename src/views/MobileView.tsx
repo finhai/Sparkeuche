@@ -243,6 +243,11 @@ import {
   suggestShelfLifeProfile,
 } from '../lib/stock';
 import type { InventoryHistoryState } from '../lib/inventoryHistory';
+import {
+  classifyUnitStandard,
+  formatGarlicHint,
+  validateItemUnit,
+} from '../lib/unitStandards';
 import { extractSafeHttpUrl } from '../lib/tasteLearning';
 import type { WeekPlanChatContextInput } from '../lib/weekPlanChat';
 import type {
@@ -1179,6 +1184,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   const [addInvPkg, setAddInvPkg] = useState<PackagingKind>('auto');
   const [addInvPrice, setAddInvPrice] = useState('');
   const [addInvNotes, setAddInvNotes] = useState('');
+  const [addInvFormError, setAddInvFormError] = useState('');
   const [addInvStartOpen, setAddInvStartOpen] = useState(false);
   const [addInvScope, setAddInvScope] = useState<ScopeMode>(
     preferences?.privacy?.defaultScope ?? 'household'
@@ -2940,7 +2946,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
 
   return (
     <div
-      className="min-h-[100svh] bg-[#120F14] text-[#F5EFF3] pb-24"
+      className="min-h-[100svh] bg-[#120F14] text-[#F5EFF3] pb-[calc(6rem+env(safe-area-inset-bottom))]"
       onTouchStart={(e) => {
         if (e.touches.length !== 1 || pullRefreshing) {
           pullStartRef.current = null;
@@ -4248,6 +4254,12 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       const clean = addInvName.trim();
                       if (!clean) return;
                       const taggedName = applyPackagingTagToName(clean, addInvPkg);
+                      const unitCheck = validateItemUnit(taggedName, addInvAmount.trim(), addInvCat);
+                      if (unitCheck.severity === 'error') {
+                        setAddInvFormError(unitCheck.message || 'Bitte eine passende Einheit wählen.');
+                        return;
+                      }
+                      setAddInvFormError('');
                       const qty = Math.max(1, Number.parseInt(addInvQty, 10) || 1);
                       const days = Math.max(1, Number.parseInt(addInvDays, 10) || 14);
                       const expiresAt = computeExpiresAt(days, new Date(`${todayIso}T12:00:00Z`));
@@ -4322,7 +4334,10 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       <input
                         type="text"
                         value={addInvAmount}
-                        onChange={(e) => setAddInvAmount(e.target.value)}
+                        onChange={(e) => {
+                          setAddInvAmount(e.target.value);
+                          if (addInvFormError) setAddInvFormError('');
+                        }}
                         placeholder="z. B. 500 g"
                         aria-label="Menge pro Packung"
                         className="col-span-2 min-h-[40px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-sm text-[#F5EFF3] placeholder:text-[#A896A3]"
@@ -4337,6 +4352,67 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         className="min-h-[40px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-sm text-[#F5EFF3] placeholder:text-[#A896A3] tabular-nums"
                       />
                     </div>
+                    {(() => {
+                      const trimmedName = addInvName.trim();
+                      const liveCheck = trimmedName
+                        ? validateItemUnit(trimmedName, addInvAmount.trim(), addInvCat)
+                        : null;
+                      const liveProfile = trimmedName
+                        ? classifyUnitStandard(trimmedName, addInvCat)
+                        : null;
+                      const showHints =
+                        addInvFormError ||
+                        (liveCheck &&
+                          (liveCheck.severity === 'error' ||
+                            (!addInvAmount.trim() && liveProfile?.quickAmountPresets.length)));
+                      if (!showHints) return null;
+                      return (
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          {(addInvFormError || liveCheck?.message) && (
+                            <span
+                              role={addInvFormError || liveCheck?.severity === 'error' ? 'alert' : 'status'}
+                              className={
+                                addInvFormError || liveCheck?.severity === 'error'
+                                  ? 'w-full text-[#E66A6A]'
+                                  : 'w-full text-[#A896A3]'
+                              }
+                            >
+                              {addInvFormError || liveCheck?.message}
+                            </span>
+                          )}
+                          {liveCheck?.suggestedAmount && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAddInvAmount(liveCheck.suggestedAmount ?? '');
+                                setAddInvFormError('');
+                              }}
+                              className="min-h-[32px] rounded-lg border border-[#C94B82]/55 bg-[#6D214F]/40 px-2.5 py-1 text-[11px] font-medium text-[#F5EFF3]"
+                            >
+                              Korrigieren: {liveCheck.suggestedAmount}
+                            </button>
+                          )}
+                          {liveProfile &&
+                            liveProfile.family !== 'generic' &&
+                            liveProfile.quickAmountPresets
+                              .filter((p) => p !== liveCheck?.suggestedAmount)
+                              .slice(0, 3)
+                              .map((preset) => (
+                                <button
+                                  key={preset}
+                                  type="button"
+                                  onClick={() => {
+                                    setAddInvAmount(preset);
+                                    setAddInvFormError('');
+                                  }}
+                                  className="min-h-[32px] rounded-lg border border-[#F5EFF3]/15 bg-[#241B28] px-2.5 py-1 text-[11px] text-[#CFC1CB]"
+                                >
+                                  {preset}
+                                </button>
+                              ))}
+                        </div>
+                      );
+                    })()}
                     <div className="grid grid-cols-2 gap-2">
                       <select
                         value={addInvCat}
@@ -4804,7 +4880,27 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                     size="sm"
                                     label={item.name}
                                     amount={item.amount}
+                                    packaging={(detectContainerKind(item.name, false) as PackagingKind | '') || undefined}
+                                    category={item.category}
+                                    storageLocation={item.storageLocation}
                                     zoomable
+                                    onEditPhoto={
+                                      onFetchPhotoCandidates || onUploadInventoryPhoto || onUpdateInventoryItems
+                                        ? () => {
+                                            setPhotoModalItemId(item.id);
+                                            setPhotoSearchQ(item.name);
+                                            setPhotoCandidates([]);
+                                            if (onFetchPhotoCandidates) {
+                                              setPhotoLoading(true);
+                                              const pkg =
+                                                (detectContainerKind(item.name, false) as PackagingKind | '') || 'auto';
+                                              void onFetchPhotoCandidates(item.id, item.name, pkg, item.barcode)
+                                                .then((cands) => setPhotoCandidates(cands))
+                                                .finally(() => setPhotoLoading(false));
+                                            }
+                                          }
+                                        : undefined
+                                    }
                                   />
                                 )}
                                 <button
@@ -4827,7 +4923,14 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                       {effectiveDisplay.inventory.showStockBreakdown && m.compactLabel
                                         ? m.compactLabel
                                         : `${item.quantity} × ${item.amount || 'Stk.'}`}
-                                    </span>{' '}
+                                    </span>
+                                    {(() => {
+                                      const gHint = formatGarlicHint(
+                                        `${item.quantity} × ${item.amount || ''}`,
+                                        item.name
+                                      );
+                                      return gHint ? <span className="text-[#A896A3]"> ({gHint})</span> : null;
+                                    })()}{' '}
                                     ·{' '}
                                     <span
                                       className={
@@ -11897,7 +12000,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       {/* Fixed one-handed 5-tab bottom navigation bar (>= 44px touch targets) */}
       <nav
         aria-label="Handy-Navigation"
-        className="fixed inset-x-0 bottom-0 z-30 h-16 bg-[#161119]/95 backdrop-blur-md border-t border-[#F5EFF3]/12"
+        className="fixed inset-x-0 bottom-0 z-30 h-[calc(4rem+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] bg-[#161119]/95 backdrop-blur-md border-t border-[#F5EFF3]/12"
       >
         <div className="max-w-md mx-auto h-full grid grid-cols-5">
           {(

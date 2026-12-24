@@ -36,6 +36,7 @@ import {
   formatGarlicHint,
   validateItemUnit,
 } from '../lib/unitStandards';
+import { resolveItemStorageGuidance } from '../lib/storageGuidance';
 import type {
   InventoryCategory,
   InventoryItem,
@@ -178,6 +179,17 @@ export const InventoryStockEditor: React.FC<InventoryStockEditorProps> = ({
     [nameDraft, item.name, packSizeDraft, packUnitDraft, categoryDraft]
   );
 
+  const storageGuidance = useMemo(
+    () =>
+      resolveItemStorageGuidance({
+        name: nameDraft || item.name,
+        category: categoryDraft,
+        packaging: packagingDraft === 'auto' ? undefined : packagingDraft,
+        storageLocation: (locationDraft || undefined) as StorageLocation | undefined,
+      }),
+    [nameDraft, item.name, categoryDraft, packagingDraft, locationDraft]
+  );
+
   function applyPackSpec(nextSizeStr: string, nextUnit: StockUnit) {
     const parsed = parseGermanFloat(nextSizeStr, 0);
     if (parsed > 0) {
@@ -318,6 +330,18 @@ export const InventoryStockEditor: React.FC<InventoryStockEditorProps> = ({
         >
           <X className="w-4 h-4" />
         </button>
+      </div>
+
+      {/* Compact storage guidance (essential on touch devices without hover) */}
+      <div className="rounded-lg border border-[#F5EFF3]/10 bg-[#1D1620] px-3 py-2 space-y-0.5 text-[11px]">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-medium text-[#F5EFF3]">{storageGuidance.locationLabel}</span>
+          <span className="text-[10px] text-[#DE6B9C]">Lagerung</span>
+        </div>
+        <p className="text-[#CFC1CB] leading-snug">{storageGuidance.tip}</p>
+        <p className="text-[10px] text-[#A896A3]">
+          {storageGuidance.shelfSummary} · {storageGuidance.packagingReminder}
+        </p>
       </div>
 
       {/* Sealed packs + pack size */}

@@ -13,17 +13,19 @@
 
 ---
 
-## Phase Overview
+## Phase Overview (Desktop + Phone App / PWA Coupled)
 
-| Order | Phase / Area | Status | Gate / Blocker |
-| :--- | :--- | :--- | :--- |
-| 0 | Dead-code cleanup, 5-pillar navigation, Undo/Redo history | `DONE` | Verified locally |
-| **1** | **`Vorrat` (strict units, garlic `Knolle`/`Zehe`, images/cropping, phone-only camera)** | **`WAITING_FOR_USER_SERVER_VERIFICATION`** | **User must migrate to server & confirm checklist below** |
-| 2 | `Einkauf & Wochenplan` (recipe-first shopping list & perishable reuse) | `BLOCKED` | Waiting for Area 1 sign-off |
-| 3 | `Kochen & Rezepte` (scaling, timers, cooking deductions, undo) | `BLOCKED` | Waiting for Area 2 sign-off |
-| 4 | `Budget & Verlauf` (month isolation, savings log, receipts, undo) | `BLOCKED` | Waiting for Area 3 sign-off |
-| 5 | `Einstellungen & Admin` (invites, 2FA, backups, German store settings) | `BLOCKED` | Waiting for Area 4 sign-off |
-| 6 | Cross-device Sync & Offline Queue (SSE, phone PWA, conflict safety) | `BLOCKED` | Waiting for Area 5 sign-off |
+> **Rule:** No phase is complete on Desktop alone. Every area below must pass on **both PC and the installed Smartphone PWA** (`https://sparkueche.local`).
+
+| Order | Phase / Area | App / Mobile Scope | Status | Gate / Blocker |
+| :--- | :--- | :--- | :--- | :--- |
+| 0 | Dead-code cleanup, 5-pillar nav, Undo/Redo | 5-tab bottom bar, mobile Undo/Redo | `DONE` | Verified locally |
+| **1** | **`Vorrat` (units, garlic, freshness, images, phone-only scan)** | **Tap-to-view storage tips (lightbox + editor), mobile strict-unit fix chips, garlic hint, `Bild ändern`, safe-area nav, `Vorrat` PWA shortcut** | **`WAITING_FOR_USER_SERVER_VERIFICATION`** | **User must confirm Desktop D/F + Phone App G below** |
+| 2 | `Einkauf & Wochenplan` (recipe-first shopping list & perishable reuse) | One-handed aisle checklist, offline checkoffs, store switch in thumb zone, swipe-to-buy | `BLOCKED` | Waiting for Area 1 sign-off |
+| 3 | `Kochen & Rezepte` (scaling, timers, cooking deductions, undo) | Wake Lock, persistent kitchen timer, large touch step-cards, quick cooking undo | `BLOCKED` | Waiting for Area 2 sign-off |
+| 4 | `Budget & Verlauf` (month isolation, savings log, receipts, undo) | Compact phone charts, quick receipt upload/review from phone camera/PDF | `BLOCKED` | Waiting for Area 3 sign-off |
+| 5 | `Einstellungen & Admin` (invites, 2FA, backups, German stores) | Mobile 2FA/invite usability, discreet mode, 1-tap cache reset | `BLOCKED` | Waiting for Area 4 sign-off |
+| 6 | Cross-device Sync, PWA & Maintainability | SSE sync, offline queue recovery, PWA `share_target` (share eBon from Lidl/REWE), split 12k-line `MobileView.tsx` | `BLOCKED` | Waiting for Area 5 sign-off |
 
 *(For the broader architectural release roadmap `v1.0–v3.0`, see [`ROADMAP.md`](./ROADMAP.md).)*
 
@@ -94,23 +96,45 @@ Sign in as **`testkonto`** (or your test household account) and verify every box
 - [ ] **Realistic shelf lives:** `Knoblauch` (`45 T.` / `14 T.` offen), `Zwiebeln` (`35 T.`), `Speisekartoffeln` (`30 T.`), `Äpfel` (`28 T.`), `Zitronen` (`21 T.`), `Tomatenmark` Tube (`240 T.` / `45 T.` offen), `Senf`/`Ketchup` (`270 T.` / `150–180 T.` offen), `Sojasauce` (`365 T.` / `240 T.` offen).
 - [ ] **Packaging/MHD reminders:** Expiry tooltip and stock editor clearly remind the user to always check packaging, MHD, and smell.
 - [ ] **Receipt purchase date anchors freshness:** Scanning/importing a bon dated 2 days ago anchors `addedAt`, `expiresAt`, `openedAt`, archived receipt date, and expense date to the receipt date (not today).
-- [ ] **Hover-only storage toast on every product picture:** Hovering (or keyboard-focusing) any item image/glyph in `Vorrat` displays a storage guidance toast (location, storage tip, shelf life summary, packaging reminder); moving away hides it cleanly.
+- [ ] **Hover-only storage toast on every product picture (Desktop):** Hovering (or keyboard-focusing) any item image/glyph in `Vorrat` displays a storage guidance toast (location, storage tip, shelf life summary, packaging reminder); moving away hides it cleanly.
+
+### G. Phone App / PWA Parity & Usability (NEW — VERIFY ON SMARTPHONE)
+- [ ] **Tap-to-view storage guidance (no hover needed):** Tapping any product photo opens the lightbox **with the storage guidance card** (`locationLabel`, `tip`, `shelfSummary`, packaging reminder) AND tapping **any** item row (including monogram-only items without photos) shows the storage tip inside `InventoryStockEditor`.
+- [ ] **`Bild ändern` in mobile lightbox:** Tapping a photo in mobile `Vorrat` offers **`Bild ändern`** right in the lightbox.
+- [ ] **Mobile strict unit validation:** In mobile **`Artikel erfassen`**, entering `Hafermilch` + `500 g` or `Knoblauch` + `1 Stk.` blocks save and shows 1-tap **`Korrigieren:`** chips.
+- [ ] **Garlic equivalent on mobile row:** `Knoblauch` shows **`(≈ 20 Zehen)`** right on the mobile list row.
+- [ ] **Safe-area insets (iPhone/Android):** Bottom 5-tab bar sits cleanly above the Home Indicator / Android gesture bar (`viewport-fit=cover` + `env(safe-area-inset-bottom)`), with zero clipped icons or last list row overlap.
+- [ ] **Home-screen `Vorrat` shortcut:** Long-pressing the installed SparKüche PWA icon includes **`Vorrat`** alongside `Einkauf`, `Scannen`, `Kochen`, and `Kalender`.
+- [ ] **Mobile receipt review:** Opening a bon in the phone app fits cleanly on 390 px width, highlights `Menge prüfen` rows, and lets you adjust `Einkaufsdatum (Frische-Start)`.
 
 ---
 
 ## Agent Handoff Notes
 
+### Mobile App Audit Findings (Integrated into Phases 1–6)
+- **Fixed in Area 1:**
+  - `ProductGlyph.tsx`: Added theme-aware **storage guidance card inside the lightbox** so touch devices without hover see tips & packaging reminders.
+  - `InventoryStockEditor.tsx`: Added compact **storage guidance card** so even monogram/icon-only items show storage advice when tapped on phone or desktop.
+  - `MobileView.tsx`: Wired `validateItemUnit` + 1-tap **`Korrigieren:`** chips into mobile `Artikel erfassen`, added garlic `(≈ N Zehen)` hint in mobile rows, passed `packaging` / `category` / `storageLocation` / `onEditPhoto` to `<ProductGlyph>`, and added `env(safe-area-inset-bottom)` to scroll wrapper & bottom nav.
+  - `index.html`: Added `viewport-fit=cover`.
+  - `vite.config.ts`: Added `Vorrat` to PWA `manifest.shortcuts`.
+- **Tracked for later phases:**
+  - **Area 2 (`Einkauf & Wochenplan`):** One-handed store aisle checklist, offline checkoffs, quick swipe-to-buy, touch-friendly substitution badges.
+  - **Area 3 (`Kochen & Rezepte`):** Verify Wake Lock on iOS Safari / Android Chrome, kitchen timer notification reliability, one-tap portion scaling on 390 px.
+  - **Area 4 (`Budget & Verlauf`):** Quick share/upload receipt PDF from phone gallery/files, thumb-friendly month switcher.
+  - **Area 6 (`Sync, PWA & Architecture`):** Add PWA `share_target` (share eBon PDFs/images straight from Lidl Plus/REWE/Files into SparKüche), verify cold-start offline UX, and modularize the ~12,400-line `MobileView.tsx` into maintainable tab components.
+
 ### What Was Completed in Area 1 (Ready for Server Deploy)
-- **Strict unit rules:** `src/lib/unitStandards.ts` (+ `.test.ts`), `knolle`/`zehe`/`kopf` added to `src/lib/types.ts`, `src/lib/catalogs.ts`, `src/lib/stock.ts` (`1 Knolle = 10 Zehen`, garlic presets), `src/lib/seedData.ts` (all 14 recipe garlic lines fixed), `src/components/InventoryStockEditor.tsx`, `src/components/QuickOpenDeductBar.tsx`, `src/components/ReceiptReviewModal.tsx`, `src/views/InventoryTab.tsx`.
-- **Product images & cropping:** `src/components/ProductGlyph.tsx` (`Bild ändern` in lightbox, uncropped `object-contain` theme-aware `.sk-product-stage`, honest `Studio-Platzhalterfoto` label) and `src/lib/productPhotoFinder.ts` (sharp `image_front_url`, Open Products Facts host for household items, stronger DACH bias).
+- **Strict unit rules:** `src/lib/unitStandards.ts` (+ `.test.ts`), `knolle`/`zehe`/`kopf` added to `src/lib/types.ts`, `src/lib/catalogs.ts`, `src/lib/stock.ts` (`1 Knolle = 10 Zehen`, garlic presets), `src/lib/seedData.ts` (all 14 recipe garlic lines fixed), `src/components/InventoryStockEditor.tsx`, `src/components/QuickOpenDeductBar.tsx`, `src/components/ReceiptReviewModal.tsx`, `src/views/InventoryTab.tsx`, `src/views/MobileView.tsx`.
+- **Product images & cropping:** `src/components/ProductGlyph.tsx` (`Bild ändern` in lightbox, uncropped `object-contain` theme-aware `.sk-product-stage`, honest `Studio-Platzhalterfoto` label, storage tip inside lightbox) and `src/lib/productPhotoFinder.ts` (sharp `image_front_url`, Open Products Facts host for household items, stronger DACH bias).
   - *Legal note:* Free legal EAN-indexed sources are **Open Food Facts DE**, **Open Beauty Facts DE**, **Open Products Facts**, and **Wikimedia Commons**. Do **not** scrape REWE/Edeka/Lidl/Aldi/Rossmann CDN images (copyrighted, no official free public API).
 - **Phone-only camera enforcement (strict):** `src/lib/deviceCapabilities.ts` (+ `.test.ts`) wired into `src/App.tsx` (locks PC to desktop mode, hides `PC | Handy` switcher, opens `LinkedDevicesModal` instead of switching), `src/views/InboxTab.tsx` (replaces `Handy-Kamera öffnen` with phone-only banner + QR/link actions), `src/views/HomeTab.tsx`, `src/views/SettingsTab.tsx`, `src/components/BarcodeScannerModal.tsx`, `src/components/ApplianceIdentifyModal.tsx`, and `src/components/ProductPhotoShoppingModal.tsx`.
 - **Realistic freshness & packaging reminders:** `src/lib/stock.ts`, `sparkueche/db/inventory_repo.py`, `sparkueche/services/receipt_pipeline.py`, `sparkueche/scripts/create_test_account.py`, `src/lib/budgetTestAccount.ts`, `src/components/InventoryStockEditor.tsx`.
 - **Receipt purchase-date anchoring:** `src/lib/receiptReviewHelpers.ts` (`resolveReceiptPurchaseIso`, `formatReceiptAgeHint`), `src/components/ReceiptReviewModal.tsx`, `src/lib/api.ts`, `src/App.tsx`, `sparkueche/server_app.py`, `sparkueche/db/inventory_repo.py` (`added_at` param).
-- **Hover-only storage guidance toast:** `src/lib/storageGuidance.ts` (+ `.test.ts`) wired into `src/components/ProductGlyph.tsx` (portal tooltip, viewport-clamped, theme-aware, dismissed on leave/blur/scroll/lightbox).
+- **Storage guidance (hover on PC + tap on Phone):** `src/lib/storageGuidance.ts` (+ `.test.ts`), `src/components/ProductGlyph.tsx` (hover/focus portal tooltip + lightbox card), `src/components/InventoryStockEditor.tsx` (inline tip card).
 - **German household test user:** `sparkueche/scripts/create_test_account.py` & `src/lib/budgetTestAccount.ts` expanded with realistic everyday German staples, liquids, head salad, herbs, condiments, drinks, freezer items, household/drugstore products, and 2 flagged `Lidl Test-Bon` rows (`Knoblauch 1 Stk.`, `Salatgurke ""`).
 
 ### When the User Confirms Area 1 Passed
 1. Mark all confirmed boxes `[x]` above.
 2. Change Area 1 status to `CONFIRMED` and Area 2 (`Einkauf & Wochenplan`) to `IN_PROGRESS`.
-3. Only then begin Area 2 work (including the friend's suggestion: recipe-first shopping list with perishable reuse/substitution reasoning).
+3. Only then begin Area 2 work (including the friend's suggestion: recipe-first shopping list with perishable reuse/substitution reasoning, designed for both Desktop and Phone App).
