@@ -1029,11 +1029,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   }, [selectedStores, customStores]);
 
   const initialSession = useMemo(() => loadMobileSession(), []);
-  const [tab, setTab] = useState<MobileTab>(() =>
-    explicitInitialTab
-      ? initialTab ?? 'shopping'
-      : initialSession.tab ?? initialTab ?? 'shopping'
-  );
+  const [tab, setTab] = useState<MobileTab>(() => initialTab ?? 'shopping');
   const [shoppingSubTab, setShoppingSubTab] = useState<'list' | 'offers' | 'planner'>(() =>
     initialSession.shoppingSubTab === 'offers' ||
     initialSession.shoppingSubTab === 'planner' ||
@@ -1051,9 +1047,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   const [invViewMode, setInvViewMode] = useState<'quick' | 'full'>(() =>
     initialSession.invViewMode === 'full' ? 'full' : 'quick'
   );
-  const [activeMoreSection, setActiveMoreSection] = useState<MobileParitySection | null>(() =>
-    initialSession.activeMoreSection ?? null
-  );
+  const [activeMoreSection, setActiveMoreSection] = useState<MobileParitySection | null>(null);
   const [shopGroupMode, setShopGroupMode] = useState<'none' | 'store' | 'buy_date'>(() => {
     if (
       initialSession.shopGroupMode === 'none' ||

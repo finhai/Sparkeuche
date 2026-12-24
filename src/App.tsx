@@ -33,6 +33,7 @@ import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButto
 import { ApiError, api, getLocalTodayIso, isServerMode, type AuthUser, type QueueResponse } from './lib/api';
 import { inviteClient, type InviteAuthUser } from './lib/inviteClient';
 import { lazyWithRetry, writeLocalStorageWithQuotaRecovery } from './lib/crashRecovery';
+import { applyPwaUpdate, dismissPwaUpdate, subscribePwaUpdate } from './lib/pwaUpdates';
 import {
   enqueueOfflineMutation,
   flushOfflineQueue,
@@ -410,13 +411,14 @@ function readInitialQuery(): {
   quickCal: CalendarSyncScope | null;
   setup: '1' | '0' | null;
 } {
-  const savedSession = typeof window !== 'undefined' ? readUiSession() : null;
   const params = new URLSearchParams(window.location.search);
   const explicitTab = params.has('tab');
   const rawTab = params.get('tab');
-  const { tab } = resolveTabFromQuery(rawTab, explicitTab, savedSession?.tab);
+  // Respect explicit URL ?tab= on refresh/deep-links; start bare cold opens cleanly on 'home' instead of snapping to a stale saved tab.
+  const { tab } = resolveTabFromQuery(rawTab, explicitTab, null);
   const rawView = params.get('view');
   const explicitView = rawView === 'mobile' || rawView === 'desktop';
+  const savedSession = typeof window !== 'undefined' ? readUiSession() : null;
   let view: ViewMode = savedSession?.view ?? 'desktop';
   if (rawView === 'mobile') {
     view = 'mobile';
@@ -1079,6 +1081,11 @@ export default function App() {
   const mutationEpochRef = useRef(0);
   const refreshInFlightRef = useRef<Promise<void> | null>(null);
   const lastFocusRefreshAtRef = useRef(0);
+  const lastRemoteStateJsonRef = useRef('');
+  const sseConnectedRef = useRef(false);
+  const [pwaUpdateReady, setPwaUpdateReady] = useState(false);
+
+  useEffect(() => subscribePwaUpdate(setPwaUpdateReady), []);
 
   // Spotify-style Linked Devices & Cross-Device Sync (Firebase)
   const [localDevice, setLocalDevice] = useState<LocalDeviceMeta>(() => getOrCreateLocalDevice());
@@ -1187,13 +1194,32 @@ export default function App() {
           if (mutationEpochRef.current !== startEpoch) {
             return;
           }
+          const hydratedRemote = hydrateState(remote, {
+            ...createInitialState(),
+            savingsLog: [],
+            stapleRules: [],
+            mealPlanChat: [],
+          });
+          // Skip full-tree setState if the remote payload is identical to the last applied snapshot.
+          let incomingJson = '';
+          try {
+            incomingJson = JSON.stringify(hydratedRemote);
+          } catch {
+            incomingJson = '';
+          }
+          if (
+            opts?.silent &&
+            !opts?.force &&
+            incomingJson &&
+            incomingJson === lastRemoteStateJsonRef.current
+          ) {
+            return;
+          }
+          if (incomingJson) {
+            lastRemoteStateJsonRef.current = incomingJson;
+          }
           setState((prev) => ({
-            ...hydrateState(remote, {
-              ...createInitialState(),
-              savingsLog: [],
-              stapleRules: [],
-              mealPlanChat: [],
-            }),
+            ...hydratedRemote,
             checkedCookSteps: prev.checkedCookSteps,
             replanNotice: prev.replanNotice,
           }));
@@ -1411,9 +1437,11 @@ export default function App() {
       eventSource = es;
       es.addEventListener('ready', () => {
         sseRetryCount = 0;
+        sseConnectedRef.current = true;
       });
       es.addEventListener('state_changed', () => {
         sseRetryCount = 0;
+        sseConnectedRef.current = true;
         if (sseDebounce !== null) window.clearTimeout(sseDebounce);
         sseDebounce = window.setTimeout(() => {
           if (serverBusyRef.current === 0 && !syncingRef.current && getOfflineQueueCount() === 0) {
@@ -1422,6 +1450,7 @@ export default function App() {
         }, 250);
       });
       es.onerror = () => {
+        sseConnectedRef.current = false;
         es.close();
         if (eventSource === es) eventSource = null;
         if (disposed) return;
@@ -1456,28 +1485,30 @@ export default function App() {
         connectEventSource();
       }
       const now = Date.now();
-      if (now - lastFocusRefreshAtRef.current < 2500) return;
+      if (now - lastFocusRefreshAtRef.current < 30_000) return;
       lastFocusRefreshAtRef.current = now;
       void replayOfflineQueue();
-      if (serverBusyRef.current === 0 && !syncingRef.current && getOfflineQueueCount() === 0) {
+      if (!sseConnectedRef.current && serverBusyRef.current === 0 && !syncingRef.current && getOfflineQueueCount() === 0) {
         void refreshServerState({ silent: true });
       }
     };
+    // Only poll as a 60s fallback when live SSE push is unavailable (never spam full-state overwrites every 15s).
     const timer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       if (getOfflineQueueCount() > 0) {
         void replayOfflineQueue();
         return;
       }
-      if (serverBusyRef.current === 0 && !syncingRef.current) {
+      if (!sseConnectedRef.current && serverBusyRef.current === 0 && !syncingRef.current) {
         void refreshServerState({ silent: true });
       }
-    }, 15000);
+    }, 60_000);
     window.addEventListener('online', onOnline);
     window.addEventListener('focus', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
     return () => {
       disposed = true;
+      sseConnectedRef.current = false;
       if (sseDebounce !== null) window.clearTimeout(sseDebounce);
       if (sseReconnectTimer !== null) window.clearTimeout(sseReconnectTimer);
       eventSource?.close();
@@ -1989,14 +2020,22 @@ export default function App() {
       // Ignore storage quota errors
     }
     const params = new URLSearchParams(window.location.search);
-    params.set('tab', activeTab);
+    if (activeTab === 'home' && !params.has('tab')) {
+      // Keep clean root URL on default start view
+    } else {
+      params.set('tab', activeTab);
+    }
     if (viewMode === 'mobile') {
       params.set('view', 'mobile');
-    } else {
-      params.set('view', 'desktop');
+    } else if (params.has('view')) {
+      params.delete('view');
     }
-    const nextUrl = `${window.location.pathname}?${params.toString()}`;
-    window.history.replaceState(null, '', nextUrl);
+    const qs = params.toString();
+    const nextUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (nextUrl !== currentUrl) {
+      window.history.replaceState(null, '', nextUrl);
+    }
   }, [activeTab, viewMode, serverMode, currentUser, offlineFallbackMode]);
 
   // Daily browser expiry & thaw reminder notification check
@@ -7700,6 +7739,36 @@ export default function App() {
                 className="px-2.5 py-1 rounded bg-[#1D1620] border border-[#F5EFF3]/15 text-[#CFC1CB] hover:text-[#F5EFF3]"
               >
                 Anmelden
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pwaUpdateReady && (
+        <div className="max-w-[1320px] mx-auto px-4 sm:px-6 pt-3">
+          <div
+            role="status"
+            className="rounded-lg bg-[#6D214F]/25 border border-[#DE6B9C]/45 px-4 py-2 text-xs text-[#F5EFF3] flex flex-wrap items-center justify-between gap-3"
+          >
+            <span className="inline-flex items-center gap-2">
+              <RefreshCw className="w-3.5 h-3.5 text-[#DE6B9C] shrink-0" />
+              <span>Neue Version von SparKüche verfügbar. Seite wird erst nach deinem Klick neu geladen.</span>
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void applyPwaUpdate()}
+                className="px-2.5 py-1 rounded bg-[#6D214F] hover:bg-[#822B60] text-[#FAF5F8] font-medium cursor-pointer"
+              >
+                Aktualisieren
+              </button>
+              <button
+                type="button"
+                onClick={dismissPwaUpdate}
+                className="px-2.5 py-1 rounded bg-[#1D1620] border border-[#F5EFF3]/15 text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+              >
+                Später
               </button>
             </div>
           </div>

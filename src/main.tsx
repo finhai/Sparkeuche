@@ -3,14 +3,18 @@ import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import { AppErrorBoundary } from './components/AppErrorBoundary.tsx';
 import { installGlobalErrorHandlers, recordCrashEvent } from './lib/crashRecovery.ts';
+import { registerPwaUpdateHandler } from './lib/pwaUpdates.ts';
 import './index.css';
 
 if (typeof window !== 'undefined') {
   installGlobalErrorHandlers();
   if (import.meta.env.PROD) {
     try {
-      registerSW({
+      const updateSW = registerSW({
         immediate: true,
+        onNeedRefresh() {
+          registerPwaUpdateHandler(() => updateSW(true));
+        },
         onRegisterError(err) {
           recordCrashEvent('sw.register', err);
         },
