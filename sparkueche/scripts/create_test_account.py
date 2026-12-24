@@ -745,14 +745,28 @@ def _clear_user_data(conn: Any, user_id: int) -> None:
 
 
 def _resolve_password(args: argparse.Namespace) -> tuple[str, bool]:
+    _ensure_root_on_path()
+    from db import auth_repo
+
     if args.prompt:
-        pw = getpass.getpass("Passwort für das Testkonto (mind. 10 Zeichen): ")
-        return pw, False
+        max_attempts = 3
+        last_error: ValueError | None = None
+        for attempt in range(1, max_attempts + 1):
+            pw = getpass.getpass("Passwort für das Testkonto (mind. 10 Zeichen): ")
+            try:
+                auth_repo.validate_password(pw)
+                return pw, False
+            except ValueError as exc:
+                last_error = exc
+                remaining = max_attempts - attempt
+                if remaining > 0:
+                    print(f"Ungültiges Passwort: {exc} Bitte erneut versuchen ({remaining} übrig).", file=sys.stderr)
+        raise last_error or ValueError("Passwort erfüllt die Anforderungen nicht.")
     if args.password:
-        return str(args.password), False
+        return auth_repo.validate_password(str(args.password)), False
     env_pw = (os.getenv("SPARKUECHE_TEST_PASSWORD") or "").strip()
     if env_pw:
-        return env_pw, False
+        return auth_repo.validate_password(env_pw), False
     return _generate_strong_password(), True
 
 
@@ -1006,18 +1020,25 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     load_dotenv_file()
-    password, generated = _resolve_password(args)
-    db_path = Path(args.db_path) if args.db_path else None
+    try:
+        password, generated = ("", False) if args.dry_run else _resolve_password(args)
+        db_path = Path(args.db_path) if args.db_path else None
 
-    result = seed_test_account(
-        username=args.username,
-        display_name=args.display_name,
-        password=password,
-        reset_existing=args.reset,
-        seed_offers=args.seed_offers,
-        dry_run=args.dry_run,
-        db_path=db_path,
-    )
+        result = seed_test_account(
+            username=args.username,
+            display_name=args.display_name,
+            password=password,
+            reset_existing=args.reset,
+            seed_offers=args.seed_offers,
+            dry_run=args.dry_run,
+            db_path=db_path,
+        )
+    except ValueError as exc:
+        print(f"FEHLER: {exc} (Datenbank wurde nicht verändert.)", file=sys.stderr)
+        return 2
+    except (EOFError, KeyboardInterrupt):
+        print("\nAbgebrochen. Datenbank wurde nicht verändert.", file=sys.stderr)
+        return 130
 
     if result["dry_run"]:
         print(f"[Dry-Run] DB: {result['db_path']} | Benutzer: {result['username']} | Vorrat: {result['inventory_count']} Artikel")

@@ -696,10 +696,24 @@ def score_product_photo_candidate(
         and not explicit_expected
         and ((expected_container == "can" and actual_container == "carton") or (expected_container == "carton" and actual_container == "can"))
     )
-    if not non_food_mismatch and expected_container:
+    is_sliced_or_cheese = bool(re.search(r"\b(?:scheiben|käse|kaese|gouda|cheddar|emmental|edamer|tilsiter|butterkäse)\b", q_low))
+    cheese_pack_ok = (
+        is_sliced_or_cheese
+        and not explicit_expected
+        and expected_container == "block"
+        and actual_container in ("bag", "cup", "fresh")
+    )
+    is_loose_produce = bool(re.search(r"\b(?:kartoffel|speisekartoffel|zwiebel|schalotte|knoblauch|apfel|äpfel|birne|zitrone|limette|orange|mandarine|möhre|karotte|tomate|gurke|avocado|banane|salat|spinat|brokkoli|champignon|pilz)\b", q_low))
+    produce_bag_fresh_ok = (
+        is_loose_produce
+        and not explicit_expected
+        and ((expected_container == "bag" and actual_container == "fresh") or (expected_container == "fresh" and actual_container == "bag"))
+    )
+    is_ingredient_photo_source = source in ("wikipedia", "commons", "themealdb")
+    if not non_food_mismatch and expected_container and not is_ingredient_photo_source:
         if actual_container == expected_container:
             score += 0.16
-        elif actual_container and actual_container != expected_container and not coconut_can_carton_ok:
+        elif actual_container and actual_container != expected_container and not (coconut_can_carton_ok or cheese_pack_ok or produce_bag_fresh_ok):
             score -= 0.55
             container_conflict = True
             actual_lbl = CONTAINER_LABELS_DE.get(actual_container, actual_container)

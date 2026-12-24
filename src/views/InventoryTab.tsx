@@ -3103,7 +3103,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
                           <span className="text-[#A896A3]"> (ges. {m.totalLabel})</span>
                         )}
                         {(() => {
-                          const gHint = formatGarlicHint(item.amount, item.name);
+                          const gHint = formatGarlicHint(showTotal && m.totalLabel ? m.totalLabel : item.amount, item.name);
                           return gHint ? <span className="text-[#A896A3]"> ({gHint})</span> : null;
                         })()}
                         {(() => {

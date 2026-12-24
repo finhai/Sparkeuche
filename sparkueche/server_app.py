@@ -4100,12 +4100,74 @@ _ALLOWED_PHOTO_PROXY_HOSTS: frozenset[str] = frozenset(
         "static.openfoodfacts.org",
         "images.openbeautyfacts.org",
         "static.openbeautyfacts.org",
+        "images.openproductsfacts.org",
+        "static.openproductsfacts.org",
         "upload.wikimedia.org",
         "de.wikipedia.org",
         "en.wikipedia.org",
         "products.dm-static.com",
+        "www.themealdb.com",
     }
 )
+
+
+@app.get("/api/photos/search")
+async def api_photos_search(
+    q: str = Query("", max_length=160),
+    packaging: str = Query("", max_length=32),
+    ean: str = Query("", max_length=24),
+    category: str = Query("", max_length=80),
+    limit: int = Query(8, ge=1, le=20),
+    _user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    clean_q = q.strip()
+    clean_ean = catalog_repo.normalize_ean(ean)
+    if not clean_q and not clean_ean:
+        return {"ok": True, "candidates": []}
+    raw_candidates = await run_in_threadpool(
+        lambda: search_product_photo_candidates(
+            clean_q,
+            limit=limit,
+            packaging=packaging,
+            ean=clean_ean,
+            category=category.strip(),
+        )
+    )
+    mapped: list[dict[str, Any]] = []
+    for idx, c in enumerate(raw_candidates):
+        raw_src = str(c.get("source") or "openfoodfacts")
+        norm_src = (
+            raw_src
+            if raw_src in ("catalog", "offer_db", "openfoodfacts", "openbeautyfacts", "searxng", "studio")
+            else "openfoodfacts"
+        )
+        img_url = str(c.get("preview_url") or c.get("image_url") or "").strip()
+        if not img_url:
+            continue
+        mapped.append(
+            {
+                "id": f"srv-{norm_src}-{idx}-{c.get('ean') or ''}",
+                "title": str(c.get("title") or clean_q),
+                "brand": str(c.get("brand") or ""),
+                "packaging": str(c.get("packaging_kind") or ""),
+                "packagingLabel": str(c.get("packaging_label") or ""),
+                "quantity": str(c.get("quantity") or ""),
+                "iconKey": resolve_ingredient_icon_key(str(c.get("title") or clean_q)),
+                "imageUrl": str(c.get("image_url") or img_url),
+                "previewUrl": str(c.get("preview_url") or ""),
+                "source": norm_src,
+                "ean": str(c.get("ean") or "") or None,
+                "score": float(c.get("score") or 0.0),
+                "brandConflict": bool(c.get("brand_conflict")),
+                "containerConflict": bool(c.get("container_conflict")),
+                "nonFoodMismatch": bool(c.get("non_food_mismatch")),
+                "autoVerify": bool(c.get("auto_verify")),
+                "reasons": list(c.get("reasons") or []),
+            }
+        )
+    return {"ok": True, "candidates": mapped}
+
+
 _PHOTO_PROXY_LOCK = threading.Lock()
 _PHOTO_PROXY_CACHE: dict[str, tuple[str, bytes, float]] = {}
 _PHOTO_PROXY_TTL_S = 1800.0

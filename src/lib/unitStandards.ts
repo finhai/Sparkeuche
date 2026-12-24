@@ -202,9 +202,12 @@ export function classifyUnitStandard(name: string, category?: InventoryCategory)
     };
   }
 
+  const isDryCoffeeOrTea =
+    /\b(?:filterkaffee|kaffeebohnen|espressobohnen|kaffee|espresso|cappuccino|tee|kräutertee|grüntee|schwarztee|kamillentee|früchtetee|pfefferminztee|teebeutel|matcha|kakaopulver|getränkepulver|kapseln|pads|pulver)\b/i.test(low) &&
+    !/\b(?:eiskaffee|eistee|iced\s+(?:coffee|tea)|cold\s+brew|ready\s+to\s+drink|rtd)\b/i.test(low);
   if (
     (LIQUID_STRICT_RE.test(low) && !LIQUID_WEIGHT_EXCEPTION_RE.test(low)) ||
-    (category === 'Getränke' && !/\b(?:tee|kaffee|pulver|kapseln|pads|kakao)\b/i.test(low))
+    (category === 'Getränke' && !isDryCoffeeOrTea)
   ) {
     const isSmallBottle = /\b(?:sojasauce|sojasoße|teriyaki|fischsauce|worcester|tabasco|sriracha|sesamöl|zitronensaft|limettensaft|duschgel|shampoo|spülmittel|handseife|mundspülung)\b/i.test(low);
     const isOilOrVinegar = /\b(?:öl|essig|balsamico)\b/i.test(low);

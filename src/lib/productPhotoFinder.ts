@@ -73,6 +73,7 @@ const PROXYABLE_REMOTE_HOSTS = new Set<string>([
   'de.wikipedia.org',
   'en.wikipedia.org',
   'products.dm-static.com',
+  'www.themealdb.com',
 ]);
 
 export function resolveBrowserImageSrc(url?: string | null): string {
@@ -205,7 +206,27 @@ async function fetchJsonWithTimeout(
 }
 
 const _QUERY_QUALIFIER_RE =
-  /\b(?:fix|fettreduziert(?:e|er|es|en)?|light|fein(?:e|es|er|en)?|kernig(?:e|es|er|en)?|zart(?:e|es|er|en)?|extra|bio|classic|klassik|klassisch(?:e|er|es)?|original|flüssig(?:e|es|er|en)?|ungesüßt(?:e|er|es)?|gezuckert(?:e|er|es)?|sofort|instant|gemahlen(?:e|er|es)?|blätter|blatt|haltbar(?:e|er|es)?|frisch(?:e|er|es)?|natur|cremig(?:e|er|es)?|mild(?:e|er|es)?)\b/gi;
+  /\b(?:fix|fettreduziert(?:e|er|es|en)?|fettarme?[rns]?|vollfett|halbfett|light|fein(?:e|es|er|en)?|kernig(?:e|es|er|en)?|zart(?:e|es|er|en)?|extra|bio|classic|klassik|klassisch(?:e|er|es)?|original|flüssig(?:e|es|er|en)?|ungesüßt(?:e|er|es)?|gezuckert(?:e|er|es)?|sofort|instant|gemahlen(?:e|er|es)?|blätter|blatt|haltbar(?:e|er|es)?|frisch(?:e|er|es|en)?|natur(?:trüb)?|cremig(?:e|er|es)?|mild(?:e|er|es)?|jung(?:e|er|es)?|alt(?:e|er|es)?|mittelalt(?:e|er|es)?|geräuchert(?:e|er|es)?|festkochend(?:e|er|es)?|mehligkochend(?:e|er|es)?|vorwiegend|deutsche(?:r|s|n)?|gelb(?:e|er|es)?|rot(?:e|er|es)?|braun(?:e|er|es)?|weiß(?:e|er|es)?|grün(?:e|er|es)?|elstar|gala|braeburn|scheiben|stück|vollkorn|magerstufe|type\s*\d+|mittelscharf|scharf|edelsüß|gekörnt)\b|\b\d+(?:[.,]\d+)?\s*%/gi;
+
+const _DE_SYNONYM_RULES: ReadonlyArray<[RegExp, string]> = [
+  [/\bhafermilch\b/gi, 'Haferdrink'],
+  [/\bsojamilch\b/gi, 'Sojadrink'],
+  [/\bmandelmilch\b/gi, 'Mandeldrink'],
+  [/\bmarkenbutter\b/gi, 'Butter'],
+  [/\bspeisekartoffeln?\b/gi, 'Kartoffel'],
+  [/\bspeisezwiebeln?\b|\bzwiebeln\b/gi, 'Zwiebel'],
+  [/\bzitronen\b/gi, 'Zitrone'],
+  [/\bäpfel\b/gi, 'Apfel'],
+  [/\bbananen\b/gi, 'Banane'],
+  [/\bmöhren\b|\bkarotten\b/gi, 'Karotte'],
+  [/\bstrauchtomaten\b|\bcherrytomaten\b|\brispentomaten\b/gi, 'Tomate'],
+  [/\bsalatgurke\b/gi, 'Gurke'],
+  [/\bchampignons\b/gi, 'Champignon'],
+  [/\bfreilandeier\b|\bbio-?eier\b/gi, 'Eier'],
+  [/\bhähnchenbrustfilet\b/gi, 'Hähnchenbrust'],
+  [/\bspeisequark\b/gi, 'Quark'],
+  [/\bnaturjoghurt\b/gi, 'Joghurt'],
+];
 
 function buildFoodSearchFallbacks(rawQuery: string): {
   cleanTerm: string;
@@ -271,6 +292,18 @@ function buildFoodSearchFallbacks(rawQuery: string): {
   }
   if (extraCoreCheck.includes('speisestärke')) {
     coreSet.add('Maisstärke');
+  }
+  for (const base of [...Array.from(brandedSet).slice(0, 2), ...Array.from(coreSet).slice(0, 2)]) {
+    for (const [rx, repl] of _DE_SYNONYM_RULES) {
+      if (rx.test(base)) {
+        const syn = stripQualifiers(base.replace(rx, repl));
+        if (syn.length >= 3) {
+          brandedSet.add(syn);
+          coreSet.add(syn);
+        }
+      }
+      rx.lastIndex = 0;
+    }
   }
 
   return {
@@ -619,6 +652,27 @@ export async function fetchOpenFactsCandidates(
 }
 
 const _DE_TO_EN_FOOD_FALLBACK: ReadonlyArray<[RegExp, string]> = [
+  [/\bknoblauch\b/i, 'Garlic'],
+  [/\bzwiebel/i, 'Onion'],
+  [/\bzitrone/i, 'Lemon'],
+  [/\blimette/i, 'Lime'],
+  [/\bapfel\b|\bäpfel\b|\belstar\b/i, 'Apple'],
+  [/\bbanane/i, 'Banana'],
+  [/\bkartoffel/i, 'Potato'],
+  [/\bkarotte|\bmöhre/i, 'Carrot'],
+  [/\bgurke/i, 'Cucumber'],
+  [/\btomatenmark\b/i, 'Tomato paste'],
+  [/\btomate/i, 'Tomato'],
+  [/\bspinat\b|\bbabyspinat\b/i, 'Spinach'],
+  [/\bbrokkoli\b|\bbroccoli\b/i, 'Broccoli'],
+  [/\beisbergsalat\b/i, 'Iceberg lettuce'],
+  [/\bschnittlauch\b/i, 'Chives'],
+  [/\bchampignon/i, 'Agaricus bisporus'],
+  [/\bschmand\b/i, 'Sour cream'],
+  [/\bbutter\b|\bmarkenbutter\b/i, 'Butter'],
+  [/\bgouda\b/i, 'Gouda cheese'],
+  [/\bquark\b|\bspeisequark\b/i, 'Quark (dairy product)'],
+  [/\bhafermilch\b|\bhaferdrink\b/i, 'Oat milk'],
   [/\bgelatine\b/i, 'Gelatin'],
   [/\bkokos(?:nuss)?[-\s]?milch\b/i, 'Coconut milk'],
   [/\bspeisestärke\b|\bmaisstärke\b/i, 'Corn starch'],
@@ -826,10 +880,10 @@ export async function searchClientPhotoCandidates(
           category: opts.category ?? '',
         });
         if (cleanEan) params.set('ean', cleanEan);
-        const srvRes = await fetchJsonWithTimeout(`/api/photos/search?${params.toString()}`, fetchFn, 4500);
+        const srvRes = await fetchJsonWithTimeout(`/api/photos/search?${params.toString()}`, fetchFn, 8500);
         if (srvRes && typeof srvRes === 'object') {
-          handledByServer = true;
-          if (srvRes.ok === true && Array.isArray(srvRes.candidates)) {
+          if (srvRes.ok === true && Array.isArray(srvRes.candidates) && srvRes.candidates.length > 0) {
+            handledByServer = true;
             for (const rawCand of srvRes.candidates as PhotoCandidate[]) {
               if (!rawCand || !isSafeHttpImageUrl(rawCand.imageUrl)) continue;
               candidates.push(rawCand);
@@ -1175,7 +1229,7 @@ interface LazyCacheEntry {
   ts: number;
 }
 
-const _LAZY_MISS_TTL_MS = 1_800_000;
+const _LAZY_MISS_TTL_MS = 60_000;
 const _LAZY_STORAGE_KEY = 'sparkueche_lazy_photo_hits_v2';
 const _LEGACY_LAZY_STORAGE_KEY = 'sparkueche_lazy_photo_hits_v1';
 const _lazyPhotoCache = new Map<string, LazyCacheEntry>();
