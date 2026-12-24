@@ -78,6 +78,7 @@ import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
 import { InventoryHistoryControls } from '../components/InventoryHistoryControls';
 import { InventoryStockEditor } from '../components/InventoryStockEditor';
 import { MealSlotIconBadge } from '../components/MealSlotIcon';
+import { QuickActionSheet, type QuickActionContext } from '../components/QuickActionSheet';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { ProductGlyph } from '../components/ProductGlyph';
 import { QuickOpenDeductBar } from '../components/QuickOpenDeductBar';
@@ -311,7 +312,7 @@ import type {
   WeeklyOffer,
 } from '../lib/types';
 
-export type MobileTab = 'camera' | 'inventory' | 'shopping' | 'cook' | 'more';
+export type MobileTab = 'home' | 'inventory' | 'shopping' | 'cook' | 'budget' | 'camera' | 'more';
 
 export type MobileParitySection =
   | 'home'
@@ -1029,7 +1030,20 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   }, [selectedStores, customStores]);
 
   const initialSession = useMemo(() => loadMobileSession(), []);
-  const [tab, setTab] = useState<MobileTab>(() => initialTab ?? 'shopping');
+  const [tab, setTab] = useState<MobileTab>(() => initialTab ?? 'home');
+  const [quickActionOpen, setQuickActionOpen] = useState(false);
+  const lastPrimaryTabRef = useRef<'home' | 'inventory' | 'shopping' | 'cook' | 'budget'>('home');
+  useEffect(() => {
+    if (
+      tab === 'home' ||
+      tab === 'inventory' ||
+      tab === 'shopping' ||
+      tab === 'cook' ||
+      tab === 'budget'
+    ) {
+      lastPrimaryTabRef.current = tab;
+    }
+  }, [tab]);
   const [shoppingSubTab, setShoppingSubTab] = useState<'list' | 'offers' | 'planner'>(() =>
     initialSession.shoppingSubTab === 'offers' ||
     initialSession.shoppingSubTab === 'planner' ||
@@ -3036,49 +3050,69 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               : 'max-w-md'
         } mx-auto px-4 pt-3 space-y-3`}
       >
-        {/* Compact non-sticky top strip with >= 44px touch targets */}
+        {/* Compact non-sticky top strip matching Desktop right-side anatomy (>= 44px touch targets) */}
         <header className="flex items-center justify-between gap-2 min-h-[44px]">
-          <div className="flex items-baseline gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => setTab('home')}
+            className="flex items-baseline gap-2 min-w-0 min-h-[44px] text-left cursor-pointer"
+          >
             <span className="font-serif text-xl font-semibold tracking-tight text-[#F5EFF3]">
               SparKüche
             </span>
             {inboxCount > 0 && (
-              <span className="text-xs text-[#DE6B9C] tabular-nums">{inboxCount} Inbox</span>
+              <span className="text-xs font-medium text-[#DE6B9C] tabular-nums">
+                {inboxCount} offen
+              </span>
             )}
-          </div>
+          </button>
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setQuickActionOpen(true)}
+              aria-label={inboxCount > 0 ? `Hinzufügen & Scannen (${inboxCount} in Inbox)` : 'Hinzufügen & Scannen'}
+              aria-haspopup="dialog"
+              aria-expanded={quickActionOpen}
+              className={`min-h-[44px] px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer ${
+                quickActionOpen || tab === 'camera'
+                  ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                  : 'bg-[#1D1620] border-[#C94B82]/45 text-[#F5EFF3] hover:bg-[#6D214F]/35'
+              }`}
+            >
+              <Plus className="w-4 h-4 text-[#DE6B9C]" />
+              <span>Scannen</span>
+            </button>
             <PWAInstallButton compact />
             {onRefresh && (
               <button
                 type="button"
                 onClick={() => void triggerRefresh()}
                 aria-label="Daten synchronisieren"
-                className="min-w-[44px] min-h-[44px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center"
+                className="min-w-[44px] min-h-[44px] rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center cursor-pointer"
               >
                 <RefreshCw className={`w-4 h-4 ${pullRefreshing || syncingNow ? 'animate-spin text-[#DE6B9C]' : ''}`} />
               </button>
             )}
-            {onOpenLinkedDevices && (
-              <button
-                type="button"
-                onClick={onOpenLinkedDevices}
-                aria-label="Verknüpfte Geräte öffnen"
-                className="min-h-[44px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5"
-              >
-                <Link2 className={`w-3.5 h-3.5 ${syncConnected ? 'text-[#6EC494]' : 'text-[#DE6B9C]'}`} />
-                {linkedDeviceCount > 0 && (
-                  <span className="tabular-nums text-[11px]">{linkedDeviceCount}</span>
-                )}
-              </button>
-            )}
             <button
               type="button"
-              onClick={() => onSwitchToDesktop()}
-              aria-label="Zur PC-Ansicht wechseln"
-              className="min-h-[44px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 shrink-0"
+              onClick={() => {
+                if (tab === 'more' && !activeMoreSection && mobileMorePage === 'hub') {
+                  setTab(lastPrimaryTabRef.current);
+                } else {
+                  setActiveMoreSection(null);
+                  setMobileMorePage('hub');
+                  setTab('more');
+                }
+              }}
+              aria-label="Einstellungen, Geräte & weitere Bereiche"
+              aria-pressed={tab === 'more'}
+              className={`min-w-[44px] min-h-[44px] rounded-lg border inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                tab === 'more'
+                  ? 'bg-[#6D214F]/35 border-[#C94B82]/60 text-[#F5EFF3]'
+                  : 'bg-[#1D1620] border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3]'
+              }`}
             >
-              <Monitor className="w-3.5 h-3.5" />
-              PC
+              <Settings className="w-4 h-4" />
             </button>
           </div>
         </header>
@@ -3131,8 +3165,56 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
           </div>
         )}
 
+        {tab === 'home' && (
+          <section className="space-y-3" aria-label="Heute & Übersicht">
+            {renderParitySection ? (
+              renderParitySection('home')
+            ) : (
+              <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 text-sm text-[#CFC1CB]">
+                Übersicht wird geladen …
+              </div>
+            )}
+          </section>
+        )}
+
+        {tab === 'budget' && (
+          <section className="space-y-3" aria-label="Budget & Ausgaben">
+            {renderParitySection ? (
+              renderParitySection('budget')
+            ) : (
+              <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 text-sm text-[#CFC1CB]">
+                Budget wird geladen …
+              </div>
+            )}
+          </section>
+        )}
+
         {tab === 'camera' && (
           <section className="space-y-3" aria-label="Scannen über Server-OCR, PDF-eBon und Serien-Barcode">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setTab(lastPrimaryTabRef.current)}
+                className="min-h-[44px] px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4 text-[#DE6B9C]" />
+                Zurück
+              </button>
+              {inboxCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveMoreSection(null);
+                    setMobileMorePage('inbox');
+                    setTab('more');
+                  }}
+                  className="min-h-[44px] px-3 rounded-lg bg-[#1D1620] border border-[#C94B82]/45 text-xs font-medium text-[#DE6B9C] inline-flex items-center gap-1.5 cursor-pointer tabular-nums"
+                >
+                  <Inbox className="w-3.5 h-3.5" />
+                  Inbox ({inboxCount})
+                </button>
+              )}
+            </div>
             <div className="space-y-0.5 min-w-0">
               <h1 className="font-serif text-2xl font-medium text-[#F5EFF3]">Scannen &amp; Bon erfassen</h1>
               <p className="text-xs text-[#A896A3]">
@@ -11991,19 +12073,19 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
         )}
       </div>
 
-      {/* Fixed one-handed 5-tab bottom navigation bar (>= 44px touch targets) */}
+      {/* Unified 5-tab bottom navigation bar matching Desktop order (>= 44px touch targets) */}
       <nav
-        aria-label="Handy-Navigation"
+        aria-label="Hauptnavigation"
         className="fixed inset-x-0 bottom-0 z-30 h-[calc(4rem+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] bg-[#161119]/95 backdrop-blur-md border-t border-[#F5EFF3]/12"
       >
         <div className="max-w-md mx-auto h-full grid grid-cols-5">
           {(
             [
-              { key: 'camera', label: 'Kamera', icon: Camera, count: 0 },
+              { key: 'home', label: 'Heute', icon: Home, count: 0 },
               { key: 'inventory', label: 'Vorrat', icon: Package, count: urgentCount },
               { key: 'shopping', label: 'Einkauf', icon: ShoppingCart, count: openShopping.length },
               { key: 'cook', label: 'Kochen', icon: ChefHat, count: activePlanned ? 1 : 0 },
-              { key: 'more', label: 'Mehr', icon: Menu, count: 0 },
+              { key: 'budget', label: 'Budget', icon: Wallet, count: 0 },
             ] as const
           ).map(({ key, label, icon: Icon, count }) => {
             const active = tab === key;
@@ -12011,16 +12093,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               <button
                 key={key}
                 type="button"
-                onClick={() => {
-                  if (key === 'more' && tab === 'more') {
-                    setActiveMoreSection(null);
-                    setMobileMorePage('hub');
-                  } else {
-                    setTab(key);
-                  }
-                }}
+                onClick={() => setTab(key)}
                 aria-current={active ? 'page' : undefined}
-                className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+                className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
                   active ? 'text-[#DE6B9C]' : 'text-[#A896A3] hover:text-[#F5EFF3]'
                 }`}
               >
@@ -12034,6 +12109,52 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
           })}
         </div>
       </nav>
+
+      <QuickActionSheet
+        open={quickActionOpen}
+        onClose={() => setQuickActionOpen(false)}
+        activeContext={
+          (tab === 'inventory'
+            ? 'vorrat'
+            : tab === 'shopping'
+              ? 'wochenplan'
+              : tab === 'cook'
+                ? 'kochen'
+                : tab === 'budget'
+                  ? 'budget'
+                  : tab === 'camera'
+                    ? 'inbox'
+                    : 'home') as QuickActionContext
+        }
+        inboxCount={inboxCount}
+        isRealPhoneDevice={isRealPhoneDevice}
+        mode="mobile"
+        onScanBarcode={() => setBarcodeOpen(true)}
+        onOpenReceiptScan={() => setTab('camera')}
+        onOpenProductPhoto={() => setProductPhotoModalOpen(true)}
+        onOpenInbox={() => {
+          setActiveMoreSection(null);
+          setMobileMorePage('inbox');
+          setTab('more');
+        }}
+        onQuickManualAdd={() => {
+          if (tab === 'shopping' || tab === 'budget' || tab === 'cook') {
+            setTab(tab);
+          } else {
+            setTab('inventory');
+          }
+        }}
+        onOpenCalendar={() => {
+          setActiveMoreSection('calendar');
+          setTab('more');
+        }}
+        onOpenLinkedDevices={onOpenLinkedDevices}
+        onOpenSettings={() => {
+          setActiveMoreSection('settings');
+          setTab('more');
+        }}
+        onSwitchViewMode={() => onSwitchToDesktop()}
+      />
 
       {barcodeOpen && (
         <Suspense fallback={null}>

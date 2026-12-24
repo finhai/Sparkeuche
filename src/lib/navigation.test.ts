@@ -11,7 +11,7 @@ import {
 test('PRIMARY_PILLARS defines exactly 5 streamlined top-level pillars', () => {
   assert.deepEqual(
     PRIMARY_PILLARS.map((p) => p.label),
-    ['Heute', 'Vorrat', 'Kochen', 'Einkauf', 'Budget']
+    ['Heute', 'Vorrat', 'Einkauf', 'Kochen', 'Budget']
   );
 });
 

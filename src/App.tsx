@@ -9,11 +9,12 @@ import {
 } from 'firebase/auth';
 import {
   ArrowRightLeft,
-  Camera,
   ChevronDown,
+  Inbox,
   Link2,
   LogOut,
   Monitor,
+  Plus,
   Redo2,
   RefreshCw,
   RotateCcw,
@@ -30,6 +31,7 @@ import { ForcePasswordChangeModal } from './components/ForcePasswordChangeModal'
 import type { IntroSetupSavePayload } from './components/IntroSetupModal';
 import { InviteEmailLoginModal } from './components/InviteEmailLoginModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { QuickActionSheet } from './components/QuickActionSheet';
 import { ApiError, api, getLocalTodayIso, isServerMode, type AuthUser, type QueueResponse } from './lib/api';
 import { inviteClient, type InviteAuthUser } from './lib/inviteClient';
 import { lazyWithRetry, writeLocalStorageWithQuotaRecovery } from './lib/crashRecovery';
@@ -278,6 +280,12 @@ const IntroSetupModal = lazyWithRetry(() =>
 );
 const LinkedDevicesModal = lazyWithRetry(() =>
   import('./components/LinkedDevicesModal').then((m) => ({ default: m.LinkedDevicesModal }))
+);
+const BarcodeScannerModal = lazyWithRetry(() =>
+  import('./components/BarcodeScannerModal').then((m) => ({ default: m.BarcodeScannerModal }))
+);
+const ProductPhotoShoppingModal = lazyWithRetry(() =>
+  import('./components/ProductPhotoShoppingModal').then((m) => ({ default: m.ProductPhotoShoppingModal }))
 );
 const AuthScreen = lazyWithRetry(() =>
   import('./views/AuthScreen').then((m) => ({ default: m.AuthScreen }))
@@ -952,6 +960,9 @@ export default function App() {
     section: MobileParitySection | null;
     nonce: number;
   } | null>(null);
+  const [quickActionOpen, setQuickActionOpen] = useState(false);
+  const [desktopBarcodeOpen, setDesktopBarcodeOpen] = useState(false);
+  const [desktopProductPhotoOpen, setDesktopProductPhotoOpen] = useState(false);
 
   // Server auth & sync status
   const [authChecking, setAuthChecking] = useState(serverMode);
@@ -4569,12 +4580,14 @@ export default function App() {
 
   function computeInitialMobileTab(): MobileTab {
     if (initialQuery.explicitTab) {
+      if (activeTab === 'home' || activeTab === 'kalender') return 'home';
       if (activeTab === 'wochenplan' || activeTab === 'angebote') return 'shopping';
       if (activeTab === 'vorrat') return 'inventory';
       if (activeTab === 'kochen') return 'cook';
+      if (activeTab === 'budget') return 'budget';
       if (activeTab === 'inbox') return 'camera';
     }
-    return state.preferences.mobileStartTab ?? 'shopping';
+    return state.preferences.mobileStartTab ?? 'home';
   }
 
   async function handleRefreshSync(): Promise<void> {
@@ -7260,7 +7273,7 @@ export default function App() {
     const nonce = Date.now() + Math.floor(Math.random() * 1000);
     switch (targetTab) {
       case 'home':
-        setMobileJumpTarget({ tab: 'more', section: 'home', nonce });
+        setMobileJumpTarget({ tab: 'home', section: null, nonce });
         break;
       case 'vorrat':
         setMobileJumpTarget({ tab: 'inventory', section: null, nonce });
@@ -7275,13 +7288,13 @@ export default function App() {
         setMobileJumpTarget({ tab: 'more', section: 'offers', nonce });
         break;
       case 'wochenplan':
-        setMobileJumpTarget({ tab: 'more', section: 'planner', nonce });
+        setMobileJumpTarget({ tab: 'shopping', section: null, nonce });
         break;
       case 'kalender':
         setMobileJumpTarget({ tab: 'more', section: 'calendar', nonce });
         break;
       case 'budget':
-        setMobileJumpTarget({ tab: 'more', section: 'budget', nonce });
+        setMobileJumpTarget({ tab: 'budget', section: null, nonce });
         break;
       case 'einstellungen':
         setMobileJumpTarget({ tab: 'more', section: 'settings', nonce });
@@ -7450,20 +7463,21 @@ export default function App() {
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => handleSelectTab('inbox')}
-                  aria-label={inboxCount > 0 ? `Scannen & Inbox (${inboxCount} offen)` : 'Scannen & Inbox'}
-                  aria-pressed={inboxActive}
+                  onClick={() => setQuickActionOpen(true)}
+                  aria-label={inboxCount > 0 ? `Hinzufügen & Scannen (${inboxCount} in Inbox)` : 'Hinzufügen & Scannen'}
+                  aria-haspopup="dialog"
+                  aria-expanded={quickActionOpen}
                   className={`h-9 px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                    inboxActive
+                    inboxActive || quickActionOpen
                       ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
                       : 'bg-[#1D1620] border-[#C94B82]/45 text-[#F5EFF3] hover:bg-[#6D214F]/35'
                   }`}
                 >
-                  <Camera className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                  <Plus className="w-3.5 h-3.5 text-[#DE6B9C]" />
                   <span>Scannen</span>
                   {inboxCount > 0 && (
-                    <span className="tabular-nums text-[11px] font-semibold text-[#F5EFF3] bg-[#6D214F] px-1.5 rounded">
-                      {inboxCount}
+                    <span className="tabular-nums text-[11px] font-semibold text-[#DE6B9C]">
+                      · {inboxCount}
                     </span>
                   )}
                 </button>
@@ -7541,6 +7555,25 @@ export default function App() {
                       >
                         <Settings className="w-3.5 h-3.5 text-[#DE6B9C]" />
                         <span>Einstellungen</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setHeaderMenuOpen(false);
+                          handleSelectTab('inbox');
+                        }}
+                        className="w-full px-3.5 py-2 text-left text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] hover:bg-[#241B28] inline-flex items-center justify-between gap-2 cursor-pointer"
+                      >
+                        <span className="inline-flex items-center gap-2.5">
+                          <Inbox className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                          <span>Scan-Inbox</span>
+                        </span>
+                        {inboxCount > 0 && (
+                          <span className="tabular-nums text-[11px] font-semibold text-[#DE6B9C]">
+                            {inboxCount}
+                          </span>
+                        )}
                       </button>
                       <button
                         type="button"
@@ -8375,6 +8408,89 @@ export default function App() {
           onSubmit={handleForceChangePasswordSubmit}
           onLogout={handleForceLogout}
         />
+      )}
+
+      {viewMode === 'desktop' && (
+        <>
+          <QuickActionSheet
+            open={quickActionOpen}
+            onClose={() => setQuickActionOpen(false)}
+            activeContext={activeTab}
+            inboxCount={state.inbox.length}
+            isRealPhoneDevice={isRealPhoneDevice}
+            mode="desktop"
+            onScanBarcode={() => setDesktopBarcodeOpen(true)}
+            onOpenReceiptScan={() => handleSelectTab('inbox')}
+            onOpenProductPhoto={() => setDesktopProductPhotoOpen(true)}
+            onOpenInbox={() => handleSelectTab('inbox')}
+            onQuickManualAdd={() => {
+              if (activeTab === 'wochenplan' || activeTab === 'angebote') {
+                handleSelectTab('wochenplan');
+              } else if (activeTab === 'budget') {
+                handleSelectTab('budget');
+              } else if (activeTab === 'kochen') {
+                handleSelectTab('kochen');
+              } else {
+                handleSelectTab('vorrat');
+              }
+            }}
+            onOpenCalendar={() => handleSelectTab('kalender')}
+            onOpenLinkedDevices={() => setDevicesModalOpen(true)}
+            onOpenSettings={() => {
+              setSettingsSubTab('display');
+              handleSelectTab('einstellungen');
+            }}
+            onSwitchViewMode={isRealPhoneDevice ? () => setViewMode('mobile') : undefined}
+            onOpenAdmin={isAnyAdmin ? () => handleSelectTab('admin') : undefined}
+          />
+
+          {desktopBarcodeOpen && (
+            <Suspense fallback={null}>
+              <BarcodeScannerModal
+                open={desktopBarcodeOpen}
+                mode="add"
+                serverMode={serverMode}
+                allowExternalLookup={serverMode || !state.preferences.privacy?.localOnlyStrict}
+                allowCamera={isRealPhoneDevice}
+                selectedStores={state.preferences.selectedStores}
+                inventoryItems={state.inventory}
+                onClose={() => setDesktopBarcodeOpen(false)}
+                onLookupBarcode={serverMode ? handleLookupBarcodeServer : handleLookupBarcodePreview}
+                onConfirm={async (payload) => {
+                  if (serverMode) {
+                    await handleAddFromBarcodeServer(payload);
+                  } else {
+                    await handleAddFromBarcodeLocal(payload);
+                  }
+                }}
+              />
+            </Suspense>
+          )}
+
+          {desktopProductPhotoOpen && (
+            <Suspense fallback={null}>
+              <ProductPhotoShoppingModal
+                open={desktopProductPhotoOpen}
+                allowCamera={isRealPhoneDevice}
+                storeOptions={state.preferences.selectedStores}
+                inventory={state.inventory}
+                offers={state.offers}
+                onLookupBarcode={serverMode ? handleLookupBarcodeServer : handleLookupBarcodePreview}
+                onAddToShoppingList={(itemName, store, extra) => {
+                  handleQuickAddShopping({
+                    item: itemName,
+                    store,
+                    category: extra?.category,
+                    priority: extra?.priority,
+                    note: extra?.note,
+                    offerPrice: extra?.offerPrice,
+                  });
+                }}
+                onClose={() => setDesktopProductPhotoOpen(false)}
+              />
+            </Suspense>
+          )}
+        </>
       )}
     </div>
     </PhotoEnrichmentContext.Provider>

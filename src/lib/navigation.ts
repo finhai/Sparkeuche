@@ -26,12 +26,6 @@ export const PRIMARY_PILLARS: ReadonlyArray<PrimaryPillarDef> = [
     tabs: [{ key: 'vorrat', label: 'Vorrat' }],
   },
   {
-    key: 'kochen',
-    label: 'Kochen',
-    defaultTab: 'kochen',
-    tabs: [{ key: 'kochen', label: 'Kochen' }],
-  },
-  {
     key: 'einkauf',
     label: 'Einkauf',
     defaultTab: 'wochenplan',
@@ -39,6 +33,12 @@ export const PRIMARY_PILLARS: ReadonlyArray<PrimaryPillarDef> = [
       { key: 'wochenplan', label: 'Wochenplan & Liste' },
       { key: 'angebote', label: 'Angebote & Märkte' },
     ],
+  },
+  {
+    key: 'kochen',
+    label: 'Kochen',
+    defaultTab: 'kochen',
+    tabs: [{ key: 'kochen', label: 'Kochen' }],
   },
   {
     key: 'budget',
