@@ -1,4 +1,59 @@
 import type { InventoryCategory, StagedScanEntry, StagedScanItem } from './types';
+import { diffDaysIso } from './domain';
+import { suggestShelfLifeProfile } from './stock';
+
+export function resolveReceiptPurchaseIso(
+  rawReceiptDate: string | undefined | null,
+  fallbackTodayIso: string
+): { purchaseIso: string; usedReceiptDate: boolean; daysAgo: number } {
+  const fallback =
+    /^\d{4}-\d{2}-\d{2}/.test((fallbackTodayIso || '').trim())
+      ? fallbackTodayIso.trim().slice(0, 10)
+      : new Date().toISOString().slice(0, 10);
+  const raw = (rawReceiptDate || '').trim();
+  if (!raw) {
+    return { purchaseIso: fallback, usedReceiptDate: false, daysAgo: 0 };
+  }
+
+  let candidate = '';
+  const isoMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const deMatch = raw.match(/^(\d{1,2})\.(\d{1,2})\.(\d{2,4})$/);
+  if (isoMatch) {
+    candidate = `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+  } else if (deMatch) {
+    const day = deMatch[1].padStart(2, '0');
+    const month = deMatch[2].padStart(2, '0');
+    const year = deMatch[3].length === 2 ? `20${deMatch[3]}` : deMatch[3];
+    candidate = `${year}-${month}-${day}`;
+  }
+  if (!candidate) {
+    return { purchaseIso: fallback, usedReceiptDate: false, daysAgo: 0 };
+  }
+
+  const parsedMs = Date.parse(`${candidate}T12:00:00Z`);
+  if (Number.isNaN(parsedMs)) {
+    return { purchaseIso: fallback, usedReceiptDate: false, daysAgo: 0 };
+  }
+  const verify = new Date(parsedMs).toISOString().slice(0, 10);
+  if (verify !== candidate) {
+    return { purchaseIso: fallback, usedReceiptDate: false, daysAgo: 0 };
+  }
+
+  const diff = diffDaysIso(candidate, fallback);
+  if (diff === null || diff > 0 || diff < -365) {
+    return { purchaseIso: fallback, usedReceiptDate: false, daysAgo: 0 };
+  }
+
+  return { purchaseIso: candidate, usedReceiptDate: true, daysAgo: Math.abs(diff) };
+}
+
+export function formatReceiptAgeHint(rawReceiptDate: string | undefined | null, todayIso: string): string | null {
+  const res = resolveReceiptPurchaseIso(rawReceiptDate, todayIso);
+  if (!res.usedReceiptDate) return null;
+  if (res.daysAgo === 0) return 'Heute gekauft · Frische zählt ab heute.';
+  if (res.daysAgo === 1) return 'Vor 1 Tag gekauft · Frische startet ab gestern.';
+  return `Vor ${res.daysAgo} Tagen gekauft · Frische wird um ${res.daysAgo} Tage rückdatiert.`;
+}
 
 export interface ReceiptTotals {
   cookingTotalEur: number;
@@ -158,23 +213,18 @@ export function parseSimpleReceiptTextLines(rawText: string, hintStore = ''): {
     if (skipRe.test(name) || val <= 0) continue;
     const low = name.toLowerCase();
     let category: InventoryCategory = 'Trocken & Konserven';
-    let shelfLifeDays = 180;
     if (/milch|käse|joghurt|quark|skyr|butter|eier|fleisch|hähnchen|wurst|tofu|lachs|sahne/i.test(low)) {
       category = 'Kühlung (Milch/Fleisch/Tofu)';
-      shelfLifeDays = 10;
-    } else if (/apfel|banane|tomate|gurke|paprika|salat|zwiebel|kartoffel|karotte|möhre|broccoli|brokkoli|beere/i.test(low)) {
+    } else if (/apfel|banane|tomate|gurke|paprika|salat|zwiebel|knoblauch|kartoffel|karotte|möhre|broccoli|brokkoli|beere|zitrone|ingwer/i.test(low)) {
       category = 'Frisch & Gemüse';
-      shelfLifeDays = 7;
     } else if (/wasser|saft|cola|limo|bier|wein|tee|kaffee|schorle/i.test(low)) {
       category = 'Getränke';
-      shelfLifeDays = 180;
     } else if (/schoko|chip|keks|gummi|haribo|riegel|nutella|snack/i.test(low)) {
       category = 'Snacks & Süßes';
-      shelfLifeDays = 120;
     } else if (/brot|brötchen|toast|brezel|croissant/i.test(low)) {
       category = 'Backwaren & Sonstiges';
-      shelfLifeDays = 4;
     }
+    const shelfLifeDays = suggestShelfLifeProfile(name, category, 'auto').shelfLifeDays;
     items.push({
       name: name.slice(0, 80),
       quantity: 1,

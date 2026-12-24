@@ -1210,6 +1210,8 @@ class InboxCommitBody(BaseModel):
     items: list[dict[str, Any]] | None = None
     offers: list[dict[str, Any]] | None = None
     sourceLabel: str | None = None
+    receiptDate: str | None = None
+    receipt_date: str | None = None
     cookingTotalEur: float | None = None
     snacksTotalEur: float | None = None
     otherFoodTotalEur: float | None = None
@@ -3462,6 +3464,34 @@ def api_inbox_commit(
         offers_repo.save_offers(normalized)
     else:
         raw_items = body.items if (body and body.items is not None) else (payload.get("items") or [])
+        today_dt = date.today()
+        purchase_dt = today_dt
+        raw_receipt_dt = (
+            (body.receiptDate if body else None)
+            or (body.receipt_date if body else None)
+            or payload.get("receipt_date")
+            or payload.get("receiptDate")
+            or ""
+        )
+        if scan_type == "receipt" and isinstance(raw_receipt_dt, str) and raw_receipt_dt.strip():
+            cand_raw = raw_receipt_dt.strip()
+            parsed_dt: date | None = None
+            try:
+                if len(cand_raw) >= 10 and cand_raw[4] == "-" and cand_raw[7] == "-":
+                    parsed_dt = date.fromisoformat(cand_raw[:10])
+                elif "." in cand_raw:
+                    parts = cand_raw.split(".")
+                    if len(parts) == 3:
+                        yr = int(parts[2])
+                        if yr < 100:
+                            yr += 2000
+                        parsed_dt = date(yr, int(parts[1]), int(parts[0]))
+            except ValueError:
+                parsed_dt = None
+            if parsed_dt and 0 <= (today_dt - parsed_dt).days <= 365:
+                purchase_dt = parsed_dt
+        purchase_iso = purchase_dt.isoformat()
+
         archived_items: list[dict[str, Any]] = []
         for it in raw_items:
             if not isinstance(it, dict) or not str(it.get("name") or "").strip():
@@ -3471,6 +3501,7 @@ def api_inbox_commit(
             if it.get("isOpened") or it.get("is_opened"):
                 amt = inventory_repo.normalize_amount_with_fill_tag(amt, "¾ voll", fallback_name=item_name)
             days = int(it.get("shelfLifeDays") if "shelfLifeDays" in it else it.get("shelf_life_days") or 14)
+            exp_iso = inventory_repo.compute_expires_at(days, today=purchase_dt)
             item_ean = catalog_repo.normalize_ean(str(it.get("barcode") or it.get("ean") or ""))
             cat_safe = repair_inventory_category(
                 item_name,
@@ -3484,8 +3515,10 @@ def api_inbox_commit(
                 amount=amt,
                 category=cat_safe,
                 shelf_life_days=days,
+                expires_at=exp_iso,
                 image_url=matched_img,
                 barcode=item_ean,
+                added_at=purchase_iso,
             )
             archived_items.append(
                 {
@@ -3504,7 +3537,6 @@ def api_inbox_commit(
             excl = sanitize_excluded_note(str(body.excludedNote if (body and body.excludedNote is not None) else entry.get("excluded_note") or ""))
             clean_label = sanitize_receipt_store(source_label, items=archived_items) or "Unbekannter Markt"
             if archived_items or (c_tot + s_tot + o_tot) > 0:
-                today_iso = date.today().isoformat()
                 budget_repo.archive_receipt(
                     clean_label,
                     archived_items,
@@ -3513,14 +3545,14 @@ def api_inbox_commit(
                     snacks_total_eur=s_tot,
                     other_food_total_eur=o_tot,
                     excluded_note=excl,
-                    scanned_at=today_iso,
+                    scanned_at=purchase_iso,
                 )
                 if c_tot > 0:
-                    budget_repo.add_expense(c_tot, budget_category_to_db("Kochen & Grundnahrungsmittel"), user_id=uid, source=clean_label, note="Übernommen aus Bon-Scan", spent_at=today_iso)
+                    budget_repo.add_expense(c_tot, budget_category_to_db("Kochen & Grundnahrungsmittel"), user_id=uid, source=clean_label, note="Übernommen aus Bon-Scan", spent_at=purchase_iso)
                 if s_tot > 0:
-                    budget_repo.add_expense(s_tot, budget_category_to_db("Snacks, Süßes & Getränke"), user_id=uid, source=clean_label, note="Übernommen aus Bon-Scan", spent_at=today_iso)
+                    budget_repo.add_expense(s_tot, budget_category_to_db("Snacks, Süßes & Getränke"), user_id=uid, source=clean_label, note="Übernommen aus Bon-Scan", spent_at=purchase_iso)
                 if o_tot > 0:
-                    budget_repo.add_expense(o_tot, budget_category_to_db("Auswärts / Bäcker / Sonstiges"), user_id=uid, source=clean_label, note="Übernommen aus Bon-Scan", spent_at=today_iso)
+                    budget_repo.add_expense(o_tot, budget_category_to_db("Auswärts / Bäcker / Sonstiges"), user_id=uid, source=clean_label, note="Übernommen aus Bon-Scan", spent_at=purchase_iso)
 
     inbox_repo.delete_inbox_entry(eid, user_id=uid)
     if scan_type == "flyer":

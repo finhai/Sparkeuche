@@ -935,8 +935,8 @@ test('condiments, sauces, oils, and spices use small dosing presets instead of 1
 test('suggestShelfLifeProfile adapts unopened and opened shelf life to packaging and storage', () => {
   const tomatoPasteTube = suggestShelfLifeProfile('San Fabio Tomatenmark (Tube)', 'Trocken & Konserven', 'tube');
   assert.equal(tomatoPasteTube.resolvedPackaging, 'tube');
-  assert.equal(tomatoPasteTube.shelfLifeDays, 180);
-  assert.equal(tomatoPasteTube.afterOpenDays, 28);
+  assert.equal(tomatoPasteTube.shelfLifeDays, 240);
+  assert.equal(tomatoPasteTube.afterOpenDays, 45);
 
   const tomatoCan = suggestShelfLifeProfile('Mutti Polpa (Dose)', 'Trocken & Konserven', 'can');
   assert.equal(tomatoCan.resolvedPackaging, 'can');
@@ -945,15 +945,15 @@ test('suggestShelfLifeProfile adapts unopened and opened shelf life to packaging
 
   const freshSpinach = suggestShelfLifeProfile('Frischer Babyspinat', 'Frisch & Gemüse', 'fresh');
   assert.equal(freshSpinach.resolvedPackaging, 'fresh');
-  assert.equal(freshSpinach.shelfLifeDays, 3);
-  assert.equal(freshSpinach.afterOpenDays, 3);
+  assert.equal(freshSpinach.shelfLifeDays, 4);
+  assert.equal(freshSpinach.afterOpenDays, 4);
 
   const frozenSpinach = suggestShelfLifeProfile('Spinat', 'Frisch & Gemüse', 'auto', 'Gefrierfach');
-  assert.equal(frozenSpinach.shelfLifeDays, 120);
-  assert.equal(frozenSpinach.afterOpenDays, 60);
+  assert.equal(frozenSpinach.shelfLifeDays, 180);
+  assert.equal(frozenSpinach.afterOpenDays, 90);
 
   const parmesanBlock = suggestShelfLifeProfile('Parmesan am Stück', 'Kühlung (Milch/Fleisch/Tofu)', 'block');
-  assert.equal(parmesanBlock.shelfLifeDays, 30);
+  assert.equal(parmesanBlock.shelfLifeDays, 35);
   assert.ok(parmesanBlock.reason.length > 0);
 });
 

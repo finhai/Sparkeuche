@@ -816,6 +816,9 @@ export const InventoryStockEditor: React.FC<InventoryStockEditorProps> = ({
                 onChange={(e) => setExpiryDraft(e.target.value)}
                 className="w-full h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3] tabular-nums"
               />
+              <p className="mt-1 text-[10px] text-[#A896A3] leading-snug">
+                Richtwert — bitte immer Packung &amp; Geruch prüfen.
+              </p>
             </div>
           </div>
 

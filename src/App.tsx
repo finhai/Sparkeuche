@@ -211,6 +211,8 @@ import {
   recordLocalTasteSignal,
   respondLocalPreferenceSuggestion,
 } from './lib/tasteLearning';
+import { isRealMobilePhoneDevice } from './lib/deviceCapabilities';
+import { resolveReceiptPurchaseIso } from './lib/receiptReviewHelpers';
 import { mergeProposedDaysIntoMealPlan, type WeekPlanChatContextInput } from './lib/weekPlanChat';
 import type { BarcodeConfirmPayload } from './components/BarcodeScannerModal';
 import type {
@@ -889,8 +891,22 @@ export default function App() {
       return '';
     }
   }, [initialQuery.resetToken]);
+  const isRealPhoneDevice = useMemo(() => isRealMobilePhoneDevice(), []);
   const [activeTab, setActiveTab] = useState<TabKey>(initialQuery.tab);
-  const [viewMode, setViewMode] = useState<ViewMode>(initialQuery.view);
+  const [viewMode, setViewModeState] = useState<ViewMode>(
+    isRealPhoneDevice ? initialQuery.view : 'desktop'
+  );
+  const setViewMode = useCallback(
+    (next: ViewMode) => {
+      if (next === 'mobile' && !isRealPhoneDevice) {
+        setViewModeState('desktop');
+        setDevicesModalOpen(true);
+        return;
+      }
+      setViewModeState(next);
+    },
+    [isRealPhoneDevice]
+  );
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
   const viewModeRef = useRef(viewMode);
@@ -2624,10 +2640,16 @@ export default function App() {
         storeMatches(preparedEntry.sourceLabel, s)
       );
 
+      const { purchaseIso } = resolveReceiptPurchaseIso(
+        preparedEntry.scanType === 'receipt' ? preparedEntry.receiptDate : undefined,
+        todayIso
+      );
+      const purchaseDateObj = new Date(`${purchaseIso}T12:00:00Z`);
+
       const addedInv: InventoryItem[] = preparedEntry.items.map((it, idx) => {
         const qty = Math.max(1, it.quantity || 1);
         const shelfDays = it.shelfLifeDays || 14;
-        const exp = computeExpiresAt(shelfDays, new Date(`${todayIso}T12:00:00Z`));
+        const exp = computeExpiresAt(shelfDays, purchaseDateObj);
         const cleanName = sanitizeProductName(it.name) || it.name.trim();
         const cleanAmount = sanitizeAmountLabel(it.amount || '', cleanName);
         const parsed = parsePackSpec(cleanAmount || cleanName);
@@ -2644,7 +2666,7 @@ export default function App() {
           priceEur: it.priceEur > 0 ? it.priceEur : undefined,
           iconKey: resolveIngredientIconKey(cleanName),
           photoVerified: detectKnownBrands(cleanName).length === 0,
-          addedAt: todayIso,
+          addedAt: purchaseIso,
         });
         if (it.isOpened) {
           const suggestedAfterOpen = suggestShelfLifeAfterOpen(
@@ -2656,7 +2678,7 @@ export default function App() {
           const afterOpenDays = isShelfStableNonCriticalItem(baseItem)
             ? suggestedAfterOpen
             : (prev.preferences.defaultOpenShelfLifeDays ?? suggestedAfterOpen);
-          const openExpCandidate = computeExpiresAt(afterOpenDays, new Date(`${todayIso}T12:00:00Z`));
+          const openExpCandidate = computeExpiresAt(afterOpenDays, purchaseDateObj);
           const openExp = openExpCandidate < exp ? openExpCandidate : exp;
           const sealedCount = Math.max(0, Math.floor(qty) - 1);
           return syncItemWithStock(
@@ -2672,7 +2694,7 @@ export default function App() {
                   remainingAmount:
                     parsed.packSize !== undefined ? Math.round(parsed.packSize * 0.75 * 100) / 100 : undefined,
                   unit: parsed.packUnit,
-                  openedAt: todayIso,
+                  openedAt: purchaseIso,
                   expiresAt: openExp,
                 },
               ],
@@ -2692,7 +2714,7 @@ export default function App() {
         nextReceipts.unshift({
           id: `rcpt-${Date.now()}`,
           sourceLabel: preparedEntry.sourceLabel,
-          scannedAt: todayIso,
+          scannedAt: purchaseIso,
           cookingTotalEur: preparedEntry.cookingTotalEur,
           snacksTotalEur: preparedEntry.snacksTotalEur,
           otherFoodTotalEur: preparedEntry.otherFoodTotalEur,
@@ -2711,7 +2733,7 @@ export default function App() {
             amountEur: preparedEntry.cookingTotalEur,
             budgetCategory: 'Kochen & Grundnahrungsmittel',
             note: 'Übernommen aus Bon-Scan',
-            spentAt: todayIso,
+            spentAt: purchaseIso,
           });
         }
         if (preparedEntry.snacksTotalEur > 0) {
@@ -2721,7 +2743,7 @@ export default function App() {
             amountEur: preparedEntry.snacksTotalEur,
             budgetCategory: 'Snacks, Süßes & Getränke',
             note: 'Übernommen aus Bon-Scan',
-            spentAt: todayIso,
+            spentAt: purchaseIso,
           });
         }
         if (preparedEntry.otherFoodTotalEur > 0) {
@@ -2731,7 +2753,7 @@ export default function App() {
             amountEur: preparedEntry.otherFoodTotalEur,
             budgetCategory: 'Auswärts / Bäcker / Sonstiges',
             note: 'Übernommen aus Bon-Scan',
-            spentAt: todayIso,
+            spentAt: purchaseIso,
           });
         }
       }
@@ -6472,7 +6494,8 @@ export default function App() {
       todayIso={todayIso}
       display={effectiveDisplay}
       onChangeDisplay={handleChangeDisplay}
-      onSwitchToMobile={() => setViewMode('mobile')}
+      onSwitchToMobile={isRealPhoneDevice ? () => setViewMode('mobile') : undefined}
+      onOpenPhoneGuide={() => setDevicesModalOpen(true)}
       onStageScan={handleStageScan}
       onStageStructuredScan={handleStageStructuredScan}
       onUploadScanFiles={serverMode ? handleUploadScanFiles : undefined}
@@ -7406,30 +7429,32 @@ export default function App() {
                   )}
                 </button>
 
-                <div
-                  className="hidden md:inline-flex items-center rounded-lg bg-[#120F14] p-0.5 border border-[#F5EFF3]/10"
-                  role="group"
-                  aria-label="Darstellungsmodus"
-                >
-                  <button
-                    type="button"
-                    onClick={() => setViewMode('desktop')}
-                    aria-pressed={true}
-                    className="h-8 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 bg-[#6D214F] text-[#F5EFF3] whitespace-nowrap shrink-0"
+                {isRealPhoneDevice && (
+                  <div
+                    className="hidden md:inline-flex items-center rounded-lg bg-[#120F14] p-0.5 border border-[#F5EFF3]/10"
+                    role="group"
+                    aria-label="Darstellungsmodus"
                   >
-                    <Monitor className="w-3.5 h-3.5" />
-                    <span>PC</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setViewMode('mobile')}
-                    aria-pressed={false}
-                    className="h-8 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 text-[#CFC1CB] hover:text-[#F5EFF3] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <Smartphone className="w-3.5 h-3.5" />
-                    <span>Handy</span>
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('desktop')}
+                      aria-pressed={true}
+                      className="h-8 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 bg-[#6D214F] text-[#F5EFF3] whitespace-nowrap shrink-0"
+                    >
+                      <Monitor className="w-3.5 h-3.5" />
+                      <span>PC</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('mobile')}
+                      aria-pressed={false}
+                      className="h-8 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 text-[#CFC1CB] hover:text-[#F5EFF3] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Smartphone className="w-3.5 h-3.5" />
+                      <span>Handy</span>
+                    </button>
+                  </div>
+                )}
 
                 <PWAInstallButton compact />
 
@@ -7509,18 +7534,20 @@ export default function App() {
                           </span>
                         )}
                       </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setHeaderMenuOpen(false);
-                          setViewMode('mobile');
-                        }}
-                        className="md:hidden w-full px-3.5 py-2 text-left text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] hover:bg-[#241B28] inline-flex items-center gap-2.5 cursor-pointer"
-                      >
-                        <Smartphone className="w-3.5 h-3.5 text-[#A896A3]" />
-                        <span>Handy-Ansicht</span>
-                      </button>
+                      {isRealPhoneDevice && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setHeaderMenuOpen(false);
+                            setViewMode('mobile');
+                          }}
+                          className="md:hidden w-full px-3.5 py-2 text-left text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] hover:bg-[#241B28] inline-flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <Smartphone className="w-3.5 h-3.5 text-[#A896A3]" />
+                          <span>Handy-Ansicht</span>
+                        </button>
+                      )}
                       {isAnyAdmin && (
                         <>
                           <div className="my-1 border-t border-[#F5EFF3]/10" />

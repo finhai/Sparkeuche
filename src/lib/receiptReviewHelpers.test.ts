@@ -3,8 +3,10 @@ import test from 'node:test';
 import {
   computeChecksumSummary,
   formatEngineLabel,
+  formatReceiptAgeHint,
   parseSimpleReceiptTextLines,
   recalculateReceiptTotals,
+  resolveReceiptPurchaseIso,
   sanitizeReceiptDraftItems,
 } from './receiptReviewHelpers';
 import type { StagedScanEntry } from './types';
@@ -91,4 +93,31 @@ test('parseSimpleReceiptTextLines extracts store, items, and exact checksum stat
   assert.equal(res.items.length, 2);
   assert.equal(res.printedTotalEur, 3.28);
   assert.equal(res.checksumStatus, 'matched');
+});
+
+test('resolveReceiptPurchaseIso anchors freshness to receipt date and rejects future/invalid dates', () => {
+  const twoDaysAgo = resolveReceiptPurchaseIso('2026-12-22', '2026-12-24');
+  assert.equal(twoDaysAgo.purchaseIso, '2026-12-22');
+  assert.equal(twoDaysAgo.usedReceiptDate, true);
+  assert.equal(twoDaysAgo.daysAgo, 2);
+
+  const germanFmt = resolveReceiptPurchaseIso('21.12.2026', '2026-12-24');
+  assert.equal(germanFmt.purchaseIso, '2026-12-21');
+  assert.equal(germanFmt.daysAgo, 3);
+
+  const future = resolveReceiptPurchaseIso('2026-12-29', '2026-12-24');
+  assert.equal(future.purchaseIso, '2026-12-24');
+  assert.equal(future.usedReceiptDate, false);
+
+  const invalid = resolveReceiptPurchaseIso('2026-02-31', '2026-12-24');
+  assert.equal(invalid.purchaseIso, '2026-12-24');
+  assert.equal(invalid.usedReceiptDate, false);
+
+  assert.match(formatReceiptAgeHint('2026-12-22', '2026-12-24') || '', /2 Tagen/);
+});
+
+test('parseSimpleReceiptTextLines assigns realistic garlic shelf life', () => {
+  const res = parseSimpleReceiptTextLines('LIDL\nKnoblauch  0,99 B\nSUMME EUR  0,99');
+  assert.equal(res.items.length, 1);
+  assert.ok(res.items[0].shelfLifeDays >= 40, `expected garlic >= 40 days, got ${res.items[0].shelfLifeDays}`);
 });

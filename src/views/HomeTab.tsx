@@ -1083,7 +1083,7 @@ export const HomeTab: React.FC<HomeTabProps> = memo(({
                   className="text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Smartphone className="w-3 h-3 text-[#DE6B9C]" />
-                  Handy
+                  Handy koppeln
                 </button>
                 <button
                   type="button"

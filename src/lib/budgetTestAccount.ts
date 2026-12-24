@@ -323,7 +323,7 @@ export function buildBudgetTestState(todayIso: string): AppState {
       addedDaysAgo: 5,
       tags: ['Vegan', 'Budget-Protein'],
     }),
-    mkTestItem(safeToday, 'test-inv-9', 'Zitronen', 2, '2 Stk.', 'Frisch & Gemüse', 5, 14, {
+    mkTestItem(safeToday, 'test-inv-9', 'Zitronen', 2, '2 Stk.', 'Frisch & Gemüse', 16, 21, {
       storageLocation: 'Obst & Gemüse',
       store: 'Penny',
       priceEur: 0.69,
@@ -371,7 +371,7 @@ export function buildBudgetTestState(todayIso: string): AppState {
       addedDaysAgo: 16,
       tags: ['Basisvorrat'],
     }),
-    mkTestItem(safeToday, 'test-inv-15', 'Speisekartoffeln festkochend', 1, '2,5 kg', 'Frisch & Gemüse', 18, 28, {
+    mkTestItem(safeToday, 'test-inv-15', 'Speisekartoffeln festkochend', 1, '2,5 kg', 'Frisch & Gemüse', 24, 30, {
       storageLocation: 'Keller / Abstellraum',
       store: 'Penny',
       priceEur: 1.79,
@@ -385,7 +385,7 @@ export function buildBudgetTestState(todayIso: string): AppState {
       addedDaysAgo: 11,
       tags: ['Basisvorrat'],
     }),
-    mkTestItem(safeToday, 'test-inv-17', 'Tomatenmark', 1, '200 g (½ voll)', 'Trocken & Konserven', 24, 90, {
+    mkTestItem(safeToday, 'test-inv-17', 'Tomatenmark', 1, '200 g (½ voll)', 'Trocken & Konserven', 45, 240, {
       storageLocation: 'Kühlschrank',
       store: 'Aldi Süd',
       priceEur: 0.89,
@@ -397,15 +397,15 @@ export function buildBudgetTestState(todayIso: string): AppState {
         openUnits: [{ id: 'open-tm', remainingAmount: 100, unit: 'g', fillPercent: 50 }],
       },
     }),
-    mkTestItem(safeToday, 'test-inv-18', 'Zwiebeln gelb', 1, '1 kg', 'Frisch & Gemüse', 22, 30, {
-      storageLocation: 'Obst & Gemüse',
+    mkTestItem(safeToday, 'test-inv-18', 'Zwiebeln gelb', 1, '1 kg', 'Frisch & Gemüse', 30, 35, {
+      storageLocation: 'Keller / Abstellraum',
       store: 'Lidl',
       priceEur: 1.19,
       addedDaysAgo: 4,
       tags: ['Basisvorrat'],
     }),
-    mkTestItem(safeToday, 'test-inv-19', 'Knoblauch', 2, '1 Knolle', 'Frisch & Gemüse', 25, 35, {
-      storageLocation: 'Obst & Gemüse',
+    mkTestItem(safeToday, 'test-inv-19', 'Knoblauch', 2, '1 Knolle', 'Frisch & Gemüse', 40, 45, {
+      storageLocation: 'Keller / Abstellraum',
       store: 'Aldi Süd',
       priceEur: 0.89,
       addedDaysAgo: 7,
@@ -496,7 +496,7 @@ export function buildBudgetTestState(todayIso: string): AppState {
       priceEur: 0.79,
       addedDaysAgo: 2,
     }),
-    mkTestItem(safeToday, 'test-inv-31', 'Äpfel Elstar', 1, '1 kg', 'Frisch & Gemüse', 14, 21, {
+    mkTestItem(safeToday, 'test-inv-31', 'Äpfel Elstar', 1, '1 kg', 'Frisch & Gemüse', 21, 28, {
       storageLocation: 'Obst & Gemüse',
       store: 'Lidl',
       priceEur: 1.99,
@@ -529,14 +529,14 @@ export function buildBudgetTestState(todayIso: string): AppState {
       addedDaysAgo: 45,
       tags: ['Basisvorrat'],
     }),
-    mkTestItem(safeToday, 'test-inv-36', 'Kikkoman Sojasauce', 1, '250 ml (½ voll)', 'Asia / Spezial', 210, 365, {
+    mkTestItem(safeToday, 'test-inv-36', 'Kikkoman Sojasauce', 1, '250 ml (½ voll)', 'Asia / Spezial', 240, 365, {
       storageLocation: 'Kühlschrank',
       store: 'Rewe',
       priceEur: 3.49,
       addedDaysAgo: 22,
       tags: ['Asiatisch'],
     }),
-    mkTestItem(safeToday, 'test-inv-37', "Bautz'ner Senf mittelscharf", 1, '200 ml (½ voll)', 'Trocken & Konserven', 120, 240, {
+    mkTestItem(safeToday, 'test-inv-37', "Bautz'ner Senf mittelscharf", 1, '200 ml (½ voll)', 'Trocken & Konserven', 150, 270, {
       storageLocation: 'Kühlschrank',
       store: 'Penny',
       priceEur: 0.89,

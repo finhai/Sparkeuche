@@ -1599,6 +1599,8 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
                 customImageDataUrl={activeAuditItem.customImageDataUrl}
                 label={activeAuditItem.name}
                 amount={activeAuditItem.amount}
+                category={activeAuditItem.category}
+                storageLocation={activeAuditItem.storageLocation}
                 size="sm"
                 zoomable
               />
@@ -3060,6 +3062,8 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
                         customImageDataUrl={item.customImageDataUrl}
                         label={item.name}
                         amount={item.amount}
+                        category={item.category}
+                        storageLocation={item.storageLocation}
                         size="sm"
                         zoomable
                         onEditPhoto={() => openPhotoPickerForItem(item)}
@@ -3156,7 +3160,10 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
                         {vis.showExpiry && (
                           <>
                             <span aria-hidden="true"> · </span>
-                            <span className={expColor}>
+                            <span
+                              className={expColor}
+                              title="Schätzwert — bitte immer Packung, MHD bzw. Verbrauchsdatum sowie Geruch prüfen."
+                            >
                               {isOpenEarlier ? `offen: ${exp.text}` : exp.text}
                             </span>
                           </>

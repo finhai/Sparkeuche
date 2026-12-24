@@ -382,61 +382,79 @@ def suggest_shelf_life_after_open(
     cat = (category or "").strip()
 
     if loc == "Gefrierfach" or detected_pkg == "frozen" or cat == "Tiefkühl":
-        return 60
-    if re.search(r"milch|haferdrink|hafermilch|sojamilch|mandelmilch|sahne|schmand|kokosmilch", low):
-        return 3 if detected_pkg == "can" else 4
-    if re.search(r"tofu|tempeh|seitan|hackfleisch|hähnchen|pute|fisch|lachs|thunfisch", low):
-        return 2 if detected_pkg == "can" else 3
-    if re.search(r"frischkäse|quark|joghurt|skyr|ricotta|mascarpone|crème fraîche|hüttenkäse", low):
+        return 90
+    if "knoblauch" in low and not re.search(r"(?:pulver|salz|öl|paste|sauce|soße|dip)", low):
+        return 14
+    if re.search(r"(?:zwiebeln?|schalotten?)", low) and not re.search(r"(?:frühlingszwiebel|lauchzwiebel|silberzwiebel|pulver|röstzwiebel)", low):
+        return 14
+    if re.search(r"(?:kartoffeln?|speisekartoffeln?|süßkartoffeln?|drillinge)", low) and not re.search(r"(?:chips|salat|püree|brei|pommes)", low):
+        return 14
+    if re.search(r"frischmilch|vollmilch|weidemilch|buttermilch|\bmilch\b", low) and not re.search(r"(?:hafer|soja|mandel|reis|kokos|h-milch)", low):
         return 5
+    if re.search(r"haferdrink|hafermilch|sojamilch|mandelmilch|h-milch", low):
+        return 7
+    if re.search(r"sahne|schmand|kokosmilch", low):
+        return 4 if detected_pkg == "can" else 5
+    if re.search(r"tofu|tempeh|seitan", low):
+        return 5
+    if re.search(r"hackfleisch|hähnchen|pute|fisch|lachs|thunfisch", low):
+        return 3 if detected_pkg == "can" else 2
+    if re.search(r"frischkäse|quark|joghurt|skyr|ricotta|mascarpone|crème fraîche|hüttenkäse", low):
+        return 7
+    if re.search(r"parmesan|grana padano|pecorino|bergkäse|hartkäse|butter|margarine", low):
+        return 21
+    if re.search(r"gouda|cheddar|emmental(?:er)?|schnittkäse|feta|mozzarella", low):
+        return 10
     if re.search(r"(?:passata|passierte tomaten|dosentomaten|tomatensauce|tomatensoße|nudelsauce|nudelsoße|bolognese)", low):
-        return 5 if detected_pkg == "jar" else 4
+        return 6 if detected_pkg == "jar" else 5
     if "pesto" in low:
-        return 14 if detected_pkg == "jar" else 7
+        return 21 if detected_pkg == "jar" else 10
     if "tomatenmark" in low:
-        return 5 if (detected_pkg == "can" or re.search(r"\bdose\b", low)) else 28
+        return 5 if (detected_pkg == "can" or re.search(r"\bdose\b", low)) else 45
     if re.search(
         r"(?:sojasauce|sojasoße|teriyaki|essig|balsamico|öl\b|olivenöl|rapsöl|sonnenblumenöl|"
         r"sesamöl|chiliöl|kokosöl|sriracha|tabasco|worcester|maggi|flüssigwürze|zitronensaft|limettensaft)",
         low,
     ):
-        return 180
+        return 240
+    if re.search(r"(?:senf|ketchup|gewürzketchup|bbq|grillsauce)", low):
+        return 180 if detected_pkg == "tube" else 150
+    if re.search(r"(?:mayo|mayonnaise|remoulade|aioli)", low):
+        return 90 if detected_pkg == "tube" else 75
     if re.search(
         r"(?:erdnussbutter|erdnussmus|mandelmus|tahini|honig|marmelade|konfitüre|misopaste|gochujang|"
         r"currypaste|würzpaste|sambal|harissa|hoisin|austernsoße|austernsauce|fischsauce|fischsoße|"
-        r"sweet[\s-]*chili|chilisauce|chilisoße|bbq|aioli|chutney)",
+        r"sweet[\s-]*chili|chilisauce|chilisoße|chutney|essiggurken|gewürzgurken|oliven|silberzwiebeln|preiselbeeren|apfelmus)",
         low,
     ):
-        return 90
-    if re.search(r"(?:senf|ketchup|mayo|mayonnaise|remoulade)", low):
-        return 75 if detected_pkg == "tube" else 60
+        return 150
     if is_small_dose_condiment(name, storage_location=loc):
-        return 90
+        return 150
     if not _PERISHABLE_WET_OR_FRESH_RE.search(low) and _DRY_SHELF_STABLE_BOX_RE.search(low) and detected_pkg != "can":
-        return 180
+        return 240
     if re.search(r"brot|toast|brötchen|wrap", low):
-        return 4
+        return 5
     if detected_pkg == "tube":
-        return 45
+        return 90
     if detected_pkg == "can":
         return 4
     if detected_pkg == "carton":
         if cat in ("Kühlung (Milch/Fleisch/Tofu)", "Frisch & Gemüse"):
-            return 4
-        if cat == "Getränke":
             return 5
-        return 120
+        if cat == "Getränke":
+            return 7
+        return 180
     if detected_pkg == "bag":
         if cat in ("Frisch & Gemüse", "Backwaren & Sonstiges"):
-            return 5
-        return 90
+            return 6
+        return 180
     if detected_pkg == "jar":
-        return 14
+        return 120 if cat in ("Trocken & Konserven", "Asia / Spezial") else 14
     if detected_pkg == "bottle":
-        return 7 if cat in ("Kühlung (Milch/Fleisch/Tofu)", "Getränke") else 90
-    if cat in ("Trocken & Konserven", "Snacks & Süßes"):
-        return 60
-    return 5
+        return 7 if cat in ("Kühlung (Milch/Fleisch/Tofu)", "Getränke") else 180
+    if cat in ("Trocken & Konserven", "Snacks & Süßes", "Asia / Spezial"):
+        return 150
+    return 6
 
 
 def refresh_freshness_statuses(*, db_path: str | Path | None = None, today: date | None = None) -> int:
@@ -490,6 +508,7 @@ def add_inventory_item(
     tags_json: str = "[]",
     notes: str = "",
     barcode: str = "",
+    added_at: str = "",
     db_path: str | Path | None = None,
 ) -> int:
     clean_name = sanitize_product_name(name) or _WHITESPACE_RE.sub(" ", name.strip())
@@ -516,34 +535,65 @@ def add_inventory_item(
     clean_price = round(max(0.0, float(price_eur)), 2) if price_eur is not None else None
     raw_digits = re.sub(r"[^0-9]", "", str(barcode or "").strip())
     clean_barcode = raw_digits if 8 <= len(raw_digits) <= 14 else ""
+    clean_added_at = (added_at or "").strip()[:19]
     with get_connection(db_path) as conn:
-        cur = conn.execute(
-            """
-            INSERT INTO inventory (
-                user_id, name, quantity, amount, category, status, shelf_life_days, expires_at,
-                image_url, stock_json, storage_location, store, price_eur, tags_json, notes, barcode, added_at
+        if clean_added_at:
+            cur = conn.execute(
+                """
+                INSERT INTO inventory (
+                    user_id, name, quantity, amount, category, status, shelf_life_days, expires_at,
+                    image_url, stock_json, storage_location, store, price_eur, tags_json, notes, barcode, added_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(user_id),
+                    clean_name,
+                    round(max(0.01, float(quantity)), 2),
+                    clean_amount,
+                    category,
+                    derived_status,
+                    int(shelf_life_days),
+                    exp,
+                    image_url.strip(),
+                    clean_stock,
+                    (storage_location or "").strip()[:48],
+                    (store or "").strip()[:60],
+                    clean_price,
+                    (tags_json or "[]").strip() or "[]",
+                    (notes or "").strip()[:500],
+                    clean_barcode,
+                    clean_added_at,
+                ),
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
-            """,
-            (
-                int(user_id),
-                clean_name,
-                round(max(0.01, float(quantity)), 2),
-                clean_amount,
-                category,
-                derived_status,
-                int(shelf_life_days),
-                exp,
-                image_url.strip(),
-                clean_stock,
-                (storage_location or "").strip()[:48],
-                (store or "").strip()[:60],
-                clean_price,
-                (tags_json or "[]").strip() or "[]",
-                (notes or "").strip()[:500],
-                clean_barcode,
-            ),
-        )
+        else:
+            cur = conn.execute(
+                """
+                INSERT INTO inventory (
+                    user_id, name, quantity, amount, category, status, shelf_life_days, expires_at,
+                    image_url, stock_json, storage_location, store, price_eur, tags_json, notes, barcode, added_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
+                """,
+                (
+                    int(user_id),
+                    clean_name,
+                    round(max(0.01, float(quantity)), 2),
+                    clean_amount,
+                    category,
+                    derived_status,
+                    int(shelf_life_days),
+                    exp,
+                    image_url.strip(),
+                    clean_stock,
+                    (storage_location or "").strip()[:48],
+                    (store or "").strip()[:60],
+                    clean_price,
+                    (tags_json or "[]").strip() or "[]",
+                    (notes or "").strip()[:500],
+                    clean_barcode,
+                ),
+            )
         return int(cur.lastrowid)
 
 

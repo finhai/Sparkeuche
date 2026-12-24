@@ -790,6 +790,7 @@ export const api = {
         items: entry.items,
         offers: entry.offers,
         sourceLabel: entry.sourceLabel,
+        receiptDate: entry.receiptDate,
         cookingTotalEur: entry.cookingTotalEur,
         snacksTotalEur: entry.snacksTotalEur,
         otherFoodTotalEur: entry.otherFoodTotalEur,

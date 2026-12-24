@@ -244,8 +244,15 @@ def _classify_item_meta(name: str) -> tuple[str, str, int]:
     if _FROZEN_KW_RE.search(low):
         budget = "🍿 Snacks, Süßes & Getränke" if "eis" in low else "🍳 Kochen & Grundnahrungsmittel"
         return ("Tiefkühl", budget, 180)
+    if any(k in low for k in ("sojasauce", "soja sauce", "essig", "olivenöl", "rapsöl", "sonnenblumenöl", "sesamöl", "sriracha", "tabasco", "worcester", "maggi", "fischsauce", "austernsauce")):
+        cat = "Asia / Spezial" if _ASIA_KW_RE.search(low) else "Trocken & Konserven"
+        return (cat, "🍳 Kochen & Grundnahrungsmittel", 365)
+    if any(k in low for k in ("senf", "ketchup", "gewürzketchup", "bbq", "tomatenmark")):
+        return ("Trocken & Konserven", "🍳 Kochen & Grundnahrungsmittel", 240)
+    if any(k in low for k in ("mayo", "mayonnaise", "remoulade")):
+        return ("Trocken & Konserven", "🍳 Kochen & Grundnahrungsmittel", 90)
     if _ASIA_KW_RE.search(low):
-        return ("Asia / Spezial", "🍳 Kochen & Grundnahrungsmittel", 180)
+        return ("Asia / Spezial", "🍳 Kochen & Grundnahrungsmittel", 240)
     if _DRINK_KW_RE.search(low):
         return ("Getränke", "🍿 Snacks, Süßes & Getränke", 180)
     if _SNACK_KW_RE.search(low):
@@ -253,14 +260,38 @@ def _classify_item_meta(name: str) -> tuple[str, str, int]:
     if _OTHER_FOOD_KW_RE.search(low):
         return ("Backwaren & Sonstiges", "🥡 Auswärts / Bäcker / Sonstiges", 2)
     if _BAKERY_KW_RE.search(low):
-        return ("Backwaren & Sonstiges", "🍳 Kochen & Grundnahrungsmittel", 4)
+        return ("Backwaren & Sonstiges", "🍳 Kochen & Grundnahrungsmittel", 7)
     if _CHILLED_KW_RE.search(low):
-        days = 7 if any(k in low for k in ("milch", "hack", "fisch", "lachs", "hähnchen", "pute", "fleisch")) else 14
+        if any(k in low for k in ("hack", "fisch", "lachs", "hähnchen", "pute", "fleisch", "rinder", "schweine")):
+            days = 3
+        elif any(k in low for k in ("hafermilch", "haferdrink", "mandelmilch", "sojamilch", "h-milch")):
+            days = 120
+        elif "vollmilch" in low or "frischmilch" in low or "milch" in low:
+            days = 10
+        elif "ei" in low or "eier" in low or "butter" in low or "hartkäse" in low or "parmesan" in low:
+            days = 28
+        else:
+            days = 21
         return ("Kühlung (Milch/Fleisch/Tofu)", "🍳 Kochen & Grundnahrungsmittel", days)
+    if "knoblauch" in low:
+        return ("Frisch & Gemüse", "🍳 Kochen & Grundnahrungsmittel", 45)
+    if any(k in low for k in ("zwiebel", "schalotte")):
+        return ("Frisch & Gemüse", "🍳 Kochen & Grundnahrungsmittel", 35)
+    if "kartoffel" in low:
+        return ("Frisch & Gemüse", "🍳 Kochen & Grundnahrungsmittel", 30)
+    if any(k in low for k in ("ingwer", "apfel", "äpfel", "rotkohl", "weißkohl", "spitzkohl", "kürbis")):
+        return ("Frisch & Gemüse", "🍳 Kochen & Grundnahrungsmittel", 28)
+    if any(k in low for k in ("karotte", "möhre", "zitrone", "limette", "orange")):
+        return ("Frisch & Gemüse", "🍳 Kochen & Grundnahrungsmittel", 21)
     if _FRESH_KW_RE.search(low):
-        days = 5 if any(k in low for k in ("erdbeer", "himbeer", "salat", "rucola", "spinat", "pilz", "champignon", "banane")) else 8
+        if any(k in low for k in ("spinat", "rucola", "erdbeer", "himbeer", "heidelbeer", "brombeer")):
+            days = 4
+        elif any(k in low for k in ("salat", "kräuter", "schnittlauch", "petersilie", "basilikum", "koriander", "pilz", "champignon", "banane")):
+            days = 6
+        else:
+            days = 9
         return ("Frisch & Gemüse", "🍳 Kochen & Grundnahrungsmittel", days)
-    return ("Trocken & Konserven", "🍳 Kochen & Grundnahrungsmittel", 180)
+    return ("Trocken & Konserven", "🍳 Kochen & Grundnahrungsmittel", 240)
 
 
 def _clean_item_name(raw: str) -> str:

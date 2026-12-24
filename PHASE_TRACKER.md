@@ -55,40 +55,46 @@ cd ~/Sparkueche
 
 Sign in as **`testkonto`** (or your test household account) and verify every box below. Reply with which items passed or failed.
 
-### A. Strict Unit & Consumption Standards (Desktop + Mobile)
-- [ ] **Garlic (`Knoblauch`):** Displays `2 × 1 Knolle` with hint `(≈ 20 Zehen)` — never `Stk.`.
-- [ ] **Garlic deduction presets:** Opening `Knoblauch` (`Öffnen`) shows `−1 Zehe`, `−2 Zehen`, `−1 Knolle`.
-- [ ] **Head produce & herbs:** `Eisbergsalat` displays `1 Kopf`, `Frischer Schnittlauch` displays `1 Bund`.
-- [ ] **Household units:** `Küchenrolle` (`4 × 1 Rolle`), `Toilettenpapier` (`8 × 1 Rolle`), `Spülmaschinentabs` (`40 × 1 Tab`), `Spülmittel Classic` (`500 ml`), `Vollwaschmittel flüssig` (`1,1 l`).
-- [ ] **Invalid unit blocked in Add form:** Try adding `Hafermilch` with `500 g` → blocked with error message and 1-click fix chips (`Korrigieren: 1 l`, `400 ml`, `500 ml`, `1,5 l`).
-- [ ] **Garlic invalid unit blocked:** Try adding `Knoblauch` with `1 Stk.` → blocked with `Korrigieren: 1 Knolle`.
-- [ ] **Single-egg consumption:** `Freilandeier (Gr. M)` (`6 Stk.` opened from 10er pack) deducts `1` egg per `−1` click (5 → 4 → 3), never deleting the whole pack accidentally.
-- [ ] **Editor dropdown filtering:** Editing `Vollmilch 3,5 %` only allows liquid units (`ml` / `l`), editing `Rote Linsen` only allows weight units (`g` / `kg`).
+### A. Strict Unit & Consumption Standards (Desktop + Mobile) — ✅ PASSED
+- [x] **Garlic (`Knoblauch`):** Displays `2 × 1 Knolle` with hint `(≈ 20 Zehen)` — never `Stk.`.
+- [x] **Garlic deduction presets:** Opening `Knoblauch` (`Öffnen`) shows `−1 Zehe`, `−2 Zehen`, `−1 Knolle`.
+- [x] **Head produce & herbs:** `Eisbergsalat` displays `1 Kopf`, `Frischer Schnittlauch` displays `1 Bund`.
+- [x] **Household units:** `Küchenrolle` (`4 × 1 Rolle`), `Toilettenpapier` (`8 × 1 Rolle`), `Spülmaschinentabs` (`40 × 1 Tab`), `Spülmittel Classic` (`500 ml`), `Vollwaschmittel flüssig` (`1,1 l`).
+- [x] **Invalid unit blocked in Add form:** Try adding `Hafermilch` with `500 g` → blocked with error message and 1-click fix chips (`Korrigieren: 1 l`, `400 ml`, `500 ml`, `1,5 l`).
+- [x] **Garlic invalid unit blocked:** Try adding `Knoblauch` with `1 Stk.` → blocked with `Korrigieren: 1 Knolle`.
+- [x] **Single-egg consumption:** `Freilandeier (Gr. M)` (`6 Stk.` opened from 10er pack) deducts `1` egg per `−1` click (5 → 4 → 3), never deleting the whole pack accidentally.
+- [x] **Editor dropdown filtering:** Editing `Vollmilch 3,5 %` only allows liquid units (`ml` / `l`), editing `Rote Linsen` only allows weight units (`g` / `kg`).
 
-### B. Uncertain / Flagged Receipt Amounts (`Inbox` → `ReceiptReviewModal`)
-- [ ] Open the staged **`Lidl Test-Bon`** in **Scannen / Inbox**.
-- [ ] **`Knoblauch` (`1 Stk.`)** is highlighted with an inline **`Menge prüfen`** warning and 1-click fix options (`1 Knolle`, etc.).
-- [ ] **`Salatgurke` (empty amount)** is highlighted with an inline **`Menge prüfen`** warning instead of silently importing as `1 Stk.`.
-- [ ] Clean rows (`Hafermilch Bio 1 l`, `Kidneybohnen 400 g`) show no warning.
+### B. Uncertain / Flagged Receipt Amounts (`Inbox` → `ReceiptReviewModal`) — ✅ PASSED
+- [x] Open the staged **`Lidl Test-Bon`** in **Scannen / Inbox**.
+- [x] **`Knoblauch` (`1 Stk.`)** is highlighted with an inline **`Menge prüfen`** warning and 1-click fix options (`1 Knolle`, etc.).
+- [x] **`Salatgurke` (empty amount)** is highlighted with an inline **`Menge prüfen`** warning instead of silently importing as `1 Stk.`.
+- [x] Clean rows (`Hafermilch Bio 1 l`, `Kidneybohnen 400 g`) show no warning.
 
-### C. Product Images, Matching & Cropping (Real Server Pipeline)
-- [ ] Run **`Bilder nachladen`** on `testkonto` (Wait briefly for Open Food Facts DE / Open Products Facts / Wikimedia lookup).
-- [ ] Branded items fetch **sharp real front packshots** where available (`Exquisa Frischkäse Natur`, `Kikkoman Sojasauce`, `Bautz'ner Senf mittelscharf`, `Hela Gewürzketchup`, `Spülmaschinentabs` / `Spülmittel Classic`).
-- [ ] Real external packshots sit cleanly uncropped (`object-contain`) on a light-neutral matte frame (`#F6F3F6`) — tall bottles and cartons are not clipped.
-- [ ] Clicking any thumbnail opens the lightbox; bundled fallbacks honestly say **`Studio-Platzhalterfoto`** (never claiming to be a branded packshot).
-- [ ] Clicking **`Bild ändern`** inside the lightbox opens the photo picker so you can search/pick/upload a better photo.
+### C. Product Images, Matching & Cropping (Real Server Pipeline) — ✅ PASSED
+- [x] Run **`Bilder nachladen`** on `testkonto` (Open Food Facts DE / Open Products Facts / Wikimedia lookup).
+- [x] Branded items fetch **sharp real front packshots** where available (`Exquisa Frischkäse Natur`, `Kikkoman Sojasauce`, `Bautz'ner Senf mittelscharf`, `Hela Gewürzketchup`, `Spülmaschinentabs` / `Spülmittel Classic`).
+- [x] Theme-aware radial studio stage (`.sk-product-stage`) adapts across `bordeaux`, `midnight`, `forest`, and `light` themes without harsh white boxes.
+- [x] Clicking any thumbnail opens the lightbox; bundled fallbacks honestly say **`Studio-Platzhalterfoto`** (never claiming to be a branded packshot).
+- [x] Clicking **`Bild ändern`** inside the lightbox opens the photo picker so you can search/pick/upload a better photo.
 
-### D. Strict Phone-Only Camera & Guided Scanning
-- [ ] **PC Desktop:** Never opens camera or asks for camera permission anywhere.
-- [ ] **PC inside `Handy` preview (`?view=mobile`) → `Kamera` tab:** Shows **`Kamera nur auf dem Handy`** + file/PDF-eBon upload button; **NO** video preview, **NO** shutter circle, **NO** `HD-Kamera` button, **NO** webcam prompt.
-- [ ] **PC inside `Handy` preview → `Barcode`, `Gerät`, `Produktfoto` modals:** Live camera stays disabled; only file upload / manual EAN entry appear.
-- [ ] **Real Smartphone (HTTPS `https://sparkueche.local` PWA):** Opening `Kamera` tab shows shutter & **`Live-Vorschau starten`**; tapping it opens rear camera with portrait alignment overlay; `Barcode` scanner reads a real German EAN-13 item cleanly.
-- [ ] **Real Smartphone guided receipt scan:** Test photographing a real German supermarket receipt (e.g., long Edeka/Lidl/Rewe bon) and check uncertain-row flagging during review.
+### D. Strict Phone-Only Camera & No PC↔Handy Switcher (RE-TEST ON SERVER)
+- [ ] **PC Desktop header:** **NO** `PC | Handy` toggle in the top header and **NO** `Handy-Ansicht` switch in the settings menu.
+- [ ] **PC `?view=mobile` lock:** Even opening `/?tab=inbox&view=mobile` on PC stays in desktop layout — never opens camera or `MobileView` shutter.
+- [ ] **PC `Scannen / Inbox`:** Shows phone-only scanning instruction banner with **`Handy-Link kopieren`** and **`QR / Handy koppeln`**; **NO** `Handy-Kamera öffnen` button.
+- [ ] **PC `Barcode`, `Gerät`, `Produktfoto` modals:** Live camera stays disabled with phone-only guidance; only file upload / manual EAN entry appear.
+- [ ] **Real Smartphone (HTTPS `https://sparkueche.local` PWA):** Opening `Kamera` tab opens rear camera with portrait alignment overlay; `Barcode` scanner reads a real German EAN-13 item cleanly.
 
 ### E. Error Recovery & Safety Nets
-- [ ] **Undo / Redo:** Consume `−1` egg, delete `Bananen`, then click **`Rückgängig`** twice → both restore accurately; **`Wiederholen`** reapplies them.
+- [x] **Undo / Redo:** Consume `−1` egg, delete `Bananen`, then click **`Rückgängig`** twice → both restore accurately; **`Wiederholen`** reapplies them.
 - [ ] **Bulk delete confirmation:** Toggle **`Mehrfachauswahl`**, select 2 items, click delete → requires a 2nd confirmation click (`Wirklich löschen?`) and cancels cleanly when exiting bulk selection.
 - [ ] **Admin/data isolation:** Confirm `testkonto` changes do **not** affect your real household account or admin settings.
+
+### F. Freshness Standards, Receipt Purchase Date & Hover Storage Toast (NEW — VERIFY ON SERVER)
+- [ ] **Realistic shelf lives:** `Knoblauch` (`45 T.` / `14 T.` offen), `Zwiebeln` (`35 T.`), `Speisekartoffeln` (`30 T.`), `Äpfel` (`28 T.`), `Zitronen` (`21 T.`), `Tomatenmark` Tube (`240 T.` / `45 T.` offen), `Senf`/`Ketchup` (`270 T.` / `150–180 T.` offen), `Sojasauce` (`365 T.` / `240 T.` offen).
+- [ ] **Packaging/MHD reminders:** Expiry tooltip and stock editor clearly remind the user to always check packaging, MHD, and smell.
+- [ ] **Receipt purchase date anchors freshness:** Scanning/importing a bon dated 2 days ago anchors `addedAt`, `expiresAt`, `openedAt`, archived receipt date, and expense date to the receipt date (not today).
+- [ ] **Hover-only storage toast on every product picture:** Hovering (or keyboard-focusing) any item image/glyph in `Vorrat` displays a storage guidance toast (location, storage tip, shelf life summary, packaging reminder); moving away hides it cleanly.
 
 ---
 
@@ -96,11 +102,13 @@ Sign in as **`testkonto`** (or your test household account) and verify every box
 
 ### What Was Completed in Area 1 (Ready for Server Deploy)
 - **Strict unit rules:** `src/lib/unitStandards.ts` (+ `.test.ts`), `knolle`/`zehe`/`kopf` added to `src/lib/types.ts`, `src/lib/catalogs.ts`, `src/lib/stock.ts` (`1 Knolle = 10 Zehen`, garlic presets), `src/lib/seedData.ts` (all 14 recipe garlic lines fixed), `src/components/InventoryStockEditor.tsx`, `src/components/QuickOpenDeductBar.tsx`, `src/components/ReceiptReviewModal.tsx`, `src/views/InventoryTab.tsx`.
-- **Product images & cropping:** `src/components/ProductGlyph.tsx` (`Bild ändern` in lightbox, uncropped `object-contain` matte frame `#F6F3F6`, honest `Studio-Platzhalterfoto` label) and `src/lib/productPhotoFinder.ts` (sharp `image_front_url`, Open Products Facts host for household items, stronger DACH bias).
+- **Product images & cropping:** `src/components/ProductGlyph.tsx` (`Bild ändern` in lightbox, uncropped `object-contain` theme-aware `.sk-product-stage`, honest `Studio-Platzhalterfoto` label) and `src/lib/productPhotoFinder.ts` (sharp `image_front_url`, Open Products Facts host for household items, stronger DACH bias).
   - *Legal note:* Free legal EAN-indexed sources are **Open Food Facts DE**, **Open Beauty Facts DE**, **Open Products Facts**, and **Wikimedia Commons**. Do **not** scrape REWE/Edeka/Lidl/Aldi/Rossmann CDN images (copyrighted, no official free public API).
-- **Phone-only camera enforcement:** `src/lib/deviceCapabilities.ts` (+ `.test.ts`) wired into `src/views/MobileView.tsx`, `src/components/BarcodeScannerModal.tsx`, `src/components/ApplianceIdentifyModal.tsx`, and `src/components/ProductPhotoShoppingModal.tsx`.
+- **Phone-only camera enforcement (strict):** `src/lib/deviceCapabilities.ts` (+ `.test.ts`) wired into `src/App.tsx` (locks PC to desktop mode, hides `PC | Handy` switcher, opens `LinkedDevicesModal` instead of switching), `src/views/InboxTab.tsx` (replaces `Handy-Kamera öffnen` with phone-only banner + QR/link actions), `src/views/HomeTab.tsx`, `src/views/SettingsTab.tsx`, `src/components/BarcodeScannerModal.tsx`, `src/components/ApplianceIdentifyModal.tsx`, and `src/components/ProductPhotoShoppingModal.tsx`.
+- **Realistic freshness & packaging reminders:** `src/lib/stock.ts`, `sparkueche/db/inventory_repo.py`, `sparkueche/services/receipt_pipeline.py`, `sparkueche/scripts/create_test_account.py`, `src/lib/budgetTestAccount.ts`, `src/components/InventoryStockEditor.tsx`.
+- **Receipt purchase-date anchoring:** `src/lib/receiptReviewHelpers.ts` (`resolveReceiptPurchaseIso`, `formatReceiptAgeHint`), `src/components/ReceiptReviewModal.tsx`, `src/lib/api.ts`, `src/App.tsx`, `sparkueche/server_app.py`, `sparkueche/db/inventory_repo.py` (`added_at` param).
+- **Hover-only storage guidance toast:** `src/lib/storageGuidance.ts` (+ `.test.ts`) wired into `src/components/ProductGlyph.tsx` (portal tooltip, viewport-clamped, theme-aware, dismissed on leave/blur/scroll/lightbox).
 - **German household test user:** `sparkueche/scripts/create_test_account.py` & `src/lib/budgetTestAccount.ts` expanded with realistic everyday German staples, liquids, head salad, herbs, condiments, drinks, freezer items, household/drugstore products, and 2 flagged `Lidl Test-Bon` rows (`Knoblauch 1 Stk.`, `Salatgurke ""`).
-- **Automated checks before deploy:** `215/215` frontend unit tests passing (`npx --yes tsx --test src/lib/*.test.ts`), `npm run build` + `tsc --noEmit` passing, Playwright verified desktop `Vorrat` + lightbox + `?view=mobile` PC no-camera mode (0 console errors, 0 horizontal overflow).
 
 ### When the User Confirms Area 1 Passed
 1. Mark all confirmed boxes `[x]` above.

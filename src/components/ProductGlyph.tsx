@@ -9,7 +9,8 @@ import {
 } from '../lib/domain';
 import { usePhotoEnrichmentConfig, usePhotoMode } from '../lib/photoModeContext';
 import { resolveBrowserImageSrc, resolveLazyRealPhotoUrl } from '../lib/productPhotoFinder';
-import type { PackagingKind, PhotoMode } from '../lib/types';
+import { resolveItemStorageGuidance } from '../lib/storageGuidance';
+import type { InventoryCategory, PackagingKind, PhotoMode, StorageLocation } from '../lib/types';
 
 interface ProductGlyphProps {
   iconKey: string;
@@ -18,6 +19,8 @@ interface ProductGlyphProps {
   label: string;
   amount?: string;
   packaging?: PackagingKind;
+  category?: InventoryCategory;
+  storageLocation?: StorageLocation;
   zoomable?: boolean;
   photoMode?: PhotoMode;
   onClearPhoto?: () => void;
@@ -49,6 +52,8 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = memo(({
   label,
   amount = '',
   packaging,
+  category,
+  storageLocation,
   zoomable = false,
   photoMode: photoModeOverride,
   onClearPhoto,
@@ -59,6 +64,16 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = memo(({
   const { allowExternalAutoLookup, reloadNonce = 0 } = usePhotoEnrichmentConfig();
   const mode: PhotoMode = photoModeOverride ?? contextMode;
   const cleanLabel = useMemo(() => sanitizeProductName(label) || (label || '').trim(), [label]);
+  const storageGuidance = useMemo(
+    () =>
+      resolveItemStorageGuidance({
+        name: cleanLabel,
+        category,
+        packaging,
+        storageLocation,
+      }),
+    [cleanLabel, category, packaging, storageLocation]
+  );
   const studioUrl = useMemo(
     () => (mode === 'all' ? resolveAccurateProductPhotoUrl(cleanLabel, iconKey, amount, packaging) : null),
     [mode, cleanLabel, iconKey, amount, packaging]
@@ -69,7 +84,74 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = memo(({
   const [lazyFailed, setLazyFailed] = useState(false);
   const [userCleared, setUserCleared] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [hoverToastPos, setHoverToastPos] = useState<{ top: number; left: number; placement: 'above' | 'below' } | null>(null);
   const containerRef = useRef<HTMLDivElement | HTMLButtonElement | null>(null);
+
+  const showStorageToast = () => {
+    if (lightboxOpen || typeof window === 'undefined') return;
+    const el = containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const toastWidth = Math.min(288, window.innerWidth - 24);
+    const estHeight = 148;
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const placement: 'above' | 'below' = spaceBelow < estHeight + 16 && rect.top > estHeight + 16 ? 'above' : 'below';
+    const rawLeft = rect.left;
+    const left = Math.max(12, Math.min(rawLeft, window.innerWidth - toastWidth - 12));
+    const top = placement === 'below' ? rect.bottom + 8 : Math.max(12, rect.top - 8);
+    setHoverToastPos({ top, left, placement });
+  };
+
+  const hideStorageToast = () => setHoverToastPos(null);
+
+  const hoverToastHandlers = {
+    onMouseEnter: showStorageToast,
+    onMouseLeave: hideStorageToast,
+    onFocus: showStorageToast,
+    onBlur: hideStorageToast,
+  };
+
+  const storageToastNode =
+    hoverToastPos && !lightboxOpen && typeof document !== 'undefined'
+      ? createPortal(
+          <div
+            role="tooltip"
+            style={{
+              position: 'fixed',
+              top: hoverToastPos.top,
+              left: hoverToastPos.left,
+              width: Math.min(288, typeof window !== 'undefined' ? window.innerWidth - 24 : 288),
+              transform: hoverToastPos.placement === 'above' ? 'translateY(-100%)' : undefined,
+              backgroundColor: 'var(--sk-bg-elev)',
+              borderColor: 'var(--sk-photo-border)',
+              color: 'var(--sk-ink)',
+            }}
+            className="pointer-events-none z-[70] rounded-xl border p-3 shadow-2xl space-y-1.5 text-left"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <p className="text-xs font-semibold leading-snug" style={{ color: 'var(--sk-ink-bright)' }}>
+                {cleanLabel}
+              </p>
+              <span
+                className="shrink-0 text-[10px] font-medium"
+                style={{ color: 'var(--sk-accent-soft)' }}
+              >
+                Lagerung
+              </span>
+            </div>
+            <p className="text-[11px] font-medium leading-snug" style={{ color: 'var(--sk-ink)' }}>
+              {storageGuidance.locationLabel}
+            </p>
+            <p className="text-[11px] leading-relaxed" style={{ color: 'var(--sk-ink-muted)' }}>
+              {storageGuidance.tip}
+            </p>
+            <p className="text-[10px] leading-snug pt-1 border-t" style={{ borderColor: 'var(--sk-photo-border)', color: 'var(--sk-ink-dim)' }}>
+              {storageGuidance.shelfSummary} · {storageGuidance.packagingReminder}
+            </p>
+          </div>,
+          document.body
+        )
+      : null;
 
   const prevCustomKeyRef = useRef<string>(`${customImageDataUrl ?? ''}::${reloadNonce}`);
   const prevStudioKeyRef = useRef<string>(`${studioUrl ?? ''}::${reloadNonce}`);
@@ -99,7 +181,19 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = memo(({
   }, [label, amount, packaging, reloadNonce]);
 
   useEffect(() => {
+    if (!hoverToastPos) return;
+    const hide = () => setHoverToastPos(null);
+    window.addEventListener('scroll', hide, true);
+    window.addEventListener('resize', hide);
+    return () => {
+      window.removeEventListener('scroll', hide, true);
+      window.removeEventListener('resize', hide);
+    };
+  }, [hoverToastPos]);
+
+  useEffect(() => {
     if (!lightboxOpen) return;
+    setHoverToastPos(null);
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') setLightboxOpen(false);
     };
@@ -255,11 +349,6 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = memo(({
     );
 
     const sourceCaption = isRealPhoto ? 'Echtes Produktfoto' : 'Studio-Platzhalterfoto';
-    const tooltip = zoomable
-      ? `${label}${pkgLabel ? ` · ${pkgLabel}` : ''} · ${sourceCaption} — Klicken zum Vergrößern`
-      : pkgLabel
-        ? `${label} · ${pkgLabel}`
-        : label;
 
     return (
       <>
@@ -267,22 +356,30 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = memo(({
           <button
             ref={containerRef as React.RefObject<HTMLButtonElement>}
             type="button"
-            title={tooltip}
-            aria-label={`${label} vergrößern`}
+            aria-label={`${label} vergrößern (${storageGuidance.locationLabel})`}
             onClick={(e) => {
               e.preventDefault();
               e.stopPropagation();
+              setHoverToastPos(null);
               setLightboxOpen(true);
             }}
+            {...hoverToastHandlers}
             className={frameClass}
           >
             {imgEl}
           </button>
         ) : (
-          <div ref={containerRef as React.RefObject<HTMLDivElement>} className={frameClass} title={tooltip}>
+          <div
+            ref={containerRef as React.RefObject<HTMLDivElement>}
+            className={frameClass}
+            tabIndex={0}
+            aria-label={`Lagerhinweis für ${label}: ${storageGuidance.locationLabel}`}
+            {...hoverToastHandlers}
+          >
             {imgEl}
           </div>
         )}
+        {storageToastNode}
 
         {lightboxOpen &&
           typeof document !== 'undefined' &&
@@ -369,29 +466,38 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = memo(({
 
   if (mode === 'icons_only') {
     return (
-      <div
-        ref={containerRef as React.RefObject<HTMLDivElement>}
-        className={`${dim} shrink-0 p-1.5 bg-[#F5EFF3]/[0.06] border border-[#F5EFF3]/10 flex items-center justify-center`}
-        aria-hidden="true"
-      >
-        <svg viewBox="0 0 40 40" className="w-full h-full">
-          {renderShape(iconKey)}
-        </svg>
-      </div>
+      <>
+        <div
+          ref={containerRef as React.RefObject<HTMLDivElement>}
+          className={`${dim} shrink-0 p-1.5 bg-[#F5EFF3]/[0.06] border border-[#F5EFF3]/10 flex items-center justify-center`}
+          tabIndex={0}
+          aria-label={`Lagerhinweis für ${label}: ${storageGuidance.locationLabel}`}
+          {...hoverToastHandlers}
+        >
+          <svg viewBox="0 0 40 40" className="w-full h-full">
+            {renderShape(iconKey)}
+          </svg>
+        </div>
+        {storageToastNode}
+      </>
     );
   }
 
   return (
-    <div
-      ref={containerRef as React.RefObject<HTMLDivElement>}
-      className={`${dim} shrink-0 bg-[#1B1420] border border-[#F5EFF3]/10 flex items-center justify-center select-none`}
-      title={`${label}${pkgLabel ? ` · ${pkgLabel}` : ''}`}
-      aria-hidden="true"
-    >
-      <span className="font-serif text-xs sm:text-sm font-semibold tracking-wider text-[#A896A3]">
-        {buildProductMonogram(label)}
-      </span>
-    </div>
+    <>
+      <div
+        ref={containerRef as React.RefObject<HTMLDivElement>}
+        className={`${dim} shrink-0 bg-[#1B1420] border border-[#F5EFF3]/10 flex items-center justify-center select-none`}
+        tabIndex={0}
+        aria-label={`Lagerhinweis für ${label}: ${storageGuidance.locationLabel}`}
+        {...hoverToastHandlers}
+      >
+        <span className="font-serif text-xs sm:text-sm font-semibold tracking-wider text-[#A896A3]">
+          {buildProductMonogram(label)}
+        </span>
+      </div>
+      {storageToastNode}
+    </>
   );
 });
 

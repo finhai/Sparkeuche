@@ -16,6 +16,7 @@ import {
 import type { BarcodeConfirmPayload } from '../components/BarcodeScannerModal';
 import { ReceiptReviewModal } from '../components/ReceiptReviewModal';
 import { DEFAULT_STORES, formatEur } from '../lib/domain';
+import { isRealMobilePhoneDevice } from '../lib/deviceCapabilities';
 import {
   computeChecksumSummary,
   formatEngineLabel,
@@ -69,6 +70,7 @@ interface InboxTabProps {
   todayIso?: string;
   onDiscardScan: (id: string) => void;
   onSwitchToMobile?: () => void;
+  onOpenPhoneGuide?: () => void;
   display?: DisplayPreferences;
   onChangeDisplay?: (next: DisplayPreferences) => void;
 }
@@ -106,8 +108,11 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
   onAddFromBarcode,
   onDiscardScan,
   onSwitchToMobile,
+  onOpenPhoneGuide,
 }) => {
+  const isRealPhoneDevice = useMemo(() => isRealMobilePhoneDevice(), []);
   const [busyMessage, setBusyMessage] = useState('');
+  const [copiedPhoneLink, setCopiedPhoneLink] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const [reviewState, setReviewState] = useState<{
     entryId: string;
@@ -367,17 +372,57 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
             Deterministisch & ohne KI: PDF-eBon (exakt), Server-OCR für Bon-Fotos oder eBon-Text.
           </p>
         </div>
-        {onSwitchToMobile && (
+        {isRealPhoneDevice && onSwitchToMobile && (
           <button
             type="button"
             onClick={onSwitchToMobile}
             className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-white/5 px-3.5 py-2 text-xs font-medium text-white/85 hover:bg-white/10"
           >
             <Smartphone className="h-4 w-4 text-rose-300" />
-            Handy-Kamera öffnen
+            Kamera auf Handy öffnen
           </button>
         )}
       </div>
+
+      {!isRealPhoneDevice && (
+        <div
+          role="note"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#C94B82]/30 bg-[#6D214F]/15 px-4 py-3 text-xs text-white/85"
+        >
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            <Smartphone className="h-4 w-4 text-[#DE6B9C] shrink-0 mt-0.5" />
+            <p className="leading-relaxed">
+              <strong className="font-semibold text-white">Zum Fotografieren &amp; Live-Scannen bitte dein Handy nutzen.</strong>{' '}
+              Die PC-Kamera wird bewusst nicht geöffnet. Am PC kannst du unten PDF-eBons, gespeicherte Fotos oder eBon-Text direkt hochladen.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const url = `${window.location.origin}/?tab=inbox`;
+                void navigator.clipboard?.writeText(url).then(() => {
+                  setCopiedPhoneLink(true);
+                  window.setTimeout(() => setCopiedPhoneLink(false), 2200);
+                });
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-white/10 cursor-pointer"
+            >
+              {copiedPhoneLink ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Smartphone className="h-3.5 w-3.5 text-[#DE6B9C]" />}
+              {copiedPhoneLink ? 'Link kopiert' : 'Handy-Link kopieren'}
+            </button>
+            {onOpenPhoneGuide && (
+              <button
+                type="button"
+                onClick={onOpenPhoneGuide}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#6D214F] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#82285f] cursor-pointer"
+              >
+                QR / Handy koppeln
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Hidden inputs */}
       <input
@@ -798,6 +843,7 @@ export const InboxTab: React.FC<InboxTabProps> = memo(({
           <BarcodeScannerModal
             open={showBarcodeModal}
             mode="add"
+            allowCamera={isRealPhoneDevice}
             serverMode={serverMode}
             allowExternalLookup={allowExternalBarcodeLookup}
             selectedStores={selectedStores}

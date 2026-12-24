@@ -590,6 +590,12 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
           )}
 
           {/* Scan actions & manual EAN entry */}
+          {!allowCamera && (
+            <div className="rounded-xl border border-[#C94B82]/30 bg-[#6D214F]/18 px-3.5 py-2.5 text-xs text-[#E8DCE4] leading-relaxed">
+              <strong className="font-semibold text-[#F5EFF3]">Kamera-Scan nur auf dem Handy:</strong>{' '}
+              Öffne SparKüche auf deinem Smartphone, um Barcodes live zu scannen. Am PC kannst du hier ein gespeichertes Barcode-Foto hochladen oder die EAN-Nummer eintippen.
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             {allowCamera && (
               <>

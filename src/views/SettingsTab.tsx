@@ -4258,7 +4258,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
               className="h-9 px-3 inline-flex items-center gap-1.5 rounded-lg border border-[#F5EFF3]/12 bg-[#18121B] hover:border-[#C94B82]/50 text-xs text-[#F5EFF3]"
             >
               <Smartphone className="w-3.5 h-3.5 text-[#DE6B9C]" />
-              Zum Handy-Modus
+              Handy koppeln
             </button>
           )}
         </div>

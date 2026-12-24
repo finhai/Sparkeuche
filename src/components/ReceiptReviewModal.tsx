@@ -15,6 +15,7 @@ import { DEFAULT_STORES, formatEur } from '../lib/domain';
 import {
   computeChecksumSummary,
   formatEngineLabel,
+  formatReceiptAgeHint,
   recalculateReceiptTotals,
   sanitizeReceiptDraftItems,
 } from '../lib/receiptReviewHelpers';
@@ -266,16 +267,28 @@ export const ReceiptReviewModal: React.FC<ReceiptReviewModalProps> = ({
             {/* Store + Date */}
             {isReceipt && (
               <div className="space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="text-xs font-medium text-white/75">Markt</label>
-                  <input
-                    type="date"
-                    value={receiptDate}
-                    onChange={(ev) => setReceiptDate(ev.target.value)}
-                    className="rounded-lg border border-white/10 bg-black/30 px-2.5 py-1 text-xs text-white focus:border-rose-400/60 focus:outline-none"
-                    aria-label="Einkaufsdatum"
-                  />
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-white/60">Einkaufsdatum (Frische-Start)</span>
+                    <input
+                      type="date"
+                      value={receiptDate}
+                      onChange={(ev) => setReceiptDate(ev.target.value)}
+                      className="rounded-lg border border-white/10 bg-black/30 px-2.5 py-1 text-xs text-white focus:border-rose-400/60 focus:outline-none"
+                      aria-label="Einkaufsdatum"
+                    />
+                  </div>
                 </div>
+                {(() => {
+                  const ageHint = formatReceiptAgeHint(receiptDate, new Date().toISOString().slice(0, 10));
+                  if (!ageHint) return null;
+                  return (
+                    <p className="text-[11px] text-amber-200/85">
+                      {ageHint} Bitte Packung/MHD zusätzlich prüfen.
+                    </p>
+                  );
+                })()}
                 <div className="flex flex-wrap gap-1.5">
                   {storeChips.map((chip) => {
                     const active = store.toLowerCase() === chip.toLowerCase();
