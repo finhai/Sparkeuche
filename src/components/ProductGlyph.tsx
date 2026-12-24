@@ -21,6 +21,7 @@ interface ProductGlyphProps {
   zoomable?: boolean;
   photoMode?: PhotoMode;
   onClearPhoto?: () => void;
+  onEditPhoto?: () => void;
   onImageError?: () => void;
 }
 
@@ -51,6 +52,7 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = memo(({
   zoomable = false,
   photoMode: photoModeOverride,
   onClearPhoto,
+  onEditPhoto,
   onImageError,
 }) => {
   const contextMode = usePhotoMode();
@@ -217,10 +219,13 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = memo(({
         : 'w-16 h-16 rounded-xl';
 
   if (activeSrc) {
-    const frameClass = `${dim} shrink-0 bg-[#1F1823] ${
-      isRealPhoto
-        ? 'border border-[#C94B82]/35 p-0.5'
-        : 'border border-[#F5EFF3]/12'
+    const isLightBackedPackshot = Boolean(isRealPhoto && !isBundledStudio);
+    const frameClass = `${dim} shrink-0 ${
+      isLightBackedPackshot
+        ? 'bg-[#F6F3F6] border border-[#F5EFF3]/20 p-1'
+        : isRealPhoto
+          ? 'bg-[#1F1823] border border-[#C94B82]/35 p-0.5'
+          : 'bg-[#1F1823] border border-[#F5EFF3]/12 p-0.5'
     } flex items-center justify-center overflow-hidden ${
       zoomable
         ? 'cursor-zoom-in transition-colors hover:border-[#DE6B9C]/65 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#DE6B9C]'
@@ -245,11 +250,11 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = memo(({
           if (e.currentTarget.naturalWidth === 0) markLoadError();
         }}
         onError={markLoadError}
-        className={isBundledStudio ? 'w-full h-full object-cover' : 'w-full h-full object-contain'}
+        className="w-full h-full object-contain"
       />
     );
 
-    const sourceCaption = isRealPhoto ? 'Echtes Produktfoto' : 'Passendes Produktfoto';
+    const sourceCaption = isRealPhoto ? 'Echtes Produktfoto' : 'Studio-Platzhalterfoto';
     const tooltip = zoomable
       ? `${label}${pkgLabel ? ` · ${pkgLabel}` : ''} · ${sourceCaption} — Klicken zum Vergrößern`
       : pkgLabel
@@ -301,12 +306,16 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = memo(({
                 >
                   <X className="w-4 h-4" />
                 </button>
-                <div className="aspect-square w-full rounded-xl overflow-hidden bg-[#1F1823] border border-[#F5EFF3]/10 flex items-center justify-center">
+                <div
+                  className={`aspect-square w-full rounded-xl overflow-hidden border border-[#F5EFF3]/10 flex items-center justify-center ${
+                    isLightBackedPackshot ? 'bg-[#F6F3F6] p-4' : 'bg-[#1F1823] p-2'
+                  }`}
+                >
                   <img
                     src={displaySrc ?? activeSrc}
                     alt={label}
                     referrerPolicy="no-referrer"
-                    className={isBundledStudio ? 'w-full h-full object-cover' : 'w-full h-full object-contain p-3'}
+                    className="w-full h-full object-contain"
                   />
                 </div>
                 <div className="flex items-baseline justify-between gap-3">
@@ -315,26 +324,40 @@ export const ProductGlyph: React.FC<ProductGlyphProps> = memo(({
                     <span className="shrink-0 text-xs font-medium text-[#DE6B9C]">{pkgLabel}</span>
                   )}
                 </div>
-                <div className="flex items-center justify-between gap-2 -mt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 -mt-1">
                   <p className="text-xs text-[#A896A3]">
                     {amount ? `${amount} · ` : ''}
                     {sourceCaption}
                   </p>
-                  {isRealPhoto && (onClearPhoto || allowLazyReal) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setLightboxOpen(false);
-                        setUserCleared(true);
-                        setLazyRealUrl(null);
-                        onClearPhoto?.();
-                      }}
-                      className="inline-flex items-center gap-1 rounded-lg border border-rose-400/30 bg-rose-500/10 px-2.5 py-1 text-xs font-medium text-rose-200 hover:bg-rose-500/20 transition-colors cursor-pointer"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                      Falsches Bild entfernen
-                    </button>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    {onEditPhoto && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLightboxOpen(false);
+                          onEditPhoto();
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#C94B82]/40 bg-[#6D214F]/35 px-2.5 py-1 text-xs font-medium text-[#F5EFF3] hover:bg-[#6D214F]/60 transition-colors cursor-pointer"
+                      >
+                        Bild ändern
+                      </button>
+                    )}
+                    {isRealPhoto && (onClearPhoto || allowLazyReal) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLightboxOpen(false);
+                          setUserCleared(true);
+                          setLazyRealUrl(null);
+                          onClearPhoto?.();
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-400/30 bg-rose-500/10 px-2.5 py-1 text-xs font-medium text-rose-200 hover:bg-rose-500/20 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        Entfernen
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>,

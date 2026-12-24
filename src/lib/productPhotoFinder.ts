@@ -67,6 +67,8 @@ const PROXYABLE_REMOTE_HOSTS = new Set<string>([
   'static.openfoodfacts.org',
   'images.openbeautyfacts.org',
   'static.openbeautyfacts.org',
+  'images.openproductsfacts.org',
+  'static.openproductsfacts.org',
   'upload.wikimedia.org',
   'de.wikipedia.org',
   'en.wikipedia.org',
@@ -311,17 +313,21 @@ export async function fetchOpenFactsCandidates(
     queryLow.includes('spülmaschinentabs') ||
     queryLow.includes('reiniger');
 
-  const primaryHosts: Array<{ host: string; source: 'openfoodfacts' | 'openbeautyfacts' }> =
+  const primaryHosts: Array<{ host: string; source: 'openfoodfacts' | 'openbeautyfacts' | 'openproductsfacts' }> =
     isDrugstoreOrHousehold
       ? [
           { host: 'https://de.openbeautyfacts.org', source: 'openbeautyfacts' },
+          { host: 'https://world.openproductsfacts.org', source: 'openproductsfacts' },
           { host: 'https://de.openfoodfacts.org', source: 'openfoodfacts' },
         ]
       : [{ host: 'https://de.openfoodfacts.org', source: 'openfoodfacts' }];
 
-  const fallbackHosts: Array<{ host: string; source: 'openfoodfacts' | 'openbeautyfacts' }> =
+  const fallbackHosts: Array<{ host: string; source: 'openfoodfacts' | 'openbeautyfacts' | 'openproductsfacts' }> =
     isDrugstoreOrHousehold
-      ? [{ host: 'https://world.openbeautyfacts.org', source: 'openbeautyfacts' }]
+      ? [
+          { host: 'https://world.openbeautyfacts.org', source: 'openbeautyfacts' },
+          { host: 'https://world.openproductsfacts.org', source: 'openproductsfacts' },
+        ]
       : [{ host: 'https://world.openfoodfacts.org', source: 'openfoodfacts' }];
 
   const queryBrands = detectKnownBrands(query);
@@ -329,13 +335,13 @@ export async function fetchOpenFactsCandidates(
 
   const mapOffProduct = (
     raw: OffProductRaw,
-    source: 'openfoodfacts' | 'openbeautyfacts',
+    source: 'openfoodfacts' | 'openbeautyfacts' | 'openproductsfacts',
     idx: number,
     scoringTarget: string,
     maxScoreCap?: number,
     allowGenericBrandFallback = false
   ): PhotoCandidate | null => {
-    const imgUrl = raw.image_front_small_url || raw.image_front_url || raw.image_url;
+    const imgUrl = raw.image_front_url || raw.image_front_small_url || raw.image_url;
     if (!isSafeHttpImageUrl(imgUrl) || seenUrls.has(imgUrl)) return null;
     const title = String(raw.product_name_de || raw.product_name || '').trim();
     if (!title) return null;
@@ -422,9 +428,9 @@ export async function fetchOpenFactsCandidates(
     const hasDeCountry = countries.includes('en:germany') || countries.includes('de');
     const foreignPenalty =
       countries.length > 0 && !hasDeCountry && !countries.includes('en:austria') && !countries.includes('en:switzerland')
-        ? -0.06
+        ? -0.1
         : hasDeCountry
-          ? 0.04
+          ? 0.06
           : 0;
 
     const finalBrandConflict = canDropBrandPenalty ? false : scored.brandConflict || competingBrand;
@@ -503,7 +509,7 @@ export async function fetchOpenFactsCandidates(
 
   const runSearchTerm = async (
     term: string,
-    hostsToQuery: Array<{ host: string; source: 'openfoodfacts' | 'openbeautyfacts' }>,
+    hostsToQuery: Array<{ host: string; source: 'openfoodfacts' | 'openbeautyfacts' | 'openproductsfacts' }>,
     scoringTarget: string,
     maxScoreCap?: number,
     allowGenericBrandFallback = false

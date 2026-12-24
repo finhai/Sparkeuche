@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Camera, Check, ImagePlus, Loader2, Sparkles, X } from 'lucide-react';
 import { DEFAULT_STORES, INVENTORY_CATEGORIES } from '../lib/domain';
+import { isRealMobilePhoneDevice } from '../lib/deviceCapabilities';
 import { recognizeProductFromPhoto, type ProductPhotoCandidate } from '../lib/productPhotoRecognizer';
 import type {
   BarcodeLookupResult,
@@ -12,6 +13,8 @@ import type {
 
 interface ProductPhotoShoppingModalProps {
   open: boolean;
+  /** Camera capture button is enabled exclusively on real mobile phones. */
+  allowCamera?: boolean;
   storeOptions?: string[];
   inventory?: InventoryItem[];
   offers?: WeeklyOffer[];
@@ -40,6 +43,7 @@ const QUICK_HOUSEHOLD_SAMPLES: Array<{ name: string; category: InventoryCategory
 
 export const ProductPhotoShoppingModal: React.FC<ProductPhotoShoppingModalProps> = ({
   open,
+  allowCamera = isRealMobilePhoneDevice(),
   storeOptions = DEFAULT_STORES,
   inventory = [],
   offers = [],
@@ -166,18 +170,20 @@ export const ProductPhotoShoppingModal: React.FC<ProductPhotoShoppingModalProps>
           </button>
         </div>
 
-        <input
-          ref={cameraInputRef}
-          type="file"
-          accept="image/*"
-          capture="environment"
-          className="hidden"
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            e.target.value = '';
-            void handleFileSelected(f);
-          }}
-        />
+        {allowCamera && (
+          <input
+            ref={cameraInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              void handleFileSelected(f);
+            }}
+          />
+        )}
         <input
           ref={galleryInputRef}
           type="file"
@@ -190,26 +196,43 @@ export const ProductPhotoShoppingModal: React.FC<ProductPhotoShoppingModalProps>
           }}
         />
 
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => cameraInputRef.current?.click()}
-            className="min-h-[46px] px-3 rounded-xl bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-60 text-xs font-semibold text-white inline-flex items-center justify-center gap-2"
-          >
-            <Camera className="w-4 h-4" />
-            Foto aufnehmen
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => galleryInputRef.current?.click()}
-            className="min-h-[46px] px-3 rounded-xl bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#C94B82]/50 disabled:opacity-60 text-xs font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-2"
-          >
-            <ImagePlus className="w-4 h-4 text-[#DE6B9C]" />
-            Bild wählen
-          </button>
-        </div>
+        {allowCamera ? (
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => cameraInputRef.current?.click()}
+              className="min-h-[46px] px-3 rounded-xl bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-60 text-xs font-semibold text-white inline-flex items-center justify-center gap-2"
+            >
+              <Camera className="w-4 h-4" />
+              Foto aufnehmen
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => galleryInputRef.current?.click()}
+              className="min-h-[46px] px-3 rounded-xl bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#C94B82]/50 disabled:opacity-60 text-xs font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-2"
+            >
+              <ImagePlus className="w-4 h-4 text-[#DE6B9C]" />
+              Bild wählen
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => galleryInputRef.current?.click()}
+              className="w-full min-h-[46px] px-3 rounded-xl bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#C94B82]/50 disabled:opacity-60 text-xs font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-2"
+            >
+              <ImagePlus className="w-4 h-4 text-[#DE6B9C]" />
+              Produktbild vom PC wählen
+            </button>
+            <p className="text-[11px] text-[#A896A3] text-center">
+              Live-Kamera ist nur auf dem Handy aktiv.
+            </p>
+          </div>
+        )}
 
         {busy && (
           <div className="rounded-xl bg-[#241B28] border border-[#C94B82]/40 px-3 py-2.5 flex items-center gap-2 text-xs text-[#F5EFF3]">

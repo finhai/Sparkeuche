@@ -58,7 +58,13 @@ import type {
   WeeklyOffer,
 } from '../lib/types';
 
-type CookingSubTab = 'rescue' | 'shop_plan' | 'custom' | 'active' | 'history';
+export type CookingSubTab = 'rescue' | 'shop_plan' | 'custom' | 'active' | 'history';
+export interface CookingFocusRequest {
+  tab: CookingSubTab;
+  openCustomModal?: boolean;
+  focusUrl?: boolean;
+  nonce: number;
+}
 type RecipeSortKey = 'score' | 'missing' | 'prep_time' | 'cost' | 'servings' | 'title' | 'spice';
 type PlannedSortKey = 'cookDate' | 'priority' | 'title' | 'prep_time' | 'cost';
 type HistorySortKey = 'cookedAt' | 'title' | 'prep_time' | 'deducted';
@@ -151,6 +157,7 @@ interface CookingTabProps {
   onLikeDish?: (title: string, cuisine?: string) => void;
   preferenceSuggestions?: PreferenceSuggestion[];
   onRespondSuggestion?: (id: string, action: 'accept' | 'snooze' | 'dismiss') => void;
+  initialSubTab?: CookingFocusRequest | null;
 }
 
 export const CookingTab: React.FC<CookingTabProps> = memo(({
@@ -192,6 +199,7 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
   onLikeDish,
   preferenceSuggestions = [],
   onRespondSuggestion,
+  initialSubTab = null,
 }) => {
   const vis = display.cooking;
 
@@ -231,10 +239,22 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
   const [rescueLoading, setRescueLoading] = useState(false);
   const [liveRecipes, setLiveRecipes] = useState<RecipeCard[] | null>(null);
   const [liveCombo, setLiveCombo] = useState<{ titles: string[]; note: string } | null>(null);
-  const [activeSubTab, setActiveSubTab] = useState<CookingSubTab>('rescue');
-  const [customModalOpen, setCustomModalOpen] = useState(false);
-  const [customModalFocusUrl, setCustomModalFocusUrl] = useState(false);
+  const [activeSubTab, setActiveSubTab] = useState<CookingSubTab>(() => initialSubTab?.tab ?? 'rescue');
+  const [customModalOpen, setCustomModalOpen] = useState(() => Boolean(initialSubTab?.openCustomModal));
+  const [customModalFocusUrl, setCustomModalFocusUrl] = useState(() => Boolean(initialSubTab?.focusUrl));
   const [editingCustomRecipe, setEditingCustomRecipe] = useState<RecipeCard | null>(null);
+  const lastAppliedFocusNonceRef = React.useRef<number | null>(initialSubTab?.nonce ?? null);
+
+  React.useEffect(() => {
+    if (!initialSubTab || initialSubTab.nonce === lastAppliedFocusNonceRef.current) return;
+    lastAppliedFocusNonceRef.current = initialSubTab.nonce;
+    setActiveSubTab(initialSubTab.tab);
+    if (initialSubTab.openCustomModal) {
+      setEditingCustomRecipe(null);
+      setCustomModalFocusUrl(Boolean(initialSubTab.focusUrl));
+      setCustomModalOpen(true);
+    }
+  }, [initialSubTab]);
   const [servingsByKey, setServingsByKey] = useState<Record<string, number>>({});
   const [leftoverPortions, setLeftoverPortions] = useState(0);
   const [leftoverStorage, setLeftoverStorage] = useState<'fridge' | 'freezer'>('fridge');

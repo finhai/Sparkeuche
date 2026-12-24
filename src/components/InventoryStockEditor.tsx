@@ -29,6 +29,13 @@ import {
   syncItemWithStock,
   updateOpenUnit,
 } from '../lib/stock';
+import {
+  classifyUnitStandard,
+  filterAllowedDeductUnitsForItem,
+  filterAllowedUnitsForItem,
+  formatGarlicHint,
+  validateItemUnit,
+} from '../lib/unitStandards';
 import type {
   InventoryCategory,
   InventoryItem,
@@ -139,8 +146,47 @@ export const InventoryStockEditor: React.FC<InventoryStockEditorProps> = ({
     [stock.packUnit, stock.isLeftover, stock.looseUnit, stock.packSize, item.name, item.category, item.storageLocation]
   );
 
+  const unitProfile = useMemo(
+    () => classifyUnitStandard(nameDraft || item.name, categoryDraft),
+    [nameDraft, item.name, categoryDraft]
+  );
+
+  const allowedPackUnits = useMemo(() => {
+    const filtered = filterAllowedUnitsForItem(nameDraft || item.name, STOCK_UNIT_OPTIONS, categoryDraft);
+    if (filtered.some((u) => u.value === packUnitDraft)) return filtered;
+    const current = STOCK_UNIT_OPTIONS.find((u) => u.value === packUnitDraft);
+    return current ? [current, ...filtered] : filtered;
+  }, [nameDraft, item.name, categoryDraft, packUnitDraft]);
+
+  const allowedDeductUnits = useMemo(
+    () => filterAllowedDeductUnitsForItem(nameDraft || item.name, categoryDraft),
+    [nameDraft, item.name, categoryDraft]
+  );
+
+  const garlicEquivalent = useMemo(
+    () => formatGarlicHint(packSizeDraft ? `${packSizeDraft} ${packUnitDraft}` : item.amount, nameDraft || item.name),
+    [packSizeDraft, packUnitDraft, item.amount, nameDraft, item.name]
+  );
+
+  const unitCheck = useMemo(
+    () =>
+      validateItemUnit(
+        nameDraft || item.name,
+        packSizeDraft.trim() ? `${packSizeDraft.trim()} ${packUnitDraft}` : '',
+        categoryDraft
+      ),
+    [nameDraft, item.name, packSizeDraft, packUnitDraft, categoryDraft]
+  );
+
   function applyPackSpec(nextSizeStr: string, nextUnit: StockUnit) {
     const parsed = parseGermanFloat(nextSizeStr, 0);
+    if (parsed > 0) {
+      const check = validateItemUnit(nameDraft || item.name, `${nextSizeStr} ${nextUnit}`, categoryDraft);
+      if (check.severity === 'error') {
+        setActionHint(check.message ?? 'Bitte eine passende Einheit für diesen Artikel wählen.');
+        return;
+      }
+    }
     const updated = syncItemWithStock(
       item,
       {
@@ -228,6 +274,14 @@ export const InventoryStockEditor: React.FC<InventoryStockEditorProps> = ({
       tags: tagsDraft.length > 0 ? tagsDraft : undefined,
       notes: notesDraft.trim() || undefined,
     };
+
+    if (parsedPack > 0) {
+      const check = validateItemUnit(finalName, `${packSizeDraft} ${packUnitDraft}`, categoryDraft);
+      if (check.severity === 'error') {
+        setActionHint(check.message ?? 'Bitte eine gültige Einheit für diesen Artikel wählen.');
+        return;
+      }
+    }
 
     const synced = syncItemWithStock(
       baseUpdated,
@@ -345,13 +399,20 @@ export const InventoryStockEditor: React.FC<InventoryStockEditorProps> = ({
               }}
               className="h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
             >
-              {STOCK_UNIT_OPTIONS.map((u) => (
+              {allowedPackUnits.map((u) => (
                 <option key={u.value} value={u.value}>
                   {u.label}
                 </option>
               ))}
             </select>
           </div>
+          {(garlicEquivalent || unitCheck.severity === 'error') && (
+            <p className={`mt-1 text-[11px] ${unitCheck.severity === 'error' ? 'text-[#E66A6A]' : 'text-[#A896A3]'}`}>
+              {unitCheck.severity === 'error'
+                ? unitCheck.message
+                : `${garlicEquivalent} · ${unitProfile.label}`}
+            </p>
+          )}
         </div>
 
         <div className="sm:col-span-4 flex sm:justify-end">
@@ -596,16 +657,11 @@ export const InventoryStockEditor: React.FC<InventoryStockEditorProps> = ({
             onChange={(e) => setDeductUnit(e.target.value as StockUnit | 'percent_of_pack')}
             className="h-7 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-1.5 text-xs text-[#F5EFF3]"
           >
-            <option value="g">g</option>
-            <option value="kg">kg</option>
-            <option value="ml">ml</option>
-            <option value="l">l</option>
-            <option value="el">EL</option>
-            <option value="tl">TL</option>
-            <option value="stk">Stk.</option>
-            <option value="portion">Port.</option>
-            <option value="pack">Pack.</option>
-            <option value="percent_of_pack">% Pack.</option>
+            {allowedDeductUnits.map((u) => (
+              <option key={u.value} value={u.value}>
+                {u.label}
+              </option>
+            ))}
           </select>
           <button
             type="button"

@@ -203,7 +203,7 @@ export const RECIPE_CATALOG: RecipeCard[] = [
       { name: 'San Fabio Tomatenmark', amount: '60 g', amountNoScale: '3 EL', status: 'vorrat' },
       { name: 'Exquisa Frischkäse Natur', amount: '120 g', amountNoScale: '3 gehäufte EL', status: 'vorrat' },
       { name: 'Babyspinat', amount: '125 g', amountNoScale: '1 ganze Packung', status: 'vorrat' },
-      { name: 'Knoblauchzehen', amount: '2 Stk.', amountNoScale: '2 Zehen', status: 'vorrat' },
+      { name: 'Knoblauchzehen', amount: '2 Zehen', amountNoScale: '2 Zehen', status: 'vorrat' },
       { name: 'Olivenöl', amount: '15 ml', amountNoScale: '1 EL', status: 'vorrat' },
       { name: 'Parmesan', amount: '25 g', amountNoScale: '2 EL gerieben', status: 'optional_weggelassen' },
     ],
@@ -356,7 +356,7 @@ export const RECIPE_CATALOG: RecipeCard[] = [
       { name: 'Shiitake Pilze', amount: '120 g', amountNoScale: '1 Handvoll', status: 'fehlt' },
       { name: 'Kikkoman Sojasauce', amount: '30 ml', amountNoScale: '2 EL', status: 'vorrat' },
       { name: 'Chiliöl', amount: '15 ml', amountNoScale: '1 EL', status: 'vorrat' },
-      { name: 'Knoblauchzehen', amount: '2 Stk.', amountNoScale: '2 Zehen', status: 'vorrat' },
+      { name: 'Knoblauchzehen', amount: '2 Zehen', amountNoScale: '2 Zehen', status: 'vorrat' },
     ],
     steps: [
       'Pak Choi waschen und Stiele von den Blättern trennen, Shiitake in Scheiben schneiden.',
@@ -394,7 +394,7 @@ export const RECIPE_CATALOG: RecipeCard[] = [
       { name: 'Karotten', amount: '250 g', amountNoScale: '2–3 Stück', status: 'vorrat' },
       { name: 'Spitzpaprika rot', amount: '1 Stk.', amountNoScale: '1 Stück', status: 'vorrat' },
       { name: 'Kikkoman Sojasauce', amount: '15 ml', amountNoScale: '1 EL', status: 'vorrat' },
-      { name: 'Knoblauchzehen', amount: '2 Stk.', amountNoScale: '2 Zehen', status: 'vorrat' },
+      { name: 'Knoblauchzehen', amount: '2 Zehen', amountNoScale: '2 Zehen', status: 'vorrat' },
     ],
     steps: [
       'Tofu würfeln und goldbraun anbraten, Karotten in dünne Scheiben schneiden.',
@@ -707,7 +707,7 @@ export const RECIPE_CATALOG: RecipeCard[] = [
       { name: 'Speisekartoffeln', amount: '500 g', amountNoScale: '5–6 mittelgroße', status: 'fehlt' },
       { name: 'Brokkoli', amount: '400 g', amountNoScale: '1 Kopf', status: 'fehlt' },
       { name: 'Speisequark Magerstufe', amount: '250 g', amountNoScale: '1 Becher', status: 'fehlt' },
-      { name: 'Knoblauchzehen', amount: '1 Stk.', amountNoScale: '1 Zehe', status: 'vorrat' },
+      { name: 'Knoblauchzehen', amount: '1 Zehe', amountNoScale: '1 Zehe', status: 'vorrat' },
       { name: 'Olivenöl', amount: '20 ml', amountNoScale: '1,5 EL', status: 'vorrat' },
     ],
     steps: [
@@ -744,7 +744,7 @@ export const RECIPE_CATALOG: RecipeCard[] = [
       { name: 'Brokkoli', amount: '350 g', amountNoScale: '1 kleiner Kopf', status: 'fehlt' },
       { name: 'Jasminreis', amount: '160 g', amountNoScale: '1 kleine Tasse', status: 'fehlt' },
       { name: 'Kikkoman Sojasauce', amount: '30 ml', amountNoScale: '2 EL', status: 'vorrat' },
-      { name: 'Knoblauchzehen', amount: '2 Stk.', amountNoScale: '2 Zehen', status: 'vorrat' },
+      { name: 'Knoblauchzehen', amount: '2 Zehen', amountNoScale: '2 Zehen', status: 'vorrat' },
       { name: 'Spitzpaprika rot', amount: '1 Stk.', amountNoScale: '1 Stück', status: 'vorrat' },
     ],
     steps: [
@@ -781,7 +781,7 @@ export const RECIPE_CATALOG: RecipeCard[] = [
       { name: 'Lachsfilet', amount: '250 g', amountNoScale: '2 Filets', status: 'fehlt' },
       { name: 'Babyspinat', amount: '125 g', amountNoScale: '1 Packung', status: 'vorrat' },
       { name: 'Speisekartoffeln', amount: '400 g', amountNoScale: '4–5 Stück', status: 'fehlt' },
-      { name: 'Knoblauchzehen', amount: '2 Stk.', amountNoScale: '2 Zehen', status: 'vorrat' },
+      { name: 'Knoblauchzehen', amount: '2 Zehen', amountNoScale: '2 Zehen', status: 'vorrat' },
       { name: 'Olivenöl', amount: '15 ml', amountNoScale: '1 EL', status: 'vorrat' },
     ],
     steps: [
@@ -853,7 +853,7 @@ export const RECIPE_CATALOG: RecipeCard[] = [
       { name: 'Passierte Tomaten', amount: '500 g', amountNoScale: '1 Packung / Glas', status: 'fehlt' },
       { name: 'Freilandeier', amount: '4 Stk.', amountNoScale: '4 Eier', status: 'fehlt' },
       { name: 'Spitzpaprika rot', amount: '2 Stk.', amountNoScale: '2 Stück', status: 'vorrat' },
-      { name: 'Knoblauchzehen', amount: '2 Stk.', amountNoScale: '2 Zehen', status: 'vorrat' },
+      { name: 'Knoblauchzehen', amount: '2 Zehen', amountNoScale: '2 Zehen', status: 'vorrat' },
       { name: 'Paprikapulver edelsüß', amount: '5 g', amountNoScale: '1 TL', status: 'vorrat' },
     ],
     steps: [
@@ -889,7 +889,7 @@ export const RECIPE_CATALOG: RecipeCard[] = [
       { name: 'Räuchertofu', amount: '200 g', amountNoScale: '1 Block', status: 'vorrat' },
       { name: 'Babyspinat', amount: '125 g', amountNoScale: '1 Packung', status: 'vorrat' },
       { name: 'Champignons braun', amount: '250 g', amountNoScale: '½ Schale', status: 'fehlt' },
-      { name: 'Knoblauchzehen', amount: '2 Stk.', amountNoScale: '2 Zehen', status: 'vorrat' },
+      { name: 'Knoblauchzehen', amount: '2 Zehen', amountNoScale: '2 Zehen', status: 'vorrat' },
       { name: 'Kikkoman Sojasauce', amount: '20 ml', amountNoScale: '1,5 EL', status: 'vorrat' },
     ],
     steps: [
@@ -966,7 +966,7 @@ export const RECIPE_CATALOG: RecipeCard[] = [
       { name: 'Champignons braun', amount: '250 g', amountNoScale: '1 Schale', status: 'vorrat' },
       { name: 'Gourmetschinken', amount: '125 g', amountNoScale: '1 Packung', status: 'vorrat' },
       { name: 'Avocado', amount: '1 Stk.', amountNoScale: '1 Stück', status: 'vorrat' },
-      { name: 'Knoblauch', amount: '1 Stk.', amountNoScale: '1 Zehe', status: 'vorrat' },
+      { name: 'Knoblauch', amount: '1 Zehe', amountNoScale: '1 Zehe', status: 'vorrat' },
       { name: 'Olivenöl', amount: '15 ml', amountNoScale: '1 EL', status: 'vorrat' },
     ],
     steps: [
@@ -1008,7 +1008,7 @@ export const RECIPE_CATALOG: RecipeCard[] = [
       { name: 'Gourmetschinken', amount: '125 g', amountNoScale: '1 Packung', status: 'vorrat' },
       { name: 'Frischkäse Natur', amount: '100 g', amountNoScale: '½ Becher', status: 'vorrat' },
       { name: 'Parmesan', amount: '40 g', amountNoScale: '3 EL gerieben', status: 'fehlt' },
-      { name: 'Knoblauch', amount: '1 Stk.', amountNoScale: '1 Zehe', status: 'vorrat' },
+      { name: 'Knoblauch', amount: '1 Zehe', amountNoScale: '1 Zehe', status: 'vorrat' },
     ],
     steps: [
       'Spaghetti in Salzwasser bissfest garen und 1 Tasse Kochwasser aufbewahren.',
@@ -1166,7 +1166,7 @@ export const RECIPE_CATALOG: RecipeCard[] = [
       { name: 'Speisekartoffeln', amount: '450 g', amountNoScale: '4–5 Stück', status: 'fehlt' },
       { name: 'Champignons braun', amount: '250 g', amountNoScale: '1 Schale', status: 'vorrat' },
       { name: 'Romana-Salatherzen', amount: '1 Stk.', amountNoScale: '1 Herz', status: 'vorrat' },
-      { name: 'Knoblauch', amount: '2 Stk.', amountNoScale: '2 Zehen', status: 'vorrat' },
+      { name: 'Knoblauch', amount: '2 Zehen', amountNoScale: '2 Zehen', status: 'vorrat' },
       { name: 'Paprikapulver edelsüß', amount: '4 g', amountNoScale: '1 TL', status: 'vorrat' },
     ],
     steps: [
@@ -1207,7 +1207,7 @@ export const RECIPE_CATALOG: RecipeCard[] = [
       { name: 'Feta / Hirtenkäse', amount: '200 g', amountNoScale: '1 Block', status: 'fehlt' },
       { name: 'Passierte Tomaten', amount: '400 g', amountNoScale: '1 Packung', status: 'fehlt' },
       { name: 'Babyspinat', amount: '125 g', amountNoScale: '1 Packung', status: 'vorrat' },
-      { name: 'Knoblauch', amount: '2 Stk.', amountNoScale: '2 Zehen', status: 'vorrat' },
+      { name: 'Knoblauch', amount: '2 Zehen', amountNoScale: '2 Zehen', status: 'vorrat' },
     ],
     steps: [
       'Feta mit passierten Tomaten, Knoblauch und Olivenöl 20 Min. bei 200 °C in der Auflaufform backen.',
@@ -1248,7 +1248,7 @@ export const RECIPE_CATALOG: RecipeCard[] = [
       { name: 'Babyspinat', amount: '125 g', amountNoScale: '1 Packung', status: 'vorrat' },
       { name: 'Jasminreis', amount: '200 g', amountNoScale: '1 Tasse', status: 'vorrat' },
       { name: 'Tomatenmark', amount: '30 g', amountNoScale: '2 EL', status: 'vorrat' },
-      { name: 'Knoblauch', amount: '2 Stk.', amountNoScale: '2 Zehen', status: 'vorrat' },
+      { name: 'Knoblauch', amount: '2 Zehen', amountNoScale: '2 Zehen', status: 'vorrat' },
     ],
     steps: [
       'Jasminreis waschen und zugedeckt 12 Minuten garen.',
@@ -2757,7 +2757,7 @@ export const RECIPE_CATALOG: RecipeCard[] = [
     summary: 'Al dente gekochte Spaghetti geschwenkt in aromatischem Knoblauch-Chili-Olivenöl.',
     ingredients: [
       { name: 'Spaghetti', amount: '120 g', amountNoScale: '120 g', status: 'vorrat' },
-      { name: 'Knoblauchzehen', amount: '2 Stk.', amountNoScale: '2 Stk.', status: 'vorrat' },
+      { name: 'Knoblauchzehen', amount: '2 Zehen', amountNoScale: '2 Zehen', status: 'vorrat' },
       { name: 'Olivenöl', amount: '2 EL', amountNoScale: '2 EL', status: 'vorrat' },
       { name: 'Chiliflocken / Pfeffer', amount: '1 Prise', amountNoScale: '1 Prise', status: 'vorrat' },
     ],
@@ -3323,4 +3323,19 @@ export function createInitialState(): AppState {
     },
     replanNotice: null,
   };
+}
+
+const RECIPE_BY_LOWER_TITLE = new Map(
+  RECIPE_CATALOG.map((r) => [r.title.trim().toLowerCase(), r])
+);
+
+export function findCatalogRecipeByTitle(title: string | undefined): RecipeCard | undefined {
+  const clean = (title || '').trim().toLowerCase();
+  if (!clean) return undefined;
+  const direct = RECIPE_BY_LOWER_TITLE.get(clean);
+  if (direct) return direct;
+  const stripped = clean
+    .replace(/\s*\([^)]*(?:rest|vortag|batch|vorbereitet)[^)]*\)\s*$/i, '')
+    .trim();
+  return RECIPE_BY_LOWER_TITLE.get(stripped);
 }

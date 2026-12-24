@@ -110,7 +110,10 @@ export type StockUnit =
   | 'tl'
   | 'wl'
   | 'tab'
-  | 'rolle';
+  | 'rolle'
+  | 'knolle'
+  | 'zehe'
+  | 'kopf';
 
 export interface OpenUnit {
   id: string;

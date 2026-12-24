@@ -194,6 +194,9 @@ export const STOCK_UNIT_OPTIONS: Array<{ value: StockUnit; label: string }> = [
   { value: 'wl', label: 'WL' },
   { value: 'tab', label: 'Tab' },
   { value: 'rolle', label: 'Rolle' },
+  { value: 'knolle', label: 'Knolle' },
+  { value: 'zehe', label: 'Zehe' },
+  { value: 'kopf', label: 'Kopf' },
 ];
 
 export const INVENTORY_TAG_SUGGESTIONS: readonly string[] = [

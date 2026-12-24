@@ -1,5 +1,5 @@
 import { repairOfferCategory } from './categories';
-import type { OfferCategory, WeeklyOffer } from './types';
+import type { OfferCategory, OfferSourceStatus, WeeklyOffer } from './types';
 
 export interface OfferComparableRange {
   kind: 'weight_g' | 'volume_ml' | 'count_wl' | 'count_tab' | 'count_rolle' | 'count_stk';
@@ -438,4 +438,49 @@ export function deduplicateOffersCheapestAcrossStores(
     sameStoreOnly: false,
     favoriteStores,
   });
+}
+
+export function getOfferSourceStatusBadge(
+  status?: OfferSourceStatus,
+  options?: { compact?: boolean }
+): { label: string; className: string } {
+  const compact = Boolean(options?.compact);
+  switch (status) {
+    case 'ok':
+      return {
+        label: 'Online-Feed',
+        className: 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300',
+      };
+    case 'blocked':
+      return {
+        label: 'Bot-Schutz',
+        className: 'bg-[#E66A6A]/15 border-[#E66A6A]/35 text-[#E66A6A]',
+      };
+    case 'js_only':
+      return {
+        label: 'JS-App / PDF',
+        className: 'bg-[#E4B45C]/15 border-[#E4B45C]/35 text-[#E4B45C]',
+      };
+    case 'no_offers':
+      return {
+        label: compact ? 'Kein Feed' : 'Kein Online-Feed',
+        className: 'bg-[#E4B45C]/15 border-[#E4B45C]/35 text-[#E4B45C]',
+      };
+    case 'limit_reached':
+      return {
+        label: 'Limit erreicht',
+        className: 'bg-[#E4B45C]/15 border-[#E4B45C]/35 text-[#E4B45C]',
+      };
+    case 'unreachable':
+      return {
+        label: 'Nicht erreichbar',
+        className: 'bg-[#E66A6A]/15 border-[#E66A6A]/35 text-[#E66A6A]',
+      };
+    case 'unsupported':
+    default:
+      return {
+        label: compact ? 'Nur manuell' : 'Nur manuell / Scan',
+        className: 'bg-[#F5EFF3]/10 border-[#F5EFF3]/20 text-[#CFC1CB]',
+      };
+  }
 }

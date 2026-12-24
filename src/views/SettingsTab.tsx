@@ -96,7 +96,6 @@ import {
 } from '../lib/catalogs';
 import {
   DIET_OPTIONS,
-  INVENTORY_CATEGORIES,
   STORE_CATALOG,
   clearDeviceCaches,
   detectAldiRegion,

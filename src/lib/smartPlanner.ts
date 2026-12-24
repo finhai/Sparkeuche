@@ -45,7 +45,6 @@ import type {
   MealSlotIconKey,
   MealSlotType,
   NutritionFocus,
-  OccasionPreferenceRule,
   PlanConstraintReport,
   PlannedMealSlot,
   PlannedShoppingItem,

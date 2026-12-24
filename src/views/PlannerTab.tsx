@@ -72,7 +72,11 @@ import {
   resolveDayDisabledSlotIds,
   resolveDayScheduleType,
 } from '../lib/plannerLogic';
-import { QUICK_SNACK_PRESETS, RECIPE_CATALOG, type QuickSnackPreset } from '../lib/seedData';
+import {
+  QUICK_SNACK_PRESETS,
+  findCatalogRecipeByTitle,
+  type QuickSnackPreset,
+} from '../lib/seedData';
 import {
   auditMealPlanVariety,
   canonicalBuyKey,
@@ -190,21 +194,6 @@ function formatCleanSummary(raw: string | undefined, fallback: string): string {
     return fallback;
   }
   return trimmed;
-}
-
-const RECIPE_BY_LOWER_TITLE = new Map(
-  RECIPE_CATALOG.map((r) => [r.title.trim().toLowerCase(), r])
-);
-
-function findCatalogRecipeByTitle(title: string | undefined): RecipeCard | undefined {
-  const clean = (title || '').trim().toLowerCase();
-  if (!clean) return undefined;
-  const direct = RECIPE_BY_LOWER_TITLE.get(clean);
-  if (direct) return direct;
-  const stripped = clean
-    .replace(/\s*\([^)]*(?:rest|vortag|batch|vorbereitet)[^)]*\)\s*$/i, '')
-    .trim();
-  return RECIPE_BY_LOWER_TITLE.get(stripped);
 }
 
 export interface AddShoppingExtras {
@@ -488,7 +477,6 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
     equipment,
     todayIso,
   ]);
-  const unscheduledUrgentItems = schedulableUrgentItems;
   const [stagedPlanActions, setStagedPlanActions] = useState<Record<string, PlannedShoppingRowAction>>({});
   const [stagedFavorites, setStagedFavorites] = useState<Record<string, string>>({});
   const [stagedWatchItems, setStagedWatchItems] = useState<Record<string, PlannedShoppingItem>>({});

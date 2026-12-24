@@ -7,7 +7,24 @@ import {
   signOut,
   type User as FirebaseUser,
 } from 'firebase/auth';
-import { ArrowRightLeft, Link2, LogOut, Monitor, Redo2, RefreshCw, RotateCcw, Smartphone, Sparkles, Undo2, WifiOff, X } from 'lucide-react';
+import {
+  ArrowRightLeft,
+  Camera,
+  ChevronDown,
+  Link2,
+  LogOut,
+  Monitor,
+  Redo2,
+  RefreshCw,
+  RotateCcw,
+  Settings,
+  Shield,
+  Smartphone,
+  Sparkles,
+  Undo2,
+  WifiOff,
+  X,
+} from 'lucide-react';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
 import { ForcePasswordChangeModal } from './components/ForcePasswordChangeModal';
 import type { IntroSetupSavePayload } from './components/IntroSetupModal';
@@ -24,6 +41,14 @@ import {
 } from './lib/offlineQueue';
 import { DEFAULT_PRIVACY_PREFERENCES } from './lib/analytics';
 import type { CalendarSyncScope } from './lib/calendarSync';
+import {
+  PRIMARY_PILLARS,
+  TAB_LABELS,
+  getPillarSubTabs,
+  isValidTabKey,
+  resolveActivePillar,
+  resolveTabFromQuery,
+} from './lib/navigation';
 import { mergeDisplayPreferences } from './lib/catalogs';
 import {
   ensureHouseholdForUser,
@@ -112,7 +137,7 @@ import {
 import {
   applyMultiServingConsumption,
   computeStockMetrics,
-  consumeOneUnit,
+  consumeOnePieceOrUnit,
   isItemCriticalFood,
   isItemUrgentOrCriticalFood,
   isShelfStableNonCriticalItem,
@@ -260,6 +285,7 @@ const BudgetTab = lazyWithRetry(() =>
 const CalendarTab = lazyWithRetry(() =>
   import('./views/CalendarTab').then((m) => ({ default: m.CalendarTab }))
 );
+import type { CookingFocusRequest } from './views/CookingTab';
 const CookingTab = lazyWithRetry(() =>
   import('./views/CookingTab').then((m) => ({ default: m.CookingTab }))
 );
@@ -301,19 +327,6 @@ const PENDING_RESET_STORAGE_KEY = 'sparkueche_pending_reset_v1';
 const UI_SESSION_STORAGE_KEY = 'sparkueche_ui_session_v1';
 const SERVER_SNAPSHOT_STORAGE_KEY = 'sparkueche_server_snapshot_v1';
 
-const TABS: Array<{ key: TabKey; label: string }> = [
-  { key: 'home', label: 'Übersicht' },
-  { key: 'vorrat', label: 'Vorrat' },
-  { key: 'inbox', label: 'Inbox' },
-  { key: 'kochen', label: 'Kochen' },
-  { key: 'angebote', label: 'Angebote' },
-  { key: 'wochenplan', label: 'Wochenplan' },
-  { key: 'kalender', label: 'Kalender' },
-  { key: 'budget', label: 'Budget' },
-  { key: 'einstellungen', label: 'Einstellungen' },
-  { key: 'admin', label: 'Verwaltung' },
-];
-
 interface PersistedUiSession {
   tab: TabKey;
   view: ViewMode;
@@ -331,7 +344,7 @@ function readUiSession(): PersistedUiSession | null {
     const raw = window.localStorage.getItem(UI_SESSION_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PersistedUiSession>;
-    const validTab = TABS.some((t) => t.key === parsed.tab) ? parsed.tab! : 'home';
+    const validTab = isValidTabKey(parsed.tab) ? parsed.tab : 'home';
     const validView: ViewMode =
       parsed.view === 'mobile' || parsed.view === 'desktop' ? parsed.view : 'desktop';
     return {
@@ -398,12 +411,8 @@ function readInitialQuery(): {
   const savedSession = typeof window !== 'undefined' ? readUiSession() : null;
   const params = new URLSearchParams(window.location.search);
   const explicitTab = params.has('tab');
-  const rawTab = (params.get('tab') || '').toLowerCase() as TabKey;
-  const tab = explicitTab
-    ? TABS.some((t) => t.key === rawTab)
-      ? rawTab
-      : 'home'
-    : (savedSession?.tab ?? 'home');
+  const rawTab = params.get('tab');
+  const { tab } = resolveTabFromQuery(rawTab, explicitTab, savedSession?.tab);
   const rawView = params.get('view');
   const explicitView = rawView === 'mobile' || rawView === 'desktop';
   let view: ViewMode = savedSession?.view ?? 'desktop';
@@ -941,6 +950,10 @@ export default function App() {
   const [forcePwBusy, setForcePwBusy] = useState(false);
   const [forcePwError, setForcePwError] = useState('');
   const [settingsSubTab, setSettingsSubTab] = useState<'display' | 'system' | undefined>(undefined);
+  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
+  const headerMenuRef = useRef<HTMLDivElement | null>(null);
+  const [cookingFocusRequest, setCookingFocusRequest] = useState<CookingFocusRequest | null>(null);
+  const [adminAccessOverride, setAdminAccessOverride] = useState(false);
   const [budgetTestMode, setBudgetTestMode] = useState<boolean>(
     () => !serverMode && isBudgetTestModeActive()
   );
@@ -1800,7 +1813,7 @@ export default function App() {
         ) {
           lastHandledCommandNonceRef.current = selfRecord.commandNonce;
           const targetTab = selfRecord.commandTab as TabKey;
-          if (TABS.some((t) => t.key === targetTab)) {
+          if (isValidTabKey(targetTab)) {
             setActiveTab(targetTab);
           }
           if (selfRecord.commandView === 'mobile' || selfRecord.commandView === 'desktop') {
@@ -1812,7 +1825,7 @@ export default function App() {
             syncGroupId,
             firebaseUser.uid,
             localDevice,
-            TABS.some((t) => t.key === targetTab) ? targetTab : activeTabRef.current,
+            isValidTabKey(targetTab) ? targetTab : activeTabRef.current,
             selfRecord.commandView === 'mobile' || selfRecord.commandView === 'desktop'
               ? selfRecord.commandView
               : viewModeRef.current,
@@ -2476,7 +2489,26 @@ export default function App() {
     setPendingShopping({});
   }
 
+  useEffect(() => {
+    if (!headerMenuOpen) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      if (headerMenuRef.current && !headerMenuRef.current.contains(ev.target as Node)) {
+        setHeaderMenuOpen(false);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setHeaderMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [headerMenuOpen]);
+
   function handleSelectTab(nextTab: TabKey) {
+    setHeaderMenuOpen(false);
     if (activeTab === 'wochenplan' && nextTab !== 'wochenplan') {
       applyPendingShoppingActions(true);
     }
@@ -3459,7 +3491,7 @@ export default function App() {
       handleUpdateInventoryItems((prev) =>
         prev.flatMap((it) => {
           if (it.id !== targetId) return [it];
-          const next = consumeOneUnit(it, todayIso);
+          const next = consumeOnePieceOrUnit(it, todayIso);
           return next ? [next] : [];
         })
       );
@@ -3567,7 +3599,7 @@ export default function App() {
     handleUpdateInventoryItems((prev) =>
       prev.flatMap((it) => {
         if (it.id !== item.id) return [it];
-        const next = consumeOneUnit(it, todayIso);
+        const next = consumeOnePieceOrUnit(it, todayIso);
         return next ? [next] : [];
       })
     );
@@ -6477,6 +6509,7 @@ export default function App() {
       activeCookRecipeId={state.activeCookRecipeId}
       checkedSteps={state.checkedCookSteps}
       onPlanRecipe={handlePlanRecipe}
+      initialSubTab={cookingFocusRequest}
       onSaveCustomRecipe={handleSaveCustomRecipe}
       onDeleteCustomRecipe={handleDeleteCustomRecipe}
       onImportRecipeUrl={serverMode ? handleImportRecipeUrl : undefined}
@@ -7098,25 +7131,68 @@ export default function App() {
     />
   );
 
-  const renderAdminTab = () => (
-    <AdminTab
-      serverMode={serverMode}
-      serverUser={currentUser}
-      authToken={inviteAuthToken}
-      currentUser={inviteUser}
-      initialEmail={initialQuery.inviteEmail}
-      onAuthChange={handleInviteAuthChange}
-      onOpenIntroSetup={handleOpenIntroSetup}
-      onOpenSettingsSystem={() => {
-        setSettingsSubTab('system');
-        handleSelectTab('einstellungen');
-      }}
-      budgetTestMode={budgetTestMode}
-      onEnterBudgetTestMode={handleEnterBudgetTestMode}
-      onResetBudgetTestMode={handleResetBudgetTestMode}
-      onExitBudgetTestMode={handleExitBudgetTestMode}
-    />
-  );
+  const renderAdminTab = () => {
+    if (!isAnyAdmin && !adminAccessOverride) {
+      return (
+        <section
+          aria-label="Verwaltung"
+          className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-6 max-w-xl space-y-4"
+        >
+          <div className="space-y-1">
+            <h1 className="font-serif text-2xl font-medium text-[#F5EFF3] inline-flex items-center gap-2">
+              <Shield className="w-5 h-5 text-[#DE6B9C]" />
+              Verwaltung nur für Admins
+            </h1>
+            <p className="text-sm text-[#CFC1CB]">
+              Dieser Bereich ist für angemeldete Administrator-Konten reserviert. Wechsle zurück zu deiner Übersicht oder melde dich bei Bedarf als Admin an.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleSelectTab('home')}
+              className="h-9 px-4 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] cursor-pointer"
+            >
+              Zu Heute
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectTab('einstellungen')}
+              className="h-9 px-4 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+            >
+              Einstellungen
+            </button>
+            <button
+              type="button"
+              onClick={() => setAdminAccessOverride(true)}
+              className="h-9 px-3 rounded-lg text-xs font-medium text-[#A896A3] hover:text-[#F5EFF3] cursor-pointer"
+            >
+              Admin-Anmeldung öffnen
+            </button>
+          </div>
+        </section>
+      );
+    }
+    return (
+      <AdminTab
+        serverMode={serverMode}
+        serverUser={currentUser}
+        authToken={inviteAuthToken}
+        currentUser={inviteUser}
+        initialEmail={initialQuery.inviteEmail}
+        onAuthChange={handleInviteAuthChange}
+        onOpenIntroSetup={handleOpenIntroSetup}
+        onOpenSettingsSystem={() => {
+          setSettingsSubTab('system');
+          handleSelectTab('einstellungen');
+        }}
+        budgetTestMode={budgetTestMode}
+        onEnterBudgetTestMode={handleEnterBudgetTestMode}
+        onResetBudgetTestMode={handleResetBudgetTestMode}
+        onExitBudgetTestMode={handleExitBudgetTestMode}
+      />
+    );
+  };
 
   const navigateFromMobileHome = (targetTab: TabKey) => {
     const nonce = Date.now() + Math.floor(Math.random() * 1000);
@@ -7258,111 +7334,264 @@ export default function App() {
     <PhotoModeContext.Provider value={state.preferences.photoMode ?? 'all'}>
     <PhotoEnrichmentContext.Provider value={photoEnrichmentValue}>
     <div className="min-h-screen bg-[#120F14] text-[#F5EFF3]">
-      {viewMode === 'desktop' && (
-        <header className="border-b border-[#F5EFF3]/10 bg-[#161119]">
-          <div className="max-w-[1320px] mx-auto px-4 sm:px-6 pt-2.5 pb-2 flex flex-wrap items-center justify-between gap-4">
-            <button
-              type="button"
-              onClick={() => handleSelectTab('home')}
-              className="font-serif text-xl sm:text-2xl font-semibold tracking-tight text-[#F5EFF3] hover:text-[#DE6B9C] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              SparKüche
-            </button>
+      {viewMode === 'desktop' && (() => {
+        const activePillar = resolveActivePillar(activeTab);
+        const pillarSubTabs = getPillarSubTabs(activePillar);
+        const inboxActive = activeTab === 'inbox';
+        const settingsActive = activeTab === 'einstellungen' || activeTab === 'admin';
+        const inboxCount = state.inbox.length;
+        return (
+          <header className="border-b border-[#F5EFF3]/10 bg-[#161119] sticky top-0 z-30">
+            <div className="max-w-[1320px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-6 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => handleSelectTab('home')}
+                  className="font-serif text-xl sm:text-2xl font-semibold tracking-tight text-[#F5EFF3] hover:text-[#DE6B9C] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  SparKüche
+                </button>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <div
-                className="inline-flex items-center rounded-lg bg-[#120F14] p-0.5 border border-[#F5EFF3]/10"
-                role="group"
-                aria-label="Darstellungsmodus"
-              >
-                <button
-                  type="button"
-                  onClick={() => setViewMode('desktop')}
-                  aria-pressed={true}
-                  className="h-8 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 bg-[#6D214F] text-[#F5EFF3] whitespace-nowrap shrink-0"
+                <nav
+                  role="tablist"
+                  aria-label="Hauptnavigation"
+                  className="flex items-center gap-1 overflow-x-auto scrollbar-none"
                 >
-                  <Monitor className="w-3.5 h-3.5" />
-                  <span>PC</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewMode('mobile')}
-                  aria-pressed={false}
-                  className="h-8 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 text-[#CFC1CB] hover:text-[#F5EFF3] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Smartphone className="w-3.5 h-3.5" />
-                  <span>Handy</span>
-                </button>
+                  {PRIMARY_PILLARS.map((pillar) => {
+                    const selected = activePillar === pillar.key;
+                    const pillarTargetTab =
+                      pillar.key === 'heute' && activeTab === 'kalender'
+                        ? 'kalender'
+                        : pillar.key === 'einkauf' && activeTab === 'angebote'
+                          ? 'angebote'
+                          : pillar.defaultTab;
+                    return (
+                      <button
+                        key={pillar.key}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        onClick={() => handleSelectTab(pillarTargetTab)}
+                        className={`h-14 px-3 -mb-px border-b-2 text-sm font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                          selected
+                            ? 'border-[#DE6B9C] text-[#F5EFF3]'
+                            : 'border-transparent text-[#CFC1CB] hover:text-[#F5EFF3] hover:border-[#F5EFF3]/20'
+                        }`}
+                      >
+                        {pillar.label}
+                      </button>
+                    );
+                  })}
+                </nav>
               </div>
-              <PWAInstallButton compact />
-              <button
-                type="button"
-                onClick={() => setDevicesModalOpen(true)}
-                aria-label="Verknüpfte Geräte & Live-Sync"
-                className="h-9 px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Link2 className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                <span className="hidden sm:inline">Geräte</span>
-                {!serverMode && firebaseUser && linkedDevices.length > 0 && (
-                  <span className="tabular-nums text-[11px] text-[#A896A3]">
-                    ({linkedDevices.length})
-                  </span>
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleRefreshSync()}
-                aria-label="Ansicht synchronisieren"
-                className="h-9 px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${syncing || cloudSyncing ? 'animate-spin' : ''}`} />
-                <span className="hidden sm:inline">Sync</span>
-              </button>
-              {serverMode && currentUser && (
+
+              <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => void handleLogout()}
-                  aria-label={`Abmelden (${currentUser.username})`}
-                  className="h-9 px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#E66A6A]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  onClick={() => handleSelectTab('inbox')}
+                  aria-label={inboxCount > 0 ? `Scannen & Inbox (${inboxCount} offen)` : 'Scannen & Inbox'}
+                  aria-pressed={inboxActive}
+                  className={`h-9 px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    inboxActive
+                      ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                      : 'bg-[#1D1620] border-[#C94B82]/45 text-[#F5EFF3] hover:bg-[#6D214F]/35'
+                  }`}
                 >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Abmelden</span>
+                  <Camera className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                  <span>Scannen</span>
+                  {inboxCount > 0 && (
+                    <span className="tabular-nums text-[11px] font-semibold text-[#F5EFF3] bg-[#6D214F] px-1.5 rounded">
+                      {inboxCount}
+                    </span>
+                  )}
                 </button>
-              )}
-            </div>
-          </div>
 
-          <div className="max-w-[1320px] mx-auto px-4 sm:px-6 overflow-x-auto scrollbar-none lg:overflow-visible">
-            <nav
-              role="tablist"
-              aria-label="Hauptnavigation"
-              className="flex items-center lg:flex-wrap gap-1 border-t border-[#F5EFF3]/[0.06]"
-            >
-              {TABS.filter((tab) => tab.key !== 'admin' || isAnyAdmin).map((tab) => {
-                const selected = activeTab === tab.key;
-                const badge = tab.key === 'inbox' && state.inbox.length > 0 ? ` (${state.inbox.length})` : '';
-                return (
+                <div
+                  className="hidden md:inline-flex items-center rounded-lg bg-[#120F14] p-0.5 border border-[#F5EFF3]/10"
+                  role="group"
+                  aria-label="Darstellungsmodus"
+                >
                   <button
-                    key={tab.key}
                     type="button"
-                    role="tab"
-                    aria-selected={selected}
-                    onClick={() => handleSelectTab(tab.key)}
-                    className={`h-10 px-3 -mb-px border-b-2 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 transition-colors tabular-nums cursor-pointer ${
-                      selected
-                        ? 'border-[#DE6B9C] text-[#F5EFF3]'
-                        : 'border-transparent text-[#CFC1CB] hover:text-[#F5EFF3] hover:border-[#F5EFF3]/20'
+                    onClick={() => setViewMode('desktop')}
+                    aria-pressed={true}
+                    className="h-8 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 bg-[#6D214F] text-[#F5EFF3] whitespace-nowrap shrink-0"
+                  >
+                    <Monitor className="w-3.5 h-3.5" />
+                    <span>PC</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('mobile')}
+                    aria-pressed={false}
+                    className="h-8 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 text-[#CFC1CB] hover:text-[#F5EFF3] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Smartphone className="w-3.5 h-3.5" />
+                    <span>Handy</span>
+                  </button>
+                </div>
+
+                <PWAInstallButton compact />
+
+                <button
+                  type="button"
+                  onClick={() => void handleRefreshSync()}
+                  aria-label="Ansicht synchronisieren"
+                  title="Synchronisieren"
+                  className="h-9 w-9 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncing || cloudSyncing ? 'animate-spin' : ''}`} />
+                </button>
+
+                <div className="relative" ref={headerMenuRef}>
+                  <button
+                    type="button"
+                    onClick={() => setHeaderMenuOpen((open) => !open)}
+                    aria-haspopup="menu"
+                    aria-expanded={headerMenuOpen}
+                    aria-label="Einstellungen und Konto"
+                    className={`h-9 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 shrink-0 transition-colors cursor-pointer ${
+                      settingsActive || headerMenuOpen
+                        ? 'bg-[#6D214F]/35 border-[#C94B82]/60 text-[#F5EFF3]'
+                        : 'bg-[#1D1620] border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3]'
                     }`}
                   >
-                    {tab.label}
-                    {badge}
+                    <Settings className="w-4 h-4" />
+                    <ChevronDown className="w-3 h-3 opacity-80" />
                   </button>
-                );
-              })}
-            </nav>
-          </div>
-        </header>
-      )}
+
+                  {headerMenuOpen && (
+                    <div
+                      role="menu"
+                      aria-label="Einstellungen und Werkzeuge"
+                      className="absolute right-0 mt-2 w-56 rounded-xl bg-[#1D1620] border border-[#F5EFF3]/14 shadow-2xl py-1.5 z-50"
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setSettingsSubTab('display');
+                          handleSelectTab('einstellungen');
+                        }}
+                        className="w-full px-3.5 py-2 text-left text-xs font-medium text-[#F5EFF3] hover:bg-[#241B28] inline-flex items-center gap-2.5 cursor-pointer"
+                      >
+                        <Settings className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                        <span>Einstellungen</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setSettingsSubTab('system');
+                          handleSelectTab('einstellungen');
+                        }}
+                        className="w-full px-3.5 py-2 text-left text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] hover:bg-[#241B28] inline-flex items-center gap-2.5 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5 text-[#A896A3]" />
+                        <span>System &amp; Daten</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setHeaderMenuOpen(false);
+                          setDevicesModalOpen(true);
+                        }}
+                        className="w-full px-3.5 py-2 text-left text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] hover:bg-[#241B28] inline-flex items-center justify-between gap-2 cursor-pointer"
+                      >
+                        <span className="inline-flex items-center gap-2.5">
+                          <Link2 className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                          <span>Verknüpfte Geräte</span>
+                        </span>
+                        {!serverMode && firebaseUser && linkedDevices.length > 0 && (
+                          <span className="tabular-nums text-[11px] text-[#A896A3]">
+                            {linkedDevices.length}
+                          </span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setHeaderMenuOpen(false);
+                          setViewMode('mobile');
+                        }}
+                        className="md:hidden w-full px-3.5 py-2 text-left text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] hover:bg-[#241B28] inline-flex items-center gap-2.5 cursor-pointer"
+                      >
+                        <Smartphone className="w-3.5 h-3.5 text-[#A896A3]" />
+                        <span>Handy-Ansicht</span>
+                      </button>
+                      {isAnyAdmin && (
+                        <>
+                          <div className="my-1 border-t border-[#F5EFF3]/10" />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => handleSelectTab('admin')}
+                            className="w-full px-3.5 py-2 text-left text-xs font-medium text-[#F5EFF3] hover:bg-[#241B28] inline-flex items-center gap-2.5 cursor-pointer"
+                          >
+                            <Shield className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                            <span>Verwaltung</span>
+                          </button>
+                        </>
+                      )}
+                      {serverMode && currentUser && (
+                        <>
+                          <div className="my-1 border-t border-[#F5EFF3]/10" />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setHeaderMenuOpen(false);
+                              void handleLogout();
+                            }}
+                            className="w-full px-3.5 py-2 text-left text-xs font-medium text-[#F5B5B5] hover:bg-[#E66A6A]/15 inline-flex items-center gap-2.5 cursor-pointer"
+                          >
+                            <LogOut className="w-3.5 h-3.5" />
+                            <span>Abmelden ({currentUser.username})</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {pillarSubTabs.length > 0 && (
+              <div className="border-t border-[#F5EFF3]/[0.07] bg-[#120F14]/55">
+                <div className="max-w-[1320px] mx-auto px-4 sm:px-6 flex items-center gap-1 overflow-x-auto scrollbar-none">
+                  <div
+                    role="tablist"
+                    aria-label={activePillar === 'heute' ? 'Bereiche in Heute' : 'Bereiche in Einkauf'}
+                    className="flex items-center gap-1"
+                  >
+                    {pillarSubTabs.map((sub) => {
+                      const subActive = activeTab === sub.key;
+                      return (
+                        <button
+                          key={sub.key}
+                          type="button"
+                          role="tab"
+                          aria-selected={subActive}
+                          onClick={() => handleSelectTab(sub.key)}
+                          className={`h-9 px-3 -mb-px border-b-2 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                            subActive
+                              ? 'border-[#DE6B9C] text-[#F5EFF3]'
+                              : 'border-transparent text-[#A896A3] hover:text-[#F5EFF3] hover:border-[#F5EFF3]/15'
+                          }`}
+                        >
+                          {sub.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+          </header>
+        );
+      })()}
 
       {apiError && (
         <div className="max-w-[1320px] mx-auto px-4 sm:px-6 pt-3">
@@ -7714,13 +7943,21 @@ export default function App() {
             fullState={state}
             jumpTarget={mobileJumpTarget}
             renderParitySection={renderMobileParitySection}
+            onOpenCookingFocus={(opts) => {
+              setCookingFocusRequest({
+                tab: opts.tab,
+                openCustomModal: opts.openCustomModal,
+                focusUrl: opts.focusUrl,
+                nonce: Date.now() + Math.floor(Math.random() * 1000),
+              });
+            }}
             onOpenIntroSetup={handleOpenIntroSetup}
           />
           </AppErrorBoundary>
         ) : (
           <AppErrorBoundary
             key={`desktop-tab-${activeTab}`}
-            sectionTitle={TABS.find((t) => t.key === activeTab)?.label ?? 'Bereich'}
+            sectionTitle={TAB_LABELS[activeTab] ?? 'Bereich'}
             onFallbackNavigate={() => handleSelectTab('home')}
           >
             {activeTab === 'home'
@@ -7934,7 +8171,7 @@ export default function App() {
               await sendDeviceHandoff(syncGroupId, targetDeviceId, tab, view, localDevice.name);
             }}
             onPullDeviceTabHere={(dev) => {
-              if (TABS.some((t) => t.key === dev.activeTab)) {
+              if (isValidTabKey(dev.activeTab)) {
                 setActiveTab(dev.activeTab);
               }
               setDevicesModalOpen(false);

@@ -17,6 +17,7 @@ import {
   normalizeAndRotateImageFile,
   rotateClockwise,
 } from '../lib/imageOrientation';
+import { isRealMobilePhoneDevice } from '../lib/deviceCapabilities';
 import { previewIdentifyAppliance } from '../lib/plannerLogic';
 import type {
   ApplianceIdentifyResult,
@@ -28,6 +29,8 @@ import type {
 interface ApplianceIdentifyModalProps {
   open: boolean;
   serverMode: boolean;
+  /** Live camera & capture buttons are enabled exclusively on real mobile phones. */
+  allowCamera?: boolean;
   equipmentKeys: string[];
   onIdentify: (file: File, rotateDeg: QuarterTurn) => Promise<ApplianceIdentifyResult>;
   onSave: (payload: Omit<ApplianceProfile, 'id' | 'addedAt'>) => Promise<void> | void;
@@ -47,6 +50,7 @@ interface AnswerDraft {
 export const ApplianceIdentifyModal: React.FC<ApplianceIdentifyModalProps> = ({
   open,
   serverMode,
+  allowCamera = isRealMobilePhoneDevice(),
   equipmentKeys,
   onIdentify,
   onSave,
@@ -111,6 +115,11 @@ export const ApplianceIdentifyModal: React.FC<ApplianceIdentifyModalProps> = ({
       stopCamera();
       return;
     }
+    if (!allowCamera) {
+      stopCamera();
+      setCameraError('Kamera nur auf dem Handy — bitte hier ein gespeichertes Foto vom Gerät hochladen.');
+      return;
+    }
     let cancelled = false;
     setCameraError(null);
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -140,7 +149,7 @@ export const ApplianceIdentifyModal: React.FC<ApplianceIdentifyModalProps> = ({
       cancelled = true;
       stopCamera();
     };
-  }, [open, stage]);
+  }, [open, stage, allowCamera]);
 
   if (!open) return null;
 
@@ -325,7 +334,7 @@ export const ApplianceIdentifyModal: React.FC<ApplianceIdentifyModalProps> = ({
           {stage === 'capture' && (
             <div className="space-y-3">
               <div className="relative aspect-[3/4] w-full overflow-hidden rounded-xl border border-[#F5EFF3]/10 bg-[#120F14]">
-                {!cameraError ? (
+                {allowCamera && !cameraError ? (
                   <video
                     ref={videoRef}
                     playsInline
@@ -334,47 +343,70 @@ export const ApplianceIdentifyModal: React.FC<ApplianceIdentifyModalProps> = ({
                   />
                 ) : (
                   <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-xs text-[#A896A3]">
-                    <Camera className="h-7 w-7 text-[#DE6B9C]" />
-                    <p>{cameraError}</p>
+                    {allowCamera ? (
+                      <Camera className="h-7 w-7 text-[#DE6B9C]" />
+                    ) : (
+                      <ImagePlus className="h-7 w-7 text-[#DE6B9C]" />
+                    )}
+                    <p className="font-medium text-[#F5EFF3]">
+                      {allowCamera ? 'Direktkamera pausiert' : 'Kamera nur auf dem Handy'}
+                    </p>
+                    <p>
+                      {cameraError ||
+                        'Auf dem PC kannst du ein gespeichertes Gerätefoto hochladen.'}
+                    </p>
                   </div>
                 )}
-                <button
-                  type="button"
-                  onClick={() => setRotation((r) => rotateClockwise(r))}
-                  className="absolute right-3 top-3 flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#F5EFF3]/15 bg-[#120F14]/85 px-2.5 text-xs font-medium text-[#F5EFF3]"
-                >
-                  <RotateCw className="h-3.5 w-3.5" />
-                  <span className="tabular-nums">{rotation}°</span>
-                </button>
+                {allowCamera && (
+                  <button
+                    type="button"
+                    onClick={() => setRotation((r) => rotateClockwise(r))}
+                    className="absolute right-3 top-3 flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#F5EFF3]/15 bg-[#120F14]/85 px-2.5 text-xs font-medium text-[#F5EFF3]"
+                  >
+                    <RotateCw className="h-3.5 w-3.5" />
+                    <span className="tabular-nums">{rotation}°</span>
+                  </button>
+                )}
               </div>
 
               <input
                 ref={fileInputRef}
                 type="file"
                 accept="image/*"
-                capture="environment"
+                {...(allowCamera ? { capture: 'environment' as const } : {})}
                 onChange={handleFilePicked}
                 className="hidden"
               />
 
-              <div className="grid grid-cols-[1fr_auto] gap-2">
-                <button
-                  type="button"
-                  onClick={cameraReady ? handleShutter : () => fileInputRef.current?.click()}
-                  className="flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-[#C94B82] px-4 text-sm font-semibold text-white hover:bg-[#B63E73]"
-                >
-                  <Camera className="h-4 w-4" />
-                  {cameraReady ? 'Foto aufnehmen' : 'Foto wählen / aufnehmen'}
-                </button>
+              {allowCamera ? (
+                <div className="grid grid-cols-[1fr_auto] gap-2">
+                  <button
+                    type="button"
+                    onClick={cameraReady ? handleShutter : () => fileInputRef.current?.click()}
+                    className="flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-[#C94B82] px-4 text-sm font-semibold text-white hover:bg-[#B63E73]"
+                  >
+                    <Camera className="h-4 w-4" />
+                    {cameraReady ? 'Foto aufnehmen' : 'Foto wählen / aufnehmen'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl border border-[#F5EFF3]/12 bg-[#1D1620] px-3.5 text-xs font-medium text-[#F5EFF3] hover:border-[#F5EFF3]/25"
+                  >
+                    <ImagePlus className="h-4 w-4" />
+                    Galerie
+                  </button>
+                </div>
+              ) : (
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl border border-[#F5EFF3]/12 bg-[#1D1620] px-3.5 text-xs font-medium text-[#F5EFF3] hover:border-[#F5EFF3]/25"
+                  className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#C94B82] px-4 text-sm font-semibold text-white hover:bg-[#B63E73]"
                 >
                   <ImagePlus className="h-4 w-4" />
-                  Galerie
+                  Gerätefoto vom PC wählen
                 </button>
-              </div>
+              )}
 
               {!serverMode && (
                 <div className="border-t border-[#F5EFF3]/10 pt-3">

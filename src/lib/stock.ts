@@ -44,6 +44,9 @@ const UNIT_DISPLAY: Record<StockUnit, string> = {
   wl: 'WL',
   tab: 'Tab',
   rolle: 'Rolle',
+  knolle: 'Knolle',
+  zehe: 'Zehe',
+  kopf: 'Kopf',
 };
 
 const UNIT_DISPLAY_PLURAL: Partial<Record<StockUnit, string>> = {
@@ -55,6 +58,9 @@ const UNIT_DISPLAY_PLURAL: Partial<Record<StockUnit, string>> = {
   scheibe: 'Scheiben',
   tab: 'Tabs',
   rolle: 'Rollen',
+  knolle: 'Knollen',
+  zehe: 'Zehen',
+  kopf: 'Köpfe',
 };
 
 export function fillTagToPercent(tag: FillLevelTag | ''): number {
@@ -96,11 +102,13 @@ export function normalizeRawUnit(raw: string): StockUnit | null {
     stk: 'stk',
     stück: 'stk',
     stueck: 'stk',
-    knolle: 'stk',
-    knollen: 'stk',
-    zehe: 'stk',
-    zehen: 'stk',
-    kopf: 'stk',
+    knolle: 'knolle',
+    knollen: 'knolle',
+    zehe: 'zehe',
+    zehen: 'zehe',
+    kopf: 'kopf',
+    köpfe: 'kopf',
+    koepfe: 'kopf',
     pack: 'pack',
     packung: 'pack',
     packungen: 'pack',
@@ -188,6 +196,9 @@ export function convertUnitAmount(value: number, from: StockUnit, to: StockUnit)
     if (to === 'l' || to === 'kg') return (value * 5) / 1000;
     if (to === 'el') return value / 3;
   }
+  // Praxisübliche Knoblauch-Umrechnung: 1 Knolle ≈ 10 Zehen
+  if (from === 'zehe' && to === 'knolle') return value / 10;
+  if (from === 'knolle' && to === 'zehe') return value * 10;
   return null;
 }
 
@@ -280,6 +291,9 @@ export const DISCRETE_COUNT_UNITS = new Set<StockUnit>([
   'rolle',
   'bund',
   'portion',
+  'knolle',
+  'zehe',
+  'kopf',
 ]);
 
 const DRY_MIX_OR_POWDER_RE =
@@ -1740,6 +1754,13 @@ export function getQuickDeductPresets(
     return [
       { amount: 0.5, unit: 'portion', label: '−½ Port.' },
       { amount: 1, unit: 'portion', label: '−1 Port.' },
+    ];
+  }
+  if (unit === 'knolle') {
+    return [
+      { amount: 1, unit: 'zehe', label: '−1 Zehe' },
+      { amount: 2, unit: 'zehe', label: '−2 Zehen' },
+      { amount: 1, unit: 'knolle', label: '−1 Knolle' },
     ];
   }
   if (unit && DISCRETE_COUNT_UNITS.has(unit)) {

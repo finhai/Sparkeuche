@@ -34,16 +34,11 @@ import {
   classifyNonFoodOfferCategory,
   classifyOfferWithConfidence,
   deriveOfferCategory,
-  DRUGSTORE_CARE_RE,
-  HOUSEHOLD_CLEANING_RE,
   inferInventoryCategory,
-  isKitchenHomeNonFoodText,
   isNonFoodInventoryCategory,
   isNonFoodOfferCategory,
-  KITCHEN_CONSUMABLES_RE,
   PET_SUPPLIES_RE,
   repairOfferCategory,
-  TECH_LEISURE_RE,
 } from './categories';
 import {
   areOfferSizesCompatible,

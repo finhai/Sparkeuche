@@ -5,7 +5,6 @@ import {
   ArrowRightLeft,
   ArrowUpDown,
   Ban,
-  BarChart3,
   Bell,
   BookMarked,
   BookmarkPlus,
@@ -36,7 +35,6 @@ import {
   Info,
   Link2,
   Loader2,
-  MapPin,
   Menu,
   MessageSquare,
   Minus,
@@ -58,7 +56,6 @@ import {
   Send,
   Settings,
   Share2,
-  ShieldCheck,
   ShoppingBasket,
   ShoppingCart,
   SkipForward,
@@ -108,6 +105,7 @@ const WeekPlanChatPanel = lazy(() =>
 const MOBILE_INV_PAGE_SIZE = 60;
 const MOBILE_OFFERS_PAGE_SIZE = 60;
 import { DEFAULT_PRIVACY_PREFERENCES, downloadTextFile } from '../lib/analytics';
+import { isRealMobilePhoneDevice } from '../lib/deviceCapabilities';
 import {
   DEFAULT_DISPLAY_PREFERENCES,
   DISPLAY_PRESETS,
@@ -154,12 +152,12 @@ import {
   parseGermanFloat,
   rankRescueRecipes,
   resolveIngredientIconKey,
-  sanitizeReceiptStoreLabel,
   scaleIngredientAmount,
   statusFromExpiry,
   storeMatches,
 } from '../lib/domain';
 import { clearLazyPhotoCache } from '../lib/productPhotoFinder';
+import { getOfferSourceStatusBadge } from '../lib/offerDedup';
 import { getOfflineQueueCount, subscribeOfflineQueue } from '../lib/offlineQueue';
 import {
   buildPortraitCameraConstraints,
@@ -194,9 +192,6 @@ import {
 import {
   buildStagedEntryFromParsedReceipt,
   hasReceiptTextCues,
-  isLikelyGarbledOcrName,
-  isReceiptParseComplete,
-  isSuspiciousReceiptPrice,
   parseGermanReceiptText,
 } from '../lib/receiptParser';
 import { isPdfFile } from '../lib/pdfReceipt';
@@ -222,6 +217,7 @@ import {
   RECIPE_CATALOG,
   REFERENCE_TODAY_ISO,
   SAMPLE_SCANS,
+  findCatalogRecipeByTitle,
   type QuickSnackPreset,
 } from '../lib/seedData';
 import {
@@ -244,7 +240,6 @@ import {
   isItemCriticalFood,
   isShelfStableNonCriticalItem,
   openSealedPack,
-  suggestShelfLifeAfterOpen,
   suggestShelfLifeProfile,
 } from '../lib/stock';
 import type { InventoryHistoryState } from '../lib/inventoryHistory';
@@ -304,7 +299,6 @@ import type {
   ShoppingPriority,
   ShoppingScheduleConfig,
   StagedScanEntry,
-  StagedScanItem,
   StapleRule,
   StorageLocation,
   TabKey,
@@ -324,21 +318,6 @@ export type MobileParitySection =
   | 'cooking_full'
   | 'inventory_full'
   | 'settings';
-
-const MOBILE_RECIPE_BY_LOWER_TITLE = new Map(
-  RECIPE_CATALOG.map((r) => [r.title.trim().toLowerCase(), r])
-);
-
-function findMobileCatalogRecipeByTitle(title: string | undefined): RecipeCard | undefined {
-  const clean = (title || '').trim().toLowerCase();
-  if (!clean) return undefined;
-  const direct = MOBILE_RECIPE_BY_LOWER_TITLE.get(clean);
-  if (direct) return direct;
-  const stripped = clean
-    .replace(/\s*\([^)]*(?:rest|vortag|batch|vorbereitet)[^)]*\)\s*$/i, '')
-    .trim();
-  return MOBILE_RECIPE_BY_LOWER_TITLE.get(stripped);
-}
 
 function resolveMobileShoppingBuyMeta(item: ShoppingItem): { dateIso: string; label: string } {
   if (item.plannedBuyDate || item.plannedBuyLabel) {
@@ -602,6 +581,7 @@ interface MobileViewProps {
   fullState?: AppState;
   jumpTarget?: { tab: MobileTab; section: MobileParitySection | null; nonce: number } | null;
   renderParitySection?: (section: MobileParitySection) => React.ReactNode;
+  onOpenCookingFocus?: (opts: { tab: 'custom' | 'shop_plan'; openCustomModal?: boolean; focusUrl?: boolean }) => void;
   onOpenIntroSetup?: () => void;
 }
 
@@ -643,57 +623,6 @@ function formatTimerClock(totalSeconds: number): string {
 }
 
 const PREVIEW_CYCLE: DetectedScanType[] = ['receipt', 'product', 'flyer'];
-
-function getMobileOfferSourceStatusBadge(status?: OfferSourceStatus): { label: string; className: string } {
-  switch (status) {
-    case 'ok':
-      return {
-        label: 'Online-Feed',
-        className: 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300',
-      };
-    case 'blocked':
-      return {
-        label: 'Bot-Schutz',
-        className: 'bg-[#E66A6A]/15 border-[#E66A6A]/35 text-[#E66A6A]',
-      };
-    case 'js_only':
-      return {
-        label: 'JS-App / PDF',
-        className: 'bg-[#E4B45C]/15 border-[#E4B45C]/35 text-[#E4B45C]',
-      };
-    case 'no_offers':
-      return {
-        label: 'Kein Feed',
-        className: 'bg-[#E4B45C]/15 border-[#E4B45C]/35 text-[#E4B45C]',
-      };
-    case 'limit_reached':
-      return {
-        label: 'Limit erreicht',
-        className: 'bg-[#E4B45C]/15 border-[#E4B45C]/35 text-[#E4B45C]',
-      };
-    case 'unreachable':
-      return {
-        label: 'Nicht erreichbar',
-        className: 'bg-[#E66A6A]/15 border-[#E66A6A]/35 text-[#E66A6A]',
-      };
-    case 'unsupported':
-    default:
-      return {
-        label: 'Nur manuell',
-        className: 'bg-[#F5EFF3]/10 border-[#F5EFF3]/20 text-[#CFC1CB]',
-      };
-  }
-}
-
-function extractMobileSafeHttpUrl(raw: string | undefined): string | null {
-  if (!raw) return null;
-  try {
-    const parsed = new URL(raw);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : null;
-  } catch {
-    return null;
-  }
-}
 
 const SwipeRow: React.FC<{
   onSwipeLeft?: () => void;
@@ -1081,6 +1010,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   fullState,
   jumpTarget = null,
   renderParitySection,
+  onOpenCookingFocus,
   onOpenIntroSetup,
 }) => {
   const storeOptions = useMemo(() => {
@@ -1190,7 +1120,6 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   const [flashActive, setFlashActive] = useState(false);
   const [liveDetection, setLiveDetection] = useState<DocumentDetectionResult | null>(null);
   const [videoDims, setVideoDims] = useState<{ w: number; h: number } | null>(null);
-  const [videoDimsLabel, setVideoDimsLabel] = useState('');
 
   const [queue, setQueue] = useState<QueuedShot[]>([]);
   const [multiSectionMode, setMultiSectionMode] = useState(false);
@@ -1265,6 +1194,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   }, [mobileShelfSuggestion.shelfLifeDays, addInvDaysTouched]);
   const [invBulkMode, setInvBulkMode] = useState(false);
   const [invSelectedIds, setInvSelectedIds] = useState<Record<string, boolean>>({});
+  const [confirmMobileBulkDelete, setConfirmMobileBulkDelete] = useState(false);
   const [invBulkLoc, setInvBulkLoc] = useState<StorageLocation>('Vorratsschrank');
   const [catalogModalOpen, setCatalogModalOpen] = useState(false);
   const [editingInvId, setEditingInvId] = useState<string | null>(null);
@@ -1567,6 +1497,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   queueRef.current = queue;
 
   const isSecure = typeof window === 'undefined' ? true : window.isSecureContext;
+  // Strictly detect a real phone/tablet; NEVER enable camera in PC desktop browser or ?view=mobile preview.
+  const isRealPhoneDevice = useMemo(() => isRealMobilePhoneDevice(), []);
   const openShopping = useMemo(
     () =>
       shoppingList.filter((s) => {
@@ -1746,7 +1678,6 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       attemptedUnscheduled: attempted,
     };
   }, [tab, shoppingSubTab, inventory, mealPlan, mobileDismissedUrgentIds, preferences, excludedRules, equipment, todayIso]);
-  const mobileUnscheduledUrgentItems = mobileUrgentSchedulable;
 
   const effectiveMobileSelectedDayIso = useMemo(() => {
     const days = mealPlan?.days ?? [];
@@ -1974,6 +1905,11 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
 
   const startCamera = useCallback(async () => {
     stopCamera();
+    if (!isRealPhoneDevice) {
+      setCameraState('unavailable');
+      setCameraHint('Scannen mit der Live-Kamera ist nur auf dem Handy verfügbar.');
+      return;
+    }
     setCameraHint('');
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || !isSecure) {
       setCameraState('unavailable');
@@ -2011,7 +1947,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
         setCameraHint('Live-Vorschau pausiert — tippe unten auf den Auslöser, um direkt zu fotografieren.');
       }
     }
-  }, [isSecure, stopCamera]);
+  }, [isRealPhoneDevice, isSecure, stopCamera]);
 
   useEffect(() => {
     // Camera stays off until explicitly started by the user; stop immediately when leaving tab or opening modals
@@ -2023,7 +1959,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   }, [tab, barcodeOpen, applianceOpen, stopCamera]);
 
   useEffect(() => {
-    if (tab !== 'camera' || cameraState !== 'active') return;
+    if (!isRealPhoneDevice || tab !== 'camera' || cameraState !== 'active') return;
     const onOrientChange = () => {
       void startCamera();
     };
@@ -2031,13 +1967,12 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     return () => {
       window.screen?.orientation?.removeEventListener?.('change', onOrientChange);
     };
-  }, [tab, cameraState, startCamera]);
+  }, [isRealPhoneDevice, tab, cameraState, startCamera]);
 
   useEffect(() => {
     if (tab !== 'camera' || cameraState !== 'active' || selectedShotId) {
       setLiveDetection(null);
       setVideoDims(null);
-      setVideoDimsLabel('');
       return;
     }
     const scratch = document.createElement('canvas');
@@ -2046,7 +1981,6 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       const video = videoRef.current;
       if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
       setVideoDims({ w: video.videoWidth, h: video.videoHeight });
-      setVideoDimsLabel(`${video.videoWidth}×${video.videoHeight}`);
       const res = detectDocumentBounds(video, video.videoWidth, video.videoHeight, {
         mode: scanMode,
         rotation,
@@ -2091,6 +2025,10 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     scanMode === 'auto' && contrastBoost && /edeka|netto/i.test(storeHint);
 
   async function handleCaptureLiveFrame() {
+    if (!isRealPhoneDevice) {
+      galleryInputRef.current?.click();
+      return;
+    }
     if (cameraState !== 'active' || !videoRef.current) {
       nativeInputRef.current?.click();
       return;
@@ -3355,7 +3293,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   referrerPolicy="no-referrer"
                   className={`w-full h-full object-contain bg-black transition-transform duration-150 ${getRotatedVideoClass(selectedShot.rotation)}`}
                 />
-              ) : (
+              ) : isRealPhoneDevice ? (
                 <video
                   ref={videoRef}
                   muted
@@ -3365,9 +3303,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     cameraState === 'active' ? 'opacity-100' : 'opacity-0'
                   } ${getRotatedVideoClass(rotation)}`}
                 />
-              )}
+              ) : null}
 
-              {!selectedShot && cameraState === 'active' && (
+              {!selectedShot && isRealPhoneDevice && cameraState === 'active' && (
                 <>
                   <div
                     className={`pointer-events-none absolute ${
@@ -3553,35 +3491,52 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                 </>
               )}
 
-              {!selectedShot && cameraState !== 'active' && (
+              {!selectedShot && (!isRealPhoneDevice || cameraState !== 'active') && (
                 <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center gap-3">
                   <div className="w-14 h-14 rounded-full bg-[#241B28] border border-[#F5EFF3]/12 flex items-center justify-center">
-                    {cameraState === 'starting' ? (
+                    {!isRealPhoneDevice ? (
+                      <Monitor className="w-6 h-6 text-[#DE6B9C]" />
+                    ) : cameraState === 'starting' ? (
                       <Loader2 className="w-6 h-6 text-[#DE6B9C] animate-spin" />
                     ) : (
                       <Camera className="w-6 h-6 text-[#DE6B9C]" />
                     )}
                   </div>
-                  <div className="space-y-1 max-w-[260px]">
+                  <div className="space-y-1 max-w-[290px]">
                     <p className="text-sm font-medium text-[#F5EFF3]">
-                      {cameraState === 'starting'
-                        ? 'Live-Vorschau wird gestartet …'
-                        : 'Kamera startet erst auf Tippen'}
+                      {!isRealPhoneDevice
+                        ? 'Kamera nur auf dem Handy'
+                        : cameraState === 'starting'
+                          ? 'Live-Vorschau wird gestartet …'
+                          : 'Kamera startet erst auf Tippen'}
                     </p>
                     <p className="text-xs text-[#A896A3] leading-relaxed">
-                      {cameraHint ||
-                        'Starte unten die Live-Vorschau oder fotografiere bzw. wähle direkt über Auslöser & Galerie.'}
+                      {!isRealPhoneDevice
+                        ? 'Scannen mit Live-Führung ist nur auf Smartphone oder Tablet aktiv — auch in der Handy-Vorschau am PC. Lade hier Fotos oder PDF-eBons hoch.'
+                        : cameraHint ||
+                          'Starte unten die Live-Vorschau oder fotografiere bzw. wähle direkt über Auslöser & Galerie.'}
                     </p>
                   </div>
-                  {isSecure && cameraState !== 'starting' && (
+                  {!isRealPhoneDevice ? (
                     <button
                       type="button"
-                      onClick={() => void startCamera()}
-                      className="min-h-[44px] px-4 rounded-xl bg-[#6D214F] hover:bg-[#82285f] border border-[#C94B82]/50 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5"
+                      onClick={() => galleryInputRef.current?.click()}
+                      className="min-h-[44px] px-4 rounded-xl bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5"
                     >
-                      <Camera className="w-4 h-4" />
-                      {cameraState === 'unavailable' ? 'Live-Vorschau erneut starten' : 'Live-Vorschau starten'}
+                      <Upload className="w-4 h-4" />
+                      Foto oder PDF-eBon hochladen
                     </button>
+                  ) : (
+                    isSecure && cameraState !== 'starting' && (
+                      <button
+                        type="button"
+                        onClick={() => void startCamera()}
+                        className="min-h-[44px] px-4 rounded-xl bg-[#6D214F] hover:bg-[#82285f] border border-[#C94B82]/50 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5"
+                      >
+                        <Camera className="w-4 h-4" />
+                        {cameraState === 'unavailable' ? 'Live-Vorschau erneut starten' : 'Live-Vorschau starten'}
+                      </button>
+                    )
                   )}
                 </div>
               )}
@@ -3612,9 +3567,11 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       <button
                         type="button"
                         onClick={() =>
-                          cameraState === 'active'
-                            ? void handleCaptureLiveFrame()
-                            : nativeInputRef.current?.click()
+                          !isRealPhoneDevice
+                            ? galleryInputRef.current?.click()
+                            : cameraState === 'active'
+                              ? void handleCaptureLiveFrame()
+                              : nativeInputRef.current?.click()
                         }
                         className="min-h-[36px] px-2.5 rounded-lg bg-[#E4B45C]/25 border border-[#E4B45C]/65 text-[11px] font-semibold text-[#FAF0D7] shrink-0"
                       >
@@ -3727,19 +3684,21 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               </div>
             )}
 
-            <input
-              ref={nativeInputRef}
-              type="file"
-              accept="image/*"
-              capture="environment"
-              multiple
-              className="sr-only"
-              onChange={(e) => {
-                const picked = e.target.files;
-                void handlePickedFiles(picked);
-                e.currentTarget.value = '';
-              }}
-            />
+            {isRealPhoneDevice && (
+              <input
+                ref={nativeInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                multiple
+                className="sr-only"
+                onChange={(e) => {
+                  const picked = e.target.files;
+                  void handlePickedFiles(picked);
+                  e.currentTarget.value = '';
+                }}
+              />
+            )}
 
             <input
               ref={galleryInputRef}
@@ -3754,40 +3713,65 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               }}
             />
 
-            <div className="pt-1 pb-1 flex items-center justify-center gap-8">
-              <button
-                type="button"
-                onClick={() => galleryInputRef.current?.click()}
-                aria-label="Foto oder PDF-eBon aus Dateien wählen"
-                className="w-12 h-12 rounded-full bg-[#1D1620] border border-[#F5EFF3]/15 hover:border-[#C94B82]/55 inline-flex items-center justify-center text-[#F5EFF3] active:scale-95 transition-transform"
-              >
-                <ImagePlus className="w-5 h-5 text-[#CFC1CB]" />
-              </button>
+            {isRealPhoneDevice ? (
+              <div className="pt-1 pb-1 flex items-center justify-center gap-8">
+                <button
+                  type="button"
+                  onClick={() => galleryInputRef.current?.click()}
+                  aria-label="Foto oder PDF-eBon aus Dateien wählen"
+                  className="w-12 h-12 rounded-full bg-[#1D1620] border border-[#F5EFF3]/15 hover:border-[#C94B82]/55 inline-flex items-center justify-center text-[#F5EFF3] active:scale-95 transition-transform"
+                >
+                  <ImagePlus className="w-5 h-5 text-[#CFC1CB]" />
+                </button>
 
-              <button
-                type="button"
-                disabled={uploading}
-                onClick={() => void handleCaptureLiveFrame()}
-                aria-label={cameraState === 'active' ? 'Foto aufnehmen' : 'Handy-Kamera öffnen'}
-                className="w-[68px] h-[68px] rounded-full bg-[#F5EFF3] ring-4 ring-[#C94B82]/80 ring-offset-4 ring-offset-[#120F14] disabled:opacity-50 active:scale-95 transition-transform flex items-center justify-center"
-              >
-                <span className="w-14 h-14 rounded-full border-2 border-[#120F14]/15" />
-              </button>
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={() => void handleCaptureLiveFrame()}
+                  aria-label={cameraState === 'active' ? 'Foto aufnehmen' : 'Handy-Kamera öffnen'}
+                  className="w-[68px] h-[68px] rounded-full bg-[#F5EFF3] ring-4 ring-[#C94B82]/80 ring-offset-4 ring-offset-[#120F14] disabled:opacity-50 active:scale-95 transition-transform flex items-center justify-center"
+                >
+                  <span className="w-14 h-14 rounded-full border-2 border-[#120F14]/15" />
+                </button>
 
-              <button
-                type="button"
-                onClick={() => void handleRotateAction()}
-                aria-label="Bildausrichtung um 90 Grad drehen"
-                className="relative w-12 h-12 rounded-full bg-[#1D1620] border border-[#F5EFF3]/15 hover:border-[#C94B82]/55 inline-flex items-center justify-center text-[#F5EFF3] active:scale-95 transition-transform"
-              >
-                <RotateCw className="w-5 h-5 text-[#CFC1CB]" />
-                {(selectedShot ? selectedShot.rotation : rotation) !== 0 && (
-                  <span className="absolute -bottom-5 text-[10px] text-[#DE6B9C] font-medium tabular-nums">
-                    {selectedShot ? selectedShot.rotation : rotation}°
-                  </span>
+                <button
+                  type="button"
+                  onClick={() => void handleRotateAction()}
+                  aria-label="Bildausrichtung um 90 Grad drehen"
+                  className="relative w-12 h-12 rounded-full bg-[#1D1620] border border-[#F5EFF3]/15 hover:border-[#C94B82]/55 inline-flex items-center justify-center text-[#F5EFF3] active:scale-95 transition-transform"
+                >
+                  <RotateCw className="w-5 h-5 text-[#CFC1CB]" />
+                  {(selectedShot ? selectedShot.rotation : rotation) !== 0 && (
+                    <span className="absolute -bottom-5 text-[10px] text-[#DE6B9C] font-medium tabular-nums">
+                      {selectedShot ? selectedShot.rotation : rotation}°
+                    </span>
+                  )}
+                </button>
+              </div>
+            ) : (
+              <div className="pt-1 pb-1 flex items-center justify-center gap-3">
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={() => galleryInputRef.current?.click()}
+                  className="min-h-[44px] px-4 rounded-xl bg-[#1D1620] border border-[#F5EFF3]/15 hover:border-[#C94B82]/55 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-2 disabled:opacity-50"
+                >
+                  <ImagePlus className="w-4 h-4 text-[#DE6B9C]" />
+                  Weitere Dateien wählen
+                </button>
+                {selectedShot && (
+                  <button
+                    type="button"
+                    onClick={() => void handleRotateAction()}
+                    aria-label="Bildausrichtung um 90 Grad drehen"
+                    className="min-h-[44px] px-3 rounded-xl bg-[#1D1620] border border-[#F5EFF3]/15 hover:border-[#C94B82]/55 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5"
+                  >
+                    <RotateCw className="w-4 h-4 text-[#CFC1CB]" />
+                    <span className="tabular-nums">{selectedShot.rotation}°</span>
+                  </button>
                 )}
-              </button>
-            </div>
+              </div>
+            )}
 
             <div className="pt-2 flex flex-col items-center gap-2">
               <div className="w-full rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3 space-y-2.5">
@@ -4173,6 +4157,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                           onClick={() => {
                             setInvBulkMode((v) => !v);
                             setInvSelectedIds({});
+                            setConfirmMobileBulkDelete(false);
                           }}
                           className={`min-h-[44px] px-3 rounded-lg border text-xs font-medium ${
                             invBulkMode
@@ -4652,22 +4637,42 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         >
                           Verschieben
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const ids = new Set(
-                              Object.entries(invSelectedIds)
-                                .filter(([, v]) => v)
-                                .map(([k]) => k)
-                            );
-                            onUpdateInventoryItems((prev) => prev.filter((it) => !ids.has(it.id)));
-                            setInvFeedback(`${ids.size} Artikel entfernt.`);
-                            setInvSelectedIds({});
-                          }}
-                          className="min-h-[36px] px-3 rounded-lg bg-[#E66A6A]/20 border border-[#E66A6A]/45 text-xs font-semibold text-[#F5B5B5]"
-                        >
-                          Löschen
-                        </button>
+                        {confirmMobileBulkDelete ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const ids = new Set(
+                                  Object.entries(invSelectedIds)
+                                    .filter(([, v]) => v)
+                                    .map(([k]) => k)
+                                );
+                                onUpdateInventoryItems((prev) => prev.filter((it) => !ids.has(it.id)));
+                                setInvFeedback(`${ids.size} Artikel entfernt.`);
+                                setInvSelectedIds({});
+                                setConfirmMobileBulkDelete(false);
+                              }}
+                              className="min-h-[36px] px-3 rounded-lg bg-[#E66A6A]/30 border border-[#E66A6A]/65 text-xs font-semibold text-[#F5EFF3]"
+                            >
+                              Wirklich ({Object.values(invSelectedIds).filter(Boolean).length})?
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmMobileBulkDelete(false)}
+                              className="min-h-[36px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/15 text-xs text-[#CFC1CB]"
+                            >
+                              Abbruch
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmMobileBulkDelete(true)}
+                            className="min-h-[36px] px-3 rounded-lg bg-[#E66A6A]/20 border border-[#E66A6A]/45 text-xs font-semibold text-[#F5B5B5]"
+                          >
+                            Löschen
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -4890,13 +4895,14 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                       aria-expanded={quickOpenInvId === item.id}
                                       aria-label={`${item.name} öffnen oder Menge abziehen`}
                                       title="Öffnen oder Menge abziehen"
-                                      className={`min-w-[44px] min-h-[44px] rounded-lg border inline-flex items-center justify-center ${
+                                      className={`min-h-[44px] px-2.5 rounded-lg border inline-flex items-center justify-center gap-1 text-[11px] font-medium whitespace-nowrap ${
                                         quickOpenInvId === item.id || (m.hasOpened && !shelfStable)
                                           ? 'bg-[#241B28] border-[#E4B45C]/45 text-[#E4B45C]'
                                           : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
                                       }`}
                                     >
-                                      <PackageOpen className="w-4 h-4" />
+                                      <PackageOpen className="w-3.5 h-3.5 shrink-0" />
+                                      <span>Öffnen</span>
                                     </button>
                                   </>
                                 )}
@@ -7325,7 +7331,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                           necessaryDetails.length > 0 && readyFromPantryCount === necessaryDetails.length;
                                         const allCoveredWithActiveList =
                                           !allReadyInPantry && necessaryDetails.length > 0 && stillNeedToAddCount === 0;
-                                        const matchedRecipe = findMobileCatalogRecipeByTitle(slot.title);
+                                        const matchedRecipe = findCatalogRecipeByTitle(slot.title);
                                         const missingEquip =
                                           matchedRecipe && equipment && Object.keys(equipment).length > 0
                                             ? matchedRecipe.requiredEquipment.filter((eq) => equipment[eq] === false)
@@ -8549,7 +8555,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     </div>
                     <div className="space-y-1.5 max-h-56 overflow-y-auto">
                       {(lastOfferFetchReport.storeReports ?? []).map((src, i) => {
-                        const badge = getMobileOfferSourceStatusBadge(src.status);
+                        const badge = getOfferSourceStatusBadge(src.status, { compact: true });
                         return (
                           <div
                             key={`${src.store}-${i}`}
@@ -8716,8 +8722,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     {customStoreErr && <p className="text-[11px] text-[#F5B5B5]">{customStoreErr}</p>}
                     {customStoreProbe && (
                       <div className="rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 p-2 space-y-1">
-                        <span className={`inline-block px-1.5 py-0.5 rounded border text-[10px] font-semibold ${getMobileOfferSourceStatusBadge(customStoreProbe.status).className}`}>
-                          {getMobileOfferSourceStatusBadge(customStoreProbe.status).label}
+                        <span className={`inline-block px-1.5 py-0.5 rounded border text-[10px] font-semibold ${getOfferSourceStatusBadge(customStoreProbe.status, { compact: true }).className}`}>
+                          {getOfferSourceStatusBadge(customStoreProbe.status, { compact: true }).label}
                         </span>
                         <p className="text-[11px] text-[#CFC1CB]">{customStoreProbe.message}</p>
                       </div>
@@ -8783,7 +8789,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       <div className="pt-2 border-t border-[#F5EFF3]/10 space-y-1.5">
                         <p className="text-[11px] font-semibold text-[#A896A3]">Eigene Märkte ({customStores.length})</p>
                         {customStores.map((cs) => {
-                          const badge = getMobileOfferSourceStatusBadge(cs.lastProbeStatus);
+                          const badge = getOfferSourceStatusBadge(cs.lastProbeStatus, { compact: true });
                           return (
                             <div
                               key={cs.id}
@@ -9884,6 +9890,47 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               )}
             </div>
 
+            {renderParitySection && onOpenCookingFocus && (
+              <div className="grid grid-cols-3 gap-1.5" aria-label="Schnellzugriff Kochen">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenCookingFocus({ tab: 'custom', openCustomModal: true, focusUrl: false });
+                    setTab('more');
+                    setActiveMoreSection('cooking_full');
+                  }}
+                  className="min-h-[40px] px-2 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-[11px] font-medium text-[#F5EFF3] inline-flex items-center justify-center gap-1 whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5 text-[#DE6B9C] shrink-0" />
+                  <span className="truncate">Eigenes</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenCookingFocus({ tab: 'custom', openCustomModal: true, focusUrl: true });
+                    setTab('more');
+                    setActiveMoreSection('cooking_full');
+                  }}
+                  className="min-h-[40px] px-2 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-[11px] font-medium text-[#F5EFF3] inline-flex items-center justify-center gap-1 whitespace-nowrap"
+                >
+                  <Link2 className="w-3.5 h-3.5 text-[#DE6B9C] shrink-0" />
+                  <span className="truncate">Aus Link</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenCookingFocus({ tab: 'shop_plan' });
+                    setTab('more');
+                    setActiveMoreSection('cooking_full');
+                  }}
+                  className="min-h-[40px] px-2 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-[11px] font-medium text-[#F5EFF3] inline-flex items-center justify-center gap-1 whitespace-nowrap"
+                >
+                  <ShoppingBasket className="w-3.5 h-3.5 text-[#DE6B9C] shrink-0" />
+                  <span className="truncate">Einkauf planen</span>
+                </button>
+              </div>
+            )}
+
             {cookSubTab === 'recipes' ? (
               <div className="space-y-3">
                 <div className="flex items-start justify-between gap-2 flex-wrap">
@@ -10153,7 +10200,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                   <p className="text-[#F5B5B5]">{verifyState.error}</p>
                                 ) : (
                                   verifyState.hits.slice(0, 3).map((hit, i) => {
-                                    const safeUrl = extractMobileSafeHttpUrl(hit.url);
+                                    const safeUrl = extractSafeHttpUrl(hit.url);
                                     return (
                                       <div key={`${hit.title}-${i}`} className="flex items-start justify-between gap-2">
                                         {safeUrl ? (
@@ -11898,7 +11945,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
             mode="add"
             serverMode={serverMode}
             allowExternalLookup={serverMode || (Boolean(onLookupBarcode) && !preferences?.privacy?.localOnlyStrict)}
-            allowCamera={true}
+            allowCamera={isRealPhoneDevice}
             selectedStores={storeOptions}
             inventoryItems={inventory}
             onClose={() => setBarcodeOpen(false)}
@@ -11912,6 +11959,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
         <Suspense fallback={null}>
           <ProductPhotoShoppingModal
             open={productPhotoModalOpen}
+            allowCamera={isRealPhoneDevice}
             storeOptions={storeOptions}
             inventory={inventory}
             offers={offers}
@@ -11930,6 +11978,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
           <ApplianceIdentifyModal
             open={applianceOpen}
             serverMode={serverMode}
+            allowCamera={isRealPhoneDevice}
             equipmentKeys={equipmentKeys}
             onClose={() => setApplianceOpen(false)}
             onIdentify={

@@ -1,5 +1,7 @@
 # SparKüche — Repository & Server Context
 
+> **Active QA / Migration Gate:** Always read [`PHASE_TRACKER.md`](./PHASE_TRACKER.md) before starting work. Do **not** move past the current phase until the user explicitly confirms its manual server checklist passed.
+
 This repository (`finhai/Sparkeuche`) contains **both** the React/Vite PWA frontend at the repo root (`package.json`, `src/`, `public/`) and the self-hosted Python FastAPI + SQLite + Ollama backend under `sparkueche/`.
 
 ## Canonical Local Server Directory Layout (`sparkueche.local` / `192.168.2.38`)

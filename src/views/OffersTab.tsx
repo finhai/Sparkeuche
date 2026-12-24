@@ -54,6 +54,7 @@ import {
   resolveIngredientIconKey,
   storeMatches,
 } from '../lib/domain';
+import { getOfferSourceStatusBadge } from '../lib/offerDedup';
 import { isOfferStale } from '../lib/plannerLogic';
 import { REFERENCE_TODAY_ISO } from '../lib/seedData';
 import { getStorePlaceMeta, matchesWithSynonyms } from '../lib/smartPlanner';
@@ -80,47 +81,6 @@ type OffersSubTab = 'all' | 'cooking' | 'snacks' | 'nonfood' | 'sources';
 type OfferSortKey = 'price' | 'unit_price' | 'discount' | 'store' | 'name' | 'category' | 'size' | 'valid_until';
 
 const MAX_CUSTOM_STORES_UI = 15;
-
-function getOfferSourceStatusBadge(status?: OfferSourceStatus): { label: string; className: string } {
-  switch (status) {
-    case 'ok':
-      return {
-        label: 'Online-Feed',
-        className: 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300',
-      };
-    case 'blocked':
-      return {
-        label: 'Bot-Schutz',
-        className: 'bg-[#E66A6A]/15 border-[#E66A6A]/35 text-[#E66A6A]',
-      };
-    case 'js_only':
-      return {
-        label: 'JS-App / PDF',
-        className: 'bg-[#E4B45C]/15 border-[#E4B45C]/35 text-[#E4B45C]',
-      };
-    case 'no_offers':
-      return {
-        label: 'Kein Online-Feed',
-        className: 'bg-[#E4B45C]/15 border-[#E4B45C]/35 text-[#E4B45C]',
-      };
-    case 'limit_reached':
-      return {
-        label: 'Limit erreicht',
-        className: 'bg-[#E4B45C]/15 border-[#E4B45C]/35 text-[#E4B45C]',
-      };
-    case 'unreachable':
-      return {
-        label: 'Nicht erreichbar',
-        className: 'bg-[#E66A6A]/15 border-[#E66A6A]/35 text-[#E66A6A]',
-      };
-    case 'unsupported':
-    default:
-      return {
-        label: 'Nur manuell / Scan',
-        className: 'bg-[#F5EFF3]/10 border-[#F5EFF3]/20 text-[#CFC1CB]',
-      };
-  }
-}
 
 interface OffersTabProps {
   offers: WeeklyOffer[];

@@ -20,6 +20,7 @@ import {
   snapshotVideoToCanvas,
 } from '../lib/imageOrientation';
 import { formatPhotoSourceLabel, normalizeEan, readFileAsDataUrl } from '../lib/localCatalog';
+import { isRealMobilePhoneDevice } from '../lib/deviceCapabilities';
 import { computeStockMetrics, suggestShelfLifeProfile } from '../lib/stock';
 import type {
   BarcodeLookupResult,
@@ -87,7 +88,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   mode,
   serverMode,
   allowExternalLookup = true,
-  allowCamera = true,
+  allowCamera = isRealMobilePhoneDevice(),
   selectedStores = DEFAULT_STORES,
   inventoryItems = [],
   initialEan = '',

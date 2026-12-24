@@ -8,6 +8,7 @@ import {
   isSmallDoseCondiment,
   openPackAndDeduct,
 } from '../lib/stock';
+import { filterAllowedDeductUnitsForItem } from '../lib/unitStandards';
 import type { InventoryItem, StockUnit } from '../lib/types';
 
 interface QuickOpenDeductBarProps {
@@ -54,6 +55,11 @@ export const QuickOpenDeductBar: React.FC<QuickOpenDeductBarProps> = ({
         isLeftover: stock.isLeftover,
       }),
     [stock.packUnit, stock.looseUnit, stock.packSize, stock.isLeftover, item.name, item.category, item.storageLocation]
+  );
+
+  const allowedDeductUnits = useMemo(
+    () => filterAllowedDeductUnitsForItem(item.name, item.category),
+    [item.name, item.category]
   );
 
   function handleMarkOpenOnly() {
@@ -163,18 +169,11 @@ export const QuickOpenDeductBar: React.FC<QuickOpenDeductBarProps> = ({
           onChange={(e) => setCustomUnit(e.target.value as StockUnit | 'percent_of_pack')}
           className="min-h-[34px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
         >
-          <option value="stk">Stk.</option>
-          <option value="scheibe">Scheiben</option>
-          <option value="tab">Tabs</option>
-          <option value="g">g</option>
-          <option value="kg">kg</option>
-          <option value="ml">ml</option>
-          <option value="l">l</option>
-          <option value="tl">TL</option>
-          <option value="el">EL</option>
-          <option value="portion">Port.</option>
-          <option value="pack">Pack.</option>
-          <option value="percent_of_pack">% Pack.</option>
+          {allowedDeductUnits.map((u) => (
+            <option key={u.value} value={u.value}>
+              {u.label}
+            </option>
+          ))}
         </select>
         <button
           type="button"

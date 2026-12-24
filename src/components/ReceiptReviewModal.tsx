@@ -18,6 +18,7 @@ import {
   recalculateReceiptTotals,
   sanitizeReceiptDraftItems,
 } from '../lib/receiptReviewHelpers';
+import { detectUncertainAmount } from '../lib/unitStandards';
 import type { InventoryCategory, StagedScanEntry, StagedScanItem } from '../lib/types';
 
 const CATEGORY_OPTIONS: InventoryCategory[] = [
@@ -328,13 +329,18 @@ export const ReceiptReviewModal: React.FC<ReceiptReviewModalProps> = ({
                 <div className="space-y-2">
                   {items.map((item, idx) => {
                     const isFocused = initialFocusIndex === idx;
+                    const amtCheck = detectUncertainAmount(item.amount, item.name, item.category);
                     return (
                       <div
                         key={idx}
                         className={`rounded-xl border p-2.5 transition ${
                           isFocused
                             ? 'border-rose-400/55 bg-rose-500/[0.08]'
-                            : 'border-white/10 bg-black/25'
+                            : amtCheck.uncertain
+                              ? amtCheck.severity === 'error'
+                                ? 'border-rose-400/45 bg-rose-500/[0.05]'
+                                : 'border-amber-400/40 bg-amber-500/[0.04]'
+                              : 'border-white/10 bg-black/25'
                         }`}
                       >
                         <div className="flex items-center gap-2">
@@ -411,6 +417,29 @@ export const ReceiptReviewModal: React.FC<ReceiptReviewModalProps> = ({
                             <span className="text-[11px] text-white/45">T</span>
                           </div>
                         </div>
+
+                        {amtCheck.uncertain && item.name.trim() && (
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <span
+                              className={`inline-flex items-center gap-1 font-medium ${
+                                amtCheck.severity === 'error' ? 'text-rose-300' : 'text-amber-300'
+                              }`}
+                            >
+                              <AlertTriangle className="h-3 w-3 shrink-0" />
+                              Menge prüfen: {amtCheck.reason}
+                            </span>
+                            {amtCheck.quickOptions.slice(0, 4).map((opt) => (
+                              <button
+                                key={opt}
+                                type="button"
+                                onClick={() => updateItem(idx, { amount: opt })}
+                                className="rounded-md border border-white/15 bg-white/[0.06] px-2 py-0.5 text-[11px] text-white/90 hover:border-rose-400/60 hover:bg-rose-500/15"
+                              >
+                                {opt}
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     );
                   })}

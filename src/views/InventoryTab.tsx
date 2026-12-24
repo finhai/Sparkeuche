@@ -32,7 +32,7 @@ const INVENTORY_PAGE_SIZE = 80;
 import { ProductGlyph } from '../components/ProductGlyph';
 import { QuickOpenDeductBar } from '../components/QuickOpenDeductBar';
 import { SortControl, type SortOption } from '../components/SortControl';
-import { SubTabBar, type SubTabItem } from '../components/SubTabBar';
+import { SubTabBar } from '../components/SubTabBar';
 import { evaluateStapleRules } from '../lib/analytics';
 import {
   DEFAULT_DISPLAY_PREFERENCES,
@@ -44,6 +44,12 @@ import {
   inferStapleGroup,
 } from '../lib/catalogs';
 import { matchesWithSynonyms } from '../lib/smartPlanner';
+import {
+  classifyUnitStandard,
+  detectUncertainAmount,
+  formatGarlicHint,
+  validateItemUnit,
+} from '../lib/unitStandards';
 import {
   DEFAULT_STORES,
   INVENTORY_CATEGORIES,
@@ -237,6 +243,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
   const [scopeFilter, setScopeFilter] = useState<'all' | ScopeMode>('all');
   const [bulkMode, setBulkMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const [bulkTargetLoc, setBulkTargetLoc] = useState<StorageLocation>('Kühlschrank');
   const [addedShopIds, setAddedShopIds] = useState<Record<string, boolean>>({});
   const triggerAddToShopping = (item: InventoryItem) => {
@@ -690,7 +697,13 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
       Number.parseInt(newOpenDays, 10) > 0
         ? Number.parseInt(newOpenDays, 10)
         : suggestShelfLifeAfterOpen(cleanName, newCategory) || defaultOpenShelfLifeDays;
-    const normAmount = normalizeAmountWithFillTag(newAmount);
+    const rawAmount = newAmount.trim();
+    const unitCheck = validateItemUnit(cleanName, rawAmount, newCategory);
+    if (unitCheck.severity === 'error') {
+      setFormError(unitCheck.message ?? 'Bitte eine gültige Einheit für dieses Produkt eingeben.');
+      return;
+    }
+    const normAmount = normalizeAmountWithFillTag(rawAmount);
 
     let entry: InventoryItem = {
       id: `inv-${Date.now()}`,
@@ -1182,6 +1195,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
                 onClick={() => {
                   setBulkMode((v) => !v);
                   setSelectedIds({});
+                  setConfirmBulkDelete(false);
                 }}
                 aria-pressed={bulkMode}
                 className={`h-8 px-2.5 rounded-lg border text-xs font-medium ${
@@ -1245,8 +1259,11 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
                 id="add-amount"
                 type="text"
                 value={newAmount}
-                onChange={(e) => setNewAmount(e.target.value)}
-                placeholder="500 g"
+                onChange={(e) => {
+                  setNewAmount(e.target.value);
+                  if (formError) setFormError('');
+                }}
+                placeholder={classifyUnitStandard(newName, newCategory).suggestedAmount || '500 g'}
                 className="w-full h-10 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-sm text-[#F5EFF3] placeholder:text-[#A896A3]"
               />
             </div>
@@ -1507,11 +1524,64 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
           </div>
         )}
 
-        {formError && (
-          <p role="alert" className="text-xs text-[#E66A6A]">
-            {formError}
-          </p>
-        )}
+        {(() => {
+          const liveUnitCheck = newName.trim()
+            ? validateItemUnit(newName.trim(), newAmount.trim(), newCategory)
+            : null;
+          const liveProfile = newName.trim() ? classifyUnitStandard(newName.trim(), newCategory) : null;
+          const showSuggestionRow =
+            formError ||
+            (liveUnitCheck && (liveUnitCheck.severity === 'error' || (newName.trim() && !newAmount.trim() && liveProfile?.quickAmountPresets.length)));
+          if (!showSuggestionRow) return null;
+          return (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {(formError || liveUnitCheck?.message) && (
+                <span
+                  role={formError || liveUnitCheck?.severity === 'error' ? 'alert' : 'status'}
+                  className={
+                    formError || liveUnitCheck?.severity === 'error'
+                      ? 'text-[#E66A6A]'
+                      : 'text-[#A896A3]'
+                  }
+                >
+                  {formError || liveUnitCheck?.message}
+                </span>
+              )}
+              {liveProfile && liveProfile.family !== 'generic' && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {liveUnitCheck?.suggestedAmount && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewAmount(liveUnitCheck.suggestedAmount ?? '');
+                        setFormError('');
+                      }}
+                      className="rounded-md border border-[#C94B82]/50 bg-[#6D214F]/35 px-2 py-0.5 text-[11px] font-medium text-[#F5EFF3] hover:bg-[#6D214F]/60"
+                    >
+                      Korrigieren: {liveUnitCheck.suggestedAmount}
+                    </button>
+                  )}
+                  {liveProfile.quickAmountPresets
+                    .filter((p) => p !== liveUnitCheck?.suggestedAmount)
+                    .slice(0, 3)
+                    .map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => {
+                          setNewAmount(preset);
+                          setFormError('');
+                        }}
+                        className="rounded-md border border-[#F5EFF3]/15 bg-[#241B28] px-2 py-0.5 text-[11px] text-[#CFC1CB] hover:border-[#C94B82]/50 hover:text-[#F5EFF3]"
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
         </form>
       )}
 
@@ -2712,18 +2782,38 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
               >
                 Haushalt/Privat wechseln
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const chosen = new Set(Object.entries(selectedIds).filter(([, v]) => v).map(([k]) => k));
-                  onUpdateItems((prev) => prev.filter((it) => !chosen.has(it.id)));
-                  setSelectedIds({});
-                  setQuickFeedback(`${chosen.size} Artikel gelöscht.`);
-                }}
-                className="h-8 px-2.5 rounded-lg bg-[#E66A6A]/20 border border-[#E66A6A]/45 text-[#F5B5B5]"
-              >
-                Löschen
-              </button>
+              {confirmBulkDelete ? (
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const chosen = new Set(Object.entries(selectedIds).filter(([, v]) => v).map(([k]) => k));
+                      onUpdateItems((prev) => prev.filter((it) => !chosen.has(it.id)));
+                      setSelectedIds({});
+                      setConfirmBulkDelete(false);
+                      setQuickFeedback(`${chosen.size} Artikel gelöscht.`);
+                    }}
+                    className="h-8 px-2.5 rounded-lg bg-[#E66A6A]/30 border border-[#E66A6A]/65 text-[#F5EFF3] font-semibold"
+                  >
+                    Wirklich löschen ({Object.values(selectedIds).filter(Boolean).length})?
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmBulkDelete(false)}
+                    className="h-8 px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/15 text-[#CFC1CB] hover:text-[#F5EFF3]"
+                  >
+                    Abbruch
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmBulkDelete(true)}
+                  className="h-8 px-2.5 rounded-lg bg-[#E66A6A]/20 border border-[#E66A6A]/45 text-[#F5B5B5]"
+                >
+                  Löschen
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -2893,13 +2983,22 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
               <span className="text-xs text-[#CFC1CB]">
                 {Object.keys(tableDraft).length} Zeile(n) geändert
               </span>
-              <button
-                type="button"
-                onClick={handleSaveTableEdits}
-                className="h-9 px-4 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3]"
-              >
-                Änderungen speichern
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTableDraft({})}
+                  className="h-9 px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/15 hover:border-[#F5EFF3]/30 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3]"
+                >
+                  Verwerfen
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveTableEdits}
+                  className="h-9 px-4 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3]"
+                >
+                  Änderungen speichern
+                </button>
+              </div>
             </div>
           )}
           {remainingCount > 0 && (
@@ -2963,6 +3062,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
                         amount={item.amount}
                         size="sm"
                         zoomable
+                        onEditPhoto={() => openPhotoPickerForItem(item)}
                       />
                     )}
                     <div className="min-w-0 flex-1">
@@ -3002,6 +3102,27 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
                         {showTotal && (
                           <span className="text-[#A896A3]"> (ges. {m.totalLabel})</span>
                         )}
+                        {(() => {
+                          const gHint = formatGarlicHint(item.amount, item.name);
+                          return gHint ? <span className="text-[#A896A3]"> ({gHint})</span> : null;
+                        })()}
+                        {(() => {
+                          const unc = detectUncertainAmount(item.amount, item.name, item.category);
+                          if (!unc.uncertain) return null;
+                          return (
+                            <>
+                              <span aria-hidden="true"> · </span>
+                              <button
+                                type="button"
+                                onClick={() => setEditingId(item.id)}
+                                title={unc.reason}
+                                className="text-[#E4B45C] hover:underline font-medium cursor-pointer"
+                              >
+                                Menge prüfen
+                              </button>
+                            </>
+                          );
+                        })()}
                         {vis.showCategory && (
                           <>
                             <span aria-hidden="true"> · </span>
