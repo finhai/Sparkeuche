@@ -4765,26 +4765,33 @@ function extractSlotBatchRestIngredients(sourceSlot: PlannedMealSlot): string[] 
   return fromDetails.slice(0, 3);
 }
 
+function stripTrailingSummarySegments(text: string): string {
+  // Split strictly on " · " and also remove nested-parenthesis clauses like "nutzt Vorrat (Freilandeier (Gr. M), Champignons braun)".
+  const segments = text.split(' · ');
+  const kept: string[] = [];
+  for (const rawSeg of segments) {
+    const seg = rawSeg.trim();
+    if (!seg) continue;
+    if (/^(?:nutzt Vorrat|Angebot)\b/i.test(seg)) continue;
+    if (/^(?:★\s*Favorit|älteres Angebot|\d+(?:,\d+)?\s*km(?:\s*~)?)\)?$/i.test(seg)) continue;
+    // Heal previously corrupted entries where an inner ')' truncated "nutzt Vorrat (...)" and appended ", Foo), Foo)"
+    const healed = seg
+      .replace(/(?:,\s*[^,()]+?\)){2,}\s*$/g, '')
+      .replace(/,\s*[^,(]+?\)\s*$/g, '')
+      .trim();
+    if (healed) kept.push(healed);
+  }
+  return kept.join(' · ');
+}
+
 export function refreshSlotWhyGoodForSummary(
   currentText: string | undefined,
   usedFromPantry: string[],
   matchedOffers: OfferRankResult[]
 ): string | undefined {
   if (!currentText) return currentText;
-  const cleanedRaw = currentText
-    .replace(/\s*·\s*nutzt Vorrat\s*\([^)]*\)/gi, '')
-    .replace(/\s*·\s*Angebot\s+[^·]*?\([^)]*\)/gi, '')
-    .trim();
-  const parts = cleanedRaw
-    .split(' · ')
-    .map((p) => p.trim())
-    .filter(
-      (p) =>
-        p &&
-        !/^nutzt Vorrat\b/i.test(p) &&
-        !/^Angebot\b/i.test(p) &&
-        !/^(?:★\s*Favorit|älteres Angebot|\d+(?:,\d+)?\s*km(?:\s*~)?)\)?$/i.test(p)
-    );
+  const cleaned = stripTrailingSummarySegments(currentText);
+  const parts = cleaned ? [cleaned] : [];
   if (usedFromPantry.length > 0) {
     parts.push(`nutzt Vorrat (${usedFromPantry.slice(0, 2).join(', ')})`);
   }
@@ -5358,7 +5365,13 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     todayIso: safeTodayIso,
   };
   const daysCount = Math.max(1, Math.min(28, Math.round(Number(input.planDaysCount) || 7)));
-  const planBudgetEur = Math.max(5, Number(input.planBudgetEur) || 45);
+  const rawBudget = Number(input.planBudgetEur);
+  const planBudgetEur =
+    daysCount === 1
+      ? Number.isFinite(rawBudget)
+        ? Math.max(0, rawBudget)
+        : 10
+      : Math.max(5, rawBudget || 45);
   const slotConfigs = (input.slotConfigs && input.slotConfigs.length > 0
     ? input.slotConfigs
     : input.preferences.mealSlots && input.preferences.mealSlots.length > 0
@@ -8971,49 +8984,97 @@ export function replanSingleDay(params: {
         }
       : preferences.workSchedule;
 
-  // Use generateGuidedMealPlan for just this single date
-  const singlePlan = generateGuidedMealPlan({
-    startDateIso: targetDateIso,
-    planDaysCount: 1,
-    planBudgetEur: Math.max(3, (mealPlan.planBudgetEur ?? 45) / Math.max(1, mealPlan.days.length)),
-    slotConfigs: mealPlan.slotConfigs ?? preferences.mealSlots,
-    workSchedule: effectiveWorkScheduleForDay,
-    calendarDays,
-    inventory,
-    offers,
-    preferences,
-    excludedRules,
-    cookedComponents,
-    stapleRules,
-    equipment,
-    scenario: mealPlan.scenario,
-    todayIso,
-    avoidTitles: avoid,
-    avoidNeighborTitles: Array.from(new Set(neighborTitles)),
-    ...(preservedDisabled !== undefined
-      ? { perDateDisabledSlotIds: { [targetDateIso]: preservedDisabled } }
-      : {}),
-  });
+  const totalWeekBudget = mealPlan.planBudgetEur ?? null;
+  const isStrictBudget = Boolean(
+    mealPlan.constraintReport?.strictBudgetEnforced ||
+      preferences.strictBudgetEnforcement ||
+      mealPlan.scenario === 'strict_budget'
+  );
+  const otherDaysCost = mealPlan.days.reduce(
+    (sum, d, idx) => (idx === dayIndex ? sum : sum + (Number(d.estimatedCostEur) || 0)),
+    0
+  );
+  const remainingDayBudget =
+    totalWeekBudget !== null && Number.isFinite(totalWeekBudget)
+      ? Math.max(0, Math.round((totalWeekBudget - otherDaysCost) * 100) / 100)
+      : Math.max(2, Math.round((45 / Math.max(1, mealPlan.days.length)) * 100) / 100);
+  const useTightBudget = isStrictBudget || Boolean(mealPlan.tightBudgetMode) || remainingDayBudget <= 2.5;
+  const effectivePrefs = isStrictBudget
+    ? { ...preferences, strictBudgetEnforcement: true }
+    : preferences;
 
+  const buildCandidatePlan = (scenarioOverride: PlanScenarioKey | undefined, budgetOverride: number): MealPlan =>
+    generateGuidedMealPlan({
+      startDateIso: targetDateIso,
+      planDaysCount: 1,
+      planBudgetEur: budgetOverride,
+      slotConfigs: mealPlan.slotConfigs ?? preferences.mealSlots,
+      workSchedule: effectiveWorkScheduleForDay,
+      calendarDays,
+      inventory,
+      offers,
+      preferences: effectivePrefs,
+      excludedRules,
+      cookedComponents,
+      stapleRules,
+      equipment,
+      scenario: scenarioOverride,
+      goals: {
+        tightBudgetMode: useTightBudget,
+        prioritizePantry: useTightBudget,
+      },
+      todayIso,
+      avoidTitles: avoid,
+      avoidNeighborTitles: Array.from(new Set(neighborTitles)),
+      ...(preservedDisabled !== undefined
+        ? { perDateDisabledSlotIds: { [targetDateIso]: preservedDisabled } }
+        : {}),
+    });
+
+  const singlePlan = buildCandidatePlan(mealPlan.scenario, remainingDayBudget);
   const replacement = singlePlan.days[0];
   if (!replacement) return { mealPlan, replacedDay: null };
-  const replacedDay: MealPlanDay = {
-    ...replacement,
-    day: targetDay.day || replacement.day,
-    dateIso: targetDay.dateIso || replacement.dateIso,
+
+  const reconcileWithReplacement = (candidateDay: MealPlanDay): { plan: MealPlan; day: MealPlanDay } => {
+    const nextDay: MealPlanDay = {
+      ...candidateDay,
+      day: targetDay.day || candidateDay.day,
+      dateIso: targetDay.dateIso || candidateDay.dateIso,
+    };
+    const nextDays = mealPlan.days.map((d, idx) => (idx === dayIndex ? nextDay : d));
+    const reconciled = refreshMealPlanWithLiveData(
+      {
+        ...mealPlan,
+        days: nextDays,
+        pantrySnapshotSignature: computeInventorySignature(inventory),
+      },
+      { inventory, offers, preferences, todayIso }
+    );
+    return { plan: reconciled, day: reconciled.days[dayIndex] ?? nextDay };
   };
-  const nextDays = mealPlan.days.map((d, idx) => (idx === dayIndex ? replacedDay : d));
-  const reconciledPlan = refreshMealPlanWithLiveData(
-    {
-      ...mealPlan,
-      days: nextDays,
-      pantrySnapshotSignature: computeInventorySignature(inventory),
-    },
-    { inventory, offers, preferences, todayIso }
-  );
+
+  let best = reconcileWithReplacement(replacement);
+
+  // Under strict budget, retry with a pantry-first 0 € pass if the first replacement busts the budget worse than before.
+  if (
+    isStrictBudget &&
+    totalWeekBudget !== null &&
+    best.plan.estimatedTotalEur > totalWeekBudget + 0.01 &&
+    best.plan.estimatedTotalEur > mealPlan.estimatedTotalEur + 0.01
+  ) {
+    const pantryPlan = buildCandidatePlan('empty_fridge', 0);
+    const pantryReplacement = pantryPlan.days[0];
+    if (pantryReplacement) {
+      const pantryResult = reconcileWithReplacement(pantryReplacement);
+      if (pantryResult.plan.estimatedTotalEur < best.plan.estimatedTotalEur) {
+        best = pantryResult;
+      }
+    }
+  }
+
   return {
-    mealPlan: reconciledPlan,
-    replacedDay: reconciledPlan.days[dayIndex] ?? replacedDay,
+    mealPlan: best.plan,
+    replacedDay: best.day,
   };
 }
 

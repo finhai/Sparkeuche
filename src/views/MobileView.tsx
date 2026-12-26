@@ -7539,7 +7539,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                         className="h-9 px-2.5 rounded-lg bg-[#161119] border border-[#F5EFF3]/12 text-xs text-[#CFC1CB] inline-flex items-center gap-1 whitespace-nowrap"
                                       >
                                         <Copy className="w-3.5 h-3.5" />
-                                        Kopieren
+                                        Auf Tag kopieren
                                       </button>
                                     )}
                                   </div>
@@ -8104,7 +8104,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                         : null;
                                                       const onActiveList = activeListMatch?.status === 'exact';
                                                       const stTone = onActiveList
-                                                        ? 'text-[#6EC494]'
+                                                        ? 'text-[#7DD3FC]'
                                                         : det.alreadyInWeekShopping
                                                           ? 'text-[#7DD3FC]'
                                                           : det.status === 'vorrat'
@@ -8113,16 +8113,14 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                               ? 'text-[#E4B45C]'
                                                               : det.status === 'optional'
                                                                 ? 'text-[#A896A3]'
-                                                                : 'text-[#F092BA]';
+                                                                : 'text-[#E4B45C]';
                                                       const hasDistinctPantryMatch = Boolean(
                                                         det.pantryMatchName &&
                                                           det.pantryMatchName.trim().toLowerCase() !==
                                                             det.name.trim().toLowerCase()
                                                       );
                                                       const stLabel = onActiveList && activeListMatch?.matchedItem
-                                                        ? activeListMatch.matchSource === 'plan'
-                                                          ? '✓ Vom Plan auf Liste'
-                                                          : '✓ Schon auf Liste'
+                                                        ? 'Auf Liste · kaufen'
                                                         : det.alreadyInWeekShopping
                                                           ? buyDayLabel
                                                             ? `Gleiche Packung (Kauf ${buyDayLabel} offen)`
@@ -8140,9 +8138,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                               : det.status === 'optional'
                                                                 ? '○ Optional'
                                                                 : det.offerMatch
-                                                                  ? `Offen${buyDayLabel ? ` (${buyDayLabel})` : ''} · ${det.offerMatch.store} ${formatEur(det.offerMatch.price)}`
+                                                                  ? `Fehlt${buyDayLabel ? ` · Kauf ${buyDayLabel}` : ''} · ${det.offerMatch.store} ${formatEur(det.offerMatch.price)}`
                                                                   : buyDayLabel
-                                                                    ? `Offen · Kauf ${buyDayLabel}`
+                                                                    ? `Fehlt · Kauf ${buyDayLabel}`
                                                                     : 'Fehlt · noch nicht auf Liste';
                                                       return (
                                                         <div
@@ -8691,7 +8689,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                       className="min-h-[36px] px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#CFC1CB] inline-flex items-center gap-1"
                                     >
                                       <RefreshCw className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                                      Tauschen
+                                      Tag neu planen
                                     </button>
                                   )}
                                 </div>

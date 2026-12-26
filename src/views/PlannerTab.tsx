@@ -1958,6 +1958,11 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                             onConfirmWeekPlan({ addMissingToShopping: true, syncToCalendar: true });
                             setUnlockActivePlan(false);
                           }}
+                          title={
+                            draftCounts.pendingNewCount > 0
+                              ? `Plan aktivieren, Kalender aktualisieren und ${draftCounts.pendingNewCount} fehlende Artikel auf die Einkaufsliste setzen`
+                              : 'Plan aktivieren und Kalender aktualisieren'
+                          }
                           className="h-8 px-3 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5 text-[#6EC494]" />
@@ -1967,16 +1972,19 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                               ? 'Neue Tage bestätigen'
                               : 'Plan bestätigen'}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onConfirmWeekPlan({ addMissingToShopping: false, syncToCalendar: true });
-                            setUnlockActivePlan(false);
-                          }}
-                          className="h-8 px-2.5 rounded-lg border border-[#F5EFF3]/15 bg-[#18121B] hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer whitespace-nowrap"
-                        >
-                          Nur bestätigen
-                        </button>
+                        {draftCounts.pendingNewCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onConfirmWeekPlan({ addMissingToShopping: false, syncToCalendar: true });
+                              setUnlockActivePlan(false);
+                            }}
+                            title="Plan aktivieren, ohne fehlende Artikel auf die Einkaufsliste zu setzen"
+                            className="h-8 px-2.5 rounded-lg border border-[#F5EFF3]/15 bg-[#18121B] hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer whitespace-nowrap"
+                          >
+                            Ohne Liste aktivieren
+                          </button>
+                        )}
                       </>
                     );
                   })()}
@@ -4307,9 +4315,9 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                   type="button"
                                   onClick={() => onUpdateDayServings(origIdx, defaultHouseholdServings)}
                                   title={`Auf Standard (${defaultHouseholdServings} P.) zurücksetzen`}
-                                  className="text-[10px] text-[#DE6B9C] hover:underline whitespace-nowrap cursor-pointer"
+                                  className="text-[11px] font-medium text-[#DE6B9C] hover:underline whitespace-nowrap cursor-pointer tabular-nums"
                                 >
-                                  Standard ({defaultHouseholdServings} P.)
+                                  ↺ {defaultHouseholdServings} P.
                                 </button>
                               )}
                             </div>
@@ -4360,9 +4368,9 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                               return next;
                             })
                           }
-                          className="h-8 px-2.5 rounded-md border border-[#F5EFF3]/15 bg-[#241B28] hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                          className="h-8 px-2.5 rounded-lg border border-[#F5EFF3]/15 bg-[#241B28] hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                         >
-                          <Unlock className="w-3 h-3 text-[#DE6B9C]" />
+                          <Unlock className="w-3.5 h-3.5 text-[#DE6B9C]" />
                           Bearbeiten
                         </button>
                       )}
@@ -4376,14 +4384,15 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                 : { dayIndex: origIdx, label: day.day }
                             )
                           }
-                          className={`h-8 px-2.5 rounded-md border text-xs inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
+                          title="Mahlzeiten dieses Tages auf einen anderen Tag übernehmen (optional als 0-€-Batch-Rest)"
+                          className={`h-8 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                             copyTarget?.dayIndex === origIdx && !copyTarget.slotId
-                              ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3] font-medium'
+                              ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
                               : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3]'
                           }`}
                         >
-                          <Copy className="w-3 h-3" />
-                          Kopieren
+                          <Copy className="w-3.5 h-3.5" />
+                          Auf Tag kopieren
                         </button>
                       )}
                       {!dayLock.locked && onAddQuickMealToDay && !isNoCookDay && (
@@ -4392,14 +4401,15 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                           onClick={() =>
                             setOpenQuickAddDay((cur) => (cur === day.dateIso ? null : day.dateIso))
                           }
-                          className={`h-8 px-2.5 rounded-md border text-xs inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
+                          title="Manuell eine eigene Mahlzeit für diesen Tag hinzufügen"
+                          className={`h-8 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                             openQuickAddDay === day.dateIso
-                              ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3] font-medium'
+                              ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
                               : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3]'
                           }`}
                         >
-                          <Plus className="w-3 h-3" />
-                          Schnelleintrag
+                          <Plus className="w-3.5 h-3.5" />
+                          Mahlzeit
                         </button>
                       )}
                       {!isPastLocked && day.buyItems.length > 0 && (
@@ -4438,46 +4448,39 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                             markDayAdded(`day-${day.dateIso}`);
                           }}
                           title={`Fehlende Zutaten für ${day.day} auf die Einkaufsliste setzen`}
-                          className="h-8 px-2.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#6EC494]/60 text-xs font-medium text-[#6EC494] inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                          className="h-8 px-2.5 rounded-lg bg-[#241B28] border border-[#7DD3FC]/35 hover:border-[#7DD3FC]/70 text-xs font-medium text-[#7DD3FC] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors tabular-nums"
                         >
-                          <ShoppingCart className="w-3 h-3" />
+                          <ShoppingCart className="w-3.5 h-3.5" />
                           {addedDayKeys[`day-${day.dateIso}`]
                             ? 'Liste ✓'
-                            : `+ Tagesbedarf (${day.buyItems.length})`}
+                            : `+ Einkauf (${day.buyItems.length})`}
                         </button>
                       )}
                       {!dayLock.locked && (
                         <button
                           type="button"
                           onClick={() => onReplanDay(origIdx, day.mealTitle)}
-                          className={`h-8 px-2.5 rounded-md border text-xs whitespace-nowrap shrink-0 cursor-pointer ${
+                          title="Ersetzt die Gerichte dieses Tages durch neue Alternativen innerhalb deines Wochenbudgets"
+                          className={`h-8 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                             conflicts.length > 0
                               ? 'bg-[#C94B82] border-[#C94B82] text-[#F5EFF3] font-semibold hover:bg-[#d65a90]'
                               : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3]'
                           }`}
                         >
-                          {conflicts.length > 0 ? 'Ersetzen' : day.mealTitle ? 'Tauschen' : 'Vorschlag'}
+                          <RefreshCw className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                          {conflicts.length > 0 ? 'Ersetzen' : day.mealTitle ? 'Tag neu planen' : 'Vorschlag'}
                         </button>
                       )}
                     </div>
                   </div>
 
                   <div className="px-4 sm:px-5 pb-4 pt-3 space-y-3">
-                  <SelectedDayImpactBar
-                    daySummary={planImpactReport.byDay[day.dateIso]}
-                    onOpenFullReport={() => {
-                      setPlanReportExpanded(true);
-                      if (typeof document !== 'undefined') {
-                        document.getElementById('desktop-plan-report')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                      }
-                    }}
-                  />
-                  {/* Copy day / slot target bar */}
+                  {/* Copy day / slot target bar directly below the toolbar for immediate feedback */}
                   {copyTarget && copyTarget.dayIndex === origIdx && onCopyDayOrSlot && (
-                    <div className="rounded-lg bg-[#151018] border border-[#C94B82]/35 px-3 py-2.5 space-y-2 text-xs">
+                    <div className="rounded-lg bg-[#151018] border border-[#C94B82]/45 px-3 py-2.5 space-y-2 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-medium text-[#F5EFF3]">
-                          {copyTarget.label} auf anderen Tag übertragen:
+                          {copyTarget.label} auf anderen Tag kopieren:
                         </span>
                         <label className="inline-flex items-center gap-1.5 text-[11px] text-[#CFC1CB] cursor-pointer">
                           <input
@@ -4504,7 +4507,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                 });
                                 setCopyTarget(null);
                               }}
-                              className="h-7 px-2 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#6EC494]/60 text-[11px] text-[#F5EFF3] tabular-nums whitespace-nowrap cursor-pointer"
+                              className="h-7 px-2.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#6EC494]/60 text-[11px] font-medium text-[#F5EFF3] tabular-nums whitespace-nowrap cursor-pointer"
                             >
                               → {shortDst}
                             </button>
@@ -4520,6 +4523,15 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                       </div>
                     </div>
                   )}
+                  <SelectedDayImpactBar
+                    daySummary={planImpactReport.byDay[day.dateIso]}
+                    onOpenFullReport={() => {
+                      setPlanReportExpanded(true);
+                      if (typeof document !== 'undefined') {
+                        document.getElementById('desktop-plan-report')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                      }
+                    }}
+                  />
 
                   {(() => {
                     const closedReason = getShopClosedReason(day.dateIso);
@@ -4820,24 +4832,24 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                   type="button"
                                   onClick={toggleSlotExpanded}
                                   aria-expanded={isSlotExpanded}
-                                  className={`h-7 px-2 inline-flex items-center gap-1 rounded-md border text-[11px] whitespace-nowrap shrink-0 cursor-pointer ${
+                                  className={`h-7 px-2.5 inline-flex items-center gap-1 rounded-md border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                                     isSlotExpanded
                                       ? `${SEMANTIC_CATEGORIES.recipe.badgeClass}`
                                       : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[var(--sk-cat-recipe-border)] text-[#CFC1CB] hover:text-[#F5EFF3]'
                                   }`}
                                 >
                                   <BookOpen className={`w-3 h-3 ${SEMANTIC_CATEGORIES.recipe.textClass}`} />
-                                  {isSlotExpanded ? 'Einklappen' : 'Details & Schritte'}
+                                  {isSlotExpanded ? 'Einklappen' : 'Zubereitung'}
                                 </button>
                                 {!dayLock.locked && onRegenerateSlotRecipe && (
                                   <button
                                     type="button"
                                     onClick={() => triggerRegenerateSlot(origIdx, slot, 'all')}
-                                    title="Anderes passendes Gericht und neue Einkaufsartikel für diese Mahlzeit generieren"
-                                    className="h-7 px-2 inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#6EC494]/60 text-[11px] font-medium text-[#CFC1CB] hover:text-[#F5EFF3] whitespace-nowrap shrink-0 cursor-pointer"
+                                    title="Nur diese Mahlzeit durch einen neuen Vorschlag ersetzen"
+                                    className="h-7 px-2.5 inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#6EC494]/60 text-[11px] font-medium text-[#CFC1CB] hover:text-[#F5EFF3] whitespace-nowrap shrink-0 cursor-pointer"
                                   >
                                     <Sparkles className="w-3 h-3 text-[#6EC494]" />
-                                    Neues Gericht
+                                    Anderes Gericht
                                   </button>
                                 )}
                                 {!dayLock.locked && onReplaceSlotRecipe && (
@@ -4851,7 +4863,8 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                         setSlotPickerQuery('');
                                       }
                                     }}
-                                    className={`h-7 px-2 inline-flex items-center gap-1 rounded-md border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                                    title="Gezielt ein bestimmtes Rezept aus der Sammlung auswählen"
+                                    className={`h-7 px-2.5 inline-flex items-center gap-1 rounded-md border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                                       pickerOpen
                                         ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
                                         : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3]'
@@ -5278,7 +5291,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                     : null;
                                   const onActiveList = activeListMatch?.status === 'exact';
                                   const statusTone = onActiveList
-                                    ? SEMANTIC_CATEGORIES.pantry.textClass
+                                    ? SEMANTIC_CATEGORIES.shopping.textClass
                                     : d.alreadyInWeekShopping
                                       ? SEMANTIC_CATEGORIES.shopping.textClass
                                       : d.status === 'vorrat'
@@ -5287,15 +5300,15 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                           ? SEMANTIC_CATEGORIES.warning.textClass
                                           : d.status === 'optional'
                                             ? 'text-[var(--sk-cat-meta)]'
-                                            : SEMANTIC_CATEGORIES.shopping.textClass;
+                                            : SEMANTIC_CATEGORIES.warning.textClass;
                                   const hasDistinctPantryMatch = Boolean(
                                     d.pantryMatchName &&
                                       d.pantryMatchName.trim().toLowerCase() !== d.name.trim().toLowerCase()
                                   );
                                   const statusText = onActiveList && activeListMatch?.matchedItem
                                     ? activeListMatch.matchSource === 'plan'
-                                      ? `✓ Vom Plan auf Liste (${activeListMatch.matchedItem.item})`
-                                      : `✓ Schon auf Liste (${activeListMatch.matchedItem.item})`
+                                      ? `Auf Liste · kaufen (${activeListMatch.matchedItem.item})`
+                                      : `Auf Liste · kaufen (${activeListMatch.matchedItem.item})`
                                     : d.alreadyInWeekShopping
                                       ? buyDayLabel
                                         ? `Gleiche Packung (Kauf ${buyDayLabel} offen)`
@@ -5311,9 +5324,9 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                           : d.status === 'optional'
                                             ? '○ Optional'
                                             : d.offerMatch
-                                              ? `Offen${buyDayLabel ? ` (${buyDayLabel})` : ''} · ${d.offerMatch.store} ${formatEur(d.offerMatch.price)}${d.offerMatch.isFavoriteStore ? ' ★' : ''}`
+                                              ? `Fehlt${buyDayLabel ? ` · Kauf ${buyDayLabel}` : ''} · ${d.offerMatch.store} ${formatEur(d.offerMatch.price)}${d.offerMatch.isFavoriteStore ? ' ★' : ''}`
                                               : buyDayLabel
-                                                ? `Offen · Kauf ${buyDayLabel}`
+                                                ? `Fehlt · Kauf ${buyDayLabel}`
                                                 : 'Fehlt · noch nicht auf Liste';
                                   return (
                                     <div

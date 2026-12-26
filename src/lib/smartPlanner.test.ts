@@ -4820,3 +4820,68 @@ test('regenerateSingleSlotRecipe replaces only the target slot with a fresh reci
   );
 });
 
+test('refreshSlotWhyGoodForSummary handles nested parentheses without duplicating pantry names and heals legacy garbage', () => {
+  const start = 'Viel Zeit / Fokus-Tag (14 Min.): frisch & günstig gekocht statt teurem Lieferservice';
+  let cur: string | undefined = start;
+  for (let i = 0; i < 6; i += 1) {
+    cur = refreshSlotWhyGoodForSummary(cur, ['Freilandeier (Gr. M)', 'Champignons braun'], []);
+  }
+  assert.equal(
+    cur,
+    `${start} · nutzt Vorrat (Freilandeier (Gr. M), Champignons braun)`,
+    'Repeated refreshes with parenthesized pantry names must stay clean and idempotent'
+  );
+
+  // Already corrupted string from live server screenshot
+  const corrupted =
+    'Viel Zeit / Fokus-Tag (14 Min.): frisch & günstig gekocht statt teurem Lieferservice, Champignons braun), Champignons braun), Champignons braun) · nutzt Vorrat (Freilandeier (Gr. M), Champignons braun)';
+  const healed = refreshSlotWhyGoodForSummary(corrupted, ['Freilandeier (Gr. M)', 'Champignons braun'], []);
+  assert.equal(
+    healed,
+    `${start} · nutzt Vorrat (Freilandeier (Gr. M), Champignons braun)`,
+    'Corrupted legacy summary should self-heal on refresh'
+  );
+});
+
+test('replanSingleDay respects strict tight weekly budget instead of jumping to a 3 € floor', () => {
+  const initial = createInitialState();
+  const basePrefs = {
+    ...initial.preferences,
+    servings: 1,
+    strictBudgetEnforcement: true,
+    workSchedule: initial.preferences.workSchedule,
+  };
+  const plan = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 7,
+    planBudgetEur: 10,
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: basePrefs,
+    excludedRules: [],
+    cookedComponents: [],
+    calendarDays: [],
+    scenario: 'strict_budget',
+    goals: { tightBudgetMode: true, prioritizePantry: true },
+    todayIso: TODAY_ISO,
+  });
+  const res = replanSingleDay({
+    mealPlan: plan,
+    dayIndex: 3,
+    extraAvoidTitle: plan.days[3]?.mealTitle,
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: basePrefs,
+    excludedRules: [],
+    calendarDays: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+  assert.ok(res.replacedDay, 'Expected replacement day');
+  assert.ok(
+    res.mealPlan.estimatedTotalEur <= Math.max(10.01, plan.estimatedTotalEur + 0.01),
+    `Expected replanSingleDay not to blow past strict 10 € cap worse than before (before=${plan.estimatedTotalEur}, after=${res.mealPlan.estimatedTotalEur})`
+  );
+});
+
+
