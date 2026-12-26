@@ -1141,6 +1141,11 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   const [cameraHint, setCameraHint] = useState('');
   const [flashActive, setFlashActive] = useState(false);
   const [liveDetection, setLiveDetection] = useState<DocumentDetectionResult | null>(null);
+  const [stableReceiptGuide, setStableReceiptGuide] = useState<'ok' | 'landscape' | 'long'>('ok');
+  const guideStreakRef = useRef<{ candidate: 'ok' | 'landscape' | 'long'; count: number }>({
+    candidate: 'ok',
+    count: 0,
+  });
   const [videoDims, setVideoDims] = useState<{ w: number; h: number } | null>(null);
 
   const [queue, setQueue] = useState<QueuedShot[]>([]);
@@ -2026,6 +2031,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   useEffect(() => {
     if (tab !== 'camera' || cameraState !== 'active' || selectedShotId) {
       setLiveDetection(null);
+      setStableReceiptGuide('ok');
+      guideStreakRef.current = { candidate: 'ok', count: 0 };
       setVideoDims(null);
       return;
     }
@@ -2042,9 +2049,31 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
         sharpnessCanvas: sharpScratch,
       });
       setLiveDetection(res);
+
+      // Hysteresis: require 3 consecutive agreeing checks (~2s) before switching the receipt guide state
+      let candidate: 'ok' | 'landscape' | 'long' = 'ok';
+      if (scanMode === 'receipt' && res.found && res.box) {
+        const isLandscapeBox =
+          /quer/i.test(res.hint || '') || res.box.w > res.box.h * 1.15;
+        if (isLandscapeBox) {
+          candidate = 'landscape';
+        } else if (res.clippedEdges.top && res.clippedEdges.bottom) {
+          candidate = 'long';
+        } else if (res.box.h / Math.max(1, res.box.w) >= 1.95) {
+          candidate = 'long';
+        }
+      }
+      if (guideStreakRef.current.candidate === candidate) {
+        guideStreakRef.current.count += 1;
+      } else {
+        guideStreakRef.current = { candidate, count: 1 };
+      }
+      if (guideStreakRef.current.count >= 3) {
+        setStableReceiptGuide((prev) => (prev === candidate ? prev : candidate));
+      }
     };
     runProbe();
-    const timer = window.setInterval(runProbe, 280);
+    const timer = window.setInterval(runProbe, 650);
     return () => {
       window.clearInterval(timer);
       scratch.width = 0;
@@ -3530,66 +3559,65 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   )}
 
                   {scanMode === 'receipt' ? (() => {
-                    const liveLen = liveDetection?.found
-                      ? assessReceiptLength({
-                          width: videoDims?.w || 1080,
-                          height: videoDims?.h || 1920,
-                          clippedTop: liveDetection.clippedEdges.top,
-                          clippedBottom: liveDetection.clippedEdges.bottom,
-                          boxWidth: liveDetection.box?.w,
-                          boxHeight: liveDetection.box?.h,
-                        })
-                      : null;
                     const showOverlapGuide = multiSectionMode && queue.length > 0;
-                    const guidance = getNextReceiptSectionGuidance(
-                      queue.length,
-                      Math.max(2, liveLen?.suggestedSections ?? 2),
-                      MAX_GUIDED_RECEIPT_SECTIONS
-                    );
-                    const needsMultiTip = Boolean(liveLen?.isTooLong && !multiSectionMode);
+                    const isLandscape = stableReceiptGuide === 'landscape';
+                    const needsMultiTip = stableReceiptGuide === 'long' && !multiSectionMode;
+                    const statusTone =
+                      showOverlapGuide || needsMultiTip || isLandscape ? 'warn' : 'ok';
+                    const shortLabel = showOverlapGuide
+                      ? `Teil ${queue.length + 1}: ~20 % überlappen`
+                      : isLandscape
+                        ? 'Bon liegt quer — 90° drehen'
+                        : needsMultiTip
+                          ? 'Langer Bon — in Teilen aufnehmen'
+                          : 'Bereit zum Fotografieren';
                     return (
                       <>
-                        {showOverlapGuide && (
-                          <div className="pointer-events-none absolute inset-x-3 top-3 h-[20%] rounded-t-md border-b-2 border-dashed border-[#E4B45C]/80 bg-[#E4B45C]/12 flex items-end justify-center pb-1">
-                            <span className="rounded bg-black/75 px-2 py-0.5 text-[10px] font-medium text-[#F4D89B]">
-                              Letzte Zeile von Teil {queue.length} hier überlappen
-                            </span>
-                          </div>
-                        )}
+                        {showOverlapGuide &&
+                          (isLandscape ? (
+                            <div className="pointer-events-none absolute inset-y-3 left-3 w-[20%] rounded-l-md border-r-2 border-dashed border-[#E4B45C]/80 bg-[#E4B45C]/12 flex items-center justify-center p-1">
+                              <span className="rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-medium text-[#F4D89B] text-center leading-tight">
+                                Überlappen
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="pointer-events-none absolute inset-x-3 top-3 h-[20%] rounded-t-md border-b-2 border-dashed border-[#E4B45C]/80 bg-[#E4B45C]/12 flex items-end justify-center pb-1">
+                              <span className="rounded bg-black/75 px-2 py-0.5 text-[10px] font-medium text-[#F4D89B]">
+                                Ende von Teil {queue.length} hier überlappen
+                              </span>
+                            </div>
+                          ))}
                         <div className="absolute inset-x-3 bottom-2.5 flex items-center justify-between gap-2">
                           <div
-                            className={`min-w-0 flex-1 rounded-lg bg-black/80 border px-2.5 py-1.5 text-[11px] font-medium flex items-center gap-1.5 ${
-                              showOverlapGuide || needsMultiTip
+                            className={`min-w-0 flex-1 rounded-lg bg-black/82 border px-2.5 py-1.5 text-[11px] font-medium flex items-center gap-1.5 ${
+                              statusTone === 'warn'
                                 ? 'border-[#E4B45C]/65 text-[#F4D89B]'
                                 : 'border-[#F5EFF3]/20 text-[#E5DAE2]'
                             }`}
                           >
                             <span
                               className={`w-2 h-2 rounded-full shrink-0 ${
-                                showOverlapGuide || needsMultiTip ? 'bg-[#E4B45C]' : 'bg-[#6EC494]'
+                                statusTone === 'warn' ? 'bg-[#E4B45C]' : 'bg-[#6EC494]'
                               }`}
                             />
-                            <span className="truncate">
-                              {showOverlapGuide
-                                ? `${guidance.label}: ~20 % überlappen lassen`
-                                : needsMultiTip
-                                  ? liveLen!.headline
-                                  : 'Bon hochkant im Rahmen — lange Bons in Teilen'}
+                            <span className="whitespace-nowrap overflow-hidden text-ellipsis">
+                              {shortLabel}
                             </span>
                           </div>
-                          {needsMultiTip ? (
+                          {isLandscape ? (
                             <button
                               type="button"
-                              onClick={() => setMultiSectionMode(true)}
-                              className="min-h-[34px] px-2.5 rounded-lg bg-[#E4B45C]/25 border border-[#E4B45C]/70 text-[11px] font-semibold text-[#FAF0D7] shrink-0"
+                              onClick={() => setRotation((prev) => rotateClockwise(prev))}
+                              className="min-h-[34px] px-2.5 rounded-lg bg-[#E4B45C]/25 border border-[#E4B45C]/70 text-[11px] font-semibold text-[#FAF0D7] shrink-0 inline-flex items-center gap-1 cursor-pointer"
                             >
-                              In Teilen
+                              <RotateCw className="w-3 h-3" />
+                              90°
                             </button>
                           ) : (
                             <button
                               type="button"
                               onClick={() => nativeInputRef.current?.click()}
-                              className="min-h-[34px] px-2.5 rounded-lg bg-black/80 border border-[#F5EFF3]/25 hover:border-[#C94B82]/70 text-[11px] font-semibold text-[#F5EFF3] shrink-0"
+                              className="min-h-[34px] px-2.5 rounded-lg bg-black/82 border border-[#F5EFF3]/25 hover:border-[#C94B82]/70 text-[11px] font-semibold text-[#F5EFF3] shrink-0 cursor-pointer"
                             >
                               HD-Kamera
                             </button>
