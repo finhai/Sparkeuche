@@ -65,7 +65,6 @@ import {
   Sun,
   Tag,
   Trash2,
-  Undo2,
   Upload,
   Utensils,
   Wallet,
@@ -403,6 +402,7 @@ interface MobileViewProps {
   inventoryHistory?: InventoryHistoryState;
   onUndoInventory?: () => void;
   onRedoInventory?: () => void;
+  onMobileTabChange?: (tab: MobileTab) => void;
   onJumpInventoryPast?: (pastIndex: number) => void;
   onJumpInventoryFuture?: (futureIndex: number) => void;
   onClearInventoryHistory?: () => void;
@@ -920,6 +920,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   inventoryHistory,
   onUndoInventory,
   onRedoInventory,
+  onMobileTabChange,
   onJumpInventoryPast,
   onJumpInventoryFuture,
   onClearInventoryHistory,
@@ -1051,6 +1052,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       lastPrimaryTabRef.current = tab;
     }
   }, [tab]);
+  useEffect(() => {
+    onMobileTabChange?.(tab);
+  }, [tab, onMobileTabChange]);
   const [shoppingSubTab, setShoppingSubTab] = useState<'list' | 'offers' | 'planner'>(() =>
     initialSession.shoppingSubTab === 'offers' ||
     initialSession.shoppingSubTab === 'planner' ||
@@ -1184,6 +1188,11 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     setMobileInvLimit(MOBILE_INV_PAGE_SIZE);
   }, [deferredInvSearch, invFilter, invLocFilter, invCatFilter, invScopeFilter, invSort]);
   const [invFeedback, setInvFeedback] = useState('');
+  useEffect(() => {
+    if (!invFeedback) return;
+    const id = window.setTimeout(() => setInvFeedback(''), 3500);
+    return () => window.clearTimeout(id);
+  }, [invFeedback]);
   const [showMobileInvOptions, setShowMobileInvOptions] = useState(false);
   const [showMobileInvFilters, setShowMobileInvFilters] = useState(false);
   const [expandedInvRowId, setExpandedInvRowId] = useState<string | null>(null);
@@ -4751,29 +4760,14 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     className="rounded-lg bg-[#6EC494]/12 border border-[#6EC494]/35 px-3 py-2 text-xs text-[#6EC494] flex items-center justify-between gap-2"
                   >
                     <span className="min-w-0 flex-1">{invFeedback}</span>
-                    <div className="flex items-center gap-1 shrink-0">
-                      {inventoryHistory && onUndoInventory && inventoryHistory.past.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onUndoInventory();
-                            setInvFeedback('');
-                          }}
-                          className="min-h-[34px] px-2.5 rounded-md bg-[#6D214F]/65 border border-[#C94B82]/45 text-[#F5EFF3] font-medium inline-flex items-center gap-1"
-                        >
-                          <Undo2 className="w-3 h-3" />
-                          <span>Rückgängig</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setInvFeedback('')}
-                        aria-label="Hinweis schließen"
-                        className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setInvFeedback('')}
+                      aria-label="Hinweis schließen"
+                      className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 )}
 

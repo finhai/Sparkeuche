@@ -18,7 +18,6 @@ import {
   Search,
   ShoppingCart,
   Trash2,
-  Undo2,
   X,
 } from 'lucide-react';
 import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
@@ -323,6 +322,11 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
   const [enriching, setEnriching] = useState(false);
   const [enrichMsg, setEnrichMsg] = useState('');
   const [quickFeedback, setQuickFeedback] = useState('');
+  useEffect(() => {
+    if (!quickFeedback) return;
+    const id = window.setTimeout(() => setQuickFeedback(''), 3500);
+    return () => window.clearTimeout(id);
+  }, [quickFeedback]);
 
   // Modular household & staple rules state
   const [stapleGroupFilter, setStapleGroupFilter] = useState<'all' | 'favorites' | StapleGroup>('all');
@@ -1131,29 +1135,14 @@ export const InventoryTab: React.FC<InventoryTabProps> = memo(({
       {quickFeedback && (
         <div role="status" className="flex items-center justify-between gap-2 text-xs text-[#6EC494]">
           <span>{quickFeedback}</span>
-          <div className="flex items-center gap-2 shrink-0">
-            {inventoryHistory && onUndoInventory && inventoryHistory.past.length > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  onUndoInventory();
-                  setQuickFeedback('');
-                }}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#6D214F]/45 hover:bg-[#6D214F] border border-[#C94B82]/45 text-[#F5EFF3] font-medium"
-              >
-                <Undo2 className="w-3 h-3" />
-                <span>Rückgängig</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setQuickFeedback('')}
-              className="text-[#A896A3] hover:text-[#F5EFF3]"
-              aria-label="Hinweis schließen"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setQuickFeedback('')}
+            className="text-[#A896A3] hover:text-[#F5EFF3] shrink-0"
+            aria-label="Hinweis schließen"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 

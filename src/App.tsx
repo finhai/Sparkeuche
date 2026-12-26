@@ -1151,8 +1151,13 @@ export default function App() {
     }
   }, [inventoryHistory]);
 
+  const [mobileActiveTab, setMobileActiveTab] = useState<string>('home');
+  const isViewingPantry =
+    viewMode === 'mobile' ? mobileActiveTab === 'vorrat' : activeTab === 'vorrat';
+
   const showInventoryToast = useCallback(
     (message: string, tone: 'change' | 'undo' | 'redo' = 'change') => {
+      if (isViewingPantry) return;
       inventoryToastPausedRef.current = false;
       if (inventoryToastTimerRef.current !== null) {
         window.clearTimeout(inventoryToastTimerRef.current);
@@ -1160,8 +1165,14 @@ export default function App() {
       }
       setInventoryToast({ id: Date.now(), message, tone });
     },
-    []
+    [isViewingPantry]
   );
+
+  useEffect(() => {
+    if (isViewingPantry && inventoryToast) {
+      setInventoryToast(null);
+    }
+  }, [isViewingPantry, inventoryToast]);
 
   useEffect(() => {
     if (!inventoryToast) {
@@ -2292,8 +2303,7 @@ export default function App() {
     inventoryHistoryRef.current = res.history;
     setInventoryHistory(res.history);
     applyRestoredInventorySnapshot(res.nextItems, prevInventory);
-    showInventoryToast(`Rückgängig: ${res.entry.label}`, 'undo');
-  }, [applyRestoredInventorySnapshot, showInventoryToast]);
+  }, [applyRestoredInventorySnapshot]);
 
   const handleRedoInventory = useCallback(() => {
     const res = redoInventoryHistory(inventoryHistoryRef.current);
@@ -2302,45 +2312,30 @@ export default function App() {
     inventoryHistoryRef.current = res.history;
     setInventoryHistory(res.history);
     applyRestoredInventorySnapshot(res.nextItems, prevInventory);
-    showInventoryToast(`Wiederholt: ${res.entry.label}`, 'redo');
-  }, [applyRestoredInventorySnapshot, showInventoryToast]);
+  }, [applyRestoredInventorySnapshot]);
 
   const handleJumpInventoryPast = useCallback(
     (pastIndex: number) => {
-      const stepsBack = inventoryHistoryRef.current.past.length - pastIndex;
       const res = jumpInventoryHistoryToPast(inventoryHistoryRef.current, pastIndex);
       if (!res) return;
       const prevInventory = stateRef.current.inventory;
       inventoryHistoryRef.current = res.history;
       setInventoryHistory(res.history);
       applyRestoredInventorySnapshot(res.nextItems, prevInventory);
-      showInventoryToast(
-        stepsBack > 1
-          ? `${stepsBack} Schritte zurück: ${res.entry.label}`
-          : `Rückgängig: ${res.entry.label}`,
-        'undo'
-      );
     },
-    [applyRestoredInventorySnapshot, showInventoryToast]
+    [applyRestoredInventorySnapshot]
   );
 
   const handleJumpInventoryFuture = useCallback(
     (futureIndex: number) => {
-      const stepsForward = futureIndex + 1;
       const res = jumpInventoryHistoryToFuture(inventoryHistoryRef.current, futureIndex);
       if (!res) return;
       const prevInventory = stateRef.current.inventory;
       inventoryHistoryRef.current = res.history;
       setInventoryHistory(res.history);
       applyRestoredInventorySnapshot(res.nextItems, prevInventory);
-      showInventoryToast(
-        stepsForward > 1
-          ? `${stepsForward} Schritte wiederholt: ${res.entry.label}`
-          : `Wiederholt: ${res.entry.label}`,
-        'redo'
-      );
     },
-    [applyRestoredInventorySnapshot, showInventoryToast]
+    [applyRestoredInventorySnapshot]
   );
 
   const handleClearInventoryHistory = useCallback(() => {
@@ -2351,8 +2346,7 @@ export default function App() {
     } catch {
       // Ignore storage failures.
     }
-    showInventoryToast('Vorrats-Verlauf geleert.', 'change');
-  }, [showInventoryToast]);
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -7855,6 +7849,7 @@ export default function App() {
             >
             <MobileView
             initialTab={computeInitialMobileTab()}
+            onMobileTabChange={setMobileActiveTab}
             explicitInitialTab={initialQuery.explicitTab}
             inboxCount={state.inbox.length}
             inventory={state.inventory}

@@ -2,6 +2,9 @@
 
 > **STOP / GATE RULE FOR ALL AGENTS:**
 > **Do NOT advance to the next phase/area** until the user explicitly confirms in chat that **every manual test in the current phase** has passed on the live local server (`https://sparkueche.local`). Update the status table and checkboxes below only after confirmation.
+>
+> **NO-DUPLICATION RULE (MANDATORY FOR ALL PHASES 0–6):**
+> Before any phase can be marked `CONFIRMED`, audit **both Desktop and Mobile** views in scope to remove duplicate buttons, duplicate action triggers, duplicate status/toast banners, and duplicate undo/redo controls (keep **one single authoritative control** per action, e.g. `InventoryHistoryControls` at the top of `Vorrat`, with no duplicate `Rückgängig` buttons in feedback banners or floating toasts on the same screen).
 
 ## Current Position
 
@@ -89,7 +92,8 @@ Sign in as **`testkonto`** (or your test household account) and verify every box
 
 ### E. Error Recovery & Safety Nets
 - [x] **Undo / Redo:** Consume `−1` egg, delete `Bananen`, then click **`Rückgängig`** twice → both restore accurately; **`Wiederholen`** reapplies them.
-- [ ] **Bulk delete confirmation:** Toggle **`Mehrfachauswahl`**, select 2 items, click delete → requires a 2nd confirmation click (`Wirklich löschen?`) and cancels cleanly when exiting bulk selection.
+- [x] **No duplicate Undo/Redo or feedback bars:** Single `<InventoryHistoryControls>` at top of `Vorrat` (desktop & mobile); removed duplicate `Rückgängig` buttons in `quickFeedback`/`invFeedback`, suppressed bottom toast while inside `Vorrat` or after undo/redo clicks, and auto-clear feedback after `3.5 s`.
+- [x] **Bulk delete confirmation:** Toggle **`Mehrfachauswahl`**, select 2 items, click delete → requires a 2nd confirmation click (`Wirklich löschen?`) and cancels cleanly when exiting bulk selection.
 - [ ] **Admin/data isolation:** Confirm `testkonto` changes do **not** affect your real household account or admin settings.
 
 ### F. Freshness Standards, Receipt Purchase Date & Hover Storage Toast (NEW — VERIFY ON SERVER)
