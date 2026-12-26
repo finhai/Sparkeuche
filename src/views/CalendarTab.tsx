@@ -13,6 +13,7 @@ import {
   LayoutGrid,
   Link2,
   List,
+  Lock,
   Minus,
   Plus,
   RefreshCw,
@@ -58,6 +59,7 @@ import {
   summarizeContainerUsage,
   triageStockUpOffers,
 } from '../lib/plannerLogic';
+import { resolveDayPlanStatus } from '../lib/planLifecycle';
 import { extractSafeHttpUrl } from '../lib/tasteLearning';
 import type {
   CalendarDayEntry,
@@ -75,6 +77,8 @@ import type {
 
 interface CalendarTabProps {
   todayIso: string;
+  selectedDateIso?: string;
+  onSelectDateIso?: (iso: string) => void;
   serverMode: boolean;
   calendarDays: CalendarDayEntry[];
   cookedComponents: CookedComponent[];
@@ -177,6 +181,8 @@ function areDayEntriesEqual(a: CalendarDayEntry, b: CalendarDayEntry): boolean {
 
 export const CalendarTab: React.FC<CalendarTabProps> = memo(({
   todayIso,
+  selectedDateIso,
+  onSelectDateIso,
   serverMode,
   calendarDays,
   cookedComponents,
@@ -205,9 +211,33 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
   const [viewMode, setViewMode] = useState<'agenda' | 'grid'>('agenda');
   const [weeksToShow, setWeeksToShow] = useState<2 | 4>(2);
   const [calendarFilter, setCalendarFilter] = useState<CalendarFilterKey>('all');
-  const [agendaStartIso, setAgendaStartIso] = useState(() => todayIso);
-  const [anchorMonday, setAnchorMonday] = useState(() => startOfWeekIso(todayIso));
-  const [selectedDate, setSelectedDate] = useState(todayIso);
+  const [agendaStartIso, setAgendaStartIso] = useState(() => selectedDateIso ?? todayIso);
+  const [anchorMonday, setAnchorMonday] = useState(() => startOfWeekIso(selectedDateIso ?? todayIso));
+  const [localSelectedDate, setLocalSelectedDate] = useState(selectedDateIso ?? todayIso);
+  const selectedDate = selectedDateIso ?? localSelectedDate;
+  const setSelectedDate = (iso: string) => {
+    setLocalSelectedDate(iso);
+    onSelectDateIso?.(iso);
+  };
+  useEffect(() => {
+    if (!selectedDateIso) return;
+    setLocalSelectedDate(selectedDateIso);
+    setAgendaStartIso((prev) => {
+      const span = weeksToShow === 4 ? 14 : 7;
+      const end = addDaysIso(prev, span - 1);
+      if (selectedDateIso < prev || selectedDateIso > end) {
+        return selectedDateIso;
+      }
+      return prev;
+    });
+    setAnchorMonday((prev) => {
+      const end = addDaysIso(prev, weeksToShow * 7 - 1);
+      if (selectedDateIso < prev || selectedDateIso > end) {
+        return startOfWeekIso(selectedDateIso);
+      }
+      return prev;
+    });
+  }, [selectedDateIso, weeksToShow]);
   const [savingDay, setSavingDay] = useState(false);
   const [savedToastDate, setSavedToastDate] = useState<string | null>(null);
   const [showAdvancedFields, setShowAdvancedFields] = useState(false);
@@ -1326,7 +1356,11 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
                     const comp = entry?.componentId ? compMap.get(entry.componentId) : undefined;
                     const meta = entry ? getDayModeMeta(entry.dayMode) : null;
                     const isToday = iso === todayIso;
+                    const isPast = iso < todayIso;
                     const isSelected = iso === selectedDate;
+                    const planDayStatus = plan ? resolveDayPlanStatus(plan, mealPlan) : null;
+                    const isDraftDay = planDayStatus === 'draft';
+                    const isConfirmedDay = planDayStatus === 'active';
                     const isOff = Boolean(entry?.skipStorageConsumption);
                     const tripMeta = tripByDate.get(iso);
                     const hasShop = Boolean(tripMeta || entry?.hasShopping || entry?.dayMode === 'shopping');
@@ -1364,16 +1398,27 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
                         className={`w-full flex flex-col sm:flex-row sm:items-start gap-2.5 sm:gap-4 px-3 py-3 text-left transition-colors rounded-lg ${
                           isSelected
                             ? 'bg-[#6D214F]/28 ring-1 ring-inset ring-[#C94B82]/55'
-                            : 'hover:bg-[#241B28]/70'
+                            : isPast
+                              ? 'opacity-75 hover:opacity-100 hover:bg-[#241B28]/50'
+                              : isDraftDay
+                                ? 'bg-[#E4B45C]/[0.04] hover:bg-[#E4B45C]/[0.08]'
+                                : 'hover:bg-[#241B28]/70'
                         }`}
                       >
                         {/* Date column */}
-                        <div className="sm:w-24 shrink-0 flex sm:flex-col items-baseline sm:items-start gap-1.5 sm:gap-0.5 tabular-nums">
-                          <span className={`text-xs font-semibold ${isToday ? 'text-[#DE6B9C]' : 'text-[#F5EFF3]'}`}>
+                        <div className="sm:w-28 shrink-0 flex sm:flex-col items-baseline sm:items-start gap-1.5 sm:gap-0.5 tabular-nums">
+                          <span className={`inline-flex items-center gap-1 text-xs font-semibold ${isToday ? 'text-[#DE6B9C]' : 'text-[#F5EFF3]'}`}>
+                            {(isPast || isConfirmedDay) && (
+                              <Lock
+                                className="w-3 h-3 text-[#A896A3] shrink-0"
+                                aria-label={isPast ? 'Vergangener Tag' : 'Bestätigter Plantag'}
+                              />
+                            )}
                             {weekday} · {dayMonth}
                           </span>
                           <span className="text-[11px] text-[#A896A3]">
                             {isToday ? 'Heute' : DAY_SCHEDULE_LABELS[scheduleType].short}
+                            {isDraftDay && <span className="text-[#E4B45C] font-medium"> · Entwurf</span>}
                           </span>
                         </div>
 
@@ -1483,7 +1528,11 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
                       const comp = entry?.componentId ? compMap.get(entry.componentId) : undefined;
                       const meta = entry ? getDayModeMeta(entry.dayMode) : null;
                       const isToday = iso === todayIso;
+                      const isPast = iso < todayIso;
                       const isSelected = iso === selectedDate;
+                      const planDayStatus = plan ? resolveDayPlanStatus(plan, mealPlan) : null;
+                      const isDraftDay = planDayStatus === 'draft';
+                      const isConfirmedDay = planDayStatus === 'active';
                       const isOff = Boolean(entry?.skipStorageConsumption);
                       const tripMeta = tripByDate.get(iso);
                       const hasShop = Boolean(tripMeta || entry?.hasShopping || entry?.dayMode === 'shopping');
@@ -1524,16 +1573,27 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
                               ? 'border-[#C94B82] bg-[#6D214F]/30 ring-1 ring-[#C94B82]/40'
                               : isToday
                                 ? 'border-[#DE6B9C]/55 bg-[#17111B]'
-                                : isOff
-                                  ? 'border-[#F5EFF3]/[0.06] bg-[#130E16] text-[#A896A3]'
-                                  : 'border-[#F5EFF3]/[0.08] bg-[#161119] hover:border-[#F5EFF3]/25'
+                                : isDraftDay
+                                  ? 'border-dashed border-[#E4B45C]/45 bg-[#E4B45C]/[0.04]'
+                                  : isOff
+                                    ? 'border-[#F5EFF3]/[0.06] bg-[#130E16] text-[#A896A3]'
+                                    : isPast
+                                      ? 'border-[#F5EFF3]/[0.05] bg-[#130E16]/80 opacity-75 hover:opacity-100'
+                                      : 'border-[#F5EFF3]/[0.08] bg-[#161119] hover:border-[#F5EFF3]/25'
                           } ${!matchesFilter && !isSelected ? 'opacity-30' : ''}`}
                         >
                           <div className="flex items-center justify-between gap-1 text-[11px] tabular-nums">
-                            <span className={isToday ? 'font-bold text-[#DE6B9C]' : 'font-semibold text-[#F5EFF3]'}>
+                            <span className={`inline-flex items-center gap-1 ${isToday ? 'font-bold text-[#DE6B9C]' : 'font-semibold text-[#F5EFF3]'}`}>
+                              {(isPast || isConfirmedDay) && (
+                                <Lock className="w-2.5 h-2.5 text-[#A896A3] shrink-0" />
+                              )}
                               {iso.slice(8, 10)}.{iso.slice(5, 7)}.
                             </span>
-                            {isToday && <span className="text-[10px] font-medium text-[#DE6B9C]">Heute</span>}
+                            {isToday ? (
+                              <span className="text-[10px] font-medium text-[#DE6B9C]">Heute</span>
+                            ) : isDraftDay ? (
+                              <span className="text-[10px] font-medium text-[#E4B45C]">Entwurf</span>
+                            ) : null}
                           </div>
 
                           <div className="my-1.5 flex-1">

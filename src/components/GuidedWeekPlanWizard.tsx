@@ -52,6 +52,7 @@ import {
   partitionUnscheduledUrgentPantryItems,
   type GuidedPlanGoals,
 } from '../lib/smartPlanner';
+import { computeNextUnplannedDateIso, hasActiveConfirmedPlan } from '../lib/planLifecycle';
 import { isItemUrgentOrCriticalFood, isShelfStableNonCriticalItem } from '../lib/stock';
 import type {
   CalendarDayEntry,
@@ -90,6 +91,7 @@ interface GuidedWeekPlanWizardProps {
     nextPlan: MealPlan,
     options: {
       syncToCalendar: boolean;
+      applyMode?: 'append' | 'replace';
       mealSlots: MealSlotConfig[];
       workSchedule: WorkScheduleConfig;
       defaultPlanDays: number;
@@ -140,8 +142,18 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   const [genError, setGenError] = useState<string | null>(null);
 
   const hasExistingPlan = currentPlan.days.some((d) => Boolean(d.mealTitle) || (d.slots?.length ?? 0) > 0);
+  const hasActivePlan = hasActiveConfirmedPlan(currentPlan);
+  const nextUnplannedIso = useMemo(
+    () => computeNextUnplannedDateIso(currentPlan, normalizeIsoDate(todayIso)),
+    [currentPlan, todayIso]
+  );
+  const [applyMode, setApplyMode] = useState<'append' | 'replace'>(() =>
+    hasActivePlan ? 'append' : 'replace'
+  );
+  const dirtyApplyModeRef = useRef(false);
   const [startDateIso, setStartDateIso] = useState<string>(() => {
     const safeToday = normalizeIsoDate(todayIso);
+    if (hasActivePlan) return computeNextUnplannedDateIso(currentPlan, safeToday);
     const planStart = normalizeIsoDate(currentPlan?.days?.[0]?.dateIso, safeToday);
     return hasExistingPlan && planStart >= safeToday ? planStart : safeToday;
   });
@@ -256,7 +268,6 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
       preferences.shoppingSchedule?.customTripDates,
   }));
 
-  const [syncToCalendar, setSyncToCalendar] = useState(true);
   const [distanceDrafts, setDistanceDrafts] = useState<Record<string, string>>({});
   const [slotMinDrafts, setSlotMinDrafts] = useState<Record<string, string>>({});
 
@@ -313,13 +324,25 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   }, [currentPlan.scenario]);
 
   useEffect(() => {
+    if (!dirtyApplyModeRef.current) {
+      setApplyMode(hasActivePlan ? 'append' : 'replace');
+    }
+  }, [hasActivePlan]);
+
+  useEffect(() => {
     const safeToday = normalizeIsoDate(todayIso);
     if (!dirtyStartDateRef.current) {
-      const planStart = normalizeIsoDate(currentPlan?.days?.[0]?.dateIso, safeToday);
-      const nextStart = hasExistingPlan && planStart >= safeToday ? planStart : safeToday;
+      const nextStart =
+        hasActivePlan && applyMode === 'append'
+          ? nextUnplannedIso
+          : (() => {
+              if (hasActivePlan && applyMode === 'replace') return safeToday;
+              const planStart = normalizeIsoDate(currentPlan?.days?.[0]?.dateIso, safeToday);
+              return hasExistingPlan && planStart >= safeToday ? planStart : safeToday;
+            })();
       setStartDateIso((prev) => (prev === nextStart ? prev : nextStart));
     }
-  }, [todayIso, hasExistingPlan, currentPlan?.days]);
+  }, [todayIso, hasExistingPlan, hasActivePlan, applyMode, nextUnplannedIso, currentPlan?.days]);
 
   useEffect(() => {
     const nextJson = JSON.stringify(preferences.mealSlots ?? []);
@@ -628,9 +651,11 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
     const safeTodayIso = normalizeIsoDate(todayIso);
     const rawSafeStartIso = normalizeIsoDate(startDateIso, safeTodayIso);
     const safeStartIso =
-      !dirtyStartDateRef.current && (!hasExistingPlan || rawSafeStartIso < safeTodayIso)
-        ? safeTodayIso
-        : rawSafeStartIso;
+      !dirtyStartDateRef.current && hasActivePlan && applyMode === 'append'
+        ? nextUnplannedIso
+        : !dirtyStartDateRef.current && (!hasExistingPlan || rawSafeStartIso < safeTodayIso)
+          ? safeTodayIso
+          : rawSafeStartIso;
     if (safeStartIso !== startDateIso) {
       setStartDateIso(safeStartIso);
     }
@@ -724,8 +749,10 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
       dirtyServingsRef.current = false;
       dirtyShoppingScheduleRef.current = false;
       dirtyConvenienceModeRef.current = false;
+      dirtyApplyModeRef.current = false;
       onGenerateAndApply(generated, {
-        syncToCalendar,
+        syncToCalendar: true,
+        applyMode: hasActivePlan ? applyMode : 'replace',
         mealSlots,
         workSchedule,
         defaultPlanDays: planDaysCount,
@@ -792,6 +819,15 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   const waitingStapleCount = staplePreview.filter((a) => a.status === 'waiting_for_offer').length;
   const compactMode = hasExistingPlan && !expanded;
 
+  const nextUnplannedShort = `${nextUnplannedIso.slice(8, 10)}.${nextUnplannedIso.slice(5, 7)}.`;
+  const primaryActionLabel = hasActivePlan
+    ? applyMode === 'append'
+      ? `Ab ${nextUnplannedShort} anhängen`
+      : 'Neu ersetzen'
+    : compactMode
+      ? 'Neu erzeugen'
+      : 'Smart-Plan erzeugen';
+
   return (
     <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/12 overflow-hidden">
       <div className={compactMode ? 'px-3.5 py-2 flex flex-wrap items-center justify-between gap-2' : 'px-4 py-2.5 flex flex-wrap items-center justify-between gap-3'}>
@@ -806,6 +842,9 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                 {' · '}
                 {PLAN_SCENARIO_META.find((m) => m.key === scenario)?.shortLabel ?? 'Ausgewogen'} ·{' '}
                 {planDaysCount} Tage · {defaultServings} P. · {formatEur(planBudgetEur)} Budget
+                {hasActivePlan && applyMode === 'append' ? (
+                  <span className="text-[#6EC494] font-medium"> · ab {nextUnplannedShort} anhängen</span>
+                ) : null}
               </p>
             ) : (
               <>
@@ -844,10 +883,10 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
           <button
             type="button"
             onClick={() => runGuidedGeneration()}
-            className={`${compactMode ? 'h-7 px-3' : 'h-8 px-3.5'} inline-flex items-center gap-1.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] cursor-pointer`}
+            className={`${compactMode ? 'h-7 px-3' : 'h-8 px-3.5'} inline-flex items-center gap-1.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] cursor-pointer whitespace-nowrap`}
           >
             <Sparkles className="w-3.5 h-3.5" />
-            {compactMode ? 'Neu erzeugen' : 'Smart-Plan erzeugen'}
+            {primaryActionLabel}
           </button>
         </div>
       </div>
@@ -890,6 +929,52 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
               </button>
             ))}
           </div>
+
+          {hasActivePlan && (
+            <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/12 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="inline-flex flex-wrap rounded-md bg-[#120D15] p-0.5 border border-[#F5EFF3]/10">
+                <button
+                  type="button"
+                  onClick={() => {
+                    dirtyApplyModeRef.current = true;
+                    dirtyStartDateRef.current = false;
+                    setApplyMode('append');
+                    setStartDateIso(nextUnplannedIso);
+                  }}
+                  aria-pressed={applyMode === 'append'}
+                  className={`h-7 px-2.5 rounded font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                    applyMode === 'append'
+                      ? 'bg-[#6D214F] text-[#F5EFF3]'
+                      : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
+                  }`}
+                >
+                  Ab {nextUnplannedShort} anhängen
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    dirtyApplyModeRef.current = true;
+                    dirtyStartDateRef.current = false;
+                    setApplyMode('replace');
+                    setStartDateIso(normalizeIsoDate(todayIso));
+                  }}
+                  aria-pressed={applyMode === 'replace'}
+                  className={`h-7 px-2.5 rounded font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                    applyMode === 'replace'
+                      ? 'bg-[#9E2A2B] text-[#F5EFF3]'
+                      : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
+                  }`}
+                >
+                  Bestehenden Plan ersetzen
+                </button>
+              </div>
+              <span className={`text-[11px] ${applyMode === 'replace' ? 'text-[#F5C2C2]' : 'text-[#A896A3]'}`}>
+                {applyMode === 'append'
+                  ? `Aktiver Plan bleibt unberührt · neue Tage erscheinen als Entwurf ab ${nextUnplannedShort}`
+                  : 'Achtung: Überschreibt den bestehenden Plan ab Startdatum'}
+              </span>
+            </div>
+          )}
 
           {step === 1 && (
             <div className="space-y-4">
@@ -1059,7 +1144,24 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                       <label htmlFor="wizard-start-date" className="text-xs font-medium text-[#CFC1CB]">
                         Startdatum
                       </label>
-                      {startDateIso !== normalizeIsoDate(todayIso) ? (
+                      {hasActivePlan && applyMode === 'append' ? (
+                        startDateIso !== nextUnplannedIso ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              dirtyStartDateRef.current = false;
+                              setStartDateIso(nextUnplannedIso);
+                            }}
+                            className="text-[11px] font-medium text-[#DE6B9C] hover:underline cursor-pointer"
+                          >
+                            Erstes freies Datum ({nextUnplannedShort})
+                          </button>
+                        ) : (
+                          <span className="text-[11px] font-medium text-[#6EC494]">
+                            Frei ab {nextUnplannedShort}
+                          </span>
+                        )
+                      ) : startDateIso !== normalizeIsoDate(todayIso) ? (
                         <button
                           type="button"
                           onClick={() => {
@@ -2339,16 +2441,10 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                 </div>
               )}
 
-              <label className="flex items-center gap-2 rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 px-3 py-2 text-xs text-[#F5EFF3] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={syncToCalendar}
-                  onChange={(e) => setSyncToCalendar(e.target.checked)}
-                  className="accent-[#C94B82]"
-                />
+              <p className="flex items-center gap-2 rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 px-3 py-2 text-xs text-[#CFC1CB]">
                 <CalendarCheck2 className="w-4 h-4 text-[#6EC494] shrink-0" />
-                <span>Generierte Essenszeiten &amp; Icons direkt in den Kalender übernehmen</span>
-              </label>
+                <span>Essenszeiten &amp; Einkaufstage werden beim Erstellen automatisch im Kalender synchronisiert.</span>
+              </p>
             </div>
           )}
 
@@ -2381,7 +2477,9 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
               className="h-9 px-4 inline-flex items-center gap-2 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              {planDaysCount}-Tage-Plan jetzt generieren
+              {hasActivePlan && applyMode === 'append'
+                ? `${planDaysCount} Tage ab ${startDateIso.slice(8, 10)}.${startDateIso.slice(5, 7)}. anhängen`
+                : `${planDaysCount}-Tage-Plan ${hasActivePlan ? 'ersetzen' : 'jetzt generieren'}`}
             </button>
           </div>
         </div>

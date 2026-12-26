@@ -781,7 +781,7 @@ def seed_test_account(
     db_path: Path | None = None,
 ) -> dict[str, Any]:
     _ensure_root_on_path()
-    from db import auth_repo, budget_repo, inbox_repo, inventory_repo, offers_repo, preferences_repo
+    from db import auth_repo, budget_repo, calendar_repo, inbox_repo, inventory_repo, offers_repo, preferences_repo
     from db.connection import get_connection, init_db, seed_user_defaults
 
     clean_user = auth_repo.normalize_username(username)
@@ -956,23 +956,139 @@ def seed_test_account(
     preferences_repo.set_pref("staple_rules_json", json.dumps(staple_rules, ensure_ascii=False), user_id=user_id, db_path=resolved_db)
     preferences_repo.set_pref("onboarding_completed", "1", user_id=user_id, db_path=resolved_db)
 
-    # Shopping list items
+    # Shopping list items (2 pre-checked Wochenplan items to verify lock-edit protection)
     shopping_items = [
-        ("Kokosmilch 400 ml", "Penny", "Trocken & Konserven", "Penny", 1.29),
-        ("Passierte Tomaten 500 g", "Penny", "Trocken & Konserven", "Penny", 0.55),
-        ("Haferflocken zart 500 g", "Lidl", "Trocken & Konserven", "Lidl", 0.59),
-        ("Brokkoli frisch 500 g", "Lidl", "Frisch & Gemüse", "Lidl", 0.89),
+        ("Kokosmilch 400 ml", "Penny", "Trocken & Konserven", "Penny", 1.29, "Wochenplan · Rote-Linsen-Kokos-Curry", True),
+        ("Passierte Tomaten 500 g", "Penny", "Trocken & Konserven", "Penny", 0.55, "Wochenplan · Kichererbsen-Tomaten-Eintopf", True),
+        ("Haferflocken zart 500 g", "Lidl", "Trocken & Konserven", "Lidl", 0.59, "Wochenplan · Joghurt-Bowl", False),
+        ("Brokkoli frisch 500 g", "Lidl", "Frisch & Gemüse", "Lidl", 0.89, "Wochenplan · Räuchertofu-Gemüsepfanne", False),
+        ("Speisequark 250 g", "Aldi Süd", "Kühlung (Milch/Fleisch/Tofu)", "", 0.0, "Wochenplan · Hafer-Bratlinge", False),
+        ("Kidneybohnen 400 g", "Aldi Süd", "Trocken & Konserven", "", 0.0, "Wochenplan · Bohnen-Reis-Burrito-Bowl", False),
     ]
-    for item_label, store, cat, off_store, off_price in shopping_items:
-        offers_repo.add_shopping_item(
+    for item_label, store, cat, off_store, off_price, note, checked in shopping_items:
+        item_id = offers_repo.add_shopping_item(
             item_label,
             user_id=user_id,
             store=store,
             category=cat,
             offer_store=off_store,
             offer_price=off_price,
+            note=note,
             db_path=resolved_db,
         )
+        if checked and item_id is not None:
+            offers_repo.set_shopping_item_checked(item_id, True, user_id=user_id, db_path=resolved_db)
+
+    # Active/started 7-day meal plan (offsets -1..5) synced to calendar_days
+    weekday_names = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"]
+    plan_specs = [
+        (-1, "Cremige Spinat-Frischkäse-Spaghetti mit Zitrone", "18 Min.", 0.0, "Vorrat", "Warmes Zimt-Hafer-Porridge mit Joghurt", 0.0, [], ["Babyspinat", "Frischkäse Natur", "Spaghetti"]),
+        (0, "Rote-Linsen-Kokos-Curry mit Jasminreis", "25 Min.", 1.29, "Penny", "Vollkorn-Toast mit Rührei & Schnittlauch", 0.0, ["Kokosmilch (400 ml)"], ["Rote Linsen", "Möhren", "Jasminreis"]),
+        (1, "Knusprige Räuchertofu-Gemüsepfanne (Asiatisch)", "20 Min.", 1.19, "Lidl", "Joghurt-Bowl mit Haferflocken & Apfel", 0.45, ["Sojasauce (Flasche)", "Äpfel (1 Stk.)"], ["Räuchertofu", "TK-Brokkoli"]),
+        (2, "Deftige Bauerkartoffel-Champignon-Pfanne mit Spiegelei", "26 Min.", 0.0, "Vorrat", "Herzhafte Hafer-Bratlinge mit Kräuterquark", 0.69, ["Speisequark (250 g)"], ["Speisekartoffeln festkochend", "Champignons braun"]),
+        (3, "Orientalischer Kichererbsen-Tomaten-Eintopf (Harissa-Art)", "22 Min.", 0.65, "Penny", "Bananen-Pancakes (3 Zutaten)", 0.35, ["Fladenbrot / Baguette", "Banane (1 Stk.)"], ["Kichererbsen (Dose)", "Passierte Tomaten"]),
+        (4, "Mexikanische Bohnen-Reis-Burrito-Bowl", "20 Min.", 1.58, "Aldi Süd", "Arme Ritter (Toast mit Ei & Zimt)", 0.0, ["Kidneybohnen (Dose)", "Mais (Dose)"], ["Jasminreis", "TK-Erbsen"]),
+        (5, "Flammkuchen-Toast & Mediterraner Ofen-Gemüseteller", "24 Min.", 1.49, "Lidl", "Gemüse-Rührei mit Kräutern", 0.0, ["Paprika rot (1 Stk.)"], ["Speisekartoffeln festkochend", "Möhren"]),
+    ]
+    plan_days: list[dict[str, Any]] = []
+    for idx, (offset, title, prep, cost, store_hint, b_title, b_cost, buy_items, used) in enumerate(plan_specs):
+        d = today + timedelta(days=offset)
+        d_iso = d.isoformat()
+        is_past = offset < 0
+        slots: list[dict[str, Any]] = [
+            {
+                "id": f"test-slot-b-{idx}",
+                "slotId": "breakfast",
+                "slotType": "breakfast",
+                "label": "Frühstück",
+                "iconKey": "egg",
+                "time": "08:00",
+                "title": b_title,
+                "prepTime": "10 Min.",
+                "servings": 1,
+                "estimatedCostEur": b_cost,
+                "storeHint": "Lidl" if b_cost > 0 else "Vorrat",
+                "usedFromPantry": [],
+                "buyItems": [],
+                "why": "Günstiger Start unter 0,70 € pro Portion.",
+                "steps": ["Zutaten bereitstellen und frisch zubereiten."],
+                **({"consumptionStatus": "eaten"} if is_past else {}),
+            },
+            {
+                "id": f"test-slot-d-{idx}",
+                "slotId": "dinner",
+                "slotType": "dinner",
+                "label": "Abendessen",
+                "iconKey": "pan",
+                "time": "18:30",
+                "title": title,
+                "prepTime": prep,
+                "servings": 1,
+                "estimatedCostEur": cost,
+                "storeHint": store_hint,
+                "usedFromPantry": used,
+                "buyItems": buy_items,
+                "why": "Abwechslungsreiches Testkonto-Hauptgericht.",
+                "steps": ["Zutaten vorbereiten, anbraten oder garen und abschmecken."],
+                **({"consumptionStatus": "eaten"} if is_past else {}),
+            },
+        ]
+        day_obj: dict[str, Any] = {
+            "day": weekday_names[d.weekday()],
+            "dateIso": d_iso,
+            "mealTitle": title,
+            "prepTime": prep,
+            "servings": 1,
+            "estimatedCostEur": round(cost + b_cost, 2),
+            "storeHint": store_hint,
+            "usedFromPantry": used,
+            "buyItems": buy_items,
+            "planStatus": "active",
+            "planCycleId": "test-active-cycle",
+            "note": "Bereits gestern gegessen (gesperrt)." if is_past else ("Heute eingeplant — bestätigter aktiver Wochenplan." if offset == 0 else ""),
+            "slots": slots,
+        }
+        plan_days.append(day_obj)
+        calendar_repo.upsert_calendar_day(
+            d_iso,
+            {
+                "dateIso": d_iso,
+                "dayMode": "batch" if idx == 1 else ("quick_reheat" if idx == 2 else "normal"),
+                "servings": 2 if idx == 1 else 1,
+                "servingsMode": "use_prepped_for_n" if idx == 2 else "cook_fresh_for_n",
+                "skipStorageConsumption": False,
+                "plannedTitle": title,
+                "cookTime": "12:30" if idx == 2 else "18:30",
+                "hasShopping": idx == 1,
+                "shoppingStore": "Penny" if idx == 1 else "",
+                "shoppingTime": "16:30" if idx == 1 else "17:00",
+                "needsThawReminder": idx == 2,
+                "note": day_obj["note"],
+                "mealSlots": slots,
+            },
+            user_id=user_id,
+            db_path=resolved_db,
+        )
+
+    plan_total = round(sum(float(d["estimatedCostEur"]) for d in plan_days), 2)
+    week_key = (today - timedelta(days=today.weekday())).isoformat()
+    structured_plan = {
+        "weekKey": week_key,
+        "weekSummary": "Testkonto Sparwoche (aktiv gestartet): 7 Tage inkl. gestern (gegessen), heute & 5 kommenden Tagen.",
+        "detourRecommendation": "Alle Tage aktiv bestätigt — ab +6 Tagen kann der nächste Block angehängt werden.",
+        "estimatedTotalEur": plan_total,
+        "planDaysCount": 7,
+        "planBudgetEur": 25.0,
+        "reviewStatus": "confirmed",
+        "confirmedAt": (today - timedelta(days=1)).isoformat(),
+        "days": plan_days,
+    }
+    offers_repo.save_meal_plan(
+        structured_plan["weekSummary"],
+        structured_plan,
+        user_id=user_id,
+        db_path=resolved_db,
+    )
 
     # Optionally seed sample offers ONLY if explicitly requested or DB has none
     existing_offers = offers_repo.list_offers(db_path=resolved_db)

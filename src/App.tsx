@@ -141,6 +141,12 @@ import {
   updateSlotCustomIngredients,
 } from './lib/smartPlanner';
 import {
+  appendDraftMealPlan,
+  confirmAllPlanDays,
+  hasActiveConfirmedPlan,
+  resolveDayPlanStatus,
+} from './lib/planLifecycle';
+import {
   applyMultiServingConsumption,
   computeStockMetrics,
   consumeOnePieceOrUnit,
@@ -1006,6 +1012,7 @@ export default function App() {
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
   const headerMenuRef = useRef<HTMLDivElement | null>(null);
   const [cookingFocusRequest, setCookingFocusRequest] = useState<CookingFocusRequest | null>(null);
+  const [selectedDateIso, setSelectedDateIso] = useState<string>(todayIso);
   const [adminAccessOverride, setAdminAccessOverride] = useState(false);
   const [budgetTestMode, setBudgetTestMode] = useState<boolean>(
     () => !serverMode && isBudgetTestModeActive()
@@ -4843,6 +4850,7 @@ export default function App() {
     nextPlan: MealPlan,
     options: {
       syncToCalendar: boolean;
+      applyMode?: 'append' | 'replace';
       mealSlots: MealSlotConfig[];
       workSchedule: WorkScheduleConfig;
       defaultPlanDays: number;
@@ -4852,21 +4860,41 @@ export default function App() {
       convenienceMode?: 'busy_only' | 'always' | 'off';
     }
   ) {
-    const draftPlan: MealPlan = { ...nextPlan, reviewStatus: 'draft' };
+    const prevPlan = stateRef.current.mealPlan;
+    const activeExists = hasActiveConfirmedPlan(prevPlan);
+    const shouldAppend = options.applyMode !== 'replace' && activeExists;
+    const taggedIncoming: MealPlan = {
+      ...nextPlan,
+      reviewStatus: 'draft',
+      days: nextPlan.days.map((d) => ({
+        ...d,
+        planStatus: 'draft' as const,
+        planCycleId: `draft-${nextPlan.days[0]?.dateIso ?? todayIso}`,
+      })),
+    };
+    const draftPlan: MealPlan = shouldAppend
+      ? appendDraftMealPlan(prevPlan, taggedIncoming, todayIso)
+      : taggedIncoming;
     const effectiveDefaultServings = Math.max(
       1,
       Math.round(options.servings ?? stateRef.current.preferences.servings ?? 1)
     );
     const effectiveShoppingSchedule =
       options.shoppingSchedule ?? draftPlan.shoppingSchedule ?? stateRef.current.preferences.shoppingSchedule;
-    const syncedCalendar = options.syncToCalendar
-      ? applyMealPlanToCalendarDays(
-          draftPlan,
-          stateRef.current.calendarDays,
-          options.workSchedule,
-          effectiveDefaultServings
-        )
-      : stateRef.current.calendarDays;
+    // Calendar sync is now automatic on plan apply/replace so both views always stay aligned
+    const syncedCalendar = applyMealPlanToCalendarDays(
+      draftPlan,
+      stateRef.current.calendarDays,
+      options.workSchedule,
+      effectiveDefaultServings
+    );
+    const firstIncomingIso = taggedIncoming.days[0]?.dateIso;
+    if (firstIncomingIso) {
+      setSelectedDateIso(firstIncomingIso);
+    }
+    const startLabel = firstIncomingIso
+      ? `${firstIncomingIso.slice(8, 10)}.${firstIncomingIso.slice(5, 7)}.`
+      : todayIso;
     setState((prev) => ({
       ...prev,
       mealPlan: draftPlan,
@@ -4882,13 +4910,13 @@ export default function App() {
         storePlaces: options.storePlaces,
         strictBudgetEnforcement: Boolean(draftPlan.constraintReport?.strictBudgetEnforced),
       },
-      replanNotice: `${draftPlan.days.length}-Tage-Entwurf (${draftPlan.estimatedTotalEur.toFixed(2).replace('.', ',')} € · ${draftPlan.shoppingTrips?.length ?? 1} Einkäufe · Standard ${effectiveDefaultServings} P.)${options.syncToCalendar ? ' erstellt & im Kalender vorgemerkt' : ' erstellt'} — Gerichte prüfen und bestätigen (Einkaufsliste noch unverändert).`,
+      replanNotice: shouldAppend
+        ? `${taggedIncoming.days.length} neue Entwurfstage ab ${startLabel} angehängt & im Kalender vorgemerkt (bestehender Plan bleibt unverändert).`
+        : `${draftPlan.days.length}-Tage-Entwurf (${draftPlan.estimatedTotalEur.toFixed(2).replace('.', ',')} € · ${draftPlan.shoppingTrips?.length ?? 1} Einkäufe · Standard ${effectiveDefaultServings} P.) erstellt & im Kalender vorgemerkt — Gerichte prüfen und bestätigen.`,
     }));
     if (serverMode) {
       const planDates = new Set(draftPlan.days.map((d) => d.dateIso));
-      const daysToSync = options.syncToCalendar
-        ? syncedCalendar.filter((calDay) => planDates.has(calDay.dateIso))
-        : [];
+      const daysToSync = syncedCalendar.filter((calDay) => planDates.has(calDay.dateIso));
       void runServerMutation(
         async () => {
           await api.saveMealPlan(draftPlan);
@@ -4969,12 +4997,9 @@ export default function App() {
       preferences: prev.preferences,
       todayIso,
     });
-    const confirmedPlan: MealPlan = {
-      ...livePlan,
-      reviewStatus: 'confirmed',
-      confirmedAt: todayIso,
-    };
-    const syncedCalendar = options.syncToCalendar
+    const confirmedPlan: MealPlan = confirmAllPlanDays(livePlan, todayIso);
+    const shouldSyncCal = options.syncToCalendar !== false;
+    const syncedCalendar = shouldSyncCal
       ? applyMealPlanToCalendarDays(
           confirmedPlan,
           prev.calendarDays,
@@ -5055,7 +5080,7 @@ export default function App() {
 
     if (serverMode) {
       const planDates = new Set(confirmedPlan.days.map((d) => d.dateIso));
-      const daysToSync = options.syncToCalendar
+      const daysToSync = shouldSyncCal
         ? syncedCalendar.filter((calDay) => planDates.has(calDay.dateIso))
         : [];
       void runServerMutation(
@@ -5244,7 +5269,8 @@ export default function App() {
       ...(nextDisabled.length > 0 ? { disabledSlotIds: nextDisabled } : {}),
     });
     const nextDays = prev.mealPlan.days.map((d, idx) => (idx === dayIndex ? updatedDay : d));
-    const nextPlan = refreshMealPlanWithLiveData(
+    const isActiveEdit = resolveDayPlanStatus(targetDay, prev.mealPlan) === 'active';
+    const nextPlanRaw = refreshMealPlanWithLiveData(
       { ...prev.mealPlan, days: nextDays },
       {
         inventory: prev.inventory,
@@ -5253,6 +5279,9 @@ export default function App() {
         todayIso,
       }
     );
+    const nextPlan: MealPlan = isActiveEdit
+      ? { ...nextPlanRaw, hasUnappliedShoppingDiff: true }
+      : nextPlanRaw;
     const syncedDay = nextPlan.days[dayIndex] ?? updatedDay;
     const shouldSyncCal = Boolean(existingCal) || (syncedDay.disabledSlotIds?.length ?? 0) > 0;
     const nextCalendarDays = shouldSyncCal
@@ -5293,7 +5322,8 @@ export default function App() {
     const prev = stateRef.current;
     const targetDay = prev.mealPlan.days[dayIndex];
     if (!targetDay) return;
-    const nextPlan = toggleMealSlotOnDay({
+    const isActiveEdit = resolveDayPlanStatus(targetDay, prev.mealPlan) === 'active';
+    const nextPlanRaw = toggleMealSlotOnDay({
       mealPlan: prev.mealPlan,
       dayIndex,
       slotConfig,
@@ -5308,6 +5338,9 @@ export default function App() {
       stapleRules: prev.stapleRules,
       todayIso,
     });
+    const nextPlan: MealPlan = isActiveEdit
+      ? { ...nextPlanRaw, hasUnappliedShoppingDiff: true }
+      : nextPlanRaw;
     const updatedDay = nextPlan.days[dayIndex] ?? targetDay;
     const existingCal = prev.calendarDays.find((c) => c.dateIso === updatedDay.dateIso);
     const shouldSyncCal = Boolean(existingCal) || updatedDay.disabledSlotIds !== undefined;
@@ -5349,7 +5382,8 @@ export default function App() {
     const prev = stateRef.current;
     const targetDay = prev.mealPlan.days[dayIndex];
     if (!targetDay) return;
-    const nextPlan = replaceSingleSlotWithRecipe({
+    const isActiveEdit = resolveDayPlanStatus(targetDay, prev.mealPlan) === 'active';
+    const nextPlanRaw = replaceSingleSlotWithRecipe({
       mealPlan: prev.mealPlan,
       dayIndex,
       slotEntryId,
@@ -5359,6 +5393,9 @@ export default function App() {
       preferences: prev.preferences,
       todayIso,
     });
+    const nextPlan: MealPlan = isActiveEdit
+      ? { ...nextPlanRaw, hasUnappliedShoppingDiff: true }
+      : nextPlanRaw;
     const updatedDay = nextPlan.days[dayIndex] ?? targetDay;
     const hasCalEntry = prev.calendarDays.some((c) => c.dateIso === updatedDay.dateIso);
     const nextCalendarDays = hasCalEntry
@@ -5429,7 +5466,8 @@ export default function App() {
       }
     }
 
-    const nextPlan = updateDayScheduleAndReplan({
+    const isActiveEdit = resolveDayPlanStatus(targetDay, prev.mealPlan) === 'active';
+    const nextPlanRaw = updateDayScheduleAndReplan({
       mealPlan: prev.mealPlan,
       dayIndex,
       mode,
@@ -5444,6 +5482,9 @@ export default function App() {
       stapleRules: prev.stapleRules,
       todayIso,
     });
+    const nextPlan: MealPlan = isActiveEdit
+      ? { ...nextPlanRaw, hasUnappliedShoppingDiff: true }
+      : nextPlanRaw;
 
     const updatedDay = nextPlan.days[dayIndex] ?? targetDay;
     const existingCal = prev.calendarDays.find((c) => c.dateIso === updatedDay.dateIso);
@@ -5504,7 +5545,8 @@ export default function App() {
       targetDay.dateIso,
       clamped === defaultServings ? null : clamped
     );
-    const nextPlan = updateDayServingsAndRecalculate({
+    const isActiveEdit = resolveDayPlanStatus(targetDay, prev.mealPlan) === 'active';
+    const nextPlanRaw = updateDayServingsAndRecalculate({
       mealPlan: prev.mealPlan,
       dayIndex,
       servings: clamped,
@@ -5513,6 +5555,9 @@ export default function App() {
       preferences: { ...prev.preferences, workSchedule: nextSchedule },
       todayIso,
     });
+    const nextPlan: MealPlan = isActiveEdit
+      ? { ...nextPlanRaw, hasUnappliedShoppingDiff: true }
+      : nextPlanRaw;
     const updatedDay = nextPlan.days[dayIndex] ?? targetDay;
     const existingCal = prev.calendarDays.find((c) => c.dateIso === updatedDay.dateIso);
     const nextCalendarDays = existingCal
@@ -5561,7 +5606,8 @@ export default function App() {
     const srcDay = prev.mealPlan.days[sourceDayIndex];
     const dstDay = prev.mealPlan.days[targetDayIndex];
     if (!srcDay || !dstDay || sourceDayIndex === targetDayIndex) return;
-    const nextPlan = copyDayOrSlotToTargetDate({
+    const isActiveEdit = resolveDayPlanStatus(dstDay, prev.mealPlan) === 'active';
+    const nextPlanRaw = copyDayOrSlotToTargetDate({
       mealPlan: prev.mealPlan,
       sourceDayIndex,
       targetDayIndex,
@@ -5572,6 +5618,9 @@ export default function App() {
       preferences: prev.preferences,
       todayIso,
     });
+    const nextPlan: MealPlan = isActiveEdit
+      ? { ...nextPlanRaw, hasUnappliedShoppingDiff: true }
+      : nextPlanRaw;
     const updatedDst = nextPlan.days[targetDayIndex] ?? dstDay;
     const hasCalEntry = prev.calendarDays.some((c) => c.dateIso === updatedDst.dateIso);
     const nextCalendarDays = hasCalEntry
@@ -5717,7 +5766,10 @@ export default function App() {
     const srcDay = prev.mealPlan.days[sourceDayIndex];
     const dstDay = prev.mealPlan.days[targetDayIndex];
     if (!srcDay || !dstDay) return;
-    const nextPlan = swapOrMoveMealSlots({
+    const isActiveEdit =
+      resolveDayPlanStatus(srcDay, prev.mealPlan) === 'active' ||
+      resolveDayPlanStatus(dstDay, prev.mealPlan) === 'active';
+    const nextPlanRaw = swapOrMoveMealSlots({
       mealPlan: prev.mealPlan,
       sourceDayIndex,
       sourceSlotId,
@@ -5728,6 +5780,9 @@ export default function App() {
       preferences: prev.preferences,
       todayIso,
     });
+    const nextPlan: MealPlan = isActiveEdit
+      ? { ...nextPlanRaw, hasUnappliedShoppingDiff: true }
+      : nextPlanRaw;
     const nextCalendarDays = applyMealPlanToCalendarDays(
       nextPlan,
       prev.calendarDays,
@@ -5881,12 +5936,15 @@ export default function App() {
 
   function handleReconcilePlannedShoppingList() {
     const prev = stateRef.current;
-    const livePlan = refreshMealPlanWithLiveData(prev.mealPlan, {
-      inventory: prev.inventory,
-      offers: prev.offers,
-      preferences: prev.preferences,
-      todayIso,
-    });
+    const livePlan: MealPlan = {
+      ...refreshMealPlanWithLiveData(prev.mealPlan, {
+        inventory: prev.inventory,
+        offers: prev.offers,
+        preferences: prev.preferences,
+        todayIso,
+      }),
+      hasUnappliedShoppingDiff: false,
+    };
     const toAdd: Array<{
       item: string;
       store: string;
@@ -5939,7 +5997,7 @@ export default function App() {
           : 'Einkaufsliste ist bereits auf aktuellem Stand für alle noch ausstehenden Gerichte ✓.',
     }));
 
-    if (serverMode && toAdd.length > 0) {
+    if (serverMode && (toAdd.length > 0 || prev.mealPlan.hasUnappliedShoppingDiff)) {
       void runServerMutation(
         async () => {
           await api.saveMealPlan(livePlan);
@@ -5947,7 +6005,7 @@ export default function App() {
             await api.createShoppingItem(buy);
           }
         },
-        { refresh: true }
+        { refresh: toAdd.length > 0 }
       ).catch(() => {});
     }
   }
@@ -6469,13 +6527,35 @@ export default function App() {
       }));
       return;
     }
+    const isActiveEdit = Boolean(
+      targetDayObj && resolveDayPlanStatus(targetDayObj, prev.mealPlan) === 'active'
+    );
+    const updatedPlan: MealPlan = isActiveEdit
+      ? { ...res.mealPlan, hasUnappliedShoppingDiff: true }
+      : res.mealPlan;
+    const syncedCalendar = applyMealPlanToCalendarDays(
+      { ...updatedPlan, days: [res.replacedDay] },
+      prev.calendarDays,
+      prev.preferences.workSchedule,
+      prev.preferences.servings
+    );
     setState((cur) => ({
       ...cur,
-      mealPlan: res.mealPlan,
+      mealPlan: updatedPlan,
+      calendarDays: syncedCalendar,
       replanNotice: `${res.replacedDay?.day || 'Tag'} auf „${res.replacedDay?.mealTitle || 'Neu geplant'}“ mit aktuellem Vorrat umgestellt.`,
     }));
     if (serverMode) {
-      void runServerMutation(() => api.saveMealPlan(res.mealPlan), { refresh: false }).catch(() => {});
+      const updatedCalDay = syncedCalendar.find((c) => c.dateIso === res.replacedDay?.dateIso);
+      void runServerMutation(
+        async () => {
+          await api.saveMealPlan(updatedPlan);
+          if (updatedCalDay) {
+            await api.upsertCalendarDay(updatedCalDay.dateIso, updatedCalDay);
+          }
+        },
+        { refresh: false }
+      ).catch(() => {});
     }
   }
 
@@ -6977,6 +7057,8 @@ export default function App() {
       calendarDays={state.calendarDays}
       stapleRules={state.stapleRules ?? []}
       equipment={state.equipment}
+      selectedDateIso={selectedDateIso}
+      onSelectDateIso={setSelectedDateIso}
       onAddStapleRule={(rule) => handleUpsertStapleRule(rule)}
       onUpdateStapleRules={handleUpdateStapleRules}
       onOpenCalendar={() => handleSelectTab('kalender')}
@@ -7074,6 +7156,8 @@ export default function App() {
   const renderCalendarTab = () => (
     <CalendarTab
       todayIso={todayIso}
+      selectedDateIso={selectedDateIso}
+      onSelectDateIso={setSelectedDateIso}
       serverMode={serverMode}
       calendarDays={state.calendarDays}
       cookedComponents={state.cookedComponents}

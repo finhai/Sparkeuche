@@ -606,7 +606,7 @@ export function buildBudgetTestState(todayIso: string): AppState {
     steps: string[];
   }> = [
     {
-      offset: 0,
+      offset: -1,
       title: 'Cremige Spinat-Frischkäse-Spaghetti mit Zitrone',
       prepMinutes: 18,
       cost: 0,
@@ -616,7 +616,7 @@ export function buildBudgetTestState(todayIso: string): AppState {
       breakfast: 'Warmes Zimt-Hafer-Porridge mit Joghurt',
       breakfastCost: 0,
       breakfastBuy: [],
-      why: 'Rettet heute offenen Babyspinat, Frischkäse und Joghurt — 0 € Zusatzkauf.',
+      why: 'Gestern gekocht — rettete offenen Babyspinat, Frischkäse und Joghurt (0 € Zusatzkauf).',
       steps: [
         'Spaghetti in Salzwasser al dente kochen, etwas Kochwasser auffangen.',
         'Knoblauch kurz anschwitzen, Babyspinat zusammenfallen lassen.',
@@ -624,7 +624,7 @@ export function buildBudgetTestState(todayIso: string): AppState {
       ],
     },
     {
-      offset: 1,
+      offset: 0,
       title: 'Rote-Linsen-Kokos-Curry mit Jasminreis',
       prepMinutes: 25,
       cost: 1.29,
@@ -642,7 +642,7 @@ export function buildBudgetTestState(todayIso: string): AppState {
       ],
     },
     {
-      offset: 2,
+      offset: 1,
       title: 'Knusprige Räuchertofu-Gemüsepfanne (Asiatisch)',
       prepMinutes: 20,
       cost: 1.19,
@@ -660,7 +660,7 @@ export function buildBudgetTestState(todayIso: string): AppState {
       ],
     },
     {
-      offset: 3,
+      offset: 2,
       title: 'Deftige Bauerkartoffel-Champignon-Pfanne mit Spiegelei',
       prepMinutes: 26,
       cost: 0,
@@ -678,7 +678,7 @@ export function buildBudgetTestState(todayIso: string): AppState {
       ],
     },
     {
-      offset: 4,
+      offset: 3,
       title: 'Orientalischer Kichererbsen-Tomaten-Eintopf (Harissa-Art)',
       prepMinutes: 22,
       cost: 0.65,
@@ -696,7 +696,7 @@ export function buildBudgetTestState(todayIso: string): AppState {
       ],
     },
     {
-      offset: 5,
+      offset: 4,
       title: 'Mexikanische Bohnen-Reis-Burrito-Bowl',
       prepMinutes: 20,
       cost: 1.58,
@@ -714,7 +714,7 @@ export function buildBudgetTestState(todayIso: string): AppState {
       ],
     },
     {
-      offset: 6,
+      offset: 5,
       title: 'Flammkuchen-Toast & Mediterraner Ofen-Gemüseteller',
       prepMinutes: 24,
       cost: 1.49,
@@ -724,7 +724,7 @@ export function buildBudgetTestState(todayIso: string): AppState {
       breakfast: 'Gemüse-Rührei mit Kräutern',
       breakfastCost: 0,
       breakfastBuy: [],
-      why: 'Entspanntes Sonntags-Ofengericht: alles auf ein Blech, kaum Abwasch.',
+      why: 'Entspanntes Wochenend-Ofengericht: alles auf ein Blech, kaum Abwasch.',
       steps: [
         'Kartoffeln, Möhren, Paprika & Zwiebeln in Spalten schneiden und würzen.',
         'Mit wenig Öl auf dem Blech 22 Min. bei 200 °C rösten.',
@@ -733,8 +733,10 @@ export function buildBudgetTestState(todayIso: string): AppState {
     },
   ];
 
+  const activeCycleId = 'test-active-cycle';
   const days: MealPlanDay[] = mealDaySpecs.map((spec, idx) => {
     const dateIso = addDaysIso(safeToday, spec.offset);
+    const isPastDay = spec.offset < 0;
     return {
       day: weekdayLabel(dateIso),
       dateIso,
@@ -745,32 +747,44 @@ export function buildBudgetTestState(todayIso: string): AppState {
       storeHint: spec.storeHint,
       usedFromPantry: spec.used,
       buyItems: [...spec.buy, ...spec.breakfastBuy],
-      note: spec.offset === 0 ? 'Vorrats-Rettung: heute 0 € Einkauf nötig.' : undefined,
+      planStatus: 'active',
+      planCycleId: activeCycleId,
+      note: isPastDay
+        ? 'Bereits gestern gegessen (gesperrt).'
+        : spec.offset === 0
+          ? 'Heute eingeplant — bestätigter aktiver Wochenplan.'
+          : undefined,
       slots: [
-        mkSlot(
-          `test-slot-b-${idx}`,
-          'breakfast',
-          spec.breakfast,
-          10,
-          spec.breakfastCost,
-          spec.breakfastCost > 0 ? 'Lidl' : 'Vorrat',
-          [],
-          spec.breakfastBuy,
-          'Günstiger Start unter 0,70 € pro Portion.',
-          ['Zutaten bereitstellen und frisch zubereiten.']
-        ),
-        mkSlot(
-          `test-slot-d-${idx}`,
-          'dinner',
-          spec.title,
-          spec.prepMinutes,
-          spec.cost,
-          spec.storeHint,
-          spec.used,
-          spec.buy,
-          spec.why,
-          spec.steps
-        ),
+        {
+          ...mkSlot(
+            `test-slot-b-${idx}`,
+            'breakfast',
+            spec.breakfast,
+            10,
+            spec.breakfastCost,
+            spec.breakfastCost > 0 ? 'Lidl' : 'Vorrat',
+            [],
+            spec.breakfastBuy,
+            'Günstiger Start unter 0,70 € pro Portion.',
+            ['Zutaten bereitstellen und frisch zubereiten.']
+          ),
+          ...(isPastDay ? { consumptionStatus: 'eaten' as const } : {}),
+        },
+        {
+          ...mkSlot(
+            `test-slot-d-${idx}`,
+            'dinner',
+            spec.title,
+            spec.prepMinutes,
+            spec.cost,
+            spec.storeHint,
+            spec.used,
+            spec.buy,
+            spec.why,
+            spec.steps
+          ),
+          ...(isPastDay ? { consumptionStatus: 'eaten' as const } : {}),
+        },
       ],
     };
   });
@@ -859,19 +873,23 @@ export function buildBudgetTestState(todayIso: string): AppState {
     mealPlan: {
       weekKey,
       weekSummary:
-        'Testkonto Sparwoche: 7 abwechslungsreiche Gerichte (Italienisch, Indisch, Asiatisch, Deutsch, Levante, Mexikanisch & Ofenküche) — unter 1,20 € Zusatzkauf pro Tag.',
+        'Testkonto Sparwoche (aktiv gestartet): 7 Tage inkl. gestern (gegessen), heute & 5 kommenden Tagen — unter 1,20 € Zusatzkauf pro Tag.',
       detourRecommendation:
         'Ohne Umweg-Kosten: Durch gezielte Penny- & Lidl-Angebote liegt die gesamte Woche inkl. Frühstück deutlich unter deinem 160-€-Monatsziel.',
       estimatedTotalEur: plannedTotal,
+      planDaysCount: 7,
+      planBudgetEur: 25,
+      reviewStatus: 'confirmed',
+      confirmedAt: addDaysIso(safeToday, -1),
       days,
     },
     shoppingList: [
-      { id: 'test-sh-1', item: 'Kokosmilch 400 ml', baseItem: 'kokosmilch', store: 'Penny', category: 'Trocken & Konserven', offerStore: 'Penny', offerPrice: 1.29, checked: false },
-      { id: 'test-sh-2', item: 'Passierte Tomaten 500 g', baseItem: 'passierte tomaten', store: 'Penny', category: 'Trocken & Konserven', offerStore: 'Penny', offerPrice: 0.55, checked: false },
-      { id: 'test-sh-3', item: 'Haferflocken zart 500 g', baseItem: 'haferflocken', store: 'Lidl', category: 'Trocken & Konserven', offerStore: 'Lidl', offerPrice: 0.59, checked: false },
-      { id: 'test-sh-4', item: 'Brokkoli frisch 500 g', baseItem: 'brokkoli', store: 'Lidl', category: 'Frisch & Gemüse', offerStore: 'Lidl', offerPrice: 0.89, checked: false },
-      { id: 'test-sh-5', item: 'Speisequark 250 g', baseItem: 'speisequark', store: 'Aldi Süd', category: 'Kühlung (Milch/Fleisch/Tofu)', checked: false },
-      { id: 'test-sh-6', item: 'Kidneybohnen 400 g', baseItem: 'kidneybohnen', store: 'Aldi Süd', category: 'Trocken & Konserven', checked: false },
+      { id: 'test-sh-1', item: 'Kokosmilch 400 ml', baseItem: 'kokosmilch', store: 'Penny', category: 'Trocken & Konserven', offerStore: 'Penny', offerPrice: 1.29, note: 'Wochenplan · Rote-Linsen-Kokos-Curry', checked: true },
+      { id: 'test-sh-2', item: 'Passierte Tomaten 500 g', baseItem: 'passierte tomaten', store: 'Penny', category: 'Trocken & Konserven', offerStore: 'Penny', offerPrice: 0.55, note: 'Wochenplan · Kichererbsen-Tomaten-Eintopf', checked: true },
+      { id: 'test-sh-3', item: 'Haferflocken zart 500 g', baseItem: 'haferflocken', store: 'Lidl', category: 'Trocken & Konserven', offerStore: 'Lidl', offerPrice: 0.59, note: 'Wochenplan · Joghurt-Bowl', checked: false },
+      { id: 'test-sh-4', item: 'Brokkoli frisch 500 g', baseItem: 'brokkoli', store: 'Lidl', category: 'Frisch & Gemüse', offerStore: 'Lidl', offerPrice: 0.89, note: 'Wochenplan · Räuchertofu-Gemüsepfanne', checked: false },
+      { id: 'test-sh-5', item: 'Speisequark 250 g', baseItem: 'speisequark', store: 'Aldi Süd', category: 'Kühlung (Milch/Fleisch/Tofu)', note: 'Wochenplan · Hafer-Bratlinge', checked: false },
+      { id: 'test-sh-6', item: 'Kidneybohnen 400 g', baseItem: 'kidneybohnen', store: 'Aldi Süd', category: 'Trocken & Konserven', note: 'Wochenplan · Bohnen-Reis-Burrito-Bowl', checked: false },
     ],
     budgetLimits: {
       'Kochen & Grundnahrungsmittel': 160,
@@ -962,47 +980,23 @@ export function buildBudgetTestState(todayIso: string): AppState {
       { id: 'test-ex-1', itemName: 'Koriander', mode: 'never' },
       { id: 'test-ex-2', itemName: 'Süßigkeiten', mode: 'max_per_week', maxPerWeek: 1 },
     ],
-    calendarDays: [
-      {
-        dateIso: safeToday,
-        dayMode: 'normal',
-        servings: 1,
-        servingsMode: 'cook_fresh_for_n',
-        skipStorageConsumption: false,
-        plannedTitle: 'Spinat-Frischkäse-Spaghetti (Vorrats-Rettung)',
-        cookTime: '18:30',
-        hasShopping: false,
-        needsThawReminder: false,
-        note: 'Offenen Spinat & Frischkäse zuerst verbrauchen.',
-      },
-      {
-        dateIso: addDaysIso(safeToday, 1),
-        dayMode: 'batch',
-        servings: 2,
-        servingsMode: 'cook_fresh_for_n',
-        skipStorageConsumption: false,
-        plannedTitle: 'Rote-Linsen-Kokos-Curry (2 Portionen)',
-        cookTime: '18:00',
-        hasShopping: true,
-        shoppingStore: 'Penny',
-        shoppingTime: '16:30',
-        needsThawReminder: false,
-        note: 'Eine Portion für später einfrieren.',
-      },
-      {
-        dateIso: addDaysIso(safeToday, 2),
-        dayMode: 'quick_reheat',
-        servings: 1,
-        servingsMode: 'use_prepped_for_n',
-        skipStorageConsumption: false,
-        componentId: 'test-comp-1',
-        freshBase: 'Jasminreis',
-        cookTime: '12:30',
-        hasShopping: false,
-        needsThawReminder: true,
-        note: 'Vorgekochte Linsensuppe auftauen.',
-      },
-    ],
+    calendarDays: days.map((planDay, idx) => ({
+      dateIso: planDay.dateIso,
+      dayMode: idx === 1 ? 'batch' : idx === 2 ? 'quick_reheat' : 'normal',
+      servings: idx === 1 ? 2 : 1,
+      servingsMode: idx === 2 ? 'use_prepped_for_n' : 'cook_fresh_for_n',
+      skipStorageConsumption: false,
+      plannedTitle: planDay.mealTitle,
+      componentId: idx === 2 ? 'test-comp-1' : undefined,
+      freshBase: idx === 2 ? 'Jasminreis' : '',
+      cookTime: idx === 2 ? '12:30' : '18:30',
+      hasShopping: idx === 1,
+      shoppingStore: idx === 1 ? 'Penny' : '',
+      shoppingTime: idx === 1 ? '16:30' : '17:00',
+      needsThawReminder: idx === 2,
+      note: planDay.note ?? '',
+      mealSlots: planDay.slots,
+    })),
     cookedComponents: [
       {
         id: 'test-comp-1',

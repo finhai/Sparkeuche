@@ -4941,6 +4941,8 @@ export function sanitizeMealPlan(
         usedFromPantry: Array.isArray(d.usedFromPantry) ? d.usedFromPantry.filter(Boolean) : [],
         buyItems: Array.isArray(d.buyItems) ? d.buyItems.filter(Boolean) : [],
         ...(safeSlots !== undefined ? { slots: safeSlots } : {}),
+        ...(d.planStatus === 'active' || d.planStatus === 'draft' ? { planStatus: d.planStatus } : {}),
+        ...(typeof d.planCycleId === 'string' && d.planCycleId.trim() ? { planCycleId: d.planCycleId } : {}),
       };
     });
   const totalEur = Number.isFinite(Number(plan.estimatedTotalEur))
@@ -4969,6 +4971,7 @@ export function sanitizeMealPlan(
       : {}),
     reviewStatus: plan.reviewStatus === 'draft' || plan.reviewStatus === 'confirmed' ? plan.reviewStatus : undefined,
     confirmedAt: typeof plan.confirmedAt === 'string' ? plan.confirmedAt : undefined,
+    ...(plan.hasUnappliedShoppingDiff ? { hasUnappliedShoppingDiff: true } : {}),
   };
 }
 

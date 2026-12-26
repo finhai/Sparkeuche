@@ -549,6 +549,10 @@ export interface MealPlanDay {
   /** Slot-IDs (aus MealSlotConfig.id), die an diesem konkreten Tag bewusst ausgesetzt sind. */
   disabledSlotIds?: string[];
   dailyNutrientSummary?: DailyNutrientSummary;
+  /** Lebenszyklus dieses einzelnen Tages ('active' = bestätigt/gestartet & weich gesperrt, 'draft' = neuer Entwurf). */
+  planStatus?: 'active' | 'draft';
+  /** Optionale Zyklus-ID zur Trennung zwischen aktivem Plan und angehängtem Folge-Entwurf. */
+  planCycleId?: string;
 }
 
 export type PlanStapleStatus = 'stocked' | 'buy_offer_now' | 'waiting_for_offer';
@@ -727,6 +731,8 @@ export interface MealPlan {
   planningStrategy?: 'diversity' | 'budget_pantry';
   reviewStatus?: 'draft' | 'confirmed';
   confirmedAt?: string;
+  /** True wenn ein bereits bestätigter Plan entsperrt und bearbeitet wurde, ohne die Einkaufsliste neu abzugleichen. */
+  hasUnappliedShoppingDiff?: boolean;
 }
 
 export interface MealPlanChatMessage {

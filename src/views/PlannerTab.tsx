@@ -5,18 +5,16 @@ import {
   ArrowUpDown,
   Ban,
   BookOpen,
-  CalendarCheck2,
   CalendarDays,
   Check,
   CheckCircle2,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   ChevronUp,
   Clock,
   Copy,
   ExternalLink,
   Heart,
+  Lock,
   MapPin,
   MessageSquare,
   Minus,
@@ -29,6 +27,7 @@ import {
   Sparkles,
   Star,
   Tag,
+  Unlock,
   Utensils,
   X,
 } from 'lucide-react';
@@ -108,6 +107,14 @@ import {
   refreshMealPlanWithLiveData,
   sanitizeMealPlan,
 } from '../lib/smartPlanner';
+import {
+  computeNextUnplannedDateIso,
+  computeShoppingListDiff,
+  getDayLockState,
+  hasActiveConfirmedPlan,
+  partitionPlanCycles,
+  resolveDayPlanStatus,
+} from '../lib/planLifecycle';
 import { isItemCriticalFood, isShelfStableNonCriticalItem } from '../lib/stock';
 import {
   addDaysIso,
@@ -240,6 +247,8 @@ interface PlannerTabProps {
   storeAisleOrders?: Record<string, string[]>;
   onUpdateStoreAisleOrder?: (store: string, nextOrder: string[]) => void;
   calendarDays?: CalendarDayEntry[];
+  selectedDateIso?: string;
+  onSelectDateIso?: (iso: string) => void;
   onOpenCalendar?: () => void;
   display?: DisplayPreferences;
   onChangeDisplay?: (next: DisplayPreferences) => void;
@@ -260,6 +269,7 @@ interface PlannerTabProps {
     nextPlan: MealPlan,
     options: {
       syncToCalendar: boolean;
+      applyMode?: 'append' | 'replace';
       mealSlots: MealSlotConfig[];
       workSchedule: WorkScheduleConfig;
       defaultPlanDays: number;
@@ -365,6 +375,8 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   storeAisleOrders,
   onUpdateStoreAisleOrder,
   calendarDays = [],
+  selectedDateIso,
+  onSelectDateIso,
   onOpenCalendar,
   display = DEFAULT_DISPLAY_PREFERENCES,
   onChangeDisplay,
@@ -566,7 +578,6 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   const [quickIngAmtDraft, setQuickIngAmtDraft] = useState('');
   const [openQuickAddDay, setOpenQuickAddDay] = useState<string | null>(null);
   const [cookedSlotFeedback, setCookedSlotFeedback] = useState<Record<string, boolean>>({});
-  const [calendarSyncedFeedback, setCalendarSyncedFeedback] = useState(false);
   const [reconciledFeedback, setReconciledFeedback] = useState(false);
   const [showFavoritesPanel, setShowFavoritesPanel] = useState(false);
   const [favTitleDraft, setFavTitleDraft] = useState('');
@@ -994,10 +1005,41 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   }, [slotPickerTarget, slotPickerQuery, slotPickerFilterMode, displayMealPlan, inventory, offers, livePlanningPrefs, excludedRules, equipment, todayIso]);
 
   const [planViewMode, setPlanViewMode] = useState<'focus' | 'all'>('focus');
-  const [selectedDayIso, setSelectedDayIso] = useState<string>(() => {
+  const [localSelectedDayIso, setLocalSelectedDayIso] = useState<string>(() => {
     const todayMatch = displayMealPlan.days.find((d) => d.dateIso === todayIso);
     return todayMatch?.dateIso ?? displayMealPlan.days[0]?.dateIso ?? todayIso;
   });
+  const selectedDayIso = selectedDateIso ?? localSelectedDayIso;
+  const setSelectedDayIso = (iso: string) => {
+    setLocalSelectedDayIso(iso);
+    onSelectDateIso?.(iso);
+  };
+
+  // Session-ephemeral soft-lock state: reloading always protects a started/confirmed plan again
+  const [unlockActivePlan, setUnlockActivePlan] = useState(false);
+  const [unlockedPastDates, setUnlockedPastDates] = useState<Set<string>>(() => new Set());
+  const hasActivePlan = useMemo(
+    () => hasActiveConfirmedPlan(displayMealPlan),
+    [displayMealPlan]
+  );
+  const cyclePartition = useMemo(
+    () => partitionPlanCycles(displayMealPlan),
+    [displayMealPlan]
+  );
+  const nextUnplannedIso = useMemo(
+    () => computeNextUnplannedDateIso(displayMealPlan, todayIso),
+    [displayMealPlan, todayIso]
+  );
+  const nextUnplannedShort = `${nextUnplannedIso.slice(8, 10)}.${nextUnplannedIso.slice(5, 7)}.`;
+  const shoppingDiff = useMemo(
+    () => computeShoppingListDiff(displayMealPlan, shoppingList),
+    [displayMealPlan, shoppingList]
+  );
+  const showDiffBanner = Boolean(
+    hasActivePlan &&
+      (displayMealPlan.hasUnappliedShoppingDiff ||
+        (unlockActivePlan && shoppingDiff.hasChanges))
+  );
 
   const effectiveSelectedDay = useMemo(() => {
     const pool = sortedDays.length > 0 ? sortedDays : displayMealPlan.days.map((day, origIdx) => ({ day, origIdx }));
@@ -1018,10 +1060,12 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
     return sortedDays;
   }, [planViewMode, daySort, effectiveSelectedDay, sortedDays]);
 
-  const selectedDayPos = useMemo(
-    () => sortedDays.findIndex((e) => e.day.dateIso === effectiveSelectedDayIso),
-    [sortedDays, effectiveSelectedDayIso]
-  );
+  const isFocusConnected =
+    activeSubTab === 'week' &&
+    planViewMode === 'focus' &&
+    daySort === 'date' &&
+    hasAnyPlannedMeals &&
+    displayedDays.length === 1;
 
   function jumpToPlanDay(dateIso: string, origIdx: number) {
     if (activeSubTab !== 'week') {
@@ -1106,20 +1150,6 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
               Meine Gerichte ({preferences?.favoriteDishes?.length ?? 0})
             </button>
           )}
-          {onReconcilePlannedShoppingList && (
-            <button
-              type="button"
-              onClick={() => {
-                onReconcilePlannedShoppingList();
-                setReconciledFeedback(true);
-                window.setTimeout(() => setReconciledFeedback(false), 2200);
-              }}
-              className="h-9 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#1D1620] border border-[#6EC494]/40 hover:border-[#6EC494]/70 text-xs font-medium text-[#6EC494] cursor-pointer"
-            >
-              <ShoppingCart className="w-3.5 h-3.5" />
-              {reconciledFeedback ? 'Liste abgeglichen ✓' : 'Liste abgleichen'}
-            </button>
-          )}
           {onOpenCalendar && (
             <button
               type="button"
@@ -1135,9 +1165,14 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
           )}
           <button
             type="button"
+            disabled={hasActivePlan && !unlockActivePlan}
             onClick={() => onReplanWeek()}
-            title="Neuen Wochenplan-Entwurf ab heute optimieren"
-            className="h-9 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] cursor-pointer whitespace-nowrap"
+            title={
+              hasActivePlan && !unlockActivePlan
+                ? `Aktiver Plan ist geschützt — erst „Plan bearbeiten“ öffnen oder im Plan-Assistent ab ${nextUnplannedShort} anhängen`
+                : 'Neuen Wochenplan-Entwurf ab heute optimieren'
+            }
+            className="h-9 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 disabled:opacity-45 disabled:cursor-not-allowed text-xs font-medium text-[#F5EFF3] cursor-pointer whitespace-nowrap"
           >
             <RefreshCw className="w-3.5 h-3.5 text-[#DE6B9C]" />
             Neu rotieren
@@ -1523,7 +1558,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
 
       {/* Guided Multi-Slot Weekplan + Optional Chat Advisor */}
       {activeSubTab === 'week' && (
-        <section className="space-y-4">
+        <section className={isFocusConnected ? 'space-y-4 mb-0!' : 'space-y-4'}>
           {preferences && onApplyGuidedPlan && (
             <Suspense
               fallback={
@@ -1793,7 +1828,13 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
             />
           )}
 
-          <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3.5 space-y-2.5">
+          <div
+            className={`bg-[#1D1620] border border-[#F5EFF3]/10 p-3.5 space-y-2.5 ${
+              isFocusConnected
+                ? 'rounded-t-xl rounded-b-none border-b-0 pb-0'
+                : 'rounded-xl'
+            }`}
+          >
             <div className="flex flex-wrap items-start justify-between gap-2.5">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
@@ -1820,12 +1861,29 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                       · {displayMealPlan.planningStrategy === 'budget_pantry' ? 'Vorrat zuerst (Budget)' : 'Abwechslung zuerst'}
                     </span>
                   )}
-                  {displayMealPlan.reviewStatus === 'draft' && (
+                  {cyclePartition.hasMixedCycles ? (
+                    <span className="text-xs font-medium">
+                      <span className="text-[#6EC494]">· {cyclePartition.activeDays.length} aktiv</span>
+                      <span className="text-[#A896A3]"> + </span>
+                      <span className="text-[#E4B45C]">{cyclePartition.draftDays.length} Entwurf</span>
+                    </span>
+                  ) : displayMealPlan.reviewStatus === 'draft' ? (
                     <span className="text-xs text-[#E4B45C] font-medium">· Entwurf</span>
-                  )}
-                  {displayMealPlan.reviewStatus === 'confirmed' && (
-                    <span className="text-xs text-[#6EC494] font-medium">· Bestätigt</span>
-                  )}
+                  ) : displayMealPlan.reviewStatus === 'confirmed' ? (
+                    <span className="inline-flex items-center gap-1 text-xs font-medium text-[#6EC494]">
+                      · {unlockActivePlan ? (
+                        <>
+                          <Unlock className="w-3 h-3 text-[#E4B45C]" />
+                          <span className="text-[#E4B45C]">Bearbeitung aktiv</span>
+                        </>
+                      ) : (
+                        <>
+                          <Lock className="w-3 h-3" />
+                          <span>Aktiv · Gesperrt</span>
+                        </>
+                      )}
+                    </span>
+                  ) : null}
                 </div>
                 {(() => {
                   const rawSum = formatCleanSummary(
@@ -1868,43 +1926,84 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                 })()}
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {displayMealPlan.reviewStatus === 'draft' && onConfirmWeekPlan && displayMealPlan.days.length > 0 && (() => {
-                  const draftCounts = countPlannedItemsPendingForShopping(
-                    displayMealPlan.plannedShoppingList ?? [],
-                    shoppingList,
-                    { ...(displayMealPlan.offerOverrides ?? {}), ...stagedOfferOverrides }
-                  );
-                  return (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => onConfirmWeekPlan({ addMissingToShopping: true, syncToCalendar: true })}
-                        className="h-8 px-3 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5 text-[#6EC494]" />
-                        {draftCounts.pendingNewCount > 0
-                          ? `Bestätigen & Liste füllen (${draftCounts.pendingNewCount})`
-                          : 'Plan bestätigen'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onConfirmWeekPlan({ addMissingToShopping: false, syncToCalendar: true })}
-                        className="h-8 px-2.5 rounded-lg border border-[#F5EFF3]/15 bg-[#18121B] hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer whitespace-nowrap"
-                      >
-                        Nur bestätigen
-                      </button>
-                    </>
-                  );
-                })()}
-                {displayMealPlan.reviewStatus === 'confirmed' && onConfirmWeekPlan && (displayMealPlan.plannedShoppingList?.length ?? 0) > 0 && (
+                {hasActivePlan && (
                   <button
                     type="button"
-                    onClick={() => onConfirmWeekPlan({ addMissingToShopping: true, syncToCalendar: false })}
-                    className="h-8 px-2.5 rounded-lg border border-[#6EC494]/40 text-xs font-medium text-[#6EC494] hover:bg-[#6EC494]/10 cursor-pointer whitespace-nowrap"
+                    onClick={() => setUnlockActivePlan((v) => !v)}
+                    className={`h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap transition-colors ${
+                      unlockActivePlan
+                        ? 'bg-[#E4B45C]/15 border-[#E4B45C]/55 text-[#E4B45C]'
+                        : 'bg-[#18121B] border-[#F5EFF3]/15 hover:border-[#C94B82]/55 text-[#F5EFF3]'
+                    }`}
                   >
-                    Liste abgleichen
+                    {unlockActivePlan ? (
+                      <>
+                        <Lock className="w-3.5 h-3.5" />
+                        Sperren
+                      </>
+                    ) : (
+                      <>
+                        <Unlock className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                        Plan bearbeiten
+                      </>
+                    )}
                   </button>
                 )}
+                {(displayMealPlan.reviewStatus === 'draft' || cyclePartition.draftDays.length > 0) &&
+                  onConfirmWeekPlan &&
+                  displayMealPlan.days.length > 0 && (() => {
+                    const draftCounts = countPlannedItemsPendingForShopping(
+                      displayMealPlan.plannedShoppingList ?? [],
+                      shoppingList,
+                      { ...(displayMealPlan.offerOverrides ?? {}), ...stagedOfferOverrides }
+                    );
+                    return (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onConfirmWeekPlan({ addMissingToShopping: true, syncToCalendar: true });
+                            setUnlockActivePlan(false);
+                          }}
+                          className="h-8 px-3 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5 text-[#6EC494]" />
+                          {draftCounts.pendingNewCount > 0
+                            ? `Bestätigen & Liste füllen (${draftCounts.pendingNewCount})`
+                            : cyclePartition.hasMixedCycles
+                              ? 'Neue Tage bestätigen'
+                              : 'Plan bestätigen'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onConfirmWeekPlan({ addMissingToShopping: false, syncToCalendar: true });
+                            setUnlockActivePlan(false);
+                          }}
+                          className="h-8 px-2.5 rounded-lg border border-[#F5EFF3]/15 bg-[#18121B] hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer whitespace-nowrap"
+                        >
+                          Nur bestätigen
+                        </button>
+                      </>
+                    );
+                  })()}
+                {hasActivePlan &&
+                  !showDiffBanner &&
+                  cyclePartition.draftDays.length === 0 &&
+                  onReconcilePlannedShoppingList &&
+                  (displayMealPlan.plannedShoppingList?.length ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onReconcilePlannedShoppingList();
+                        setReconciledFeedback(true);
+                        window.setTimeout(() => setReconciledFeedback(false), 2200);
+                      }}
+                      className="h-8 px-2.5 rounded-lg border border-[#6EC494]/40 text-xs font-medium text-[#6EC494] hover:bg-[#6EC494]/10 cursor-pointer whitespace-nowrap"
+                    >
+                      {reconciledFeedback ? 'Liste abgeglichen ✓' : 'Liste abgleichen'}
+                    </button>
+                  )}
                 {chatContext && onAppendChatMessages && onResetChat && onApplyProposedDays && (
                   <button
                     type="button"
@@ -1917,6 +2016,38 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                 )}
               </div>
             </div>
+
+            {showDiffBanner && (
+              <div className="rounded-lg bg-[#E4B45C]/10 border border-[#E4B45C]/35 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <p className="text-[#F5EFF3] tabular-nums">
+                  <strong className="font-semibold text-[#E4B45C]">Plan geändert</strong>
+                  {' · '}
+                  <span className="text-[#6EC494]">+{shoppingDiff.addedCount} neu</span>
+                  {' / '}
+                  <span className="text-[#F5C2C2]">−{shoppingDiff.removedCount} offen</span>
+                  {shoppingDiff.checkedPreservedCount > 0 && (
+                    <span className="text-[#CFC1CB]">
+                      {' · '}
+                      {shoppingDiff.checkedPreservedCount} abgehakte Artikel bleiben geschützt
+                    </span>
+                  )}
+                </p>
+                {onReconcilePlannedShoppingList && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onReconcilePlannedShoppingList();
+                      setReconciledFeedback(true);
+                      window.setTimeout(() => setReconciledFeedback(false), 2200);
+                    }}
+                    className="h-7 px-2.5 inline-flex items-center gap-1 rounded-md bg-[#6EC494]/20 border border-[#6EC494]/50 text-[11px] font-semibold text-[#6EC494] hover:bg-[#6EC494]/30 cursor-pointer whitespace-nowrap"
+                  >
+                    <ShoppingCart className="w-3 h-3" />
+                    {reconciledFeedback ? 'Liste abgeglichen ✓' : 'Liste abgleichen'}
+                  </button>
+                )}
+              </div>
+            )}
 
             {chatContext && onAppendChatMessages && onResetChat && onApplyProposedDays && showChatAdvisor && (
               <Suspense
@@ -2075,7 +2206,127 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                   </div>
                 )}
 
-                <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 overflow-hidden grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 divide-y sm:divide-y-0 sm:divide-x divide-[#F5EFF3]/[0.08]">
+                {/* Ribbon controls inline (no separate toolbar splitting the week strip from its day card) */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex rounded-lg bg-[#140F17] border border-[#F5EFF3]/10 p-0.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPlanViewMode('focus');
+                        if (daySort !== 'date') setDaySort('date');
+                      }}
+                      aria-pressed={planViewMode === 'focus' && daySort === 'date'}
+                      className={`h-7 px-2.5 rounded-md font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                        planViewMode === 'focus' && daySort === 'date'
+                          ? 'bg-[#6D214F] text-[#F5EFF3]'
+                          : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
+                      }`}
+                    >
+                      Einzelner Tag
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPlanViewMode('all')}
+                      aria-pressed={planViewMode === 'all' || daySort !== 'date'}
+                      className={`h-7 px-2.5 rounded-md font-medium whitespace-nowrap cursor-pointer transition-colors tabular-nums ${
+                        planViewMode === 'all' || daySort !== 'date'
+                          ? 'bg-[#6D214F] text-[#F5EFF3]'
+                          : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
+                      }`}
+                    >
+                      Alle {sortedDays.length} Tage
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onAddExclusion && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAddExclusion((v) => !v)}
+                        className="h-7 px-2.5 inline-flex items-center gap-1 rounded-md bg-[#18121B] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                      >
+                        <Ban className="w-3 h-3 text-[#DE6B9C]" />
+                        Zutat ausschließen
+                      </button>
+                    )}
+                    <SortControl
+                      id="day-sort"
+                      label="Tage sortieren"
+                      options={DAY_SORT_OPTIONS}
+                      value={daySort}
+                      direction={daySortDir}
+                      onChangeValue={(next) => {
+                        setDaySort(next);
+                        if (next !== 'date') setPlanViewMode('all');
+                      }}
+                      onToggleDirection={() => setDaySortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+                    />
+                  </div>
+                </div>
+
+                {(activeExclusions.length > 0 || showAddExclusion) && (
+                  <div className="rounded-lg bg-[#140F17] border border-[#F5EFF3]/10 px-3 py-2 space-y-2 text-xs">
+                    {activeExclusions.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] text-[#A896A3] mr-1">Im Plan gemieden:</span>
+                        {activeExclusions.map((rule) => (
+                          <span
+                            key={rule.id}
+                            className="inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#F5EFF3]/10 px-2 py-0.5 text-[11px] text-[#F5EFF3]"
+                          >
+                            {rule.itemName}
+                            <span className="text-[#A896A3]">
+                              {rule.mode === 'snooze' ? '(Plan)' : rule.mode === 'max_per_week' ? `(max. ${rule.maxPerWeek ?? 1}×)` : '(dauerhaft)'}
+                            </span>
+                            {onRemoveExclusion && (
+                              <button
+                                type="button"
+                                onClick={() => onRemoveExclusion(rule.id)}
+                                aria-label={`${rule.itemName} wieder zulassen`}
+                                className="text-[#A896A3] hover:text-[#F5EFF3] cursor-pointer"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {showAddExclusion && onAddExclusion && (
+                      <form onSubmit={submitQuickExclusion} className="flex flex-wrap items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={exclInput}
+                          onChange={(e) => setExclInput(e.target.value)}
+                          placeholder="Zutat, z. B. Brokkoli, Pilze, Tofu …"
+                          className="flex-1 min-w-[160px] h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
+                        />
+                        <select
+                          aria-label="Dauer des Ausschlusses"
+                          value={exclMode}
+                          onChange={(e) => setExclMode(e.target.value as 'snooze' | 'never')}
+                          className="h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+                        >
+                          <option value="snooze">Nur diesen Plan ({planSnoozeDays} Tage)</option>
+                          <option value="never">Dauerhaft</option>
+                        </select>
+                        <button
+                          type="submit"
+                          className="h-8 px-3 rounded-md bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] cursor-pointer"
+                        >
+                          Merken
+                        </button>
+                      </form>
+                    )}
+                  </div>
+                )}
+
+                <div
+                  className={`overflow-hidden grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 divide-y sm:divide-y-0 sm:divide-x divide-[#F5EFF3]/[0.08] ${
+                    isFocusConnected
+                      ? 'border-t border-[#F5EFF3]/10 bg-[#140F17] -mx-3.5 px-0'
+                      : 'rounded-lg border border-[#F5EFF3]/10 bg-[#18121B]'
+                  }`}
+                >
                   {displayMealPlan.days
                     .map((d, idx) => ({ d, idx }))
                     .filter(({ idx }) => {
@@ -2106,6 +2357,12 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                       const shortDate = `${d.day.slice(0, 2)} ${d.dateIso.slice(8, 10)}.${d.dateIso.slice(5, 7)}.`;
                       const dayTrip = shoppingTripByDate.get(d.dateIso);
                       const isTodayCell = d.dateIso === todayIso;
+                      const isPastCell = d.dateIso < todayIso;
+                      const dayStatus = resolveDayPlanStatus(d, displayMealPlan);
+                      const isDraftCell = dayStatus === 'draft';
+                      const isCycleBoundary =
+                        cyclePartition.hasMixedCycles &&
+                        cyclePartition.firstDraftDateIso === d.dateIso;
                       const isSelectedFocus =
                         (planViewMode === 'focus' && daySort === 'date' && effectiveSelectedDayIso === d.dateIso) ||
                         highlightedDayIso === d.dateIso;
@@ -2115,20 +2372,34 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                           type="button"
                           onClick={() => jumpToPlanDay(d.dateIso, idx)}
                           aria-current={isSelectedFocus ? 'date' : undefined}
-                          className={`px-3 py-2.5 text-left cursor-pointer transition-colors ${
+                          className={`px-3 py-2.5 text-left cursor-pointer transition-colors relative ${
+                            isCycleBoundary ? 'border-l-2 border-l-[#E4B45C]/75' : ''
+                          } ${
                             isSelectedFocus
-                              ? 'bg-[#6D214F]/30 shadow-[inset_0_-2px_0_0_#C94B82]'
-                              : awayMode
-                                ? 'bg-[#1D171F] hover:bg-[#241B28]'
-                                : 'hover:bg-[#241B28]/70'
+                              ? isFocusConnected
+                                ? 'bg-[#18121B] shadow-[inset_0_2px_0_0_#C94B82] text-[#F5EFF3]'
+                                : 'bg-[#6D214F]/30 shadow-[inset_0_-2px_0_0_#C94B82]'
+                              : isPastCell
+                                ? `bg-[#120D15]/90 opacity-70 hover:opacity-100 ${isFocusConnected ? 'shadow-[inset_0_-1px_0_0_rgba(245,239,243,0.1)]' : ''}`
+                                : isDraftCell
+                                  ? `bg-[#E4B45C]/[0.05] hover:bg-[#E4B45C]/[0.1] ${isFocusConnected ? 'shadow-[inset_0_-1px_0_0_rgba(245,239,243,0.1)]' : ''}`
+                                  : awayMode
+                                    ? `bg-[#1D171F] hover:bg-[#241B28] ${isFocusConnected ? 'shadow-[inset_0_-1px_0_0_rgba(245,239,243,0.1)]' : ''}`
+                                    : `hover:bg-[#241B28]/70 ${isFocusConnected ? 'shadow-[inset_0_-1px_0_0_rgba(245,239,243,0.1)]' : ''}`
                           }`}
                         >
                           <div className="flex items-center justify-between gap-1 text-[11px] tabular-nums">
                             <span
-                              className={`font-semibold whitespace-nowrap ${
+                              className={`inline-flex items-center gap-1 font-semibold whitespace-nowrap ${
                                 isTodayCell ? 'text-[#DE6B9C]' : 'text-[#F5EFF3]'
                               }`}
                             >
+                              {(isPastCell || (dayStatus === 'active' && !unlockActivePlan)) && (
+                                <Lock
+                                  className="w-2.5 h-2.5 text-[#A896A3] shrink-0"
+                                  aria-label={isPastCell ? 'Vergangen' : 'Gesperrt'}
+                                />
+                              )}
                               {isTodayCell ? `Heute · ${d.dateIso.slice(8, 10)}.${d.dateIso.slice(5, 7)}.` : shortDate}
                             </span>
                             <span className={d.estimatedCostEur > 0 ? 'text-[#6EC494] font-medium whitespace-nowrap' : 'text-[#A896A3] whitespace-nowrap'}>
@@ -2140,7 +2411,13 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                           </p>
                           <p className="text-[10px] text-[#A896A3] truncate mt-0.5 tabular-nums">
                             {isMultiWeek ? `W${Math.floor(idx / 7) + 1} · ` : ''}
-                            {shortSched}
+                            {isDraftCell ? (
+                              <span className="text-[#E4B45C] font-medium">Entwurf</span>
+                            ) : isPastCell ? (
+                              <span>Vergangen</span>
+                            ) : (
+                              shortSched
+                            )}
                             {dayTrip ? (
                               <span className="text-[#90C2F0] font-medium">
                                 {' · Einkauf ('}{dayTrip.itemKeys.length}{')'}
@@ -2155,7 +2432,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
             )}
           </div>
 
-          {deduplicatedInfoOnlyUrgentNames.length > 0 && (
+          {!isFocusConnected && deduplicatedInfoOnlyUrgentNames.length > 0 && (
             <details className="px-2 text-[11px] text-[#A896A3]">
               <summary className="cursor-pointer select-none hover:text-[#CFC1CB] transition-colors list-inside">
                 {deduplicatedInfoOnlyUrgentNames.length} offene Reste / Garnituren ohne direktes Hauptrezept
@@ -3668,7 +3945,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
       )}
 
       {activeSubTab === 'week' && (
-        <section className="space-y-4">
+        <section id="plan-days-section" className={isFocusConnected ? 'mt-0! space-y-3 scroll-mt-4' : 'space-y-4 scroll-mt-4'}>
           {swapSource && (
             <div className="sticky top-2 z-20 rounded-xl bg-[#6D214F] border border-[#F092BA]/60 px-4 py-2.5 flex items-center justify-between gap-3 text-xs shadow-lg">
               <div className="min-w-0">
@@ -3691,168 +3968,6 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
 
           {(hasAnyPlannedMeals || showEmptyDays) && (
             <>
-          <div id="plan-days-section" className="flex flex-wrap items-center justify-between gap-2 scroll-mt-4">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 p-0.5 text-xs">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPlanViewMode('focus');
-                    if (daySort !== 'date') setDaySort('date');
-                  }}
-                  aria-pressed={planViewMode === 'focus' && daySort === 'date'}
-                  className={`h-7 px-2.5 rounded-md font-medium whitespace-nowrap cursor-pointer transition-colors ${
-                    planViewMode === 'focus' && daySort === 'date'
-                      ? 'bg-[#6D214F] text-[#F5EFF3]'
-                      : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
-                  }`}
-                >
-                  Einzelner Tag
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPlanViewMode('all')}
-                  aria-pressed={planViewMode === 'all' || daySort !== 'date'}
-                  className={`h-7 px-2.5 rounded-md font-medium whitespace-nowrap cursor-pointer transition-colors tabular-nums ${
-                    planViewMode === 'all' || daySort !== 'date'
-                      ? 'bg-[#6D214F] text-[#F5EFF3]'
-                      : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
-                  }`}
-                >
-                  Alle {sortedDays.length} Tage
-                </button>
-              </div>
-              {planViewMode === 'focus' && daySort === 'date' && sortedDays.length > 1 && (
-                <div className="inline-flex items-center rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 h-8 overflow-hidden text-xs">
-                  <button
-                    type="button"
-                    disabled={selectedDayPos <= 0}
-                    onClick={() => {
-                      const prevEntry = sortedDays[Math.max(0, selectedDayPos - 1)];
-                      if (prevEntry) setSelectedDayIso(prevEntry.day.dateIso);
-                    }}
-                    aria-label="Vorheriger Tag"
-                    className="h-full px-2 text-[#CFC1CB] hover:text-[#F5EFF3] disabled:opacity-35 cursor-pointer"
-                  >
-                    <ChevronLeft className="w-3.5 h-3.5" />
-                  </button>
-                  <span className="px-2 text-[11px] text-[#CFC1CB] tabular-nums whitespace-nowrap">
-                    Tag {Math.max(1, selectedDayPos + 1)}/{sortedDays.length}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={selectedDayPos < 0 || selectedDayPos >= sortedDays.length - 1}
-                    onClick={() => {
-                      const nextEntry = sortedDays[Math.min(sortedDays.length - 1, selectedDayPos + 1)];
-                      if (nextEntry) setSelectedDayIso(nextEntry.day.dateIso);
-                    }}
-                    aria-label="Nächster Tag"
-                    className="h-full px-2 text-[#CFC1CB] hover:text-[#F5EFF3] disabled:opacity-35 cursor-pointer"
-                  >
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              )}
-              <span className="text-xs text-[#A896A3] tabular-nums hidden xl:inline">
-                Standard: {defaultHouseholdServings} {defaultHouseholdServings === 1 ? 'Person' : 'Personen'}
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {onSyncPlanToCalendar && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onSyncPlanToCalendar();
-                    setCalendarSyncedFeedback(true);
-                    window.setTimeout(() => setCalendarSyncedFeedback(false), 2000);
-                  }}
-                  className="h-8 px-2.5 inline-flex items-center gap-1.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#DE6B9C]/60 text-xs font-medium text-[#F5EFF3] cursor-pointer"
-                >
-                  <CalendarCheck2 className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                  {calendarSyncedFeedback ? 'Im Kalender ✓' : 'In Kalender eintragen'}
-                </button>
-              )}
-              {onAddExclusion && (
-                <button
-                  type="button"
-                  onClick={() => setShowAddExclusion((v) => !v)}
-                  className="h-8 px-2.5 inline-flex items-center gap-1 rounded-md bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-xs text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
-                >
-                  <Ban className="w-3 h-3 text-[#DE6B9C]" />
-                  Zutat ausschließen
-                </button>
-              )}
-              <SortControl
-                id="day-sort"
-                label="Tage sortieren"
-                options={DAY_SORT_OPTIONS}
-                value={daySort}
-                direction={daySortDir}
-                onChangeValue={(next) => {
-                  setDaySort(next);
-                  if (next !== 'date') setPlanViewMode('all');
-                }}
-                onToggleDirection={() => setDaySortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
-              />
-            </div>
-          </div>
-
-          {(activeExclusions.length > 0 || showAddExclusion) && (
-            <div className="rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 px-3.5 py-2.5 space-y-2 text-xs">
-              {activeExclusions.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] text-[#A896A3] mr-1">Im Plan gemieden:</span>
-                  {activeExclusions.map((rule) => (
-                    <span
-                      key={rule.id}
-                      className="inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#F5EFF3]/10 px-2 py-0.5 text-[11px] text-[#F5EFF3]"
-                    >
-                      {rule.itemName}
-                      <span className="text-[#A896A3]">
-                        {rule.mode === 'snooze' ? '(Plan)' : rule.mode === 'max_per_week' ? `(max. ${rule.maxPerWeek ?? 1}×)` : '(dauerhaft)'}
-                      </span>
-                      {onRemoveExclusion && (
-                        <button
-                          type="button"
-                          onClick={() => onRemoveExclusion(rule.id)}
-                          aria-label={`${rule.itemName} wieder zulassen`}
-                          className="text-[#A896A3] hover:text-[#F5EFF3] cursor-pointer"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      )}
-                    </span>
-                  ))}
-                </div>
-              )}
-              {showAddExclusion && onAddExclusion && (
-                <form onSubmit={submitQuickExclusion} className="flex flex-wrap items-center gap-1.5">
-                  <input
-                    type="text"
-                    value={exclInput}
-                    onChange={(e) => setExclInput(e.target.value)}
-                    placeholder="Zutat, z. B. Brokkoli, Pilze, Tofu …"
-                    className="flex-1 min-w-[160px] h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
-                  />
-                  <select
-                    aria-label="Dauer des Ausschlusses"
-                    value={exclMode}
-                    onChange={(e) => setExclMode(e.target.value as 'snooze' | 'never')}
-                    className="h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
-                  >
-                    <option value="snooze">Nur diesen Plan ({planSnoozeDays} Tage)</option>
-                    <option value="never">Dauerhaft</option>
-                  </select>
-                  <button
-                    type="submit"
-                    className="h-8 px-3 rounded-md bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] cursor-pointer"
-                  >
-                    Merken
-                  </button>
-                </form>
-              )}
-            </div>
-          )}
 
           <div className="space-y-4">
             {displayedDays.map(({ day, origIdx }) => {
@@ -3933,17 +4048,27 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
               ).filter((s) => s.enabled);
 
               const isTodayDay = day.dateIso === todayIso;
+              const dayLock = getDayLockState(day, displayMealPlan, todayIso, {
+                unlockActivePlan,
+                unlockedPastDates,
+              });
+              const isPastLocked = dayLock.locked && dayLock.reason === 'past';
+              const isActiveLocked = dayLock.locked && dayLock.reason === 'active_confirmed';
+              const dayPlanStatus = resolveDayPlanStatus(day, displayMealPlan);
+              const isDraftDay = dayPlanStatus === 'draft';
               return (
                 <div
                   key={`${day.dateIso}-${origIdx}`}
                   id={`plan-day-${day.dateIso}`}
-                  className={`rounded-xl bg-[#1D1620] border overflow-hidden transition-colors ${
-                    highlightedDayIso === day.dateIso
-                      ? 'border-[#C94B82]'
-                      : conflicts.length > 0
-                        ? 'border-amber-500/45 bg-amber-500/[0.04]'
-                        : 'border-[#F5EFF3]/10'
-                  }`}
+                  className={`bg-[#1D1620] border overflow-hidden transition-colors ${
+                    isFocusConnected
+                      ? 'rounded-b-xl rounded-t-none border-t-0 border-[#F5EFF3]/10'
+                      : highlightedDayIso === day.dateIso
+                        ? 'rounded-xl border-[#C94B82]'
+                        : conflicts.length > 0
+                          ? 'rounded-xl border-amber-500/45 bg-amber-500/[0.04]'
+                          : 'rounded-xl border-[#F5EFF3]/10'
+                  } ${isPastLocked ? 'opacity-85' : ''}`}
                 >
                   {/* Day Header Band */}
                   <div className="bg-[#18121B] border-b border-[#F5EFF3]/[0.08] px-4 sm:px-5 py-3.5 flex flex-wrap items-start justify-between gap-3">
@@ -3955,12 +4080,29 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                         {isTodayDay && (
                           <span className="text-xs font-semibold text-[#DE6B9C]">· Heute</span>
                         )}
+                        {isPastLocked && (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#F5EFF3]/10 px-2 py-0.5 text-[11px] text-[#A896A3]">
+                            <Lock className="w-3 h-3" />
+                            Vergangen · schreibgeschützt
+                          </span>
+                        )}
+                        {isActiveLocked && (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-[#6EC494]/10 border border-[#6EC494]/30 px-2 py-0.5 text-[11px] text-[#6EC494]">
+                            <Lock className="w-3 h-3" />
+                            Aktiv · Gesperrt
+                          </span>
+                        )}
+                        {isDraftDay && (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-[#E4B45C]/12 border border-[#E4B45C]/35 px-2 py-0.5 text-[11px] text-[#E4B45C]">
+                            Entwurf · frei bearbeitbar
+                          </span>
+                        )}
                         {isMultiWeek && (
                           <span className="text-[11px] text-[#A896A3]">
                             Woche {Math.floor(origIdx / 7) + 1}
                           </span>
                         )}
-                        {onUpdateDaySchedule ? (
+                        {!dayLock.locked && onUpdateDaySchedule ? (
                           <select
                             aria-label={`Tagesrhythmus für ${day.day} ${day.dateIso}`}
                             value={effectiveModeSelect}
@@ -3992,7 +4134,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                         )}
 
                         {!isNoCookDay && (
-                          onUpdateDayServings ? (
+                          !dayLock.locked && onUpdateDayServings ? (
                             <div className="inline-flex items-center gap-1.5">
                               <div
                                 title={
@@ -4038,7 +4180,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                               )}
                             </div>
                           ) : (
-                            <span>{effectiveServings} P.</span>
+                            <span>· {effectiveServings} P.</span>
                           )
                         )}
 
@@ -4074,7 +4216,23 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                      {onCopyDayOrSlot && hasSlots && displayMealPlan.days.length > 1 && (
+                      {isPastLocked && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setUnlockedPastDates((prev) => {
+                              const next = new Set(prev);
+                              next.add(day.dateIso);
+                              return next;
+                            })
+                          }
+                          className="h-8 px-2.5 rounded-md border border-[#F5EFF3]/15 bg-[#241B28] hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Unlock className="w-3 h-3 text-[#DE6B9C]" />
+                          Bearbeiten
+                        </button>
+                      )}
+                      {!dayLock.locked && onCopyDayOrSlot && hasSlots && displayMealPlan.days.length > 1 && (
                         <button
                           type="button"
                           onClick={() =>
@@ -4094,7 +4252,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                           Kopieren
                         </button>
                       )}
-                      {onAddQuickMealToDay && !isNoCookDay && (
+                      {!dayLock.locked && onAddQuickMealToDay && !isNoCookDay && (
                         <button
                           type="button"
                           onClick={() =>
@@ -4110,7 +4268,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                           Schnelleintrag
                         </button>
                       )}
-                      {day.buyItems.length > 0 && (
+                      {!isPastLocked && day.buyItems.length > 0 && (
                         <button
                           type="button"
                           onClick={() => {
@@ -4154,17 +4312,19 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                             : `+ Tagesbedarf (${day.buyItems.length})`}
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => onReplanDay(origIdx, day.mealTitle)}
-                        className={`h-8 px-2.5 rounded-md border text-xs whitespace-nowrap shrink-0 cursor-pointer ${
-                          conflicts.length > 0
-                            ? 'bg-[#C94B82] border-[#C94B82] text-[#F5EFF3] font-semibold hover:bg-[#d65a90]'
-                            : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3]'
-                        }`}
-                      >
-                        {conflicts.length > 0 ? 'Ersetzen' : day.mealTitle ? 'Tauschen' : 'Vorschlag'}
-                      </button>
+                      {!dayLock.locked && (
+                        <button
+                          type="button"
+                          onClick={() => onReplanDay(origIdx, day.mealTitle)}
+                          className={`h-8 px-2.5 rounded-md border text-xs whitespace-nowrap shrink-0 cursor-pointer ${
+                            conflicts.length > 0
+                              ? 'bg-[#C94B82] border-[#C94B82] text-[#F5EFF3] font-semibold hover:bg-[#d65a90]'
+                              : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                          }`}
+                        >
+                          {conflicts.length > 0 ? 'Ersetzen' : day.mealTitle ? 'Tauschen' : 'Vorschlag'}
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -4234,7 +4394,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                     </p>
                   )}
 
-                  {onToggleSlotForDay && !isNoCookDay && slotConfigPool.length > 0 && (
+                  {!dayLock.locked && onToggleSlotForDay && !isNoCookDay && slotConfigPool.length > 0 && (
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-[11px] text-[#A896A3] mr-0.5">Mahlzeiten:</span>
                       {slotConfigPool.map((slotCfg) => {
@@ -4490,7 +4650,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                     {stepsOpen ? 'Ausblenden' : 'Zubereitung'}
                                   </button>
                                 )}
-                                {onReplaceSlotRecipe && (
+                                {!dayLock.locked && onReplaceSlotRecipe && (
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -4511,7 +4671,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                     Gericht wählen
                                   </button>
                                 )}
-                                {onSwapMealSlots && displayMealPlan.days.length > 1 && swapSource && (
+                                {!dayLock.locked && onSwapMealSlots && displayMealPlan.days.length > 1 && swapSource && (
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -4558,7 +4718,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
 
                             {actionsOpen && (
                               <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-[#140F17]/90 border border-[#F5EFF3]/10 p-2">
-                                {onSwapMealSlots && displayMealPlan.days.length > 1 && (
+                                {!dayLock.locked && onSwapMealSlots && displayMealPlan.days.length > 1 && (
                                   <>
                                     <button
                                       type="button"
@@ -4593,7 +4753,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                     )}
                                   </>
                                 )}
-                                {onCopyDayOrSlot && displayMealPlan.days.length > 1 && (
+                                {!dayLock.locked && onCopyDayOrSlot && displayMealPlan.days.length > 1 && (
                                   <button
                                     type="button"
                                     onClick={() =>
@@ -4649,7 +4809,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                     </button>
                                   </>
                                 )}
-                                {onUpdateSlotIngredients && (
+                                {!dayLock.locked && onUpdateSlotIngredients && (
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -4678,7 +4838,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                     Original-Rezept
                                   </a>
                                 )}
-                                {(onToggleSlotForDay || onRemoveSlotFromDay) && (
+                                {!dayLock.locked && (onToggleSlotForDay || onRemoveSlotFromDay) && (
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -4726,7 +4886,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                               </form>
                             )}
 
-                            {slotIngEditing && onUpdateSlotIngredients && (
+                            {!dayLock.locked && slotIngEditing && onUpdateSlotIngredients && (
                               <form
                                 onSubmit={(e) => {
                                   e.preventDefault();
@@ -4980,7 +5140,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                         <span className={`text-[11px] font-medium ${statusTone}`}>
                                           {statusText}
                                         </span>
-                                        {onUpdateSlotIngredients && (
+                                        {!dayLock.locked && onUpdateSlotIngredients && (
                                           <button
                                             type="button"
                                             aria-label={`${d.name} aus Unterslot entfernen`}

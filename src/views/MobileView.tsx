@@ -532,6 +532,7 @@ interface MobileViewProps {
     nextPlan: MealPlan,
     options: {
       syncToCalendar: boolean;
+      applyMode?: 'append' | 'replace';
       mealSlots: import('../lib/types').MealSlotConfig[];
       workSchedule: import('../lib/types').WorkScheduleConfig;
       defaultPlanDays: number;

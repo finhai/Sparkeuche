@@ -50,11 +50,23 @@ test('buildBudgetTestState creates today-anchored tight-budget test data with hi
   assert.ok(state.shoppingList.length >= 4);
 });
 
-test('buildBudgetTestState meal plan offers strong 7-day variety with zero duplicates', () => {
+test('buildBudgetTestState meal plan offers started confirmed 7-day plan with variety and checked items', () => {
   const state = buildBudgetTestState(TODAY);
   assert.equal(state.mealPlan.days.length, 7);
-  assert.equal(state.mealPlan.days[0].dateIso, TODAY);
-  assert.equal(state.mealPlan.days[6].dateIso, addDaysIso(TODAY, 6));
+  assert.equal(state.mealPlan.reviewStatus, 'confirmed');
+  assert.equal(state.mealPlan.days[0].dateIso, addDaysIso(TODAY, -1));
+  assert.equal(state.mealPlan.days[6].dateIso, addDaysIso(TODAY, 5));
+  assert.ok(state.mealPlan.days.every((d) => d.planStatus === 'active'));
+  assert.ok(
+    state.mealPlan.days[0].slots?.every((s) => s.consumptionStatus === 'eaten'),
+    'Yesterday slots should be marked eaten'
+  );
+  assert.ok(
+    state.shoppingList.filter((i) => i.checked && (i.note || '').startsWith('Wochenplan')).length >= 2,
+    'At least 2 plan-noted shopping items should be checked off to test lock preservation'
+  );
+  assert.equal(state.calendarDays.length, 7);
+  assert.equal(state.calendarDays[0].dateIso, addDaysIso(TODAY, -1));
 
   const audit = auditMealPlanVariety(state.mealPlan);
   assert.equal(audit.duplicateMainTitles.length, 0);
