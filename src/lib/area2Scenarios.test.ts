@@ -8,6 +8,7 @@ import {
   getShopClosedReason,
   getShopSpecialHoursNote,
   isShopClosedDay,
+  resolveGermanFederalState,
   setDateAwayOverride,
   setDateServingsOverride,
   setDateSlotAwayOverride,
@@ -1375,4 +1376,146 @@ test('Scenario 22: autoResolveExpiryConflictsOnPlan swaps cross-week to prevent 
   const resolvedDays = autoResolveExpiryConflictsOnPlan(days, inventory, today);
   const afterConflicts = findExpiryScheduleConflicts(inventory, resolvedDays, today);
   assert.equal(afterConflicts.length, 0, 'Expected cross-week FEFO swap to eliminate expiry conflict');
+});
+
+test('German Bundesland public holidays close supermarkets accurately while regular Saturdays stay open', () => {
+  // Regular Saturday is OPEN
+  assert.equal(getShopClosedReason('2026-12-19', 'BY'), null);
+  assert.equal(isShopClosedDay('2026-12-19', 'NW'), false);
+
+  // Holiday Saturday (2. Weihnachtstag) is CLOSED everywhere
+  assert.equal(getShopClosedReason('2026-12-26'), '2. Weihnachtstag');
+  assert.equal(isShopClosedDay('2026-12-26', 'HH'), true);
+
+  // Resolve full German & English names
+  assert.equal(resolveGermanFederalState('Bayern'), 'BY');
+  assert.equal(resolveGermanFederalState('Baden-Württemberg'), 'BW');
+  assert.equal(resolveGermanFederalState('Nordrhein-Westfalen'), 'NW');
+  assert.equal(resolveGermanFederalState('Thüringen'), 'TH');
+  assert.equal(resolveGermanFederalState('Bavaria'), 'BY');
+  assert.equal(resolveGermanFederalState('unknown'), '');
+
+  // Heilige Drei Könige (01-06): BW, BY, ST only
+  assert.equal(getGermanPublicHolidayName('2026-01-06', 'BY'), 'Heilige Drei Könige');
+  assert.equal(getGermanPublicHolidayName('2026-01-06', 'BW'), 'Heilige Drei Könige');
+  assert.equal(getGermanPublicHolidayName('2026-01-06', 'ST'), 'Heilige Drei Könige');
+  assert.equal(getGermanPublicHolidayName('2026-01-06', 'NW'), null);
+  assert.equal(getGermanPublicHolidayName('2026-01-06'), null);
+
+  // Internationaler Frauentag (03-08): BE, MV only
+  assert.equal(getGermanPublicHolidayName('2026-03-08', 'BE'), 'Internationaler Frauentag');
+  assert.equal(getGermanPublicHolidayName('2026-03-08', 'MV'), 'Internationaler Frauentag');
+  assert.equal(getGermanPublicHolidayName('2026-03-08', 'HE'), null);
+
+  // Fronleichnam (Easter + 60 -> 2026-06-04): BW, BY, HE, NW, RP, SL
+  assert.equal(getGermanPublicHolidayName('2026-06-04', 'NW'), 'Fronleichnam');
+  assert.equal(getGermanPublicHolidayName('2026-06-04', 'BY'), 'Fronleichnam');
+  assert.equal(getGermanPublicHolidayName('2026-06-04', 'HE'), 'Fronleichnam');
+  assert.equal(getGermanPublicHolidayName('2026-06-04', 'RP'), 'Fronleichnam');
+  assert.equal(getGermanPublicHolidayName('2026-06-04', 'SL'), 'Fronleichnam');
+  assert.equal(getGermanPublicHolidayName('2026-06-04', 'NI'), null);
+
+  // Mariä Himmelfahrt (08-15, Saturday in 2026): SL, BY
+  assert.equal(getShopClosedReason('2026-08-15', 'SL'), 'Mariä Himmelfahrt');
+  assert.equal(getShopClosedReason('2026-08-15', 'BY'), 'Mariä Himmelfahrt');
+  assert.equal(getShopClosedReason('2026-08-15', 'BE'), null);
+
+  // Weltkindertag (09-20): TH
+  assert.equal(getGermanPublicHolidayName('2026-09-20', 'TH'), 'Weltkindertag');
+  assert.equal(getGermanPublicHolidayName('2026-09-20', 'BY'), null);
+
+  // Reformationstag (10-31, Saturday in 2026): northern/eastern states
+  assert.equal(getShopClosedReason('2026-10-31', 'NI'), 'Reformationstag');
+  assert.equal(getShopClosedReason('2026-10-31', 'SN'), 'Reformationstag');
+  assert.equal(getShopClosedReason('2026-10-31', 'HH'), 'Reformationstag');
+  assert.equal(getShopClosedReason('2026-10-31', 'BY'), null);
+
+  // Allerheiligen (11-01): BW, BY, NW, RP, SL
+  assert.equal(getGermanPublicHolidayName('2026-11-01', 'BW'), 'Allerheiligen');
+  assert.equal(getGermanPublicHolidayName('2026-11-01', 'NW'), 'Allerheiligen');
+  assert.equal(getGermanPublicHolidayName('2026-11-01', 'NI'), null);
+
+  // Buß- und Bettag (Wednesday before Nov 23 -> 2026-11-18): SN only
+  assert.equal(getGermanPublicHolidayName('2026-11-18', 'SN'), 'Buß- und Bettag');
+  assert.equal(getGermanPublicHolidayName('2026-11-18', 'BY'), null);
+});
+
+test('generateGuidedMealPlan strictly picks pantry-only meals on closed holiday Saturday (2026-12-26 & NI 2026-10-31)', () => {
+  const initial = createInitialState();
+  const baseWorkSchedule = buildWorkScheduleForPreset('flexible_focus');
+  const slots = buildMealSlotsForRhythm('two_meals_flex');
+  // Remove Spitzpaprika so the chicken-broccoli-rice bowl requires buying an offer item,
+  // while adding pantry staples for multiple competing 0-buy dishes (Bratkartoffeln, Butter-Käse-Spaghetti, Erdnussbutter-Nudeln).
+  const baseTemplate = initial.inventory[0]!;
+  const extraItems: InventoryItem[] = [
+    { ...baseTemplate, id: 't-pot', name: 'Speisekartoffeln festkochend', quantity: 2, amount: '2,5 kg', category: 'Frisch & Gemüse', expiresAt: '2027-01-20', status: 'Vorrat (haltbar)' },
+    { ...baseTemplate, id: 't-oni', name: 'Zwiebeln gelb', quantity: 2, amount: '1 kg', category: 'Frisch & Gemüse', expiresAt: '2027-02-01', status: 'Vorrat (haltbar)' },
+    { ...baseTemplate, id: 't-egg', name: 'Freilandeier (Gr. M)', quantity: 2, amount: '10 Stk.', category: 'Kühlung (Milch/Fleisch/Tofu)', expiresAt: '2027-01-05', status: 'Vorrat (haltbar)' },
+    { ...baseTemplate, id: 't-but', name: 'Deutsche Markenbutter', quantity: 1, amount: '250 g', category: 'Kühlung (Milch/Fleisch/Tofu)', expiresAt: '2027-01-15', status: 'Vorrat (haltbar)' },
+    { ...baseTemplate, id: 't-gou', name: 'Gouda jung (Scheiben)', quantity: 2, amount: '400 g', category: 'Kühlung (Milch/Fleisch/Tofu)', expiresAt: '2027-01-10', status: 'Vorrat (haltbar)' },
+    { ...baseTemplate, id: 't-chi', name: 'Hähnchenbrustfilet', quantity: 1, amount: '400 g', category: 'Kühlung (Milch/Fleisch/Tofu)', expiresAt: '2026-12-28', status: 'Kritisch (1-2 Tage)' },
+    { ...baseTemplate, id: 't-bro', name: 'TK-Brokkoli', quantity: 1, amount: '750 g', category: 'Tiefkühl', expiresAt: '2027-06-01', status: 'Vorrat (haltbar)' },
+    { ...baseTemplate, id: 't-ric', name: 'Jasminreis', quantity: 1, amount: '1 kg', category: 'Trocken & Konserven', expiresAt: '2027-12-01', status: 'Vorrat (haltbar)' },
+  ];
+  const testInventory: InventoryItem[] = [
+    ...initial.inventory.filter((i) => !/paprika/i.test(i.name)),
+    ...extraItems,
+  ];
+  const baseOffer = initial.offers[0]!;
+  const testOffers: WeeklyOffer[] = [
+    ...initial.offers,
+    {
+      ...baseOffer,
+      id: 'off-paprika-sat',
+      store: 'Aldi Süd',
+      product: 'Wonnemeyer Kirschpaprika',
+      price: 1.39,
+      unit: 'Packung',
+      validUntil: '2026-12-31',
+    },
+  ];
+
+  for (const tc of [
+    { startDateIso: '2026-12-26', federalState: 'BY' as const, label: '2. Weihnachtstag' },
+    { startDateIso: '2026-10-31', federalState: 'NI' as const, label: 'Reformationstag (NI)' },
+  ]) {
+    const workSchedule = setDateServingsOverride(baseWorkSchedule, tc.startDateIso, 4);
+    const plan = generateGuidedMealPlan({
+      startDateIso: tc.startDateIso,
+      planDaysCount: 7,
+      planBudgetEur: 10,
+      scenario: 'batch_focus',
+      workSchedule,
+      slotConfigs: slots,
+      calendarDays: [],
+      inventory: testInventory,
+      offers: testOffers,
+      preferences: {
+        ...initial.preferences,
+        federalState: tc.federalState,
+        strictBudgetEnforcement: true,
+      },
+      excludedRules: [],
+      cookedComponents: [],
+      todayIso: tc.startDateIso,
+    });
+
+    const closedSat = plan.days.find((d) => d.dateIso === tc.startDateIso);
+    assert.ok(closedSat, `Expected ${tc.startDateIso} in generated plan`);
+    for (const slot of closedSat.slots ?? []) {
+      const unbuyable = (slot.ingredientDetails ?? []).filter(
+        (d) => d.necessary && (d.status === 'fehlt' || d.alreadyInWeekShopping)
+      );
+      assert.equal(
+        unbuyable.length,
+        0,
+        `Closed holiday ${tc.label} (${tc.startDateIso}) slot "${slot.title}" should be 100% pantry-only, but misses: ${unbuyable.map((u) => u.name).join(', ')}`
+      );
+    }
+    const firstTrip = plan.shoppingTrips?.[0]?.dateIso;
+    assert.ok(
+      !firstTrip || firstTrip > tc.startDateIso,
+      `First shopping trip should not fall on closed ${tc.label} (${tc.startDateIso}), got ${firstTrip}`
+    );
+  }
 });

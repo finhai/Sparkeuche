@@ -25,7 +25,6 @@ import {
 } from 'lucide-react';
 import { CustomRecipeModal } from '../components/CustomRecipeModal';
 import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
-import { PreferenceSuggestionCard } from '../components/PreferenceSuggestionCard';
 import { RecipeShoppingOptimizer } from '../components/RecipeShoppingOptimizer';
 import {
   convertRecipeStepUnits,
@@ -204,8 +203,8 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
   onAddExclusion,
   onRemoveExclusion,
   onLikeDish,
-  preferenceSuggestions = [],
-  onRespondSuggestion,
+  preferenceSuggestions: _preferenceSuggestions = [],
+  onRespondSuggestion: _onRespondSuggestion,
   initialSubTab = null,
   unitSystem: unitSystemProp,
   onChangeUnitSystem,
@@ -572,14 +571,6 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
         <p role="status" className="text-xs text-[#6EC494]">
           {statusMsg}
         </p>
-      )}
-
-      {onRespondSuggestion && preferenceSuggestions.length > 0 && (
-        <div className="space-y-2">
-          {preferenceSuggestions.slice(0, 2).map((sug) => (
-            <PreferenceSuggestionCard key={sug.id} suggestion={sug} onRespond={onRespondSuggestion} compact />
-          ))}
-        </div>
       )}
 
       {(activeExclusions.length > 0 || hiddenByExclusions > 0) && (

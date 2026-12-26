@@ -85,6 +85,25 @@ export type OfferCategory =
   | 'Technik, Freizeit & Sonstiges';
 
 export type AldiRegion = 'Aldi Süd' | 'Aldi Nord';
+
+export type GermanFederalState =
+  | ''
+  | 'BW'
+  | 'BY'
+  | 'BE'
+  | 'BB'
+  | 'HB'
+  | 'HH'
+  | 'HE'
+  | 'MV'
+  | 'NI'
+  | 'NW'
+  | 'RP'
+  | 'SL'
+  | 'SN'
+  | 'ST'
+  | 'SH'
+  | 'TH';
 export type SpiceLevel = 'mild' | 'mittel' | 'scharf' | 'sehr scharf';
 export type SkillLevel = 'einsteiger' | 'alltag' | 'fortgeschritten' | 'experimentell';
 export type DisplayDensity = 'minimal' | 'standard' | 'detailed';
@@ -1231,6 +1250,7 @@ export interface UserPreferences {
   nearbyAreas: string;
   radiusKm: number;
   aldiRegion: AldiRegion;
+  federalState?: GermanFederalState;
   reweMarketId: string;
   selectedStores: string[];
   includeSnacksInOffers: boolean;

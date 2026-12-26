@@ -33,7 +33,6 @@ import {
 } from 'lucide-react';
 import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
 import { MealSlotIconBadge } from '../components/MealSlotIcon';
-import { PreferenceSuggestionCard } from '../components/PreferenceSuggestionCard';
 import { ProductGlyph } from '../components/ProductGlyph';
 import { SortControl, type SortOption } from '../components/SortControl';
 import { SubTabBar } from '../components/SubTabBar';
@@ -426,8 +425,8 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   onAddExclusion,
   onRemoveExclusion,
   onExcludeAndReplanDay,
-  preferenceSuggestions = [],
-  onRespondSuggestion,
+  preferenceSuggestions: _preferenceSuggestions = [],
+  onRespondSuggestion: _onRespondSuggestion,
   externalNavSignal,
   onActiveSubTabChange,
   onNotify,
@@ -1433,14 +1432,6 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
       {/* Transient planner notices now surface through the single always-visible floating toast in App.tsx. */}
       {void replanNotice}
       {void onDismissReplanNotice}
-
-      {onRespondSuggestion && preferenceSuggestions.length > 0 && (
-        <div className="space-y-2">
-          {preferenceSuggestions.slice(0, 2).map((sug) => (
-            <PreferenceSuggestionCard key={sug.id} suggestion={sug} onRespond={onRespondSuggestion} compact />
-          ))}
-        </div>
-      )}
 
       <div className="space-y-2">
         <SubTabBar<PlannerSubTab>
@@ -4523,6 +4514,171 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                       </div>
                     </div>
                   )}
+                  {onAddQuickMealToDay && !cal?.skipStorageConsumption && openQuickAddDay === day.dateIso && (
+                    <div className="rounded-lg bg-[#151018] border border-[#C94B82]/45 p-3 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-[#F5EFF3]">
+                          Mahlzeit hinzufügen
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setOpenQuickAddDay(null)}
+                          className="text-[11px] text-[#A896A3] hover:text-[#F5EFF3] cursor-pointer"
+                        >
+                          Abbrechen
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span className="text-[#A896A3] mr-0.5">1-Klick:</span>
+                        {QUICK_SNACK_PRESETS.map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => {
+                              onAddQuickMealToDay(origIdx, {
+                                preset,
+                                slotId:
+                                  activeMealSlots.find((s) => s.slotType === preset.slotType)?.id ||
+                                  targetQuickSlotId,
+                              });
+                              setOpenQuickAddDay(null);
+                            }}
+                            className="h-7 px-2.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                          >
+                            + {preset.title}
+                          </button>
+                        ))}
+                      </div>
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const txt = (quickDraftByDay[day.dateIso] || '').trim();
+                          if (!txt) return;
+                          const curIngs = quickIngsByDay[day.dateIso] ?? [];
+                          const finalIngs = quickIngNameDraft.trim()
+                            ? [
+                                ...curIngs,
+                                {
+                                  name: quickIngNameDraft.trim(),
+                                  ...(quickIngAmtDraft.trim() ? { amount: quickIngAmtDraft.trim() } : {}),
+                                },
+                              ]
+                            : curIngs;
+                          onAddQuickMealToDay(origIdx, {
+                            customTitle: txt,
+                            slotId: targetQuickSlotId,
+                            customIngredients: finalIngs.length > 0 ? finalIngs : undefined,
+                          });
+                          setQuickDraftByDay((prev) => ({ ...prev, [day.dateIso]: '' }));
+                          setQuickIngsByDay((prev) => ({ ...prev, [day.dateIso]: [] }));
+                          setQuickIngNameDraft('');
+                          setQuickIngAmtDraft('');
+                          setOpenQuickAddDay(null);
+                        }}
+                        className="rounded-lg bg-[#161119] border border-[#F5EFF3]/10 p-2.5 space-y-2"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <select
+                            aria-label="Essenszeit für Schnelleintrag"
+                            value={targetQuickSlotId}
+                            onChange={(e) =>
+                              setQuickSlotByDay((prev) => ({ ...prev, [day.dateIso]: e.target.value }))
+                            }
+                            className="h-8 rounded-md bg-[#18121B] border border-[#F5EFF3]/12 px-2 text-xs text-[#CFC1CB]"
+                          >
+                            {activeMealSlots.map((sl) => (
+                              <option key={sl.id} value={sl.id}>
+                                {sl.label} ({sl.time})
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            type="text"
+                            value={quickDraftByDay[day.dateIso] || ''}
+                            onChange={(e) =>
+                              setQuickDraftByDay((prev) => ({ ...prev, [day.dateIso]: e.target.value }))
+                            }
+                            placeholder="Eigenes Gericht, z. B. Spinatlasagne oder Toast mit Nutella …"
+                            className="flex-1 min-w-[200px] h-8 rounded-md bg-[#18121B] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
+                          />
+                          <button
+                            type="submit"
+                            className="h-8 px-3 rounded-md bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] cursor-pointer"
+                          >
+                            + Eintragen
+                          </button>
+                        </div>
+                        <div className="space-y-1.5 border-t border-[#F5EFF3]/[0.08] pt-2">
+                          <p className="text-[11px] text-[#A896A3]">
+                            Zutaten-Unterslot (optional — landet automatisch im Einkaufsbedarf):
+                          </p>
+                          {(quickIngsByDay[day.dateIso] ?? []).length > 0 && (
+                            <div className="flex flex-wrap gap-1">
+                              {(quickIngsByDay[day.dateIso] ?? []).map((qi, qIdx) => (
+                                <span
+                                  key={`dqi-${qIdx}`}
+                                  className="inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2 py-0.5 text-[11px] text-[#F5EFF3]"
+                                >
+                                  {qi.name}
+                                  {qi.amount ? ` (${qi.amount})` : ''}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setQuickIngsByDay((prev) => ({
+                                        ...prev,
+                                        [day.dateIso]: (prev[day.dateIso] ?? []).filter((_, idx) => idx !== qIdx),
+                                      }))
+                                    }
+                                    className="text-[#A896A3] hover:text-[#E66A6A] cursor-pointer"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={quickIngNameDraft}
+                              onChange={(e) => setQuickIngNameDraft(e.target.value)}
+                              placeholder="Zutat, z. B. Spinat"
+                              className="flex-1 min-w-[140px] h-8 rounded-md bg-[#18121B] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+                            />
+                            <input
+                              type="text"
+                              value={quickIngAmtDraft}
+                              onChange={(e) => setQuickIngAmtDraft(e.target.value)}
+                              placeholder="Menge (z. B. 400 g)"
+                              className="w-32 h-8 rounded-md bg-[#18121B] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const cleanName = quickIngNameDraft.trim();
+                                if (!cleanName) return;
+                                setQuickIngsByDay((prev) => ({
+                                  ...prev,
+                                  [day.dateIso]: [
+                                    ...(prev[day.dateIso] ?? []),
+                                    {
+                                      name: cleanName,
+                                      ...(quickIngAmtDraft.trim() ? { amount: quickIngAmtDraft.trim() } : {}),
+                                    },
+                                  ],
+                                }));
+                                setQuickIngNameDraft('');
+                                setQuickIngAmtDraft('');
+                              }}
+                              className="h-8 px-2.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/15 text-xs text-[#DE6B9C] font-medium cursor-pointer"
+                            >
+                              + Zutat
+                            </button>
+                          </div>
+                        </div>
+                      </form>
+                    </div>
+                  )}
                   <SelectedDayImpactBar
                     daySummary={planImpactReport.byDay[day.dateIso]}
                     onOpenFullReport={() => {
@@ -4534,7 +4690,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                   />
 
                   {(() => {
-                    const closedReason = getShopClosedReason(day.dateIso);
+                    const closedReason = getShopClosedReason(day.dateIso, preferences?.federalState);
                     const firstTripDate = displayMealPlan.shoppingTrips?.[0]?.dateIso;
                     const isBeforeFirstTrip = Boolean(firstTripDate && day.dateIso < firstTripDate);
                     if (!closedReason && !isBeforeFirstTrip) return null;
@@ -5464,161 +5620,6 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                       {vis.showBuyItems &&
                         day.buyItems.length > 0 &&
                         renderIngredientTokens(day.buyItems, 'text-[#CFC1CB]', 'Einkauf')}
-                    </div>
-                  )}
-
-                  {/* Quick-Add drawer (expanded only for the clicked day) */}
-                  {onAddQuickMealToDay && !cal?.skipStorageConsumption && openQuickAddDay === day.dateIso && (
-                    <div className="pt-2.5 border-t border-[#F5EFF3]/[0.08] space-y-2">
-                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                        <span className="text-[#A896A3] mr-0.5">1-Klick:</span>
-                        {QUICK_SNACK_PRESETS.map((preset) => (
-                          <button
-                            key={preset.id}
-                            type="button"
-                            onClick={() => {
-                              onAddQuickMealToDay(origIdx, {
-                                preset,
-                                slotId:
-                                  activeMealSlots.find((s) => s.slotType === preset.slotType)?.id ||
-                                  targetQuickSlotId,
-                              });
-                              setOpenQuickAddDay(null);
-                            }}
-                            className="h-7 px-2.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
-                          >
-                            + {preset.title}
-                          </button>
-                        ))}
-                      </div>
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          const txt = (quickDraftByDay[day.dateIso] || '').trim();
-                          if (!txt) return;
-                          const curIngs = quickIngsByDay[day.dateIso] ?? [];
-                          const finalIngs = quickIngNameDraft.trim()
-                            ? [
-                                ...curIngs,
-                                {
-                                  name: quickIngNameDraft.trim(),
-                                  ...(quickIngAmtDraft.trim() ? { amount: quickIngAmtDraft.trim() } : {}),
-                                },
-                              ]
-                            : curIngs;
-                          onAddQuickMealToDay(origIdx, {
-                            customTitle: txt,
-                            slotId: targetQuickSlotId,
-                            customIngredients: finalIngs.length > 0 ? finalIngs : undefined,
-                          });
-                          setQuickDraftByDay((prev) => ({ ...prev, [day.dateIso]: '' }));
-                          setQuickIngsByDay((prev) => ({ ...prev, [day.dateIso]: [] }));
-                          setQuickIngNameDraft('');
-                          setQuickIngAmtDraft('');
-                          setOpenQuickAddDay(null);
-                        }}
-                        className="rounded-lg bg-[#161119] border border-[#F5EFF3]/10 p-2.5 space-y-2"
-                      >
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <select
-                            aria-label="Essenszeit für Schnelleintrag"
-                            value={targetQuickSlotId}
-                            onChange={(e) =>
-                              setQuickSlotByDay((prev) => ({ ...prev, [day.dateIso]: e.target.value }))
-                            }
-                            className="h-8 rounded-md bg-[#18121B] border border-[#F5EFF3]/12 px-2 text-xs text-[#CFC1CB]"
-                          >
-                            {activeMealSlots.map((sl) => (
-                              <option key={sl.id} value={sl.id}>
-                                {sl.label} ({sl.time})
-                              </option>
-                            ))}
-                          </select>
-                          <input
-                            type="text"
-                            value={quickDraftByDay[day.dateIso] || ''}
-                            onChange={(e) =>
-                              setQuickDraftByDay((prev) => ({ ...prev, [day.dateIso]: e.target.value }))
-                            }
-                            placeholder="Eigenes Gericht, z. B. Spinatlasagne oder Toast mit Nutella …"
-                            className="flex-1 min-w-[200px] h-8 rounded-md bg-[#18121B] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
-                          />
-                          <button
-                            type="submit"
-                            className="h-8 px-3 rounded-md bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] cursor-pointer"
-                          >
-                            + Eintragen
-                          </button>
-                        </div>
-                        <div className="space-y-1.5 border-t border-[#F5EFF3]/[0.08] pt-2">
-                          <p className="text-[11px] text-[#A896A3]">
-                            Zutaten-Unterslot (optional — landet automatisch im Einkaufsbedarf):
-                          </p>
-                          {(quickIngsByDay[day.dateIso] ?? []).length > 0 && (
-                            <div className="flex flex-wrap gap-1">
-                              {(quickIngsByDay[day.dateIso] ?? []).map((qi, qIdx) => (
-                                <span
-                                  key={`dqi-${qIdx}`}
-                                  className="inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2 py-0.5 text-[11px] text-[#F5EFF3]"
-                                >
-                                  {qi.name}
-                                  {qi.amount ? ` (${qi.amount})` : ''}
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setQuickIngsByDay((prev) => ({
-                                        ...prev,
-                                        [day.dateIso]: (prev[day.dateIso] ?? []).filter((_, idx) => idx !== qIdx),
-                                      }))
-                                    }
-                                    className="text-[#A896A3] hover:text-[#E66A6A] cursor-pointer"
-                                  >
-                                    <X className="w-3 h-3" />
-                                  </button>
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <input
-                              type="text"
-                              value={quickIngNameDraft}
-                              onChange={(e) => setQuickIngNameDraft(e.target.value)}
-                              placeholder="Zutat, z. B. Spinat"
-                              className="flex-1 min-w-[140px] h-8 rounded-md bg-[#18121B] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
-                            />
-                            <input
-                              type="text"
-                              value={quickIngAmtDraft}
-                              onChange={(e) => setQuickIngAmtDraft(e.target.value)}
-                              placeholder="Menge (z. B. 400 g)"
-                              className="w-32 h-8 rounded-md bg-[#18121B] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const cleanName = quickIngNameDraft.trim();
-                                if (!cleanName) return;
-                                setQuickIngsByDay((prev) => ({
-                                  ...prev,
-                                  [day.dateIso]: [
-                                    ...(prev[day.dateIso] ?? []),
-                                    {
-                                      name: cleanName,
-                                      ...(quickIngAmtDraft.trim() ? { amount: quickIngAmtDraft.trim() } : {}),
-                                    },
-                                  ],
-                                }));
-                                setQuickIngNameDraft('');
-                                setQuickIngAmtDraft('');
-                              }}
-                              className="h-8 px-2.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/15 text-xs text-[#DE6B9C] font-medium cursor-pointer"
-                            >
-                              + Zutat
-                            </button>
-                          </div>
-                        </div>
-                      </form>
                     </div>
                   )}
 

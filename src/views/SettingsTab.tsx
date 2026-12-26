@@ -108,7 +108,9 @@ import {
   DEFAULT_CONTAINERS,
   DEFAULT_STOCK_UP_STRATEGY,
   DEFAULT_STORAGE_PROFILE,
+  GERMAN_FEDERAL_STATES,
   STORAGE_TIER_LABELS,
+  resolveGermanFederalState,
 } from '../lib/plannerLogic';
 import { clearLazyPhotoCache } from '../lib/productPhotoFinder';
 import { getStorePlaceMeta } from '../lib/smartPlanner';
@@ -116,6 +118,7 @@ import { addDaysIso } from '../lib/tasteLearning';
 import type {
   AldiRegion,
   ApplianceProfile,
+  GermanFederalState,
   AppState,
   CookingRhythm,
   DishwashingTolerance,
@@ -889,11 +892,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
       const res = await api.lookupLocation(plz);
       const nextCity = res.city || preferences.city;
       const nextStores = swapAldiInStores(preferences.selectedStores, res.aldiRegion);
+      const detectedState = resolveGermanFederalState(res.state);
       setReweMarkets(res.reweMarkets || []);
       onUpdatePreferences({
         postalCode: res.postalCode,
         city: nextCity,
         aldiRegion: res.aldiRegion,
+        ...(detectedState ? { federalState: detectedState } : {}),
         selectedStores: nextStores,
         locationHint: formatLocationHint(res.postalCode, nextCity, preferences.nearbyAreas, res.aldiRegion),
       });
@@ -2258,7 +2263,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
               {plzBusy ? 'Prüfe …' : 'PLZ prüfen'}
             </button>
           </div>
-          <div className="sm:col-span-4">
+          <div className="sm:col-span-3">
             <label htmlFor="loc-city" className="block text-xs text-[#CFC1CB] mb-1">
               Ort
             </label>
@@ -2271,16 +2276,38 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
               className="w-full h-10 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-3 text-sm text-[#F5EFF3]"
             />
           </div>
-          <div className="sm:col-span-4">
+          <div className="sm:col-span-3">
+            <label htmlFor="loc-state" className="block text-xs text-[#CFC1CB] mb-1">
+              Bundesland (Feiertage)
+            </label>
+            <select
+              id="loc-state"
+              value={preferences.federalState ?? ''}
+              onChange={(e) =>
+                onUpdatePreferences({
+                  federalState: e.target.value as GermanFederalState,
+                })
+              }
+              className="w-full h-10 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-sm text-[#F5EFF3]"
+            >
+              <option value="">Nur bundesweit</option>
+              {GERMAN_FEDERAL_STATES.map((st) => (
+                <option key={st.code} value={st.code}>
+                  {st.label} ({st.code})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="sm:col-span-2">
             <label htmlFor="loc-nearby" className="block text-xs text-[#CFC1CB] mb-1">
-              Nachbarorte (optional)
+              Nachbarorte (opt.)
             </label>
             <input
               id="loc-nearby"
               type="text"
               value={preferences.nearbyAreas}
               onChange={(e) => onUpdatePreferences({ nearbyAreas: e.target.value })}
-              placeholder="z. B. Brunnthal, Ottobrunn"
+              placeholder="z. B. Brunnthal"
               className="w-full h-10 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-3 text-sm text-[#F5EFF3]"
             />
           </div>

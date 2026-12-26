@@ -8,6 +8,7 @@ import type {
   CookedComponent,
   CookingRhythm,
   DayScheduleType,
+  GermanFederalState,
   InventoryItem,
   LlmPowerProfile,
   MealPlan,
@@ -711,21 +712,110 @@ function computeEasterSundayIso(year: number): string {
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
+export const GERMAN_FEDERAL_STATES: ReadonlyArray<{ code: Exclude<GermanFederalState, ''>; label: string }> = [
+  { code: 'BW', label: 'Baden-Württemberg' },
+  { code: 'BY', label: 'Bayern' },
+  { code: 'BE', label: 'Berlin' },
+  { code: 'BB', label: 'Brandenburg' },
+  { code: 'HB', label: 'Bremen' },
+  { code: 'HH', label: 'Hamburg' },
+  { code: 'HE', label: 'Hessen' },
+  { code: 'MV', label: 'Mecklenburg-Vorpommern' },
+  { code: 'NI', label: 'Niedersachsen' },
+  { code: 'NW', label: 'Nordrhein-Westfalen' },
+  { code: 'RP', label: 'Rheinland-Pfalz' },
+  { code: 'SL', label: 'Saarland' },
+  { code: 'SN', label: 'Sachsen' },
+  { code: 'ST', label: 'Sachsen-Anhalt' },
+  { code: 'SH', label: 'Schleswig-Holstein' },
+  { code: 'TH', label: 'Thüringen' },
+];
+
+export function resolveGermanFederalState(raw?: string | null): GermanFederalState {
+  if (!raw) return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const upper = trimmed.toUpperCase();
+  const byCode = GERMAN_FEDERAL_STATES.find((s) => s.code === upper);
+  if (byCode) return byCode.code;
+  const norm = trimmed
+    .toLowerCase()
+    .replace(/ä/g, 'ae')
+    .replace(/ö/g, 'oe')
+    .replace(/ü/g, 'ue')
+    .replace(/ß/g, 'ss')
+    .replace(/[^a-z]+/g, ' ')
+    .trim();
+  if (norm === 'bavaria' || norm === 'bayern') return 'BY';
+  if (norm === 'baden wurttemberg' || norm === 'baden wuerttemberg') return 'BW';
+  if (norm === 'berlin') return 'BE';
+  if (norm === 'brandenburg') return 'BB';
+  if (norm === 'bremen') return 'HB';
+  if (norm === 'hamburg') return 'HH';
+  if (norm === 'hessen' || norm === 'hesse') return 'HE';
+  if (norm === 'mecklenburg vorpommern') return 'MV';
+  if (norm === 'niedersachsen' || norm === 'lower saxony') return 'NI';
+  if (norm === 'nordrhein westfalen' || norm === 'nrw' || norm === 'north rhine westphalia') return 'NW';
+  if (norm === 'rheinland pfalz' || norm === 'rhineland palatinate') return 'RP';
+  if (norm === 'saarland') return 'SL';
+  if (norm === 'sachsen' || norm === 'saxony') return 'SN';
+  if (norm === 'sachsen anhalt' || norm === 'saxony anhalt') return 'ST';
+  if (norm === 'schleswig holstein') return 'SH';
+  if (norm === 'thuringen' || norm === 'thueringen' || norm === 'thuringia') return 'TH';
+  return '';
+}
+
+function computeBussUndBettagIso(year: number): string {
+  const nov23Dow = new Date(Date.UTC(year, 10, 23)).getUTCDay();
+  const daysBefore = ((nov23Dow + 4) % 7) || 7;
+  const day = 23 - daysBefore;
+  return `${year}-11-${String(day).padStart(2, '0')}`;
+}
+
 /**
- * Returns the name of a nationwide German public holiday where supermarkets are closed,
- * or null on regular shopping days.
+ * Returns the name of a nationwide or (when federalState is given) Bundesland-specific
+ * German public holiday where supermarkets are closed, or null on regular shopping days.
  */
-export function getGermanPublicHolidayName(dateIso: string): string | null {
+export function getGermanPublicHolidayName(
+  dateIso: string,
+  federalState?: GermanFederalState | string | null
+): string | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) return null;
   const year = Number(dateIso.slice(0, 4));
   const mmdd = dateIso.slice(5, 10);
+  const state = resolveGermanFederalState(federalState);
+
   switch (mmdd) {
     case '01-01':
       return 'Neujahr';
+    case '01-06':
+      return state === 'BW' || state === 'BY' || state === 'ST' ? 'Heilige Drei Könige' : null;
+    case '03-08':
+      return state === 'BE' || state === 'MV' ? 'Internationaler Frauentag' : null;
     case '05-01':
       return 'Tag der Arbeit';
+    case '08-15':
+      return state === 'SL' || state === 'BY' ? 'Mariä Himmelfahrt' : null;
+    case '09-20':
+      return state === 'TH' ? 'Weltkindertag' : null;
     case '10-03':
       return 'Tag der Deutschen Einheit';
+    case '10-31':
+      return state === 'BB' ||
+        state === 'HB' ||
+        state === 'HH' ||
+        state === 'MV' ||
+        state === 'NI' ||
+        state === 'SN' ||
+        state === 'ST' ||
+        state === 'SH' ||
+        state === 'TH'
+        ? 'Reformationstag'
+        : null;
+    case '11-01':
+      return state === 'BW' || state === 'BY' || state === 'NW' || state === 'RP' || state === 'SL'
+        ? 'Allerheiligen'
+        : null;
     case '12-25':
       return '1. Weihnachtstag';
     case '12-26':
@@ -733,6 +823,7 @@ export function getGermanPublicHolidayName(dateIso: string): string | null {
     default:
       break;
   }
+
   const easterIso = computeEasterSundayIso(year);
   if (dateIso === addDaysIso(easterIso, -2)) return 'Karfreitag';
   if (dateIso === easterIso) return 'Ostersonntag';
@@ -740,23 +831,38 @@ export function getGermanPublicHolidayName(dateIso: string): string | null {
   if (dateIso === addDaysIso(easterIso, 39)) return 'Christi Himmelfahrt';
   if (dateIso === addDaysIso(easterIso, 49)) return 'Pfingstsonntag';
   if (dateIso === addDaysIso(easterIso, 50)) return 'Pfingstmontag';
+  if (
+    dateIso === addDaysIso(easterIso, 60) &&
+    (state === 'BW' || state === 'BY' || state === 'HE' || state === 'NW' || state === 'RP' || state === 'SL')
+  ) {
+    return 'Fronleichnam';
+  }
+  if (state === 'SN' && dateIso === computeBussUndBettagIso(year)) {
+    return 'Buß- und Bettag';
+  }
   return null;
 }
 
 /**
- * Returns 'Sonntag' or the nationwide German public holiday name when supermarkets
- * are normally closed, or null when regular supermarkets are open.
+ * Returns 'Sonntag' or the German public holiday name (including optional Bundesland-specific
+ * holidays) when supermarkets are normally closed, or null when regular supermarkets are open.
  */
-export function getShopClosedReason(dateIso: string): string | null {
+export function getShopClosedReason(
+  dateIso: string,
+  federalState?: GermanFederalState | string | null
+): string | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) return null;
-  const holiday = getGermanPublicHolidayName(dateIso);
+  const holiday = getGermanPublicHolidayName(dateIso, federalState);
   if (holiday) return holiday;
   if (getIsoWeekdayKey(dateIso) === '7') return 'Sonntag';
   return null;
 }
 
-export function isShopClosedDay(dateIso: string): boolean {
-  return getShopClosedReason(dateIso) !== null;
+export function isShopClosedDay(
+  dateIso: string,
+  federalState?: GermanFederalState | string | null
+): boolean {
+  return getShopClosedReason(dateIso, federalState) !== null;
 }
 
 export function getShopSpecialHoursNote(dateIso: string): string | null {

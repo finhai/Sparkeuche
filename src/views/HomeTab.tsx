@@ -18,7 +18,6 @@ import {
   X,
 } from 'lucide-react';
 import { MealSlotIconBadge } from '../components/MealSlotIcon';
-import { PreferenceSuggestionCard } from '../components/PreferenceSuggestionCard';
 import { ProductGlyph } from '../components/ProductGlyph';
 import { computeMonthlyAnalytics, computeQuarterlyAnalytics, getQuarterFromMonth } from '../lib/analytics';
 import {
@@ -160,8 +159,8 @@ export const HomeTab: React.FC<HomeTabProps> = memo(({
   onAddOfferToShopping,
   onPlanRecipe,
   onTogglePrivacyMask,
-  preferenceSuggestions = [],
-  onRespondSuggestion,
+  preferenceSuggestions: _preferenceSuggestions = [],
+  onRespondSuggestion: _onRespondSuggestion,
 }) => {
   const [copiedLink, setCopiedLink] = useState(false);
   const [addedKeys, setAddedKeys] = useState<Record<string, boolean>>({});
@@ -654,14 +653,6 @@ export const HomeTab: React.FC<HomeTabProps> = memo(({
           </section>
         );
       })()}
-
-      {onRespondSuggestion && preferenceSuggestions.length > 0 && (
-        <PreferenceSuggestionCard
-          suggestion={preferenceSuggestions[0]}
-          onRespond={onRespondSuggestion}
-          compact
-        />
-      )}
 
       {/* Unified Primary KPI + Savings Ledger Strip */}
       <section
