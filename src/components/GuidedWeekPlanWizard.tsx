@@ -1504,22 +1504,63 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                 {/* Quick "+ Ausnahme" drawer */}
                 {showAddExceptionForm && (
                   <div className="rounded-lg bg-[#140F17] border border-[#C94B82]/35 p-2.5 space-y-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <label htmlFor="wizard-exception-date" className="text-[11px] font-medium text-[#CFC1CB]">
+                    <div className="space-y-1.5">
+                      <span className="text-[11px] font-medium text-[#CFC1CB] block">
                         Datum wählen:
-                      </label>
-                      <select
-                        id="wizard-exception-date"
-                        value={activeExceptionDate}
-                        onChange={(e) => setExceptionDateDraft(e.target.value)}
-                        className="h-7 rounded-md bg-[#241B28] border border-[#F5EFF3]/15 px-2 text-[11px] text-[#F5EFF3]"
-                      >
-                        {planDateDescriptors.map((d) => (
-                          <option key={d.dateIso} value={d.dateIso}>
-                            {d.weekdayShort} {d.dateShort}
-                          </option>
-                        ))}
-                      </select>
+                      </span>
+                      {planDateDescriptors.length <= 14 ? (
+                        <div className="flex flex-wrap gap-1" role="group" aria-label="Ausnahmedatum wählen">
+                          {planDateDescriptors.map((d) => {
+                            const isSelected = d.dateIso === activeExceptionDate;
+                            const hasOverride = Boolean(
+                              workSchedule.dateScheduleTypes?.[d.dateIso] ||
+                                workSchedule.dateDisabledSlots?.[d.dateIso] ||
+                                workSchedule.dateAwayModes?.[d.dateIso] ||
+                                workSchedule.dateServings?.[d.dateIso]
+                            );
+                            return (
+                              <button
+                                key={d.dateIso}
+                                type="button"
+                                aria-pressed={isSelected}
+                                onClick={() => setExceptionDateDraft(d.dateIso)}
+                                className={`min-h-[30px] px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                                  isSelected
+                                    ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                                    : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                                }`}
+                              >
+                                <span>
+                                  {d.weekdayShort} {d.dateShort}
+                                </span>
+                                {hasOverride && (
+                                  <span
+                                    className="w-1.5 h-1.5 rounded-full bg-amber-300"
+                                    aria-label="Hat bereits eine Ausnahme"
+                                  />
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <select
+                          id="wizard-exception-date"
+                          value={activeExceptionDate}
+                          onChange={(e) => setExceptionDateDraft(e.target.value)}
+                          className="h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/15 px-2 text-[11px] text-[#F5EFF3] [color-scheme:dark]"
+                        >
+                          {planDateDescriptors.map((d) => (
+                            <option
+                              key={d.dateIso}
+                              value={d.dateIso}
+                              className="bg-[#241B28] text-[#F5EFF3]"
+                            >
+                              {d.weekdayShort} {d.dateShort}
+                            </option>
+                          ))}
+                        </select>
+                      )}
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       <button

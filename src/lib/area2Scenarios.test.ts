@@ -6,7 +6,12 @@ import {
   setDateAwayOverride,
   setDateServingsOverride,
 } from './plannerLogic';
-import { generateGuidedMealPlan } from './smartPlanner';
+import {
+  autoResolveExpiryConflictsOnPlan,
+  findExpiryScheduleConflicts,
+  generateGuidedMealPlan,
+  partitionUnscheduledUrgentPantryItems,
+} from './smartPlanner';
 import { formatGroupedStoreSummary, groupOffersAcrossMarkets } from './offerGrouping';
 import {
   classifyShoppingAisle,
@@ -17,7 +22,7 @@ import {
 import { convertRecipeStepUnits, formatIngredientForUnitSystem } from './cookingUnits';
 import { analyzeRecipeShoppingPlan } from './recipeShoppingOptimizer';
 import { createInitialState, RECIPE_CATALOG, REFERENCE_TODAY_ISO } from './seedData';
-import type { InventoryItem, RecipeCard, WeeklyOffer } from './types';
+import type { InventoryItem, MealPlanDay, RecipeCard, WeeklyOffer } from './types';
 
 const START_MONDAY = '2026-12-28'; // Monday for predictable weekday checks
 
@@ -415,3 +420,248 @@ test('Scenario 10: Shopping optimizer sums numeric amounts, deducts partial pant
   assert.ok(schmandLine);
   assert.equal(schmandLine.packSizeHint, 'ca. 1× 200 g Becher');
 });
+
+test('Scenario 11: findExpiryScheduleConflicts detects meal planned after openUnits expiry and suggests earlier compatible slot', () => {
+  const inventory: InventoryItem[] = [
+    {
+      id: 'inv-cucumber',
+      name: 'Salatgurke',
+      quantity: 1,
+      amount: '1 Stk.',
+      category: 'Frisch & Gemüse',
+      storageLocation: 'Kühlschrank',
+      shelfLifeDays: 5,
+      expiresAt: '2026-12-31',
+      status: 'Bald (diese Woche)',
+      iconKey: 'cucumber',
+      photoVerified: false,
+      addedAt: '2026-12-24',
+      stock: {
+        sealedCount: 0,
+        openUnits: [
+          {
+            id: 'open-1',
+            openedAt: '2026-12-25',
+            expiresAt: '2026-12-28',
+            fillPercent: 50,
+          },
+        ],
+      },
+    },
+  ];
+
+  const days: MealPlanDay[] = [
+    {
+      dateIso: '2026-12-27',
+      day: 'So',
+      mealTitle: 'Linsen-Curry',
+      prepTime: '20 Min.',
+      servings: 1,
+      estimatedCostEur: 2,
+      storeHint: '',
+      usedFromPantry: ['Rote Linsen'],
+      buyItems: [],
+      slots: [
+        {
+          id: 'd0-dinner',
+          slotId: 'dinner',
+          slotType: 'dinner',
+          label: 'Abendessen',
+          time: '19:00',
+          iconKey: 'moon',
+          title: 'Linsen-Curry',
+          prepTime: '20 Min.',
+          prepMinutes: 20,
+          servings: 1,
+          estimatedCostEur: 2,
+          storeHint: '',
+          whyGoodForSlot: '',
+          usedFromPantry: ['Rote Linsen'],
+          buyItems: [],
+        },
+      ],
+    },
+    {
+      dateIso: '2026-12-30',
+      day: 'Mi',
+      mealTitle: 'Ofenkartoffeln mit Gurkensalat',
+      prepTime: '25 Min.',
+      servings: 1,
+      estimatedCostEur: 1.5,
+      storeHint: '',
+      usedFromPantry: ['Salatgurke'],
+      buyItems: [],
+      slots: [
+        {
+          id: 'd1-dinner',
+          slotId: 'dinner',
+          slotType: 'dinner',
+          label: 'Abendessen',
+          time: '19:00',
+          iconKey: 'moon',
+          title: 'Ofenkartoffeln mit Gurkensalat',
+          prepTime: '25 Min.',
+          prepMinutes: 25,
+          servings: 1,
+          estimatedCostEur: 1.5,
+          storeHint: '',
+          whyGoodForSlot: '',
+          usedFromPantry: ['Salatgurke'],
+          buyItems: [],
+        },
+      ],
+    },
+  ];
+
+  const conflicts = findExpiryScheduleConflicts(inventory, days, '2026-12-26');
+  assert.equal(conflicts.length, 1);
+  assert.equal(conflicts[0].itemName, 'Salatgurke');
+  assert.equal(conflicts[0].expiresAt, '2026-12-28');
+  assert.equal(conflicts[0].plannedDateIso, '2026-12-30');
+  assert.equal(conflicts[0].daysAfterExpiry, 2);
+  assert.equal(conflicts[0].suggestedEarlierDayIndex, 0);
+  assert.equal(conflicts[0].suggestedEarlierDateIso, '2026-12-27');
+  assert.equal(conflicts[0].suggestedEarlierSlotId, 'd0-dinner');
+});
+
+test('Scenario 12: autoResolveExpiryConflictsOnPlan pulls conflicting meal earlier before expiry date', () => {
+  const inventory: InventoryItem[] = [
+    {
+      id: 'inv-cucumber',
+      name: 'Salatgurke',
+      quantity: 1,
+      amount: '1 Stk.',
+      category: 'Frisch & Gemüse',
+      storageLocation: 'Kühlschrank',
+      shelfLifeDays: 4,
+      expiresAt: '2026-12-28',
+      status: 'Kritisch (1-2 Tage)',
+      iconKey: 'cucumber',
+      photoVerified: false,
+      addedAt: '2026-12-25',
+    },
+  ];
+
+  const days: MealPlanDay[] = [
+    {
+      dateIso: '2026-12-27',
+      day: 'So',
+      mealTitle: 'Linsen-Curry',
+      prepTime: '20 Min.',
+      servings: 1,
+      estimatedCostEur: 2,
+      storeHint: '',
+      usedFromPantry: ['Rote Linsen'],
+      buyItems: [],
+      slots: [
+        {
+          id: 'd0-dinner',
+          slotId: 'dinner',
+          slotType: 'dinner',
+          label: 'Abendessen',
+          time: '19:00',
+          iconKey: 'moon',
+          title: 'Linsen-Curry',
+          prepTime: '20 Min.',
+          prepMinutes: 20,
+          servings: 1,
+          estimatedCostEur: 2,
+          storeHint: '',
+          whyGoodForSlot: '',
+          usedFromPantry: ['Rote Linsen'],
+          buyItems: [],
+        },
+      ],
+    },
+    {
+      dateIso: '2026-12-30',
+      day: 'Mi',
+      mealTitle: 'Ofenkartoffeln mit Gurkensalat',
+      prepTime: '25 Min.',
+      servings: 1,
+      estimatedCostEur: 1.5,
+      storeHint: '',
+      usedFromPantry: ['Salatgurke'],
+      buyItems: [],
+      slots: [
+        {
+          id: 'd1-dinner',
+          slotId: 'dinner',
+          slotType: 'dinner',
+          label: 'Abendessen',
+          time: '19:00',
+          iconKey: 'moon',
+          title: 'Ofenkartoffeln mit Gurkensalat',
+          prepTime: '25 Min.',
+          prepMinutes: 25,
+          servings: 1,
+          estimatedCostEur: 1.5,
+          storeHint: '',
+          whyGoodForSlot: '',
+          usedFromPantry: ['Salatgurke'],
+          buyItems: [],
+        },
+      ],
+    },
+  ];
+
+  const resolved = autoResolveExpiryConflictsOnPlan(days, inventory, '2026-12-26');
+  assert.equal(resolved[0].slots?.[0].title, 'Ofenkartoffeln mit Gurkensalat');
+  assert.equal(resolved[1].slots?.[0].title, 'Linsen-Curry');
+  assert.equal(resolved[0].mealTitle, 'Ofenkartoffeln mit Gurkensalat');
+  assert.equal(resolved[1].mealTitle, 'Linsen-Curry');
+  assert.equal(findExpiryScheduleConflicts(inventory, resolved, '2026-12-26').length, 0);
+});
+
+test('Scenario 13: partitionUnscheduledUrgentPantryItems matches Schmand via substitution rules while keeping unmatched garnish separate', () => {
+  const initial = createInitialState();
+  const items: InventoryItem[] = [
+    {
+      id: 'inv-schmand',
+      name: 'Schmand',
+      quantity: 1,
+      amount: '200 g',
+      category: 'Kühlung (Milch/Fleisch/Tofu)',
+      storageLocation: 'Kühlschrank',
+      shelfLifeDays: 5,
+      expiresAt: '2026-12-29',
+      status: 'Bald (diese Woche)',
+      iconKey: 'dairy',
+      photoVerified: false,
+      addedAt: '2026-12-25',
+    },
+    {
+      id: 'inv-exotic',
+      name: 'Drachenfrucht-Gelee Spezial',
+      quantity: 1,
+      amount: '150 g',
+      category: 'Backwaren & Sonstiges',
+      storageLocation: 'Kühlschrank',
+      shelfLifeDays: 3,
+      expiresAt: '2026-12-28',
+      status: 'Bald (diese Woche)',
+      iconKey: 'jar',
+      photoVerified: false,
+      addedAt: '2026-12-25',
+    },
+  ];
+
+  const partitioned = partitionUnscheduledUrgentPantryItems(items, {
+    preferences: initial.preferences,
+    excludedRules: [],
+    equipment: {},
+    todayIso: '2026-12-26',
+  });
+
+  assert.equal(
+    partitioned.schedulable.some((i) => i.id === 'inv-schmand'),
+    true,
+    'Schmand should match dairy-based catalog recipes via substitution rules'
+  );
+  assert.equal(
+    partitioned.unmatchable.some((i) => i.id === 'inv-exotic'),
+    true,
+    'Unrelated specialty item should remain unmatchable'
+  );
+});
+

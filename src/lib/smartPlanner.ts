@@ -811,13 +811,290 @@ export function partitionUnscheduledUrgentPantryItems(
   const schedulable: InventoryItem[] = [];
   const unmatchable: InventoryItem[] = [];
   for (const item of items) {
+    const lowItem = item.name.trim().toLowerCase();
+    const matchedSubRule = SUBSTITUTION_RULES.find(
+      (rule) =>
+        rule.target.test(lowItem) ||
+        rule.substitutes.some((sub) => lowItem.includes(sub) || matchesWithSynonyms(item.name, sub))
+    );
     const hasMatch = pool.some((rec) =>
-      rec.ingredients.some((ing) => matchesWithSynonyms(item.name, ing.name))
+      rec.ingredients.some((ing) => {
+        if (matchesWithSynonyms(item.name, ing.name)) return true;
+        if (
+          matchedSubRule &&
+          (matchedSubRule.target.test(ing.name) ||
+            matchedSubRule.substitutes.some((sub) => matchesWithSynonyms(sub, ing.name)))
+        ) {
+          return true;
+        }
+        return false;
+      })
     );
     if (hasMatch) schedulable.push(item);
     else unmatchable.push(item);
   }
   return { schedulable, unmatchable };
+}
+
+export interface ExpiryScheduleConflict {
+  itemId: string;
+  itemName: string;
+  expiresAt: string;
+  plannedDateIso: string;
+  plannedDayLabel: string;
+  plannedDayIndex: number;
+  slotId: string;
+  slotTitle: string;
+  daysAfterExpiry: number;
+  suggestedEarlierDayIndex?: number;
+  suggestedEarlierDateIso?: string;
+  suggestedEarlierSlotId?: string;
+}
+
+function getEffectiveItemExpiryIso(item: InventoryItem): string | null {
+  const candidates: string[] = [];
+  if (item.expiresAt && /^\d{4}-\d{2}-\d{2}/.test(item.expiresAt)) {
+    candidates.push(item.expiresAt.slice(0, 10));
+  }
+  for (const open of item.stock?.openUnits ?? []) {
+    if (open.expiresAt && /^\d{4}-\d{2}-\d{2}/.test(open.expiresAt)) {
+      candidates.push(open.expiresAt.slice(0, 10));
+    }
+  }
+  if (candidates.length === 0) return null;
+  candidates.sort();
+  return candidates[0];
+}
+
+function slotUsesInventoryItem(slot: PlannedMealSlot, item: InventoryItem): boolean {
+  const rawName = item.name.trim();
+  if (!rawName) return false;
+  const phrases: string[] = [];
+  for (const p of slot.usedFromPantry ?? []) {
+    phrases.push(p.replace(/\s*\(statt\b[^)]*\)/gi, '').trim());
+  }
+  for (const det of slot.ingredientDetails ?? []) {
+    if (det.status === 'vorrat' && det.name) phrases.push(det.name);
+    else if (det.status === 'ersetzt' && det.substituteWith) phrases.push(det.substituteWith);
+  }
+  if (phrases.length === 0) return false;
+  const joined = phrases.join(' ').toLowerCase();
+  if (matchesWithSynonyms(rawName, joined)) return true;
+  const stripped = stripBrandsAndParens(rawName).toLowerCase();
+  const coreTokens = stripped
+    .split(/[\s,/+-]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 4 && !PANTRY_MATCH_GENERIC_WORDS.has(t) && !NON_DISCRIMINATIVE_FOOD_WORDS.has(t));
+  if (coreTokens.length > 0) {
+    const joinedWords = tokenizeFoodWords(joined);
+    return coreTokens.some(
+      (tok) => tokenMatchesCandWords(tok, joinedWords, stripped, joined) || matchesWithSynonyms(tok, joined)
+    );
+  }
+  return false;
+}
+
+/**
+ * Detects planned meal slots scheduled on a date AFTER a perishable/opened pantry item's
+ * effective expiry date (FEFO conflict check). Suggests an earlier day index when available.
+ */
+export function findExpiryScheduleConflicts(
+  inventory: InventoryItem[],
+  mealPlanDays: MealPlanDay[],
+  todayIso?: string
+): ExpiryScheduleConflict[] {
+  const perishableItems = inventory.filter((item) => {
+    if (item.quantity <= 0) return false;
+    if (isLongLifeCondimentItem(item) || isShelfStableNonCriticalItem(item)) return false;
+    return Boolean(getEffectiveItemExpiryIso(item));
+  });
+  if (perishableItems.length === 0 || mealPlanDays.length === 0) return [];
+
+  const safeToday = todayIso ? normalizeIsoDate(todayIso) : '';
+  const conflicts: ExpiryScheduleConflict[] = [];
+  const seenKey = new Set<string>();
+
+  for (let dayIdx = 0; dayIdx < mealPlanDays.length; dayIdx += 1) {
+    const day = mealPlanDays[dayIdx];
+    const dayIso = day.dateIso.slice(0, 10);
+    for (const slot of day.slots ?? []) {
+      if (slot.isBatchLeftover) continue;
+      for (const item of perishableItems) {
+        const effExpiry = getEffectiveItemExpiryIso(item);
+        if (!effExpiry) continue;
+        // Only flag future expiry conflicts where cook date > expiry AND item wasn't already expired before today
+        const daysAfter = diffDaysIso(dayIso, effExpiry);
+        if (daysAfter === null || daysAfter <= 0) continue;
+        if (safeToday && effExpiry < safeToday) continue;
+        if (!slotUsesInventoryItem(slot, item)) continue;
+        const key = `${item.id}::${dayIso}::${slot.id}`;
+        if (seenKey.has(key)) continue;
+        seenKey.add(key);
+
+        // Never swap a batch-cook parent meal earlier if the next day depends on it as a Batch-Rest
+        const nextDay = mealPlanDays[dayIdx + 1];
+        const slotBaseTitle = slot.title.replace(/\s*\(batch-rest[^)]*\)/gi, '').trim().toLowerCase();
+        const hasDependentLeftover = Boolean(
+          nextDay?.slots?.some(
+            (s) =>
+              s.isBatchLeftover &&
+              s.title.replace(/\s*\(batch-rest[^)]*\)/gi, '').trim().toLowerCase() === slotBaseTitle
+          )
+        );
+
+        // Find the earliest compatible non-locked slot on a day <= effExpiry
+        let suggestedEarlierDayIndex: number | undefined;
+        let suggestedEarlierDateIso: string | undefined;
+        let suggestedEarlierSlotId: string | undefined;
+        if (!hasDependentLeftover) {
+          for (let earlierIdx = 0; earlierIdx < dayIdx; earlierIdx += 1) {
+            const earlierDay = mealPlanDays[earlierIdx];
+            if (earlierDay.dateIso.slice(0, 10) > effExpiry) break;
+            if (!earlierDay.slots || earlierDay.slots.length === 0) continue;
+            const earlierNextDay = mealPlanDays[earlierIdx + 1];
+            const compatSlot = earlierDay.slots.find((s) => {
+              if (s.slotType !== slot.slotType || s.isBatchLeftover) return false;
+              if (slotUsesInventoryItem(s, item)) return false;
+              const candBase = s.title.replace(/\s*\(batch-rest[^)]*\)/gi, '').trim().toLowerCase();
+              const candHasLeftover = Boolean(
+                earlierNextDay?.slots?.some(
+                  (ls) =>
+                    ls.isBatchLeftover &&
+                    ls.title.replace(/\s*\(batch-rest[^)]*\)/gi, '').trim().toLowerCase() === candBase
+                )
+              );
+              return !candHasLeftover;
+            });
+            if (compatSlot) {
+              suggestedEarlierDayIndex = earlierIdx;
+              suggestedEarlierDateIso = earlierDay.dateIso;
+              suggestedEarlierSlotId = compatSlot.id;
+              break;
+            }
+          }
+        }
+
+        conflicts.push({
+          itemId: item.id,
+          itemName: item.name,
+          expiresAt: effExpiry,
+          plannedDateIso: dayIso,
+          plannedDayLabel: day.day || dayIso,
+          plannedDayIndex: dayIdx,
+          slotId: slot.id,
+          slotTitle: slot.title,
+          daysAfterExpiry: daysAfter,
+          suggestedEarlierDayIndex,
+          suggestedEarlierDateIso,
+          suggestedEarlierSlotId,
+        });
+      }
+    }
+  }
+  return conflicts;
+}
+
+/**
+ * FEFO post-pass: automatically swaps conflicting meal slots earlier onto a day on or before
+ * the perishable ingredient's expiry date when a compatible earlier slot exists.
+ */
+export function autoResolveExpiryConflictsOnPlan(
+  days: MealPlanDay[],
+  inventory: InventoryItem[],
+  todayIso: string
+): MealPlanDay[] {
+  let nextDays: MealPlanDay[] = days.map((d) => ({
+    ...d,
+    slots: d.slots ? d.slots.map((s) => ({ ...s })) : undefined,
+  }));
+  const maxPasses = 6;
+  for (let pass = 0; pass < maxPasses; pass += 1) {
+    const conflicts = findExpiryScheduleConflicts(inventory, nextDays, todayIso);
+    const candidates = conflicts.filter(
+      (c) =>
+        c.suggestedEarlierDayIndex !== undefined &&
+        c.suggestedEarlierSlotId !== undefined &&
+        c.suggestedEarlierDayIndex < c.plannedDayIndex
+    );
+    if (candidates.length === 0) break;
+
+    let applied = false;
+    for (const fixable of candidates) {
+      const srcDayIdx = fixable.plannedDayIndex;
+      const dstDayIdx = fixable.suggestedEarlierDayIndex!;
+      const srcDay = nextDays[srcDayIdx];
+      const dstDay = nextDays[dstDayIdx];
+      if (!srcDay?.slots || !dstDay?.slots) continue;
+      const srcSlotIdx = srcDay.slots.findIndex((s) => s.id === fixable.slotId);
+      const dstSlotIdx = dstDay.slots.findIndex((s) => s.id === fixable.suggestedEarlierSlotId);
+      if (srcSlotIdx < 0 || dstSlotIdx < 0) continue;
+
+      const candidateDays: MealPlanDay[] = nextDays.map((d) => ({
+        ...d,
+        slots: d.slots ? d.slots.map((s) => ({ ...s })) : undefined,
+      }));
+      const candSrcDay = candidateDays[srcDayIdx]!;
+      const candDstDay = candidateDays[dstDayIdx]!;
+      const srcSlot = candSrcDay.slots![srcSlotIdx]!;
+      const dstSlot = candDstDay.slots![dstSlotIdx]!;
+
+      // Keep automatic FEFO swaps within the same 7-day week block to preserve weekly variety caps
+      if (Math.floor(srcDayIdx / 7) !== Math.floor(dstDayIdx / 7)) continue;
+
+      const normalizeTitle = (t: string) =>
+        t.replace(/\s*\(batch-rest[^)]*\)/gi, '').trim().toLowerCase();
+      const wouldRepeatNearby = (dayIdx: number, movedTitle: string, skipDayIdx: number, skipSlotIdx: number) => {
+        const normMoved = normalizeTitle(movedTitle);
+        if (!normMoved) return false;
+        for (const neighbor of [dayIdx - 1, dayIdx, dayIdx + 1]) {
+          const nd = candidateDays[neighbor];
+          if (!nd?.slots) continue;
+          for (let si = 0; si < nd.slots.length; si += 1) {
+            if (neighbor === dayIdx && si === skipSlotIdx) continue;
+            if (neighbor === skipDayIdx) continue;
+            if (normalizeTitle(nd.slots[si]!.title) === normMoved) return true;
+          }
+        }
+        return false;
+      };
+      if (
+        wouldRepeatNearby(dstDayIdx, srcSlot.title, srcDayIdx, dstSlotIdx) ||
+        wouldRepeatNearby(srcDayIdx, dstSlot.title, dstDayIdx, srcSlotIdx)
+      ) {
+        continue;
+      }
+
+      candSrcDay.slots![srcSlotIdx] = {
+        ...dstSlot,
+        id: srcSlot.id,
+        slotId: srcSlot.slotId,
+        slotType: srcSlot.slotType,
+        label: srcSlot.label,
+        time: srcSlot.time,
+        iconKey: srcSlot.iconKey,
+      };
+      candDstDay.slots![dstSlotIdx] = {
+        ...srcSlot,
+        id: dstSlot.id,
+        slotId: dstSlot.slotId,
+        slotType: dstSlot.slotType,
+        label: dstSlot.label,
+        time: dstSlot.time,
+        iconKey: dstSlot.iconKey,
+      };
+      candidateDays[srcDayIdx] = recomputeDayFromSlots(candSrcDay);
+      candidateDays[dstDayIdx] = recomputeDayFromSlots(candDstDay);
+
+      const nextConflicts = findExpiryScheduleConflicts(inventory, candidateDays, todayIso);
+      if (nextConflicts.length < conflicts.length) {
+        nextDays = candidateDays;
+        applied = true;
+        break;
+      }
+    }
+    if (!applied) break;
+  }
+  return nextDays;
 }
 
 export function matchesWithSynonyms(targetName: string, candidateText: string): boolean {
@@ -7365,6 +7642,9 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     budgetOverrunEur: totalCost > planBudgetEur ? Math.round((totalCost - planBudgetEur) * 100) / 100 : 0,
     notes: constraintNotes,
   };
+
+  const fefoDays = autoResolveExpiryConflictsOnPlan(days, input.inventory, input.todayIso);
+  days.splice(0, days.length, ...fefoDays);
 
   const scheduledTrips = scheduleShoppingTripsForPlan({
     days,

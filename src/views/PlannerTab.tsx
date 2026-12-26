@@ -90,6 +90,7 @@ import {
   canonicalBuyKey,
   countPlannedItemsPendingForShopping,
   evaluatePlanStapleAdvisories,
+  findExpiryScheduleConflicts,
   findUnscheduledUrgentPantryItems,
   getSlotRecipeAlternatives,
   getStorePlaceMeta,
@@ -489,6 +490,22 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
     equipment,
     todayIso,
   ]);
+  const expiryConflicts = useMemo(
+    () => findExpiryScheduleConflicts(inventory, displayMealPlan.days, todayIso),
+    [inventory, displayMealPlan.days, todayIso]
+  );
+  const deduplicatedInfoOnlyUrgentNames = useMemo(() => {
+    const seen = new Set<string>();
+    const names: string[] = [];
+    for (const item of [...attemptedUnscheduledUrgentItems, ...unmatchableUrgentItems]) {
+      const cleaned = item.name.trim();
+      const key = cleaned.toLowerCase();
+      if (!cleaned || seen.has(key)) continue;
+      seen.add(key);
+      names.push(cleaned);
+    }
+    return names;
+  }, [attemptedUnscheduledUrgentItems, unmatchableUrgentItems]);
   const [stagedPlanActions, setStagedPlanActions] = useState<Record<string, PlannedShoppingRowAction>>({});
   const [stagedFavorites, setStagedFavorites] = useState<Record<string, string>>({});
   const [stagedWatchItems, setStagedWatchItems] = useState<Record<string, PlannedShoppingItem>>({});
@@ -1516,159 +1533,205 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
             </Suspense>
           )}
 
-          {(isPlanPantryStale ||
-            schedulableUrgentItems.length > 0 ||
-            unmatchableUrgentItems.length > 0 ||
-            attemptedUnscheduledUrgentItems.length > 0) && (() => {
+          {(isPlanPantryStale || schedulableUrgentItems.length > 0 || expiryConflicts.length > 0) && (() => {
             const selectedUrgentIds = schedulableUrgentItems
               .filter((item) => !deselectedUrgentIds[item.id])
               .map((item) => item.id);
             const allUrgentSelected =
               schedulableUrgentItems.length > 0 && selectedUrgentIds.length === schedulableUrgentItems.length;
-            const infoOnlyUrgent = [...attemptedUnscheduledUrgentItems, ...unmatchableUrgentItems];
-            const allShownUrgent = [...schedulableUrgentItems, ...infoOnlyUrgent];
+            const formatShortIso = (iso?: string) => {
+              if (!iso || iso.length < 10) return iso ?? '';
+              return `${iso.slice(8, 10)}.${iso.slice(5, 7)}.`;
+            };
 
             return (
               <div className="rounded-xl bg-[#241B28] border border-[#E4B45C]/45 px-4 py-3 space-y-2.5 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-start gap-2.5 min-w-0">
-                    <AlertTriangle className="w-4 h-4 text-[#E4B45C] shrink-0 mt-0.5" />
-                    <div className="space-y-0.5">
-                      <p className="font-semibold text-[#F5EFF3]">
-                        {schedulableUrgentItems.length > 0
-                          ? `Dringende / offene Vorräte noch nicht im Plan (${schedulableUrgentItems.length})`
-                          : infoOnlyUrgent.length > 0
-                            ? `Offene Vorräte ohne automatische Einplanung (${infoOnlyUrgent.length})`
-                            : 'Vorräte wurden seit der letzten Plan-Erstellung geändert'}
-                      </p>
-                      <p className="text-[#CFC1CB]">
-                        {schedulableUrgentItems.length > 0
-                          ? 'Wähle nur die Artikel aus, die zusätzlich berücksichtigt werden sollen — Budget, Zeit & Regeln bleiben aktiv.'
-                          : infoOnlyUrgent.length > 0
-                            ? 'Bereits geprüft — diese Artikel passen aktuell nicht zu Budget, Regeln oder Katalog-Rezepten. Bei Bedarf direkt als Schnelleintrag ergänzen.'
-                            : 'Zutaten-Status wurde live abgeglichen. Bei Bedarf den Wochenplan mit dem aktuellen Vorrat neu optimieren.'}
-                      </p>
+                {expiryConflicts.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <AlertTriangle className="w-4 h-4 text-[#E4B45C] shrink-0 mt-0.5" />
+                      <div className="space-y-0.5">
+                        <p className="font-semibold text-[#F5EFF3]">
+                          Ablauf vor Kochtag ({expiryConflicts.length})
+                        </p>
+                        <p className="text-[#CFC1CB]">
+                          Mindestens eine frische Zutat läuft vor dem geplanten Kochtermin ab — ziehe das Gericht vor oder friere sie ein.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="space-y-1.5 pl-6">
+                      {expiryConflicts.slice(0, 4).map((conflict) => (
+                        <div
+                          key={`${conflict.itemId}-${conflict.plannedDateIso}-${conflict.slotId}`}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#1D1620] border border-[#E4B45C]/25 px-3 py-2"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-medium text-[#F5EFF3]">{conflict.itemName}</span>
+                            <span className="text-[#CFC1CB]">
+                              {' '}
+                              (läuft {formatShortIso(conflict.expiresAt)} ab → geplant {formatShortIso(conflict.plannedDateIso)})
+                            </span>
+                            <p className="text-[11px] text-[#A896A3] truncate">{conflict.slotTitle}</p>
+                          </div>
+                          {conflict.suggestedEarlierDayIndex !== undefined &&
+                            conflict.suggestedEarlierSlotId &&
+                            onSwapMealSlots && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onSwapMealSlots(
+                                    conflict.plannedDayIndex,
+                                    conflict.slotId,
+                                    conflict.suggestedEarlierDayIndex!,
+                                    conflict.suggestedEarlierSlotId!
+                                  )
+                                }
+                                className="h-7 px-2.5 rounded-lg bg-[#E4B45C]/20 border border-[#E4B45C]/50 hover:bg-[#E4B45C]/30 text-[11px] font-semibold text-[#F5EFF3] shrink-0 cursor-pointer"
+                              >
+                                Vorziehen{conflict.suggestedEarlierDateIso ? ` (${formatShortIso(conflict.suggestedEarlierDateIso)})` : ''}
+                              </button>
+                            )}
+                        </div>
+                      ))}
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 max-w-full">
-                    {(schedulableUrgentItems.length > 0 || isPlanPantryStale) && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onReplanWeek(
-                            selectedUrgentIds.length > 0
-                              ? { mustIncludePantryIds: selectedUrgentIds }
-                              : undefined
-                          );
-                          setDismissedUrgentIds({});
-                          setDeselectedUrgentIds({});
-                        }}
-                        className="h-8 px-3 rounded-lg bg-[#E4B45C]/20 border border-[#E4B45C]/50 hover:bg-[#E4B45C]/30 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5 text-[#E4B45C]" />
-                        {selectedUrgentIds.length > 0
-                          ? `Ausgewählte (${selectedUrgentIds.length}) einplanen & optimieren`
-                          : 'Mit aktuellem Vorrat neu optimieren'}
-                      </button>
-                    )}
-                    {allShownUrgent.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDismissedUrgentIds((prev) => {
-                            const next = { ...prev };
-                            for (const item of allShownUrgent) {
-                              next[item.id] = true;
-                            }
-                            return next;
-                          });
-                        }}
-                        className="h-8 px-2.5 rounded-lg border border-[#F5EFF3]/12 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
-                      >
-                        Ausblenden
-                      </button>
-                    )}
-                  </div>
-                </div>
+                )}
 
-                {schedulableUrgentItems.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5 pl-6">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (allUrgentSelected) {
-                          const next: Record<string, boolean> = {};
-                          for (const item of schedulableUrgentItems) next[item.id] = true;
-                          setDeselectedUrgentIds(next);
-                        } else {
-                          setDeselectedUrgentIds({});
-                        }
-                      }}
-                      className="h-7 px-2 rounded-md border border-[#F5EFF3]/12 bg-[#1D1620] text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                {(schedulableUrgentItems.length > 0 || isPlanPantryStale) && (
+                  <>
+                    <div
+                      className={`flex flex-wrap items-center justify-between gap-3 ${
+                        expiryConflicts.length > 0 ? 'pt-2 border-t border-[#F5EFF3]/10' : ''
+                      }`}
                     >
-                      {allUrgentSelected ? 'Alle abwählen' : 'Alle auswählen'}
-                    </button>
-                    {schedulableUrgentItems.map((item) => {
-                      const isSelected = !deselectedUrgentIds[item.id];
-                      const isCritical = isItemCriticalFood(item);
-                      const isOpen =
-                        !isShelfStableNonCriticalItem(item) && (item.stock?.openUnits?.length ?? 0) > 0;
-                      return (
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <AlertTriangle className="w-4 h-4 text-[#E4B45C] shrink-0 mt-0.5" />
+                        <div className="space-y-0.5">
+                          <p className="font-semibold text-[#F5EFF3]">
+                            {schedulableUrgentItems.length > 0
+                              ? `Dringende / offene Vorräte noch nicht im Plan (${schedulableUrgentItems.length})`
+                              : 'Vorräte wurden seit der letzten Plan-Erstellung geändert'}
+                          </p>
+                          <p className="text-[#CFC1CB]">
+                            {schedulableUrgentItems.length > 0
+                              ? 'Wähle nur die Artikel aus, die zusätzlich berücksichtigt werden sollen — Budget, Zeit & Regeln bleiben aktiv.'
+                              : 'Zutaten-Status wurde live abgeglichen. Bei Bedarf den Wochenplan mit dem aktuellen Vorrat neu optimieren.'}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 max-w-full">
                         <button
-                          key={item.id}
                           type="button"
-                          aria-pressed={isSelected}
-                          onClick={() =>
-                            setDeselectedUrgentIds((prev) => ({
-                              ...prev,
-                              [item.id]: isSelected,
-                            }))
-                          }
-                          className={`h-7 px-2.5 rounded-md border text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                            isSelected
-                              ? 'bg-[#6D214F]/45 border-[#E4B45C]/65 text-[#F5EFF3]'
-                              : 'bg-[#1D1620] border-[#F5EFF3]/10 text-[#A896A3] hover:text-[#CFC1CB]'
-                          }`}
+                          onClick={() => {
+                            onReplanWeek(
+                              selectedUrgentIds.length > 0
+                                ? { mustIncludePantryIds: selectedUrgentIds }
+                                : undefined
+                            );
+                            setDismissedUrgentIds({});
+                            setDeselectedUrgentIds({});
+                          }}
+                          className="h-8 px-3 rounded-lg bg-[#E4B45C]/20 border border-[#E4B45C]/50 hover:bg-[#E4B45C]/30 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
                         >
-                          <span
-                            className={`w-3.5 h-3.5 rounded inline-flex items-center justify-center border ${
-                              isSelected
-                                ? 'bg-[#E4B45C] border-[#E4B45C] text-[#140F17]'
-                                : 'border-[#F5EFF3]/25'
-                            }`}
-                          >
-                            {isSelected && <Check className="w-2.5 h-2.5" />}
-                          </span>
-                          <span>{item.name}</span>
-                          <span className="text-[10px] text-[#E4B45C]">
-                            {isCritical ? 'kritisch' : isOpen ? 'offen' : 'bald'}
-                          </span>
+                          <RefreshCw className="w-3.5 h-3.5 text-[#E4B45C]" />
+                          {selectedUrgentIds.length > 0
+                            ? `Ausgewählte (${selectedUrgentIds.length}) einplanen & optimieren`
+                            : 'Mit aktuellem Vorrat neu optimieren'}
                         </button>
-                      );
-                    })}
-                  </div>
-                )}
+                        {schedulableUrgentItems.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDismissedUrgentIds((prev) => {
+                                const next = { ...prev };
+                                for (const item of schedulableUrgentItems) {
+                                  next[item.id] = true;
+                                }
+                                return next;
+                              });
+                            }}
+                            className="h-8 px-2.5 rounded-lg border border-[#F5EFF3]/12 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                          >
+                            Ausblenden
+                          </button>
+                        )}
+                      </div>
+                    </div>
 
-                {attemptedUnscheduledUrgentItems.length > 0 && (
-                  <p className="text-[11px] text-[#A896A3] pl-6">
-                    Bereits geprüft (aktuell kein passender Slot innerhalb von Budget/Regeln):{' '}
-                    <span className="text-[#CFC1CB]">
-                      {attemptedUnscheduledUrgentItems.map((i) => i.name).join(', ')}
-                    </span>
-                  </p>
-                )}
-
-                {unmatchableUrgentItems.length > 0 && (
-                  <p className="text-[11px] text-[#A896A3] pl-6">
-                    Ohne automatisches Katalog-Rezept (Diät/Ausschluss/Sonderartikel):{' '}
-                    <span className="text-[#CFC1CB]">
-                      {unmatchableUrgentItems.map((i) => i.name).join(', ')}
-                    </span>
-                  </p>
+                    {schedulableUrgentItems.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 pl-6">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (allUrgentSelected) {
+                              const next: Record<string, boolean> = {};
+                              for (const item of schedulableUrgentItems) next[item.id] = true;
+                              setDeselectedUrgentIds(next);
+                            } else {
+                              setDeselectedUrgentIds({});
+                            }
+                          }}
+                          className="h-7 px-2 rounded-md border border-[#F5EFF3]/12 bg-[#1D1620] text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                        >
+                          {allUrgentSelected ? 'Alle abwählen' : 'Alle auswählen'}
+                        </button>
+                        {schedulableUrgentItems.map((item) => {
+                          const isSelected = !deselectedUrgentIds[item.id];
+                          const isCritical = isItemCriticalFood(item);
+                          const isOpen =
+                            !isShelfStableNonCriticalItem(item) && (item.stock?.openUnits?.length ?? 0) > 0;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              aria-pressed={isSelected}
+                              onClick={() =>
+                                setDeselectedUrgentIds((prev) => ({
+                                  ...prev,
+                                  [item.id]: isSelected,
+                                }))
+                              }
+                              className={`h-7 px-2.5 rounded-md border text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                                isSelected
+                                  ? 'bg-[#6D214F]/45 border-[#E4B45C]/65 text-[#F5EFF3]'
+                                  : 'bg-[#1D1620] border-[#F5EFF3]/10 text-[#A896A3] hover:text-[#CFC1CB]'
+                              }`}
+                            >
+                              <span
+                                className={`w-3.5 h-3.5 rounded inline-flex items-center justify-center border ${
+                                  isSelected
+                                    ? 'bg-[#E4B45C] border-[#E4B45C] text-[#140F17]'
+                                    : 'border-[#F5EFF3]/25'
+                                }`}
+                              >
+                                {isSelected && <Check className="w-2.5 h-2.5" />}
+                              </span>
+                              <span>{item.name}</span>
+                              <span className="text-[10px] text-[#E4B45C]">
+                                {isCritical ? 'kritisch' : isOpen ? 'offen' : 'bald'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             );
           })()}
+
+          {deduplicatedInfoOnlyUrgentNames.length > 0 && (
+            <details className="px-2 text-[11px] text-[#A896A3] group">
+              <summary className="cursor-pointer select-none hover:text-[#CFC1CB] transition-colors list-inside">
+                {deduplicatedInfoOnlyUrgentNames.length} offene Reste / Garnituren ohne direktes Hauptrezept
+              </summary>
+              <p className="mt-1 pl-4 text-[#CFC1CB]">
+                {deduplicatedInfoOnlyUrgentNames.join(', ')}
+                <span className="text-[#A896A3]"> — ideal als Topping, Dip oder Beilage; keine manuelle Einplanung nötig.</span>
+              </p>
+            </details>
+          )}
 
           <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3.5 space-y-2.5">
             <div className="flex flex-wrap items-start justify-between gap-2.5">
