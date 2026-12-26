@@ -131,6 +131,7 @@ RSYNC_EXCLUDES=(
   --exclude='__pycache__/'
   --exclude='.pytest_cache/'
   --exclude='.ruff_cache/'
+  --exclude='.cache/'
   --exclude='*.db*'
   --exclude='*.bak-*'
   --exclude='*.sqlite*'
