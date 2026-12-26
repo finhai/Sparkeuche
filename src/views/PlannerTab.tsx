@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, memo, useMemo, useState } from 'react';
+import React, { Suspense, lazy, memo, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -67,6 +67,7 @@ import {
   computeNormalizedUnitPrice,
   formatEur,
   isNonBuyable,
+  normalizeBaseShoppingItem,
   parseGermanFloat,
   resolveIngredientIconKey,
   storeMatches,
@@ -109,8 +110,13 @@ import {
   sanitizeMealPlan,
 } from '../lib/smartPlanner';
 import {
+  buildReconciliationPlan,
+  getHiddenShoppingFilterLabel,
+  type ActionToastAction,
+  type ActionToastTone,
+} from '../lib/actionFeedback';
+import {
   computeNextUnplannedDateIso,
-  computeShoppingListDiff,
   getDayLockState,
   hasActiveConfirmedPlan,
   partitionPlanCycles,
@@ -230,6 +236,7 @@ export interface AddShoppingExtras {
   offerPrice?: number;
   plannedBuyDate?: string;
   plannedBuyLabel?: string;
+  suppressToast?: boolean;
 }
 
 interface PlannerTabProps {
@@ -340,6 +347,16 @@ interface PlannerTabProps {
   onExcludeAndReplanDay?: (itemName: string, mode: 'snooze' | 'never', dayIndex: number) => void;
   preferenceSuggestions?: PreferenceSuggestion[];
   onRespondSuggestion?: (id: string, action: 'accept' | 'snooze' | 'dismiss') => void;
+  externalNavSignal?: {
+    subTab: PlannerSubTab;
+    resetFilters?: boolean;
+    nonce: number;
+  } | null;
+  onActiveSubTabChange?: (subTab: PlannerSubTab) => void;
+  onNotify?: (
+    message: string,
+    opts?: { tone?: ActionToastTone; action?: ActionToastAction }
+  ) => void;
   onAddShoppingItem: (item: string, store: string, extra?: AddShoppingExtras) => void;
   onRemoveShoppingItem?: (id: string) => void;
   onSwapShoppingOffer: (itemId: string, offer: WeeklyOffer) => void;
@@ -423,6 +440,9 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   onExcludeAndReplanDay,
   preferenceSuggestions = [],
   onRespondSuggestion,
+  externalNavSignal,
+  onActiveSubTabChange,
+  onNotify,
   onAddShoppingItem,
   onRemoveShoppingItem,
   onSwapShoppingOffer,
@@ -577,6 +597,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
     return map;
   }, [displayMealPlan.plannedShoppingList]);
   const [activeSubTab, setActiveSubTab] = useState<PlannerSubTab>('week');
+  const [justAddedManual, setJustAddedManual] = useState(false);
   const [showChatAdvisor, setShowChatAdvisor] = useState(false);
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
   const [collapsedSlots, setCollapsedSlots] = useState<Record<string, boolean>>({});
@@ -741,6 +762,19 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   }
   const [scopeFilter, setScopeFilter] = useState<'all' | ScopeMode>('all');
   const [originFilter, setOriginFilter] = useState<'all' | 'plan' | 'offer_staple' | 'manual'>('all');
+
+  useEffect(() => {
+    onActiveSubTabChange?.(activeSubTab);
+  }, [activeSubTab, onActiveSubTabChange]);
+
+  useEffect(() => {
+    if (!externalNavSignal) return;
+    setActiveSubTab(externalNavSignal.subTab);
+    if (externalNavSignal.resetFilters) {
+      setScopeFilter('all');
+      setOriginFilter('all');
+    }
+  }, [externalNavSignal?.nonce]);
   const [basketSort, setBasketSort] = useState<BasketSortKey>('subtotal');
   const [basketSortDir, setBasketSortDir] = useState<SortDirection>('desc');
   const [matchSort, setMatchSort] = useState<MatchSortKey>('savings');
@@ -1058,13 +1092,14 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   );
   const nextUnplannedShort = `${nextUnplannedIso.slice(8, 10)}.${nextUnplannedIso.slice(5, 7)}.`;
   const shoppingDiff = useMemo(
-    () => computeShoppingListDiff(displayMealPlan, shoppingList),
-    [displayMealPlan, shoppingList]
+    () => buildReconciliationPlan(displayMealPlan, shoppingList, storeOptions[0] ?? 'Beliebig'),
+    [displayMealPlan, shoppingList, storeOptions]
   );
   const showDiffBanner = Boolean(
     hasActivePlan &&
       (displayMealPlan.hasUnappliedShoppingDiff ||
-        (unlockActivePlan && shoppingDiff.hasChanges))
+        (unlockActivePlan &&
+          (shoppingDiff.toAdd.length > 0 || shoppingDiff.toRemoveItems.length > 0)))
   );
 
   const effectiveSelectedDay = useMemo(() => {
@@ -1121,23 +1156,59 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   function handleAdd(e: React.FormEvent) {
     e.preventDefault();
     const clean = newItem.trim();
-    if (!clean) return;
+    if (!clean) {
+      setInputHint('Bitte zuerst einen Artikelnamen eingeben.');
+      return;
+    }
     if (isNonBuyable(clean)) {
-      setInputHint('Leitungswasser wird nicht auf die Einkaufsliste gesetzt.');
+      const msg = 'Leitungswasser wird nicht auf die Einkaufsliste gesetzt.';
+      setInputHint(msg);
+      onNotify?.(msg, { tone: 'warning' });
       return;
     }
     const parsedPrice = parseGermanFloat(newPrice, 0);
+    const offerPrice = parsedPrice > 0 ? Math.round(parsedPrice * 100) / 100 : undefined;
+    const noteText = newNote.trim() || undefined;
+    const cleanBase = normalizeBaseShoppingItem(clean);
+    const alreadyOpen = shoppingList.some(
+      (i) => !i.checked && i.baseItem.toLowerCase() === cleanBase
+    );
+    const hiddenByFilter = getHiddenShoppingFilterLabel(
+      {
+        note: noteText,
+        offerPrice,
+        scope: 'household',
+      },
+      { scopeFilter, originFilter }
+    );
+    const willBeHidden = Boolean(!alreadyOpen && hiddenByFilter);
+
     onAddShoppingItem(clean, effectiveNewStore, {
       category: showAddOptions ? newCategory : undefined,
       priority: newPriority !== 'normal' ? newPriority : undefined,
-      note: newNote.trim() || undefined,
-      offerPrice: parsedPrice > 0 ? Math.round(parsedPrice * 100) / 100 : undefined,
+      note: noteText,
+      offerPrice,
+      suppressToast: willBeHidden,
     });
+
+    if (willBeHidden && hiddenByFilter) {
+      const hiddenMsg = `„${clean}“ (${effectiveNewStore}) hinzugefügt — durch Filter „${hiddenByFilter}“ ausgeblendet.`;
+      setInputHint(`Im Filter „${hiddenByFilter}“ ausgeblendet.`);
+      onNotify?.(hiddenMsg, {
+        tone: 'warning',
+        action: { label: 'Alle zeigen', kind: 'reset_shopping_filters' },
+      });
+    } else {
+      setInputHint('');
+    }
+    if (!alreadyOpen) {
+      setJustAddedManual(true);
+      window.setTimeout(() => setJustAddedManual(false), 1400);
+    }
     setNewItem('');
     setNewPrice('');
     setNewNote('');
     setNewPriority('normal');
-    setInputHint('');
   }
 
   return (
@@ -1352,21 +1423,9 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
         </section>
       )}
 
-      {replanNotice && (
-        <div
-          role="status"
-          className="rounded-xl bg-[#1D1620] border border-[#C94B82]/40 px-4 py-3 flex items-center justify-between gap-3 text-sm text-[#F5EFF3]"
-        >
-          <span>{replanNotice}</span>
-          <button
-            type="button"
-            onClick={onDismissReplanNotice}
-            className="text-xs text-[#DE6B9C] hover:underline shrink-0"
-          >
-            Schließen
-          </button>
-        </div>
-      )}
+      {/* Transient planner notices now surface through the single always-visible floating toast in App.tsx. */}
+      {void replanNotice}
+      {void onDismissReplanNotice}
 
       {onRespondSuggestion && preferenceSuggestions.length > 0 && (
         <div className="space-y-2">
@@ -1936,9 +1995,9 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                 <p className="text-[#F5EFF3] tabular-nums">
                   <strong className="font-semibold text-[#E4B45C]">Plan geändert</strong>
                   {' · '}
-                  <span className="text-[#6EC494]">+{shoppingDiff.addedCount} neu</span>
+                  <span className="text-[#6EC494]">+{shoppingDiff.toAdd.length} neu</span>
                   {' / '}
-                  <span className="text-[#F5C2C2]">−{shoppingDiff.removedCount} offen</span>
+                  <span className="text-[#F5C2C2]">−{shoppingDiff.toRemoveItems.length} offen</span>
                   {shoppingDiff.checkedPreservedCount > 0 && (
                     <span className="text-[#CFC1CB]">
                       {' · '}
@@ -3269,9 +3328,13 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                       ? `Ähnlicher Artikel auf der Liste („${similarMatchItem.item}“) — „${effectiveProduct}“ trotzdem direkt hinzufügen`
                                       : `„${effectiveProduct}“ sofort auf deine Einkaufsliste setzen`
                                   }
-                                  className="h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#6EC494]/60 text-[#CFC1CB] hover:text-[#6EC494] cursor-pointer"
+                                  className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors duration-150 ${
+                                    addedDayKeys[`plan-item-${entry.key}`]
+                                      ? 'bg-[#6EC494]/15 border-[#6EC494]/50 text-[#6EC494]'
+                                      : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#6EC494]/60 text-[#CFC1CB] hover:text-[#6EC494]'
+                                  }`}
                                 >
-                                  + Liste
+                                  {addedDayKeys[`plan-item-${entry.key}`] ? 'Hinzugefügt ✓' : '+ Liste'}
                                 </button>
                               )}
 
@@ -5821,9 +5884,13 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
               <button
                 type="submit"
                 aria-label="Zur Einkaufsliste hinzufügen"
-                className="w-9 h-9 shrink-0 rounded-lg bg-[#6D214F] hover:bg-[#82285f] inline-flex items-center justify-center text-[#F5EFF3]"
+                className={`w-9 h-9 shrink-0 rounded-lg inline-flex items-center justify-center text-[#F5EFF3] transition-colors duration-150 cursor-pointer ${
+                  justAddedManual
+                    ? 'bg-[#2E6F4E] hover:bg-[#347c58]'
+                    : 'bg-[#6D214F] hover:bg-[#82285f]'
+                }`}
               >
-                <Plus className="w-4 h-4" />
+                {justAddedManual ? <Check className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
               </button>
             </div>
             {showAddOptions && (
@@ -5869,10 +5936,28 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
               </div>
             )}
           </form>
-          {inputHint && <p className="text-xs text-[#E4B45C]">{inputHint}</p>}
+          {inputHint && <p role="status" className="text-xs text-[#E4B45C]">{inputHint}</p>}
 
           {grouped.length === 0 ? (
-            <p className="text-sm text-[#CFC1CB] py-4 text-center">Keine Artikel auf der Liste.</p>
+            shoppingList.length > 0 && (scopeFilter !== 'all' || originFilter !== 'all') ? (
+              <div className="py-5 text-center space-y-2">
+                <p className="text-xs text-[#CFC1CB]">
+                  Keine Treffer im aktuellen Filter ({shoppingList.length} Artikel insgesamt auf der Liste).
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScopeFilter('all');
+                    setOriginFilter('all');
+                  }}
+                  className="h-8 px-3 rounded-lg bg-[#241B28] border border-[#C94B82]/45 hover:bg-[#6D214F]/35 text-xs font-medium text-[#F5EFF3] cursor-pointer"
+                >
+                  Alle Filter zurücksetzen
+                </button>
+              </div>
+            ) : (
+              <p className="text-sm text-[#CFC1CB] py-4 text-center">Keine Artikel auf der Liste.</p>
+            )
           ) : (
             <div className="space-y-4">
               {grouped.map(([groupTitle, rows], grpIdx) => {

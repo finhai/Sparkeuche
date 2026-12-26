@@ -5370,10 +5370,6 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                             type="button"
                             onClick={() => {
                               onReconcilePlannedShoppingList();
-                              setFeedback({
-                                tone: 'ok',
-                                text: 'Einkaufsliste mit deinen offenen & geänderten Tagen abgeglichen.',
-                              });
                             }}
                             className="min-h-[44px] px-3 rounded-xl bg-[#1D1620] border border-[#6EC494]/45 text-xs font-medium text-[#6EC494] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
                           >

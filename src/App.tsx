@@ -8,9 +8,12 @@ import {
   type User as FirebaseUser,
 } from 'firebase/auth';
 import {
+  AlertTriangle,
   ArrowRightLeft,
+  CheckCircle2,
   ChevronDown,
   Inbox,
+  Info,
   Link2,
   LogOut,
   Monitor,
@@ -20,6 +23,7 @@ import {
   RotateCcw,
   Settings,
   Shield,
+  ShoppingCart,
   Smartphone,
   Sparkles,
   Undo2,
@@ -43,6 +47,14 @@ import {
   isNetworkUnavailableError,
 } from './lib/offlineQueue';
 import { DEFAULT_PRIVACY_PREFERENCES } from './lib/analytics';
+import {
+  buildReconciliationPlan,
+  formatShoppingAddFeedback,
+  inferNoticeTone,
+  type ActionToastAction,
+  type ActionToastPayload,
+  type ActionToastTone,
+} from './lib/actionFeedback';
 import type { CalendarSyncScope } from './lib/calendarSync';
 import {
   PRIMARY_PILLARS,
@@ -92,6 +104,7 @@ import {
   isNonFoodDrugstoreOrPetText,
   isNonFoodLightingOrHardwareText,
   mergeShoppingItems,
+  mergeShoppingItemsDetailed,
   normalizeAmountWithFillTag,
   repairInventoryItem,
   repairOfferCategory,
@@ -269,6 +282,7 @@ import type {
   ScanUploadType,
   ScopeMode,
   ShoppingAction,
+  ShoppingItem,
   ShoppingPriority,
   ShoppingScheduleConfig,
   SlotConsumptionStatus,
@@ -1205,6 +1219,134 @@ export default function App() {
       setInventoryToast(null);
     }
   }, [isViewingPantry, inventoryToast]);
+
+  const [actionToast, setActionToast] = useState<ActionToastPayload | null>(null);
+  const actionToastPausedRef = useRef(false);
+  const actionToastTimerRef = useRef<number | null>(null);
+  const replanNoticeBootstrappedRef = useRef(false);
+  const lastToastedReplanNoticeRef = useRef<string | null>(null);
+  const plannerSubTabRef = useRef<'week' | 'preview' | 'shopping'>('week');
+  const [plannerNavSignal, setPlannerNavSignal] = useState<{
+    subTab: 'week' | 'preview' | 'shopping';
+    resetFilters?: boolean;
+    nonce: number;
+  } | null>(null);
+  const shoppingAddBatchRef = useRef<{
+    scheduled: boolean;
+    workingList: ShoppingItem[] | null;
+    addedItems: Array<{ name: string; store?: string }>;
+    duplicates: string[];
+    skippedNonBuyable: string[];
+    skippedPantry: string[];
+    hasExplicitAction?: boolean;
+  }>({
+    scheduled: false,
+    workingList: null,
+    addedItems: [],
+    duplicates: [],
+    skippedNonBuyable: [],
+    skippedPantry: [],
+  });
+
+  const showActionToast = useCallback(
+    (
+      message: string,
+      opts?: { tone?: ActionToastTone; action?: ActionToastAction }
+    ) => {
+      const cleanMsg = message.trim();
+      if (!cleanMsg) return;
+      actionToastPausedRef.current = false;
+      if (actionToastTimerRef.current !== null) {
+        window.clearTimeout(actionToastTimerRef.current);
+        actionToastTimerRef.current = null;
+      }
+      // Keep one single authoritative floating toast visible at a time.
+      setInventoryToast(null);
+      setActionToast({
+        id: Date.now() + Math.floor(Math.random() * 1000),
+        message: cleanMsg,
+        tone: opts?.tone ?? 'success',
+        action: opts?.action,
+      });
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!actionToast) {
+      actionToastPausedRef.current = false;
+      return;
+    }
+    if (actionToastPausedRef.current) return;
+    if (actionToastTimerRef.current !== null) {
+      window.clearTimeout(actionToastTimerRef.current);
+    }
+    actionToastTimerRef.current = window.setTimeout(() => {
+      actionToastPausedRef.current = false;
+      setActionToast(null);
+      actionToastTimerRef.current = null;
+    }, actionToast.action ? 5200 : 4000);
+    return () => {
+      if (actionToastTimerRef.current !== null) {
+        window.clearTimeout(actionToastTimerRef.current);
+        actionToastTimerRef.current = null;
+      }
+    };
+  }, [actionToast]);
+
+  // Surface every planner replanNotice via the single always-visible floating toast
+  // so users never miss confirmations when scrolled down or on another sub-tab.
+  useEffect(() => {
+    if (!replanNoticeBootstrappedRef.current) {
+      replanNoticeBootstrappedRef.current = true;
+      lastToastedReplanNoticeRef.current = state.replanNotice ?? null;
+      return;
+    }
+    const nextNotice = state.replanNotice?.trim() || null;
+    if (!nextNotice) {
+      lastToastedReplanNoticeRef.current = null;
+      return;
+    }
+    if (nextNotice === lastToastedReplanNoticeRef.current) return;
+    lastToastedReplanNoticeRef.current = nextNotice;
+    const suggestsShoppingJump =
+      /(?:auf die einkaufsliste übernommen|liste abgeglichen:\s*\+)/i.test(nextNotice) &&
+      (viewMode === 'mobile'
+        ? mobileActiveTab !== 'shopping'
+        : activeTab !== 'wochenplan' || plannerSubTabRef.current !== 'shopping');
+    showActionToast(nextNotice, {
+      tone: inferNoticeTone(nextNotice),
+      ...(suggestsShoppingJump
+        ? { action: { label: 'Zur Liste', kind: 'open_shopping_list' as const } }
+        : {}),
+    });
+    // Clear stored notice so it never re-fires on unrelated state merges.
+    setState((cur) => (cur.replanNotice === state.replanNotice ? { ...cur, replanNotice: null } : cur));
+  }, [state.replanNotice, showActionToast, viewMode, mobileActiveTab, activeTab]);
+
+  const handleActionToastButton = useCallback(
+    (action: ActionToastAction) => {
+      setActionToast(null);
+      if (action.kind === 'open_shopping_list') {
+        if (viewMode === 'mobile') {
+          setMobileActiveTab('shopping');
+          setMobileJumpTarget({ tab: 'shopping', section: null, nonce: Date.now() });
+        } else {
+          setActiveTab('wochenplan');
+          setPlannerNavSignal({ subTab: 'shopping', nonce: Date.now() });
+        }
+      } else if (action.kind === 'reset_shopping_filters') {
+        if (viewMode === 'mobile') {
+          setMobileActiveTab('shopping');
+          setMobileJumpTarget({ tab: 'shopping', section: null, nonce: Date.now() });
+        } else {
+          setActiveTab('wochenplan');
+          setPlannerNavSignal({ subTab: 'shopping', resetFilters: true, nonce: Date.now() });
+        }
+      }
+    },
+    [viewMode]
+  );
 
   useEffect(() => {
     if (!inventoryToast) {
@@ -3173,6 +3315,14 @@ export default function App() {
       ...prev,
       shoppingList: prev.shoppingList.map((s) => (s.id === id ? { ...s, checked: nextChecked } : s)),
     }));
+    if (target) {
+      showActionToast(
+        nextChecked
+          ? `„${target.item}“ abgehakt ✓`
+          : `„${target.item}“ wieder offen.`,
+        { tone: nextChecked ? 'success' : 'info' }
+      );
+    }
     if (serverMode) {
       void runServerMutation(() => api.patchShoppingItem(id, nextChecked), {
         refresh: false,
@@ -3186,10 +3336,21 @@ export default function App() {
   }
 
   function handleClearCheckedShopping() {
+    const removedCount = stateRef.current.shoppingList.filter((s) => s.checked).length;
+    if (removedCount === 0) {
+      showActionToast('Keine abgehakten Artikel zum Entfernen.', { tone: 'info' });
+      return;
+    }
     setState((prev) => ({
       ...prev,
       shoppingList: prev.shoppingList.filter((s) => !s.checked),
     }));
+    showActionToast(
+      removedCount === 1
+        ? '1 abgehakter Artikel entfernt.'
+        : `${removedCount} abgehakte Artikel entfernt.`,
+      { tone: 'info' }
+    );
     if (serverMode) {
       void runServerMutation(() => api.clearCheckedShopping(), {
         onNetworkUnavailable: () =>
@@ -4530,6 +4691,7 @@ export default function App() {
       ...prev,
       shoppingList: prev.shoppingList.filter((s) => s.id !== id),
     }));
+    showActionToast(`„${target.item}“ von der Einkaufsliste entfernt.`, { tone: 'info' });
     if (serverMode) {
       void runServerMutation(
         () =>
@@ -4557,6 +4719,7 @@ export default function App() {
     scope?: ScopeMode;
     plannedBuyDate?: string;
     plannedBuyLabel?: string;
+    suppressToast?: boolean;
   }) {
     const clean = payload.item.trim();
     if (!clean) return;
@@ -4565,27 +4728,79 @@ export default function App() {
       stateRef.current.preferences.defaultShoppingStore?.trim() ||
       stateRef.current.preferences.selectedStores[0] ||
       'Beliebig';
+    const candidate = {
+      item: clean,
+      store: targetStore,
+      category: payload.category,
+      priority: payload.priority ?? 'normal',
+      note: payload.note,
+      offerStore: payload.offerStore,
+      offerProduct: payload.offerProduct,
+      offerPrice: payload.offerPrice,
+      scope: payload.scope,
+      plannedBuyDate: payload.plannedBuyDate,
+      plannedBuyLabel: payload.plannedBuyLabel,
+    };
+
+    const batch = shoppingAddBatchRef.current;
+    const baseList = batch.workingList ?? stateRef.current.shoppingList;
+    const detailed = mergeShoppingItemsDetailed(baseList, [candidate], []);
+    batch.workingList = detailed.nextList;
+
+    if (!payload.suppressToast) {
+      for (const a of detailed.added) {
+        batch.addedItems.push({ name: a.item, store: a.store });
+      }
+      batch.duplicates.push(...detailed.duplicates);
+      batch.skippedNonBuyable.push(...detailed.skippedNonBuyable);
+      batch.skippedPantry.push(...detailed.skippedPantry);
+    }
+
+    if (!batch.scheduled) {
+      batch.scheduled = true;
+      queueMicrotask(() => {
+        const snapshot = {
+          addedItems: [...batch.addedItems],
+          duplicates: [...batch.duplicates],
+          skippedNonBuyable: [...batch.skippedNonBuyable],
+          skippedPantry: [...batch.skippedPantry],
+        };
+        batch.scheduled = false;
+        batch.workingList = null;
+        batch.addedItems = [];
+        batch.duplicates = [];
+        batch.skippedNonBuyable = [];
+        batch.skippedPantry = [];
+
+        if (
+          snapshot.addedItems.length === 0 &&
+          snapshot.duplicates.length === 0 &&
+          snapshot.skippedNonBuyable.length === 0 &&
+          snapshot.skippedPantry.length === 0
+        ) {
+          return;
+        }
+        const feedback = formatShoppingAddFeedback(snapshot);
+        const alreadyOnDesktopList =
+          viewMode !== 'mobile' &&
+          activeTab === 'wochenplan' &&
+          plannerSubTabRef.current === 'shopping';
+        const alreadyOnMobileList =
+          viewMode === 'mobile' && mobileActiveTab === 'shopping';
+        const showOpenAction =
+          snapshot.addedItems.length > 0 && !alreadyOnDesktopList && !alreadyOnMobileList;
+        showActionToast(feedback.message, {
+          tone: feedback.tone,
+          action: showOpenAction
+            ? { label: 'Zur Liste', kind: 'open_shopping_list' }
+            : undefined,
+        });
+      });
+    }
+
     setState((prev) => ({
       ...prev,
-      shoppingList: mergeShoppingItems(
-        prev.shoppingList,
-        [
-          {
-            item: clean,
-            store: targetStore,
-            category: payload.category,
-            priority: payload.priority ?? 'normal',
-            note: payload.note,
-            offerStore: payload.offerStore,
-            offerProduct: payload.offerProduct,
-            offerPrice: payload.offerPrice,
-            scope: payload.scope,
-            plannedBuyDate: payload.plannedBuyDate,
-            plannedBuyLabel: payload.plannedBuyLabel,
-          },
-        ],
-        []
-      ),
+      shoppingList: mergeShoppingItems(prev.shoppingList, [candidate], []),
     }));
     if (serverMode) {
       const requestPayload = {
@@ -6064,67 +6279,44 @@ export default function App() {
       }),
       hasUnappliedShoppingDiff: false,
     };
-    const toAdd: Array<{
-      item: string;
-      store: string;
-      category: InventoryCategory;
-      offerStore?: string;
-      offerProduct?: string;
-      offerPrice?: number;
-      note: string;
-      plannedBuyDate?: string;
-      plannedBuyLabel?: string;
-    }> = [];
-    const addedKeys = new Set<string>();
-    const activeOverrides = livePlan.offerOverrides ?? {};
-    for (const entry of livePlan.plannedShoppingList ?? []) {
-      const cleanName = entry.name.trim();
-      if (!cleanName || addedKeys.has(entry.key)) continue;
-      const ov = activeOverrides[entry.key] ?? (entry.baseKey ? activeOverrides[entry.baseKey] : undefined);
-      const rawProd = ov?.productLabel || entry.productLabel;
-      const cleanProd = rawProd ? cleanOfferDisplayName(rawProd) : undefined;
-      if (matchPlannedItemToShoppingList(entry, prev.shoppingList, cleanProd).status === 'exact') continue;
-      addedKeys.add(entry.key);
-      const effStore =
-        ov?.store ||
-        entry.store ||
-        prev.preferences.defaultShoppingStore ||
-        prev.preferences.selectedStores[0] ||
-        'Beliebig';
-      const effPrice = ov?.priceEur ?? entry.priceEur;
-      const effIsOffer = ov ? ov.isOffer : entry.isOffer;
-      toAdd.push({
-        item: cleanProd || cleanName,
-        store: effStore,
-        category: 'Trocken & Konserven',
-        offerStore: effIsOffer ? effStore : undefined,
-        offerProduct: cleanProd,
-        offerPrice: effPrice > 0 ? effPrice : undefined,
-        note: `Wochenplan (${entry.usedInMeals.slice(0, 2).join(', ')})`,
-        plannedBuyDate: entry.plannedBuyDate,
-        plannedBuyLabel: entry.plannedBuyLabel,
-      });
-    }
+    const fallbackStore =
+      prev.preferences.defaultShoppingStore ||
+      prev.preferences.selectedStores[0] ||
+      'Beliebig';
+    const rec = buildReconciliationPlan(livePlan, prev.shoppingList, fallbackStore);
+    const removeIds = new Set(rec.toRemoveItems.map((i) => i.id));
 
-    setState((cur) => ({
-      ...cur,
-      mealPlan: livePlan,
-      shoppingList: toAdd.length > 0 ? mergeShoppingItems(cur.shoppingList, toAdd, []) : cur.shoppingList,
-      replanNotice:
-        toAdd.length > 0
-          ? `Einkaufsliste aktualisiert: ${toAdd.length} fehlende Zutat(en) für noch ausstehende Gerichte ergänzt.`
-          : 'Einkaufsliste ist bereits auf aktuellem Stand für alle noch ausstehenden Gerichte ✓.',
-    }));
+    setState((cur) => {
+      const pruned = removeIds.size > 0
+        ? cur.shoppingList.filter((item) => !removeIds.has(item.id))
+        : cur.shoppingList;
+      return {
+        ...cur,
+        mealPlan: livePlan,
+        shoppingList: rec.toAdd.length > 0 ? mergeShoppingItems(pruned, rec.toAdd, []) : pruned,
+        replanNotice: rec.message,
+      };
+    });
 
-    if (serverMode && (toAdd.length > 0 || prev.mealPlan.hasUnappliedShoppingDiff)) {
+    if (
+      serverMode &&
+      (rec.toAdd.length > 0 || rec.toRemoveItems.length > 0 || prev.mealPlan.hasUnappliedShoppingDiff)
+    ) {
       void runServerMutation(
         async () => {
           await api.saveMealPlan(livePlan);
-          for (const buy of toAdd) {
+          if (rec.toRemoveItems.length > 0) {
+            const payload: Record<string, { action: ShoppingAction; item: string; category: string }> = {};
+            for (const s of rec.toRemoveItems) {
+              payload[s.id] = { action: 'remove', item: s.item, category: s.category };
+            }
+            await api.applyShoppingActions(payload);
+          }
+          for (const buy of rec.toAdd) {
             await api.createShoppingItem(buy);
           }
         },
-        { refresh: toAdd.length > 0 }
+        { refresh: rec.toAdd.length > 0 || rec.toRemoveItems.length > 0 }
       ).catch(() => {});
     }
   }
@@ -7219,44 +7411,25 @@ export default function App() {
       preferenceSuggestions={visibleSuggestions}
       onRespondSuggestion={handleRespondSuggestion}
       onReplanDay={handleReplanDay}
+      externalNavSignal={plannerNavSignal}
+      onActiveSubTabChange={(sub) => {
+        plannerSubTabRef.current = sub;
+      }}
+      onNotify={showActionToast}
       onAddShoppingItem={(item, store, extra) => {
-        setState((prev) => ({
-          ...prev,
-          shoppingList: mergeShoppingItems(
-            prev.shoppingList,
-            [
-              {
-                item,
-                store,
-                category: extra?.category,
-                priority: extra?.priority,
-                note: extra?.note,
-                offerStore: extra?.offerStore,
-                offerProduct: extra?.offerProduct,
-                offerPrice: extra?.offerPrice,
-                plannedBuyDate: extra?.plannedBuyDate,
-                plannedBuyLabel: extra?.plannedBuyLabel,
-              },
-            ],
-            []
-          ),
-        }));
-        if (serverMode) {
-          void runServerMutation(() =>
-            api.createShoppingItem({
-              item,
-              store,
-              category: extra?.category,
-              offerStore: extra?.offerStore,
-              offerProduct: extra?.offerProduct,
-              offerPrice: extra?.offerPrice,
-              priority: extra?.priority,
-              note: extra?.note,
-              plannedBuyDate: extra?.plannedBuyDate,
-              plannedBuyLabel: extra?.plannedBuyLabel,
-            })
-          ).catch(() => {});
-        }
+        handleQuickAddShopping({
+          item,
+          store,
+          category: extra?.category,
+          priority: extra?.priority,
+          note: extra?.note,
+          offerStore: extra?.offerStore,
+          offerProduct: extra?.offerProduct,
+          offerPrice: extra?.offerPrice,
+          plannedBuyDate: extra?.plannedBuyDate,
+          plannedBuyLabel: extra?.plannedBuyLabel,
+          suppressToast: extra?.suppressToast,
+        });
       }}
       onRemoveShoppingItem={handleRemoveShoppingItemById}
       onToggleChecked={handleToggleShopping}
@@ -8453,7 +8626,85 @@ export default function App() {
         </div>
       )}
 
-      {inventoryToast && (
+      {actionToast && (
+        <div
+          key={actionToast.id}
+          role="status"
+          aria-live="polite"
+          data-testid="action-toast"
+          onMouseEnter={() => {
+            if (typeof window !== 'undefined' && window.matchMedia?.('(hover: hover) and (pointer: fine)').matches) {
+              actionToastPausedRef.current = true;
+              if (actionToastTimerRef.current !== null) {
+                window.clearTimeout(actionToastTimerRef.current);
+                actionToastTimerRef.current = null;
+              }
+            }
+          }}
+          onMouseLeave={() => {
+            if (actionToastPausedRef.current) {
+              actionToastPausedRef.current = false;
+              if (actionToastTimerRef.current !== null) {
+                window.clearTimeout(actionToastTimerRef.current);
+              }
+              actionToastTimerRef.current = window.setTimeout(() => {
+                setActionToast(null);
+                actionToastTimerRef.current = null;
+              }, 1600);
+            }
+          }}
+          className={`fixed ${
+            handoffNotice ? 'bottom-28 sm:bottom-16' : 'bottom-20 sm:bottom-5'
+          } left-3 right-3 sm:left-auto sm:right-5 sm:max-w-lg z-50 flex items-center justify-between gap-2.5 rounded-xl border bg-[#1D1620] px-3.5 py-2.5 text-xs text-[#FAF5F8] shadow-2xl transition-all duration-150 ${
+            actionToast.tone === 'success'
+              ? 'border-[#6EC494]/55'
+              : actionToast.tone === 'warning'
+                ? 'border-[#E4B45C]/60'
+                : actionToast.tone === 'error'
+                  ? 'border-[#E66A6A]/65'
+                  : 'border-[#C94B82]/50'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            {actionToast.tone === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-[#6EC494] shrink-0" />
+            ) : actionToast.tone === 'warning' ? (
+              <AlertTriangle className="w-4 h-4 text-[#E4B45C] shrink-0" />
+            ) : actionToast.tone === 'error' ? (
+              <AlertTriangle className="w-4 h-4 text-[#E66A6A] shrink-0" />
+            ) : (
+              <Info className="w-4 h-4 text-[#DE6B9C] shrink-0" />
+            )}
+            <span className="min-w-0 leading-snug font-medium text-[#F5EFF3]">
+              {actionToast.message}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {actionToast.action && (
+              <button
+                type="button"
+                onClick={() => handleActionToastButton(actionToast.action!)}
+                className="h-7 px-2.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-[#F5EFF3] font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                {actionToast.action.kind === 'open_shopping_list' && (
+                  <ShoppingCart className="w-3 h-3" />
+                )}
+                <span>{actionToast.action.label}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setActionToast(null)}
+              aria-label="Meldung schließen"
+              className="w-7 h-7 rounded-lg hover:bg-[#241B28] inline-flex items-center justify-center text-[#A896A3] hover:text-[#F5EFF3] cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!actionToast && inventoryToast && (
         <div
           role="status"
           aria-live="polite"

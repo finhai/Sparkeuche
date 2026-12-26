@@ -2936,25 +2936,39 @@ export function isNonBuyable(label: string): boolean {
   return !base || NON_BUYABLE_ITEMS.has(base);
 }
 
-export function mergeShoppingItems(
+export interface ShoppingItemCandidate {
+  item: string;
+  store: string;
+  category?: InventoryCategory;
+  offerStore?: string;
+  offerProduct?: string;
+  offerPrice?: number;
+  priority?: ShoppingPriority;
+  note?: string;
+  plannedBuyDate?: string;
+  plannedBuyLabel?: string;
+  scope?: ScopeMode;
+}
+
+export interface MergeShoppingItemsDetailedResult {
+  nextList: ShoppingItem[];
+  added: ShoppingItem[];
+  duplicates: string[];
+  skippedNonBuyable: string[];
+  skippedPantry: string[];
+}
+
+export function mergeShoppingItemsDetailed(
   existing: ShoppingItem[],
-  candidates: Array<{
-    item: string;
-    store: string;
-    category?: InventoryCategory;
-    offerStore?: string;
-    offerProduct?: string;
-    offerPrice?: number;
-    priority?: ShoppingPriority;
-    note?: string;
-    plannedBuyDate?: string;
-    plannedBuyLabel?: string;
-    scope?: ScopeMode;
-  }>,
+  candidates: ShoppingItemCandidate[],
   pantryNames: string[]
-): ShoppingItem[] {
+): MergeShoppingItemsDetailedResult {
   const pantryNorm = pantryNames.map((n) => n.toLowerCase());
   const next = [...existing];
+  const added: ShoppingItem[] = [];
+  const duplicates: string[] = [];
+  const skippedNonBuyable: string[] = [];
+  const skippedPantry: string[] = [];
   const openUndatedBases = new Set(
     next.filter((i) => !i.checked && !i.plannedBuyDate).map((i) => i.baseItem.toLowerCase())
   );
@@ -2967,19 +2981,30 @@ export function mergeShoppingItems(
   for (const cand of candidates) {
     const clean = cand.item.trim().replace(/\s+/g, ' ');
     const base = normalizeBaseShoppingItem(clean);
-    if (!clean || !base || NON_BUYABLE_ITEMS.has(base)) continue;
-    if (pantryNorm.some((p) => p === base || p.includes(base))) continue;
+    if (!clean) continue;
+    if (!base || NON_BUYABLE_ITEMS.has(base)) {
+      skippedNonBuyable.push(clean);
+      continue;
+    }
+    if (pantryNorm.some((p) => p === base || p.includes(base))) {
+      skippedPantry.push(clean);
+      continue;
+    }
     if (cand.plannedBuyDate) {
       const datedKey = `${base}::${cand.plannedBuyDate}`;
-      if (openDatedKeys.has(datedKey)) continue;
+      if (openDatedKeys.has(datedKey)) {
+        duplicates.push(clean);
+        continue;
+      }
       openDatedKeys.add(datedKey);
     } else {
       if (openUndatedBases.has(base) || next.some((i) => !i.checked && i.baseItem.toLowerCase() === base)) {
+        duplicates.push(clean);
         continue;
       }
       openUndatedBases.add(base);
     }
-    next.push({
+    const created: ShoppingItem = {
       id: `shop-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       item: clean,
       baseItem: base,
@@ -2994,9 +3019,25 @@ export function mergeShoppingItems(
       ...(cand.plannedBuyLabel ? { plannedBuyLabel: cand.plannedBuyLabel } : {}),
       scope: cand.scope,
       checked: false,
-    });
+    };
+    next.push(created);
+    added.push(created);
   }
-  return next;
+  return {
+    nextList: next,
+    added,
+    duplicates,
+    skippedNonBuyable,
+    skippedPantry,
+  };
+}
+
+export function mergeShoppingItems(
+  existing: ShoppingItem[],
+  candidates: ShoppingItemCandidate[],
+  pantryNames: string[]
+): ShoppingItem[] {
+  return mergeShoppingItemsDetailed(existing, candidates, pantryNames).nextList;
 }
 
 export interface BudgetPacing {
