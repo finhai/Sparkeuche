@@ -1,4 +1,4 @@
-export const MAX_GUIDED_RECEIPT_SECTIONS = 5;
+export const MAX_GUIDED_RECEIPT_SECTIONS = 8;
 export const LONG_RECEIPT_ASPECT_RATIO = 1.95;
 export const VERY_LONG_RECEIPT_ASPECT_RATIO = 2.75;
 
@@ -25,7 +25,8 @@ export interface ReceiptSectionGuidance {
 
 /**
  * Assesses whether a receipt photo or live viewfinder frame is too long to read
- * reliably in a single shot, and recommends how many overlapping photos to take.
+ * reliably in a single shot. Never claims a hard upper cap of 2 shots — long
+ * weekly-shop receipts can use as many overlapping photos as needed (up to 8).
  */
 export function assessReceiptLength(input: {
   width: number;
@@ -41,18 +42,14 @@ export function assessReceiptLength(input: {
   const hasVerticalClip = Boolean(input.clippedTop || input.clippedBottom);
 
   if (hasVerticalClip) {
-    const suggestedSections =
-      input.clippedTop && input.clippedBottom ? 3 : 2;
+    const suggestedSections = input.clippedTop && input.clippedBottom ? 3 : 2;
     return {
       isTooLong: true,
       suggestedSections,
       aspectRatio: Math.round(aspectRatio * 100) / 100,
       reason: 'clipped_edges',
-      headline:
-        input.clippedTop && input.clippedBottom
-          ? `Bon sehr lang — besser in ${suggestedSections} überlappende Fotos teilen`
-          : 'Bon ragt oben/unten hinaus — in 2 überlappende Fotos teilen',
-      tip: 'Erst oben (Markt & Datum), dann leicht überlappend (~20 %) weiterschieben bis zur SUMME. Alle Teile werden als ein einziger Bon ausgelesen.',
+      headline: 'Bon ragt hinaus — in überlappenden Abschnitten aufnehmen',
+      tip: 'Starte oben (Markt, Datum & Uhrzeit) und fotografiere dann Stück für Stück leicht überlappend (~20 %) weiter, bis alle Artikel und die SUMME erfasst sind.',
     };
   }
 
@@ -66,8 +63,8 @@ export function assessReceiptLength(input: {
       suggestedSections,
       aspectRatio: Math.round(aspectRatio * 100) / 100,
       reason: 'aspect_ratio',
-      headline: `Langer Bon (${aspectRatio.toFixed(1)}:1) — ${suggestedSections} Teilfotos empfohlen`,
-      tip: 'Bei langen Kassenzetteln werden einzelne Preise in einem Foto zu klein. Nimm 2–3 nähere, leicht überlappende Abschnitte auf — sie werden automatisch als ein Bon zusammengeführt.',
+      headline: `Langer Bon (${aspectRatio.toFixed(1)}:1) — mindestens ${suggestedSections} Teilfotos empfohlen`,
+      tip: 'Bei langen Kassenzetteln werden Preise in einem Foto zu klein. Nimm so viele nähere, leicht überlappende Abschnitte auf (bis zu 8), bis Markt, Datum, alle Produkte und die SUMME sichtbar sind.',
     };
   }
 
@@ -76,8 +73,8 @@ export function assessReceiptLength(input: {
     suggestedSections: 1,
     aspectRatio: Math.round(aspectRatio * 100) / 100,
     reason: 'ok',
-    headline: 'Bon passt komplett in ein Foto',
-    tip: 'Alternativ kannst du weitere Abschnitte ergänzen, falls unten Artikel fehlen.',
+    headline: 'Bon passt voraussichtlich in 1 Foto',
+    tip: 'Prüfe danach kurz, ob Markt, Kaufdatum, Produkte mit Preisen und die SUMME vollständig erfasst sind.',
   };
 }
 
@@ -87,12 +84,13 @@ export function assessReceiptLength(input: {
 export function getReceiptSectionLabel(index: number, total: number): string {
   if (total <= 1) return 'Teil 1';
   if (index === 0) return 'Teil 1 · Oben';
-  if (index === total - 1) return `Teil ${index + 1} · Unten`;
-  return `Teil ${index + 1} · Mitte`;
+  return `Teil ${index + 1}`;
 }
 
 /**
- * Returns step-by-step guidance for capturing the next overlapping photo of a single receipt.
+ * Returns open-ended step-by-step guidance for capturing overlapping photos of a
+ * single receipt without falsely claiming "Teil 2 von 2" before the bottom/SUMME
+ * has actually been scanned.
  */
 export function getNextReceiptSectionGuidance(
   capturedCount: number,
@@ -107,10 +105,10 @@ export function getNextReceiptSectionGuidance(
   if (!canAddMore) {
     return {
       nextSectionNumber: maxSections,
-      targetSections,
+      targetSections: maxSections,
       label: `Maximum erreicht (${maxSections}/${maxSections})`,
       shortTag: 'Fertig',
-      instruction: `Du hast alle ${maxSections} Abschnitte aufgenommen. Jetzt alle gemeinsam als einen Kassenbon auslesen.`,
+      instruction: `Du hast das Maximum von ${maxSections} Abschnitten erreicht. Jetzt alle gemeinsam als einen Kassenbon auslesen.`,
       canAddMore: false,
       overlapRequired: false,
     };
@@ -120,33 +118,21 @@ export function getNextReceiptSectionGuidance(
     return {
       nextSectionNumber,
       targetSections,
-      label: `Teil 1 von ${targetSections} · Oben`,
+      label: 'Teil 1 · Start oben',
       shortTag: 'Oben',
-      instruction: 'Starte oben am Bon (Markt, Datum & erste Artikel) und halte die Kamera nah & gerade.',
+      instruction:
+        'Starte oben am Bon (Markt/Filiale, Adresse, Datum, Uhrzeit & erste Artikel) und halte die Kamera nah & gerade.',
       canAddMore: true,
       overlapRequired: false,
-    };
-  }
-
-  const isLikelyLast = nextSectionNumber >= targetSections;
-  if (isLikelyLast) {
-    return {
-      nextSectionNumber,
-      targetSections,
-      label: `Teil ${nextSectionNumber} von ${Math.max(targetSections, nextSectionNumber)} · Unten / Summe`,
-      shortTag: 'Unten',
-      instruction: `Rücke nach unten und lasse die letzte Zeile von Teil ${safeCaptured} oben im Bild (~20 % überlappen), bis die SUMME sichtbar ist.`,
-      canAddMore: true,
-      overlapRequired: true,
     };
   }
 
   return {
     nextSectionNumber,
     targetSections,
-    label: `Teil ${nextSectionNumber} von ${targetSections} · Mitte`,
-    shortTag: 'Mitte',
-    instruction: `Rücke etwas nach unten und lasse die letzte Zeile von Teil ${safeCaptured} oben im Bild (~20 % überlappen).`,
+    label: `Teil ${nextSectionNumber} (weiter bis SUMME)`,
+    shortTag: `Teil ${nextSectionNumber}`,
+    instruction: `Lass die letzte Artikelzeile von Teil ${safeCaptured} oben im Bild (~20 % überlappen). Nimm so viele Abschnitte auf, bis alle Produkte und die SUMME sichtbar sind (max. ${maxSections}).`,
     canAddMore: true,
     overlapRequired: true,
   };
@@ -196,19 +182,35 @@ export type ReceiptCompletenessStatus =
   | 'geometry_long'
   | 'geometry_ok';
 
+export interface ReceiptMetadataChecklist {
+  hasStore: boolean;
+  hasDate: boolean;
+  hasTime: boolean;
+  hasItems: boolean;
+  hasTotal: boolean;
+  detectedItemLines: number;
+  missingFields: string[];
+}
+
 export interface ReceiptCompletenessReport {
   status: ReceiptCompletenessStatus;
   needsMorePhotos: boolean;
   hasHeader: boolean;
   hasTotal: boolean;
   detectedItemLines: number;
+  metadata: ReceiptMetadataChecklist;
   headline: string;
   detail: string;
   recommendedActionLabel: string | null;
 }
 
-const RECEIPT_HEADER_RE =
-  /\b(lidl|aldi|rewe|edeka|netto|penny|kaufland|dm[- ]?drogerie|rossmann|m[uü]ller|norma|denn'?s|alnatura|tegut|globus|famila|filiale|kasse|bon[- ]?nr|beleg|ust[- ]?id|steuernr|tel\.|www\.|gmbh)\b|\b\d{2}\.\d{2}\.(?:20)?\d{2}\b/i;
+const RECEIPT_STORE_RE =
+  /\b(lidl|aldi|rewe|edeka|netto|penny|kaufland|dm[- ]?drogerie|rossmann|m[uü]ller|norma|denn'?s|alnatura|tegut|globus|famila|hit|nahkauf|marktkauf|combi|feneberg|b[aä]ckerei|metzgerei|filiale|markt\s*gmbh|supermarkt)\b/i;
+
+const RECEIPT_DATE_RE =
+  /\b(?:0?[1-9]|[12]\d|3[01])[./-](?:0?[1-9]|1[0-2])[./-](?:20\d{2}|\d{2})\b/;
+
+const RECEIPT_TIME_RE = /\b(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?\b/;
 
 const RECEIPT_TOTAL_RE =
   /\b(summe|zu\s*zahlen|gesamt(?:betrag)?|total|endbetrag|barzahlung|r[uü]ckgeld|gegeben|ec[- ]?karte|kartenzahlung|girocard|mastercard|visa|maestro|apple\s*pay|google\s*pay|zahlbetrag|brutto|mwst|ust\s*\d|tse[- ]?signatur|vielen\s*dank|danke\s*f[uü]r\s*ihren\s*einkauf)\b/i;
@@ -216,8 +218,9 @@ const RECEIPT_TOTAL_RE =
 const RECEIPT_PRICE_LINE_RE = /(?<!\d)\d{1,4}[.,]\d{2}(?!\d)/;
 
 /**
- * Evaluates captured receipt photos (geometry and optional OCR text) to tell the
- * user honestly whether one photo looks complete or another overlapping shot is needed.
+ * Evaluates captured receipt photos (geometry and optional OCR text) against
+ * all pantry-relevant receipt metadata: store (where), date & time (when),
+ * products/amounts/prices (what), and total/payment (end of receipt).
  */
 export function analyzeReceiptCompleteness(input: {
   shots: Array<{ width: number; height: number; clippedTop?: boolean; clippedBottom?: boolean }>;
@@ -227,6 +230,15 @@ export function analyzeReceiptCompleteness(input: {
   const rawTexts = (input.ocrTexts ?? []).map((t) => (t || '').trim()).filter(Boolean);
 
   if (rawTexts.length === 0) {
+    const emptyMeta: ReceiptMetadataChecklist = {
+      hasStore: false,
+      hasDate: false,
+      hasTime: false,
+      hasItems: false,
+      hasTotal: false,
+      detectedItemLines: 0,
+      missingFields: [],
+    };
     if (batch.anyTooLong && input.shots.length <= 1) {
       return {
         status: 'geometry_long',
@@ -234,8 +246,9 @@ export function analyzeReceiptCompleteness(input: {
         hasHeader: false,
         hasTotal: false,
         detectedItemLines: 0,
-        headline: `Langer Bon erkannt (${batch.maxAspectRatio.toFixed(1)}:1) — weitere Fotos empfohlen`,
-        detail: `Für scharfe Preise besser in etwa ${batch.recommendedSections} überlappende Abschnitte teilen oder kurz prüfen lassen.`,
+        metadata: emptyMeta,
+        headline: `Langer Bon (${batch.maxAspectRatio.toFixed(1)}:1) — weitere Fotos empfohlen`,
+        detail: `Fotografiere in überlappenden Abschnitten (bis zu ${MAX_GUIDED_RECEIPT_SECTIONS} Teile), bis Markt, Kaufdatum, Produkte/Preise und SUMME vollständig drin sind.`,
         recommendedActionLabel: `Teil ${input.shots.length + 1} aufnehmen`,
       };
     }
@@ -245,43 +258,65 @@ export function analyzeReceiptCompleteness(input: {
       hasHeader: false,
       hasTotal: false,
       detectedItemLines: 0,
+      metadata: emptyMeta,
       headline:
         input.shots.length > 1
-          ? `${input.shots.length} Abschnitte bereit — kurz auf Vollständigkeit prüfen`
-          : 'Foto bereit — auf Vollständigkeit prüfen',
+          ? `${input.shots.length} Abschnitte bereit — Metadaten prüfen`
+          : 'Foto bereit — Metadaten prüfen',
       detail:
-        'Prüfe per Knopfdruck, ob Markt/Datum oben und die SUMME unten vollständig lesbar sind.',
+        'Prüfe, ob Markt/Filiale, Kaufdatum, Uhrzeit, Artikel/Preise und SUMME vollständig erkannt werden.',
       recommendedActionLabel: null,
     };
   }
 
   const combined = rawTexts.join('\n');
-  const firstText = rawTexts[0] ?? '';
-  const lastText = rawTexts[rawTexts.length - 1] ?? '';
-
-  const hasHeader = RECEIPT_HEADER_RE.test(firstText) || RECEIPT_HEADER_RE.test(combined);
-  const hasTotal = RECEIPT_TOTAL_RE.test(lastText) || RECEIPT_TOTAL_RE.test(combined);
+  const hasStore = RECEIPT_STORE_RE.test(combined);
+  const hasDate = RECEIPT_DATE_RE.test(combined);
+  const hasTime = RECEIPT_TIME_RE.test(combined);
+  const hasTotal = RECEIPT_TOTAL_RE.test(combined);
   const detectedItemLines = combined
     .split(/\r?\n/)
     .filter((line) => RECEIPT_PRICE_LINE_RE.test(line) && /[a-zA-ZäöüÄÖÜß]{2,}/.test(line)).length;
+  const hasItems = detectedItemLines > 0;
+  const hasHeader = hasStore && hasDate;
 
-  if (hasHeader && hasTotal) {
+  const missingFields: string[] = [];
+  if (!hasStore) missingFields.push('Markt / Wo');
+  if (!hasDate) missingFields.push('Kaufdatum');
+  if (!hasItems) missingFields.push('Artikel & Preise');
+  if (!hasTotal) missingFields.push('SUMME / Ende');
+
+  const metadata: ReceiptMetadataChecklist = {
+    hasStore,
+    hasDate,
+    hasTime,
+    hasItems,
+    hasTotal,
+    detectedItemLines,
+    missingFields,
+  };
+
+  if (missingFields.length === 0) {
     return {
       status: 'complete',
       needsMorePhotos: false,
       hasHeader: true,
       hasTotal: true,
       detectedItemLines,
+      metadata,
       headline:
         input.shots.length > 1
-          ? `Alle ${input.shots.length} Fotos wirken vollständig`
+          ? `Alle ${input.shots.length} Fotos erfassen alle Kerndaten`
           : 'Bon wirkt vollständig (1 Foto reicht)',
-      detail: `Kopf (Markt/Datum) und Ende (Summe/Zahlung) erkannt${
-        detectedItemLines > 0 ? ` · ca. ${detectedItemLines} Preiszeilen` : ''
-      }.`,
+      detail: hasTime
+        ? `Markt, Datum, Uhrzeit, ${detectedItemLines} Preiszeilen und SUMME erkannt.`
+        : `Markt, Datum, ${detectedItemLines} Preiszeilen und SUMME erkannt (Uhrzeit nicht eindeutig lesbar — optional).`,
       recommendedActionLabel: null,
     };
   }
+
+  const missingText = missingFields.join(', ');
+  const canAddMore = input.shots.length < MAX_GUIDED_RECEIPT_SECTIONS;
 
   if (hasHeader && !hasTotal) {
     return {
@@ -290,11 +325,10 @@ export function analyzeReceiptCompleteness(input: {
       hasHeader: true,
       hasTotal: false,
       detectedItemLines,
-      headline: 'Unteres Ende fehlt (keine Summe erkannt)',
-      detail:
-        'Markt/Datum oben sind da, aber unten fehlt die SUMME oder Zahlungszeile. Nimm Teil ' +
-        `${input.shots.length + 1} mit ~20 % Überlappung nach unten auf.`,
-      recommendedActionLabel: `Teil ${input.shots.length + 1} (Unten) aufnehmen`,
+      metadata,
+      headline: 'Unteres Ende fehlt (noch keine SUMME)',
+      detail: `Fehlt noch: ${missingText}. Nimm Teil ${input.shots.length + 1} mit ~20 % Überlappung weiter nach unten auf (bis zur SUMME / Zahlung).`,
+      recommendedActionLabel: canAddMore ? `Teil ${input.shots.length + 1} (weiter unten)` : null,
     };
   }
 
@@ -305,23 +339,22 @@ export function analyzeReceiptCompleteness(input: {
       hasHeader: false,
       hasTotal: true,
       detectedItemLines,
-      headline: 'Oberer Bereich fehlt (Markt/Datum nicht erkannt)',
-      detail:
-        'Die SUMME ist sichtbar, aber oben fehlen Marktname oder Datum. Ergänze ein Foto vom oberen Bon-Abschnitt mit ~20 % Überlappung.',
-      recommendedActionLabel: 'Oberen Abschnitt ergänzen',
+      metadata,
+      headline: 'Kopfdaten fehlen (Markt oder Kaufdatum)',
+      detail: `Fehlt noch: ${missingText}. Ergänze ein Foto vom oberen Bon-Abschnitt mit ~20 % Überlappung.`,
+      recommendedActionLabel: canAddMore ? 'Oberen Bereich ergänzen' : null,
     };
   }
 
   return {
     status: 'needs_both',
     needsMorePhotos: true,
-    hasHeader: false,
-    hasTotal: false,
+    hasHeader,
+    hasTotal,
     detectedItemLines,
-    headline: 'Noch nicht vollständig lesbar',
-    detail:
-      'Weder klarer Bon-Kopf noch SUMME erkannt. Fotografiere näher & gerade — oder nimm lange Bons in 2–3 überlappenden Teilen auf.',
-    recommendedActionLabel: `Teil ${input.shots.length + 1} aufnehmen`,
+    metadata,
+    headline: 'Wichtige Bon-Daten fehlen noch',
+    detail: `Fehlt noch: ${missingText}. Fotografiere näher & gerade oder ergänze weitere überlappende Abschnitte.`,
+    recommendedActionLabel: canAddMore ? `Teil ${input.shots.length + 1} aufnehmen` : null,
   };
 }
-

@@ -2284,7 +2284,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       if (imageFiles.length === 0) return;
     }
 
-    const MAX_QUEUE_SHOTS = 6;
+    const MAX_QUEUE_SHOTS = MAX_GUIDED_RECEIPT_SECTIONS;
     const remainingSlots = Math.max(0, MAX_QUEUE_SHOTS - queueRef.current.length);
     if (remainingSlots === 0) {
       setFeedback({
@@ -3739,9 +3739,28 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                             : 'border-[#F5EFF3]/12 bg-[#1D1620] text-[#CFC1CB]'
                       }`}
                     >
-                      <div className="space-y-0.5">
+                      <div className="space-y-1">
                         <p className="font-semibold text-[#F5EFF3]">{activeReport.headline}</p>
                         <p className="text-[11px] leading-snug opacity-90">{activeReport.detail}</p>
+                        {completenessReport && (
+                          <div className="pt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11px] tabular-nums">
+                            <span className={activeReport.metadata.hasStore ? 'text-[#6EC494]' : 'text-[#F5B5B5]'}>
+                              {activeReport.metadata.hasStore ? '✓' : '✗'} Markt/Wo
+                            </span>
+                            <span className={activeReport.metadata.hasDate ? 'text-[#6EC494]' : 'text-[#F5B5B5]'}>
+                              {activeReport.metadata.hasDate ? '✓' : '✗'} Datum
+                            </span>
+                            <span className={activeReport.metadata.hasTime ? 'text-[#6EC494]' : 'text-[#A896A3]'}>
+                              {activeReport.metadata.hasTime ? '✓' : '○'} Uhrzeit
+                            </span>
+                            <span className={activeReport.metadata.hasItems ? 'text-[#6EC494]' : 'text-[#F5B5B5]'}>
+                              {activeReport.metadata.hasItems ? '✓' : '✗'} Produkte ({activeReport.metadata.detectedItemLines})
+                            </span>
+                            <span className={activeReport.metadata.hasTotal ? 'text-[#6EC494]' : 'text-[#F5B5B5]'}>
+                              {activeReport.metadata.hasTotal ? '✓' : '✗'} SUMME
+                            </span>
+                          </div>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <button

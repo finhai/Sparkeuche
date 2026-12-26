@@ -27,7 +27,7 @@ export interface ReceiptOcrProgress {
   message: string;
 }
 
-const MAX_OCR_API_IMAGES = 5;
+const MAX_OCR_API_IMAGES = 8;
 const MAX_OCR_API_PAYLOAD_CHARS = 8_500_000;
 const MAX_PDF_EBON_BYTES = 15 * 1024 * 1024;
 const OCR_WORKER_INIT_TIMEOUT_MS = 30_000;
