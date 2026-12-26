@@ -249,9 +249,14 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   const dirtyWorkScheduleRef = useRef(false);
   const dirtyStrictBudgetRef = useRef(false);
   const dirtyBudgetRef = useRef(false);
+  const dirtyDaysRef = useRef(false);
+  const dirtyScenarioRef = useRef(false);
   const dirtyServingsRef = useRef(false);
   const dirtyShoppingScheduleRef = useRef(false);
   const dirtyConvenienceModeRef = useRef(false);
+  const lastPropPlanBudgetRef = useRef<number | undefined>(currentPlan.planBudgetEur);
+  const lastPropPlanDaysRef = useRef<number | undefined>(currentPlan.planDaysCount ?? (currentPlan.days.length > 0 ? currentPlan.days.length : undefined));
+  const lastPropScenarioRef = useRef<PlanScenarioKey | undefined>(currentPlan.scenario);
   const lastPropMealSlotsRef = useRef(JSON.stringify(preferences.mealSlots ?? []));
   const lastPropWorkScheduleRef = useRef(JSON.stringify(preferences.workSchedule ?? null));
   const lastPropStrictBudgetRef = useRef(Boolean(preferences.strictBudgetEnforcement));
@@ -261,6 +266,36 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   const lastPropStoresRef = useRef(
     JSON.stringify({ selectedStores: preferences.selectedStores, storePlaces: preferences.storePlaces ?? {} })
   );
+
+  useEffect(() => {
+    const nextBudget = currentPlan.planBudgetEur;
+    if (nextBudget && nextBudget > 0 && nextBudget !== lastPropPlanBudgetRef.current) {
+      lastPropPlanBudgetRef.current = nextBudget;
+      if (!dirtyBudgetRef.current) {
+        setPlanBudgetEur(Math.round(nextBudget));
+      }
+    }
+  }, [currentPlan.planBudgetEur]);
+
+  useEffect(() => {
+    const nextDays = currentPlan.planDaysCount ?? (currentPlan.days.length > 0 ? currentPlan.days.length : undefined);
+    if (nextDays && nextDays > 0 && nextDays !== lastPropPlanDaysRef.current) {
+      lastPropPlanDaysRef.current = nextDays;
+      if (!dirtyDaysRef.current) {
+        setPlanDaysCount(Math.max(1, Math.min(28, Math.round(nextDays))));
+      }
+    }
+  }, [currentPlan.planDaysCount, currentPlan.days.length]);
+
+  useEffect(() => {
+    const nextScenario = currentPlan.scenario;
+    if (nextScenario && nextScenario !== lastPropScenarioRef.current) {
+      lastPropScenarioRef.current = nextScenario;
+      if (!dirtyScenarioRef.current) {
+        setScenario(nextScenario);
+      }
+    }
+  }, [currentPlan.scenario]);
 
   useEffect(() => {
     const safeToday = normalizeIsoDate(todayIso);
@@ -396,6 +431,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   }, [offers, todayIso, preferences.offersStaleAfterDays]);
 
   function updateDaysCount(nextDays: number) {
+    dirtyDaysRef.current = true;
     const clampedDays = Math.max(1, Math.min(28, Math.round(nextDays)));
     setPlanDaysCount(clampedDays);
     if (!dirtyBudgetRef.current) {
@@ -405,6 +441,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   }
 
   function applyScenarioSelection(nextScenario: PlanScenarioKey) {
+    dirtyScenarioRef.current = true;
     setScenario(nextScenario);
     if (nextScenario === 'simple_basic') {
       if (!dirtyStrictBudgetRef.current && !preferences.strictBudgetEnforcement) {
@@ -636,7 +673,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
         todayIso: effectiveTodayIso,
       }
     );
-    const mustIncludePantryIds = schedulableUrgent.slice(0, 14).map((i) => i.id);
+    const mustIncludePantryIds = schedulableUrgent.slice(0, 20).map((i) => i.id);
     try {
       const generated = generateGuidedMealPlan({
         startDateIso: safeStartIso,
@@ -664,6 +701,8 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
       dirtyWorkScheduleRef.current = false;
       dirtyStrictBudgetRef.current = false;
       dirtyBudgetRef.current = false;
+      dirtyDaysRef.current = false;
+      dirtyScenarioRef.current = false;
       dirtyServingsRef.current = false;
       dirtyShoppingScheduleRef.current = false;
       dirtyConvenienceModeRef.current = false;

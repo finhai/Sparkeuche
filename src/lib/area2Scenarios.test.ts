@@ -8,10 +8,14 @@ import {
 } from './plannerLogic';
 import {
   autoResolveExpiryConflictsOnPlan,
+  dedupeExpiryScheduleConflicts,
   findExpiryScheduleConflicts,
+  findUnscheduledUrgentPantryItems,
   generateGuidedMealPlan,
+  matchesWithSynonyms,
   partitionUnscheduledUrgentPantryItems,
 } from './smartPlanner';
+import { buildBudgetTestState } from './budgetTestAccount';
 import { formatGroupedStoreSummary, groupOffersAcrossMarkets } from './offerGrouping';
 import {
   classifyShoppingAisle,
@@ -664,4 +668,198 @@ test('Scenario 13: partitionUnscheduledUrgentPantryItems matches Schmand via sub
     'Unrelated specialty item should remain unmatchable'
   );
 });
+
+test('Scenario 14: Cultured cream guard blocks Nutella false positive and matches real Schmand recipes', () => {
+  assert.equal(matchesWithSynonyms('Crème fraîche', 'Nutella / Nuss-Nougat-Creme'), false);
+  assert.equal(matchesWithSynonyms('Schmand', 'Nutella / Nuss-Nougat-Creme'), false);
+  assert.equal(matchesWithSynonyms('Schmand', 'Crème fraîche'), true);
+  assert.equal(matchesWithSynonyms('Saure Sahne', 'Schmand'), true);
+
+  const schmandRecipes = RECIPE_CATALOG.filter((recipe) =>
+    recipe.ingredients.some((ing) => matchesWithSynonyms('Schmand', ing.name))
+  );
+  assert.equal(
+    schmandRecipes.some((r) => r.id === 'rec-ofenkartoffeln-kraeuter-schmand'),
+    true,
+    'Schmand should match Ofenkartoffeln mit Kräuter-Schmand'
+  );
+  assert.equal(
+    schmandRecipes.some((r) => r.id === 'rec-flammkuchen-toast-schmand'),
+    true,
+    'Schmand should match Elsässer Schmand-Toast'
+  );
+  assert.equal(
+    schmandRecipes.some((r) => /nutella/i.test(r.title)),
+    false,
+    'Schmand must never match Nutella recipes'
+  );
+});
+
+test('Scenario 15: dedupeExpiryScheduleConflicts keeps one fixable entry per item and skips items already used in time', () => {
+  const deduped = dedupeExpiryScheduleConflicts([
+    {
+      itemId: 'inv-1',
+      itemName: 'Frischkäse',
+      expiresAt: '2026-12-27',
+      plannedDateIso: '2026-12-28',
+      plannedDayLabel: 'Mo',
+      plannedDayIndex: 2,
+      slotId: 's-unfixable',
+      slotTitle: 'Späteres Gericht',
+      daysAfterExpiry: 1,
+    },
+    {
+      itemId: 'inv-1',
+      itemName: 'Frischkäse',
+      expiresAt: '2026-12-27',
+      plannedDateIso: '2026-12-29',
+      plannedDayLabel: 'Di',
+      plannedDayIndex: 3,
+      slotId: 's-fixable',
+      slotTitle: 'Vorziehbares Gericht',
+      daysAfterExpiry: 2,
+      suggestedEarlierDayIndex: 0,
+      suggestedEarlierDateIso: '2026-12-26',
+      suggestedEarlierSlotId: 's-early',
+    },
+    {
+      itemId: 'inv-2',
+      itemName: 'Quark',
+      expiresAt: '2026-12-28',
+      plannedDateIso: '2026-12-30',
+      plannedDayLabel: 'Mi',
+      plannedDayIndex: 4,
+      slotId: 's-q',
+      slotTitle: 'Quark-Bowl',
+      daysAfterExpiry: 2,
+    },
+  ]);
+
+  assert.equal(deduped.length, 2);
+  assert.equal(deduped.find((c) => c.itemId === 'inv-1')?.slotId, 's-fixable');
+
+  const inventory: InventoryItem[] = [
+    {
+      id: 'inv-frischkaese',
+      name: 'Exquisa Frischkäse Natur',
+      quantity: 1,
+      amount: '200 g',
+      category: 'Kühlung (Milch/Fleisch/Tofu)',
+      storageLocation: 'Kühlschrank',
+      shelfLifeDays: 2,
+      expiresAt: '2026-12-27',
+      status: 'Kritisch (1-2 Tage)',
+      iconKey: 'dairy',
+      photoVerified: false,
+      addedAt: '2026-12-25',
+    },
+  ];
+  const days: MealPlanDay[] = [
+    {
+      day: 'Sa',
+      dateIso: '2026-12-26',
+      mealTitle: 'Frischkäse-Brot',
+      prepTime: '5 Min.',
+      servings: 1,
+      estimatedCostEur: 1,
+      storeHint: '',
+      usedFromPantry: ['Exquisa Frischkäse Natur'],
+      buyItems: [],
+      slots: [
+        {
+          id: 'd0-b',
+          slotId: 'breakfast',
+          slotType: 'breakfast',
+          label: 'Frühstück',
+          time: '08:00',
+          iconKey: 'sun',
+          title: 'Frischkäse-Brot',
+          prepTime: '5 Min.',
+          prepMinutes: 5,
+          servings: 1,
+          estimatedCostEur: 1,
+          storeHint: '',
+          whyGoodForSlot: '',
+          usedFromPantry: ['Exquisa Frischkäse Natur'],
+          buyItems: [],
+        },
+      ],
+    },
+    {
+      day: 'Mo',
+      dateIso: '2026-12-28',
+      mealTitle: 'Wraps mit Frischkäse',
+      prepTime: '15 Min.',
+      servings: 1,
+      estimatedCostEur: 2,
+      storeHint: '',
+      usedFromPantry: ['Exquisa Frischkäse Natur'],
+      buyItems: [],
+      slots: [
+        {
+          id: 'd2-d',
+          slotId: 'dinner',
+          slotType: 'dinner',
+          label: 'Abendessen',
+          time: '19:00',
+          iconKey: 'moon',
+          title: 'Wraps mit Frischkäse',
+          prepTime: '15 Min.',
+          prepMinutes: 15,
+          servings: 1,
+          estimatedCostEur: 2,
+          storeHint: '',
+          whyGoodForSlot: '',
+          usedFromPantry: ['Exquisa Frischkäse Natur'],
+          buyItems: [],
+        },
+      ],
+    },
+  ];
+
+  assert.equal(findExpiryScheduleConflicts(inventory, days, '2026-12-26').length, 0);
+});
+
+test('Scenario 16: buildBudgetTestState guided plan schedules compatible urgent items without expiry conflicts', () => {
+  const today = '2026-12-26';
+  const state = buildBudgetTestState(today);
+  const initialUrgent = findUnscheduledUrgentPantryItems(state.inventory, [], {}, 20, today);
+  const partitioned = partitionUnscheduledUrgentPantryItems(initialUrgent, {
+    preferences: state.preferences,
+    excludedRules: [],
+    equipment: state.equipment,
+    todayIso: today,
+  });
+  const plan = generateGuidedMealPlan({
+    startDateIso: today,
+    planDaysCount: 7,
+    planBudgetEur: 30,
+    scenario: 'balanced_pantry',
+    calendarDays: state.calendarDays,
+    inventory: state.inventory,
+    offers: state.offers,
+    preferences: state.preferences,
+    excludedRules: [],
+    cookedComponents: [],
+    mustIncludePantryIds: partitioned.schedulable.slice(0, 20).map((i) => i.id),
+    todayIso: today,
+  });
+
+  const conflicts = findExpiryScheduleConflicts(state.inventory, plan.days, today);
+  assert.equal(conflicts.length, 0, 'New plan should schedule expiring perishables before expiry');
+
+  const remainingUrgent = findUnscheduledUrgentPantryItems(state.inventory, plan.days, {}, 20, today);
+  const afterPartition = partitionUnscheduledUrgentPantryItems(remainingUrgent, {
+    preferences: state.preferences,
+    excludedRules: [],
+    equipment: state.equipment,
+    todayIso: today,
+  });
+  assert.equal(
+    afterPartition.schedulable.length,
+    0,
+    `Expected all compatible urgent items scheduled, remaining: ${afterPartition.schedulable.map((i) => i.name).join(', ')}`
+  );
+});
+
 

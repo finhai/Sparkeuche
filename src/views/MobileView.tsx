@@ -235,6 +235,7 @@ import {
 import {
   canonicalBuyKey,
   countPlannedItemsPendingForShopping,
+  dedupeExpiryScheduleConflicts,
   evaluatePlanStapleAdvisories,
   findExpiryScheduleConflicts,
   findUnscheduledUrgentPantryItems,
@@ -573,6 +574,7 @@ interface MobileViewProps {
     targetDayIndex: number,
     targetSlotId?: string
   ) => void;
+  onAutoResolveExpiryConflicts?: () => void;
   onUpdateFavoriteDishes?: (nextFavorites: FavoriteDishEntry[]) => void;
   onGeneratePlanFromFavorites?: (daysCount: number) => void;
   onReconcilePlannedShoppingList?: () => void;
@@ -1009,6 +1011,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   onUpdateSlotIngredients,
   onSetSlotConsumptionStatus,
   onSwapMealSlots,
+  onAutoResolveExpiryConflicts,
   onUpdateFavoriteDishes,
   onGeneratePlanFromFavorites,
   onReconcilePlannedShoppingList,
@@ -1737,9 +1740,12 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     };
   }, [tab, shoppingSubTab, inventory, mealPlan, mobileDismissedUrgentIds, preferences, excludedRules, equipment, todayIso]);
 
+  const [mobileShowExpiryDetails, setMobileShowExpiryDetails] = useState(false);
+  const [mobileShowUrgentSelect, setMobileShowUrgentSelect] = useState(false);
+  const [mobileDismissedExpiryAlert, setMobileDismissedExpiryAlert] = useState(false);
   const mobileExpiryConflicts = useMemo(() => {
     if (tab !== 'shopping' || shoppingSubTab !== 'planner' || !mealPlan) return [];
-    return findExpiryScheduleConflicts(inventory, mealPlan.days, todayIso);
+    return dedupeExpiryScheduleConflicts(findExpiryScheduleConflicts(inventory, mealPlan.days, todayIso));
   }, [tab, shoppingSubTab, inventory, mealPlan, todayIso]);
 
   const mobileDeduplicatedInfoOnlyNames = useMemo(() => {
@@ -5578,91 +5584,114 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       </div>
                     )}
 
-                    {(mobileUrgentSchedulable.length > 0 || mobileExpiryConflicts.length > 0) && (() => {
+                    {((!mobileDismissedExpiryAlert && mobileExpiryConflicts.length > 0) || mobileUrgentSchedulable.length > 0) && (() => {
                       const selectedUrgentIds = mobileUrgentSchedulable
                         .filter((item) => !mobileDeselectedUrgentIds[item.id])
                         .map((item) => item.id);
                       const allUrgentSelected =
                         mobileUrgentSchedulable.length > 0 &&
                         selectedUrgentIds.length === mobileUrgentSchedulable.length;
+                      const visibleExpiry = !mobileDismissedExpiryAlert && mobileExpiryConflicts.length > 0;
+                      const fixableCount = mobileExpiryConflicts.filter((c) => Boolean(c.suggestedEarlierSlotId)).length;
                       const formatShortIso = (iso?: string) => {
                         if (!iso || iso.length < 10) return iso ?? '';
                         return `${iso.slice(8, 10)}.${iso.slice(5, 7)}.`;
                       };
                       return (
-                        <div className="rounded-xl bg-[#241B28] border border-[#E4B45C]/45 p-3 space-y-2.5 text-xs">
-                          {mobileExpiryConflicts.length > 0 && (
+                        <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/12 p-3 space-y-2 text-xs">
+                          {visibleExpiry && (
                             <div className="space-y-2">
-                              <div className="flex items-start gap-2 min-w-0">
-                                <AlertTriangle className="w-4 h-4 text-[#E4B45C] shrink-0 mt-0.5" />
-                                <div>
-                                  <p className="font-semibold text-[#F5EFF3]">
-                                    Ablauf vor Kochtag ({mobileExpiryConflicts.length})
-                                  </p>
-                                  <p className="text-[11px] text-[#CFC1CB]">
-                                    Frische Zutat läuft vor dem Kochtermin ab — vorziehen oder einfrieren.
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex items-start gap-2 min-w-0">
+                                  <AlertTriangle className="w-3.5 h-3.5 text-[#E4B45C] shrink-0 mt-0.5" />
+                                  <p className="text-[#F5EFF3] font-medium leading-snug">
+                                    {mobileExpiryConflicts.length}{' '}
+                                    {mobileExpiryConflicts.length === 1 ? 'Artikel läuft' : 'Artikel laufen'} vor Kochtag ab
                                   </p>
                                 </div>
+                                <button
+                                  type="button"
+                                  aria-label="Ablauf-Hinweis ausblenden"
+                                  onClick={() => setMobileDismissedExpiryAlert(true)}
+                                  className="min-w-[32px] min-h-[32px] rounded-md text-[#A896A3] inline-flex items-center justify-center shrink-0"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
                               </div>
-                              <div className="space-y-1.5">
-                                {mobileExpiryConflicts.slice(0, 4).map((conflict) => (
-                                  <div
-                                    key={`${conflict.itemId}-${conflict.plannedDateIso}-${conflict.slotId}`}
-                                    className="rounded-lg bg-[#1D1620] border border-[#E4B45C]/25 p-2.5 space-y-2"
+                              <div className="flex items-center gap-2">
+                                {fixableCount > 0 && onAutoResolveExpiryConflicts && (
+                                  <button
+                                    type="button"
+                                    onClick={onAutoResolveExpiryConflicts}
+                                    className="flex-1 min-h-[38px] px-3 rounded-lg bg-[#241B28] border border-[#E4B45C]/40 text-[11px] font-medium text-[#F5EFF3]"
                                   >
-                                    <div className="min-w-0">
-                                      <p className="text-[#F5EFF3] font-medium">
-                                        {conflict.itemName}{' '}
-                                        <span className="font-normal text-[#CFC1CB]">
-                                          ({formatShortIso(conflict.expiresAt)} → {formatShortIso(conflict.plannedDateIso)})
-                                        </span>
-                                      </p>
-                                      <p className="text-[11px] text-[#A896A3] truncate">{conflict.slotTitle}</p>
-                                    </div>
-                                    {conflict.suggestedEarlierDayIndex !== undefined &&
-                                      conflict.suggestedEarlierSlotId &&
-                                      onSwapMealSlots && (
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            onSwapMealSlots(
-                                              conflict.plannedDayIndex,
-                                              conflict.slotId,
-                                              conflict.suggestedEarlierDayIndex!,
-                                              conflict.suggestedEarlierSlotId!
-                                            )
-                                          }
-                                          className="w-full min-h-[40px] px-3 rounded-lg bg-[#E4B45C]/20 border border-[#E4B45C]/50 text-[11px] font-semibold text-[#F5EFF3]"
-                                        >
-                                          Vorziehen{conflict.suggestedEarlierDateIso ? ` (${formatShortIso(conflict.suggestedEarlierDateIso)})` : ''}
-                                        </button>
-                                      )}
-                                  </div>
-                                ))}
+                                    Alle vorziehen
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setMobileShowExpiryDetails((v) => !v)}
+                                  aria-expanded={mobileShowExpiryDetails}
+                                  className="min-h-[38px] px-3 rounded-lg border border-[#F5EFF3]/12 text-[11px] text-[#CFC1CB]"
+                                >
+                                  {mobileShowExpiryDetails ? 'Weniger' : 'Details'}
+                                </button>
                               </div>
+                              {mobileShowExpiryDetails && (
+                                <div className="space-y-1.5 pt-1 border-t border-[#F5EFF3]/[0.07]">
+                                  {mobileExpiryConflicts.map((conflict) => (
+                                    <div
+                                      key={`${conflict.itemId}-${conflict.plannedDateIso}-${conflict.slotId}`}
+                                      className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/[0.08] p-2.5 space-y-2"
+                                    >
+                                      <div className="min-w-0">
+                                        <p className="text-[#F5EFF3] font-medium">
+                                          {conflict.itemName}{' '}
+                                          <span className="font-normal text-[#A896A3]">
+                                            ({formatShortIso(conflict.expiresAt)} → {formatShortIso(conflict.plannedDateIso)})
+                                          </span>
+                                        </p>
+                                        <p className="text-[11px] text-[#A896A3] truncate">{conflict.slotTitle}</p>
+                                      </div>
+                                      {conflict.suggestedEarlierDayIndex !== undefined &&
+                                        conflict.suggestedEarlierSlotId &&
+                                        onSwapMealSlots && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              onSwapMealSlots(
+                                                conflict.plannedDayIndex,
+                                                conflict.slotId,
+                                                conflict.suggestedEarlierDayIndex!,
+                                                conflict.suggestedEarlierSlotId!
+                                              )
+                                            }
+                                            className="w-full min-h-[38px] px-3 rounded-lg bg-[#241B28] border border-[#E4B45C]/40 text-[11px] font-medium text-[#F5EFF3]"
+                                          >
+                                            Vorziehen{conflict.suggestedEarlierDateIso ? ` (${formatShortIso(conflict.suggestedEarlierDateIso)})` : ''}
+                                          </button>
+                                        )}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
                             </div>
                           )}
 
                           {mobileUrgentSchedulable.length > 0 && (
-                            <div
-                              className={`space-y-2.5 ${
-                                mobileExpiryConflicts.length > 0 ? 'pt-2 border-t border-[#F5EFF3]/10' : ''
-                              }`}
-                            >
+                            <div className={visibleExpiry ? 'pt-2 border-t border-[#F5EFF3]/[0.07] space-y-2' : 'space-y-2'}>
                               <div className="flex items-start justify-between gap-2">
                                 <div className="flex items-start gap-2 min-w-0">
-                                  <AlertTriangle className="w-4 h-4 text-[#E4B45C] shrink-0 mt-0.5" />
-                                  <div>
-                                    <p className="font-semibold text-[#F5EFF3]">
-                                      {`Dringende / offene Vorräte noch nicht im Plan (${mobileUrgentSchedulable.length})`}
-                                    </p>
-                                    <p className="text-[11px] text-[#CFC1CB]">
-                                      Nur gewünschte Artikel auswählen — Budget & Regeln bleiben aktiv.
-                                    </p>
-                                  </div>
+                                  <Sparkles className="w-3.5 h-3.5 text-[#DE6B9C] shrink-0 mt-0.5" />
+                                  <p className="font-medium text-[#F5EFF3] leading-snug">
+                                    {mobileUrgentSchedulable.length === 1
+                                      ? `${mobileUrgentSchedulable[0]!.name} noch nicht im Plan`
+                                      : `${mobileUrgentSchedulable.length} offene Vorräte noch nicht im Plan`}
+                                  </p>
                                 </div>
                                 <button
                                   type="button"
+                                  aria-label="Hinweis ausblenden"
                                   onClick={() => {
                                     setMobileDismissedUrgentIds((prev) => {
                                       const next = { ...prev };
@@ -5672,76 +5701,91 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                       return next;
                                     });
                                   }}
-                                  className="min-h-[38px] px-2.5 rounded-lg border border-[#F5EFF3]/12 text-[11px] text-[#CFC1CB] shrink-0"
+                                  className="min-w-[32px] min-h-[32px] rounded-md text-[#A896A3] inline-flex items-center justify-center shrink-0"
                                 >
-                                  Ausblenden
+                                  <X className="w-3.5 h-3.5" />
                                 </button>
                               </div>
-                              <div className="flex flex-wrap gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (allUrgentSelected) {
-                                      const next: Record<string, boolean> = {};
-                                      for (const item of mobileUrgentSchedulable) next[item.id] = true;
-                                      setMobileDeselectedUrgentIds(next);
-                                    } else {
+                              <div className="flex items-center gap-2">
+                                {onReplanWeek && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onReplanWeek(
+                                        selectedUrgentIds.length > 0
+                                          ? { mustIncludePantryIds: selectedUrgentIds }
+                                          : undefined
+                                      );
+                                      setMobileDismissedUrgentIds({});
                                       setMobileDeselectedUrgentIds({});
-                                    }
-                                  }}
-                                  className="min-h-[36px] px-2.5 rounded-lg border border-[#F5EFF3]/12 bg-[#1D1620] text-[11px] text-[#CFC1CB]"
-                                >
-                                  {allUrgentSelected ? 'Alle abwählen' : 'Alle auswählen'}
-                                </button>
-                                {mobileUrgentSchedulable.map((item) => {
-                                  const isSelected = !mobileDeselectedUrgentIds[item.id];
-                                  const isCritical = isItemCriticalFood(item);
-                                  const isOpen = !isShelfStableNonCriticalItem(item) && (item.stock?.openUnits?.length ?? 0) > 0;
-                                  return (
-                                    <button
-                                      key={item.id}
-                                      type="button"
-                                      aria-pressed={isSelected}
-                                      onClick={() =>
-                                        setMobileDeselectedUrgentIds((prev) => ({
-                                          ...prev,
-                                          [item.id]: isSelected,
-                                        }))
-                                      }
-                                      className={`min-h-[36px] px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 ${
-                                        isSelected
-                                          ? 'bg-[#6D214F]/45 border-[#E4B45C]/65 text-[#F5EFF3]'
-                                          : 'bg-[#1D1620] border-[#F5EFF3]/10 text-[#A896A3]'
-                                      }`}
-                                    >
-                                      {isSelected && <Check className="w-3 h-3 text-[#E4B45C]" />}
-                                      <span>{item.name}</span>
-                                      <span className="text-[10px] text-[#E4B45C]">
-                                        {isCritical ? 'kritisch' : isOpen ? 'offen' : 'bald'}
-                                      </span>
-                                    </button>
-                                  );
-                                })}
+                                      setMobileShowUrgentSelect(false);
+                                    }}
+                                    className="flex-1 min-h-[40px] px-3 rounded-lg bg-[#241B28] border border-[#C94B82]/45 text-xs font-medium text-[#F5EFF3] inline-flex items-center justify-center gap-1.5"
+                                  >
+                                    <RefreshCw className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                                    {mobileUrgentSchedulable.length > 1 && selectedUrgentIds.length > 0
+                                      ? `Einplanen (${selectedUrgentIds.length})`
+                                      : 'Einplanen'}
+                                  </button>
+                                )}
+                                {mobileUrgentSchedulable.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setMobileShowUrgentSelect((v) => !v)}
+                                    aria-expanded={mobileShowUrgentSelect}
+                                    className="min-h-[40px] px-3 rounded-lg border border-[#F5EFF3]/12 text-[11px] text-[#CFC1CB]"
+                                  >
+                                    {mobileShowUrgentSelect ? 'Weniger' : 'Auswählen'}
+                                  </button>
+                                )}
                               </div>
-                              {onReplanWeek && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    onReplanWeek(
-                                      selectedUrgentIds.length > 0
-                                        ? { mustIncludePantryIds: selectedUrgentIds }
-                                        : undefined
+                              {mobileShowUrgentSelect && mobileUrgentSchedulable.length > 1 && (
+                                <div className="flex flex-wrap gap-1.5 pt-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (allUrgentSelected) {
+                                        const next: Record<string, boolean> = {};
+                                        for (const item of mobileUrgentSchedulable) next[item.id] = true;
+                                        setMobileDeselectedUrgentIds(next);
+                                      } else {
+                                        setMobileDeselectedUrgentIds({});
+                                      }
+                                    }}
+                                    className="min-h-[34px] px-2.5 rounded-lg border border-[#F5EFF3]/12 bg-[#18121B] text-[11px] text-[#CFC1CB]"
+                                  >
+                                    {allUrgentSelected ? 'Alle abwählen' : 'Alle auswählen'}
+                                  </button>
+                                  {mobileUrgentSchedulable.map((item) => {
+                                    const isSelected = !mobileDeselectedUrgentIds[item.id];
+                                    const isCritical = isItemCriticalFood(item);
+                                    const isOpen = !isShelfStableNonCriticalItem(item) && (item.stock?.openUnits?.length ?? 0) > 0;
+                                    return (
+                                      <button
+                                        key={item.id}
+                                        type="button"
+                                        aria-pressed={isSelected}
+                                        onClick={() =>
+                                          setMobileDeselectedUrgentIds((prev) => ({
+                                            ...prev,
+                                            [item.id]: isSelected,
+                                          }))
+                                        }
+                                        className={`min-h-[34px] px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 ${
+                                          isSelected
+                                            ? 'bg-[#6D214F]/45 border-[#C94B82]/60 text-[#F5EFF3]'
+                                            : 'bg-[#18121B] border-[#F5EFF3]/10 text-[#A896A3]'
+                                        }`}
+                                      >
+                                        {isSelected && <Check className="w-3 h-3 text-[#DE6B9C]" />}
+                                        <span>{item.name}</span>
+                                        <span className="text-[10px] text-[#A896A3]">
+                                          {isCritical ? 'kritisch' : isOpen ? 'offen' : 'bald'}
+                                        </span>
+                                      </button>
                                     );
-                                    setMobileDismissedUrgentIds({});
-                                    setMobileDeselectedUrgentIds({});
-                                  }}
-                                  className="w-full min-h-[44px] px-3 rounded-lg bg-[#E4B45C]/20 border border-[#E4B45C]/50 text-xs font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-1.5"
-                                >
-                                  <RefreshCw className="w-3.5 h-3.5 text-[#E4B45C]" />
-                                  {selectedUrgentIds.length > 0
-                                    ? `Ausgewählte (${selectedUrgentIds.length}) einplanen & optimieren`
-                                    : 'Mit aktuellem Vorrat neu optimieren'}
-                                </button>
+                                  })}
+                                </div>
                               )}
                             </div>
                           )}

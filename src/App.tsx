@@ -111,8 +111,10 @@ import {
 } from './lib/seedData';
 import {
   applyMealPlanToCalendarDays,
+  autoResolveExpiryConflictsOnPlan,
   copyDayOrSlotToTargetDate,
   createQuickMealSlot,
+  findExpiryScheduleConflicts,
   findUnscheduledUrgentPantryItems,
   generateGuidedMealPlan,
   getStorePlaceMeta,
@@ -5731,6 +5733,45 @@ export default function App() {
     }
   }
 
+  function handleAutoResolveExpiryConflicts() {
+    const prev = stateRef.current;
+    const beforeConflicts = findExpiryScheduleConflicts(prev.inventory, prev.mealPlan.days, todayIso);
+    if (beforeConflicts.length === 0) return;
+    const resolvedDays = autoResolveExpiryConflictsOnPlan(prev.mealPlan.days, prev.inventory, todayIso);
+    const nextPlan = refreshMealPlanWithLiveData(
+      { ...prev.mealPlan, days: resolvedDays },
+      {
+        inventory: prev.inventory,
+        offers: prev.offers,
+        preferences: prev.preferences,
+        todayIso,
+      }
+    );
+    const nextCalendarDays = applyMealPlanToCalendarDays(
+      nextPlan,
+      prev.calendarDays,
+      prev.preferences.workSchedule,
+      prev.preferences.servings
+    );
+    const afterConflicts = findExpiryScheduleConflicts(prev.inventory, nextPlan.days, todayIso);
+    const fixedItemsCount = Math.max(0, new Set(beforeConflicts.map((c) => c.itemId)).size - new Set(afterConflicts.map((c) => c.itemId)).size);
+    const notice =
+      afterConflicts.length === 0
+        ? 'Alle frischen Artikel wurden automatisch vor ihr Ablaufdatum vorgezogen.'
+        : fixedItemsCount > 0
+          ? `${fixedItemsCount} Artikel vorgezogen — die übrigen lassen sich ohne Doppelung nicht weiter vorziehen.`
+          : 'Keine weiteren Tausch-Slots vor dem Ablaufdatum frei — Artikel bei Bedarf einfrieren oder manuell tauschen.';
+    setState((cur) => ({
+      ...cur,
+      mealPlan: nextPlan,
+      calendarDays: nextCalendarDays,
+      replanNotice: notice,
+    }));
+    if (serverMode) {
+      void runServerMutation(() => api.saveMealPlan(nextPlan), { refresh: false }).catch(() => {});
+    }
+  }
+
   function handleUpdateFavoriteDishes(nextFavorites: FavoriteDishEntry[]) {
     handleUpdatePreferences({ favoriteDishes: nextFavorites });
   }
@@ -5944,7 +5985,7 @@ export default function App() {
         : explicitIds.length > 0
           ? explicitIds
           : []
-    ).slice(0, 14);
+    ).slice(0, 20);
 
     const prevFirstIso = prev.mealPlan.days[0]?.dateIso;
     const hasPlannedMeals = prev.mealPlan.days.some(
@@ -6010,15 +6051,17 @@ export default function App() {
     const formatListWithOverflow = (names: string[], max = 4) =>
       names.length > max ? `${names.slice(0, max).join(', ')} (+${names.length - max} weitere)` : names.join(', ');
 
-    let replanNotice: string;
+    let replanNotice: string | null = null;
     if (requestedItems.length === 0) {
-      replanNotice = `Wochenplan-Entwurf mit aktuellem Vorrat (${prev.inventory.filter((i) => i.quantity > 0).length} Artikel) & Präferenzen neu optimiert — Einkaufsliste noch unverändert.`;
+      replanNotice = `Wochenplan-Entwurf mit aktuellem Vorrat (${prev.inventory.filter((i) => i.quantity > 0).length} Artikel) & Präferenzen neu optimiert.`;
     } else if (stillMissingRequested.length === 0) {
-      replanNotice = `Wochenplan mit aktuellem Vorrat optimiert — eingeplant: ${formatListWithOverflow(scheduledNames, 5)}.`;
+      replanNotice = `Wochenplan optimiert — eingeplant: ${formatListWithOverflow(scheduledNames, 5)}.`;
     } else if (scheduledNames.length > 0) {
-      replanNotice = `Wochenplan optimiert (${formatListWithOverflow(scheduledNames, 3)} eingeplant). Offen ohne Budget-/Regel-Match: ${formatListWithOverflow(stillMissingRequested.map((i) => i.name), 3)} — wird nicht erneut in die Optimierungs-Schleife geschoben.`;
+      replanNotice = `Wochenplan optimiert (${formatListWithOverflow(scheduledNames, 4)} eingeplant).`;
     } else {
-      replanNotice = `Kein passendes Rezept innerhalb von Diät/Ausschluss/Budget für ${formatListWithOverflow(stillMissingRequested.map((i) => i.name), 3)} gefunden — Artikel ggf. manuell einem Gericht zuordnen oder Hinweis ausblenden.`;
+      replanNotice = isTargetedUrgentReplan
+        ? `Für ${formatListWithOverflow(stillMissingRequested.map((i) => i.name), 3)} gibt es aktuell kein passendes Rezept innerhalb deiner Regeln — bleibt ruhig im Vorrat.`
+        : null;
     }
 
     setState((cur) => ({
@@ -6916,6 +6959,7 @@ export default function App() {
       onUpdateSlotIngredients={handleUpdateSlotIngredients}
       onSetSlotConsumptionStatus={handleSetSlotConsumptionStatus}
       onSwapMealSlots={handleSwapMealSlots}
+      onAutoResolveExpiryConflicts={handleAutoResolveExpiryConflicts}
       onUpdateFavoriteDishes={handleUpdateFavoriteDishes}
       onGeneratePlanFromFavorites={handleGeneratePlanFromFavorites}
       onReconcilePlannedShoppingList={handleReconcilePlannedShoppingList}
@@ -8049,6 +8093,7 @@ export default function App() {
             onUpdateSlotIngredients={handleUpdateSlotIngredients}
             onSetSlotConsumptionStatus={handleSetSlotConsumptionStatus}
             onSwapMealSlots={handleSwapMealSlots}
+            onAutoResolveExpiryConflicts={handleAutoResolveExpiryConflicts}
             onUpdateFavoriteDishes={handleUpdateFavoriteDishes}
             onGeneratePlanFromFavorites={handleGeneratePlanFromFavorites}
             onReconcilePlannedShoppingList={handleReconcilePlannedShoppingList}

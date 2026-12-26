@@ -911,6 +911,21 @@ export function findExpiryScheduleConflicts(
   if (perishableItems.length === 0 || mealPlanDays.length === 0) return [];
 
   const safeToday = todayIso ? normalizeIsoDate(todayIso) : '';
+  const itemUsedInTime = new Set<string>();
+  for (const day of mealPlanDays) {
+    const dayIso = day.dateIso.slice(0, 10);
+    for (const slot of day.slots ?? []) {
+      if (slot.isBatchLeftover) continue;
+      for (const item of perishableItems) {
+        if (itemUsedInTime.has(item.id)) continue;
+        const effExpiry = getEffectiveItemExpiryIso(item);
+        if (!effExpiry || dayIso > effExpiry) continue;
+        if (slotUsesInventoryItem(slot, item)) {
+          itemUsedInTime.add(item.id);
+        }
+      }
+    }
+  }
   const conflicts: ExpiryScheduleConflict[] = [];
   const seenKey = new Set<string>();
 
@@ -920,6 +935,7 @@ export function findExpiryScheduleConflicts(
     for (const slot of day.slots ?? []) {
       if (slot.isBatchLeftover) continue;
       for (const item of perishableItems) {
+        if (itemUsedInTime.has(item.id)) continue;
         const effExpiry = getEffectiveItemExpiryIso(item);
         if (!effExpiry) continue;
         // Only flag future expiry conflicts where cook date > expiry AND item wasn't already expired before today
@@ -995,6 +1011,31 @@ export function findExpiryScheduleConflicts(
 }
 
 /**
+ * Deduplicates expiry conflicts to one actionable entry per unique inventory item
+ * (preferring entries with an automatic earlier swap suggestion, then earliest planned date).
+ */
+export function dedupeExpiryScheduleConflicts(
+  conflicts: ExpiryScheduleConflict[]
+): ExpiryScheduleConflict[] {
+  const byItem = new Map<string, ExpiryScheduleConflict>();
+  for (const c of conflicts) {
+    const existing = byItem.get(c.itemId);
+    if (!existing) {
+      byItem.set(c.itemId, c);
+      continue;
+    }
+    const existingFixable = Boolean(existing.suggestedEarlierSlotId);
+    const nextFixable = Boolean(c.suggestedEarlierSlotId);
+    if (!existingFixable && nextFixable) {
+      byItem.set(c.itemId, c);
+    } else if (existingFixable === nextFixable && c.plannedDateIso < existing.plannedDateIso) {
+      byItem.set(c.itemId, c);
+    }
+  }
+  return Array.from(byItem.values()).sort((a, b) => a.expiresAt.localeCompare(b.expiresAt));
+}
+
+/**
  * FEFO post-pass: automatically swaps conflicting meal slots earlier onto a day on or before
  * the perishable ingredient's expiry date when a compatible earlier slot exists.
  */
@@ -1007,8 +1048,11 @@ export function autoResolveExpiryConflictsOnPlan(
     ...d,
     slots: d.slots ? d.slots.map((s) => ({ ...s })) : undefined,
   }));
-  const maxPasses = 6;
-  for (let pass = 0; pass < maxPasses; pass += 1) {
+  const maxPasses = 12;
+  const normalizeTitle = (t: string) =>
+    t.replace(/\s*\(batch-rest[^)]*\)/gi, '').trim().toLowerCase();
+
+  const tryPass = (allowAdjacentRepeat: boolean): boolean => {
     const conflicts = findExpiryScheduleConflicts(inventory, nextDays, todayIso);
     const candidates = conflicts.filter(
       (c) =>
@@ -1016,83 +1060,103 @@ export function autoResolveExpiryConflictsOnPlan(
         c.suggestedEarlierSlotId !== undefined &&
         c.suggestedEarlierDayIndex < c.plannedDayIndex
     );
-    if (candidates.length === 0) break;
+    if (candidates.length === 0) return false;
 
-    let applied = false;
     for (const fixable of candidates) {
       const srcDayIdx = fixable.plannedDayIndex;
-      const dstDayIdx = fixable.suggestedEarlierDayIndex!;
       const srcDay = nextDays[srcDayIdx];
-      const dstDay = nextDays[dstDayIdx];
-      if (!srcDay?.slots || !dstDay?.slots) continue;
+      if (!srcDay?.slots) continue;
       const srcSlotIdx = srcDay.slots.findIndex((s) => s.id === fixable.slotId);
-      const dstSlotIdx = dstDay.slots.findIndex((s) => s.id === fixable.suggestedEarlierSlotId);
-      if (srcSlotIdx < 0 || dstSlotIdx < 0) continue;
+      if (srcSlotIdx < 0) continue;
+      const srcSlotOrig = srcDay.slots[srcSlotIdx]!;
 
-      const candidateDays: MealPlanDay[] = nextDays.map((d) => ({
-        ...d,
-        slots: d.slots ? d.slots.map((s) => ({ ...s })) : undefined,
-      }));
-      const candSrcDay = candidateDays[srcDayIdx]!;
-      const candDstDay = candidateDays[dstDayIdx]!;
-      const srcSlot = candSrcDay.slots![srcSlotIdx]!;
-      const dstSlot = candDstDay.slots![dstSlotIdx]!;
+      // Try all compatible earlier slots <= expiresAt (not only the very first candidate)
+      for (let dstDayIdx = 0; dstDayIdx < srcDayIdx; dstDayIdx += 1) {
+        const dstDay = nextDays[dstDayIdx];
+        if (!dstDay?.slots) continue;
+        if (dstDay.dateIso.slice(0, 10) > fixable.expiresAt) break;
+        // Keep automatic FEFO swaps within the same 7-day week block to preserve weekly variety caps
+        if (Math.floor(srcDayIdx / 7) !== Math.floor(dstDayIdx / 7)) continue;
+        const dstNextDay = nextDays[dstDayIdx + 1];
 
-      // Keep automatic FEFO swaps within the same 7-day week block to preserve weekly variety caps
-      if (Math.floor(srcDayIdx / 7) !== Math.floor(dstDayIdx / 7)) continue;
+        for (let dstSlotIdx = 0; dstSlotIdx < dstDay.slots.length; dstSlotIdx += 1) {
+          const dstSlotOrig = dstDay.slots[dstSlotIdx]!;
+          if (dstSlotOrig.slotType !== srcSlotOrig.slotType || dstSlotOrig.isBatchLeftover) continue;
+          const candBase = normalizeTitle(dstSlotOrig.title);
+          const candHasLeftover = Boolean(
+            dstNextDay?.slots?.some(
+              (ls) => ls.isBatchLeftover && normalizeTitle(ls.title) === candBase
+            )
+          );
+          if (candHasLeftover) continue;
 
-      const normalizeTitle = (t: string) =>
-        t.replace(/\s*\(batch-rest[^)]*\)/gi, '').trim().toLowerCase();
-      const wouldRepeatNearby = (dayIdx: number, movedTitle: string, skipDayIdx: number, skipSlotIdx: number) => {
-        const normMoved = normalizeTitle(movedTitle);
-        if (!normMoved) return false;
-        for (const neighbor of [dayIdx - 1, dayIdx, dayIdx + 1]) {
-          const nd = candidateDays[neighbor];
-          if (!nd?.slots) continue;
-          for (let si = 0; si < nd.slots.length; si += 1) {
-            if (neighbor === dayIdx && si === skipSlotIdx) continue;
-            if (neighbor === skipDayIdx) continue;
-            if (normalizeTitle(nd.slots[si]!.title) === normMoved) return true;
+          const candidateDays: MealPlanDay[] = nextDays.map((d) => ({
+            ...d,
+            slots: d.slots ? d.slots.map((s) => ({ ...s })) : undefined,
+          }));
+          const candSrcDay = candidateDays[srcDayIdx]!;
+          const candDstDay = candidateDays[dstDayIdx]!;
+          const srcSlot = candSrcDay.slots![srcSlotIdx]!;
+          const dstSlot = candDstDay.slots![dstSlotIdx]!;
+
+          const wouldRepeatNearby = (dayIdx: number, movedTitle: string, skipDayIdx: number, skipSlotIdx: number) => {
+            const normMoved = normalizeTitle(movedTitle);
+            if (!normMoved) return false;
+            const checkDays = allowAdjacentRepeat ? [dayIdx] : [dayIdx - 1, dayIdx, dayIdx + 1];
+            for (const neighbor of checkDays) {
+              const nd = candidateDays[neighbor];
+              if (!nd?.slots) continue;
+              for (let si = 0; si < nd.slots.length; si += 1) {
+                if (neighbor === dayIdx && si === skipSlotIdx) continue;
+                if (neighbor === skipDayIdx) continue;
+                if (normalizeTitle(nd.slots[si]!.title) === normMoved) return true;
+              }
+            }
+            return false;
+          };
+          if (
+            wouldRepeatNearby(dstDayIdx, srcSlot.title, srcDayIdx, dstSlotIdx) ||
+            wouldRepeatNearby(srcDayIdx, dstSlot.title, dstDayIdx, srcSlotIdx)
+          ) {
+            continue;
+          }
+
+          candSrcDay.slots![srcSlotIdx] = {
+            ...dstSlot,
+            id: srcSlot.id,
+            slotId: srcSlot.slotId,
+            slotType: srcSlot.slotType,
+            label: srcSlot.label,
+            time: srcSlot.time,
+            iconKey: srcSlot.iconKey,
+          };
+          candDstDay.slots![dstSlotIdx] = {
+            ...srcSlot,
+            id: dstSlot.id,
+            slotId: dstSlot.slotId,
+            slotType: dstSlot.slotType,
+            label: dstSlot.label,
+            time: dstSlot.time,
+            iconKey: dstSlot.iconKey,
+          };
+          candidateDays[srcDayIdx] = recomputeDayFromSlots(candSrcDay);
+          candidateDays[dstDayIdx] = recomputeDayFromSlots(candDstDay);
+
+          const nextConflicts = findExpiryScheduleConflicts(inventory, candidateDays, todayIso);
+          if (nextConflicts.length < conflicts.length) {
+            nextDays = candidateDays;
+            return true;
           }
         }
-        return false;
-      };
-      if (
-        wouldRepeatNearby(dstDayIdx, srcSlot.title, srcDayIdx, dstSlotIdx) ||
-        wouldRepeatNearby(srcDayIdx, dstSlot.title, dstDayIdx, srcSlotIdx)
-      ) {
-        continue;
-      }
-
-      candSrcDay.slots![srcSlotIdx] = {
-        ...dstSlot,
-        id: srcSlot.id,
-        slotId: srcSlot.slotId,
-        slotType: srcSlot.slotType,
-        label: srcSlot.label,
-        time: srcSlot.time,
-        iconKey: srcSlot.iconKey,
-      };
-      candDstDay.slots![dstSlotIdx] = {
-        ...srcSlot,
-        id: dstSlot.id,
-        slotId: dstSlot.slotId,
-        slotType: dstSlot.slotType,
-        label: dstSlot.label,
-        time: dstSlot.time,
-        iconKey: dstSlot.iconKey,
-      };
-      candidateDays[srcDayIdx] = recomputeDayFromSlots(candSrcDay);
-      candidateDays[dstDayIdx] = recomputeDayFromSlots(candDstDay);
-
-      const nextConflicts = findExpiryScheduleConflicts(inventory, candidateDays, todayIso);
-      if (nextConflicts.length < conflicts.length) {
-        nextDays = candidateDays;
-        applied = true;
-        break;
       }
     }
-    if (!applied) break;
+    return false;
+  };
+
+  for (let pass = 0; pass < maxPasses; pass += 1) {
+    if (!tryPass(false)) {
+      if (!tryPass(true)) break;
+    }
   }
   return nextDays;
 }
@@ -1434,6 +1498,13 @@ function computeMatchesWithSynonyms(targetName: string, candidateText: string): 
     return false;
   }
   if (/\brote\s+bete\b/i.test(ingLow) && !/\brote\s+bete\b|\bbete\b/i.test(candLow)) {
+    return false;
+  }
+  // Prevent "crème fraîche" / "creme fraiche" from matching bare "creme" products (e.g. Nuss-Nougat-Creme, Handcreme, Eiscreme)
+  if (
+    /\b(?:cr[eè]me\s*fra[iî]che|creme\s*fraiche|schmand|saure\s+sahne|sauerrahm)\b/i.test(ingLow) &&
+    !/\b(?:cr[eè]me\s*fra[iî]che|creme\s*fraiche|schmand|saure\s+sahne|sauerrahm)\b/i.test(candLow)
+  ) {
     return false;
   }
 
@@ -5234,6 +5305,16 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       .filter((i) => !isLongLifeCondimentItem(i) && !isShelfStableNonCriticalItem(i) && i.status === 'Bald (diese Woche)')
       .map((i) => i.name.toLowerCase())
   );
+  const perishableExpiryByLowerName = new Map<string, string>();
+  for (const invItem of input.inventory) {
+    if (invItem.quantity <= 0) continue;
+    if (isLongLifeCondimentItem(invItem) || isShelfStableNonCriticalItem(invItem)) continue;
+    const effExp = getEffectiveItemExpiryIso(invItem);
+    if (!effExp || effExp < safeTodayIso) continue;
+    const key = invItem.name.trim().toLowerCase();
+    const prev = perishableExpiryByLowerName.get(key);
+    if (!prev || effExp < prev) perishableExpiryByLowerName.set(key, effExp);
+  }
 
   const mustIncludeIds = Array.from(new Set((input.mustIncludePantryIds ?? []).filter(Boolean)));
   const mustIncludeSet = new Set(mustIncludeIds);
@@ -5817,6 +5898,22 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             }
             if ((scenario === 'empty_fridge' || isEmptyFridgeDay) && analysis.buyItems.length === 0) {
               score += 24;
+            }
+          }
+
+          // FEFO timing bias: gently pull expiring perishables into days <= expiry and discourage scheduling them after expiry
+          if (perishableExpiryByLowerName.size > 0 && analysis.usedFromPantry.length > 0) {
+            for (const u of analysis.usedFromPantry) {
+              const effExp = perishableExpiryByLowerName.get(u.trim().toLowerCase());
+              if (!effExp) continue;
+              if (dateIso <= effExp) {
+                const daysLeft = diffDaysIso(effExp, dateIso);
+                if (daysLeft !== null && daysLeft <= 2) {
+                  score += 24;
+                }
+              } else {
+                score -= 55;
+              }
             }
           }
 

@@ -89,6 +89,7 @@ import {
   auditMealPlanVariety,
   canonicalBuyKey,
   countPlannedItemsPendingForShopping,
+  dedupeExpiryScheduleConflicts,
   evaluatePlanStapleAdvisories,
   findExpiryScheduleConflicts,
   findUnscheduledUrgentPantryItems,
@@ -304,6 +305,7 @@ interface PlannerTabProps {
     targetDayIndex: number,
     targetSlotId?: string
   ) => void;
+  onAutoResolveExpiryConflicts?: () => void;
   onUpdateFavoriteDishes?: (nextFavorites: FavoriteDishEntry[]) => void;
   onGeneratePlanFromFavorites?: (daysCount: number) => void;
   onReconcilePlannedShoppingList?: () => void;
@@ -382,6 +384,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   onUpdateSlotIngredients,
   onSetSlotConsumptionStatus,
   onSwapMealSlots,
+  onAutoResolveExpiryConflicts,
   onUpdateFavoriteDishes,
   onGeneratePlanFromFavorites,
   onReconcilePlannedShoppingList,
@@ -447,6 +450,9 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   );
   const [dismissedUrgentIds, setDismissedUrgentIds] = useState<Record<string, boolean>>({});
   const [deselectedUrgentIds, setDeselectedUrgentIds] = useState<Record<string, boolean>>({});
+  const [showExpiryDetails, setShowExpiryDetails] = useState(false);
+  const [showUrgentSelect, setShowUrgentSelect] = useState(false);
+  const [dismissedExpiryAlert, setDismissedExpiryAlert] = useState(false);
   const {
     schedulable: schedulableUrgentItems,
     unmatchable: unmatchableUrgentItems,
@@ -491,7 +497,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
     todayIso,
   ]);
   const expiryConflicts = useMemo(
-    () => findExpiryScheduleConflicts(inventory, displayMealPlan.days, todayIso),
+    () => dedupeExpiryScheduleConflicts(findExpiryScheduleConflicts(inventory, displayMealPlan.days, todayIso)),
     [inventory, displayMealPlan.days, todayIso]
   );
   const deduplicatedInfoOnlyUrgentNames = useMemo(() => {
@@ -1533,93 +1539,131 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
             </Suspense>
           )}
 
-          {(isPlanPantryStale || schedulableUrgentItems.length > 0 || expiryConflicts.length > 0) && (() => {
+          {((!dismissedExpiryAlert && expiryConflicts.length > 0) || schedulableUrgentItems.length > 0) && (() => {
             const selectedUrgentIds = schedulableUrgentItems
               .filter((item) => !deselectedUrgentIds[item.id])
               .map((item) => item.id);
             const allUrgentSelected =
               schedulableUrgentItems.length > 0 && selectedUrgentIds.length === schedulableUrgentItems.length;
+            const visibleExpiry = !dismissedExpiryAlert && expiryConflicts.length > 0;
+            const fixableExpiryCount = expiryConflicts.filter((c) => Boolean(c.suggestedEarlierSlotId)).length;
             const formatShortIso = (iso?: string) => {
               if (!iso || iso.length < 10) return iso ?? '';
               return `${iso.slice(8, 10)}.${iso.slice(5, 7)}.`;
             };
 
             return (
-              <div className="rounded-xl bg-[#241B28] border border-[#E4B45C]/45 px-4 py-3 space-y-2.5 text-xs">
-                {expiryConflicts.length > 0 && (
+              <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/12 px-3.5 py-2 space-y-2 text-xs">
+                {visibleExpiry && (
                   <div className="space-y-2">
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      <AlertTriangle className="w-4 h-4 text-[#E4B45C] shrink-0 mt-0.5" />
-                      <div className="space-y-0.5">
-                        <p className="font-semibold text-[#F5EFF3]">
-                          Ablauf vor Kochtag ({expiryConflicts.length})
-                        </p>
-                        <p className="text-[#CFC1CB]">
-                          Mindestens eine frische Zutat läuft vor dem geplanten Kochtermin ab — ziehe das Gericht vor oder friere sie ein.
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <AlertTriangle className="w-3.5 h-3.5 text-[#E4B45C] shrink-0" />
+                        <p className="text-[#CFC1CB] truncate">
+                          <strong className="font-medium text-[#F5EFF3]">
+                            {expiryConflicts.length}{' '}
+                            {expiryConflicts.length === 1 ? 'frischer Artikel läuft' : 'frische Artikel laufen'} vor dem Kochtag ab
+                          </strong>
+                          {!showExpiryDetails && (
+                            <span className="text-[#A896A3] hidden sm:inline">
+                              {' · '}
+                              {expiryConflicts.slice(0, 3).map((c) => c.itemName).join(', ')}
+                              {expiryConflicts.length > 3 ? ` (+${expiryConflicts.length - 3})` : ''}
+                            </span>
+                          )}
                         </p>
                       </div>
-                    </div>
-                    <div className="space-y-1.5 pl-6">
-                      {expiryConflicts.slice(0, 4).map((conflict) => (
-                        <div
-                          key={`${conflict.itemId}-${conflict.plannedDateIso}-${conflict.slotId}`}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#1D1620] border border-[#E4B45C]/25 px-3 py-2"
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {fixableExpiryCount > 0 && onAutoResolveExpiryConflicts && (
+                          <button
+                            type="button"
+                            onClick={onAutoResolveExpiryConflicts}
+                            className="h-7 px-2.5 rounded-md bg-[#241B28] border border-[#E4B45C]/40 hover:border-[#E4B45C]/70 text-[11px] font-medium text-[#F5EFF3] cursor-pointer whitespace-nowrap"
+                          >
+                            Alle vorziehen
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setShowExpiryDetails((v) => !v)}
+                          aria-expanded={showExpiryDetails}
+                          className="h-7 px-2 rounded-md border border-[#F5EFF3]/10 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1 cursor-pointer"
                         >
-                          <div className="min-w-0">
-                            <span className="font-medium text-[#F5EFF3]">{conflict.itemName}</span>
-                            <span className="text-[#CFC1CB]">
-                              {' '}
-                              (läuft {formatShortIso(conflict.expiresAt)} ab → geplant {formatShortIso(conflict.plannedDateIso)})
-                            </span>
-                            <p className="text-[11px] text-[#A896A3] truncate">{conflict.slotTitle}</p>
-                          </div>
-                          {conflict.suggestedEarlierDayIndex !== undefined &&
-                            conflict.suggestedEarlierSlotId &&
-                            onSwapMealSlots && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onSwapMealSlots(
-                                    conflict.plannedDayIndex,
-                                    conflict.slotId,
-                                    conflict.suggestedEarlierDayIndex!,
-                                    conflict.suggestedEarlierSlotId!
-                                  )
-                                }
-                                className="h-7 px-2.5 rounded-lg bg-[#E4B45C]/20 border border-[#E4B45C]/50 hover:bg-[#E4B45C]/30 text-[11px] font-semibold text-[#F5EFF3] shrink-0 cursor-pointer"
-                              >
-                                Vorziehen{conflict.suggestedEarlierDateIso ? ` (${formatShortIso(conflict.suggestedEarlierDateIso)})` : ''}
-                              </button>
-                            )}
-                        </div>
-                      ))}
+                          {showExpiryDetails ? 'Weniger' : 'Details'}
+                          {showExpiryDetails ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDismissedExpiryAlert(true)}
+                          aria-label="Ablauf-Hinweis ausblenden"
+                          className="h-7 w-7 rounded-md text-[#A896A3] hover:text-[#F5EFF3] inline-flex items-center justify-center cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
+
+                    {showExpiryDetails && (
+                      <div className="space-y-1.5 pl-5 pt-1 border-t border-[#F5EFF3]/[0.07]">
+                        {expiryConflicts.map((conflict) => (
+                          <div
+                            key={`${conflict.itemId}-${conflict.plannedDateIso}-${conflict.slotId}`}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#18121B] border border-[#F5EFF3]/[0.08] px-3 py-1.5"
+                          >
+                            <div className="min-w-0">
+                              <span className="font-medium text-[#F5EFF3]">{conflict.itemName}</span>
+                              <span className="text-[#A896A3]">
+                                {' '}
+                                ({formatShortIso(conflict.expiresAt)} → {formatShortIso(conflict.plannedDateIso)})
+                              </span>
+                              <span className="text-[#A896A3] hidden sm:inline"> · {conflict.slotTitle}</span>
+                            </div>
+                            {conflict.suggestedEarlierDayIndex !== undefined &&
+                              conflict.suggestedEarlierSlotId &&
+                              onSwapMealSlots && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onSwapMealSlots(
+                                      conflict.plannedDayIndex,
+                                      conflict.slotId,
+                                      conflict.suggestedEarlierDayIndex!,
+                                      conflict.suggestedEarlierSlotId!
+                                    )
+                                  }
+                                  className="h-6 px-2 rounded-md bg-[#241B28] border border-[#E4B45C]/40 hover:border-[#E4B45C]/70 text-[11px] font-medium text-[#F5EFF3] shrink-0 cursor-pointer"
+                                >
+                                  Vorziehen{conflict.suggestedEarlierDateIso ? ` (${formatShortIso(conflict.suggestedEarlierDateIso)})` : ''}
+                                </button>
+                              )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 
-                {(schedulableUrgentItems.length > 0 || isPlanPantryStale) && (
-                  <>
-                    <div
-                      className={`flex flex-wrap items-center justify-between gap-3 ${
-                        expiryConflicts.length > 0 ? 'pt-2 border-t border-[#F5EFF3]/10' : ''
-                      }`}
-                    >
-                      <div className="flex items-start gap-2.5 min-w-0">
-                        <AlertTriangle className="w-4 h-4 text-[#E4B45C] shrink-0 mt-0.5" />
-                        <div className="space-y-0.5">
-                          <p className="font-semibold text-[#F5EFF3]">
-                            {schedulableUrgentItems.length > 0
-                              ? `Dringende / offene Vorräte noch nicht im Plan (${schedulableUrgentItems.length})`
-                              : 'Vorräte wurden seit der letzten Plan-Erstellung geändert'}
-                          </p>
-                          <p className="text-[#CFC1CB]">
-                            {schedulableUrgentItems.length > 0
-                              ? 'Wähle nur die Artikel aus, die zusätzlich berücksichtigt werden sollen — Budget, Zeit & Regeln bleiben aktiv.'
-                              : 'Zutaten-Status wurde live abgeglichen. Bei Bedarf den Wochenplan mit dem aktuellen Vorrat neu optimieren.'}
-                          </p>
-                        </div>
+                {schedulableUrgentItems.length > 0 && (
+                  <div className={visibleExpiry ? 'pt-2 border-t border-[#F5EFF3]/[0.07] space-y-2' : 'space-y-2'}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Sparkles className="w-3.5 h-3.5 text-[#DE6B9C] shrink-0" />
+                        <p className="text-[#CFC1CB] truncate">
+                          <strong className="font-medium text-[#F5EFF3]">
+                            {schedulableUrgentItems.length === 1
+                              ? `${schedulableUrgentItems[0]!.name} noch nicht im Plan`
+                              : `${schedulableUrgentItems.length} offene Vorräte noch nicht im Plan`}
+                          </strong>
+                          {schedulableUrgentItems.length > 1 && !showUrgentSelect && (
+                            <span className="text-[#A896A3] hidden sm:inline">
+                              {' · '}
+                              {schedulableUrgentItems.slice(0, 3).map((i) => i.name).join(', ')}
+                              {schedulableUrgentItems.length > 3 ? ` (+${schedulableUrgentItems.length - 3})` : ''}
+                            </span>
+                          )}
+                        </p>
                       </div>
-                      <div className="flex flex-wrap items-center gap-2 max-w-full">
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
                           onClick={() => {
@@ -1630,36 +1674,46 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                             );
                             setDismissedUrgentIds({});
                             setDeselectedUrgentIds({});
+                            setShowUrgentSelect(false);
                           }}
-                          className="h-8 px-3 rounded-lg bg-[#E4B45C]/20 border border-[#E4B45C]/50 hover:bg-[#E4B45C]/30 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
+                          className="h-7 px-2.5 rounded-md bg-[#241B28] border border-[#C94B82]/45 hover:bg-[#6D214F]/60 text-[11px] font-medium text-[#F5EFF3] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                         >
-                          <RefreshCw className="w-3.5 h-3.5 text-[#E4B45C]" />
-                          {selectedUrgentIds.length > 0
-                            ? `Ausgewählte (${selectedUrgentIds.length}) einplanen & optimieren`
-                            : 'Mit aktuellem Vorrat neu optimieren'}
+                          <RefreshCw className="w-3 h-3 text-[#DE6B9C]" />
+                          {schedulableUrgentItems.length > 1 && selectedUrgentIds.length > 0
+                            ? `Einplanen (${selectedUrgentIds.length})`
+                            : 'Einplanen'}
                         </button>
-                        {schedulableUrgentItems.length > 0 && (
+                        {schedulableUrgentItems.length > 1 && (
                           <button
                             type="button"
-                            onClick={() => {
-                              setDismissedUrgentIds((prev) => {
-                                const next = { ...prev };
-                                for (const item of schedulableUrgentItems) {
-                                  next[item.id] = true;
-                                }
-                                return next;
-                              });
-                            }}
-                            className="h-8 px-2.5 rounded-lg border border-[#F5EFF3]/12 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                            onClick={() => setShowUrgentSelect((v) => !v)}
+                            aria-expanded={showUrgentSelect}
+                            className="h-7 px-2 rounded-md border border-[#F5EFF3]/10 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
                           >
-                            Ausblenden
+                            {showUrgentSelect ? 'Weniger' : 'Auswählen'}
                           </button>
                         )}
+                        <button
+                          type="button"
+                          aria-label="Hinweis ausblenden"
+                          onClick={() => {
+                            setDismissedUrgentIds((prev) => {
+                              const next = { ...prev };
+                              for (const item of schedulableUrgentItems) {
+                                next[item.id] = true;
+                              }
+                              return next;
+                            });
+                          }}
+                          className="h-7 w-7 rounded-md text-[#A896A3] hover:text-[#F5EFF3] inline-flex items-center justify-center cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
 
-                    {schedulableUrgentItems.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5 pl-6">
+                    {showUrgentSelect && schedulableUrgentItems.length > 1 && (
+                      <div className="flex flex-wrap items-center gap-1.5 pl-5">
                         <button
                           type="button"
                           onClick={() => {
@@ -1671,7 +1725,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                               setDeselectedUrgentIds({});
                             }
                           }}
-                          className="h-7 px-2 rounded-md border border-[#F5EFF3]/12 bg-[#1D1620] text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                          className="h-6 px-2 rounded-md border border-[#F5EFF3]/12 bg-[#18121B] text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
                         >
                           {allUrgentSelected ? 'Alle abwählen' : 'Alle auswählen'}
                         </button>
@@ -1691,23 +1745,15 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                   [item.id]: isSelected,
                                 }))
                               }
-                              className={`h-7 px-2.5 rounded-md border text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                              className={`h-6 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
                                 isSelected
-                                  ? 'bg-[#6D214F]/45 border-[#E4B45C]/65 text-[#F5EFF3]'
-                                  : 'bg-[#1D1620] border-[#F5EFF3]/10 text-[#A896A3] hover:text-[#CFC1CB]'
+                                  ? 'bg-[#6D214F]/45 border-[#C94B82]/60 text-[#F5EFF3]'
+                                  : 'bg-[#18121B] border-[#F5EFF3]/10 text-[#A896A3] hover:text-[#CFC1CB]'
                               }`}
                             >
-                              <span
-                                className={`w-3.5 h-3.5 rounded inline-flex items-center justify-center border ${
-                                  isSelected
-                                    ? 'bg-[#E4B45C] border-[#E4B45C] text-[#140F17]'
-                                    : 'border-[#F5EFF3]/25'
-                                }`}
-                              >
-                                {isSelected && <Check className="w-2.5 h-2.5" />}
-                              </span>
+                              {isSelected && <Check className="w-2.5 h-2.5 text-[#DE6B9C]" />}
                               <span>{item.name}</span>
-                              <span className="text-[10px] text-[#E4B45C]">
+                              <span className="text-[10px] text-[#A896A3]">
                                 {isCritical ? 'kritisch' : isOpen ? 'offen' : 'bald'}
                               </span>
                             </button>
@@ -1715,23 +1761,11 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                         })}
                       </div>
                     )}
-                  </>
+                  </div>
                 )}
               </div>
             );
           })()}
-
-          {deduplicatedInfoOnlyUrgentNames.length > 0 && (
-            <details className="px-2 text-[11px] text-[#A896A3] group">
-              <summary className="cursor-pointer select-none hover:text-[#CFC1CB] transition-colors list-inside">
-                {deduplicatedInfoOnlyUrgentNames.length} offene Reste / Garnituren ohne direktes Hauptrezept
-              </summary>
-              <p className="mt-1 pl-4 text-[#CFC1CB]">
-                {deduplicatedInfoOnlyUrgentNames.join(', ')}
-                <span className="text-[#A896A3]"> — ideal als Topping, Dip oder Beilage; keine manuelle Einplanung nötig.</span>
-              </p>
-            </details>
-          )}
 
           <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3.5 space-y-2.5">
             <div className="flex flex-wrap items-start justify-between gap-2.5">
@@ -2094,6 +2128,18 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
               </div>
             )}
           </div>
+
+          {deduplicatedInfoOnlyUrgentNames.length > 0 && (
+            <details className="px-2 text-[11px] text-[#A896A3]">
+              <summary className="cursor-pointer select-none hover:text-[#CFC1CB] transition-colors list-inside">
+                {deduplicatedInfoOnlyUrgentNames.length} offene Reste / Garnituren ohne direktes Hauptrezept
+              </summary>
+              <p className="mt-1 pl-4 text-[#CFC1CB]">
+                {deduplicatedInfoOnlyUrgentNames.join(', ')}
+                <span className="text-[#A896A3]"> — ideal als Topping, Dip oder Beilage; keine manuelle Einplanung nötig.</span>
+              </p>
+            </details>
+          )}
         </section>
       )}
 
