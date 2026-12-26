@@ -11,6 +11,7 @@ export type UnitFamily =
   | 'tabs_or_wl'
   | 'rolls'
   | 'produce_piece_or_weight'
+  | 'single_pack_meal'
   | 'solid_mass'
   | 'generic';
 
@@ -86,8 +87,70 @@ const PRODUCE_PIECE_OR_WEIGHT_RE =
 const SOLID_MASS_RE =
   /\b(?:spaghetti|penne|fusilli|rigatoni|tagliatelle|pasta|nudeln?|udon|ramen|reis|basmati|jasminreis|linsen|kichererbsen|bohnen|couscous|bulgur|quinoa|mehl|weizenmehl|dinkelmehl|zucker|haferflocken|müsli|cornflakes|nüsse|mandeln|cashews|tofu|räuchertofu|tempeh|seitan|frischkäse|quark|joghurt|skyr|ricotta|mascarpone|butter|margarine|käse|gouda|mozzarella|parmesan|feta|schafskäse|hähnchen|pute|rind|schwein|hackfleisch|lachs|thunfisch|fisch|schinken|salami|tomatenmark|erdnussbutter|erdnussmus|mandelmus|tahini|nutella|honig|marmelade|konfitüre|pesto|hummus|karotten|möhren|kartoffeln|speisekartoffeln|süßkartoffeln|champignons|pilze|shiitake|babyspinat|spinat|rucola|erbsen|mais|schokolade|chips|kekse|brot|vollkornbrot|bauernbrot|meersalz|salz)\b/i;
 
+const SINGLE_PACK_MEAL_RE =
+  /\b(?:instant[-\s]*nud(?:e|i)?ln?|instant[-\s]*nudein|cup[-\s]*noodles?|bowl[-\s]*noodles?|nudelsuppe|tütensuppe|bechersuppe|instantsuppe|dosensuppe|(?:kyoto|miso|tonkotsu|shin|buldak|cup|bowl|instant)[-\s]*ramen|ramen[-\s]*(?:miso|tonkotsu|huhn|chicken|rind|beef|spicy|pikant)|nissin|itsuki|samyang|nongshim|yum\s*yum|onigiri|mochi|takoyaki|gyoza|dim\s*sum|bao\b|bento|fertiggericht|mikrowellengericht|tiefkühlpizza|tk[-\s]*pizza|schwammkuchen|rührkuchen|kuchen|muffin|donut|croissant|joghurt\s*eis|eis\s*am\s*stiel|stieleis|eiscreme|cornetto|magnum|proteinriegel|müsliriegel|schokoriegel|riegel)\b/i;
+
 const BARE_NUMBER_RE = /^\d+(?:[.,]\d+)?$/;
 const PRICE_LIKE_RE = /^(?:\d+\s*[x×*]\s*)?\d{1,4}[.,]\d{2}(?:\s*[AB12*]{1,2})?$/i;
+
+const UNIT_PREFS_STORAGE_KEY = 'sparkueche_unit_prefs_v1';
+const COUNTABLE_PREF_UNITS = new Set<StockUnit>(['pack', 'portion', 'stk']);
+
+export function normalizeUnitPrefKey(name: string): string {
+  return (name || '')
+    .toLowerCase()
+    .replace(/\b\d+(?:[.,]\d+)?\s*(?:g|kg|ml|l|stk\.?)\b/g, '')
+    .replace(/[^a-zäöüß]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .slice(0, 4)
+    .join(' ');
+}
+
+function readUnitPrefsMap(): Record<string, StockUnit> {
+  if (typeof window === 'undefined' || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(UNIT_PREFS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, StockUnit>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function getSavedUnitPreference(name: string): StockUnit | null {
+  const key = normalizeUnitPrefKey(name);
+  if (!key) return null;
+  const val = readUnitPrefsMap()[key];
+  return typeof val === 'string' && val.length > 0 ? (val as StockUnit) : null;
+}
+
+export function saveUnitPreference(name: string, amountOrUnit: string): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  const key = normalizeUnitPrefKey(name);
+  if (!key) return;
+  const parsed = parsePackSpec(amountOrUnit);
+  const unit = parsed.packUnit ?? normalizeRawUnit(amountOrUnit);
+  if (!unit) return;
+  try {
+    const map = readUnitPrefsMap();
+    map[key] = unit;
+    window.localStorage.setItem(UNIT_PREFS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function applySavedCountableUnit(name: string, currentAmount: string): string {
+  const saved = getSavedUnitPreference(name);
+  if (!saved || !COUNTABLE_PREF_UNITS.has(saved)) return currentAmount;
+  const match = (currentAmount || '').trim().match(/^(\d+(?:[.,]\d+)?)\s*(?:stk\.?|stück|pack\.?|port\.?|portion)$/i);
+  if (!match) return currentAmount;
+  const count = match[1];
+  const label = saved === 'pack' ? 'Pack.' : saved === 'portion' ? 'Port.' : 'Stk.';
+  return `${count} ${label}`;
+}
 
 export function classifyUnitStandard(name: string, category?: InventoryCategory): UnitStandardProfile {
   const low = (name || '').toLowerCase();
@@ -282,6 +345,20 @@ export function classifyUnitStandard(name: string, category?: InventoryCategory)
       defaultUnit: 'g',
       suggestedAmount: '500 g',
       quickAmountPresets: ['1 Stk.', '2 Stk.', '300 g', '500 g', '1 kg'],
+      strict: false,
+    };
+  }
+
+  if (SINGLE_PACK_MEAL_RE.test(low)) {
+    return {
+      family: 'single_pack_meal',
+      label: 'Fertigprodukt / Einzelpackung',
+      ruleSummary: 'Als Pack., Port. oder Stk. zählen — Gramm sind hier optional.',
+      allowedUnits: ['pack', 'portion', 'stk', 'g', 'kg'],
+      deductAllowedUnits: ['pack', 'portion', 'stk', 'percent_of_pack'],
+      defaultUnit: 'pack',
+      suggestedAmount: '1 Pack.',
+      quickAmountPresets: ['1 Pack.', '2 Pack.', '1 Port.', '1 Stk.'],
       strict: false,
     };
   }
@@ -503,12 +580,33 @@ export function detectUncertainAmount(
     };
   }
 
+  // Vom Nutzer gemerkte Zähleinheit (Pack. / Port. / Stk.) für dieses Produkt respektieren
+  const savedUnit = getSavedUnitPreference(cleanName);
+  const parsedCurrent = parsePackSpec(cleanAmt);
+  const currentUnit = parsedCurrent.packUnit ?? normalizeRawUnit(cleanAmt);
+  if (
+    savedUnit &&
+    COUNTABLE_PREF_UNITS.has(savedUnit) &&
+    currentUnit &&
+    COUNTABLE_PREF_UNITS.has(currentUnit)
+  ) {
+    return {
+      uncertain: false,
+      quickOptions: ['1 Pack.', '1 Port.', '1 Stk.'],
+      severity: 'none',
+    };
+  }
+
   if (validation.severity === 'warning') {
+    const isSolidStk = profile.family === 'solid_mass' && currentUnit === 'stk';
+    const quickOptions = isSolidStk
+      ? ['1 Pack.', '1 Port.', ...profile.quickAmountPresets.slice(0, 3)]
+      : profile.quickAmountPresets;
     return {
       uncertain: true,
       reason: validation.message,
       suggestedAmount: validation.suggestedAmount,
-      quickOptions: profile.quickAmountPresets,
+      quickOptions,
       severity: 'warning',
     };
   }

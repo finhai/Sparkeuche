@@ -19,7 +19,11 @@ import {
   recalculateReceiptTotals,
   sanitizeReceiptDraftItems,
 } from '../lib/receiptReviewHelpers';
-import { detectUncertainAmount } from '../lib/unitStandards';
+import {
+  applySavedCountableUnit,
+  detectUncertainAmount,
+  saveUnitPreference,
+} from '../lib/unitStandards';
 import type { InventoryCategory, StagedScanEntry, StagedScanItem } from '../lib/types';
 
 const CATEGORY_OPTIONS: InventoryCategory[] = [
@@ -57,7 +61,12 @@ export const ReceiptReviewModal: React.FC<ReceiptReviewModalProps> = ({
   );
   const [receiptDate, setReceiptDate] = useState(entry.receiptDate || '');
   const [items, setItems] = useState<StagedScanItem[]>(() =>
-    entry.items.length > 0 ? entry.items.map((it) => ({ ...it })) : []
+    entry.items.length > 0
+      ? entry.items.map((it) => ({
+          ...it,
+          amount: applySavedCountableUnit(it.name, it.amount),
+        }))
+      : []
   );
   const [imgRotate, setImgRotate] = useState(0);
   const [imgZoom, setImgZoom] = useState(1);
@@ -526,11 +535,14 @@ export const ReceiptReviewModal: React.FC<ReceiptReviewModalProps> = ({
                               <AlertTriangle className="h-3 w-3 shrink-0" />
                               Menge prüfen: {amtCheck.reason}
                             </span>
-                            {amtCheck.quickOptions.slice(0, 4).map((opt) => (
+                            {amtCheck.quickOptions.slice(0, 5).map((opt) => (
                               <button
                                 key={opt}
                                 type="button"
-                                onClick={() => updateItem(idx, { amount: opt })}
+                                onClick={() => {
+                                  saveUnitPreference(item.name, opt);
+                                  updateItem(idx, { amount: opt });
+                                }}
                                 className="rounded-md border border-white/15 bg-white/[0.06] px-2 py-0.5 text-[11px] text-white/90 hover:border-rose-400/60 hover:bg-rose-500/15"
                               >
                                 {opt}
