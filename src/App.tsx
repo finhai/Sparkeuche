@@ -5902,10 +5902,10 @@ export default function App() {
     const fixedItemsCount = Math.max(0, new Set(beforeConflicts.map((c) => c.itemId)).size - new Set(afterConflicts.map((c) => c.itemId)).size);
     const notice =
       afterConflicts.length === 0
-        ? 'Alle frischen Artikel wurden automatisch vor ihr Ablaufdatum vorgezogen.'
+        ? 'Alle frischen Artikel wurden erfolgreich vor ihr Ablaufdatum vorgezogen.'
         : fixedItemsCount > 0
-          ? `${fixedItemsCount} Artikel vorgezogen — die übrigen lassen sich ohne Doppelung nicht weiter vorziehen.`
-          : 'Keine weiteren Tausch-Slots vor dem Ablaufdatum frei — Artikel bei Bedarf einfrieren oder manuell tauschen.';
+          ? `${fixedItemsCount} Artikel vorgezogen — übrige Artikel kannst du direkt einfrieren (+90 T.) oder heute kochen.`
+          : 'Kein freier Tausch-Slot ab heute vor dem Ablaufdatum frei — nutze „Einfrieren (+90 T.)“ oder koche den Artikel heute.';
     setState((cur) => ({
       ...cur,
       mealPlan: nextPlan,
@@ -5913,6 +5913,49 @@ export default function App() {
       replanNotice: notice,
     }));
     if (serverMode) {
+      void runServerMutation(() => api.saveMealPlan(nextPlan), { refresh: false }).catch(() => {});
+    }
+  }
+
+  function handleFreezeExpiringItem(itemId: string) {
+    const prev = stateRef.current;
+    const target = prev.inventory.find((i) => i.id === itemId);
+    if (!target) return;
+    const extendedExpiry = addDaysIso(90, new Date(`${todayIso}T12:00:00`));
+    const nextInventory = prev.inventory.map((it) =>
+      it.id === itemId
+        ? {
+            ...it,
+            storageLocation: 'Gefrierfach' as const,
+            expiresAt: extendedExpiry,
+            shelfLifeDays: Math.max(it.shelfLifeDays, 90),
+            status: 'Vorrat (haltbar)' as const,
+            stock: it.stock
+              ? {
+                  ...it.stock,
+                  openUnits: it.stock.openUnits.map((u) => ({
+                    ...u,
+                    expiresAt: extendedExpiry,
+                  })),
+                }
+              : undefined,
+          }
+        : it
+    );
+    const nextPlan = refreshMealPlanWithLiveData(prev.mealPlan, {
+      inventory: nextInventory,
+      offers: prev.offers,
+      preferences: prev.preferences,
+      todayIso,
+    });
+    setState((cur) => ({
+      ...cur,
+      inventory: nextInventory,
+      mealPlan: nextPlan,
+      replanNotice: `„${target.name}“ ins Gefrierfach verschoben (neues MHD ${extendedExpiry.slice(8, 10)}.${extendedExpiry.slice(5, 7)}.).`,
+    }));
+    if (serverMode) {
+      syncInventoryDiffToServer(prev.inventory, nextInventory);
       void runServerMutation(() => api.saveMealPlan(nextPlan), { refresh: false }).catch(() => {});
     }
   }
@@ -7164,6 +7207,7 @@ export default function App() {
       onSetSlotConsumptionStatus={handleSetSlotConsumptionStatus}
       onSwapMealSlots={handleSwapMealSlots}
       onAutoResolveExpiryConflicts={handleAutoResolveExpiryConflicts}
+      onFreezeExpiringItem={handleFreezeExpiringItem}
       onUpdateFavoriteDishes={handleUpdateFavoriteDishes}
       onGeneratePlanFromFavorites={handleGeneratePlanFromFavorites}
       onReconcilePlannedShoppingList={handleReconcilePlannedShoppingList}
@@ -8301,6 +8345,7 @@ export default function App() {
             onSetSlotConsumptionStatus={handleSetSlotConsumptionStatus}
             onSwapMealSlots={handleSwapMealSlots}
             onAutoResolveExpiryConflicts={handleAutoResolveExpiryConflicts}
+            onFreezeExpiringItem={handleFreezeExpiringItem}
             onUpdateFavoriteDishes={handleUpdateFavoriteDishes}
             onGeneratePlanFromFavorites={handleGeneratePlanFromFavorites}
             onReconcilePlannedShoppingList={handleReconcilePlannedShoppingList}

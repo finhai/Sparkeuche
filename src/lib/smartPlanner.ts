@@ -1014,11 +1014,14 @@ export function findExpiryScheduleConflicts(
         if (!hasDependentLeftover) {
           for (let earlierIdx = 0; earlierIdx < dayIdx; earlierIdx += 1) {
             const earlierDay = mealPlanDays[earlierIdx];
-            if (earlierDay.dateIso.slice(0, 10) > effExpiry) break;
+            const earlierIso = earlierDay.dateIso.slice(0, 10);
+            if (safeToday && earlierIso < safeToday) continue;
+            if (earlierIso > effExpiry) break;
             if (!earlierDay.slots || earlierDay.slots.length === 0) continue;
             const earlierNextDay = mealPlanDays[earlierIdx + 1];
             const compatSlot = earlierDay.slots.find((s) => {
               if (s.slotType !== slot.slotType || s.isBatchLeftover) return false;
+              if (s.consumptionStatus === 'eaten' || s.consumptionStatus === 'skipped') return false;
               if (slotUsesInventoryItem(s, item)) return false;
               const candBase = s.title.replace(/\s*\(batch-rest[^)]*\)/gi, '').trim().toLowerCase();
               const candHasLeftover = Boolean(
@@ -1101,8 +1104,13 @@ export function autoResolveExpiryConflictsOnPlan(
   const normalizeTitle = (t: string) =>
     t.replace(/\s*\(batch-rest[^)]*\)/gi, '').trim().toLowerCase();
 
-  const tryPass = (allowAdjacentRepeat: boolean): boolean => {
+  const safeToday = todayIso ? normalizeIsoDate(todayIso) : '';
+  const scoreConflicts = (list: ExpiryScheduleConflict[]) =>
+    list.reduce((sum, c) => sum + c.daysAfterExpiry, 0);
+
+  const tryPass = (allowAdjacentRepeat: boolean, allowCrossWeek: boolean): boolean => {
     const conflicts = findExpiryScheduleConflicts(inventory, nextDays, todayIso);
+    const beforeScore = scoreConflicts(conflicts);
     const candidates = conflicts.filter(
       (c) =>
         c.suggestedEarlierDayIndex !== undefined &&
@@ -1118,19 +1126,26 @@ export function autoResolveExpiryConflictsOnPlan(
       const srcSlotIdx = srcDay.slots.findIndex((s) => s.id === fixable.slotId);
       if (srcSlotIdx < 0) continue;
       const srcSlotOrig = srcDay.slots[srcSlotIdx]!;
+      if (srcSlotOrig.consumptionStatus === 'eaten' || srcSlotOrig.consumptionStatus === 'skipped') {
+        continue;
+      }
 
-      // Try all compatible earlier slots <= expiresAt (not only the very first candidate)
+      // Try all compatible earlier non-past slots <= expiresAt
       for (let dstDayIdx = 0; dstDayIdx < srcDayIdx; dstDayIdx += 1) {
         const dstDay = nextDays[dstDayIdx];
         if (!dstDay?.slots) continue;
-        if (dstDay.dateIso.slice(0, 10) > fixable.expiresAt) break;
-        // Keep automatic FEFO swaps within the same 7-day week block to preserve weekly variety caps
-        if (Math.floor(srcDayIdx / 7) !== Math.floor(dstDayIdx / 7)) continue;
+        const dstIso = dstDay.dateIso.slice(0, 10);
+        if (safeToday && dstIso < safeToday) continue;
+        if (dstIso > fixable.expiresAt) break;
+        if (!allowCrossWeek && Math.floor(srcDayIdx / 7) !== Math.floor(dstDayIdx / 7)) continue;
         const dstNextDay = nextDays[dstDayIdx + 1];
 
         for (let dstSlotIdx = 0; dstSlotIdx < dstDay.slots.length; dstSlotIdx += 1) {
           const dstSlotOrig = dstDay.slots[dstSlotIdx]!;
           if (dstSlotOrig.slotType !== srcSlotOrig.slotType || dstSlotOrig.isBatchLeftover) continue;
+          if (dstSlotOrig.consumptionStatus === 'eaten' || dstSlotOrig.consumptionStatus === 'skipped') {
+            continue;
+          }
           const candBase = normalizeTitle(dstSlotOrig.title);
           const candHasLeftover = Boolean(
             dstNextDay?.slots?.some(
@@ -1192,7 +1207,8 @@ export function autoResolveExpiryConflictsOnPlan(
           candidateDays[dstDayIdx] = recomputeDayFromSlots(candDstDay);
 
           const nextConflicts = findExpiryScheduleConflicts(inventory, candidateDays, todayIso);
-          if (nextConflicts.length < conflicts.length) {
+          const nextScore = scoreConflicts(nextConflicts);
+          if (nextConflicts.length < conflicts.length || (nextConflicts.length === conflicts.length && nextScore < beforeScore)) {
             nextDays = candidateDays;
             return true;
           }
@@ -1203,8 +1219,12 @@ export function autoResolveExpiryConflictsOnPlan(
   };
 
   for (let pass = 0; pass < maxPasses; pass += 1) {
-    if (!tryPass(false)) {
-      if (!tryPass(true)) break;
+    if (!tryPass(false, false)) {
+      if (!tryPass(true, false)) {
+        if (!tryPass(false, true)) {
+          if (!tryPass(true, true)) break;
+        }
+      }
     }
   }
   return nextDays;

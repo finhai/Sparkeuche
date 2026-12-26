@@ -1204,5 +1204,175 @@ test('Scenario 20: PWA update snooze suppresses re-prompts on reload until coold
   }
 });
 
+test('Scenario 21: findExpiryScheduleConflicts never suggests past dates or eaten/skipped slots', () => {
+  const today = '2026-12-26';
+  const inventory: InventoryItem[] = [
+    {
+      id: 'inv-spinat',
+      name: 'Babyspinat',
+      quantity: 1,
+      amount: '150 g',
+      category: 'Frisch & Gemüse',
+      status: 'Kritisch (1-2 Tage)',
+      shelfLifeDays: 3,
+      storageLocation: 'Kühlschrank',
+      iconKey: 'greens',
+      photoVerified: false,
+      addedAt: '2026-12-25',
+      expiresAt: '2026-12-28',
+      stock: {
+        sealedCount: 0,
+        openUnits: [{ id: 'u1', fillPercent: 100, openedAt: '2026-12-25', expiresAt: '2026-12-28' }],
+      },
+    },
+  ];
+  const makeSlot = (
+    id: string,
+    title: string,
+    usedFromPantry: string[],
+    consumptionStatus?: 'planned' | 'eaten' | 'skipped'
+  ) => ({
+    id,
+    slotId: 'dinner',
+    slotType: 'dinner' as const,
+    label: 'Abendessen',
+    time: '18:30',
+    iconKey: 'moon' as const,
+    title,
+    prepTime: '20 Min.',
+    prepMinutes: 20,
+    usedFromPantry,
+    buyItems: [] as string[],
+    estimatedCostEur: 0,
+    storeHint: 'Vorrat',
+    whyGoodForSlot: 'Test',
+    servings: 2,
+    consumptionStatus,
+  });
+  const days: MealPlanDay[] = [
+    {
+      dateIso: '2026-12-25',
+      day: 'Freitag',
+      mealTitle: 'Reis-Pfanne',
+      prepTime: '20 Min.',
+      usedFromPantry: ['Jasminreis'],
+      buyItems: [],
+      estimatedCostEur: 0,
+      storeHint: 'Vorrat',
+      servings: 2,
+      slots: [makeSlot('s-past', 'Reis-Pfanne', ['Jasminreis'], 'planned')],
+    },
+    {
+      dateIso: '2026-12-26',
+      day: 'Samstag',
+      mealTitle: 'Nudeln',
+      prepTime: '20 Min.',
+      usedFromPantry: ['Nudeln'],
+      buyItems: [],
+      estimatedCostEur: 0,
+      storeHint: 'Vorrat',
+      servings: 2,
+      slots: [makeSlot('s-eaten', 'Nudeln', ['Nudeln'], 'eaten')],
+    },
+    {
+      dateIso: '2026-12-27',
+      day: 'Sonntag',
+      mealTitle: 'Suppe',
+      prepTime: '20 Min.',
+      usedFromPantry: ['Brühe'],
+      buyItems: [],
+      estimatedCostEur: 0,
+      storeHint: 'Vorrat',
+      servings: 2,
+      slots: [makeSlot('s-skipped', 'Suppe', ['Brühe'], 'skipped')],
+    },
+    {
+      dateIso: '2026-12-30',
+      day: 'Mittwoch',
+      mealTitle: 'Spinat-Pasta',
+      prepTime: '20 Min.',
+      usedFromPantry: ['Babyspinat'],
+      buyItems: [],
+      estimatedCostEur: 0,
+      storeHint: 'Vorrat',
+      servings: 2,
+      slots: [makeSlot('s-spinat', 'Spinat-Pasta', ['Babyspinat'], 'planned')],
+    },
+  ];
 
+  const conflicts = findExpiryScheduleConflicts(inventory, days, today);
+  assert.equal(conflicts.length, 1);
+  assert.equal(conflicts[0].suggestedEarlierDateIso, undefined, 'Must not suggest past, eaten, or skipped slots');
+});
 
+test('Scenario 22: autoResolveExpiryConflictsOnPlan swaps cross-week to prevent expiry', () => {
+  const today = '2026-12-26';
+  const inventory: InventoryItem[] = [
+    {
+      id: 'inv-joghurt',
+      name: 'Naturjoghurt 3,5 %',
+      quantity: 1,
+      amount: '500 g',
+      category: 'Kühlung (Milch/Fleisch/Tofu)',
+      status: 'Kritisch (1-2 Tage)',
+      shelfLifeDays: 5,
+      storageLocation: 'Kühlschrank',
+      iconKey: 'dairy',
+      photoVerified: false,
+      addedAt: '2026-12-24',
+      expiresAt: '2026-12-29',
+      stock: {
+        sealedCount: 0,
+        openUnits: [{ id: 'u2', fillPercent: 100, openedAt: '2026-12-24', expiresAt: '2026-12-29' }],
+      },
+    },
+  ];
+  const makeSlot = (id: string, title: string, usedFromPantry: string[]) => ({
+    id,
+    slotId: 'breakfast',
+    slotType: 'breakfast' as const,
+    label: 'Frühstück',
+    time: '08:00',
+    iconKey: 'sunrise' as const,
+    title,
+    prepTime: '10 Min.',
+    prepMinutes: 10,
+    usedFromPantry,
+    buyItems: [] as string[],
+    estimatedCostEur: 0,
+    storeHint: 'Vorrat',
+    whyGoodForSlot: 'Test',
+    servings: 2,
+    consumptionStatus: 'planned' as const,
+  });
+  // Build 10 days so day index 8 (week 2) has the expiring yogurt and week 1 (>= today) is free to swap
+  const days: MealPlanDay[] = Array.from({ length: 10 }, (_, idx) => {
+    const dayNum = 26 + idx;
+    const dateIso =
+      dayNum <= 31
+        ? `2026-12-${String(dayNum).padStart(2, '0')}`
+        : `2027-01-${String(dayNum - 31).padStart(2, '0')}`;
+    const isConflictDay = idx === 8;
+    const title = isConflictDay ? 'Joghurt-Bowl' : `Hafer-Toast ${idx}`;
+    const used = isConflictDay ? ['Naturjoghurt 3,5 %'] : ['Toastbrot'];
+    return {
+      dateIso,
+      day: `Tag ${idx}`,
+      mealTitle: title,
+      prepTime: '10 Min.',
+      usedFromPantry: used,
+      buyItems: [],
+      estimatedCostEur: 0,
+      storeHint: 'Vorrat',
+      servings: 2,
+      slots: [makeSlot(`bf-${idx}`, title, used)],
+    };
+  });
+
+  const beforeConflicts = findExpiryScheduleConflicts(inventory, days, today);
+  assert.equal(beforeConflicts.length, 1);
+
+  const resolvedDays = autoResolveExpiryConflictsOnPlan(days, inventory, today);
+  const afterConflicts = findExpiryScheduleConflicts(inventory, resolvedDays, today);
+  assert.equal(afterConflicts.length, 0, 'Expected cross-week FEFO swap to eliminate expiry conflict');
+});

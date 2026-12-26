@@ -42,6 +42,20 @@
   --sk-photo-border: rgba(245, 239, 243, 0.14);
   --sk-photo-shadow: 0 2px 6px rgba(0, 0, 0, 0.36);
   --sk-photo-shadow-lg: 0 8px 20px rgba(0, 0, 0, 0.42);
+  /* Semantic Category Tokens (60-30-10: neutral surfaces 60%, typography/chrome 30%, category accents 10%) */
+  --sk-cat-pantry: #6ec494;
+  --sk-cat-pantry-soft: rgba(110, 196, 148, 0.12);
+  --sk-cat-pantry-border: rgba(110, 196, 148, 0.36);
+  --sk-cat-recipe: #de6b9c;
+  --sk-cat-recipe-soft: rgba(201, 75, 130, 0.15);
+  --sk-cat-recipe-border: rgba(222, 107, 156, 0.4);
+  --sk-cat-shopping: #90c2f0;
+  --sk-cat-shopping-soft: rgba(144, 194, 240, 0.12);
+  --sk-cat-shopping-border: rgba(144, 194, 240, 0.38);
+  --sk-cat-warning: #e4b45c;
+  --sk-cat-warning-soft: rgba(228, 180, 92, 0.12);
+  --sk-cat-warning-border: rgba(228, 180, 92, 0.42);
+  --sk-cat-meta: #cfc1cb;
   color-scheme: dark;
 }
 
@@ -67,6 +81,19 @@
   --sk-photo-border: rgba(239, 244, 251, 0.14);
   --sk-photo-shadow: 0 2px 6px rgba(0, 0, 0, 0.36);
   --sk-photo-shadow-lg: 0 8px 20px rgba(0, 0, 0, 0.42);
+  --sk-cat-pantry: #6ec494;
+  --sk-cat-pantry-soft: rgba(110, 196, 148, 0.13);
+  --sk-cat-pantry-border: rgba(110, 196, 148, 0.38);
+  --sk-cat-recipe: #e283ad;
+  --sk-cat-recipe-soft: rgba(226, 131, 173, 0.14);
+  --sk-cat-recipe-border: rgba(226, 131, 173, 0.38);
+  --sk-cat-shopping: #67c8e0;
+  --sk-cat-shopping-soft: rgba(103, 200, 224, 0.12);
+  --sk-cat-shopping-border: rgba(103, 200, 224, 0.38);
+  --sk-cat-warning: #e4b45c;
+  --sk-cat-warning-soft: rgba(228, 180, 92, 0.12);
+  --sk-cat-warning-border: rgba(228, 180, 92, 0.42);
+  --sk-cat-meta: #c2cfe2;
   color-scheme: dark;
 }
 
@@ -92,6 +119,19 @@
   --sk-photo-border: rgba(239, 247, 243, 0.14);
   --sk-photo-shadow: 0 2px 6px rgba(0, 0, 0, 0.34);
   --sk-photo-shadow-lg: 0 8px 20px rgba(0, 0, 0, 0.4);
+  --sk-cat-pantry: #7bd6a2;
+  --sk-cat-pantry-soft: rgba(123, 214, 162, 0.14);
+  --sk-cat-pantry-border: rgba(123, 214, 162, 0.4);
+  --sk-cat-recipe: #e283ad;
+  --sk-cat-recipe-soft: rgba(226, 131, 173, 0.14);
+  --sk-cat-recipe-border: rgba(226, 131, 173, 0.4);
+  --sk-cat-shopping: #86bff2;
+  --sk-cat-shopping-soft: rgba(134, 191, 242, 0.12);
+  --sk-cat-shopping-border: rgba(134, 191, 242, 0.38);
+  --sk-cat-warning: #e8bd6a;
+  --sk-cat-warning-soft: rgba(232, 189, 106, 0.13);
+  --sk-cat-warning-border: rgba(232, 189, 106, 0.42);
+  --sk-cat-meta: #c1d6cc;
   color-scheme: dark;
 }
 
@@ -117,6 +157,19 @@
   --sk-photo-border: rgba(30, 23, 32, 0.11);
   --sk-photo-shadow: 0 1px 4px rgba(30, 23, 32, 0.14);
   --sk-photo-shadow-lg: 0 6px 16px rgba(30, 23, 32, 0.16);
+  --sk-cat-pantry: #1d7a4f;
+  --sk-cat-pantry-soft: rgba(29, 122, 79, 0.1);
+  --sk-cat-pantry-border: rgba(29, 122, 79, 0.32);
+  --sk-cat-recipe: #9e2c61;
+  --sk-cat-recipe-soft: rgba(158, 44, 97, 0.1);
+  --sk-cat-recipe-border: rgba(158, 44, 97, 0.32);
+  --sk-cat-shopping: #1d5ea8;
+  --sk-cat-shopping-soft: rgba(29, 94, 168, 0.09);
+  --sk-cat-shopping-border: rgba(29, 94, 168, 0.3);
+  --sk-cat-warning: #9a6309;
+  --sk-cat-warning-soft: rgba(154, 99, 9, 0.1);
+  --sk-cat-warning-border: rgba(154, 99, 9, 0.32);
+  --sk-cat-meta: #4b3e49;
   color-scheme: light;
 }
 

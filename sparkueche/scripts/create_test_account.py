@@ -990,19 +990,145 @@ def seed_test_account(
     # Active/started 7-day meal plan (offsets -1..5) synced to calendar_days
     weekday_names = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"]
     plan_specs = [
-        (-1, "Cremige Spinat-Frischkäse-Spaghetti mit Zitrone", "18 Min.", 0.0, "Vorrat", "Warmes Zimt-Hafer-Porridge mit Joghurt", 0.0, [], ["Babyspinat", "Frischkäse Natur", "Spaghetti"]),
-        (0, "Rote-Linsen-Kokos-Curry mit Jasminreis", "25 Min.", 1.29, "Penny", "Vollkorn-Toast mit Rührei & Schnittlauch", 0.0, ["Kokosmilch (400 ml)"], ["Rote Linsen", "Möhren", "Jasminreis"]),
-        (1, "Knusprige Räuchertofu-Gemüsepfanne (Asiatisch)", "20 Min.", 1.19, "Lidl", "Joghurt-Bowl mit Haferflocken & Apfel", 0.45, ["Sojasauce (Flasche)", "Äpfel (1 Stk.)"], ["Räuchertofu", "TK-Brokkoli"]),
-        (2, "Deftige Bauerkartoffel-Champignon-Pfanne mit Spiegelei", "26 Min.", 0.0, "Vorrat", "Herzhafte Hafer-Bratlinge mit Kräuterquark", 0.69, ["Speisequark (250 g)"], ["Speisekartoffeln festkochend", "Champignons braun"]),
-        (3, "Orientalischer Kichererbsen-Tomaten-Eintopf (Harissa-Art)", "22 Min.", 0.65, "Penny", "Bananen-Pancakes (3 Zutaten)", 0.35, ["Fladenbrot / Baguette", "Banane (1 Stk.)"], ["Kichererbsen (Dose)", "Passierte Tomaten"]),
-        (4, "Mexikanische Bohnen-Reis-Burrito-Bowl", "20 Min.", 1.58, "Aldi Süd", "Arme Ritter (Toast mit Ei & Zimt)", 0.0, ["Kidneybohnen (Dose)", "Mais (Dose)"], ["Jasminreis", "TK-Erbsen"]),
-        (5, "Flammkuchen-Toast & Mediterraner Ofen-Gemüseteller", "24 Min.", 1.49, "Lidl", "Gemüse-Rührei mit Kräutern", 0.0, ["Paprika rot (1 Stk.)"], ["Speisekartoffeln festkochend", "Möhren"]),
+        (
+            -1,
+            "Cremige Spinat-Frischkäse-Spaghetti mit Zitrone",
+            "18 Min.",
+            0.0,
+            "Vorrat",
+            ["Babyspinat", "Frischkäse Natur", "Spaghetti"],
+            [],
+            ["Spaghetti in Salzwasser al dente kochen.", "Babyspinat mit Frischkäse und etwas Nudelwasser cremig verrühren.", "Mit Zitronensaft und Pfeffer abschmecken."],
+            "Warmes Zimt-Hafer-Porridge mit Joghurt",
+            0.0,
+            ["Haferflocken zart", "Naturjoghurt 3,5 %", "Vollmilch 3,5 %"],
+            [],
+            ["Haferflocken in Milch 5 Minuten sanft köcheln.", "Vom Herd nehmen und mit Zimt abschmecken.", "Mit einem Löffel Naturjoghurt warm servieren."],
+        ),
+        (
+            0,
+            "Rote-Linsen-Kokos-Curry mit Jasminreis",
+            "25 Min.",
+            1.29,
+            "Penny",
+            ["Rote Linsen", "Möhren", "Jasminreis"],
+            ["Kokosmilch (400 ml)"],
+            ["Jasminreis waschen und nach Packungsangabe garen.", "Möhren würfeln, mit roten Linsen und Currypulver kurz anschwitzen.", "Mit Kokosmilch und Wasser 15 Minuten cremig köcheln und zum Reis servieren."],
+            "Vollkorn-Toast mit Rührei & Schnittlauch",
+            0.0,
+            ["Toastbrot Vollkorn", "Freilandeier (Gr. M)"],
+            [],
+            ["Zwei Eier mit etwas Salz und Pfeffer verquirlen.", "Vollkorn-Toast goldbraun rösten.", "Eier bei mittlerer Hitze locker stocken lassen, auf dem Toast anrichten und mit Schnittlauch bestreuen."],
+        ),
+        (
+            1,
+            "Knusprige Räuchertofu-Gemüsepfanne (Asiatisch)",
+            "20 Min.",
+            1.19,
+            "Lidl",
+            ["Räuchertofu", "TK-Brokkoli"],
+            ["Sojasauce (Flasche)"],
+            ["Räuchertofu würfeln und in etwas Öl rundherum knusprig anbraten.", "TK-Brokkoli zugeben und 6 Minuten bei mittlerer Hitze mitbraten.", "Mit Sojasauce und Knoblauch würzen und heiß servieren."],
+            "Joghurt-Bowl mit Haferflocken & Apfel",
+            0.45,
+            ["Naturjoghurt 3,5 %", "Haferflocken zart"],
+            ["Äpfel (1 Stk.)"],
+            ["Naturjoghurt in eine Schale geben.", "Apfel waschen, entkernen und in kleine Stücke schneiden.", "Mit Haferflocken und Apfelstücken toppen und direkt genießen."],
+        ),
+        (
+            2,
+            "Deftige Bauerkartoffel-Champignon-Pfanne mit Spiegelei",
+            "26 Min.",
+            0.0,
+            "Vorrat",
+            ["Speisekartoffeln festkochend", "Champignons braun", "Freilandeier (Gr. M)"],
+            [],
+            ["Kartoffeln in dünne Scheiben schneiden und 12 Minuten goldbraun braten.", "Champignons in Scheiben zugeben und kräftig mitbraten.", "Zwei Spiegeleier darüber braten und mit Salz und Pfeffer servieren."],
+            "Herzhafte Hafer-Bratlinge mit Kräuterquark",
+            0.69,
+            ["Haferflocken zart", "Freilandeier (Gr. M)"],
+            ["Speisequark (250 g)"],
+            ["Haferflocken mit Ei, etwas warmem Wasser und Gewürzen quellen lassen.", "Kleine Bratlinge formen und beidseitig 3 Minuten goldbraun braten.", "Mit Kräuterquark anrichten."],
+        ),
+        (
+            3,
+            "Orientalischer Kichererbsen-Tomaten-Eintopf (Harissa-Art)",
+            "22 Min.",
+            0.65,
+            "Penny",
+            ["Kichererbsen (Dose)", "Passierte Tomaten"],
+            ["Fladenbrot / Baguette"],
+            ["Kichererbsen abspülen und mit passierten Tomaten aufkochen.", "Mit Kreuzkümmel, Paprika und etwas Knoblauch 15 Minuten einköcheln.", "Mit warmem Fladenbrot servieren."],
+            "Bananen-Pancakes (3 Zutaten)",
+            0.35,
+            ["Haferflocken zart", "Freilandeier (Gr. M)"],
+            ["Banane (1 Stk.)"],
+            ["Banane mit einer Gabel fein zerdrücken.", "Mit Ei und Haferflocken zu einem glatten Teig rühren.", "Kleine Pancakes in der Pfanne je 2 Minuten pro Seite goldbraun ausbacken."],
+        ),
+        (
+            4,
+            "Mexikanische Bohnen-Reis-Burrito-Bowl",
+            "20 Min.",
+            1.58,
+            "Aldi Süd",
+            ["Jasminreis", "TK-Erbsen"],
+            ["Kidneybohnen (Dose)", "Mais (Dose)"],
+            ["Jasminreis gar kochen.", "Kidneybohnen, Mais und TK-Erbsen in einer Pfanne kurz erhitzen und würzen.", "Alles zusammen als Bowl anrichten."],
+            "Arme Ritter (Toast mit Ei & Zimt)",
+            0.0,
+            ["Toastbrot Vollkorn", "Freilandeier (Gr. M)", "Vollmilch 3,5 %"],
+            [],
+            ["Ei mit Milch und Zimt in einem flachen Teller verquirlen.", "Toastscheiben kurz darin wenden.", "In der Pfanne beidseitig goldbraun braten und warm servieren."],
+        ),
+        (
+            5,
+            "Flammkuchen-Toast & Mediterraner Ofen-Gemüseteller",
+            "24 Min.",
+            1.49,
+            "Lidl",
+            ["Speisekartoffeln festkochend", "Möhren", "Toastbrot Vollkorn"],
+            ["Paprika rot (1 Stk.)"],
+            ["Kartoffeln, Möhren und Paprika würfeln und im Ofen bei 200 °C 20 Minuten rösten.", "Toastscheiben mit Frischkäse bestreichen und 6 Minuten mitbacken.", "Zusammen heiß servieren."],
+            "Gemüse-Rührei mit Kräutern",
+            0.0,
+            ["Freilandeier (Gr. M)", "Strauchtomaten"],
+            [],
+            ["Tomaten fein würfeln und kurz in der Pfanne anwärmen.", "Verquirlte Eier darübergießen und locker stocken lassen.", "Mit frischen Kräutern und Pfeffer abschmecken."],
+        ),
     ]
     plan_days: list[dict[str, Any]] = []
-    for idx, (offset, title, prep, cost, store_hint, b_title, b_cost, buy_items, used) in enumerate(plan_specs):
+    for idx, (
+        offset,
+        title,
+        prep,
+        cost,
+        store_hint,
+        used,
+        buy_items,
+        d_steps,
+        b_title,
+        b_cost,
+        b_used,
+        b_buy,
+        b_steps,
+    ) in enumerate(plan_specs):
         d = today + timedelta(days=offset)
         d_iso = d.isoformat()
         is_past = offset < 0
+        b_details = [
+            {"name": name, "amount": "", "status": "vorrat", "alreadyInWeekShopping": False}
+            for name in b_used
+        ] + [
+            {"name": name, "amount": "", "status": "fehlt", "alreadyInWeekShopping": True}
+            for name in b_buy
+        ]
+        d_details = [
+            {"name": name, "amount": "", "status": "vorrat", "alreadyInWeekShopping": False}
+            for name in used
+        ] + [
+            {"name": name, "amount": "", "status": "fehlt", "alreadyInWeekShopping": True}
+            for name in buy_items
+        ]
         slots: list[dict[str, Any]] = [
             {
                 "id": f"test-slot-b-{idx}",
@@ -1016,10 +1142,11 @@ def seed_test_account(
                 "servings": 1,
                 "estimatedCostEur": b_cost,
                 "storeHint": "Lidl" if b_cost > 0 else "Vorrat",
-                "usedFromPantry": [],
-                "buyItems": [],
-                "why": "Günstiger Start unter 0,70 € pro Portion.",
-                "steps": ["Zutaten bereitstellen und frisch zubereiten."],
+                "usedFromPantry": b_used,
+                "buyItems": b_buy,
+                "ingredientDetails": b_details,
+                "whyGoodForSlot": "Schneller, günstiger Start — nutzt vorhandenen Vorrat.",
+                "steps": b_steps,
                 **({"consumptionStatus": "eaten"} if is_past else {}),
             },
             {
@@ -1036,8 +1163,9 @@ def seed_test_account(
                 "storeHint": store_hint,
                 "usedFromPantry": used,
                 "buyItems": buy_items,
-                "why": "Abwechslungsreiches Testkonto-Hauptgericht.",
-                "steps": ["Zutaten vorbereiten, anbraten oder garen und abschmecken."],
+                "ingredientDetails": d_details,
+                "whyGoodForSlot": "Abwechslungsreiches Hauptgericht mit Fokus auf vorhandenen Vorrat.",
+                "steps": d_steps,
                 **({"consumptionStatus": "eaten"} if is_past else {}),
             },
         ]

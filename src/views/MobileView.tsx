@@ -60,6 +60,7 @@ import {
   ShoppingBasket,
   ShoppingCart,
   SkipForward,
+  Snowflake,
   Sparkles,
   Store,
   Sun,
@@ -83,6 +84,7 @@ import { PWAInstallButton } from '../components/PWAInstallButton';
 import { ProductGlyph } from '../components/ProductGlyph';
 import { QuickOpenDeductBar } from '../components/QuickOpenDeductBar';
 import { ReceiptReviewModal } from '../components/ReceiptReviewModal';
+import { SEMANTIC_CATEGORIES } from '../lib/semanticColors';
 
 const ApplianceIdentifyModal = lazy(() =>
   import('../components/ApplianceIdentifyModal').then((m) => ({ default: m.ApplianceIdentifyModal }))
@@ -587,6 +589,7 @@ interface MobileViewProps {
     targetSlotId?: string
   ) => void;
   onAutoResolveExpiryConflicts?: () => void;
+  onFreezeExpiringItem?: (itemId: string) => void;
   onUpdateFavoriteDishes?: (nextFavorites: FavoriteDishEntry[]) => void;
   onGeneratePlanFromFavorites?: (daysCount: number) => void;
   onReconcilePlannedShoppingList?: () => void;
@@ -1025,6 +1028,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   onSetSlotConsumptionStatus,
   onSwapMealSlots,
   onAutoResolveExpiryConflicts,
+  onFreezeExpiringItem,
   onUpdateFavoriteDishes,
   onGeneratePlanFromFavorites,
   onReconcilePlannedShoppingList,
@@ -5629,18 +5633,20 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         mobileUrgentSchedulable.length > 0 &&
                         selectedUrgentIds.length === mobileUrgentSchedulable.length;
                       const visibleExpiry = !mobileDismissedExpiryAlert && mobileExpiryConflicts.length > 0;
-                      const fixableCount = mobileExpiryConflicts.filter((c) => Boolean(c.suggestedEarlierSlotId)).length;
+                      const fixableCount = mobileExpiryConflicts.filter(
+                        (c) => Boolean(c.suggestedEarlierSlotId) && (!c.suggestedEarlierDateIso || c.suggestedEarlierDateIso >= todayIso)
+                      ).length;
                       const formatShortIso = (iso?: string) => {
                         if (!iso || iso.length < 10) return iso ?? '';
                         return `${iso.slice(8, 10)}.${iso.slice(5, 7)}.`;
                       };
                       return (
-                        <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/12 p-3 space-y-2 text-xs">
+                        <div className={`rounded-xl bg-[#1D1620] border ${SEMANTIC_CATEGORIES.warning.borderClass} border-l-4 ${SEMANTIC_CATEGORIES.warning.leftAccentClass} p-3 space-y-2 text-xs`}>
                           {visibleExpiry && (
                             <div className="space-y-2">
                               <div className="flex items-start justify-between gap-2">
                                 <div className="flex items-start gap-2 min-w-0">
-                                  <AlertTriangle className="w-3.5 h-3.5 text-[#E4B45C] shrink-0 mt-0.5" />
+                                  <AlertTriangle className={`w-3.5 h-3.5 ${SEMANTIC_CATEGORIES.warning.textClass} shrink-0 mt-0.5`} />
                                   <p className="text-[#F5EFF3] font-medium leading-snug">
                                     {mobileExpiryConflicts.length}{' '}
                                     {mobileExpiryConflicts.length === 1 ? 'Artikel läuft' : 'Artikel laufen'} vor Kochtag ab
@@ -5659,8 +5665,14 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                 {fixableCount > 0 && onAutoResolveExpiryConflicts && (
                                   <button
                                     type="button"
-                                    onClick={onAutoResolveExpiryConflicts}
-                                    className="flex-1 min-h-[38px] px-3 rounded-lg bg-[#241B28] border border-[#E4B45C]/40 text-[11px] font-medium text-[#F5EFF3]"
+                                    onClick={() => {
+                                      onAutoResolveExpiryConflicts();
+                                      setFeedback({
+                                        tone: 'ok',
+                                        text: `Vorzieh-Prüfung ausgeführt (${fixableCount} ${fixableCount === 1 ? 'Tausch möglich' : 'Tausche möglich'}). Restliche Artikel kannst du einfrieren (+90 T.).`,
+                                      });
+                                    }}
+                                    className={`flex-1 min-h-[38px] px-3 rounded-lg ${SEMANTIC_CATEGORIES.warning.badgeClass} text-[11px] font-medium`}
                                   >
                                     Alle vorziehen
                                   </button>
@@ -5676,40 +5688,68 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               </div>
                               {mobileShowExpiryDetails && (
                                 <div className="space-y-1.5 pt-1 border-t border-[#F5EFF3]/[0.07]">
-                                  {mobileExpiryConflicts.map((conflict) => (
-                                    <div
-                                      key={`${conflict.itemId}-${conflict.plannedDateIso}-${conflict.slotId}`}
-                                      className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/[0.08] p-2.5 space-y-2"
-                                    >
-                                      <div className="min-w-0">
-                                        <p className="text-[#F5EFF3] font-medium">
-                                          {conflict.itemName}{' '}
-                                          <span className="font-normal text-[#A896A3]">
-                                            ({formatShortIso(conflict.expiresAt)} → {formatShortIso(conflict.plannedDateIso)})
-                                          </span>
-                                        </p>
-                                        <p className="text-[11px] text-[#A896A3] truncate">{conflict.slotTitle}</p>
+                                  {mobileExpiryConflicts.map((conflict) => {
+                                    const canMoveEarlier =
+                                      conflict.suggestedEarlierDayIndex !== undefined &&
+                                      Boolean(conflict.suggestedEarlierSlotId) &&
+                                      (!conflict.suggestedEarlierDateIso || conflict.suggestedEarlierDateIso >= todayIso) &&
+                                      Boolean(onSwapMealSlots);
+                                    return (
+                                      <div
+                                        key={`${conflict.itemId}-${conflict.plannedDateIso}-${conflict.slotId}`}
+                                        className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/[0.08] p-2.5 space-y-2"
+                                      >
+                                        <div className="min-w-0">
+                                          <p className="text-[#F5EFF3] font-medium">{conflict.itemName}</p>
+                                          <p className="text-[11px] text-[#CFC1CB] tabular-nums mt-0.5">
+                                            Läuft am{' '}
+                                            <span className={`font-medium ${SEMANTIC_CATEGORIES.warning.textClass}`}>
+                                              {formatShortIso(conflict.expiresAt)}
+                                            </span>{' '}
+                                            ab · eingeplant am{' '}
+                                            <span className="font-medium text-[#F5EFF3]">
+                                              {formatShortIso(conflict.plannedDateIso)}
+                                            </span>
+                                          </p>
+                                          <p className="text-[11px] text-[#A896A3] truncate">{conflict.slotTitle}</p>
+                                        </div>
+                                        <div className="flex flex-wrap gap-2">
+                                          {canMoveEarlier && (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                onSwapMealSlots!(
+                                                  conflict.plannedDayIndex,
+                                                  conflict.slotId,
+                                                  conflict.suggestedEarlierDayIndex!,
+                                                  conflict.suggestedEarlierSlotId!
+                                                )
+                                              }
+                                              className={`flex-1 min-h-[38px] px-3 rounded-lg ${SEMANTIC_CATEGORIES.warning.badgeClass} text-[11px] font-medium`}
+                                            >
+                                              Vorziehen{conflict.suggestedEarlierDateIso ? ` (${formatShortIso(conflict.suggestedEarlierDateIso)})` : ''}
+                                            </button>
+                                          )}
+                                          {onFreezeExpiringItem && (
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                onFreezeExpiringItem(conflict.itemId);
+                                                setFeedback({
+                                                  tone: 'ok',
+                                                  text: `„${conflict.itemName}“ wurde ins Gefrierfach verschoben (+90 T.).`,
+                                                });
+                                              }}
+                                              className={`flex-1 min-h-[38px] px-3 rounded-lg ${SEMANTIC_CATEGORIES.shopping.badgeClass} text-[11px] font-medium inline-flex items-center justify-center gap-1`}
+                                            >
+                                              <Snowflake className="w-3.5 h-3.5" />
+                                              Einfrieren (+90 T.)
+                                            </button>
+                                          )}
+                                        </div>
                                       </div>
-                                      {conflict.suggestedEarlierDayIndex !== undefined &&
-                                        conflict.suggestedEarlierSlotId &&
-                                        onSwapMealSlots && (
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              onSwapMealSlots(
-                                                conflict.plannedDayIndex,
-                                                conflict.slotId,
-                                                conflict.suggestedEarlierDayIndex!,
-                                                conflict.suggestedEarlierSlotId!
-                                              )
-                                            }
-                                            className="w-full min-h-[38px] px-3 rounded-lg bg-[#241B28] border border-[#E4B45C]/40 text-[11px] font-medium text-[#F5EFF3]"
-                                          >
-                                            Vorziehen{conflict.suggestedEarlierDateIso ? ` (${formatShortIso(conflict.suggestedEarlierDateIso)})` : ''}
-                                          </button>
-                                        )}
-                                    </div>
-                                  ))}
+                                    );
+                                  })}
                                 </div>
                               )}
                             </div>

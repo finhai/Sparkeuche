@@ -601,7 +601,10 @@ export function buildBudgetTestState(todayIso: string): AppState {
     buy: string[];
     breakfast: string;
     breakfastCost: number;
+    breakfastUsed: string[];
     breakfastBuy: string[];
+    breakfastWhy: string;
+    breakfastSteps: string[];
     why: string;
     steps: string[];
   }> = [
@@ -615,7 +618,13 @@ export function buildBudgetTestState(todayIso: string): AppState {
       buy: [],
       breakfast: 'Warmes Zimt-Hafer-Porridge mit Joghurt',
       breakfastCost: 0,
+      breakfastUsed: ['Haferflocken', 'Naturjoghurt', 'Vollmilch'],
       breakfastBuy: [],
+      breakfastWhy: 'Warmes, günstiges Frühstück aus dem Vorrat — sättigt den ganzen Vormittag.',
+      breakfastSteps: [
+        'Haferflocken mit Milch und einer Prise Zimt im Topf 5 Min. cremig köcheln.',
+        'In eine Schüssel füllen und mit einem Klecks Naturjoghurt servieren.',
+      ],
       why: 'Gestern gekocht — rettete offenen Babyspinat, Frischkäse und Joghurt (0 € Zusatzkauf).',
       steps: [
         'Spaghetti in Salzwasser al dente kochen, etwas Kochwasser auffangen.',
@@ -633,7 +642,14 @@ export function buildBudgetTestState(todayIso: string): AppState {
       buy: ['Kokosmilch (400 ml)'],
       breakfast: 'Vollkorn-Toast mit Rührei & Schnittlauch',
       breakfastCost: 0,
+      breakfastUsed: ['Toastbrot Vollkorn', 'Freilandeier (Gr. M)', 'Vollmilch'],
       breakfastBuy: [],
+      breakfastWhy: 'Schneller Protein-Start aus dem Vorrat — unter 0,60 € pro Portion und in 10 Min. fertig.',
+      breakfastSteps: [
+        'Vollkorn-Toast knusprig toasten.',
+        '2 Eier mit einem Schuss Milch, Salz und Pfeffer verquirlen.',
+        'In wenig Öl bei mittlerer Hitze stocken lassen, auf dem Toast anrichten und garnieren.',
+      ],
       why: 'Indisches One-Pot-Curry — ca. 1,10 € pro Portion und perfekt zum Vorkochen.',
       steps: [
         'Zwiebel, Knoblauch und gewürfelte Möhren mit Tomatenmark anrösten.',
@@ -651,7 +667,13 @@ export function buildBudgetTestState(todayIso: string): AppState {
       buy: ['Sojasauce (Flasche)'],
       breakfast: 'Joghurt-Bowl mit Haferflocken & Apfel',
       breakfastCost: 0.45,
+      breakfastUsed: ['Naturjoghurt', 'Haferflocken'],
       breakfastBuy: ['Äpfel (1 Stk.)'],
+      breakfastWhy: 'Frische Bowl, verbraucht offenen Joghurt rechtzeitig und kostet kaum etwas.',
+      breakfastSteps: [
+        'Apfel waschen, entkernen und in kleine Stücke schneiden.',
+        'Naturjoghurt in eine Schüssel geben, mit Haferflocken und Apfelstücken toppen.',
+      ],
       why: 'Proteinreich, knackiges Gemüse und bringt fernöstliche Abwechslung in die Woche.',
       steps: [
         'Räuchertofu würfeln und in wenig Öl kross anbraten.',
@@ -669,7 +691,14 @@ export function buildBudgetTestState(todayIso: string): AppState {
       buy: [],
       breakfast: 'Herzhafte Hafer-Bratlinge mit Kräuterquark',
       breakfastCost: 0.69,
+      breakfastUsed: ['Haferflocken', 'Freilandeier (Gr. M)', 'Zwiebeln gelb'],
       breakfastBuy: ['Speisequark (250 g)'],
+      breakfastWhy: 'Herzhafte Alternative zum süßen Frühstück — knusprig, sättigend und günstig.',
+      breakfastSteps: [
+        'Haferflocken mit Ei, fein gewürfelter Zwiebel, Salz und Pfeffer zu einer Masse verrühren.',
+        'Kleine Taler formen und in der Pfanne beidseitig goldbraun braten.',
+        'Quark glattrühren, würzen und dazu servieren.',
+      ],
       why: 'Deutsche Hausmannskost aus dem Vorrat — sättigend, günstig und unter 2 €.',
       steps: [
         'Kartoffeln in dünne Scheiben schneiden und goldbraun braten.',
@@ -687,7 +716,14 @@ export function buildBudgetTestState(todayIso: string): AppState {
       buy: ['Fladenbrot / Baguette'],
       breakfast: 'Bananen-Pancakes (3 Zutaten)',
       breakfastCost: 0.35,
+      breakfastUsed: ['Haferflocken', 'Freilandeier (Gr. M)'],
       breakfastBuy: ['Banane (1 Stk.)'],
+      breakfastWhy: 'Fixe Pfannkuchen ohne Zucker — nur 3 Grundzutaten und perfekt als schnelles Frühstück.',
+      breakfastSteps: [
+        'Banane mit einer Gabel fein zerdrücken.',
+        'Mit Ei und Haferflocken zu einem glatten Teig verrühren.',
+        'Portionsweise in der Pfanne bei mittlerer Hitze je 2 Min. pro Seite ausbacken.',
+      ],
       why: 'Levante-Wärme aus günstigen Konserven — ideal zum Dippen und für die Mittagspause.',
       steps: [
         'Zwiebeln & Knoblauch in Öl glasig dünsten.',
@@ -705,7 +741,14 @@ export function buildBudgetTestState(todayIso: string): AppState {
       buy: ['Kidneybohnen (Dose)', 'Mais (Dose)'],
       breakfast: 'Arme Ritter (Toast mit Ei & Zimt)',
       breakfastCost: 0,
+      breakfastUsed: ['Toastbrot Vollkorn', 'Freilandeier (Gr. M)', 'Vollmilch'],
       breakfastBuy: [],
+      breakfastWhy: 'Clevere Resteverwertung für angebrochenes Toastbrot und offene Milch (0 €).',
+      breakfastSteps: [
+        'Ei, Milch und eine Prise Zimt in einem tiefen Teller verquirlen.',
+        'Toastscheiben kurz darin wenden.',
+        'In wenig Öl goldbraun ausbacken und warm genießen.',
+      ],
       why: 'Bunte Bowl mit mexikanischen Gewürzen — verbraucht Reste von Toast & Eiern.',
       steps: [
         'Reis garen und warm halten.',
@@ -723,7 +766,14 @@ export function buildBudgetTestState(todayIso: string): AppState {
       buy: ['Paprika rot (1 Stk.)'],
       breakfast: 'Gemüse-Rührei mit Kräutern',
       breakfastCost: 0,
+      breakfastUsed: ['Freilandeier (Gr. M)', 'Zwiebeln gelb', 'Toastbrot Vollkorn'],
       breakfastBuy: [],
+      breakfastWhy: 'Proteinreiches Wochenend-Frühstück aus dem Vorrat ohne Einkauf.',
+      breakfastSteps: [
+        'Zwiebel fein würfeln und kurz in der Pfanne glasig anschwitzen.',
+        'Verquirlte Eier mit Salz & Pfeffer zugeben und locker stocken lassen.',
+        'Mit geröstetem Vollkorn-Toast und Kräutern servieren.',
+      ],
       why: 'Entspanntes Wochenend-Ofengericht: alles auf ein Blech, kaum Abwasch.',
       steps: [
         'Kartoffeln, Möhren, Paprika & Zwiebeln in Spalten schneiden und würzen.',
@@ -763,10 +813,10 @@ export function buildBudgetTestState(todayIso: string): AppState {
             10,
             spec.breakfastCost,
             spec.breakfastCost > 0 ? 'Lidl' : 'Vorrat',
-            [],
+            spec.breakfastUsed,
             spec.breakfastBuy,
-            'Günstiger Start unter 0,70 € pro Portion.',
-            ['Zutaten bereitstellen und frisch zubereiten.']
+            spec.breakfastWhy,
+            spec.breakfastSteps
           ),
           ...(isPastDay ? { consumptionStatus: 'eaten' as const } : {}),
         },

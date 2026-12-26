@@ -24,6 +24,7 @@ import {
   Search,
   ShoppingCart,
   SkipForward,
+  Snowflake,
   Sparkles,
   Star,
   Tag,
@@ -123,6 +124,7 @@ import {
   mealMatchesExclusion,
   stripQuantityPrefix,
 } from '../lib/tasteLearning';
+import { PLANNER_COLOR_LEGEND, SEMANTIC_CATEGORIES } from '../lib/semanticColors';
 import type { WeekPlanChatContextInput } from '../lib/weekPlanChat';
 import type {
   CalendarDayEntry,
@@ -161,7 +163,7 @@ import type {
   WorkScheduleConfig,
 } from '../lib/types';
 
-type PlannerSubTab = 'week' | 'preview' | 'shopping' | 'compare';
+type PlannerSubTab = 'week' | 'preview' | 'shopping';
 type BasketSortKey = 'subtotal' | 'store' | 'count';
 type MatchSortKey = 'savings' | 'price' | 'store' | 'item';
 type DaySortKey = 'date' | 'prep_time' | 'cost' | 'title' | 'store' | 'buy_count';
@@ -327,6 +329,7 @@ interface PlannerTabProps {
     targetSlotId?: string
   ) => void;
   onAutoResolveExpiryConflicts?: () => void;
+  onFreezeExpiringItem?: (itemId: string) => void;
   onUpdateFavoriteDishes?: (nextFavorites: FavoriteDishEntry[]) => void;
   onGeneratePlanFromFavorites?: (daysCount: number) => void;
   onReconcilePlannedShoppingList?: () => void;
@@ -409,6 +412,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   onSetSlotConsumptionStatus,
   onSwapMealSlots,
   onAutoResolveExpiryConflicts,
+  onFreezeExpiringItem,
   onUpdateFavoriteDishes,
   onGeneratePlanFromFavorites,
   onReconcilePlannedShoppingList,
@@ -575,6 +579,9 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   const [activeSubTab, setActiveSubTab] = useState<PlannerSubTab>('week');
   const [showChatAdvisor, setShowChatAdvisor] = useState(false);
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
+  const [collapsedSlots, setCollapsedSlots] = useState<Record<string, boolean>>({});
+  const [expiryActionFeedback, setExpiryActionFeedback] = useState<string | null>(null);
+  const [showPriceComparison, setShowPriceComparison] = useState(true);
   const [expandedSlotActions, setExpandedSlotActions] = useState<Record<string, boolean>>({});
   const [expandedUsageKeys, setExpandedUsageKeys] = useState<Record<string, boolean>>({});
   const [quickDraftByDay, setQuickDraftByDay] = useState<Record<string, string>>({});
@@ -916,7 +923,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   );
 
   const sortedBaskets = useMemo(() => {
-    if (activeSubTab !== 'compare') return [];
+    if (activeSubTab !== 'shopping') return [];
     const factor = basketSortDir === 'asc' ? 1 : -1;
     return [...costSummary.byStore].sort((a, b) => {
       let cmp = 0;
@@ -928,7 +935,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   }, [activeSubTab, costSummary.byStore, basketSort, basketSortDir]);
 
   const sortedMatches = useMemo(() => {
-    if (activeSubTab !== 'compare') return [];
+    if (activeSubTab !== 'shopping') return [];
     const factor = matchSortDir === 'asc' ? 1 : -1;
     return [...costSummary.cheaperMatches].sort((a, b) => {
       let cmp = 0;
@@ -1369,211 +1376,56 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
         </div>
       )}
 
-      <SubTabBar<PlannerSubTab>
-        ariaLabel="Wochenplan Unterbereiche"
-        active={activeSubTab}
-        onChange={setActiveSubTab}
-        items={[
-          { key: 'week', label: 'Wochenplan', icon: <Utensils className="w-3.5 h-3.5" />, badge: displayMealPlan.days.length },
-          {
-            key: 'preview',
-            label: 'Einkaufsvorschau & Termine',
-            icon: <CalendarDays className="w-3.5 h-3.5" />,
-            badge: (displayMealPlan.plannedShoppingList?.length ?? 0) > 0 ? displayMealPlan.plannedShoppingList?.length : undefined,
-          },
-          {
-            key: 'shopping',
-            label: 'Einkaufsliste',
-            icon: <ShoppingCart className="w-3.5 h-3.5" />,
-            badge: shoppingList.filter((i) => !i.checked).length,
-          },
-          {
-            key: 'compare',
-            label: 'Korb- & Sparvergleich',
-            icon: <Tag className="w-3.5 h-3.5" />,
-            badge: costSummary.cheaperMatches.length > 0 ? costSummary.cheaperMatches.length : undefined,
-          },
-        ]}
-      />
-
-      {/* Pure Product-Price Basket Comparison */}
-      {activeSubTab === 'compare' && (
-      <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Tag className="w-4 h-4 text-[#DE6B9C] shrink-0" />
-            <h2 className="text-sm font-semibold text-[#F5EFF3]">
-              Preis- &amp; Korbvergleich (ohne Fahrtkosten)
-            </h2>
-          </div>
-          <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums">
-            <span className="text-[#CFC1CB]">
-              Bekannte Summe:{' '}
-              <span className="text-[#F5EFF3] font-semibold">{formatEur(costSummary.totalKnownEur)}</span>{' '}
-              <span className="text-[#A896A3]">
-                ({costSummary.pricedCount} mit Preis{costSummary.unpricedCount > 0 ? `, ${costSummary.unpricedCount} offen` : ''})
-              </span>
-            </span>
-            {costSummary.potentialSavingsEur > 0 && (
-              <span className="font-semibold text-[#6EC494]">
-                Sparpotenzial: −{formatEur(costSummary.potentialSavingsEur)}
-              </span>
-            )}
-            {sortedBaskets.length > 1 && (
-              <SortControl
-                id="basket-sort"
-                label="Marktkörbe sortieren"
-                options={BASKET_SORT_OPTIONS}
-                value={basketSort}
-                direction={basketSortDir}
-                onChangeValue={(next) => {
-                  setBasketSort(next);
-                  setBasketSortDir(next === 'store' ? 'asc' : 'desc');
-                }}
-                onToggleDirection={() => setBasketSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
-              />
-            )}
-          </div>
-        </div>
-
-        {sortedBaskets.length > 0 && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2">
-            {sortedBaskets.map((bucket) => {
-              const place = getStorePlaceMeta(bucket.store, preferences?.storePlaces);
+      <div className="space-y-2">
+        <SubTabBar<PlannerSubTab>
+          ariaLabel="Wochenplan Unterbereiche"
+          active={activeSubTab}
+          onChange={setActiveSubTab}
+          items={[
+            { key: 'week', label: 'Wochenplan', icon: <Utensils className="w-3.5 h-3.5" />, badge: displayMealPlan.days.length },
+            {
+              key: 'preview',
+              label: 'Einkaufstermine',
+              icon: <CalendarDays className="w-3.5 h-3.5" />,
+              badge: (displayMealPlan.plannedShoppingList?.length ?? 0) > 0 ? displayMealPlan.plannedShoppingList?.length : undefined,
+            },
+            {
+              key: 'shopping',
+              label: 'Einkaufsliste',
+              icon: <ShoppingCart className="w-3.5 h-3.5" />,
+              badge: shoppingList.filter((i) => !i.checked).length,
+            },
+          ]}
+        />
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 px-0.5 text-[11px]">
+          <p className="text-[var(--sk-cat-meta)]">
+            {activeSubTab === 'week'
+              ? 'Rezepte pro Tag planen & Vorrat rechtzeitig verbrauchen.'
+              : activeSubTab === 'preview'
+                ? 'Wann du welche fehlenden Zutaten frisch einkaufst.'
+                : 'Aktuelle Liste abhaken & Märkte / Angebote vergleichen.'}
+          </p>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1" aria-label="Farblegende">
+            {PLANNER_COLOR_LEGEND.map((cat) => {
+              const meta = SEMANTIC_CATEGORIES[cat];
               return (
-                <div
-                  key={bucket.store}
-                  className={`rounded-lg bg-[#241B28] border px-3 py-2 tabular-nums ${
-                    place.isFavorite ? 'border-[#E4B45C]/45' : 'border-[#F5EFF3]/[0.08]'
-                  }`}
+                <span
+                  key={cat}
+                  title={meta.description}
+                  className="inline-flex items-center gap-1.5 text-[10px] text-[#CFC1CB] whitespace-nowrap"
                 >
-                  <div className="flex items-center justify-between gap-1">
-                    <p className="text-xs font-medium text-[#DE6B9C] truncate">{bucket.store}</p>
-                    {place.isFavorite && (
-                      <Star className="w-3 h-3 text-[#E4B45C] fill-current shrink-0" />
-                    )}
-                  </div>
-                  <p className="text-sm font-semibold text-[#F5EFF3] mt-0.5">
-                    {bucket.pricedItems > 0 ? formatEur(bucket.subtotalEur) : '—'}
-                  </p>
-                  <p className="text-[11px] text-[#A896A3]">
-                    {bucket.totalItems} Artikel
-                    {bucket.unpricedItems > 0 ? ` · ${bucket.unpricedItems} ohne Preis` : ''}
-                  </p>
-                  {typeof place.distanceKm === 'number' && (
-                    <p className="mt-1 text-[10px] text-[#A896A3] flex items-center gap-1">
-                      <MapPin className="w-2.5 h-2.5 shrink-0" />
-                      {place.distanceKm.toFixed(1).replace('.', ',')} km
-                      {place.distanceIsStale ? ' (Schätzung)' : ' ✓'}
-                    </p>
-                  )}
-                </div>
+                  <span
+                    aria-hidden="true"
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: meta.cssColorVar }}
+                  />
+                  {meta.label}
+                </span>
               );
             })}
           </div>
-        )}
-
-        {sortedMatches.length > 0 && (
-          <div className="border-t border-[#F5EFF3]/[0.08] pt-2.5 space-y-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] font-medium text-[#A896A3]">
-                Günstigere Treffer ({sortedMatches.length})
-              </span>
-              <div className="flex flex-wrap items-center gap-2">
-                {sortedMatches.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      sortedMatches.forEach((m) => onSwapShoppingOffer(m.shoppingItemId, m.offer));
-                    }}
-                    className="h-7 px-2.5 inline-flex items-center gap-1 rounded-md bg-[#6D214F] hover:bg-[#82285f] text-[11px] font-semibold text-[#F5EFF3] cursor-pointer tabular-nums"
-                  >
-                    <Sparkles className="w-3 h-3" />
-                    Alle Spar-Wechsel übernehmen (−{formatEur(costSummary.potentialSavingsEur)})
-                  </button>
-                )}
-                {sortedMatches.length > 1 && (
-                  <SortControl
-                    id="match-sort"
-                    label="Angebotstreffer sortieren"
-                    options={MATCH_SORT_OPTIONS}
-                    value={matchSort}
-                    direction={matchSortDir}
-                    onChangeValue={(next) => {
-                      setMatchSort(next);
-                      setMatchSortDir(next === 'savings' ? 'desc' : 'asc');
-                    }}
-                    onToggleDirection={() => setMatchSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
-                  />
-                )}
-              </div>
-            </div>
-            <ul className="divide-y divide-[#F5EFF3]/[0.07]">
-              {sortedMatches.map((match) => {
-                const place = getStorePlaceMeta(match.offer.store, preferences?.storePlaces);
-                const staleOffer = isOfferStale(match.offer, todayIso, preferences?.offersStaleAfterDays ?? 7);
-                const unitPriceLabel =
-                  computeNormalizedUnitPrice(
-                    match.offer.price,
-                    match.offer.unit,
-                    match.offer.product,
-                    match.offer.basePrice
-                  )?.label ||
-                  match.offer.basePrice ||
-                  '';
-                return (
-                  <li
-                    key={match.shoppingItemId}
-                    className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <span className="text-[#F5EFF3] font-medium">{match.itemName}</span>
-                      <span className="text-[#A896A3] tabular-nums">
-                        {' · '}
-                        {match.currentPrice !== null
-                          ? `aktuell ${match.currentStore} ${formatEur(match.currentPrice)} → `
-                          : 'Treffer: '}
-                        <span className="text-[#CFC1CB]">
-                          {match.offer.store} {formatEur(match.offer.price)}
-                        </span>
-                        {place.isFavorite ? ' ★' : ''}
-                        {typeof place.distanceKm === 'number'
-                          ? ` (${place.distanceKm.toFixed(1).replace('.', ',')} km${place.distanceIsStale ? ' ~' : ''})`
-                          : ''}
-                        {match.offer.unit ? ` · ${match.offer.unit}` : ''}
-                        {unitPriceLabel ? ` · ${unitPriceLabel}` : ''}
-                      </span>
-                      {staleOffer && (
-                        <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-[#E4B45C]">
-                          älteres Angebot
-                        </span>
-                      )}
-                      {match.savingsEur > 0 && (
-                        <span className="ml-2 font-semibold text-[#6EC494] tabular-nums">
-                          −{formatEur(match.savingsEur)}
-                        </span>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onSwapShoppingOffer(match.shoppingItemId, match.offer)}
-                      className="h-7 px-2.5 inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#C94B82]/45 hover:bg-[#6D214F] text-[#F5EFF3] font-medium shrink-0"
-                    >
-                      <ArrowRightLeft className="w-3 h-3" />
-                      Übernehmen
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        )}
-
-        {mealPlan.detourRecommendation && (
-          <p className="text-xs text-[#A896A3]">{mealPlan.detourRecommendation}</p>
-        )}
-      </section>
-      )}
+        </div>
+      </div>
 
       {/* Guided Multi-Slot Weekplan + Optional Chat Advisor */}
       {activeSubTab === 'week' && (
@@ -1611,26 +1463,28 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
             const allUrgentSelected =
               schedulableUrgentItems.length > 0 && selectedUrgentIds.length === schedulableUrgentItems.length;
             const visibleExpiry = !dismissedExpiryAlert && expiryConflicts.length > 0;
-            const fixableExpiryCount = expiryConflicts.filter((c) => Boolean(c.suggestedEarlierSlotId)).length;
+            const fixableExpiryCount = expiryConflicts.filter(
+              (c) => Boolean(c.suggestedEarlierSlotId) && (!c.suggestedEarlierDateIso || c.suggestedEarlierDateIso >= todayIso)
+            ).length;
             const formatShortIso = (iso?: string) => {
               if (!iso || iso.length < 10) return iso ?? '';
               return `${iso.slice(8, 10)}.${iso.slice(5, 7)}.`;
             };
 
             return (
-              <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/12 px-3.5 py-2 space-y-2 text-xs">
+              <div className={`rounded-xl bg-[#1D1620] border ${SEMANTIC_CATEGORIES.warning.borderClass} border-l-4 ${SEMANTIC_CATEGORIES.warning.leftAccentClass} px-3.5 py-2.5 space-y-2 text-xs`}>
                 {visibleExpiry && (
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
-                        <AlertTriangle className="w-3.5 h-3.5 text-[#E4B45C] shrink-0" />
+                        <AlertTriangle className={`w-3.5 h-3.5 ${SEMANTIC_CATEGORIES.warning.textClass} shrink-0`} />
                         <p className="text-[#CFC1CB] truncate">
                           <strong className="font-medium text-[#F5EFF3]">
                             {expiryConflicts.length}{' '}
                             {expiryConflicts.length === 1 ? 'frischer Artikel läuft' : 'frische Artikel laufen'} vor dem Kochtag ab
                           </strong>
                           {!showExpiryDetails && (
-                            <span className="text-[#A896A3] hidden sm:inline">
+                            <span className="text-[var(--sk-cat-meta)] hidden sm:inline">
                               {' · '}
                               {expiryConflicts.slice(0, 3).map((c) => c.itemName).join(', ')}
                               {expiryConflicts.length > 3 ? ` (+${expiryConflicts.length - 3})` : ''}
@@ -1642,8 +1496,13 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                         {fixableExpiryCount > 0 && onAutoResolveExpiryConflicts && (
                           <button
                             type="button"
-                            onClick={onAutoResolveExpiryConflicts}
-                            className="h-7 px-2.5 rounded-md bg-[#241B28] border border-[#E4B45C]/40 hover:border-[#E4B45C]/70 text-[11px] font-medium text-[#F5EFF3] cursor-pointer whitespace-nowrap"
+                            onClick={() => {
+                              onAutoResolveExpiryConflicts();
+                              setExpiryActionFeedback(
+                                `Vorzieh-Prüfung ausgeführt (${fixableExpiryCount} ${fixableExpiryCount === 1 ? 'Tausch möglich' : 'Tausche möglich'}). Verbleibende Artikel kannst du direkt einfrieren (+90 T.).`
+                              );
+                            }}
+                            className={`h-7 px-2.5 rounded-md ${SEMANTIC_CATEGORIES.warning.badgeClass} hover:brightness-110 text-[11px] font-medium cursor-pointer whitespace-nowrap`}
                           >
                             Alle vorziehen
                           </button>
@@ -1668,41 +1527,81 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                       </div>
                     </div>
 
+                    {expiryActionFeedback && (
+                      <p className={`text-[11px] rounded-md px-2.5 py-1.5 ${SEMANTIC_CATEGORIES.warning.softBgClass} ${SEMANTIC_CATEGORIES.warning.textClass}`}>
+                        {expiryActionFeedback}
+                      </p>
+                    )}
+
                     {showExpiryDetails && (
-                      <div className="space-y-1.5 pl-5 pt-1 border-t border-[#F5EFF3]/[0.07]">
-                        {expiryConflicts.map((conflict) => (
-                          <div
-                            key={`${conflict.itemId}-${conflict.plannedDateIso}-${conflict.slotId}`}
-                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#18121B] border border-[#F5EFF3]/[0.08] px-3 py-1.5"
-                          >
-                            <div className="min-w-0">
-                              <span className="font-medium text-[#F5EFF3]">{conflict.itemName}</span>
-                              <span className="text-[#A896A3]">
-                                {' '}
-                                ({formatShortIso(conflict.expiresAt)} → {formatShortIso(conflict.plannedDateIso)})
-                              </span>
-                              <span className="text-[#A896A3] hidden sm:inline"> · {conflict.slotTitle}</span>
+                      <div className="space-y-1.5 pl-5 pt-1.5 border-t border-[#F5EFF3]/[0.07]">
+                        {expiryConflicts.map((conflict) => {
+                          const canMoveEarlier =
+                            conflict.suggestedEarlierDayIndex !== undefined &&
+                            Boolean(conflict.suggestedEarlierSlotId) &&
+                            (!conflict.suggestedEarlierDateIso || conflict.suggestedEarlierDateIso >= todayIso) &&
+                            Boolean(onSwapMealSlots);
+                          return (
+                            <div
+                              key={`${conflict.itemId}-${conflict.plannedDateIso}-${conflict.slotId}`}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#18121B] border border-[#F5EFF3]/[0.08] px-3 py-2"
+                            >
+                              <div className="min-w-0">
+                                <p className="text-[#F5EFF3] font-medium">
+                                  {conflict.itemName}
+                                  <span className="font-normal text-[#A896A3] hidden sm:inline"> · {conflict.slotTitle}</span>
+                                </p>
+                                <p className="text-[11px] text-[#CFC1CB] tabular-nums mt-0.5">
+                                  Läuft am{' '}
+                                  <span className={`font-medium ${SEMANTIC_CATEGORIES.warning.textClass}`}>
+                                    {formatShortIso(conflict.expiresAt)}
+                                  </span>{' '}
+                                  ab · eingeplant am{' '}
+                                  <span className="font-medium text-[#F5EFF3]">
+                                    {formatShortIso(conflict.plannedDateIso)}
+                                  </span>
+                                </p>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                {canMoveEarlier && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onSwapMealSlots!(
+                                        conflict.plannedDayIndex,
+                                        conflict.slotId,
+                                        conflict.suggestedEarlierDayIndex!,
+                                        conflict.suggestedEarlierSlotId!
+                                      );
+                                      setExpiryActionFeedback(
+                                        `„${conflict.slotTitle}“ wurde auf ${formatShortIso(conflict.suggestedEarlierDateIso)} vorgezogen.`
+                                      );
+                                    }}
+                                    className={`h-7 px-2.5 rounded-md ${SEMANTIC_CATEGORIES.warning.badgeClass} hover:brightness-110 text-[11px] font-medium cursor-pointer whitespace-nowrap`}
+                                  >
+                                    Vorziehen{conflict.suggestedEarlierDateIso ? ` (${formatShortIso(conflict.suggestedEarlierDateIso)})` : ''}
+                                  </button>
+                                )}
+                                {onFreezeExpiringItem && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onFreezeExpiringItem(conflict.itemId);
+                                      setExpiryActionFeedback(
+                                        `„${conflict.itemName}“ wurde ins Gefrierfach verschoben (+90 Tage haltbar).`
+                                      );
+                                    }}
+                                    title={`${conflict.itemName} ins Gefrierfach verschieben (+90 Tage)`}
+                                    className={`h-7 px-2.5 rounded-md ${SEMANTIC_CATEGORIES.shopping.badgeClass} hover:brightness-110 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap`}
+                                  >
+                                    <Snowflake className="w-3 h-3" />
+                                    Einfrieren (+90 T.)
+                                  </button>
+                                )}
+                              </div>
                             </div>
-                            {conflict.suggestedEarlierDayIndex !== undefined &&
-                              conflict.suggestedEarlierSlotId &&
-                              onSwapMealSlots && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onSwapMealSlots(
-                                      conflict.plannedDayIndex,
-                                      conflict.slotId,
-                                      conflict.suggestedEarlierDayIndex!,
-                                      conflict.suggestedEarlierSlotId!
-                                    )
-                                  }
-                                  className="h-6 px-2 rounded-md bg-[#241B28] border border-[#E4B45C]/40 hover:border-[#E4B45C]/70 text-[11px] font-medium text-[#F5EFF3] shrink-0 cursor-pointer"
-                                >
-                                  Vorziehen{conflict.suggestedEarlierDateIso ? ` (${formatShortIso(conflict.suggestedEarlierDateIso)})` : ''}
-                                </button>
-                              )}
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -4487,7 +4386,18 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                   {hasSlots ? (
                     <div className="divide-y divide-[#F5EFF3]/[0.08] border-t border-[#F5EFF3]/[0.08]">
                       {(day.slots ?? []).map((slot) => {
-                        const stepsOpen = Boolean(expandedSteps[slot.id]);
+                        const isFocusModeDay = planViewMode === 'focus' && daySort === 'date';
+                        const isSlotExpanded = isFocusModeDay
+                          ? !collapsedSlots[slot.id]
+                          : Boolean(expandedSteps[slot.id]);
+                        const toggleSlotExpanded = () => {
+                          if (isFocusModeDay) {
+                            setCollapsedSlots((prev) => ({ ...prev, [slot.id]: !prev[slot.id] }));
+                          } else {
+                            setExpandedSteps((prev) => ({ ...prev, [slot.id]: !prev[slot.id] }));
+                          }
+                        };
+                        const stepsOpen = isSlotExpanded;
                         const pickerOpen =
                           slotPickerTarget?.dayIndex === origIdx && slotPickerTarget?.slotId === slot.id;
                         const place =
@@ -4555,11 +4465,11 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                         return (
                           <div
                             key={slot.id}
-                            className={`py-3 first:pt-3 last:pb-0 space-y-2 rounded-lg transition-colors ${
+                            className={`py-3 first:pt-3 last:pb-0 space-y-2 rounded-lg pl-3 border-l-2 ${SEMANTIC_CATEGORIES.recipe.leftAccentClass} transition-colors ${
                               isSwapSelected
-                                ? 'bg-[#6D214F]/25 px-2.5 ring-1 ring-[#F092BA]/60'
+                                ? 'bg-[#6D214F]/25 pr-2.5 ring-1 ring-[#F092BA]/60'
                                 : canAcceptSwap
-                                  ? 'bg-[#241B28]/70 px-2.5 ring-1 ring-[#6EC494]/45'
+                                  ? 'bg-[#241B28]/70 pr-2.5 ring-1 ring-[#6EC494]/45'
                                   : ''
                             }`}
                           >
@@ -4567,8 +4477,8 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                               <div className="flex items-start gap-2.5 min-w-0 flex-1">
                                 <MealSlotIconBadge iconKey={slot.iconKey} size="md" title={slot.label} />
                                 <div className="min-w-0">
-                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#A896A3] tabular-nums">
-                                    <span className="font-semibold text-[#DE6B9C]">{slot.label}</span>
+                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--sk-cat-meta)] tabular-nums">
+                                    <span className={`font-semibold ${SEMANTIC_CATEGORIES.recipe.textClass}`}>{slot.label}</span>
                                     <span>{slot.time} Uhr</span>
                                     <span className="text-[#CFC1CB]">· für {targetServings} P.</span>
                                     {vis.showPrepTime && <span>· {slot.prepTime}</span>}
@@ -4687,18 +4597,19 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                     );
                                   })()
                                 )}
-                                {slot.steps && slot.steps.length > 0 && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setExpandedSteps((prev) => ({ ...prev, [slot.id]: !prev[slot.id] }))
-                                    }
-                                    className="h-7 px-2 inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#6EC494]/50 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] whitespace-nowrap shrink-0 cursor-pointer"
-                                  >
-                                    <BookOpen className="w-3 h-3 text-[#6EC494]" />
-                                    {stepsOpen ? 'Ausblenden' : 'Zubereitung'}
-                                  </button>
-                                )}
+                                <button
+                                  type="button"
+                                  onClick={toggleSlotExpanded}
+                                  aria-expanded={isSlotExpanded}
+                                  className={`h-7 px-2 inline-flex items-center gap-1 rounded-md border text-[11px] whitespace-nowrap shrink-0 cursor-pointer ${
+                                    isSlotExpanded
+                                      ? `${SEMANTIC_CATEGORIES.recipe.badgeClass}`
+                                      : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[var(--sk-cat-recipe-border)] text-[#CFC1CB] hover:text-[#F5EFF3]'
+                                  }`}
+                                >
+                                  <BookOpen className={`w-3 h-3 ${SEMANTIC_CATEGORIES.recipe.textClass}`} />
+                                  {isSlotExpanded ? 'Einklappen' : 'Details & Schritte'}
+                                </button>
                                 {!dayLock.locked && onRegenerateSlotRecipe && (
                                   <button
                                     type="button"
@@ -5102,6 +5013,8 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                               </div>
                             )}
 
+                            {isSlotExpanded && (
+                              <>
                             {slot.whyGoodForSlot && !isSkipped && !isAteOther && (
                               <p className="text-xs text-[#CFC1CB] leading-relaxed">
                                 {slot.whyGoodForSlot}
@@ -5146,16 +5059,16 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                     : null;
                                   const onActiveList = activeListMatch?.status === 'exact';
                                   const statusTone = onActiveList
-                                    ? 'text-[#6EC494]'
+                                    ? SEMANTIC_CATEGORIES.pantry.textClass
                                     : d.alreadyInWeekShopping
-                                      ? 'text-[#7DD3FC]'
+                                      ? SEMANTIC_CATEGORIES.shopping.textClass
                                       : d.status === 'vorrat'
-                                        ? 'text-[#6EC494]'
+                                        ? SEMANTIC_CATEGORIES.pantry.textClass
                                         : d.status === 'ersetzt'
-                                          ? 'text-[#E4B45C]'
+                                          ? SEMANTIC_CATEGORIES.warning.textClass
                                           : d.status === 'optional'
-                                            ? 'text-[#A896A3]'
-                                            : 'text-[#F092BA]';
+                                            ? 'text-[var(--sk-cat-meta)]'
+                                            : SEMANTIC_CATEGORIES.shopping.textClass;
                                   const hasDistinctPantryMatch = Boolean(
                                     d.pantryMatchName &&
                                       d.pantryMatchName.trim().toLowerCase() !== d.name.trim().toLowerCase()
@@ -5283,11 +5196,18 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                             )}
 
                             {stepsOpen && slot.steps && slot.steps.length > 0 && (
-                              <ol className="list-decimal list-inside space-y-1 text-xs text-[#CFC1CB] bg-[#18121B] rounded-md p-2.5 border border-[#F5EFF3]/[0.08]">
-                                {slot.steps.map((st, sIdx) => (
-                                  <li key={sIdx}>{st}</li>
-                                ))}
-                              </ol>
+                              <div className={`rounded-md p-2.5 border ${SEMANTIC_CATEGORIES.recipe.borderClass} bg-[#18121B] space-y-1.5`}>
+                                <p className={`text-[11px] font-semibold ${SEMANTIC_CATEGORIES.recipe.textClass}`}>
+                                  Zubereitung ({slot.steps.length} {slot.steps.length === 1 ? 'Schritt' : 'Schritte'})
+                                </p>
+                                <ol className="list-decimal list-inside space-y-1 text-xs text-[#CFC1CB] leading-relaxed">
+                                  {slot.steps.map((st, sIdx) => (
+                                    <li key={sIdx}>{st}</li>
+                                  ))}
+                                </ol>
+                              </div>
+                            )}
+                              </>
                             )}
                           </div>
                         );
@@ -5521,18 +5441,237 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
         </section>
       )}
 
-      {/* Shopping List */}
+      {/* Shopping List + Merged Price & Market Comparison */}
       {activeSubTab === 'shopping' && (
-        <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3.5">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-semibold text-[#F5EFF3]">
-                Einkaufsliste ({shoppingList.filter((i) => !i.checked).length} offen)
-              </h2>
-              <p className="text-[11px] text-[#A896A3] mt-0.5 tabular-nums">
-                Herkunft (offen): {shoppingOriginCounts.planOpen} aus Wochenplan · {shoppingOriginCounts.offerStapleOpen} Angebot/Vorrat · {shoppingOriginCounts.manualOpen} manuell
-              </p>
+        <div className="space-y-4">
+          <section className={`rounded-xl bg-[#1D1620] border ${SEMANTIC_CATEGORIES.shopping.borderClass} p-4 space-y-3`}>
+            <div className="space-y-1.5">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    <Tag className={`w-4 h-4 ${SEMANTIC_CATEGORIES.shopping.textClass} shrink-0`} />
+                    <h2 className="text-sm font-semibold text-[#F5EFF3]">
+                      Markt- &amp; Sparvergleich (ohne Fahrtkosten)
+                    </h2>
+                  </div>
+                  <p className="text-[11px] text-[#A896A3] leading-relaxed tabular-nums">
+                    Vergleicht die{' '}
+                    <strong className="text-[#CFC1CB]">
+                      {shoppingList.filter((i) => !i.checked).length} offenen Artikel deiner aktuellen Einkaufsliste
+                    </strong>{' '}
+                    nach Markt und zeigt günstigere Wochenangebote
+                    {(displayMealPlan.plannedShoppingList?.length ?? 0) > 0
+                      ? ` (unabhängig von den ${displayMealPlan.plannedShoppingList?.length} geplanten Zutaten im Wochenplan).`
+                      : '.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowPriceComparison((v) => !v)}
+                  aria-expanded={showPriceComparison}
+                  className="h-7 px-2.5 rounded-md border border-[#F5EFF3]/12 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  {showPriceComparison ? 'Einklappen' : 'Anzeigen'}
+                  {showPriceComparison ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums pt-0.5">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="text-[#CFC1CB]">
+                    Bekannte Summe:{' '}
+                    <span className="text-[#F5EFF3] font-semibold">{formatEur(costSummary.totalKnownEur)}</span>{' '}
+                    <span className="text-[#A896A3]">
+                      ({costSummary.pricedCount} mit Preis{costSummary.unpricedCount > 0 ? `, ${costSummary.unpricedCount} offen` : ''})
+                    </span>
+                  </span>
+                  {costSummary.potentialSavingsEur > 0 && (
+                    <span className={`font-semibold ${SEMANTIC_CATEGORIES.pantry.textClass}`}>
+                      Sparpotenzial: −{formatEur(costSummary.potentialSavingsEur)}
+                    </span>
+                  )}
+                </div>
+                {showPriceComparison && sortedBaskets.length > 1 && (
+                  <SortControl
+                    id="basket-sort"
+                    label="Marktkörbe sortieren"
+                    options={BASKET_SORT_OPTIONS}
+                    value={basketSort}
+                    direction={basketSortDir}
+                    onChangeValue={(next) => {
+                      setBasketSort(next);
+                      setBasketSortDir(next === 'store' ? 'asc' : 'desc');
+                    }}
+                    onToggleDirection={() => setBasketSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+                  />
+                )}
+              </div>
             </div>
+
+            {showPriceComparison && (
+              <div className="space-y-3 pt-1">
+
+                {sortedBaskets.length > 0 ? (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2">
+                    {sortedBaskets.map((bucket) => {
+                      const place = getStorePlaceMeta(bucket.store, preferences?.storePlaces);
+                      return (
+                        <div
+                          key={bucket.store}
+                          className={`rounded-lg bg-[#241B28] border px-3 py-2 tabular-nums ${
+                            place.isFavorite
+                              ? SEMANTIC_CATEGORIES.warning.borderClass
+                              : SEMANTIC_CATEGORIES.shopping.borderClass
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <p className={`text-xs font-medium truncate ${SEMANTIC_CATEGORIES.shopping.textClass}`}>
+                              {bucket.store}
+                            </p>
+                            {place.isFavorite && (
+                              <Star className={`w-3 h-3 fill-current shrink-0 ${SEMANTIC_CATEGORIES.warning.textClass}`} />
+                            )}
+                          </div>
+                          <p className="text-sm font-semibold text-[#F5EFF3] mt-0.5">
+                            {bucket.pricedItems > 0 ? formatEur(bucket.subtotalEur) : '—'}
+                          </p>
+                          <p className="text-[11px] text-[#A896A3]">
+                            {bucket.totalItems} Artikel
+                            {bucket.unpricedItems > 0 ? ` · ${bucket.unpricedItems} ohne Preis` : ''}
+                          </p>
+                          {typeof place.distanceKm === 'number' && (
+                            <p className="mt-1 text-[10px] text-[var(--sk-cat-meta)] flex items-center gap-1">
+                              <MapPin className="w-2.5 h-2.5 shrink-0" />
+                              {place.distanceKm.toFixed(1).replace('.', ',')} km
+                              {place.distanceIsStale ? ' (Schätzung)' : ' ✓'}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="text-xs text-[#A896A3]">
+                    Sobald Artikel auf deiner Einkaufsliste stehen, siehst du hier die Aufteilung nach Markt.
+                  </p>
+                )}
+
+                {sortedMatches.length > 0 ? (
+                  <div className="border-t border-[#F5EFF3]/[0.08] pt-2.5 space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className={`text-[11px] font-medium ${SEMANTIC_CATEGORIES.pantry.textClass}`}>
+                        Günstigere Treffer ({sortedMatches.length})
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {sortedMatches.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              sortedMatches.forEach((m) => onSwapShoppingOffer(m.shoppingItemId, m.offer));
+                            }}
+                            className="h-7 px-2.5 inline-flex items-center gap-1 rounded-md bg-[#6D214F] hover:bg-[#82285f] text-[11px] font-semibold text-[#F5EFF3] cursor-pointer tabular-nums"
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            Alle Spar-Wechsel übernehmen (−{formatEur(costSummary.potentialSavingsEur)})
+                          </button>
+                        )}
+                        {sortedMatches.length > 1 && (
+                          <SortControl
+                            id="match-sort"
+                            label="Angebotstreffer sortieren"
+                            options={MATCH_SORT_OPTIONS}
+                            value={matchSort}
+                            direction={matchSortDir}
+                            onChangeValue={(next) => {
+                              setMatchSort(next);
+                              setMatchSortDir(next === 'savings' ? 'desc' : 'asc');
+                            }}
+                            onToggleDirection={() => setMatchSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+                          />
+                        )}
+                      </div>
+                    </div>
+                    <ul className="divide-y divide-[#F5EFF3]/[0.07]">
+                      {sortedMatches.map((match) => {
+                        const place = getStorePlaceMeta(match.offer.store, preferences?.storePlaces);
+                        const staleOffer = isOfferStale(match.offer, todayIso, preferences?.offersStaleAfterDays ?? 7);
+                        const unitPriceLabel =
+                          computeNormalizedUnitPrice(
+                            match.offer.price,
+                            match.offer.unit,
+                            match.offer.product,
+                            match.offer.basePrice
+                          )?.label ||
+                          match.offer.basePrice ||
+                          '';
+                        return (
+                          <li
+                            key={match.shoppingItemId}
+                            className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <span className="text-[#F5EFF3] font-medium">{match.itemName}</span>
+                              <span className="text-[#A896A3] tabular-nums">
+                                {' · '}
+                                {match.currentPrice !== null
+                                  ? `aktuell ${match.currentStore} ${formatEur(match.currentPrice)} → `
+                                  : 'Treffer: '}
+                                <span className={SEMANTIC_CATEGORIES.shopping.textClass}>
+                                  {match.offer.store} {formatEur(match.offer.price)}
+                                </span>
+                                {place.isFavorite ? ' ★' : ''}
+                                {typeof place.distanceKm === 'number'
+                                  ? ` (${place.distanceKm.toFixed(1).replace('.', ',')} km${place.distanceIsStale ? ' ~' : ''})`
+                                  : ''}
+                                {match.offer.unit ? ` · ${match.offer.unit}` : ''}
+                                {unitPriceLabel ? ` · ${unitPriceLabel}` : ''}
+                              </span>
+                              {staleOffer && (
+                                <span className={`ml-1.5 text-[10px] px-1.5 py-0.5 rounded ${SEMANTIC_CATEGORIES.warning.badgeClass}`}>
+                                  älteres Angebot
+                                </span>
+                              )}
+                              {match.savingsEur > 0 && (
+                                <span className={`ml-2 font-semibold tabular-nums ${SEMANTIC_CATEGORIES.pantry.textClass}`}>
+                                  −{formatEur(match.savingsEur)}
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => onSwapShoppingOffer(match.shoppingItemId, match.offer)}
+                              className="h-7 px-2.5 inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#C94B82]/45 hover:bg-[#6D214F] text-[#F5EFF3] font-medium shrink-0 cursor-pointer"
+                            >
+                              <ArrowRightLeft className="w-3 h-3" />
+                              Übernehmen
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                ) : (
+                  <p className={`text-xs rounded-lg px-3 py-2 ${SEMANTIC_CATEGORIES.pantry.softBgClass} ${SEMANTIC_CATEGORIES.pantry.textClass}`}>
+                    ✓ Keine günstigeren Wochenangebote für deine aktuellen Listen-Artikel gefunden — du bist bereits beim besten bekannten Marktpreis.
+                  </p>
+                )}
+
+                {mealPlan.detourRecommendation && (
+                  <p className="text-xs text-[#A896A3]">{mealPlan.detourRecommendation}</p>
+                )}
+              </div>
+            )}
+          </section>
+
+          <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3.5">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-[#F5EFF3]">
+                  Einkaufsliste ({shoppingList.filter((i) => !i.checked).length} offen)
+                </h2>
+                <p className="text-[11px] text-[#A896A3] mt-0.5 tabular-nums">
+                  Herkunft (offen): {shoppingOriginCounts.planOpen} aus Wochenplan · {shoppingOriginCounts.offerStapleOpen} Angebot/Vorrat · {shoppingOriginCounts.manualOpen} manuell
+                </p>
+              </div>
             <div className="flex flex-wrap items-center gap-3">
               {shoppingOriginCounts.planTotal > 0 && onRemovePlanShoppingItems && (
                 <button
@@ -5750,7 +5889,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                 <div key={groupTitle} className="space-y-1.5">
                   {shopGroup !== 'flat' && (
                     <div className="flex items-center justify-between gap-2">
-                      <h3 className="text-xs font-semibold text-[#DE6B9C]">
+                      <h3 className={`text-xs font-semibold ${SEMANTIC_CATEGORIES.shopping.textClass}`}>
                         {groupTitle}
                         <span className="ml-1.5 text-[11px] font-normal text-[#A896A3] tabular-nums">
                           ({rows.length})
@@ -5902,7 +6041,8 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
               </button>
             </div>
           )}
-        </section>
+          </section>
+        </div>
       )}
     </div>
   );
