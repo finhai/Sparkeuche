@@ -1348,6 +1348,8 @@ class MealPlanSaveBody(BaseModel):
     confirmedAt: str | None = None
     skippedBuyKeys: list[str] | None = None
     mustIncludePantryIds: list[str] | None = None
+    unschedulablePantryIds: list[str] | None = None
+    planningStrategy: str | None = None
     offerOverrides: dict[str, Any] | None = None
 
 

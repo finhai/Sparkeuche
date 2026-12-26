@@ -1172,6 +1172,8 @@ def serialize_meal_plan_row(row: dict[str, Any] | None, *, week_key: str, today:
         "confirmedAt",
         "skippedBuyKeys",
         "mustIncludePantryIds",
+        "unschedulablePantryIds",
+        "planningStrategy",
         "offerOverrides",
     ):
         if opt_key in structured and structured[opt_key] is not None:
@@ -1179,6 +1181,18 @@ def serialize_meal_plan_row(row: dict[str, Any] | None, *, week_key: str, today:
                 clean_sched = sanitize_shopping_schedule(structured[opt_key])
                 if clean_sched is not None:
                     out["shoppingSchedule"] = clean_sched
+            elif opt_key in ("mustIncludePantryIds", "unschedulablePantryIds"):
+                raw_ids = structured[opt_key]
+                if isinstance(raw_ids, list):
+                    clean_ids: list[str] = []
+                    seen_ids: set[str] = set()
+                    for entry in raw_ids[:64]:
+                        val = str(entry or "").strip()[:128]
+                        if val and val not in seen_ids:
+                            seen_ids.add(val)
+                            clean_ids.append(val)
+                    if clean_ids:
+                        out[opt_key] = clean_ids
             else:
                 out[opt_key] = structured[opt_key]
     return out

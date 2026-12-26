@@ -1235,6 +1235,8 @@ def test_planner_engine_ingredient_matching_and_plan_metadata_serialization() ->
                 "confirmedAt": "2026-12-14T10:00:00Z",
                 "skippedBuyKeys": ["hafermilch"],
                 "mustIncludePantryIds": ["p-spinach"],
+                "unschedulablePantryIds": ["p-iceberg", "p-iceberg", ""],
+                "planningStrategy": "budget_pantry",
                 "offerOverrides": {"linsen": {"store": "Penny", "priceEur": 0.99}},
                 "days": [
                     {
@@ -1253,6 +1255,8 @@ def test_planner_engine_ingredient_matching_and_plan_metadata_serialization() ->
     assert meta_plan["confirmedAt"] == "2026-12-14T10:00:00Z"
     assert meta_plan["skippedBuyKeys"] == ["hafermilch"]
     assert meta_plan["mustIncludePantryIds"] == ["p-spinach"]
+    assert meta_plan["unschedulablePantryIds"] == ["p-iceberg"]
+    assert meta_plan["planningStrategy"] == "budget_pantry"
     assert meta_plan["offerOverrides"]["linsen"]["store"] == "Penny"
 
 
