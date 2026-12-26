@@ -203,7 +203,6 @@ _TITLE_FILLER_WORDS: frozenset[str] = frozenset(
         "art",
         "the",
         "a",
-        "an",
         "easy",
         "best",
         "simple",
