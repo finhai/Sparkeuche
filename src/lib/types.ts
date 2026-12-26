@@ -731,6 +731,7 @@ export interface MealPlan {
   appliedOccasionRules?: string[];
   constraintReport?: PlanConstraintReport;
   planningStrategy?: 'diversity' | 'budget_pantry';
+  diversityFocus?: DiversityFocus;
   reviewStatus?: 'draft' | 'confirmed';
   confirmedAt?: string;
   /** True wenn ein bereits bestätigter Plan entsperrt und bearbeitet wurde, ohne die Einkaufsliste neu abzugleichen. */
@@ -1178,6 +1179,8 @@ export interface OccasionPreferenceRule {
   enabled: boolean;
 }
 
+export type DiversityFocus = 'dinner' | 'main' | 'all' | 'relaxed';
+
 export interface UserPreferences {
   theme?: ThemeId;
   onboardingCompleted?: boolean;
@@ -1193,6 +1196,7 @@ export interface UserPreferences {
   nutritionFocus?: NutritionFocus;
   morningHabit?: MorningHabit;
   convenienceMode?: 'busy_only' | 'always' | 'off';
+  diversityFocus?: DiversityFocus;
   strictBudgetEnforcement?: boolean;
   weeklyRepeatLimit?: number;
   spiceLevel?: SpiceLevel;

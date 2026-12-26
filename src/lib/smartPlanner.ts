@@ -39,6 +39,7 @@ import type {
   CustomDishIngredient,
   DailyNutrientSummary,
   DayScheduleType,
+  DiversityFocus,
   ExcludedRule,
   FavoriteDishEntry,
   FreshnessTier,
@@ -4222,6 +4223,8 @@ export interface GuidedPlanInput {
   offerOverrides?: Record<string, MealPlanOfferOverride>;
   /** Gewünschter Einkaufs-Rhythmus und bevorzugte/gepinnte Einkaufstage. */
   shoppingSchedule?: ShoppingScheduleConfig;
+  /** Fokus für Rezept-Abwechslung: nur Abendessen, Hauptgerichte, alle Mahlzeiten oder entspannt. */
+  diversityFocus?: DiversityFocus;
 }
 
 function formatShortGermanTripDate(dateIso: string): string {
@@ -5401,6 +5404,8 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
   const dishwashing = input.preferences.dishwashingTolerance ?? 'balanced';
   const morningHabit = input.preferences.morningHabit ?? 'quick_sweet';
   const weeklyRepeatLimit = Math.max(1, input.preferences.weeklyRepeatLimit ?? 2);
+  const diversityFocus: DiversityFocus =
+    input.diversityFocus ?? input.preferences.diversityFocus ?? 'main';
   const strictBudgetEnforced =
     Boolean(input.preferences.strictBudgetEnforcement) ||
     scenario === 'strict_budget' ||
@@ -5422,6 +5427,38 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     .map((a) => a.name);
 
   const calByDate = new Map(input.calendarDays.map((c) => [c.dateIso, c]));
+  // Compute the earliest open shopping date from max(startDateIso, todayIso) so days before shopping
+  // (e.g. today on a holiday or Sunday) strongly enforce pantry-only (0-buy) cookable recipes.
+  const effectiveShopSchedule = input.shoppingSchedule ?? input.preferences.shoppingSchedule;
+  const earliestShopSearchIso = input.startDateIso >= safeTodayIso ? input.startDateIso : safeTodayIso;
+  let firstOpenShopDateIso = earliestShopSearchIso;
+  for (let offset = 0; offset < Math.max(14, daysCount + 7); offset += 1) {
+    const candIso = addDaysIso(earliestShopSearchIso, offset);
+    if (getShopClosedReason(candIso)) continue;
+    const calCand = calByDate.get(candIso);
+    if (calCand && (calCand.dayMode === 'away' || calCand.skipStorageConsumption)) continue;
+    if (
+      effectiveShopSchedule?.mode === 'custom_days' &&
+      (effectiveShopSchedule.customTripDates?.length ?? 0) > 0
+    ) {
+      const validCustom = effectiveShopSchedule.customTripDates!
+        .filter((d) => d >= earliestShopSearchIso && !getShopClosedReason(d))
+        .sort();
+      if (validCustom[0]) {
+        firstOpenShopDateIso = validCustom[0];
+        break;
+      }
+    }
+    firstOpenShopDateIso = candIso;
+    break;
+  }
+  const closedShopDates = new Set<string>();
+  for (let i = 0; i < daysCount; i += 1) {
+    const dIso = addDaysIso(input.startDateIso, i);
+    if (dIso < firstOpenShopDateIso) {
+      closedShopDates.add(dIso);
+    }
+  }
   const dislikeTerms = (input.preferences.dislikes || '')
     .split(/[,;\n/]+/)
     .map((s) => s.trim().toLowerCase())
@@ -6140,7 +6177,37 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             }
           }
 
-          // Consecutive-day base, cuisine & format diversity for lunch & dinner (keep strong guardrail even under frugalBias)
+          // Closed / pre-first-shopping-day guard: strongly enforce 100% pantry-only cookable meals
+          // (including blocking reuse of items already scheduled to be bought on a later open day!)
+          const mustCookFromPantry = closedShopDates.has(dateIso);
+          if (mustCookFromPantry) {
+            const unbuyableCount = analysis.details.filter(
+              (d) => d.necessary && (d.status === 'fehlt' || d.alreadyInWeekShopping)
+            ).length;
+            if (unbuyableCount === 0) {
+              score += 1800;
+            } else {
+              score -= 1000 + unbuyableCount * 550;
+            }
+          }
+
+          // Consecutive-day base, cuisine & format diversity for lunch & dinner (scaled by diversityFocus)
+          const isLightMeal =
+            slot.slotType === 'breakfast' || slot.slotType === 'snack' || Boolean(rec.isQuickSnack);
+          const relaxLightRepeat =
+            (diversityFocus === 'dinner' || diversityFocus === 'main' || diversityFocus === 'relaxed') &&
+            isLightMeal;
+          const relaxLunchRepeat =
+            (diversityFocus === 'dinner' || diversityFocus === 'relaxed') && slot.slotType === 'lunch';
+          const relaxDinnerRepeat = diversityFocus === 'relaxed' && slot.slotType === 'dinner';
+          const mainDivScale = mustCookFromPantry
+            ? 0.25
+            : relaxLunchRepeat
+              ? 0.22
+              : relaxDinnerRepeat
+                ? 0.35
+                : 1;
+
           if (slot.slotType === 'dinner' || slot.slotType === 'lunch') {
             const recBase = inferRecipeCoreBase(rec);
             const recCuisine = inferRecipeCuisineFamily(rec);
@@ -6153,17 +6220,17 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
 
             if (recBase !== 'gemischt') {
               if (lastOverallBase === recBase) {
-                score -= 145;
+                score -= Math.round(145 * mainDivScale);
               } else if (prevDayMainBases.has(recBase) || prevSlotBase === recBase || neighborAvoidBases.has(recBase)) {
-                score -= 120;
+                score -= Math.round(120 * mainDivScale);
               }
               if (dayMainBases.has(recBase)) {
-                score -= passOpts.frugalBias >= 3 ? 210 : 340;
+                score -= Math.round((passOpts.frugalBias >= 3 ? 210 : 340) * mainDivScale);
               }
               if (recentWindowCount >= 2) {
-                score -= 140;
+                score -= Math.round(140 * mainDivScale);
               } else if (recentWindowCount === 1) {
-                score -= 42;
+                score -= Math.round(42 * mainDivScale);
               }
               if (totalBaseCount === 0) {
                 score += pantryFirstActive ? 26 : 36;
@@ -6177,16 +6244,16 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
               const recentCuisineWindow = recentMainCuisinesAll.slice(-4).filter((c) => c === recCuisine).length;
               const totalCuisineCount = cuisineTotalCount.get(recCuisine) ?? 0;
               if (dayMainCuisines.has(recCuisine)) {
-                score -= passOpts.frugalBias >= 3 ? 110 : 190;
+                score -= Math.round((passOpts.frugalBias >= 3 ? 110 : 190) * mainDivScale);
               } else if (lastOverallCuisine === recCuisine) {
-                score -= passOpts.frugalBias >= 3 ? 58 : 95;
+                score -= Math.round((passOpts.frugalBias >= 3 ? 58 : 95) * mainDivScale);
               } else if (prevDayMainCuisines.has(recCuisine) || neighborAvoidCuisines.has(recCuisine)) {
-                score -= passOpts.frugalBias >= 3 ? 42 : 72;
+                score -= Math.round((passOpts.frugalBias >= 3 ? 42 : 72) * mainDivScale);
               }
               if (recentCuisineWindow >= 2) {
-                score -= passOpts.frugalBias >= 3 ? 52 : 90;
+                score -= Math.round((passOpts.frugalBias >= 3 ? 52 : 90) * mainDivScale);
               } else if (recentCuisineWindow === 1) {
-                score -= 18;
+                score -= Math.round(18 * mainDivScale);
               }
               if (totalCuisineCount === 0) {
                 score += pantryFirstActive ? 24 : 34;
@@ -6200,16 +6267,16 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
               const recentFormatWindow = recentMainFormatsAll.slice(-4).filter((f) => f === recFormat).length;
               const totalFormatCount = formatTotalCount.get(recFormat) ?? 0;
               if (dayMainFormats.has(recFormat)) {
-                score -= passOpts.frugalBias >= 3 ? 95 : 165;
+                score -= Math.round((passOpts.frugalBias >= 3 ? 95 : 165) * mainDivScale);
               } else if (lastOverallFormat === recFormat) {
-                score -= passOpts.frugalBias >= 3 ? 52 : 88;
+                score -= Math.round((passOpts.frugalBias >= 3 ? 52 : 88) * mainDivScale);
               } else if (prevDayMainFormats.has(recFormat) || neighborAvoidFormats.has(recFormat)) {
-                score -= passOpts.frugalBias >= 3 ? 38 : 65;
+                score -= Math.round((passOpts.frugalBias >= 3 ? 38 : 65) * mainDivScale);
               }
               if (recentFormatWindow >= 2) {
-                score -= passOpts.frugalBias >= 3 ? 48 : 82;
+                score -= Math.round((passOpts.frugalBias >= 3 ? 48 : 82) * mainDivScale);
               } else if (recentFormatWindow === 1) {
-                score -= 16;
+                score -= Math.round(16 * mainDivScale);
               }
               if (totalFormatCount === 0) {
                 score += pantryFirstActive ? 22 : 30;
@@ -6219,9 +6286,9 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             }
 
             if (prevSlotMainRecipeId[slot.slotType] === rec.id) {
-              score -= 480;
+              score -= Math.round(480 * mainDivScale);
             } else if (twoDaysAgoMainRecipeIds.has(rec.id)) {
-              score -= 220;
+              score -= Math.round(220 * mainDivScale);
             }
           }
 
@@ -6241,9 +6308,18 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
                 : Math.max(1, Math.min(2, Math.ceil(daysCount / 7)))
               : Math.max(weeklyRepeatLimit, Math.ceil(daysCount / 7) * weeklyRepeatLimit);
           const relaxFrugalBreakfastRepeat =
-            passOpts.frugalBias >= 3 && slot.slotType === 'breakfast' && marginalCost <= 1.5;
+            relaxLightRepeat || (passOpts.frugalBias >= 3 && slot.slotType === 'breakfast' && marginalCost <= 1.5);
+          const slotRepeatScale = mustCookFromPantry
+            ? 0.15
+            : relaxFrugalBreakfastRepeat
+              ? 0.08
+              : relaxLunchRepeat
+                ? 0.22
+                : relaxDinnerRepeat
+                  ? 0.35
+                  : 1;
 
-          // Ensure breakfast variety too when not in ultra-tight emergency budget mode
+          // Ensure breakfast variety too when diversityFocus === 'all'
           if (slot.slotType === 'breakfast' && !strictUltraTight14d && !relaxFrugalBreakfastRepeat) {
             if (prevBreakfastRecipeId === rec.id && weekCandidates.length >= 2) {
               score -= 220;
@@ -6252,31 +6328,33 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             if (bfUsesThisWeek >= 2 && weekCandidates.length >= 4) {
               score -= 320;
             }
+          } else if (slot.slotType === 'breakfast' && relaxLightRepeat && prevBreakfastRecipeId === rec.id) {
+            score -= 18;
           }
 
           if (weekBlockUses >= effectiveWeeklyLimit) {
-            score -= relaxFrugalBreakfastRepeat ? 25 : 640;
+            score -= Math.round(640 * slotRepeatScale);
           } else if (totalUses >= scaledMaxUses) {
-            score -= relaxFrugalBreakfastRepeat ? 35 : 600;
+            score -= Math.round(600 * slotRepeatScale);
           } else if (totalUses >= 1 && weekCandidates.length >= 4) {
-            score -= (relaxFrugalBreakfastRepeat ? 6 : passOpts.frugalBias >= 3 ? 42 : 48) * totalUses;
+            score -= Math.round((passOpts.frugalBias >= 3 ? 42 : 48) * slotRepeatScale) * totalUses;
           }
           const recentIdx = recentRecipeIds.lastIndexOf(rec.id);
           if (recentIdx >= 0) {
             const dist = recentRecipeIds.length - recentIdx;
             if (relaxFrugalBreakfastRepeat) {
-              if (dist <= 2) score -= 20;
-              else if (dist <= 4) score -= 10;
+              if (dist <= 2) score -= 18;
+              else if (dist <= 4) score -= 8;
             } else if (passOpts.frugalBias >= 3) {
-              if (dist <= 3) score -= 240;
-              else if (dist <= 6) score -= 115;
-              else if (dist <= 9) score -= 55;
-              else if (dist <= 12) score -= 24;
+              if (dist <= 3) score -= Math.round(240 * slotRepeatScale);
+              else if (dist <= 6) score -= Math.round(115 * slotRepeatScale);
+              else if (dist <= 9) score -= Math.round(55 * slotRepeatScale);
+              else if (dist <= 12) score -= Math.round(24 * slotRepeatScale);
             } else {
-              if (dist <= 3) score -= 260;
-              else if (dist <= 6) score -= 140;
-              else if (dist <= 9) score -= 70;
-              else if (dist <= 12) score -= 30;
+              if (dist <= 3) score -= Math.round(260 * slotRepeatScale);
+              else if (dist <= 6) score -= Math.round(140 * slotRepeatScale);
+              else if (dist <= 9) score -= Math.round(70 * slotRepeatScale);
+              else if (dist <= 12) score -= Math.round(30 * slotRepeatScale);
             }
           }
           if (
@@ -6479,7 +6557,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
         dayVeggieSum += levelToNum(rec.nutrients?.fiberVeggies);
         dayCarbsSum += levelToNum(rec.nutrients?.carbsEnergy);
 
-        const whyGood = buildWhyGoodForSlot(
+        const baseWhyGood = buildWhyGoodForSlot(
           slot,
           scheduleType,
           rec,
@@ -6488,6 +6566,14 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
           { needProtein, needVeggies, needCarbs },
           committedAnalysis.appliedOccasionRules
         );
+        const closedReasonForSlot = closedShopDates.has(dateIso) ? getShopClosedReason(dateIso) : null;
+        const committedUnbuyableCount = committedAnalysis.details.filter(
+          (d) => d.necessary && (d.status === 'fehlt' || d.alreadyInWeekShopping)
+        ).length;
+        const whyGood =
+          closedShopDates.has(dateIso) && committedUnbuyableCount === 0
+            ? `${baseWhyGood} · Kochbereit aus Vorrat (${closedReasonForSlot ?? 'vor erstem Einkauf'})`
+            : baseWhyGood;
 
         // Refrigerated next-day carryover works as long as fridge is not 'tiny', ONLY for warm/reheatable dishes
         const canCarryInFridge = String(input.preferences.storageProfile?.fridge ?? 'medium') !== 'tiny';
@@ -7025,6 +7111,29 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             });
           }
           return true;
+        })
+        .filter((rec) => {
+          if (!closedShopDates.has(cookDateIso)) return true;
+          const quickCheck = analyzeRecipeIngredients(
+            rec,
+            input.inventory,
+            input.offers,
+            input.preferences,
+            input.todayIso,
+            {
+              remainingUses: remUses,
+              purchasedPackages: pkgMap,
+              consumeLedger: false,
+              lookupCache,
+              offerOverrides,
+              skippedBuyKeys: skippedBuyKeySet,
+              skipDisplayMetadata: true,
+              cookDateIso,
+            }
+          );
+          return quickCheck.details.every(
+            (d) => !d.necessary || (d.status !== 'fehlt' && !d.alreadyInWeekShopping)
+          );
         })
         .map((rec) => {
           const analysis = analyzeRecipeIngredients(
@@ -7820,8 +7929,12 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
                 }
               );
               const rawCost = analysis.newPurchases.reduce((s, p) => s + p.priceEur, 0);
-              return { rec, rawCost };
+              const missingCount = analysis.details.filter(
+                (d) => d.necessary && (d.status === 'fehlt' || d.alreadyInWeekShopping)
+              ).length;
+              return { rec, rawCost, missingCount };
             })
+            .filter((cand) => !closedShopDates.has(day.dateIso) || cand.missingCount === 0)
             .sort((a, b) => a.rawCost - b.rawCost || a.rec.estimatedExtraCostEur - b.rec.estimatedExtraCostEur)
             .slice(0, 5);
 
@@ -8035,6 +8148,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     appliedOccasionRules: Array.from(weekAppliedOccasions),
     constraintReport,
     planningStrategy: usedBudgetPantryFallback ? 'budget_pantry' : 'diversity',
+    diversityFocus,
     reviewStatus: 'draft',
   };
 }

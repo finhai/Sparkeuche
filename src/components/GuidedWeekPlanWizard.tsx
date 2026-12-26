@@ -58,6 +58,7 @@ import type {
   CalendarDayEntry,
   CookedComponent,
   DayScheduleType,
+  DiversityFocus,
   ExcludedRule,
   InventoryItem,
   MealPlan,
@@ -99,6 +100,7 @@ interface GuidedWeekPlanWizardProps {
       servings?: number;
       shoppingSchedule?: ShoppingScheduleConfig;
       convenienceMode?: 'busy_only' | 'always' | 'off';
+      diversityFocus?: DiversityFocus;
     }
   ) => void;
   onUpdateStorePlace?: (store: string, patch: Partial<StorePlaceMeta>) => void;
@@ -183,6 +185,9 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   );
   const [convenienceMode, setConvenienceMode] = useState<'busy_only' | 'always' | 'off'>(
     preferences.convenienceMode ?? 'busy_only'
+  );
+  const [diversityFocus, setDiversityFocus] = useState<DiversityFocus>(
+    currentPlan.diversityFocus ?? preferences.diversityFocus ?? 'main'
   );
   const [goals, setGoals] = useState<GuidedPlanGoals>({
     prioritizePantry: true,
@@ -283,6 +288,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   const dirtyServingsRef = useRef(false);
   const dirtyShoppingScheduleRef = useRef(false);
   const dirtyConvenienceModeRef = useRef(false);
+  const dirtyDiversityFocusRef = useRef(false);
   const lastPropPlanBudgetRef = useRef<number | undefined>(currentPlan.planBudgetEur);
   const lastPropPlanDaysRef = useRef<number | undefined>(currentPlan.planDaysCount ?? (currentPlan.days.length > 0 ? currentPlan.days.length : undefined));
   const lastPropScenarioRef = useRef<PlanScenarioKey | undefined>(currentPlan.scenario);
@@ -292,6 +298,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   const lastPropServingsRef = useRef(Math.max(1, Math.round(preferences.servings || 1)));
   const lastPropShoppingScheduleRef = useRef(JSON.stringify(preferences.shoppingSchedule ?? null));
   const lastPropConvenienceModeRef = useRef(preferences.convenienceMode ?? 'busy_only');
+  const lastPropDiversityFocusRef = useRef<DiversityFocus>(preferences.diversityFocus ?? 'main');
   const lastPropStoresRef = useRef(
     JSON.stringify({ selectedStores: preferences.selectedStores, storePlaces: preferences.storePlaces ?? {} })
   );
@@ -367,6 +374,11 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
       setDefaultServings(Math.max(1, Math.min(12, Math.round(currentPlan.defaultServings))));
     }
     if (currentPlan.scenario) setScenario(currentPlan.scenario);
+    if (currentPlan.diversityFocus) {
+      setDiversityFocus(currentPlan.diversityFocus);
+    } else if (preferences.diversityFocus) {
+      setDiversityFocus(preferences.diversityFocus);
+    }
     setStrictBudgetEnforcement(
       Boolean(currentPlan.constraintReport?.strictBudgetEnforced ?? preferences.strictBudgetEnforcement)
     );
@@ -500,6 +512,15 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
       setConvenienceMode(nextConv);
     }
   }, [preferences.convenienceMode]);
+
+  useEffect(() => {
+    const nextDiv: DiversityFocus = preferences.diversityFocus ?? 'main';
+    if (nextDiv === lastPropDiversityFocusRef.current) return;
+    lastPropDiversityFocusRef.current = nextDiv;
+    if (!dirtyDiversityFocusRef.current) {
+      setDiversityFocus(nextDiv);
+    }
+  }, [preferences.diversityFocus]);
 
   const urgentInventoryCount = useMemo(
     () => inventory.filter((i) => isItemUrgentOrCriticalFood(i)).length,
@@ -739,6 +760,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
       defaultPlanDays: planDaysCount,
       strictBudgetEnforcement: effectiveStrict,
       convenienceMode,
+      diversityFocus,
     };
     const effectiveGoals: GuidedPlanGoals = isOneClickBasic
       ? {
@@ -793,6 +815,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
         mustIncludePantryIds,
         skippedBuyKeys: currentPlan?.skippedBuyKeys,
         offerOverrides: currentPlan?.offerOverrides,
+        diversityFocus,
       });
       dirtyMealSlotsRef.current = false;
       dirtyWorkScheduleRef.current = false;
@@ -803,6 +826,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
       dirtyServingsRef.current = false;
       dirtyShoppingScheduleRef.current = false;
       dirtyConvenienceModeRef.current = false;
+      dirtyDiversityFocusRef.current = false;
       dirtyApplyModeRef.current = false;
       onGenerateAndApply(generated, {
         syncToCalendar: true,
@@ -814,6 +838,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
         servings: defaultServings,
         shoppingSchedule,
         convenienceMode,
+        diversityFocus,
       });
       setExpanded(false);
     } catch (err) {
@@ -1091,6 +1116,37 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                         }}
                         className={`h-7 px-2.5 rounded-md text-[11px] font-medium border cursor-pointer transition-colors ${
                           convenienceMode === modeKey
+                            ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                            : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="pt-2 border-t border-[#F5EFF3]/[0.07] flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-[#CFC1CB]">
+                    Abwechslung — leichte Mahlzeiten (z. B. Toast/Frühstück) dürfen sich wiederholen:
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        ['dinner', 'Abends'],
+                        ['main', 'Hauptgerichte'],
+                        ['all', 'Alle Mahlzeiten'],
+                        ['relaxed', 'Entspannt'],
+                      ] as const
+                    ).map(([divKey, lbl]) => (
+                      <button
+                        key={divKey}
+                        type="button"
+                        onClick={() => {
+                          dirtyDiversityFocusRef.current = true;
+                          setDiversityFocus(divKey);
+                        }}
+                        className={`h-7 px-2.5 rounded-md text-[11px] font-medium border cursor-pointer transition-colors ${
+                          diversityFocus === divKey
                             ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
                             : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
                         }`}

@@ -5074,6 +5074,7 @@ export default function App() {
       servings?: number;
       shoppingSchedule?: ShoppingScheduleConfig;
       convenienceMode?: 'busy_only' | 'always' | 'off';
+      diversityFocus?: 'dinner' | 'main' | 'all' | 'relaxed';
     }
   ) {
     const prevPlan = stateRef.current.mealPlan;
@@ -5122,6 +5123,7 @@ export default function App() {
         workSchedule: options.workSchedule,
         ...(effectiveShoppingSchedule ? { shoppingSchedule: effectiveShoppingSchedule } : {}),
         ...(options.convenienceMode ? { convenienceMode: options.convenienceMode } : {}),
+        ...(options.diversityFocus ? { diversityFocus: options.diversityFocus } : {}),
         defaultPlanDays: options.defaultPlanDays,
         storePlaces: options.storePlaces,
         strictBudgetEnforcement: Boolean(draftPlan.constraintReport?.strictBudgetEnforced),

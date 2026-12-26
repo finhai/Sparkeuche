@@ -83,6 +83,7 @@ import {
   computeInventorySignature,
   formatPlanDateRangeLabel,
   getDayModeMeta,
+  getShopClosedReason,
   isOfferStale,
   resolveDayDisabledSlotIds,
   resolveDayScheduleType,
@@ -138,6 +139,7 @@ import type {
   CustomDishIngredient,
   DayScheduleType,
   DisplayPreferences,
+  DiversityFocus,
   ExcludedRule,
   FavoriteDishEntry,
   InventoryCategory,
@@ -286,6 +288,7 @@ interface PlannerTabProps {
       servings?: number;
       shoppingSchedule?: ShoppingScheduleConfig;
       convenienceMode?: 'busy_only' | 'always' | 'off';
+      diversityFocus?: DiversityFocus;
     }
   ) => void;
   onUpdateShoppingSchedule?: (next: ShoppingScheduleConfig) => void;
@@ -2060,6 +2063,18 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                     <span>{hasLeadingItem || reqScenario ? '· ' : ''}{displayMealPlan.planDaysCount ?? displayMealPlan.days.length} Tage</span>
                     <span>· {reqServings} P.</span>
                     <span>· {reqCadenceLabel}</span>
+                    {(() => {
+                      const div = displayMealPlan.diversityFocus ?? preferences?.diversityFocus ?? 'main';
+                      const divLbl =
+                        div === 'dinner'
+                          ? 'Vielfalt: Abends'
+                          : div === 'all'
+                            ? 'Vielfalt: Alle'
+                            : div === 'relaxed'
+                              ? 'Vielfalt: Entspannt'
+                              : 'Vielfalt: Hauptgerichte';
+                      return <span>· {divLbl}</span>;
+                    })()}
                     {displayMealPlan.focusBatchMode ? <span className="text-[#DE6B9C]">· Batch</span> : null}
                     {displayMealPlan.tightBudgetMode && !reqStrict ? <span className="text-[#E4B45C]">· Sparmodus</span> : null}
                   </div>
@@ -4555,6 +4570,38 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                     </div>
                   )}
 
+                  {(() => {
+                    const closedReason = getShopClosedReason(day.dateIso);
+                    const firstTripDate = displayMealPlan.shoppingTrips?.[0]?.dateIso;
+                    const isBeforeFirstTrip = Boolean(firstTripDate && day.dateIso < firstTripDate);
+                    if (!closedReason && !isBeforeFirstTrip) return null;
+                    const unbuyableToday = (day.slots ?? [])
+                      .filter((sl) => sl.consumptionStatus !== 'skipped' && sl.consumptionStatus !== 'ate_other' && sl.consumptionStatus !== 'eaten')
+                      .flatMap((sl) =>
+                        (sl.ingredientDetails ?? [])
+                          .filter((d) => d.necessary && (d.status === 'fehlt' || d.alreadyInWeekShopping))
+                          .map((d) => d.name)
+                      );
+                    const uniqueUnbuyable = Array.from(new Set(unbuyableToday));
+                    if (uniqueUnbuyable.length === 0) return null;
+                    const firstBuyShort = firstTripDate
+                      ? `${firstTripDate.slice(8, 10)}.${firstTripDate.slice(5, 7)}.`
+                      : null;
+                    return (
+                      <div className="rounded-lg bg-[#E4B45C]/10 border border-[#E4B45C]/35 px-3 py-2 flex items-start gap-2 text-xs text-[#F3D8A4]">
+                        <AlertTriangle className="w-3.5 h-3.5 text-[#E4B45C] shrink-0 mt-0.5" />
+                        <span>
+                          <strong className="font-semibold text-[#F5EFF3]">
+                            {closedReason ? `Geschäfte geschlossen (${closedReason})` : 'Vor erstem Einkaufstag'}:
+                          </strong>{' '}
+                          {uniqueUnbuyable.slice(0, 3).join(', ')}
+                          {uniqueUnbuyable.length > 3 ? ` (+${uniqueUnbuyable.length - 3})` : ''}
+                          {firstBuyShort ? ` erst ab ${firstBuyShort} kaufbar` : ' noch nicht im Vorrat'} — bitte auf ein Vorratsgericht tauschen oder vorab besorgen.
+                        </span>
+                      </div>
+                    );
+                  })()}
+
                   {conflicts.length > 0 && (
                     <p className="inline-flex items-center gap-1.5 text-xs text-[#E4B45C]">
                       <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
@@ -4693,10 +4740,10 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                   : ''
                             }`}
                           >
-                            <div className="flex flex-wrap items-start justify-between gap-2">
-                              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                            <div className="flex flex-col gap-2.5">
+                              <div className="flex items-start gap-2.5 min-w-0">
                                 <MealSlotIconBadge iconKey={slot.iconKey} size="md" title={slot.label} />
-                                <div className="min-w-0">
+                                <div className="min-w-0 flex-1">
                                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--sk-cat-meta)] tabular-nums">
                                     <span className={`font-semibold ${SEMANTIC_CATEGORIES.recipe.textClass}`}>{slot.label}</span>
                                     <span>{slot.time} Uhr</span>
@@ -4772,7 +4819,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                 </div>
                               </div>
 
-                              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              <div className="flex flex-wrap items-center gap-1.5 sm:pl-10">
                                 {onSetSlotConsumptionStatus ? (
                                   <button
                                     type="button"

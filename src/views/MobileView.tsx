@@ -542,6 +542,7 @@ interface MobileViewProps {
       servings?: number;
       shoppingSchedule?: import('../lib/types').ShoppingScheduleConfig;
       convenienceMode?: 'busy_only' | 'always' | 'off';
+      diversityFocus?: import('../lib/types').DiversityFocus;
     }
   ) => void;
   onSyncPlanToCalendar?: () => void;

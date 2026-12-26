@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { matchesWithSynonyms, rankAllOfferCandidatesForIngredient } from './smartPlanner';
+import { buildBudgetTestState } from './budgetTestAccount';
+import {
+  generateGuidedMealPlan,
+  matchesWithSynonyms,
+  rankAllOfferCandidatesForIngredient,
+} from './smartPlanner';
 import type { WeeklyOffer } from './types';
 
 function makeOffer(overrides: Partial<WeeklyOffer> & { product: string; price: number }): WeeklyOffer {
@@ -69,3 +74,35 @@ test('rankAllOfferCandidatesForIngredient rejects Ferrero Riesen-Ü-Ei even when
   assert.equal(ranked.length, 1);
   assert.equal(ranked[0]?.offer.id, 'real-eggs');
 });
+
+test('closed days before the first open shopping day prefer 0-buy pantry-only cookable meals', () => {
+  const testState = buildBudgetTestState('2026-12-26');
+  const plan = generateGuidedMealPlan({
+    startDateIso: '2026-12-26', // 2. Weihnachtstag (closed), followed by 2026-12-27 Sonntag (closed)
+    planDaysCount: 7,
+    planBudgetEur: 40,
+    calendarDays: [],
+    inventory: testState.inventory,
+    offers: testState.offers,
+    preferences: testState.preferences,
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: '2026-12-26',
+    diversityFocus: 'dinner',
+  });
+
+  assert.equal(plan.diversityFocus, 'dinner');
+  const closedDays = plan.days.filter((d) => d.dateIso === '2026-12-26' || d.dateIso === '2026-12-27');
+  assert.equal(closedDays.length, 2);
+  for (const day of closedDays) {
+    const missingItems = (day.slots ?? []).flatMap((s) => s.buyItems ?? []);
+    assert.deepEqual(
+      missingItems,
+      [],
+      `Closed day ${day.dateIso} must not require un-buyable items before Monday shopping: ${missingItems.join(', ')}`
+    );
+  }
+  const dinners = plan.days.flatMap((d) => (d.slots ?? []).filter((s) => s.slotType === 'dinner').map((s) => s.title));
+  assert.ok(new Set(dinners).size >= 5, `Expected diverse dinners with diversityFocus='dinner', got: ${dinners.join(', ')}`);
+});
+
