@@ -39,6 +39,7 @@ from db import (
     inventory_repo,
     offers_repo,
     preferences_repo,
+    recipe_catalog_repo,
     stores_repo,
     taste_repo,
 )
@@ -3725,6 +3726,45 @@ async def api_recipes_import_url(
             detail="Die Rezeptseite konnte nicht abgerufen werden. Bitte Link prüfen oder später erneut versuchen.",
         ) from exc
     return result
+
+
+@app.get("/api/recipes/catalog/stats")
+def api_recipe_catalog_stats(_user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+    return recipe_catalog_repo.get_catalog_stats()
+
+
+@app.get("/api/recipes/catalog/search")
+def api_recipe_catalog_search(
+    q: str = Query("", max_length=160),
+    pantry: str = Query("", max_length=800),
+    max_minutes: int | None = Query(None, ge=1, le=1440),
+    diet: str = Query("", max_length=64),
+    only_canonical: bool = Query(True),
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=10000),
+    _user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    pantry_items = [p.strip() for p in pantry.split(",") if p.strip()][:60]
+    return recipe_catalog_repo.search_catalog(
+        query=q,
+        pantry_items=pantry_items,
+        max_minutes=max_minutes,
+        diet=diet,
+        only_canonical=only_canonical,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@app.get("/api/recipes/catalog/{recipe_id}/variants")
+def api_recipe_catalog_variants(
+    recipe_id: int,
+    _user: dict[str, Any] = Depends(require_user),
+) -> dict[str, Any]:
+    found = recipe_catalog_repo.get_recipe_with_variants(recipe_id)
+    if not found:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Rezept im lokalen Katalog nicht gefunden.")
+    return found
 
 
 @app.post("/api/planned-recipes")

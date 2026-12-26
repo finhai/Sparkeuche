@@ -13,6 +13,7 @@ PRODUCT_IMAGE_DIR = DATA_DIR / "product_images"
 OFFER_IMAGE_DIR = DATA_DIR / "offer_images"
 CATALOG_IMAGE_DIR = DATA_DIR / "catalog_images"
 DB_PATH = BASE_DIR / "spar_kueche.db"
+RECIPE_CATALOG_DB_PATH = DATA_DIR / "recipes_catalog.db"
 
 DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
 DEFAULT_SEARXNG_URL = "http://127.0.0.1:8080"

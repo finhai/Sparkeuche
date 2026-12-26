@@ -148,12 +148,14 @@ Sign in as **`testkonto`** (or your test household account) and verify every box
 ## Agent Handoff Notes
 
 ### Recipe Architecture & Task Relation (`Vorrat` → `Einkauf & Wochenplan` → `Kochen & Rezepte`)
+- **Offline Recipe Catalog (`sparkueche/data/recipes_catalog.db` — Separate SQLite WAL + `FTS5`):**
+  - Kept strictly separate from `spar_kueche.db` so daily WAL backups stay tiny, `data/` stays preserved across `migrate_to_local_server.sh` deploys, and large datasets (12k+ recipes) can be imported/rebuilt safely without touching user accounts or pantry data.
+  - **Implemented backend:** `sparkueche/db/recipe_catalog_repo.py`, multi-source CLI `sparkueche/scripts/import_recipe_catalog.py` (supports `kaggle_de`, `recipenlg`, `foodcom`, `themealdb`, `schema_org`, `wikibooks_de`), and read-only endpoints `/api/recipes/catalog/{stats,search,{id}/variants}`.
+  - **Deduplication & variant policy:** Strips title filler words, computes core-ingredient Jaccard overlap (≥ 0.75), preserves meaningful variants (`vegan`, `vegetarisch`, `low-carb`, `glutenfrei`, `suppe`, `salat`, `ofen`), scores quality (0–100), picks **1 canonical winner** for planning, and keeps alternate versions accessible via **`Varianten (N)`** for scarce-pantry / tight-budget fallback.
+  - **External links policy:** Store verified single-recipe `source_url` only (`_looks_like_direct_recipe_url`); never fabricate or display search-results pages as an original recipe.
 - **Area 1 (`Vorrat` — Source of Truth for What You Have):** Tracks real stocked items, exact units, freshness/MHD anchored to receipt purchase date, and open packs.
-- **Area 2 (`Einkauf & Wochenplan` — Source of Truth for What to Buy & Cook Next):** Combines live `Vorrat` + active offers/markets + budget + eating rhythm (`Abwechslung gilt für:`) to pick diverse real recipes and generate aisle-sorted shopping lists. **Zero fabricated search-page URLs** (`chefkoch.de/rs/s0/...`); `Planer-Chat` removed from Desktop & Mobile until a dedicated UX home is designed later.
-- **Area 3 (`Kochen & Rezepte` — Authoritative In-App Recipe Database — Blocked until Area 2 `CONFIRMED`):**
-  - **Primary source:** Self-contained structured recipes stored in-app (`seedData.ts` + user custom/imported recipes) with **real cooking-technique steps** (drying, heat control, pan crowding, aromatics timing, deglazing/emulsifying, resting & seasoning), pantry-vs.-buy ingredient mapping, scaling, timers, and Wake Lock.
-  - **External links policy:** Show an external **`Originalrezept`** link **only** when `isDirectRecipeUrl(url)` confirms a real single-recipe page (e.g. user-imported via `recipe_importer.py` / `JSON-LD` Recipe schema). Never fabricate or display search-results pages as an original recipe.
-  - **Planned Area 3 expansion:** Systematically upgrade remaining terse seed recipes to technique-level steps and add structured per-step timer/heat cues (`heatLevel`, `durationMinutes`, `techniqueTip`).
+- **Area 2 (`Einkauf & Wochenplan` — Real Recipes + Compact Instructions):** Needs **real recipes** with short description/instructions (`summary`, `shortInstructions`), live `Vorrat` overlap, offer pricing, and `Abwechslung gilt für:` rules. `Planer-Chat` removed from Desktop & Mobile.
+- **Area 3 (`Kochen & Rezepte` — Guided Cooking Presentation — Blocked until Area 2 `CONFIRMED`):** Focuses on guiding the user smoothly through cooking (full technique-level steps, timers, scaling, Wake Lock, plus guided manual/link recipe import with rich metadata — designed once Area 2 passes).
 
 ### Mobile App Audit Findings (Integrated into Phases 1–6)
 - **Fixed in Area 1:**
