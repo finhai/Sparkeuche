@@ -128,6 +128,7 @@ import {
   recomputeDayFromSlots,
   refreshMealPlanWithLiveData,
   removeExcludedIngredientsFromMealPlan,
+  regenerateSingleSlotRecipe,
   replaceSingleSlotWithRecipe,
   replanSingleDay,
   rescheduleMealPlanShoppingTrips,
@@ -5431,6 +5432,81 @@ export default function App() {
     }
   }
 
+  function handleRegenerateSlotRecipe(
+    dayIndex: number,
+    slotEntryId: string,
+    opts?: { avoidTitles?: string[]; filterMode?: 'all' | 'quick_frozen' }
+  ) {
+    const prev = stateRef.current;
+    const targetDay = prev.mealPlan.days[dayIndex];
+    const targetSlot = targetDay?.slots?.find((s) => s.id === slotEntryId);
+    if (!targetDay || !targetSlot) return;
+
+    const regen = regenerateSingleSlotRecipe({
+      mealPlan: prev.mealPlan,
+      dayIndex,
+      slotEntryId,
+      inventory: prev.inventory,
+      offers: prev.offers,
+      preferences: prev.preferences,
+      excludedRules: prev.excludedRules,
+      equipment: prev.equipment,
+      todayIso,
+      avoidTitles: opts?.avoidTitles,
+      filterMode: opts?.filterMode,
+    });
+    if (!regen) {
+      setState((cur) => ({
+        ...cur,
+        replanNotice:
+          'Für diese Mahlzeit konnte keine weitere Alternative innerhalb deiner aktiven Filter gefunden werden.',
+      }));
+      return;
+    }
+
+    const isActiveEdit = resolveDayPlanStatus(targetDay, prev.mealPlan) === 'active';
+    const nextPlan: MealPlan = isActiveEdit
+      ? { ...regen.mealPlan, hasUnappliedShoppingDiff: true }
+      : regen.mealPlan;
+    const updatedDay = nextPlan.days[dayIndex] ?? targetDay;
+    const hasCalEntry = prev.calendarDays.some((c) => c.dateIso === updatedDay.dateIso);
+    const nextCalendarDays = hasCalEntry
+      ? applyMealPlanToCalendarDays(
+          { ...nextPlan, days: [updatedDay] },
+          prev.calendarDays,
+          prev.preferences.workSchedule,
+          prev.preferences.servings
+        )
+      : prev.calendarDays;
+    const updatedCalDay = hasCalEntry
+      ? nextCalendarDays.find((c) => c.dateIso === updatedDay.dateIso)
+      : undefined;
+
+    emitTasteSignal({ signalType: 'dish_swapped', targetLabel: targetSlot.title });
+    const buyText =
+      regen.buyItems.length > 0
+        ? ` · ${regen.buyItems.length} Einkaufsartikel neu berechnet`
+        : ' · komplett aus Vorrat';
+    setState((cur) => ({
+      ...cur,
+      mealPlan: nextPlan,
+      calendarDays: nextCalendarDays,
+      replanNotice: `${updatedDay.day} (${targetSlot.label}): „${regen.chosenRecipe.title}“ neu generiert${buyText}.`,
+    }));
+
+    if (serverMode) {
+      void runServerMutation(
+        async () => {
+          await api.saveMealPlan(nextPlan);
+          if (updatedCalDay) {
+            await api.upsertCalendarDay(updatedCalDay.dateIso, updatedCalDay);
+          }
+        },
+        { refresh: false }
+      ).catch(() => {});
+    }
+  }
+
   function handleUpdateDaySchedule(
     dayIndex: number,
     mode: DayScheduleType | 'away' | 'eating_out',
@@ -7079,6 +7155,7 @@ export default function App() {
       onRemoveSlotFromDay={handleRemoveSlotFromDay}
       onToggleSlotForDay={handleToggleMealSlotOnDay}
       onReplaceSlotRecipe={handleReplaceSlotRecipe}
+      onRegenerateSlotRecipe={handleRegenerateSlotRecipe}
       onUpdateDaySchedule={handleUpdateDaySchedule}
       onUpdateDayServings={handleUpdateDayServings}
       onCopyDayOrSlot={handleCopyDayOrSlot}
@@ -8215,6 +8292,7 @@ export default function App() {
             onRemoveSlotFromDay={handleRemoveSlotFromDay}
             onToggleSlotForDay={handleToggleMealSlotOnDay}
             onReplaceSlotRecipe={handleReplaceSlotRecipe}
+            onRegenerateSlotRecipe={handleRegenerateSlotRecipe}
             onUpdateDaySchedule={handleUpdateDaySchedule}
             onUpdateDayServings={handleUpdateDayServings}
             onCopyDayOrSlot={handleCopyDayOrSlot}

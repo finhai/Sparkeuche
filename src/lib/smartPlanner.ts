@@ -9864,6 +9864,120 @@ export function replaceSingleSlotWithRecipe(params: {
 }
 
 /**
+ * Generates a fresh recipe alternative for a single meal slot on the same day,
+ * skipping the current title and any previously cycled avoidTitles, and recalculating
+ * shopping items, pantry usage, costs, and planned shopping trips cleanly.
+ */
+export function regenerateSingleSlotRecipe(params: {
+  mealPlan: MealPlan;
+  dayIndex: number;
+  slotEntryId: string;
+  inventory: InventoryItem[];
+  offers: WeeklyOffer[];
+  preferences: UserPreferences;
+  excludedRules: ExcludedRule[];
+  equipment?: Record<string, boolean>;
+  todayIso: string;
+  avoidTitles?: string[];
+  filterMode?: 'all' | 'quick_frozen';
+}): {
+  mealPlan: MealPlan;
+  chosenRecipe: RecipeCard;
+  buyItems: string[];
+  usedFromPantry: string[];
+} | null {
+  const {
+    mealPlan,
+    dayIndex,
+    slotEntryId,
+    inventory,
+    offers,
+    preferences,
+    excludedRules,
+    equipment,
+    todayIso,
+    avoidTitles = [],
+    filterMode = 'all',
+  } = params;
+
+  const targetDay = mealPlan.days[dayIndex];
+  const existingSlot = targetDay?.slots?.find((s) => s.id === slotEntryId);
+  if (!targetDay || !existingSlot) return null;
+
+  const currentNorm = existingSlot.title.trim().toLowerCase();
+  const avoidSet = new Set(
+    [currentNorm, ...avoidTitles.map((t) => t.trim().toLowerCase())].filter(Boolean)
+  );
+
+  const candidates = getSlotRecipeAlternatives({
+    mealPlan,
+    dayIndex,
+    slotEntryId,
+    inventory,
+    offers,
+    preferences,
+    excludedRules,
+    equipment,
+    todayIso,
+    filterMode,
+    limit: 30,
+  });
+
+  if (candidates.length === 0) return null;
+
+  const freshCandidate =
+    candidates.find((c) => !avoidSet.has(c.recipe.title.trim().toLowerCase())) ??
+    candidates.find((c) => c.recipe.title.trim().toLowerCase() !== currentNorm);
+
+  if (!freshCandidate) return null;
+
+  const updatedPlan = replaceSingleSlotWithRecipe({
+    mealPlan,
+    dayIndex,
+    slotEntryId,
+    recipe: freshCandidate.recipe,
+    inventory,
+    offers,
+    preferences,
+    todayIso,
+  });
+
+  const nextDay = updatedPlan.days[dayIndex];
+  const nextSlot = nextDay?.slots?.find((s) => s.id === slotEntryId);
+  const pantryNote =
+    freshCandidate.usedFromPantry.length > 0
+      ? ` · nutzt ${freshCandidate.usedFromPantry.slice(0, 2).join(', ')}`
+      : '';
+  const patchedPlan: MealPlan = nextSlot
+    ? {
+        ...updatedPlan,
+        days: updatedPlan.days.map((d, idx) =>
+          idx === dayIndex && d.slots
+            ? {
+                ...d,
+                slots: d.slots.map((s) =>
+                  s.id === slotEntryId
+                    ? {
+                        ...s,
+                        whyGoodForSlot: `Neu generiert für ${s.label} (${freshCandidate.recipe.prepTime}${pantryNote}).`,
+                      }
+                    : s
+                ),
+              }
+            : d
+        ),
+      }
+    : updatedPlan;
+
+  return {
+    mealPlan: patchedPlan,
+    chosenRecipe: freshCandidate.recipe,
+    buyItems: nextSlot?.buyItems ?? freshCandidate.buyItems,
+    usedFromPantry: nextSlot?.usedFromPantry ?? freshCandidate.usedFromPantry,
+  };
+}
+
+/**
  * Updates a single planned day's schedule mode (or marks it as away / eating out) and keeps slots + shopping consistent.
  */
 export function updateDayScheduleAndReplan(params: {

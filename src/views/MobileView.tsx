@@ -556,6 +556,11 @@ interface MobileViewProps {
   onRemoveSlotFromDay?: (dayIndex: number, slotEntryId: string) => void;
   onToggleSlotForDay?: (dayIndex: number, slotConfig: MealSlotConfig, enable: boolean) => void;
   onReplaceSlotRecipe?: (dayIndex: number, slotEntryId: string, recipe: RecipeCard) => void;
+  onRegenerateSlotRecipe?: (
+    dayIndex: number,
+    slotEntryId: string,
+    opts?: { avoidTitles?: string[]; filterMode?: 'all' | 'quick_frozen' }
+  ) => void;
   onUpdateDaySchedule?: (dayIndex: number, mode: DayScheduleType | 'away' | 'eating_out', replanSlots?: boolean) => void;
   onUpdateDayServings?: (dayIndex: number, servings: number) => void;
   onCopyDayOrSlot?: (
@@ -1011,6 +1016,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   onRemoveSlotFromDay,
   onToggleSlotForDay,
   onReplaceSlotRecipe,
+  onRegenerateSlotRecipe,
   onUpdateDaySchedule,
   onUpdateDayServings,
   onCopyDayOrSlot,
@@ -1342,6 +1348,19 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   const [mobileSlotPicker, setMobileSlotPicker] = useState<{ dayIndex: number; slotId: string } | null>(null);
   const [mobileSlotQuery, setMobileSlotQuery] = useState('');
   const [mobileSlotFilterMode, setMobileSlotFilterMode] = useState<'all' | 'quick_frozen'>('all');
+  const [mobileRegeneratedHistory, setMobileRegeneratedHistory] = useState<Record<string, string[]>>({});
+  const triggerMobileRegenerateSlot = (
+    dayIdx: number,
+    slotItem: PlannedMealSlot,
+    filterMode: 'all' | 'quick_frozen' = 'all'
+  ) => {
+    if (!onRegenerateSlotRecipe) return;
+    const key = `${dayIdx}:${slotItem.id}`;
+    const prevAvoid = mobileRegeneratedHistory[key] ?? [];
+    const nextAvoid = Array.from(new Set([...prevAvoid, slotItem.title])).slice(-12);
+    setMobileRegeneratedHistory((cur) => ({ ...cur, [key]: nextAvoid }));
+    onRegenerateSlotRecipe(dayIdx, slotItem.id, { avoidTitles: nextAvoid, filterMode });
+  };
   const [mobileCopyTarget, setMobileCopyTarget] = useState<{ dayIndex: number; slotId?: string; label: string } | null>(null);
   const [mobileCopyBatch, setMobileCopyBatch] = useState(true);
   const [liveRescueRecipes, setLiveRescueRecipes] = useState<RecipeCard[] | null>(null);
@@ -7298,21 +7317,35 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
                                   }
                                 }}
-                                className={`min-w-[82px] min-h-[56px] snap-start px-2.5 py-2 rounded-xl border text-left shrink-0 tabular-nums transition-colors ${
+                                className={`min-w-[86px] min-h-[58px] snap-start px-2.5 py-2 rounded-xl border text-left shrink-0 tabular-nums transition-colors ${
                                   isActive
-                                    ? 'bg-[#6D214F]/40 border-[#C94B82]'
-                                    : 'bg-[#18121B] border-[#F5EFF3]/10'
+                                    ? 'bg-[#6D214F]/70 border-[#F092BA] ring-1 ring-[#F092BA]/60 text-white shadow-sm'
+                                    : 'bg-[#18121B] border-[#F5EFF3]/10 text-[#CFC1CB]'
                                 }`}
                               >
                                 <span className="flex items-center justify-between gap-1 text-[11px] font-semibold whitespace-nowrap">
-                                  <span className={isToday ? 'text-[#DE6B9C]' : 'text-[#F5EFF3]'}>
+                                  <span
+                                    className={`inline-flex items-center gap-1 ${
+                                      isActive
+                                        ? 'text-white'
+                                        : isToday
+                                          ? 'text-[#DE6B9C]'
+                                          : 'text-[#F5EFF3]'
+                                    }`}
+                                  >
+                                    {isActive && (
+                                      <span
+                                        aria-hidden="true"
+                                        className="w-1.5 h-1.5 rounded-full bg-[#F092BA] shrink-0"
+                                      />
+                                    )}
                                     {isToday ? 'Heute' : d.day.slice(0, 2)} {d.dateIso.slice(8, 10)}.{d.dateIso.slice(5, 7)}.
                                   </span>
                                   {hasTripOnDay && (
-                                    <ShoppingCart className="w-3 h-3 text-[#90C2F0] shrink-0" />
+                                    <ShoppingCart className={`w-3 h-3 shrink-0 ${isActive ? 'text-[#B5D8F8]' : 'text-[#90C2F0]'}`} />
                                   )}
                                 </span>
-                                <span className="block text-[11px] text-[#6EC494] mt-0.5 whitespace-nowrap">
+                                <span className={`block text-[11px] font-medium mt-0.5 whitespace-nowrap ${isActive ? 'text-[#8CE0B0]' : 'text-[#6EC494]'}`}>
                                   {d.estimatedCostEur > 0 ? formatEur(d.estimatedCostEur) : '0 €'}
                                 </span>
                               </button>
@@ -8166,6 +8199,22 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                             )}
 
                                           <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                            {onRegenerateSlotRecipe && (
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  triggerMobileRegenerateSlot(origIdx, slot, 'all');
+                                                  setFeedback({
+                                                    tone: 'ok',
+                                                    text: `Neues Gericht & Einkaufsartikel für ${slot.label} generiert.`,
+                                                  });
+                                                }}
+                                                className="min-h-[30px] px-2 rounded-md border border-[#6EC494]/35 bg-[#6EC494]/10 text-[10px] font-semibold text-[#6EC494] inline-flex items-center gap-1 whitespace-nowrap"
+                                              >
+                                                <Sparkles className="w-3 h-3" />
+                                                Neues Gericht
+                                              </button>
+                                            )}
                                             {onReplaceSlotRecipe && (
                                               <button
                                                 type="button"
@@ -8309,6 +8358,23 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                   TK &amp; Aufwärmen
                                                 </button>
                                               </div>
+                                              {onRegenerateSlotRecipe && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    triggerMobileRegenerateSlot(origIdx, slot, mobileSlotFilterMode);
+                                                    setMobileSlotPicker(null);
+                                                    setFeedback({
+                                                      tone: 'ok',
+                                                      text: `Neues Gericht & Einkaufsartikel für ${slot.label} generiert.`,
+                                                    });
+                                                  }}
+                                                  className="w-full min-h-[34px] rounded-md bg-[#6EC494]/15 border border-[#6EC494]/40 text-[11px] font-semibold text-[#6EC494] inline-flex items-center justify-center gap-1.5"
+                                                >
+                                                  <Sparkles className="w-3.5 h-3.5" />
+                                                  Neues Gericht generieren (inkl. Einkauf)
+                                                </button>
+                                              )}
                                               <div className="divide-y divide-[#F5EFF3]/[0.08] max-h-48 overflow-y-auto">
                                                 {slotAlts.map((alt) => (
                                                   <div

@@ -296,6 +296,11 @@ interface PlannerTabProps {
   onRemoveSlotFromDay?: (dayIndex: number, slotEntryId: string) => void;
   onToggleSlotForDay?: (dayIndex: number, slotConfig: MealSlotConfig, enable: boolean) => void;
   onReplaceSlotRecipe?: (dayIndex: number, slotEntryId: string, recipe: RecipeCard) => void;
+  onRegenerateSlotRecipe?: (
+    dayIndex: number,
+    slotEntryId: string,
+    opts?: { avoidTitles?: string[]; filterMode?: 'all' | 'quick_frozen' }
+  ) => void;
   onUpdateDaySchedule?: (dayIndex: number, mode: DayScheduleType | 'away' | 'eating_out', replanSlots?: boolean) => void;
   onUpdateDayServings?: (dayIndex: number, servings: number) => void;
   onCopyDayOrSlot?: (
@@ -395,6 +400,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   onRemoveSlotFromDay,
   onToggleSlotForDay,
   onReplaceSlotRecipe,
+  onRegenerateSlotRecipe,
   onUpdateDaySchedule,
   onUpdateDayServings,
   onCopyDayOrSlot,
@@ -659,6 +665,19 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   const [slotPickerTarget, setSlotPickerTarget] = useState<{ dayIndex: number; slotId: string } | null>(null);
   const [slotPickerQuery, setSlotPickerQuery] = useState('');
   const [slotPickerFilterMode, setSlotPickerFilterMode] = useState<'all' | 'quick_frozen'>('all');
+  const [regeneratedHistory, setRegeneratedHistory] = useState<Record<string, string[]>>({});
+  const triggerRegenerateSlot = (
+    dayIdx: number,
+    slotItem: PlannedMealSlot,
+    filterMode: 'all' | 'quick_frozen' = 'all'
+  ) => {
+    if (!onRegenerateSlotRecipe) return;
+    const key = `${dayIdx}:${slotItem.id}`;
+    const prevAvoid = regeneratedHistory[key] ?? [];
+    const nextAvoid = Array.from(new Set([...prevAvoid, slotItem.title])).slice(-12);
+    setRegeneratedHistory((cur) => ({ ...cur, [key]: nextAvoid }));
+    onRegenerateSlotRecipe(dayIdx, slotItem.id, { avoidTitles: nextAvoid, filterMode });
+  };
   const [copyTarget, setCopyTarget] = useState<{ dayIndex: number; slotId?: string; label: string } | null>(null);
   const [copyAsBatch, setCopyAsBatch] = useState(true);
   const [showEmptyDays, setShowEmptyDays] = useState(false);
@@ -1846,19 +1865,13 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                     {formatEur(displayMealPlan.estimatedTotalEur)} Einkauf · Vorrat gratis genutzt
                   </span>
                   {displayMealPlan.scenario && (
-                    <span className="text-xs font-medium text-[#DE6B9C]">
+                    <span className="text-[11px] font-medium text-[#CFC1CB]">
                       · {PLAN_SCENARIO_META.find((m) => m.key === displayMealPlan.scenario)?.shortLabel ?? displayMealPlan.scenario}
                     </span>
                   )}
                   {displayMealPlan.planningStrategy && (
-                    <span
-                      className={`text-xs font-medium ${
-                        displayMealPlan.planningStrategy === 'budget_pantry'
-                          ? 'text-[#E4B45C]'
-                          : 'text-[#6EC494]'
-                      }`}
-                    >
-                      · {displayMealPlan.planningStrategy === 'budget_pantry' ? 'Vorrat zuerst (Budget)' : 'Abwechslung zuerst'}
+                    <span className="text-[11px] text-[#A896A3]">
+                      · {displayMealPlan.planningStrategy === 'budget_pantry' ? 'Vorrat zuerst' : 'Abwechslung zuerst'}
                     </span>
                   )}
                   {cyclePartition.hasMixedCycles ? (
@@ -1868,7 +1881,9 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                       <span className="text-[#E4B45C]">{cyclePartition.draftDays.length} Entwurf</span>
                     </span>
                   ) : displayMealPlan.reviewStatus === 'draft' ? (
-                    <span className="text-xs text-[#E4B45C] font-medium">· Entwurf</span>
+                    <span className="inline-flex items-center rounded-md bg-[#E4B45C]/12 border border-[#E4B45C]/30 px-1.5 py-0.5 text-[11px] text-[#E4B45C] font-medium">
+                      Entwurf
+                    </span>
                   ) : displayMealPlan.reviewStatus === 'confirmed' ? (
                     <span className="inline-flex items-center gap-1 text-xs font-medium text-[#6EC494]">
                       · {unlockActivePlan ? (
@@ -2321,7 +2336,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                 )}
 
                 <div
-                  className={`overflow-hidden grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 divide-y sm:divide-y-0 sm:divide-x divide-[#F5EFF3]/[0.08] ${
+                  className={`flex overflow-x-auto snap-x snap-mandatory lg:grid lg:grid-cols-7 divide-x divide-[#F5EFF3]/[0.08] ${
                     isFocusConnected
                       ? 'border-t border-[#F5EFF3]/10 bg-[#140F17] -mx-3.5 px-0'
                       : 'rounded-lg border border-[#F5EFF3]/10 bg-[#18121B]'
@@ -2372,54 +2387,82 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                           type="button"
                           onClick={() => jumpToPlanDay(d.dateIso, idx)}
                           aria-current={isSelectedFocus ? 'date' : undefined}
-                          className={`px-3 py-2.5 text-left cursor-pointer transition-colors relative ${
-                            isCycleBoundary ? 'border-l-2 border-l-[#E4B45C]/75' : ''
+                          className={`w-[156px] lg:w-auto lg:min-w-0 shrink-0 snap-start px-3 py-3 text-left cursor-pointer transition-colors relative ${
+                            isCycleBoundary ? 'border-l-2 border-l-[#E4B45C]/80' : ''
                           } ${
                             isSelectedFocus
                               ? isFocusConnected
-                                ? 'bg-[#18121B] shadow-[inset_0_2px_0_0_#C94B82] text-[#F5EFF3]'
-                                : 'bg-[#6D214F]/30 shadow-[inset_0_-2px_0_0_#C94B82]'
+                                ? 'bg-[#6D214F]/60 shadow-[inset_0_3px_0_0_#F092BA,inset_1px_0_0_0_rgba(240,146,186,0.55),inset_-1px_0_0_0_rgba(240,146,186,0.55)] text-white'
+                                : 'bg-[#6D214F]/50 shadow-[inset_0_0_0_1.5px_#F092BA] text-white'
                               : isPastCell
-                                ? `bg-[#120D15]/90 opacity-70 hover:opacity-100 ${isFocusConnected ? 'shadow-[inset_0_-1px_0_0_rgba(245,239,243,0.1)]' : ''}`
+                                ? `bg-[#120D15]/90 opacity-65 hover:opacity-100 ${isFocusConnected ? 'shadow-[inset_0_-1px_0_0_rgba(245,239,243,0.12)]' : ''}`
                                 : isDraftCell
-                                  ? `bg-[#E4B45C]/[0.05] hover:bg-[#E4B45C]/[0.1] ${isFocusConnected ? 'shadow-[inset_0_-1px_0_0_rgba(245,239,243,0.1)]' : ''}`
+                                  ? `bg-[#E4B45C]/[0.04] hover:bg-[#E4B45C]/[0.09] ${isFocusConnected ? 'shadow-[inset_0_-1px_0_0_rgba(245,239,243,0.12)]' : ''}`
                                   : awayMode
-                                    ? `bg-[#1D171F] hover:bg-[#241B28] ${isFocusConnected ? 'shadow-[inset_0_-1px_0_0_rgba(245,239,243,0.1)]' : ''}`
-                                    : `hover:bg-[#241B28]/70 ${isFocusConnected ? 'shadow-[inset_0_-1px_0_0_rgba(245,239,243,0.1)]' : ''}`
+                                    ? `bg-[#1D171F] hover:bg-[#241B28] ${isFocusConnected ? 'shadow-[inset_0_-1px_0_0_rgba(245,239,243,0.12)]' : ''}`
+                                    : `hover:bg-[#241B28]/80 ${isFocusConnected ? 'shadow-[inset_0_-1px_0_0_rgba(245,239,243,0.12)]' : ''}`
                           }`}
                         >
                           <div className="flex items-center justify-between gap-1 text-[11px] tabular-nums">
                             <span
                               className={`inline-flex items-center gap-1 font-semibold whitespace-nowrap ${
-                                isTodayCell ? 'text-[#DE6B9C]' : 'text-[#F5EFF3]'
+                                isSelectedFocus
+                                  ? 'text-white'
+                                  : isTodayCell
+                                    ? 'text-[#DE6B9C]'
+                                    : 'text-[#E7DCE3]'
                               }`}
                             >
+                              {isSelectedFocus && (
+                                <span
+                                  aria-hidden="true"
+                                  className="w-1.5 h-1.5 rounded-full bg-[#F092BA] shrink-0"
+                                />
+                              )}
                               {(isPastCell || (dayStatus === 'active' && !unlockActivePlan)) && (
                                 <Lock
-                                  className="w-2.5 h-2.5 text-[#A896A3] shrink-0"
+                                  className={`w-2.5 h-2.5 shrink-0 ${isSelectedFocus ? 'text-[#F5EFF3]/80' : 'text-[#A896A3]'}`}
                                   aria-label={isPastCell ? 'Vergangen' : 'Gesperrt'}
                                 />
                               )}
                               {isTodayCell ? `Heute · ${d.dateIso.slice(8, 10)}.${d.dateIso.slice(5, 7)}.` : shortDate}
                             </span>
-                            <span className={d.estimatedCostEur > 0 ? 'text-[#6EC494] font-medium whitespace-nowrap' : 'text-[#A896A3] whitespace-nowrap'}>
+                            <span
+                              className={`font-semibold whitespace-nowrap ${
+                                isSelectedFocus
+                                  ? 'text-[#8CE0B0]'
+                                  : d.estimatedCostEur > 0
+                                    ? 'text-[#6EC494]'
+                                    : 'text-[#A896A3]'
+                              }`}
+                            >
                               {d.estimatedCostEur > 0 ? formatEur(d.estimatedCostEur) : '0 €'}
                             </span>
                           </div>
-                          <p className="text-xs text-[#F5EFF3] truncate font-medium mt-1">
+                          <p
+                            className={`text-xs truncate mt-1.5 ${
+                              isSelectedFocus ? 'text-white font-semibold' : 'text-[#F5EFF3]/90 font-medium'
+                            }`}
+                          >
                             {d.mealTitle || d.note || 'Offen'}
                           </p>
-                          <p className="text-[10px] text-[#A896A3] truncate mt-0.5 tabular-nums">
+                          <p
+                            className={`text-[10px] truncate mt-0.5 tabular-nums ${
+                              isSelectedFocus ? 'text-[#F5EFF3]/80' : 'text-[#A896A3]'
+                            }`}
+                          >
                             {isMultiWeek ? `W${Math.floor(idx / 7) + 1} · ` : ''}
                             {isDraftCell ? (
-                              <span className="text-[#E4B45C] font-medium">Entwurf</span>
+                              <span className={isSelectedFocus ? 'text-[#F6CF7D] font-medium' : 'text-[#E4B45C] font-medium'}>
+                                Entwurf
+                              </span>
                             ) : isPastCell ? (
                               <span>Vergangen</span>
                             ) : (
                               shortSched
                             )}
                             {dayTrip ? (
-                              <span className="text-[#90C2F0] font-medium">
+                              <span className={isSelectedFocus ? 'text-[#B5D8F8] font-medium' : 'text-[#90C2F0] font-medium'}>
                                 {' · Einkauf ('}{dayTrip.itemKeys.length}{')'}
                               </span>
                             ) : null}
@@ -4062,7 +4105,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                   id={`plan-day-${day.dateIso}`}
                   className={`bg-[#1D1620] border overflow-hidden transition-colors ${
                     isFocusConnected
-                      ? 'rounded-b-xl rounded-t-none border-t-0 border-[#F5EFF3]/10'
+                      ? 'rounded-b-xl rounded-t-none border-t-2 border-t-[#DE6B9C]/75 border-[#C94B82]/35'
                       : highlightedDayIso === day.dateIso
                         ? 'rounded-xl border-[#C94B82]'
                         : conflicts.length > 0
@@ -4071,10 +4114,16 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                   } ${isPastLocked ? 'opacity-85' : ''}`}
                 >
                   {/* Day Header Band */}
-                  <div className="bg-[#18121B] border-b border-[#F5EFF3]/[0.08] px-4 sm:px-5 py-3.5 flex flex-wrap items-start justify-between gap-3">
+                  <div
+                    className={`border-b border-[#F5EFF3]/[0.08] px-4 sm:px-5 py-3.5 flex flex-wrap items-start justify-between gap-3 ${
+                      isFocusConnected
+                        ? 'bg-[#241725] border-l-4 border-l-[#DE6B9C]'
+                        : 'bg-[#18121B]'
+                    }`}
+                  >
                     <div className="min-w-0 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-2 text-xs text-[#A896A3] tabular-nums">
-                        <h3 className="text-base font-serif font-medium text-[#F5EFF3]">
+                        <h3 className="text-lg font-serif font-semibold text-white tracking-tight">
                           {day.day}, {day.dateIso.slice(8, 10)}.{day.dateIso.slice(5, 7)}.
                         </h3>
                         {isTodayDay && (
@@ -4650,6 +4699,17 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                     {stepsOpen ? 'Ausblenden' : 'Zubereitung'}
                                   </button>
                                 )}
+                                {!dayLock.locked && onRegenerateSlotRecipe && (
+                                  <button
+                                    type="button"
+                                    onClick={() => triggerRegenerateSlot(origIdx, slot, 'all')}
+                                    title="Anderes passendes Gericht und neue Einkaufsartikel für diese Mahlzeit generieren"
+                                    className="h-7 px-2 inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#6EC494]/60 text-[11px] font-medium text-[#CFC1CB] hover:text-[#F5EFF3] whitespace-nowrap shrink-0 cursor-pointer"
+                                  >
+                                    <Sparkles className="w-3 h-3 text-[#6EC494]" />
+                                    Neues Gericht
+                                  </button>
+                                )}
                                 {!dayLock.locked && onReplaceSlotRecipe && (
                                   <button
                                     type="button"
@@ -4941,13 +5001,28 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                   <span className="font-semibold text-[#F5EFF3]">
                                     Alternative für {slot.label} an {day.day} wählen
                                   </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => setSlotPickerTarget(null)}
-                                    className="text-[11px] text-[#A896A3] hover:text-[#F5EFF3] cursor-pointer"
-                                  >
-                                    Schließen
-                                  </button>
+                                  <div className="flex items-center gap-2">
+                                    {onRegenerateSlotRecipe && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          triggerRegenerateSlot(origIdx, slot, slotPickerFilterMode);
+                                          setSlotPickerTarget(null);
+                                        }}
+                                        className="h-7 px-2.5 inline-flex items-center gap-1 rounded-md bg-[#6EC494]/15 border border-[#6EC494]/40 hover:bg-[#6EC494]/25 text-[11px] font-semibold text-[#6EC494] whitespace-nowrap cursor-pointer"
+                                      >
+                                        <Sparkles className="w-3 h-3" />
+                                        Neu generieren (inkl. Einkauf)
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => setSlotPickerTarget(null)}
+                                      className="text-[11px] text-[#A896A3] hover:text-[#F5EFF3] cursor-pointer"
+                                    >
+                                      Schließen
+                                    </button>
+                                  </div>
                                 </div>
                                 <div className="flex flex-wrap items-center gap-2">
                                   <div className="relative flex-1 min-w-[200px]">

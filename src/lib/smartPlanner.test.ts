@@ -18,6 +18,7 @@ import {
   normalizeLegacyMealPlan,
   partitionUnscheduledUrgentPantryItems,
   rankOfferCandidatesForIngredient,
+  regenerateSingleSlotRecipe,
   recomputeDayFromSlots,
   refreshMealPlanWithLiveData,
   refreshSlotWhyGoodForSummary,
@@ -4736,3 +4737,83 @@ test('planner defaults to diversity-first strategy when funds suffice and switch
     `Expected tight budget fallback (${tightPlan.estimatedTotalEur}) not to exceed generous plan (${generousPlan.estimatedTotalEur})`
   );
 });
+
+test('regenerateSingleSlotRecipe replaces only the target slot with a fresh recipe, cycles via avoidTitles, and updates shopping items', () => {
+  const initial = createInitialState();
+  const basePrefs = {
+    ...initial.preferences,
+    servings: 2,
+    mealSlots: initial.preferences.mealSlots,
+  };
+  const plan = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 3,
+    planBudgetEur: 30,
+    scenario: 'balanced_pantry',
+    calendarDays: [],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: basePrefs,
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+
+  const targetDay = plan.days[0];
+  assert.ok(targetDay.slots && targetDay.slots.length > 0, 'Expected day 0 to have meal slots');
+  const targetSlot = targetDay.slots[0];
+  const untouchedSlotId = targetDay.slots[1]?.id;
+  const untouchedSlotTitle = targetDay.slots[1]?.title;
+  const untouchedDay2Title = plan.days[1]?.mealTitle;
+
+  const first = regenerateSingleSlotRecipe({
+    mealPlan: plan,
+    dayIndex: 0,
+    slotEntryId: targetSlot.id,
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: basePrefs,
+    excludedRules: [],
+    todayIso: TODAY_ISO,
+    avoidTitles: [],
+  });
+  assert.ok(first, 'Expected first regeneration to succeed');
+  assert.notEqual(
+    first.chosenRecipe.title.toLowerCase(),
+    targetSlot.title.toLowerCase(),
+    'Expected a different recipe than current slot title'
+  );
+  assert.equal(first.mealPlan.days[1]?.mealTitle, untouchedDay2Title, 'Expected other days to remain unchanged');
+  if (untouchedSlotId) {
+    assert.equal(
+      first.mealPlan.days[0]?.slots?.find((s) => s.id === untouchedSlotId)?.title,
+      untouchedSlotTitle,
+      'Expected sibling slot on same day to remain unchanged'
+    );
+  }
+  assert.ok(Array.isArray(first.mealPlan.plannedShoppingList), 'Expected recalculated plannedShoppingList');
+
+  const second = regenerateSingleSlotRecipe({
+    mealPlan: first.mealPlan,
+    dayIndex: 0,
+    slotEntryId: targetSlot.id,
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: basePrefs,
+    excludedRules: [],
+    todayIso: TODAY_ISO,
+    avoidTitles: [targetSlot.title],
+  });
+  assert.ok(second, 'Expected second regeneration to succeed');
+  assert.notEqual(
+    second.chosenRecipe.title.toLowerCase(),
+    targetSlot.title.toLowerCase(),
+    'Expected second regeneration to respect avoidTitles'
+  );
+  assert.notEqual(
+    second.chosenRecipe.title.toLowerCase(),
+    first.chosenRecipe.title.toLowerCase(),
+    'Expected second regeneration to pick a third distinct recipe'
+  );
+});
+
