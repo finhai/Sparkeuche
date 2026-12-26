@@ -3,8 +3,16 @@ import assert from 'node:assert/strict';
 import {
   buildMealSlotsForRhythm,
   buildWorkScheduleForPreset,
+  copyWeek1OverridesToWeek2,
+  getGermanPublicHolidayName,
+  getShopClosedReason,
+  getShopSpecialHoursNote,
+  isShopClosedDay,
   setDateAwayOverride,
   setDateServingsOverride,
+  setDateSlotAwayOverride,
+  setDateSlotPaceOverride,
+  setDateSlotServingsOverride,
 } from './plannerLogic';
 import {
   autoResolveExpiryConflictsOnPlan,
@@ -14,6 +22,7 @@ import {
   generateGuidedMealPlan,
   matchesWithSynonyms,
   partitionUnscheduledUrgentPantryItems,
+  scheduleShoppingTripsForPlan,
 } from './smartPlanner';
 import { buildBudgetTestState } from './budgetTestAccount';
 import { formatGroupedStoreSummary, groupOffersAcrossMarkets } from './offerGrouping';
@@ -861,5 +870,171 @@ test('Scenario 16: buildBudgetTestState guided plan schedules compatible urgent 
     `Expected all compatible urgent items scheduled, remaining: ${afterPartition.schedulable.map((i) => i.name).join(', ')}`
   );
 });
+
+test('Scenario 17: Sundays and nationwide German public holidays are never chosen for automatic shopping trips', () => {
+  assert.equal(getGermanPublicHolidayName('2026-12-25'), '1. Weihnachtstag');
+  assert.equal(getGermanPublicHolidayName('2026-12-26'), '2. Weihnachtstag');
+  assert.equal(getGermanPublicHolidayName('2027-01-01'), 'Neujahr');
+  assert.equal(getGermanPublicHolidayName('2026-04-03'), 'Karfreitag');
+  assert.equal(getGermanPublicHolidayName('2026-04-06'), 'Ostermontag');
+  assert.equal(getShopClosedReason('2026-12-27'), 'Sonntag');
+  assert.equal(isShopClosedDay('2026-12-27'), true);
+  assert.equal(isShopClosedDay('2026-12-28'), false);
+  assert.ok(getShopSpecialHoursNote('2026-12-31')?.includes('14 Uhr'));
+
+  const initial = createInitialState();
+  const days: MealPlanDay[] = [
+    '2026-12-26', // Sa, 2. Weihnachtstag (closed)
+    '2026-12-27', // So (closed)
+    '2026-12-28', // Mo (open)
+    '2026-12-29', // Di (open)
+    '2026-12-30', // Mi (open)
+    '2026-12-31', // Do, Silvester (open early close)
+    '2027-01-01', // Fr, Neujahr (closed)
+  ].map((dateIso) => ({
+    day: 'Tag',
+    dateIso,
+    mealTitle: 'Testgericht',
+    prepTime: '20 Min.',
+    servings: 1,
+    estimatedCostEur: 3,
+    storeHint: 'Penny',
+    usedFromPantry: [],
+    buyItems: ['Tomaten'],
+  }));
+
+  const plannedList = [
+    {
+      key: 'tomaten',
+      name: 'Tomaten',
+      amount: '400 g',
+      store: 'Penny',
+      priceEur: 1.99,
+      isOffer: false,
+      freshnessTier: 'ultra_fresh' as const,
+      freshnessDays: 3,
+      firstUseDateIso: '2026-12-27',
+      lastUseDateIso: '2026-12-27',
+      usedInMeals: ['Salat'],
+      usages: [{ dateIso: '2026-12-27', dayLabel: 'So 27.12.', slotLabel: 'Abendessen', recipeTitle: 'Salat', amount: '400 g', servings: 1 }],
+    },
+    {
+      key: 'milch',
+      name: 'Vollmilch',
+      amount: '1 l',
+      store: 'Edeka',
+      priceEur: 1.19,
+      isOffer: false,
+      freshnessTier: 'fresh_chilled' as const,
+      freshnessDays: 4,
+      firstUseDateIso: '2026-12-31',
+      lastUseDateIso: '2027-01-01',
+      usedInMeals: ['Porridge'],
+      usages: [{ dateIso: '2026-12-31', dayLabel: 'Do 31.12.', slotLabel: 'Frühstück', recipeTitle: 'Porridge', amount: '200 ml', servings: 1 }],
+    },
+  ];
+
+  // Auto mode with empty preferredWeekdays ("Egal") must skip closed days (Sa 26.12., So 27.12., Fr 01.01.)
+  const scheduled = scheduleShoppingTripsForPlan({
+    days,
+    plannedShoppingList: plannedList,
+    preferences: {
+      ...initial.preferences,
+      shoppingSchedule: { mode: 'auto_fresh', preferredWeekdays: [] },
+    },
+    offers: [],
+  });
+  assert.ok(scheduled.shoppingTrips.length > 0);
+  for (const trip of scheduled.shoppingTrips) {
+    assert.equal(
+      isShopClosedDay(trip.dateIso),
+      false,
+      `Trip should not be auto-scheduled on closed day ${trip.dateIso} (${getShopClosedReason(trip.dateIso)})`
+    );
+  }
+  const tomaten = scheduled.plannedShoppingList.find((i) => i.key === 'tomaten');
+  assert.ok(
+    tomaten?.freshnessWarning?.includes('Sonntag'),
+    'Item needed on Sunday should explain that shops are closed'
+  );
+  const silvesterTrip = scheduled.shoppingTrips.find((t) => t.dateIso === '2026-12-31');
+  if (silvesterTrip) {
+    assert.ok(silvesterTrip.specialHoursNote?.includes('14 Uhr'));
+  }
+
+  // Explicit pinned Sunday preserves user override AND surfaces closedDayWarning
+  const pinnedSunday = scheduleShoppingTripsForPlan({
+    days,
+    plannedShoppingList: plannedList,
+    preferences: initial.preferences,
+    shoppingSchedule: { mode: 'custom_days', customTripDates: ['2026-12-27'] },
+    offers: [],
+  });
+  assert.equal(pinnedSunday.shoppingTrips[0]?.dateIso, '2026-12-27');
+  assert.ok(pinnedSunday.shoppingTrips[0]?.closedDayWarning?.includes('Sonntag'));
+});
+
+test('Scenario 18: Per-meal day exceptions scale only dinner servings, skip only lunch, and preserve copy to Week 2', () => {
+  const initial = createInitialState();
+  const baseSchedule = buildWorkScheduleForPreset('standard');
+  const slots = buildMealSlotsForRhythm('classic_3');
+  const lunchSlot = slots.find((s) => s.slotType === 'lunch')!;
+  const dinnerSlot = slots.find((s) => s.slotType === 'dinner')!;
+
+  let ws = setDateSlotServingsOverride(baseSchedule, '2026-12-29', dinnerSlot.id, 3);
+  ws = setDateSlotAwayOverride(ws, '2026-12-29', lunchSlot.id, 'eating_out');
+  ws = setDateSlotPaceOverride(ws, '2026-12-30', dinnerSlot.id, 'busy');
+
+  const plan = generateGuidedMealPlan({
+    startDateIso: START_MONDAY,
+    planDaysCount: 7,
+    planBudgetEur: 55,
+    scenario: 'balanced_pantry',
+    calendarDays: [],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: {
+      ...initial.preferences,
+      servings: 1,
+      mealSlots: slots,
+      workSchedule: ws,
+    },
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: START_MONDAY,
+  });
+
+  const tuesday = plan.days.find((d) => d.dateIso === '2026-12-29')!;
+  assert.ok(tuesday, 'Tuesday should exist in plan');
+  assert.equal(
+    tuesday.slots?.some((s) => s.slotId === lunchSlot.id),
+    false,
+    'Lunch slot marked eating_out should be skipped'
+  );
+  assert.equal(
+    tuesday.slots?.find((s) => s.slotType === 'breakfast')?.servings,
+    1,
+    'Breakfast must remain at 1 serving'
+  );
+  assert.equal(
+    tuesday.slots?.find((s) => s.slotId === dinnerSlot.id)?.servings,
+    3,
+    'Dinner with guest override must scale to 3 servings'
+  );
+  assert.ok(
+    tuesday.note?.includes('Mittagessen: Auswärts'),
+    'Day note should reflect meal-scoped away status'
+  );
+
+  const wednesday = plan.days.find((d) => d.dateIso === '2026-12-30')!;
+  const wedDinner = wednesday.slots?.find((s) => s.slotId === dinnerSlot.id);
+  assert.ok(wedDinner && wedDinner.prepMinutes <= 25, 'Busy-scoped dinner should stay quick');
+
+  const copied = copyWeek1OverridesToWeek2(ws, START_MONDAY, 14);
+  assert.equal(copied.dateSlotServings?.['2027-01-05']?.[dinnerSlot.id], 3);
+  assert.equal(copied.dateSlotAwayModes?.['2027-01-05']?.[lunchSlot.id], 'eating_out');
+  assert.equal(copied.dateSlotPaceModes?.['2027-01-06']?.[dinnerSlot.id], 'busy');
+});
+
 
 

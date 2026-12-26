@@ -6198,6 +6198,16 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                             )}
                                           </div>
                                         </div>
+                                        {trip.closedDayWarning && (
+                                          <p className="text-[10px] text-[#F5B5B5]">
+                                            {trip.closedDayWarning}
+                                          </p>
+                                        )}
+                                        {trip.specialHoursNote && (
+                                          <p className="text-[10px] text-[#E4B45C]">
+                                            {trip.specialHoursNote}
+                                          </p>
+                                        )}
                                         {trip.freshnessWarning && (
                                           <p className="text-[10px] text-[#E4B45C]">
                                             {trip.freshnessWarning}

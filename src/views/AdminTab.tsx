@@ -602,7 +602,7 @@ export const AdminTab: React.FC<AdminTabProps> = ({
                     className="h-9 px-3 rounded-lg border border-[#F5EFF3]/15 hover:border-[#E4B45C]/50 text-xs text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
-                    Neu laden
+                    Testkonto zurücksetzen
                   </button>
                 )}
                 {onExitBudgetTestMode && (

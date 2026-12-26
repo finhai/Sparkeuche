@@ -1,87 +1,93 @@
-# Area 2 (`Einkauf & Wochenplan`) — Testing Framework & Iteration Guide
+# Area 2 (`Einkauf & Wochenplan`) — Einfache Test-Checkliste (PC & Handy)
 
-This framework pairs **automated scenario tests** (`src/lib/area2Scenarios.test.ts`) with a **structured manual QA matrix** for both **Desktop PC** and the **installed Smartphone PWA** (`https://sparkueche.local`).
+Diese Checkliste ist bewusst in **normaler Alltagssprache** geschrieben — jeder kann sie ohne technisches Wissen Schritt für Schritt durchklicken.
 
-Do not advance to Area 3 (`Kochen & Rezepte`) until every critical row below passes on the live server and you confirm in chat.
+> **Wann ist Phase 2 abgeschlossen?** Erst wenn du alle wichtigen Punkte unten auf **PC und Smartphone** (`https://sparkueche.local`) getestet und im Chat bestätigt hast.
 
 ---
 
-## 1. Automated Scenario Suite
+## 0. Testkonto sauber zurücksetzen (vor dem Test)
 
-Run locally from the repository root:
+### Im Browser / Vorschau-Modus (ohne Server)
+1. Öffne **Einstellungen** (Zahnrad oben rechts).
+2. Klicke bei **Budget-Testkonto (€0 Spar-Simulation)** auf **Testkonto zurücksetzen** (bzw. **Testkonto starten**, falls noch nicht aktiv).
+3. Ergebnis: 44 realistische Vorräte (davon 4 kritisch, mehrere angebrochen & 6 einzelne Eier), 2 Test-Kassenbons in der Inbox, 12 Wochenangebote und ein frischer 7-Tage-Plan — dein echtes Konto bleibt komplett unberührt.
 
+### Auf dem lokalen Server (`sparkueche.local`)
 ```bash
-npx --yes tsx --test src/lib/area2Scenarios.test.ts src/lib/smartPlanner.test.ts src/lib/aisleOrder.test.ts src/lib/offerGrouping.test.ts src/lib/cookingUnits.test.ts src/lib/recipeShoppingOptimizer.test.ts
+# 1) Neueste Version laden & App neu starten
+cd ~/Sparkueche-src
+bash ./scripts/migrate_to_local_server.sh --pull
+
+# 2) Testkonto komplett sauber neu aufsetzen (echte Haushaltskonten bleiben unberührt)
+cd ~/Sparkueche
+.venv/bin/python3 scripts/create_test_account.py --username testkonto --reset --prompt --seed-offers
 ```
 
-| Auto ID | Scenario Covered | Key Assertion |
-| :--- | :--- | :--- |
-| `A2-AUTO-01` | Unemployed / flexible + no breakfast + generous budget | `planningStrategy === 'diversity'`, 0 breakfast slots, varied week |
-| `A2-AUTO-02` | Breakfast at lunchtime (`Brunch / 16:8`) | Morning disabled, midday slot set to `12:00` with breakfast-compatible meals |
-| `A2-AUTO-03` | `1 Hauptmahlzeit (OMAD)` | Exactly 1 enabled slot (`Hauptmahlzeit`), clean switch back to `Abendessen` |
-| `A2-AUTO-04` | Full-time + date exceptions (`eating_out`, guests `4 P.`) | Away day = 0 meals / `0 €`, guest day scaled to 4 servings |
-| `A2-AUTO-05` | Shift work (`late_shift`, `night_shift`) | Busy shift weekdays respected, weekends free |
-| `A2-AUTO-06` | Tight budget (`12 €`) fallback | Switches to `budget_pantry`, total cost `<=` generous plan |
-| `A2-AUTO-07` | Cross-market offer grouping | Ties shown (`Aldi Süd & Lidl`), competing stores sorted by price delta |
-| `A2-AUTO-08` | German aisle walking order + umlauts | `Bio Äpfel` → produce, `Vollmilch` → chilled, `Hähnchenbrustfilet` → meat, per-store reorder |
-| `A2-AUTO-09` | Cooking unit conversion (`metric` ↔ `imperial`) | `g/ml/EL/°C` convert, countable `Stk.` preserved |
-| `A2-AUTO-10` | Shopping optimizer numeric math | `200 g + 150 g = 350 g`, deducts `100 g` pantry stock, `ca. 1× 250 g Schale` hint |
+---
+
+## 1. Einfache Alltagschecks (einfach abhaken)
+
+### A. Einkaufstage, Sonntage & „Egal“
+- [ ] **Keine automatischen Sonntage:** Erstelle einen neuen 7-Tage-Plan (auch über ein Wochenende oder über Feiertage wie Weihnachten/Neujahr). Unter **Einkaufsvorschau & Termine** (Desktop) bzw. **Einkauf & Wache** (Handy) darf **kein** regulärer Einkauf auf **Sonntag** oder auf einen bundesweiten Feiertag (z. B. 25./26.12., 01.01.) fallen.
+- [ ] **Feiertags- & Sonderöffnungs-Hinweis:** Wenn ein Plan direkt an einem Sonntag oder Feiertag startet, erklärt der Plan klar, dass die Läden zu sind und wann der nächste reguläre Einkaufstag ist. An **Heiligabend (24.12.)** und **Silvester (31.12.)** erscheint ein dezenter Hinweis („oft nur bis 14 Uhr“).
+- [ ] **Keine Pflicht zur Wochentags-Wahl:** In **Plan anpassen → 1. Zeitraum & Budget** kannst du bei **Wunsch-Wochentage** alle Tage abwählen oder direkt auf **Egal** tippen — es wird **kein** Tag (wie früher „Mo“) automatisch erzwungen.
+- [ ] **Sonntag klar markiert:** Die Taste **So** ist durchgestrichen mit Hinweis, dass reguläre Supermärkte sonntags geschlossen sind. Nur wer sie bewusst anklickt (z. B. verkaufsoffener Sonntag / Spätkauf), bekommt einen gelben Hinweis.
+
+### B. Ausnahmen für einzelne Tage & einzelne Mahlzeiten
+- [ ] **Gezielt nur eine Mahlzeit ändern:** Öffne **Plan anpassen → 2. Essenszeiten & Schicht → + Ausnahme**.
+  - Wähle einen Tag, tippe unter **Gilt für:** nur auf **Abendessen**, stelle **+2** ein und klicke **Besuch (+2 P.)**.
+  - Erzeuge den Plan neu: **Frühstück & Mittagessen** bleiben bei der normalen Portionszahl (z. B. `1 P.`), **nur Abendessen** skaliert auf `3 P.` (inkl. Zutaten & Kosten).
+- [ ] **Nur mittags auswärts essen:** Wähle **Mittagessen** → **Auswärts essen**. Im fertigen Plan fällt **nur** das Mittagessen weg; Frühstück und Abendessen bleiben normal geplant.
+- [ ] **Nur abends wenig Zeit:** Wähle **Abendessen** → **Wenig Zeit / Schnell**. Nur das Abendessen wird zeitlich kurz gehalten.
+- [ ] **Klare Zusammenfassung:** In der Ausnahmen-Liste steht exakt, **was** geändert wurde (z. B. `Do 31.12. · Abendessen: 3 Portionen · Mittagessen: Auswärts`), und per **Entfernen** ist alles mit einem Tipp wieder weg.
+
+### C. Ruhige Benutzeroberfläche & Vorrats-Rettung
+- [ ] **Kein gelber Warnblock:** Weder vor noch nach dem Planen erscheint eine große gelbe Wand. Falls frische Vorräte knapp sind, gibt es nur eine **einzeilige, schließbare Leiste** mit **Alle vorziehen** / **Einplanen**.
+- [ ] **Kopfzeile stimmt immer:** Das Budget oben im **Plan-Assistent** stimmt exakt mit dem Budgetziel des aktuellen Plans überein (kein Widerspruch mehr zwischen z. B. `10 €` und `30 €`).
+- [ ] **Schmand passt zu echten Rezepten:** Offener **Schmand** wird nicht mehr fälschlich mit süßen Aufstrichen wie Nutella verwechselt, sondern plant echte Gerichte (z. B. Ofenkartoffeln mit Kräuter-Schmand oder Elsässer Schmand-Toast).
+
+### D. Abwechslung, Budget & Einkaufsliste
+- [ ] **Großzügiges Budget = bunte Woche:** Mit normalem/höherem Budget (z. B. `60 €` für 7 Tage) zeigt der Plan abwechslungsreiche Gerichte statt dauernd das Gleiche.
+- [ ] **Knappes Budget = Vorrat zuerst:** Mit niedrigem Budget (z. B. `12 €` für 7 Tage) nutzt der Plan gezielt vorhandene Vorräte, um unter dem Limit zu bleiben.
+- [ ] **Lebensmodelle klappen:** **Ohne Job / Flexibel**, **Frühstück mittags (Brunch / 16:8)**, **1 Hauptmahlzeit (OMAD)** und **Spätschicht/Nachtschicht** funktionieren ohne Absturz und lassen sich sauber zurückstellen.
+- [ ] **Angebote gruppiert:** Unter **Angebote** steht derselbe Artikel nur einmal mit dem günstigsten Markt zuerst; per **+N weitere Märkte** siehst du die anderen Läden sortiert nach Preisunterschied.
+- [ ] **Supermarkt-Laufweg & Handy-Gesten:** In der **Einkaufsliste → Abteilung** stehen Obst/Gemüse, Kühlung, Fleisch und Trockenware in sinnvoller Reihenfolge. Auf dem Handy funktioniert Wischen nach rechts (abhaken) und links (löschen).
+
+### E. Einheiten im Koch-Modus (`Kochen`)
+- [ ] **Metrisch ↔ Imperial:** Im Koch-Modus schaltet `g / ml / °C` ↔ `oz / cup / °F` Zutaten **und** Mengen in den Schritten um (Stückzahlen wie `2 Eier` bleiben unverändert) und bleibt nach dem Neuladen erhalten.
 
 ---
 
-## 2. Manual QA Matrix (Desktop + Smartphone PWA)
+## 2. Weitere Alltagsszenarien (bereits berücksichtigt & Ideen für später)
 
-Mark each row `PASS`, `FAIL`, or `ITERATE` and jot quick notes during live testing.
+**Schon im Planer gelöst:**
+1. **Sonntage & bundesweite Feiertage** (inkl. bewegliche Oster-/Pfingsttage, Weihnachten & Neujahr).
+2. **Früher Ladenschluss an Heiligabend (24.12.) & Silvester (31.12.)** als Hinweis auf dem Einkaufstag.
+3. **Planstart an einem geschlossenen Tag** (z. B. Sonntag): Plan stürzt nicht ab, weicht auf Vorräte aus und legt den ersten Einkauf auf den nächsten offenen Werktag.
+4. **Mahlzeitenspezifische Ausnahmen** (Besuch nur abends, auswärts nur mittags, wenig Zeit nur abends).
+5. **Keine Einkaufstags-Präferenz (`Egal`)** statt erzwungenem Montag.
 
-### A. Two-Tier Schedule Editor & No Duplication (`Plan anpassen` → Step 2)
-
-| ID | Persona / Setup | Action (Desktop & Phone PWA) | Expected Result | Status | Notes |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `M2-01` | Fresh wizard open | Open `Einkauf → Wochenplan → Plan anpassen` → go to Step 2 | **No** stacked duplicate 7-row lists; you see **Tier 1** (`Essens-Rhythmus` + `Lebenssituation` + compact `Mo–So` chips) and **Tier 2** (`Ausnahmen für bestimmte Tage`) | `[ ] PASS` / `[ ] FAIL` | |
-| `M2-02` | Unemployed / flexible, no breakfast | Tap **`Ohne Job / Flexibel`** + **`Kein Frühstück (2 Mahlzeiten)`** | Hint explicitly confirms frugal mode is **not** forced unless budget is tight; wizard generates 2 varied meals/day (0 breakfasts) | `[ ] PASS` / `[ ] FAIL` | |
-| `M2-03` | Brunch / 16:8 | Tap **`Frühstück mittags (Brunch / 16:8)`** | Midday slot becomes `Brunch / spätes Frühstück` around `12:00` with breakfast-friendly recipes | `[ ] PASS` / `[ ] FAIL` | |
-| `M2-04` | OMAD (1 meal/day) | Tap **`1 Hauptmahlzeit (OMAD)`**, then generate a 7-day plan | Exactly 1 meal card per day (`Hauptmahlzeit`), no empty/broken slots or crashes | `[ ] PASS` / `[ ] FAIL` | |
-| `M2-05` | Date exceptions | Tap **`+ Ausnahme`** → add `Auswärts essen` on 1 day and `Besuch (+2 Portionen)` on another | Only those overridden dates appear in Tier 2 with a 1-tap `Entfernen` button; generated plan skips meals on the away day and scales servings on the guest day | `[ ] PASS` / `[ ] FAIL` | |
-| `M2-06` | Optional power-user drawers | Expand **`Mahlzeiten nach Wochentag variieren`** and **`Alle N Tage`** | Collapsed by default; expanding works cleanly and lets you override individual weekdays/dates when needed | `[ ] PASS` / `[ ] FAIL` | |
-| `M2-07` | Switch back from OMAD | Select `1 Hauptmahlzeit (OMAD)` → switch back to `Kein Frühstück (2 Mahlzeiten)` or `3 Mahlzeiten` | Slot labels cleanly return to `Mittagessen` / `Abendessen` without stale disabled flags | `[ ] PASS` / `[ ] FAIL` | |
-
-### B. Diversity-First Planning vs. Tight-Budget Pantry Fallback
-
-| ID | Persona / Setup | Action | Expected Result | Status | Notes |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `M2-08` | Generous budget (`60–90 €`) | Generate 7-day plan with `Ohne Job / Flexibel` (even while pantry has many items) | Header badge displays **`Abwechslung zuerst`**; dishes span varied cuisines/bases instead of repeating pantry staples | `[ ] PASS` / `[ ] FAIL` | |
-| `M2-09` | Tight budget (`12 €`) | Lower budget to `12 €` and regenerate | Badge switches automatically to **`Vorrat zuerst (Budget)`**; plan leans on stocked items and reduces shopping cost | `[ ] PASS` / `[ ] FAIL` | |
-| `M2-10` | Shift work (`Spätschicht` / `Nachtschicht`) | Select shift preset and inspect weekday tags | Weekdays reflect busy shift prep times while weekends remain free | `[ ] PASS` / `[ ] FAIL` | |
-
-### C. Cross-Market Grouped Offers (`Angebote`)
-
-| ID | Action (Desktop & Phone PWA) | Expected Result | Status | Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| `M2-11` | Open **`Angebote`** | Defaults to **`Nach Produkt (N)`** with switch to **`Alle einzeln (M)`** | `[ ] PASS` / `[ ] FAIL` | |
-| `M2-12` | Locate a product sold at multiple stores | Shows only cheapest store(s) initially (including ties like `Aldi Süd & Lidl`); expanding **`+N weitere Märkte`** lists other stores sorted by price diff with per-store **`+ Liste`** | `[ ] PASS` / `[ ] FAIL` | |
-
-### D. German Aisle Walking Order & Shopping List UX
-
-| ID | Action (Desktop & Phone PWA) | Expected Result | Status | Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| `M2-13` | Switch shopping list to **`Abteilung`** | Produce (`Äpfel`), chilled (`Vollmilch`), meat/fish (`Hähnchenbrustfilet`), and dry goods (`Spaghetti`) sort into the right aisles | `[ ] PASS` / `[ ] FAIL` | |
-| `M2-14` | Desktop: reorder an aisle via up/down arrows, reload | Custom aisle order persists for that store across reloads | `[ ] PASS` / `[ ] FAIL` | |
-| `M2-15` | Phone PWA: thumb-zone bar & swipe actions | Bottom store/trip filter bar sits cleanly above the Home Indicator; swipe-right checks off, swipe-left deletes | `[ ] PASS` / `[ ] FAIL` | |
-| `M2-16` | Preview banner duplication audit | Only **one** `Änderungen übernehmen` button appears in `PlannerTab`; trip filter uses trip cards directly | `[ ] PASS` / `[ ] FAIL` | |
-
-### E. Metric ↔ Imperial Cooking Units (`Kochen`)
-
-| ID | Action (Desktop & Phone PWA) | Expected Result | Status | Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| `M2-17` | Open **`Kochen` → `Aktiver Koch-Modus`**, toggle **`oz / cup / °F`** | Both ingredient amounts and embedded step text convert (e.g., `1 EL` → `1 tbsp`, `°C` → `°F`); countable `Stk.` stay untouched | `[ ] PASS` / `[ ] FAIL` | |
-| `M2-18` | Reload the app | Selected unit system persists via saved preferences | `[ ] PASS` / `[ ] FAIL` | |
+**Sinnvolle nächste Szenarien (für Feedback / spätere Phasen):**
+- **Regionale Feiertage nach Bundesland** (z. B. *Fronleichnam*, *Allerheiligen*, *Heilige Drei Könige*, *Reformationstag*).
+- **Unverträglichkeiten einzelner Gäste** (z. B. „Samstagabend Besuch isst vegetarisch / laktosefrei“, ohne das eigene Wochenprofil zu ändern).
+- **Wochenend-Vorkochen für die Arbeitswoche** (z. B. Sonntag bewusst 3–4 Portionen kochen, damit Mo/Di Mittag fertig ist).
+- **Langes Feiertags-Wochenende vorplanen** (Donnerstag bewusst für Karfreitag + Ostern einkaufen — Frische für 4 Tage).
+- **Haushalts- & Pfand-Budget getrennt** von reinem Lebensmittel-Budget (Klopapier, Waschmittel, Pfandflaschen).
+- **Mehrtagige Rezepte mit Vorlaufzeit** (Sauerteig, marinieren — bereits für Area 3 vorgemerkt).
 
 ---
 
-## 3. Iteration Feedback Log (Reply With This)
+## 3. Kurzes Feedback nach dem Test (einfach antworten)
 
-After trying the scenarios above, reply with short notes using these three prompts so we can refine Area 2 before locking it:
+1. **Was hat auf PC & Handy direkt gut geklappt?**
+2. **Wo hat noch etwas gestört, gewirkt wie doppelt oder war schwer zu verstehen?**
+3. **Welches Alltagsszenario fehlt dir persönlich noch?**
 
-1. **What worked really well?** *(feels intuitive, fast, worth keeping)*
-2. **What still feels duplicated, cluttered, or unclear?** *(exact screen/button on PC or Phone)*
-3. **What lifestyle or eating case is still missing or broken?** *(e.g. shared household dinners vs. solo lunch, gym/high-protein days, spontaneous batch cooking, etc.)*
+---
+
+## 4. Automatisierte Prüfliste (für Entwickler)
+
+```bash
+npx --yes tsx --test src/lib/area2Scenarios.test.ts src/lib/smartPlanner.test.ts src/lib/aisleOrder.test.ts src/lib/offerGrouping.test.ts src/lib/cookingUnits.test.ts src/lib/recipeShoppingOptimizer.test.ts src/lib/budgetTestAccount.test.ts
+```

@@ -4781,7 +4781,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
                           className="h-9 px-3 rounded-lg border border-[#F5EFF3]/15 hover:border-[#E4B45C]/50 text-xs text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
                         >
                           <RefreshCw className="w-3.5 h-3.5" />
-                          Testdaten neu laden
+                          Testkonto zurücksetzen
                         </button>
                       )}
                       {onExitBudgetTestMode && (
@@ -4810,7 +4810,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
               </div>
               {budgetTestMode && (
                 <p className="text-[11px] text-[#E4B45C]/90">
-                  Enthält 22 Vorräte (4 kritisch, mehrere angebrochen &amp; 6 einzelne Eier), 2 Test-Kassenbons in der Inbox, 12 Wochenangebote, 160-€-Budget mit Vergleichsmonaten, 23,90 € Monatsersparnis &amp; 7-Tage-Sparplan.
+                  Enthält 44 Vorräte (4 kritisch, mehrere angebrochen &amp; 6 einzelne Eier), 2 Test-Kassenbons in der Inbox, 12 Wochenangebote, 160-€-Budget mit Vergleichsmonaten, 23,90 € Monatsersparnis &amp; 7-Tage-Sparplan. Beim Zurücksetzen werden nur die Testdaten neu erstellt — dein echtes Konto bleibt unverändert.
                 </p>
               )}
             </section>

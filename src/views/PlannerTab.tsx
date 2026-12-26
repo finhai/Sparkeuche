@@ -13,6 +13,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Clock,
   Copy,
   ExternalLink,
   Heart,
@@ -2312,13 +2313,13 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
 
             const handleWeekdayToggle = (wdKey: string) => {
               if (!onUpdateShoppingSchedule) return;
-              const cur = activeSchedule.preferredWeekdays ?? ['1', '4'];
+              const cur = activeSchedule.preferredWeekdays ?? [];
               const next = cur.includes(wdKey)
                 ? cur.filter((d) => d !== wdKey)
                 : [...cur, wdKey].sort();
               onUpdateShoppingSchedule({
                 ...activeSchedule,
-                preferredWeekdays: next.length > 0 ? next : ['1'],
+                preferredWeekdays: next,
                 customTripDates: undefined,
               });
             };
@@ -2433,6 +2434,24 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-0.5">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-[#A896A3] mr-1">Wunsch-Einkaufstage:</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateShoppingSchedule({
+                              ...activeSchedule,
+                              preferredWeekdays: [],
+                              customTripDates: undefined,
+                            })
+                          }
+                          aria-pressed={(activeSchedule.preferredWeekdays ?? []).length === 0}
+                          className={`h-6 px-2 rounded border font-medium cursor-pointer ${
+                            (activeSchedule.preferredWeekdays ?? []).length === 0
+                              ? 'bg-[#6D214F]/80 border-[#C94B82] text-[#F5EFF3]'
+                              : 'bg-[#18121B] border-[#F5EFF3]/10 text-[#A896A3] hover:text-[#F5EFF3]'
+                          }`}
+                        >
+                          Egal
+                        </button>
                         {(
                           [
                             ['1', 'Mo'],
@@ -2445,22 +2464,33 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                           ] as const
                         ).map(([wd, lbl]) => {
                           const active = (activeSchedule.preferredWeekdays ?? []).includes(wd);
+                          const isSunday = wd === '7';
                           return (
                             <button
                               key={wd}
                               type="button"
                               onClick={() => handleWeekdayToggle(wd)}
                               aria-pressed={active}
+                              title={isSunday ? 'Sonntag: reguläre Supermärkte sind in DE geschlossen' : undefined}
                               className={`h-6 w-7 rounded border font-medium cursor-pointer ${
                                 active
-                                  ? 'bg-[#6D214F]/80 border-[#C94B82] text-[#F5EFF3]'
-                                  : 'bg-[#18121B] border-[#F5EFF3]/10 text-[#A896A3] hover:text-[#F5EFF3]'
+                                  ? isSunday
+                                    ? 'bg-[#3B2620] border-[#E4B45C]/60 text-[#F5E0B5]'
+                                    : 'bg-[#6D214F]/80 border-[#C94B82] text-[#F5EFF3]'
+                                  : isSunday
+                                    ? 'bg-[#140F17] border-[#F5EFF3]/[0.06] text-[#7D6C78] line-through hover:text-[#E4B45C]'
+                                    : 'bg-[#18121B] border-[#F5EFF3]/10 text-[#A896A3] hover:text-[#F5EFF3]'
                               }`}
                             >
                               {lbl}
                             </button>
                           );
                         })}
+                        {(activeSchedule.preferredWeekdays ?? []).includes('7') && (
+                          <span className="text-[10px] text-[#E4B45C]">
+                            So nur für verkaufsoffenen Sonntag / Spätkauf
+                          </span>
+                        )}
                       </div>
                       {planFirstIso && (
                         <label className="inline-flex items-center gap-1.5 text-[#A896A3]">
@@ -2553,6 +2583,18 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                     </button>
                                   )}
                                 </div>
+                              )}
+                              {trip.closedDayWarning && (
+                                <p className="text-[11px] text-[#F5B5B5] flex items-start gap-1 pt-0.5">
+                                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                  <span>{trip.closedDayWarning}</span>
+                                </p>
+                              )}
+                              {trip.specialHoursNote && (
+                                <p className="text-[11px] text-[#E4B45C] flex items-start gap-1 pt-0.5">
+                                  <Clock className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                  <span>{trip.specialHoursNote}</span>
+                                </p>
                               )}
                               {trip.freshnessWarning && (
                                 <p className="text-[11px] text-[#E4B45C] flex items-start gap-1 pt-0.5">

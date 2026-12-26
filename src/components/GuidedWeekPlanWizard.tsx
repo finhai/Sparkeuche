@@ -27,6 +27,7 @@ import {
   DEFAULT_MEAL_SLOTS,
   DEFAULT_WORK_SCHEDULE,
   EATING_RHYTHM_META,
+  hasAnyDateOverrideForIso,
   isOfferStale,
   MEAL_SLOT_ICON_OPTIONS,
   normalizeIsoDate,
@@ -35,6 +36,9 @@ import {
   setDateAwayOverride,
   setDateScheduleOverride,
   setDateServingsOverride,
+  setDateSlotAwayOverride,
+  setDateSlotPaceOverride,
+  setDateSlotServingsOverride,
   SHIFT_PRESET_META,
   toggleDateDisabledSlot,
   toggleWeekdayDisabledSlot,
@@ -206,6 +210,15 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
     ...(preferences.workSchedule?.dateServings
       ? { dateServings: { ...preferences.workSchedule.dateServings } }
       : {}),
+    ...(preferences.workSchedule?.dateSlotServings
+      ? { dateSlotServings: { ...preferences.workSchedule.dateSlotServings } }
+      : {}),
+    ...(preferences.workSchedule?.dateSlotAwayModes
+      ? { dateSlotAwayModes: { ...preferences.workSchedule.dateSlotAwayModes } }
+      : {}),
+    ...(preferences.workSchedule?.dateSlotPaceModes
+      ? { dateSlotPaceModes: { ...preferences.workSchedule.dateSlotPaceModes } }
+      : {}),
   }));
 
   const [wizardWeekTab, setWizardWeekTab] = useState<'all' | 'w1' | 'w2' | 'w3' | 'w4'>('all');
@@ -218,6 +231,8 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   const [showAllDatesEditor, setShowAllDatesEditor] = useState(false);
   const [showAddExceptionForm, setShowAddExceptionForm] = useState(false);
   const [exceptionDateDraft, setExceptionDateDraft] = useState<string>('');
+  const [exceptionScopeSlotIds, setExceptionScopeSlotIds] = useState<string[]>([]);
+  const [exceptionGuestDelta, setExceptionGuestDelta] = useState<number>(2);
 
   const [localStorePlaces, setLocalStorePlaces] = useState<Record<string, StorePlaceMeta>>(() => {
     const out: Record<string, StorePlaceMeta> = {};
@@ -235,7 +250,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
     preferredWeekdays:
       currentPlan.shoppingSchedule?.preferredWeekdays ??
       preferences.shoppingSchedule?.preferredWeekdays ??
-      ['1', '4'],
+      [],
     customTripDates:
       currentPlan.shoppingSchedule?.customTripDates ??
       preferences.shoppingSchedule?.customTripDates,
@@ -394,7 +409,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
     if (!dirtyShoppingScheduleRef.current && preferences.shoppingSchedule) {
       setShoppingSchedule({
         mode: preferences.shoppingSchedule.mode ?? 'auto_fresh',
-        preferredWeekdays: preferences.shoppingSchedule.preferredWeekdays ?? ['1', '4'],
+        preferredWeekdays: preferences.shoppingSchedule.preferredWeekdays ?? [],
         customTripDates: preferences.shoppingSchedule.customTripDates,
       });
     }
@@ -530,6 +545,9 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
       ...(prev.dateDisabledSlots ? { dateDisabledSlots: prev.dateDisabledSlots } : {}),
       ...(prev.dateAwayModes ? { dateAwayModes: prev.dateAwayModes } : {}),
       ...(prev.dateServings ? { dateServings: prev.dateServings } : {}),
+      ...(prev.dateSlotServings ? { dateSlotServings: prev.dateSlotServings } : {}),
+      ...(prev.dateSlotAwayModes ? { dateSlotAwayModes: prev.dateSlotAwayModes } : {}),
+      ...(prev.dateSlotPaceModes ? { dateSlotPaceModes: prev.dateSlotPaceModes } : {}),
     }));
   }
 
@@ -1157,12 +1175,38 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                       ? 'Einkaufstage:'
                       : 'Wunsch-Wochentage:'}
                   </span>
+                  <button
+                    type="button"
+                    aria-pressed={(shoppingSchedule.preferredWeekdays ?? []).length === 0}
+                    onClick={() => {
+                      dirtyShoppingScheduleRef.current = true;
+                      setShoppingSchedule((prev) => ({
+                        ...prev,
+                        preferredWeekdays: [],
+                        customTripDates: undefined,
+                      }));
+                    }}
+                    className={`h-6 px-2 rounded text-[11px] font-medium cursor-pointer border ${
+                      (shoppingSchedule.preferredWeekdays ?? []).length === 0
+                        ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                        : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#A896A3] hover:text-[#F5EFF3]'
+                    }`}
+                  >
+                    Egal
+                  </button>
                   {WEEKDAY_BUTTONS.map((wb) => {
                     const active = (shoppingSchedule.preferredWeekdays ?? []).includes(wb.key);
+                    const isSunday = wb.key === '7';
                     return (
                       <button
                         key={wb.key}
                         type="button"
+                        aria-pressed={active}
+                        title={
+                          isSunday
+                            ? 'Sonntag: reguläre Supermärkte sind in Deutschland geschlossen'
+                            : undefined
+                        }
                         onClick={() => {
                           dirtyShoppingScheduleRef.current = true;
                           setShoppingSchedule((prev) => {
@@ -1172,21 +1216,32 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                               : [...cur, wb.key].sort();
                             return {
                               ...prev,
-                              preferredWeekdays: next.length > 0 ? next : ['1'],
+                              preferredWeekdays: next,
                               customTripDates: undefined,
                             };
                           });
                         }}
                         className={`h-6 w-8 rounded text-[11px] font-medium cursor-pointer border ${
                           active
-                            ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
-                            : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#A896A3] hover:text-[#F5EFF3]'
+                            ? isSunday
+                              ? 'bg-[#3B2620] border-[#E4B45C]/60 text-[#F5E0B5]'
+                              : 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                            : isSunday
+                              ? 'bg-[#140F17] border-[#F5EFF3]/[0.06] text-[#7D6C78] line-through hover:text-[#E4B45C]'
+                              : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#A896A3] hover:text-[#F5EFF3]'
                         }`}
                       >
                         {wb.label}
                       </button>
                     );
                   })}
+                  <span className="text-[10px] text-[#A896A3] ml-1">
+                    {(shoppingSchedule.preferredWeekdays ?? []).includes('7')
+                      ? 'So nur für verkaufsoffenen Sonntag / Spätkauf'
+                      : (shoppingSchedule.preferredWeekdays ?? []).length === 0
+                        ? 'Keine Präferenz · So & Feiertage automatisch frei'
+                        : 'So & Feiertage werden automatisch übersprungen'}
+                  </span>
                 </div>
                 {planDaysCount > 7 && shoppingSchedule.mode === 'weekly_once' && (
                   <p className="text-[11px] text-[#E4B45C]">
@@ -1252,12 +1307,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                     : 'classic_3';
 
             const overriddenDescriptors = planDateDescriptors.filter((desc) =>
-              Boolean(
-                workSchedule.dateScheduleTypes?.[desc.dateIso] ||
-                  workSchedule.dateDisabledSlots?.[desc.dateIso] ||
-                  workSchedule.dateAwayModes?.[desc.dateIso] ||
-                  workSchedule.dateServings?.[desc.dateIso]
-              )
+              hasAnyDateOverrideForIso(desc.dateIso, workSchedule)
             );
             const activeExceptionDate =
               exceptionDateDraft && planDateDescriptors.some((d) => d.dateIso === exceptionDateDraft)
@@ -1279,6 +1329,21 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                   delete copy[dateIso];
                   next = { ...next, dateDisabledSlots: Object.keys(copy).length > 0 ? copy : undefined };
                 }
+                if (next.dateSlotServings?.[dateIso]) {
+                  const copy = { ...next.dateSlotServings };
+                  delete copy[dateIso];
+                  next = { ...next, dateSlotServings: Object.keys(copy).length > 0 ? copy : undefined };
+                }
+                if (next.dateSlotAwayModes?.[dateIso]) {
+                  const copy = { ...next.dateSlotAwayModes };
+                  delete copy[dateIso];
+                  next = { ...next, dateSlotAwayModes: Object.keys(copy).length > 0 ? copy : undefined };
+                }
+                if (next.dateSlotPaceModes?.[dateIso]) {
+                  const copy = { ...next.dateSlotPaceModes };
+                  delete copy[dateIso];
+                  next = { ...next, dateSlotPaceModes: Object.keys(copy).length > 0 ? copy : undefined };
+                }
                 return next;
               });
             };
@@ -1288,14 +1353,39 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
               kind: 'eating_out' | 'away' | 'guests' | 'busy' | 'focus'
             ) => {
               dirtyWorkScheduleRef.current = true;
-              if (kind === 'eating_out' || kind === 'away') {
-                handleDateModeChange(dateIso, kind);
-              } else if (kind === 'guests') {
-                handleDateServingsChange(dateIso, Math.min(12, defaultServings + 2));
-              } else if (kind === 'busy') {
-                handleDateModeChange(dateIso, 'shift_busy');
+              const enabledSlotIds = mealSlots.filter((s) => s.enabled).map((s) => s.id);
+              const validScopedIds = exceptionScopeSlotIds.filter((id) => enabledSlotIds.includes(id));
+              const targetServings = Math.min(12, defaultServings + Math.max(1, exceptionGuestDelta));
+
+              if (validScopedIds.length > 0) {
+                setWorkSchedule((prev) => {
+                  let next = prev;
+                  for (const slotId of validScopedIds) {
+                    if (kind === 'eating_out' || kind === 'away') {
+                      next = setDateSlotAwayOverride(next, dateIso, slotId, kind);
+                    } else if (kind === 'guests') {
+                      next = setDateSlotAwayOverride(next, dateIso, slotId, null);
+                      next = setDateSlotServingsOverride(next, dateIso, slotId, targetServings);
+                    } else if (kind === 'busy') {
+                      next = setDateSlotAwayOverride(next, dateIso, slotId, null);
+                      next = setDateSlotPaceOverride(next, dateIso, slotId, 'busy');
+                    } else {
+                      next = setDateSlotAwayOverride(next, dateIso, slotId, null);
+                      next = setDateSlotPaceOverride(next, dateIso, slotId, 'relaxed');
+                    }
+                  }
+                  return next;
+                });
               } else {
-                handleDateModeChange(dateIso, 'flexible_focus');
+                if (kind === 'eating_out' || kind === 'away') {
+                  handleDateModeChange(dateIso, kind);
+                } else if (kind === 'guests') {
+                  handleDateServingsChange(dateIso, targetServings);
+                } else if (kind === 'busy') {
+                  handleDateModeChange(dateIso, 'shift_busy');
+                } else {
+                  handleDateModeChange(dateIso, 'flexible_focus');
+                }
               }
               setShowAddExceptionForm(false);
             };
@@ -1551,12 +1641,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                         <div className="flex flex-wrap gap-1" role="group" aria-label="Ausnahmedatum wählen">
                           {planDateDescriptors.map((d) => {
                             const isSelected = d.dateIso === activeExceptionDate;
-                            const hasOverride = Boolean(
-                              workSchedule.dateScheduleTypes?.[d.dateIso] ||
-                                workSchedule.dateDisabledSlots?.[d.dateIso] ||
-                                workSchedule.dateAwayModes?.[d.dateIso] ||
-                                workSchedule.dateServings?.[d.dateIso]
-                            );
+                            const hasOverride = hasAnyDateOverrideForIso(d.dateIso, workSchedule);
                             return (
                               <button
                                 key={d.dateIso}
@@ -1601,7 +1686,52 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                         </select>
                       )}
                     </div>
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="space-y-1">
+                      <span className="text-[11px] font-medium text-[#CFC1CB] block">
+                        Gilt für:
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Betroffene Mahlzeiten wählen">
+                        <button
+                          type="button"
+                          aria-pressed={exceptionScopeSlotIds.length === 0}
+                          onClick={() => setExceptionScopeSlotIds([])}
+                          className={`min-h-[28px] px-2 rounded-md border text-[11px] font-medium cursor-pointer transition-colors ${
+                            exceptionScopeSlotIds.length === 0
+                              ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                              : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                          }`}
+                        >
+                          Ganzer Tag
+                        </button>
+                        {mealSlots
+                          .filter((s) => s.enabled)
+                          .map((slot) => {
+                            const selected = exceptionScopeSlotIds.includes(slot.id);
+                            return (
+                              <button
+                                key={slot.id}
+                                type="button"
+                                aria-pressed={selected}
+                                onClick={() =>
+                                  setExceptionScopeSlotIds((prev) =>
+                                    prev.includes(slot.id)
+                                      ? prev.filter((id) => id !== slot.id)
+                                      : [...prev, slot.id]
+                                  )
+                                }
+                                className={`min-h-[28px] px-2 rounded-md border text-[11px] font-medium cursor-pointer transition-colors ${
+                                  selected
+                                    ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                                    : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                                }`}
+                              >
+                                {slot.label}
+                              </button>
+                            );
+                          })}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => applyQuickException(activeExceptionDate, 'eating_out')}
@@ -1616,13 +1746,27 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                       >
                         Abwesend / Urlaub
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => applyQuickException(activeExceptionDate, 'guests')}
-                        className="h-7 px-2.5 rounded-md bg-[#241B28] border border-[#C94B82]/45 text-[11px] text-[#F092BA] cursor-pointer"
-                      >
-                        Besuch (+2 Portionen)
-                      </button>
+                      <div className="inline-flex items-center rounded-md bg-[#241B28] border border-[#C94B82]/45 overflow-hidden">
+                        <button
+                          type="button"
+                          onClick={() => applyQuickException(activeExceptionDate, 'guests')}
+                          className="h-7 px-2.5 text-[11px] text-[#F092BA] hover:bg-[#6D214F]/30 cursor-pointer"
+                        >
+                          Besuch (+{exceptionGuestDelta} P.)
+                        </button>
+                        <select
+                          aria-label="Zusätzliche Portionen für Besuch wählen"
+                          value={exceptionGuestDelta}
+                          onChange={(e) => setExceptionGuestDelta(Number(e.target.value) || 2)}
+                          className="h-7 bg-[#1D1620] border-l border-[#C94B82]/30 px-1 text-[10px] text-[#F092BA] cursor-pointer [color-scheme:dark]"
+                        >
+                          {[1, 2, 3, 4].map((n) => (
+                            <option key={n} value={n} className="bg-[#1D1620] text-[#F5EFF3]">
+                              +{n}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                       <button
                         type="button"
                         onClick={() => applyQuickException(activeExceptionDate, 'busy')}
@@ -1649,16 +1793,33 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                       const schedOverride = workSchedule.dateScheduleTypes?.[desc.dateIso];
                       const servingsOverride = workSchedule.dateServings?.[desc.dateIso];
                       const disabledOverride = workSchedule.dateDisabledSlots?.[desc.dateIso];
+                      const slotServings = workSchedule.dateSlotServings?.[desc.dateIso];
+                      const slotAway = workSchedule.dateSlotAwayModes?.[desc.dateIso];
+                      const slotPace = workSchedule.dateSlotPaceModes?.[desc.dateIso];
+                      const slotLabelOf = (id: string) => mealSlots.find((s) => s.id === id)?.label ?? id;
                       const summaryParts: string[] = [];
-                      if (awayMode === 'eating_out') summaryParts.push('Auswärts essen');
-                      else if (awayMode === 'away') summaryParts.push('Abwesend / Kein Kochen');
-                      else if (schedOverride) summaryParts.push(DAY_SCHEDULE_LABELS[schedOverride]?.label ?? schedOverride);
-                      if (typeof servingsOverride === 'number') summaryParts.push(`${servingsOverride} Portionen`);
+                      if (awayMode === 'eating_out') summaryParts.push('Ganzer Tag: Auswärts essen');
+                      else if (awayMode === 'away') summaryParts.push('Ganzer Tag: Abwesend / Kein Kochen');
+                      else if (schedOverride) summaryParts.push(`Ganzer Tag: ${DAY_SCHEDULE_LABELS[schedOverride]?.label ?? schedOverride}`);
+                      if (typeof servingsOverride === 'number') summaryParts.push(`Ganzer Tag: ${servingsOverride} Portionen`);
                       if (disabledOverride && disabledOverride.length > 0) {
-                        const names = disabledOverride
-                          .map((id) => mealSlots.find((s) => s.id === id)?.label ?? id)
-                          .join(', ');
+                        const names = disabledOverride.map(slotLabelOf).join(', ');
                         summaryParts.push(`ohne ${names}`);
+                      }
+                      if (slotAway) {
+                        for (const [sid, mode] of Object.entries(slotAway)) {
+                          summaryParts.push(`${slotLabelOf(sid)}: ${mode === 'eating_out' ? 'Auswärts' : 'Kein Kochen'}`);
+                        }
+                      }
+                      if (slotServings) {
+                        for (const [sid, count] of Object.entries(slotServings)) {
+                          summaryParts.push(`${slotLabelOf(sid)}: ${count} Portionen`);
+                        }
+                      }
+                      if (slotPace) {
+                        for (const [sid, pace] of Object.entries(slotPace)) {
+                          summaryParts.push(`${slotLabelOf(sid)}: ${pace === 'busy' ? 'Schnell' : 'Entspannt'}`);
+                        }
                       }
                       return (
                         <li key={desc.dateIso} className="py-2 flex items-center justify-between gap-2 text-xs">

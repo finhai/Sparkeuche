@@ -394,6 +394,12 @@ export interface WorkScheduleConfig {
   dateAwayModes?: Record<string, 'away' | 'eating_out'>;
   /** Datums-spezifische Personenzahl ('YYYY-MM-DD' -> Portionen). */
   dateServings?: Record<string, number>;
+  /** Datums- & mahlzeitenspezifische Portionen ('YYYY-MM-DD' -> { [slotId]: Portionen }). */
+  dateSlotServings?: Record<string, Record<string, number>>;
+  /** Datums- & mahlzeitenspezifische Abwesenheits-/Auswärts-Markierung ('YYYY-MM-DD' -> { [slotId]: 'away' | 'eating_out' }). */
+  dateSlotAwayModes?: Record<string, Record<string, 'away' | 'eating_out'>>;
+  /** Datums- & mahlzeitenspezifische Zeit-Überschreibung ('YYYY-MM-DD' -> { [slotId]: 'busy' | 'relaxed' }). */
+  dateSlotPaceModes?: Record<string, Record<string, 'busy' | 'relaxed'>>;
 }
 
 export interface StorePlaceMeta {
@@ -636,6 +642,8 @@ export interface PlannedShoppingTrip {
   isOfferAligned?: boolean;
   isUserPinned?: boolean;
   freshnessWarning?: string;
+  closedDayWarning?: string;
+  specialHoursNote?: string;
 }
 
 export interface PlannedShoppingUsage {

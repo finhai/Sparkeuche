@@ -569,6 +569,204 @@ export function setDateServingsOverride(
   };
 }
 
+export function setDateSlotServingsOverride(
+  schedule: WorkScheduleConfig,
+  dateIso: string,
+  slotId: string,
+  servings: number | null
+): WorkScheduleConfig {
+  const nextOuter: Record<string, Record<string, number>> = { ...(schedule.dateSlotServings ?? {}) };
+  const nextInner: Record<string, number> = { ...(nextOuter[dateIso] ?? {}) };
+  if (servings === null || servings <= 0) {
+    delete nextInner[slotId];
+  } else {
+    nextInner[slotId] = Math.max(1, Math.min(12, Math.round(servings)));
+  }
+  if (Object.keys(nextInner).length > 0) {
+    nextOuter[dateIso] = nextInner;
+  } else {
+    delete nextOuter[dateIso];
+  }
+  return {
+    ...schedule,
+    dateSlotServings: Object.keys(nextOuter).length > 0 ? nextOuter : undefined,
+  };
+}
+
+export function setDateSlotAwayOverride(
+  schedule: WorkScheduleConfig,
+  dateIso: string,
+  slotId: string,
+  awayMode: 'away' | 'eating_out' | null
+): WorkScheduleConfig {
+  const nextOuter: Record<string, Record<string, 'away' | 'eating_out'>> = {
+    ...(schedule.dateSlotAwayModes ?? {}),
+  };
+  const nextInner: Record<string, 'away' | 'eating_out'> = { ...(nextOuter[dateIso] ?? {}) };
+  if (awayMode === null) {
+    delete nextInner[slotId];
+  } else {
+    nextInner[slotId] = awayMode;
+  }
+  if (Object.keys(nextInner).length > 0) {
+    nextOuter[dateIso] = nextInner;
+  } else {
+    delete nextOuter[dateIso];
+  }
+  return {
+    ...schedule,
+    dateSlotAwayModes: Object.keys(nextOuter).length > 0 ? nextOuter : undefined,
+  };
+}
+
+export function setDateSlotPaceOverride(
+  schedule: WorkScheduleConfig,
+  dateIso: string,
+  slotId: string,
+  paceMode: 'busy' | 'relaxed' | null
+): WorkScheduleConfig {
+  const nextOuter: Record<string, Record<string, 'busy' | 'relaxed'>> = {
+    ...(schedule.dateSlotPaceModes ?? {}),
+  };
+  const nextInner: Record<string, 'busy' | 'relaxed'> = { ...(nextOuter[dateIso] ?? {}) };
+  if (paceMode === null) {
+    delete nextInner[slotId];
+  } else {
+    nextInner[slotId] = paceMode;
+  }
+  if (Object.keys(nextInner).length > 0) {
+    nextOuter[dateIso] = nextInner;
+  } else {
+    delete nextOuter[dateIso];
+  }
+  return {
+    ...schedule,
+    dateSlotPaceModes: Object.keys(nextOuter).length > 0 ? nextOuter : undefined,
+  };
+}
+
+export function resolveSlotEffectiveServings(
+  dateIso: string,
+  slotId: string,
+  baseServings: number,
+  schedule?: WorkScheduleConfig
+): number {
+  const slotOverride = schedule?.dateSlotServings?.[dateIso]?.[slotId];
+  if (typeof slotOverride === 'number' && slotOverride > 0) {
+    return Math.max(1, Math.min(12, Math.round(slotOverride)));
+  }
+  return Math.max(1, Math.min(12, Math.round(baseServings || 1)));
+}
+
+export function resolveSlotAwayMode(
+  dateIso: string,
+  slotId: string,
+  schedule?: WorkScheduleConfig
+): 'away' | 'eating_out' | null {
+  return schedule?.dateSlotAwayModes?.[dateIso]?.[slotId] ?? null;
+}
+
+export function resolveSlotPaceMode(
+  dateIso: string,
+  slotId: string,
+  schedule?: WorkScheduleConfig
+): 'busy' | 'relaxed' | null {
+  return schedule?.dateSlotPaceModes?.[dateIso]?.[slotId] ?? null;
+}
+
+export function hasAnyDateOverrideForIso(
+  dateIso: string,
+  schedule?: WorkScheduleConfig
+): boolean {
+  if (!schedule) return false;
+  return Boolean(
+    schedule.dateScheduleTypes?.[dateIso] ||
+      schedule.dateDisabledSlots?.[dateIso] ||
+      schedule.dateAwayModes?.[dateIso] ||
+      schedule.dateServings?.[dateIso] ||
+      (schedule.dateSlotServings?.[dateIso] && Object.keys(schedule.dateSlotServings[dateIso]!).length > 0) ||
+      (schedule.dateSlotAwayModes?.[dateIso] && Object.keys(schedule.dateSlotAwayModes[dateIso]!).length > 0) ||
+      (schedule.dateSlotPaceModes?.[dateIso] && Object.keys(schedule.dateSlotPaceModes[dateIso]!).length > 0)
+  );
+}
+
+/**
+ * Pure Gregorian Easter Sunday calculator (Meeus/Jones/Butcher algorithm).
+ */
+function computeEasterSundayIso(year: number): string {
+  const a = year % 19;
+  const b = Math.floor(year / 100);
+  const c = year % 100;
+  const d = Math.floor(b / 4);
+  const e = b % 4;
+  const f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4);
+  const k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31);
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+/**
+ * Returns the name of a nationwide German public holiday where supermarkets are closed,
+ * or null on regular shopping days.
+ */
+export function getGermanPublicHolidayName(dateIso: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) return null;
+  const year = Number(dateIso.slice(0, 4));
+  const mmdd = dateIso.slice(5, 10);
+  switch (mmdd) {
+    case '01-01':
+      return 'Neujahr';
+    case '05-01':
+      return 'Tag der Arbeit';
+    case '10-03':
+      return 'Tag der Deutschen Einheit';
+    case '12-25':
+      return '1. Weihnachtstag';
+    case '12-26':
+      return '2. Weihnachtstag';
+    default:
+      break;
+  }
+  const easterIso = computeEasterSundayIso(year);
+  if (dateIso === addDaysIso(easterIso, -2)) return 'Karfreitag';
+  if (dateIso === easterIso) return 'Ostersonntag';
+  if (dateIso === addDaysIso(easterIso, 1)) return 'Ostermontag';
+  if (dateIso === addDaysIso(easterIso, 39)) return 'Christi Himmelfahrt';
+  if (dateIso === addDaysIso(easterIso, 49)) return 'Pfingstsonntag';
+  if (dateIso === addDaysIso(easterIso, 50)) return 'Pfingstmontag';
+  return null;
+}
+
+/**
+ * Returns 'Sonntag' or the nationwide German public holiday name when supermarkets
+ * are normally closed, or null when regular supermarkets are open.
+ */
+export function getShopClosedReason(dateIso: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) return null;
+  const holiday = getGermanPublicHolidayName(dateIso);
+  if (holiday) return holiday;
+  if (getIsoWeekdayKey(dateIso) === '7') return 'Sonntag';
+  return null;
+}
+
+export function isShopClosedDay(dateIso: string): boolean {
+  return getShopClosedReason(dateIso) !== null;
+}
+
+export function getShopSpecialHoursNote(dateIso: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) return null;
+  const mmdd = dateIso.slice(5, 10);
+  if (mmdd === '12-24') return 'Heiligabend — Läden schließen oft schon um 14 Uhr';
+  if (mmdd === '12-31') return 'Silvester — Läden schließen oft schon um 14 Uhr';
+  return null;
+}
+
 export function copyWeek1OverridesToWeek2(
   schedule: WorkScheduleConfig,
   startDateIso: string,
@@ -597,6 +795,42 @@ export function copyWeek1OverridesToWeek2(
 
     const srcServings = schedule.dateServings?.[srcDate] ?? null;
     next = setDateServingsOverride(next, dstDate, srcServings);
+
+    const srcSlotServings = schedule.dateSlotServings?.[srcDate];
+    if (srcSlotServings && Object.keys(srcSlotServings).length > 0) {
+      next = {
+        ...next,
+        dateSlotServings: { ...(next.dateSlotServings ?? {}), [dstDate]: { ...srcSlotServings } },
+      };
+    } else if (next.dateSlotServings?.[dstDate]) {
+      const copy = { ...next.dateSlotServings };
+      delete copy[dstDate];
+      next = { ...next, dateSlotServings: Object.keys(copy).length > 0 ? copy : undefined };
+    }
+
+    const srcSlotAway = schedule.dateSlotAwayModes?.[srcDate];
+    if (srcSlotAway && Object.keys(srcSlotAway).length > 0) {
+      next = {
+        ...next,
+        dateSlotAwayModes: { ...(next.dateSlotAwayModes ?? {}), [dstDate]: { ...srcSlotAway } },
+      };
+    } else if (next.dateSlotAwayModes?.[dstDate]) {
+      const copy = { ...next.dateSlotAwayModes };
+      delete copy[dstDate];
+      next = { ...next, dateSlotAwayModes: Object.keys(copy).length > 0 ? copy : undefined };
+    }
+
+    const srcSlotPace = schedule.dateSlotPaceModes?.[srcDate];
+    if (srcSlotPace && Object.keys(srcSlotPace).length > 0) {
+      next = {
+        ...next,
+        dateSlotPaceModes: { ...(next.dateSlotPaceModes ?? {}), [dstDate]: { ...srcSlotPace } },
+      };
+    } else if (next.dateSlotPaceModes?.[dstDate]) {
+      const copy = { ...next.dateSlotPaceModes };
+      delete copy[dstDate];
+      next = { ...next, dateSlotPaceModes: Object.keys(copy).length > 0 ? copy : undefined };
+    }
   }
   return next;
 }

@@ -9,10 +9,16 @@ import {
   DEFAULT_MEAL_SLOTS,
   DEFAULT_WORK_SCHEDULE,
   evaluateCheapOffer,
+  getShopClosedReason,
+  getShopSpecialHoursNote,
   isOfferStale,
+  isShopClosedDay,
   normalizeIsoDate,
   resolveDayDisabledSlotIds,
   resolveDayScheduleType,
+  resolveSlotAwayMode,
+  resolveSlotEffectiveServings,
+  resolveSlotPaceMode,
   scaleAmountText,
 } from './plannerLogic';
 import { QUICK_SNACK_PRESETS, RECIPE_CATALOG, type QuickSnackPreset } from './seedData';
@@ -4273,6 +4279,12 @@ export function scheduleShoppingTripsForPlan(params: ScheduleShoppingTripsParams
     }
   }
   const candidateDates = Array.from(candidateDatesSet).sort();
+  // Exclude Sundays and nationwide German public holidays from automatic shopping selection
+  const openCandidateDates = candidateDates.filter((d) => !isShopClosedDay(d));
+  const autoSelectableDates = openCandidateDates.length > 0 ? openCandidateDates : candidateDates;
+  const openPlanDates = orderedPlanDates.filter((d) => !isShopClosedDay(d));
+  const selectablePlanDates = openPlanDates.length > 0 ? openPlanDates : orderedPlanDates;
+  const firstOpenDateIso = selectablePlanDates[0] ?? planStartIso;
 
   const scoreDateConvenience = (dateIso: string): number => {
     const cal = calByDate.get(dateIso);
@@ -4280,6 +4292,9 @@ export function scheduleShoppingTripsForPlan(params: ScheduleShoppingTripsParams
     let score = 0;
     if (pinnedDateSet.has(dateIso)) score += 120;
     if (cal?.dayMode === 'shopping') score += 85;
+    if (isShopClosedDay(dateIso) && !pinnedDateSet.has(dateIso) && cal?.dayMode !== 'shopping') {
+      score -= 1000;
+    }
     if (awayMode || cal?.dayMode === 'away' || cal?.dayMode === 'eating_out' || cal?.skipStorageConsumption) {
       score -= 120;
     }
@@ -4293,7 +4308,7 @@ export function scheduleShoppingTripsForPlan(params: ScheduleShoppingTripsParams
     if (preferredWeekdaySet.has(isoWeekdayNumberString(dateIso))) {
       score += 28;
     }
-    if (dateIso === planStartIso) {
+    if (dateIso === firstOpenDateIso) {
       score += 6;
     }
     return score;
@@ -4312,26 +4327,31 @@ export function scheduleShoppingTripsForPlan(params: ScheduleShoppingTripsParams
       const targetWeekdays =
         preferredWeekdaySet.size > 0 ? preferredWeekdaySet : new Set(['1', '4']);
       for (const d of orderedPlanDates) {
-        if (targetWeekdays.has(isoWeekdayNumberString(d))) {
-          selectedDateSet.add(d);
+        if (!targetWeekdays.has(isoWeekdayNumberString(d))) continue;
+        // Skip closed Sundays/holidays unless the user deliberately selected Sunday ('7')
+        if (isShopClosedDay(d) && !(isoWeekdayNumberString(d) === '7' && preferredWeekdaySet.has('7'))) {
+          continue;
         }
+        selectedDateSet.add(d);
       }
     }
     if (selectedDateSet.size === 0) {
-      selectedDateSet.add(planStartIso);
+      selectedDateSet.add(firstOpenDateIso);
     }
   } else if (schedule.mode === 'weekly_once') {
     for (let blockStart = 0; blockStart < orderedPlanDates.length; blockStart += 7) {
       const blockDates = orderedPlanDates.slice(blockStart, blockStart + 7);
       if (blockDates.length === 0) continue;
+      const openBlockDates = blockDates.filter((d) => !isShopClosedDay(d));
+      const usableBlock = openBlockDates.length > 0 ? openBlockDates : blockDates;
       const blockEnd = blockDates[blockDates.length - 1]!;
       const blockFirstNeed = enrichedItems
         .filter((iw) => iw.firstUseDateIso >= blockDates[0]! && iw.firstUseDateIso <= blockEnd)
         .map((iw) => iw.firstUseDateIso)
         .sort()[0];
       if (!blockFirstNeed && selectedDateSet.size > 0) continue;
-      const eligible = blockDates.filter((d) => !blockFirstNeed || d <= blockFirstNeed);
-      const pool = eligible.length > 0 ? eligible : blockDates;
+      const eligible = usableBlock.filter((d) => !blockFirstNeed || d <= blockFirstNeed);
+      const pool = eligible.length > 0 ? eligible : usableBlock;
       const hasAlreadyInBlock = blockDates.some((d) => selectedDateSet.has(d));
       if (!hasAlreadyInBlock) {
         const best = [...pool].sort(
@@ -4340,7 +4360,7 @@ export function scheduleShoppingTripsForPlan(params: ScheduleShoppingTripsParams
         if (best) selectedDateSet.add(best);
       }
     }
-    if (selectedDateSet.size === 0) selectedDateSet.add(planStartIso);
+    if (selectedDateSet.size === 0) selectedDateSet.add(firstOpenDateIso);
   } else if (schedule.mode === 'twice_weekly') {
     for (let blockStart = 0; blockStart < orderedPlanDates.length; blockStart += 7) {
       const blockDates = orderedPlanDates.slice(blockStart, blockStart + 7);
@@ -4355,13 +4375,15 @@ export function scheduleShoppingTripsForPlan(params: ScheduleShoppingTripsParams
           (iw) => iw.firstUseDateIso >= halfStart && iw.firstUseDateIso <= addDaysIso(halfEnd, 2)
         );
         if (halfNeeds.length === 0 && half !== firstHalf) continue;
-        const best = [...half].sort(
+        const openHalf = half.filter((d) => !isShopClosedDay(d));
+        const pool = openHalf.length > 0 ? openHalf : half;
+        const best = [...pool].sort(
           (a, b) => scoreDateConvenience(b) - scoreDateConvenience(a) || a.localeCompare(b)
         )[0];
         if (best) selectedDateSet.add(best);
       }
     }
-    if (selectedDateSet.size === 0) selectedDateSet.add(planStartIso);
+    if (selectedDateSet.size === 0) selectedDateSet.add(firstOpenDateIso);
   } else {
     // 'auto_fresh': greedy interval covering over item windows [earliestBuyIso, latestBuyIso]
     const pendingWindows = [...enrichedItems].sort(
@@ -4377,16 +4399,16 @@ export function scheduleShoppingTripsForPlan(params: ScheduleShoppingTripsParams
 
     for (const iw of pendingWindows) {
       if (isCovered(iw)) continue;
-      const feasible = candidateDates.filter(
+      const feasible = autoSelectableDates.filter(
         (d) => d >= iw.earliestBuyIso && d <= iw.latestBuyIso
       );
       if (feasible.length === 0) {
-        const beforeOrEqual = candidateDates.filter((d) => d <= iw.latestBuyIso);
-        const fallback = beforeOrEqual[beforeOrEqual.length - 1] ?? planStartIso;
+        const beforeOrEqual = autoSelectableDates.filter((d) => d <= iw.latestBuyIso);
+        const fallback = beforeOrEqual[beforeOrEqual.length - 1] ?? firstOpenDateIso;
         selectedDateSet.add(fallback);
         continue;
       }
-      // Score each feasible date by how many uncovered upcoming items it satisfies + day convenience
+      // Score each feasible open date by how many uncovered upcoming items it satisfies + day convenience
       const ranked = feasible.map((candDate) => {
         const newlyCovered = pendingWindows.filter(
           (other) =>
@@ -4420,7 +4442,7 @@ export function scheduleShoppingTripsForPlan(params: ScheduleShoppingTripsParams
       if (ranked[0]) selectedDateSet.add(ranked[0].candDate);
     }
     if (selectedDateSet.size === 0 && enrichedItems.length > 0) {
-      selectedDateSet.add(planStartIso);
+      selectedDateSet.add(firstOpenDateIso);
     }
   }
 
@@ -4467,7 +4489,10 @@ export function scheduleShoppingTripsForPlan(params: ScheduleShoppingTripsParams
 
     let freshnessWarning: string | undefined;
     if (chosenTripDate > iw.firstUseDateIso) {
-      freshnessWarning = `Wird schon am ${formatShortGermanTripDate(iw.firstUseDateIso)} benötigt — vor dem Einkauf am ${chosenLabel}.`;
+      const closedOnFirstUse = getShopClosedReason(iw.firstUseDateIso);
+      freshnessWarning = closedOnFirstUse
+        ? `Wird am ${formatShortGermanTripDate(iw.firstUseDateIso)} benötigt (${closedOnFirstUse}: Geschäfte geschlossen) — nächster Einkauf am ${chosenLabel}, besser vorab besorgen oder aus dem Vorrat kochen.`
+        : `Wird schon am ${formatShortGermanTripDate(iw.firstUseDateIso)} benötigt — vor dem Einkauf am ${chosenLabel}.`;
     } else if (iw.freshnessTier !== 'pantry' && iw.freshnessTier !== 'frozen') {
       const storageSpan = diffDaysIso(iw.lastUseDateIso, chosenTripDate) ?? 0;
       if (storageSpan > iw.freshnessDays) {
@@ -4567,6 +4592,12 @@ export function scheduleShoppingTripsForPlan(params: ScheduleShoppingTripsParams
             .join(', ')}${warningItems.length > 2 ? ' …' : ''}) liegt über der idealen Frische-Dauer.`
         : undefined;
 
+    const closedReason = getShopClosedReason(td);
+    const closedDayWarning = closedReason
+      ? `${closedReason}: Reguläre Supermärkte in DE sind geschlossen — bitte auf Vortag/Folgetag legen (außer verkaufsoffener Sonntag / Spätkauf).`
+      : undefined;
+    const specialHoursNote = getShopSpecialHoursNote(td) ?? undefined;
+
     return {
       id: `trip-${td}`,
       tripIndex: idx + 1,
@@ -4583,6 +4614,8 @@ export function scheduleShoppingTripsForPlan(params: ScheduleShoppingTripsParams
       ...(hasOfferItems ? { isOfferAligned: true } : {}),
       ...(isPinned ? { isUserPinned: true } : {}),
       ...(freshnessWarning ? { freshnessWarning } : {}),
+      ...(closedDayWarning ? { closedDayWarning } : {}),
+      ...(specialHoursNote ? { specialHoursNote } : {}),
     };
   });
 
@@ -5705,8 +5738,25 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
           ? input.cookedComponents.find((c) => c.portionsRemaining > 0)
           : undefined;
 
+      const skippedSlotNotes: string[] = [];
+
       for (const slot of daySelectionOrder) {
-        const maxMin = slotMaxMinutes(slot, scheduleType, input.preferences);
+        const slotAwayMode = resolveSlotAwayMode(dateIso, slot.id, workSchedule);
+        if (slotAwayMode) {
+          skippedSlotNotes.push(
+            `${slot.label}: ${slotAwayMode === 'eating_out' ? 'Auswärts' : 'Kein Kochen'}`
+          );
+          continue;
+        }
+        const slotPaceMode = resolveSlotPaceMode(dateIso, slot.id, workSchedule);
+        const slotServings = resolveSlotEffectiveServings(dateIso, slot.id, servings, workSchedule);
+        const baseMaxMin = slotMaxMinutes(slot, scheduleType, input.preferences);
+        const maxMin =
+          slotPaceMode === 'busy'
+            ? Math.min(baseMaxMin, Math.max(10, slot.maxWorkdayMinutes || 20), 20)
+            : slotPaceMode === 'relaxed'
+              ? Math.max(baseMaxMin, slot.maxFreeDayMinutes || 45, 45)
+              : baseMaxMin;
         const baseCandidates = slotPoolBySlotId.get(slot.id) ?? poolBase;
 
         // Enforce max_per_week rules cleanly
@@ -5752,7 +5802,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
               lookupCache,
               offerOverrides,
               skippedBuyKeys: skippedBuyKeySet,
-              targetServings: servings,
+              targetServings: slotServings,
               cookDateIso: dateIso,
             }
           );
@@ -6192,7 +6242,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             title: `${usableComponent.name} + ${base} (Vorgekocht)`,
             prepTime: '10 Min.',
             prepMinutes: 10,
-            servings,
+            servings: slotServings,
             estimatedCostEur: 0,
             storeHint: 'Vorrat (Meal-Prep)',
             whyGoodForSlot:
@@ -6224,7 +6274,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             title: `${carriedBatchMeal.title} (Batch-Rest von gestern)`,
             prepTime: '8 Min.',
             prepMinutes: 8,
-            servings,
+            servings: slotServings,
             estimatedCostEur: 0,
             storeHint: 'Vorrat (Batch-Rest)',
             isBatchLeftover: true,
@@ -6263,7 +6313,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             lookupCache,
             offerOverrides,
             skippedBuyKeys: skippedBuyKeySet,
-            targetServings: servings,
+            targetServings: slotServings,
             cookDateIso: dateIso,
           }
         );
@@ -6379,7 +6429,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
           title: rec.title,
           prepTime: rec.prepTime,
           prepMinutes: rec.prepMinutes,
-          servings,
+          servings: slotServings,
           estimatedCostEur: committedAnalysis.estimatedExtraCostEur,
           storeHint: committedAnalysis.bestStoreHint,
           whyGoodForSlot: whyGood,
@@ -6423,7 +6473,10 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
         storeHint: storeSet.length > 0 ? storeSet.slice(0, 2).join(' / ') : 'Vorrat',
         usedFromPantry: allPantry,
         buyItems: allBuy,
-        note: summary.summaryText,
+        note:
+          skippedSlotNotes.length > 0
+            ? `${skippedSlotNotes.join(' · ')}${summary.summaryText ? ` — ${summary.summaryText}` : ''}`
+            : summary.summaryText,
         slots: daySlots,
         ...(dayDisabledSlotIds.length > 0 ? { disabledSlotIds: dayDisabledSlotIds } : {}),
         dailyNutrientSummary: summary,
@@ -8764,16 +8817,22 @@ export function recomputeDayFromSlots(day: MealPlanDay): MealPlanDay {
     usedFromPantry: slots.length > 0 ? allPantry : [],
     buyItems: slots.length > 0 ? allBuy : [],
     storeHint: slots.length > 0 ? (stores.join(' / ') || 'Vorrat') : 'Vorrat',
-    note:
-      slots.length > 0
-        ? allSkippedOrAlt
-          ? 'Plan für heute angepasst (entfallen / anderes gegessen)'
-          : allEatenOrResolved
-            ? 'Abgehakt ✓'
-            : summary.summaryText
-        : day.disabledSlotIds?.length
+    note: (() => {
+      if (slots.length === 0) {
+        return day.disabledSlotIds?.length
           ? 'Alle Essenszeiten für diesen Tag ausgesetzt'
-          : (day.note ?? ''),
+          : (day.note ?? '');
+      }
+      if (allSkippedOrAlt) return 'Plan für heute angepasst (entfallen / anderes gegessen)';
+      if (allEatenOrResolved) return 'Abgehakt ✓';
+      const prevNote = day.note ?? '';
+      const prefixCandidate = prevNote.split(' — ')[0] ?? '';
+      const hasMealScopedPrefix = /:\s*(Auswärts|Kein Kochen)\b/.test(prefixCandidate);
+      if (hasMealScopedPrefix) {
+        return summary.summaryText ? `${prefixCandidate} — ${summary.summaryText}` : prefixCandidate;
+      }
+      return summary.summaryText;
+    })(),
   };
 }
 
@@ -9597,6 +9656,9 @@ export function syncMealPlanDefaultServings(params: {
     changed = true;
     const prevDayServings = Math.max(1, day.servings || prevDef);
     const nextSlots = (day.slots ?? []).map((slot) => {
+      if (workSchedule?.dateSlotServings?.[day.dateIso]?.[slot.slotId]) {
+        return slot;
+      }
       const prevSlotServings = Math.max(1, slot.servings || prevDayServings);
       if (prevSlotServings === clampedNext && slot.servings === clampedNext) {
         return slot;

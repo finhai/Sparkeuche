@@ -674,6 +674,16 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
       const rawDateServings = incomingWs?.dateServings ?? baseWs?.dateServings;
       const clonedDateServings =
         rawDateServings && Object.keys(rawDateServings).length > 0 ? { ...rawDateServings } : undefined;
+      const cloneNestedMap = <T,>(raw?: Record<string, Record<string, T>>) => {
+        if (!raw) return undefined;
+        const entries = Object.entries(raw)
+          .filter(([, inner]) => inner && typeof inner === 'object' && Object.keys(inner).length > 0)
+          .map(([d, inner]) => [d, { ...inner }] as const);
+        return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+      };
+      const clonedDateSlotServings = cloneNestedMap(incomingWs?.dateSlotServings ?? baseWs?.dateSlotServings);
+      const clonedDateSlotAway = cloneNestedMap(incomingWs?.dateSlotAwayModes ?? baseWs?.dateSlotAwayModes);
+      const clonedDateSlotPace = cloneNestedMap(incomingWs?.dateSlotPaceModes ?? baseWs?.dateSlotPaceModes);
       return {
         preset: incomingWs?.preset ?? baseWs?.preset ?? DEFAULT_WORK_SCHEDULE.preset,
         weekdayTypes: {
@@ -690,6 +700,9 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
           : {}),
         ...(clonedDateAway ? { dateAwayModes: clonedDateAway } : {}),
         ...(clonedDateServings ? { dateServings: clonedDateServings } : {}),
+        ...(clonedDateSlotServings ? { dateSlotServings: clonedDateSlotServings } : {}),
+        ...(clonedDateSlotAway ? { dateSlotAwayModes: clonedDateSlotAway } : {}),
+        ...(clonedDateSlotPace ? { dateSlotPaceModes: clonedDateSlotPace } : {}),
       };
     })(),
     ...(incoming.preferences?.shoppingSchedule || base.preferences.shoppingSchedule
