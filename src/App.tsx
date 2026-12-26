@@ -5128,7 +5128,7 @@ export default function App() {
       },
       replanNotice: shouldAppend
         ? `${taggedIncoming.days.length} neue Entwurfstage ab ${startLabel} angehängt & im Kalender vorgemerkt (bestehender Plan bleibt unverändert).`
-        : `${draftPlan.days.length}-Tage-Entwurf (${draftPlan.estimatedTotalEur.toFixed(2).replace('.', ',')} € · ${draftPlan.shoppingTrips?.length ?? 1} Einkäufe · Standard ${effectiveDefaultServings} P.) erstellt & im Kalender vorgemerkt — Gerichte prüfen und bestätigen.`,
+        : `${draftPlan.days.length}-Tage-Entwurf (${draftPlan.estimatedTotalEur.toFixed(2).replace('.', ',')} € · ${draftPlan.shoppingTrips?.length ?? 1} ${(draftPlan.shoppingTrips?.length ?? 1) === 1 ? 'Einkauf' : 'Einkäufe'} · Standard ${effectiveDefaultServings} P.) erstellt & im Kalender vorgemerkt — Gerichte prüfen und bestätigen.`,
     }));
     if (serverMode) {
       const planDates = new Set(draftPlan.days.map((d) => d.dateIso));

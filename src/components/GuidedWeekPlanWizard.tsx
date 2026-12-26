@@ -102,6 +102,7 @@ interface GuidedWeekPlanWizardProps {
     }
   ) => void;
   onUpdateStorePlace?: (store: string, patch: Partial<StorePlaceMeta>) => void;
+  openEditorSignal?: { nonce: number; mode: 'replace' | 'append' } | null;
 }
 
 const WEEKDAY_BUTTONS: Array<{ key: string; label: string }> = [
@@ -136,10 +137,12 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   equipment,
   onGenerateAndApply,
   onUpdateStorePlace,
+  openEditorSignal,
 }) => {
   const [expanded, setExpanded] = useState(false);
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [genError, setGenError] = useState<string | null>(null);
+  const lastEditorSignalRef = useRef<number | null>(null);
 
   const hasExistingPlan = currentPlan.days.some((d) => Boolean(d.mealTitle) || (d.slots?.length ?? 0) > 0);
   const hasActivePlan = hasActiveConfirmedPlan(currentPlan);
@@ -343,6 +346,57 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
       setStartDateIso((prev) => (prev === nextStart ? prev : nextStart));
     }
   }, [todayIso, hasExistingPlan, hasActivePlan, applyMode, nextUnplannedIso, currentPlan?.days]);
+
+  useEffect(() => {
+    if (!openEditorSignal || openEditorSignal.nonce === lastEditorSignalRef.current) return;
+    lastEditorSignalRef.current = openEditorSignal.nonce;
+    // Hydrate wizard strictly from the active plan's saved requirements so the user sees and edits exact settings.
+    const safeToday = normalizeIsoDate(todayIso);
+    const planStart = normalizeIsoDate(currentPlan?.days?.[0]?.dateIso, safeToday);
+    setApplyMode(openEditorSignal.mode);
+    setStartDateIso(
+      openEditorSignal.mode === 'append' && hasActivePlan
+        ? nextUnplannedIso
+        : planStart >= safeToday
+          ? planStart
+          : safeToday
+    );
+    if (currentPlan.planDaysCount) setPlanDaysCount(currentPlan.planDaysCount);
+    if (currentPlan.planBudgetEur) setPlanBudgetEur(currentPlan.planBudgetEur);
+    if (currentPlan.defaultServings) {
+      setDefaultServings(Math.max(1, Math.min(12, Math.round(currentPlan.defaultServings))));
+    }
+    if (currentPlan.scenario) setScenario(currentPlan.scenario);
+    setStrictBudgetEnforcement(
+      Boolean(currentPlan.constraintReport?.strictBudgetEnforced ?? preferences.strictBudgetEnforcement)
+    );
+    setGoals((prev) => ({
+      ...prev,
+      tightBudgetMode: Boolean(currentPlan.tightBudgetMode ?? currentPlan.constraintReport?.strictBudgetEnforced),
+      focusBatchMode: Boolean(currentPlan.focusBatchMode),
+      strictCheapOffersOnly: currentPlan.strictCheapOffersOnly ?? prev.strictCheapOffersOnly,
+    }));
+    if (currentPlan.shoppingSchedule) {
+      setShoppingSchedule({
+        mode: currentPlan.shoppingSchedule.mode ?? 'auto_fresh',
+        preferredWeekdays: currentPlan.shoppingSchedule.preferredWeekdays ?? [],
+        customTripDates: currentPlan.shoppingSchedule.customTripDates,
+      });
+    }
+    if (currentPlan.slotConfigs && currentPlan.slotConfigs.length > 0) {
+      setMealSlots(currentPlan.slotConfigs.map((s) => ({ ...s })));
+    }
+    dirtyApplyModeRef.current = true;
+    dirtyStartDateRef.current = true;
+    dirtyBudgetRef.current = false;
+    dirtyDaysRef.current = false;
+    dirtyScenarioRef.current = false;
+    dirtyStrictBudgetRef.current = false;
+    dirtyServingsRef.current = false;
+    dirtyShoppingScheduleRef.current = false;
+    setStep(1);
+    setExpanded(true);
+  }, [openEditorSignal, currentPlan, hasActivePlan, nextUnplannedIso, preferences.strictBudgetEnforcement, todayIso]);
 
   useEffect(() => {
     const nextJson = JSON.stringify(preferences.mealSlots ?? []);
@@ -829,7 +883,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
       : 'Smart-Plan erzeugen';
 
   return (
-    <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/12 overflow-hidden">
+    <section id="guided-plan-wizard" className="scroll-mt-36 rounded-xl bg-[#1D1620] border border-[#F5EFF3]/12 overflow-hidden">
       <div className={compactMode ? 'px-3.5 py-2 flex flex-wrap items-center justify-between gap-2' : 'px-4 py-2.5 flex flex-wrap items-center justify-between gap-3'}>
         <div className="flex items-center gap-2.5 min-w-0">
           <span className={`${compactMode ? 'h-7 w-7' : 'h-8 w-8'} rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 flex items-center justify-center shrink-0`}>
@@ -842,6 +896,9 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                 {' · '}
                 {PLAN_SCENARIO_META.find((m) => m.key === scenario)?.shortLabel ?? 'Ausgewogen'} ·{' '}
                 {planDaysCount} Tage · {defaultServings} P. · {formatEur(planBudgetEur)} Budget
+                {strictBudgetEnforcement ? (
+                  <span className="text-[#E4B45C] font-medium"> (strikt)</span>
+                ) : null}
                 {hasActivePlan && applyMode === 'append' ? (
                   <span className="text-[#6EC494] font-medium"> · ab {nextUnplannedShort} anhängen</span>
                 ) : null}
@@ -853,7 +910,8 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                 </h2>
                 <p className="text-xs text-[#A896A3] truncate tabular-nums">
                   {PLAN_SCENARIO_META.find((m) => m.key === scenario)?.shortLabel ?? 'Ausgewogen'} ·{' '}
-                  {planDaysCount} Tage · {defaultServings} P. · {formatEur(planBudgetEur)} Budget · {enabledSlotCount} Essenszeiten
+                  {planDaysCount} Tage · {defaultServings} P. · {formatEur(planBudgetEur)} Budget
+                  {strictBudgetEnforcement ? ' (strikt)' : ''} · {enabledSlotCount} Essenszeiten
                   {urgentInventoryCount > 0 ? ` · ${urgentInventoryCount} dringende Vorräte` : ''}
                 </p>
               </>
@@ -1102,7 +1160,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                   <input
                     type="range"
                     min={10}
-                    max={180}
+                    max={Math.max(180, Math.ceil(planBudgetEur / 10) * 10)}
                     step={5}
                     value={planBudgetEur}
                     onChange={(e) => {
@@ -1131,11 +1189,25 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                       onChange={(e) => {
                         dirtyStrictBudgetRef.current = true;
                         setStrictBudgetEnforcement(e.target.checked);
+                        if (e.target.checked) {
+                          setGoals((prev) => ({
+                            ...prev,
+                            prioritizePantry: true,
+                            tightBudgetMode: true,
+                          }));
+                        }
                       }}
                       className="accent-[#C94B82]"
                     />
-                    <span>Budget strikt einhalten (max. {formatEur(planBudgetEur)})</span>
+                    <span className={strictBudgetEnforcement ? 'text-[#F5EFF3] font-medium' : ''}>
+                      Budget strikt einhalten (max. {formatEur(planBudgetEur)})
+                    </span>
                   </label>
+                  {strictBudgetEnforcement && (
+                    <p className="text-[11px] text-[#6EC494]/90 leading-snug">
+                      Aktiv: Bevorzugt Vorrat &amp; günstige Angebote und tauscht teure Gerichte automatisch gegen Spar-Alternativen, bis das Limit erreicht ist.
+                    </p>
+                  )}
                 </div>
 
                 <div className="rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 p-3 space-y-2.5">

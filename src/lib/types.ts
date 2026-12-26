@@ -716,6 +716,8 @@ export interface MealPlan {
   offerOverrides?: Record<string, MealPlanOfferOverride>;
   planDaysCount?: number;
   planBudgetEur?: number;
+  defaultServings?: number;
+  appliedStores?: string[];
   slotConfigs?: MealSlotConfig[];
   generatedAt?: string;
   usedOfferCount?: number;
