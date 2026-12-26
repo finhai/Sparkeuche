@@ -57,6 +57,24 @@ export function getRotatedVideoClass(rotation: QuarterTurn): string {
   return '';
 }
 
+/**
+ * Selects the closest static Tailwind aspect-ratio frame matching the live
+ * camera stream or captured photo so the viewfinder shows the full sensor
+ * without black letterbox bars or cropped edges on iOS and Android.
+ */
+export function getCameraFrameClass(width: number, height: number): string {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return 'w-full aspect-[4/3] max-h-[46svh]';
+  }
+  const ratio = width / height;
+  if (ratio >= 1.62) return 'w-full aspect-video max-h-[46svh]';
+  if (ratio >= 1.41) return 'w-full aspect-[3/2] max-h-[46svh]';
+  if (ratio >= 1.15) return 'w-full aspect-[4/3] max-h-[46svh]';
+  if (ratio >= 0.88) return 'h-[38svh] aspect-square max-w-full';
+  if (ratio >= 0.7) return 'h-[44svh] aspect-[3/4] max-w-full';
+  return 'h-[46svh] aspect-[9/16] max-w-full';
+}
+
 export const RECEIPT_MAX_SIDE = 1600;
 export const RECEIPT_MAX_PIXELS = 2_000_000;
 export const RECEIPT_MAX_WIDTH = 1280;

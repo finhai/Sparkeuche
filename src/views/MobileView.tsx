@@ -167,7 +167,7 @@ import {
   classifyPreviewScan,
   detectDocumentBounds,
   formatDetectedScanLabel,
-  getRotatedVideoClass,
+  getCameraFrameClass,
   normalizeAndRotateImageFile,
   prepareShotPairFromFile,
   RECEIPT_MAX_SIDE,
@@ -1976,6 +1976,12 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
         streamRef.current = stream;
         videoRef.current.srcObject = stream;
         await videoRef.current.play();
+        if (videoRef.current.videoWidth > 0 && videoRef.current.videoHeight > 0) {
+          setVideoDims({
+            w: videoRef.current.videoWidth,
+            h: videoRef.current.videoHeight,
+          });
+        }
         setCameraState('active');
         return;
       } catch (err) {
@@ -2597,7 +2603,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     });
 
     const files = queue.map((q) => q.file);
-    const rawFiles = queue.slice(0, 5).map((q) => q.rawFile);
+    const rawFiles = queue.slice(0, MAX_GUIDED_RECEIPT_SECTIONS).map((q) => q.rawFile);
     const first = queue[0];
     const unbakedRotation: QuarterTurn = queue.every((q) => q.bakedRotation) ? 0 : first.rotation;
     const effectiveStoreHint = storeHint.trim();
@@ -2622,7 +2628,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       setOcrProgressText('Bereite speicherschonende Übertragung vor …');
       const isReceiptUpload = targetType === 'receipt' || targetType === 'auto';
       const compactFiles = await prepareClientUploadImages(rawFiles, {
-        maxFiles: isReceiptUpload ? 5 : 1,
+        maxFiles: isReceiptUpload ? MAX_GUIDED_RECEIPT_SECTIONS : 1,
         maxSide: isReceiptUpload ? RECEIPT_MAX_SIDE : 960,
         quality: isReceiptUpload ? 0.86 : 0.78,
         enhanceReceipt: false,
@@ -2719,14 +2725,14 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       serverAttempted = true;
       setOcrProgressText('Bereite natürliches Bon-Foto vor …');
       const uprightFiles = await prepareClientUploadImages(rawFiles, {
-        maxFiles: 5,
+        maxFiles: MAX_GUIDED_RECEIPT_SECTIONS,
         maxSide: RECEIPT_MAX_SIDE,
         quality: 0.9,
         enhanceReceipt: false,
         receiptMode: true,
         rotation: unbakedRotation,
       });
-      setOcrProgressText('Lese Kassenbon per Server-OCR aus (ohne KI) …');
+      setOcrProgressText('Lese Bon aus …');
       const res = await onUploadScanFiles('receipt', uprightFiles, effectiveStoreHint, 0, false);
       setOcrProgressText('');
       setOptInVisionPayload(null);
@@ -3355,34 +3361,53 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               ))}
             </div>
 
-            {/* Clean, unobstructed camera viewfinder (no overlap lines or truncated overlays) */}
-            <div
-              className={`relative rounded-2xl overflow-hidden bg-black border border-[#F5EFF3]/12 w-full ${
-                queue.length > 0
-                  ? 'h-[33svh] min-h-[190px] max-h-[260px]'
-                  : !selectedShot && cameraState !== 'active'
-                    ? 'h-[260px]'
-                    : 'h-[45svh] min-h-[240px] max-h-[390px]'
-              }`}
-            >
-              {selectedShot ? (
-                <img
-                  src={selectedShot.previewUrl}
-                  alt="Ausgewählte Aufnahme zur Vorschau"
-                  referrerPolicy="no-referrer"
-                  className={`w-full h-full object-contain bg-black ${getRotatedVideoClass(selectedShot.rotation)}`}
-                />
-              ) : isRealPhoneDevice ? (
-                <video
-                  ref={videoRef}
-                  muted
-                  playsInline
-                  autoPlay
-                  className={`w-full h-full object-contain bg-black ${
-                    cameraState === 'active' ? 'opacity-100' : 'opacity-0'
-                  }`}
-                />
-              ) : null}
+            {/* Exact aspect-matched viewfinder: zero black bars, zero cropped receipt edges, stable dimensions */}
+            <div className="w-full flex justify-center">
+              <div
+                className={`relative rounded-2xl overflow-hidden bg-[#0A080C] border border-[#F5EFF3]/12 ${
+                  selectedShot
+                    ? getCameraFrameClass(selectedShot.width, selectedShot.height)
+                    : cameraState === 'active'
+                      ? getCameraFrameClass(videoDims?.w ?? 4, videoDims?.h ?? 3)
+                      : 'w-full h-[240px]'
+                }`}
+              >
+                {selectedShot ? (
+                  <img
+                    src={selectedShot.previewUrl}
+                    alt="Ausgewählte Aufnahme zur Vorschau"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-contain bg-[#0A080C]"
+                  />
+                ) : isRealPhoneDevice ? (
+                  <video
+                    ref={videoRef}
+                    muted
+                    playsInline
+                    autoPlay
+                    onLoadedMetadata={(e) => {
+                      const v = e.currentTarget;
+                      if (v.videoWidth > 0 && v.videoHeight > 0) {
+                        setVideoDims({ w: v.videoWidth, h: v.videoHeight });
+                      }
+                    }}
+                    onPlaying={(e) => {
+                      const v = e.currentTarget;
+                      if (v.videoWidth > 0 && v.videoHeight > 0) {
+                        setVideoDims({ w: v.videoWidth, h: v.videoHeight });
+                      }
+                    }}
+                    onResize={(e) => {
+                      const v = e.currentTarget;
+                      if (v.videoWidth > 0 && v.videoHeight > 0) {
+                        setVideoDims({ w: v.videoWidth, h: v.videoHeight });
+                      }
+                    }}
+                    className={`w-full h-full object-contain bg-[#0A080C] ${
+                      cameraState === 'active' ? 'opacity-100' : 'opacity-0'
+                    }`}
+                  />
+                ) : null}
 
               {/* Minimal floating controls when previewing a captured shot */}
               {selectedShot && (
@@ -3410,14 +3435,14 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                 </div>
               )}
 
-              {/* Subtle unobstructed framing corners + single stop toggle when camera is live */}
+              {/* Subtle framing corners hugging the actual video frame + single stop toggle */}
               {!selectedShot && isRealPhoneDevice && cameraState === 'active' && (
                 <>
-                  <div className="pointer-events-none absolute inset-4">
-                    <span className="absolute top-0 left-0 w-5 h-5 border-t-2 border-l-2 border-[#F5EFF3]/35 rounded-tl-sm" />
-                    <span className="absolute top-0 right-0 w-5 h-5 border-t-2 border-r-2 border-[#F5EFF3]/35 rounded-tr-sm" />
-                    <span className="absolute bottom-0 left-0 w-5 h-5 border-b-2 border-l-2 border-[#F5EFF3]/35 rounded-bl-sm" />
-                    <span className="absolute bottom-0 right-0 w-5 h-5 border-b-2 border-r-2 border-[#F5EFF3]/35 rounded-br-sm" />
+                  <div className="pointer-events-none absolute inset-2.5">
+                    <span className="absolute top-0 left-0 w-5 h-5 border-t-2 border-l-2 border-[#F5EFF3]/45 rounded-tl-sm" />
+                    <span className="absolute top-0 right-0 w-5 h-5 border-t-2 border-r-2 border-[#F5EFF3]/45 rounded-tr-sm" />
+                    <span className="absolute bottom-0 left-0 w-5 h-5 border-b-2 border-l-2 border-[#F5EFF3]/45 rounded-bl-sm" />
+                    <span className="absolute bottom-0 right-0 w-5 h-5 border-b-2 border-r-2 border-[#F5EFF3]/45 rounded-br-sm" />
                   </div>
                   <button
                     type="button"
@@ -3482,6 +3507,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               )}
 
               {flashActive && <div className="pointer-events-none absolute inset-0 bg-white/60" />}
+              </div>
             </div>
 
             {isRealPhoneDevice && (
@@ -3557,20 +3583,34 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               </div>
             )}
 
-            {/* Compact Queue & Primary Read Action */}
+            {/* Full-width thumbnail strip separated from the action button so thumbnails are never crushed */}
             {queue.length > 0 && (
-              <div className="space-y-2">
-                <div className="flex items-center gap-2.5">
-                  <div className="flex items-center gap-2 overflow-x-auto py-0.5 min-w-0 flex-1">
+              <div className="space-y-2.5">
+                <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-medium text-[#CFC1CB] tabular-nums">
+                      {queue.length} / {MAX_GUIDED_RECEIPT_SECTIONS} Foto{queue.length === 1 ? '' : 's'} · Tippen zum Ansehen
+                    </span>
+                    {queue.length > 1 && !uploading && (
+                      <button
+                        type="button"
+                        onClick={clearQueue}
+                        className="text-[#A896A3] hover:text-[#F5B5B5] font-medium cursor-pointer"
+                      >
+                        Alle löschen
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2.5 overflow-x-auto pb-0.5">
                     {queue.map((shot, idx) => {
                       const active = selectedShotId === shot.id;
                       return (
-                        <div key={shot.id} className="relative shrink-0">
+                        <div key={shot.id} className="relative shrink-0 pt-1 pr-1">
                           <button
                             type="button"
                             onClick={() => setSelectedShotId(active ? null : shot.id)}
                             aria-label={`Foto ${idx + 1} ansehen`}
-                            className={`block w-11 h-14 rounded-lg overflow-hidden bg-black border-2 transition-colors cursor-pointer ${
+                            className={`relative block w-14 h-[72px] rounded-lg overflow-hidden bg-[#0A080C] border-2 transition-colors cursor-pointer ${
                               active ? 'border-[#C94B82]' : 'border-[#F5EFF3]/15'
                             }`}
                           >
@@ -3578,46 +3618,52 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               src={shot.previewUrl}
                               alt={`Foto ${idx + 1}`}
                               referrerPolicy="no-referrer"
-                              className={`w-full h-full object-cover ${getRotatedVideoClass(shot.rotation)}`}
+                              className="w-full h-full object-cover"
                             />
-                            <span className="absolute left-0.5 bottom-0.5 px-1 rounded bg-black/75 text-[9px] font-semibold text-[#F5EFF3] tabular-nums">
+                            <span className="absolute left-1 bottom-1 px-1 rounded bg-black/80 text-[10px] font-semibold text-[#F5EFF3] tabular-nums">
                               {idx + 1}
                             </span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => removeShot(shot.id)}
-                            aria-label={`Foto ${idx + 1} entfernen`}
-                            className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#161119] border border-[#F5EFF3]/30 inline-flex items-center justify-center text-[#F5EFF3] cursor-pointer"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
+                          {!uploading && (
+                            <button
+                              type="button"
+                              onClick={() => removeShot(shot.id)}
+                              aria-label={`Foto ${idx + 1} entfernen`}
+                              className="absolute top-0 right-0 w-6 h-6 rounded-full bg-[#161119] border border-[#F5EFF3]/35 inline-flex items-center justify-center text-[#F5EFF3] cursor-pointer"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
                         </div>
                       );
                     })}
                   </div>
-
-                  <button
-                    type="button"
-                    disabled={uploading}
-                    onClick={() => void handleSendQueue()}
-                    className="min-h-[48px] px-4 rounded-xl bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-60 text-sm font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
-                  >
-                    {uploading ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>{ocrProgressText || 'Lese …'}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Send className="w-4 h-4" />
-                        <span className="tabular-nums">
-                          {scanMode === 'receipt' ? `Auslesen (${queue.length})` : `Prüfen (${queue.length})`}
-                        </span>
-                      </>
-                    )}
-                  </button>
                 </div>
+
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={() => void handleSendQueue()}
+                  className="w-full min-h-[48px] px-4 rounded-xl bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-65 text-sm font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  {uploading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                      <span className="tabular-nums truncate">
+                        {ocrProgressText || `Lese ${queue.length} Foto${queue.length === 1 ? '' : 's'} aus …`}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Send className="w-4 h-4 shrink-0" />
+                      <span className="tabular-nums">
+                        {scanMode === 'receipt'
+                          ? `Kassenbon auslesen (${queue.length})`
+                          : `Erkennen & prüfen (${queue.length})`}
+                      </span>
+                    </>
+                  )}
+                </button>
 
                 {/* Single calm completeness check row (no duplicate yellow boxes) */}
                 {scanMode === 'receipt' && (() => {
@@ -3689,7 +3735,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               </div>
             )}
 
-            {feedback && (
+            {feedback && !uploading && (
               <p
                 role={feedback.tone === 'err' ? 'alert' : 'status'}
                 className={`text-xs text-center px-3 py-2 rounded-lg bg-[#1D1620] border ${
