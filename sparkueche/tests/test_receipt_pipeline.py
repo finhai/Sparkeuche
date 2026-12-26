@@ -366,3 +366,66 @@ def test_go_asia_receipt_keeps_all_sku_and_cjk_items_across_three_sections() -> 
     assert merged.parsed_items_total_eur == 48.84
     assert merged.checksum_status == "matched"
 
+
+def test_go_asia_real_rapidocr_glitches_dedup_seam_and_reject_noise() -> None:
+    """Reproduziert exakt die realen RapidOCR-Glitches aus den Handy-Screenshots (106,48 € -> 48,84 €)."""
+    sec1 = parse_receipt_text_deterministic(
+        """
+        go asia Supermarkt
+        Datum: 12.12.2026 Zeit: 14:15:01
+        39575 5Nasi Reis CHEF KOK 1 kg 2.59 A
+        58673 TK Takoyaki 480 g NIKORI Niko 6.99 A
+        58673 3TK Takoyaki 480 g NIKO 6.99 A
+        21244 Instant Nudeln Huhn NISSIN 100 0.84 A
+        79885 TK Onigiri Reisbalichen New Orl 1.99 A
+        75464 TK Mochi Eis m Vanilla 6x26g 4.99 A
+        21244 Instant Nudein Huhn NISSIN 100 0.84 A
+        58531 Joghurt Eis mit Fruchtgeschmac 2.69 B
+        77289 Kyoto Ramen Miso& Tonkotsu 1 3.59 A
+        """,
+        engine="rapidocr:natural",
+    )
+    sec2 = parse_receipt_text_deterministic(
+        """
+        Ins n H 00 g 0.84 A
+        Joghurt Eis mit Fruchtgeschmac 2.69 B
+        Kyoto Ramen Miso& Tonkotsu 1 3.59 A
+        60010 Dashi Kombu 113.4 g WELPAC 6.99 B
+        61973 Tempurateig Mix OBENTO 500 g 3.99 A
+        21253 Instant-Nudeln Fünf-Gewürze-Ri 1.68 A
+        ndfleisch NISSIN 100g 出前一丁包装
+        2 X 0,84 EUR
+        """,
+        engine="rapidocr:natural",
+    )
+    sec3 = parse_receipt_text_deterministic(
+        """
+        20471 Instant-Nudeln pikant NISSIN 10 1.68 A
+        Og出前一丁包装面香辣麻油味
+        2 X 0,84 EUR
+        59156 Schwammkuchen handgemacht 2.99 A
+        Betrag TUR 48.84
+        SUMME EUR 48,84
+        """,
+        engine="rapidocr:natural",
+    )
+
+    merged = merge_receipt_sections([sec1, sec2, sec3])
+    names = [it["name"] for it in merged.items]
+    assert len(merged.items) == 14, f"Expected 14 items, got {len(merged.items)}: {names}"
+    assert not any("39575" in n or "58673" in n or n.startswith(("5Nasi", "3TK")) for n in names)
+    assert not any("Ins n H" in n for n in names)
+    assert not any("Og" in n and "出前" in n for n in names)
+    assert not any("Betrag" in n for n in names)
+    assert sum(1 for n in names if "Takoyaki" in n) == 2
+    assert all(it["category"] == "Tiefkühl" for it in merged.items if "Takoyaki" in it["name"])
+    assert sum(1 for n in names if "Joghurt Eis" in n) == 1
+    assert sum(1 for n in names if "Kyoto Ramen" in n) == 1
+    pikant = next(it for it in merged.items if "pikant" in it["name"])
+    assert pikant["quantity"] == 2.0
+    assert pikant["amount"] == "2 Stk."
+    assert merged.printed_total_eur == 48.84
+    assert merged.parsed_items_total_eur == 48.84
+    assert merged.checksum_status == "matched"
+
+

@@ -156,7 +156,7 @@ _SUBTOTAL_IGNORE_RE = re.compile(
     re.IGNORECASE,
 )
 _FOOTER_STOP_RE = re.compile(
-    r"(?:\b(?:zu\s+zahlen|summe|gesamtbetrag|gesamt\s*eur|endbetrag|bar\s+eur|bargeld|gegeben|geg\.?\s*(?:bar|ec|karte|mastercard|visa|debit)|"
+    r"(?:\b(?:zu\s+zahlen|summe|gesamtbetrag|gesamt\s*eur|endbetrag|betrag\s+(?:eur|tur|eup|fvr)|bar\s+eur|bargeld|gegeben|geg\.?\s*(?:bar|ec|karte|mastercard|visa|debit)|"
     r"rückgeld|rueckgeld|wechselgeld|ec[-\s]*cash|ec[-\s]*beleg|girocard|mastercard|maestro|visa\b|debit\s+card|kontaktlos|contactless|"
     r"zahlungsbeleg|kundenbeleg|kassenzettel[-\s]*nr|tse[-\s]*(?:signatur|transaktion|nr|start|ende|zeit|seriennr)|"
     r"seriennummer|prüfwert|pruefwert|signaturzähler|signaturzaehler|mwst|ust[-\s]*id|uid[-\s]*nr|steuernr|"
@@ -170,7 +170,7 @@ _PAYMENT_SLIP_ONLY_RE = re.compile(
 )
 _TAX_OR_NOISE_RE = re.compile(
     r"(?:\b(?:7|19)(?:[.,]0)?\s*%\s*(?:mw\s*st|ust|steuer)?\b|\b(?:mwst|ust|steuer\s*satz|brutto|netto|bra\b|eur\b|rückgeld|rueckgeld|wechselgeld|"
-    r"gesamt\s*betrag|gesamt|summe|zwischensumme|endbetrag|zu\s+zahlen|rechnungssumme|kartenbetrag|barzahlung|total|"
+    r"gesamt\s*betrag|gesamt|summe|zwischensumme|endbetrag|zu\s+zahlen|rechnungssumme|kartenbetrag|betrag|barzahlung|total|"
     r"gegeben|geg\.|bar\s+eur|kartenzahlung|girocard|mastercard|visa|maestro|debit|payback|punkte|iban|bic|"
     r"kasse\s*\d+|kassierer|bediener|bon[-\s]*nr|beleg[-\s]*nr|filiale|tel\.|telefon|öffnungszeiten|"
     r"strasse|straße|str\.\s*\d|www\.|http://|https://|@|ust[-\s]*id|uid[-\s]*nr|tse[-\s]|"
@@ -181,7 +181,12 @@ _TAX_OR_NOISE_RE = re.compile(
 _POSTAL_CITY_LINE_RE = re.compile(
     r"(?:,\s*(?:[A-Z]{1,2}[-\s])?\d{5}\s+[A-Za-zÄÖÜäöüß\-]{3,}|^\s*(?:[A-Z]{1,2}[-\s])?\d{5}\s+[A-Za-zÄÖÜäöüß\-]{3,}\s*$)",
 )
-_LEADING_SKU_RE = re.compile(r"^\d{4,6}\s+(?=[A-Za-zÄÖÜäöüß])")
+# Entfernt führende 4–6-stellige Artikelnummern inkl. gelegentlich verdoppelter OCR-Ziffer
+# vor dem Namen (z. B. "39575 5Nasi Reis" -> "Nasi Reis", "58673 3TK Takoyaki" -> "TK Takoyaki"),
+# lässt aber echte Mengenangaben wie "39575 1kg Reis" -> "1kg Reis" unangetastet.
+_LEADING_SKU_RE = re.compile(
+    r"^\d{4,6}\s+(?:\d(?=[A-ZÄÖÜ][a-zäöüß]|[A-Z]{2}\b))?(?=[A-Za-zÄÖÜäöüß])"
+)
 _CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+")
 _PFAND_RE = re.compile(r"\b(?:einweg\s*pfand|mehrweg\s*pfand|pfand(?:betrag|artikel|glas|flasche|dose|kasten)?|leergut|dpg[-\s]*pfand)\b", re.IGNORECASE)
 _DISCOUNT_RE = re.compile(r"\b(?:rabatt|nachlass|coupon|preisvorteil|aktionsrabatt|app[-\s]*rabatt|treue[-\s]*rabatt|gutschein|abzug|sofortrabatt|mengenrabatt|ersparnis|lidl\s*plus\s*rabatt)\b", re.IGNORECASE)
@@ -324,9 +329,10 @@ def _clean_item_name(raw: str) -> str:
 def _looks_like_valid_item_name(name: str) -> bool:
     if len(name) < 2:
         return False
+    has_cjk = bool(_CJK_RE.search(name))
     latin_only_text = _CJK_RE.sub("", name)
     letters = re.findall(r"[A-Za-zÄÖÜäöüß]", latin_only_text)
-    if len(letters) < 2:
+    if len(letters) < (3 if has_cjk else 2):
         return False
     compact = re.sub(r"\s+", "", latin_only_text)
     if compact and (len(letters) / len(compact)) < 0.45:
@@ -339,7 +345,7 @@ def _looks_like_valid_item_name(name: str) -> bool:
     toks = [t for t in name.split() if t]
     if len(toks) >= 2 and all(len(re.sub(r"[^A-Za-zÄÖÜäöüß0-9]", "", t)) <= 1 for t in toks):
         return False
-    if re.fullmatch(r"(?:eur|summe|gesamt|total|bar|mwst|ust|steuer|netto|brutto|pfand|rabatt|posten|anzahl|nr|artikel)", name.strip(), re.IGNORECASE):
+    if re.fullmatch(r"(?:eur|tur|summe|gesamt|total|bar|mwst|ust|steuer|netto|brutto|pfand|rabatt|posten|anzahl|nr|artikel|betrag)", name.strip(), re.IGNORECASE):
         return False
     return True
 
@@ -414,11 +420,17 @@ def _extract_store_name(lines: list[str], *, hint_store: str = "", items: list[d
 def _infer_amount_label(name: str, quantity: float, unit_hint: str = "") -> str:
     m = _WEIGHT_INLINE_RE.search(name)
     if m:
-        val = m.group("val").replace(".", ",")
-        unit = m.group("unit").lower().rstrip(".")
-        if unit == "stk":
-            return f"{val} Stk."
-        return f"{val} {unit}"
+        raw_val = m.group("val")
+        try:
+            num_val = float(raw_val.replace(",", "."))
+        except ValueError:
+            num_val = 0.0
+        if num_val > 0:
+            val = raw_val.replace(".", ",")
+            unit = m.group("unit").lower().rstrip(".")
+            if unit == "stk":
+                return f"{val} Stk."
+            return f"{val} {unit}"
     u = unit_hint.lower().rstrip(".")
     if u in ("kg", "g", "ml", "l"):
         q_str = f"{quantity:g}".replace(".", ",")
@@ -605,8 +617,12 @@ def parse_receipt_text_deterministic(
                     and parsed_items[-1].quantity == 1.0
                     and (
                         pending_name[:1].islower()
-                        or pending_name.startswith(("-", "0g", "1g", "2g", "5g"))
-                        or bool(re.match(r"^\d{0,2}\s*(?:g|kg|ml|l)\b", pending_name, re.IGNORECASE))
+                        or pending_name.startswith(("-", "0g", "1g", "2g", "5g", "Og"))
+                        or bool(re.match(r"^[0OoIl]?\d{0,2}\s*(?:g|kg|ml|l)\b", pending_name))
+                        or (
+                            bool(_CJK_RE.search(pending_name))
+                            and len(re.findall(r"[A-Za-zÄÖÜäöüß]", _CJK_RE.sub("", pending_name))) < 4
+                        )
                     )
                 )
                 if prev_matches_total:
@@ -687,6 +703,15 @@ def parse_receipt_text_deterministic(
             pending_name = cleaned_candidate
         else:
             pending_name = None
+
+    # Sicherheitsnetz: falls eine fehl-erkannte Summenzeile (z. B. "Betrag TUR 48,84") als
+    # letzter Artikel durchgerutscht ist, wieder entfernen.
+    if printed_total > 0 and len(parsed_items) >= 2:
+        raw_items_sum = round(sum(p.price_eur for p in parsed_items), 2)
+        last = parsed_items[-1]
+        without_last = round(raw_items_sum - last.price_eur + pfand_total + bag_total + discount_total, 2)
+        if abs(last.price_eur - printed_total) <= 0.01 and abs(without_last - printed_total) <= 0.15:
+            parsed_items.pop()
 
     items_dicts = [
         {
@@ -1241,8 +1266,98 @@ def _items_fuzzy_match(a: dict[str, Any], b: dict[str, Any]) -> bool:
     return difflib.SequenceMatcher(None, na, nb).ratio() >= 0.84
 
 
+def _is_better_item_name(candidate: str, current: str) -> bool:
+    """Bevorzugt längere, sauberere Artikelnamen ohne führende OCR-Ziffernfragmente."""
+    cand_bad = int(bool(re.match(r"^\d{3,}\b", candidate.strip())))
+    curr_bad = int(bool(re.match(r"^\d{3,}\b", current.strip())))
+    if cand_bad != curr_bad:
+        return cand_bad < curr_bad
+    return len(candidate) > len(current)
+
+
+def _find_seam_overlap(
+    merged_items: list[dict[str, Any]],
+    sec_items: list[dict[str, Any]],
+) -> tuple[int, list[tuple[int, int]]]:
+    """Ermittelt, wie viele führende Zeilen von ``sec_items`` eine Überlappung mit dem Ende von ``merged_items`` sind.
+
+    1) Exakter/Fuzzy-Präfix-Abgleich (höchste Priorität).
+    2) Anker-Abgleich: erlaubt 1–3 zerschnittene/fehlerhaft gelesene Randzeilen oben im Folgefoto
+       (z. B. „Ins n H 00 g 0,84“ vor zwei exakt passenden Folgezeilen „Joghurt Eis“ + „Kyoto Ramen“).
+    """
+    n_m = len(merged_items)
+    n_s = len(sec_items)
+    if n_m == 0 or n_s == 0:
+        return 0, []
+
+    max_k = min(10, n_m, n_s)
+    for k in range(max_k, 0, -1):
+        tail_start = n_m - k
+        if all(_items_fuzzy_match(merged_items[tail_start + j], sec_items[j]) for j in range(k)):
+            return k, [(tail_start + j, j) for j in range(k)]
+
+    # Anker-Abgleich mit max. 3 Randzeilen Toleranz am Anfang des neuen Fotos
+    best: tuple[tuple[int, int, int], int, list[tuple[int, int]]] | None = None
+    min_m = max(0, n_m - 10)
+    max_s_start = min(3, n_s - 1)
+    for s_start in range(1, max_s_start + 1):
+        for m_start in range(min_m, n_m):
+            run_len = 0
+            while (
+                m_start + run_len < n_m
+                and s_start + run_len < n_s
+                and _items_fuzzy_match(merged_items[m_start + run_len], sec_items[s_start + run_len])
+            ):
+                run_len += 1
+            if run_len == 0:
+                continue
+            trailing_gap = n_m - (m_start + run_len)
+            if trailing_gap > 1:
+                continue
+            # Bei nur 1 Ankerzeile sehr streng bleiben: langer Name + passender Preis in der Randzeile davor
+            if run_len == 1:
+                if s_start != 1 or m_start == 0:
+                    continue
+                if len(_norm_item_name(merged_items[m_start])) < 12:
+                    continue
+                prev_price = round(float(merged_items[m_start - 1].get("price_eur") or 0.0), 2)
+                lead_price = round(float(sec_items[0].get("price_eur") or 0.0), 2)
+                if abs(prev_price - lead_price) > 0.005:
+                    continue
+            else:
+                # Bei >= 2 aufeinanderfolgenden Treffern prüfen, ob die Randzeile(n) davor preisgleich
+                # oder deutlich verstümmelt sind (Edge-Crop-Fragment).
+                prefix_ok = True
+                for off in range(1, s_start + 1):
+                    s_idx = s_start - off
+                    m_idx = m_start - off
+                    lead_item = sec_items[s_idx]
+                    lead_price = round(float(lead_item.get("price_eur") or 0.0), 2)
+                    lead_name = _norm_item_name(lead_item)
+                    if m_idx >= 0:
+                        m_price = round(float(merged_items[m_idx].get("price_eur") or 0.0), 2)
+                        if abs(lead_price - m_price) <= 0.005:
+                            continue
+                    if len(lead_name) <= 8:
+                        continue
+                    prefix_ok = False
+                    break
+                if not prefix_ok:
+                    continue
+
+            drop_count = s_start + run_len
+            pairs = [(m_start + j, s_start + j) for j in range(run_len)]
+            score = (run_len, -trailing_gap, -s_start)
+            if best is None or score > best[0]:
+                best = (score, drop_count, pairs)
+
+    if best is not None:
+        return best[1], best[2]
+    return 0, []
+
+
 def merge_receipt_sections(sections: list[ReceiptPipelineOutput]) -> ReceiptPipelineOutput:
-    """Führt überlappende Fotos/Kacheln eines langen Bons zusammen und entfernt echte Grenz-Überlappungen (auch fuzzy)."""
+    """Führt überlappende Fotos/Kacheln eines langen Bons zusammen und entfernt echte Grenz-Überlappungen (auch fuzzy & mit Anker)."""
     if not sections:
         return ReceiptPipelineOutput(ocr_engine="none")
     if len(sections) == 1:
@@ -1273,23 +1388,24 @@ def merge_receipt_sections(sections: list[ReceiptPipelineOutput]) -> ReceiptPipe
         if sec.ocr_engine and sec.ocr_engine not in engines:
             engines.append(sec.ocr_engine)
 
-        # Überlappungs-Abgleich: Ende der bisherigen Liste gegen Anfang dieses Abschnitts prüfen
         sec_items = list(sec.items or [])
-        overlap_len = 0
-        max_k = min(8, len(merged_items), len(sec_items))
-        for k in range(max_k, 0, -1):
-            tail = merged_items[-k:]
-            head = sec_items[:k]
-            if all(_items_fuzzy_match(a, b) for a, b in zip(tail, head, strict=True)):
-                overlap_len = k
-                # Falls der zweite Scan einen vollständigeren Namen gelesen hat, übernehmen
-                for j in range(k):
-                    prev_name = str(merged_items[-k + j].get("name") or "")
-                    next_name = str(head[j].get("name") or "")
-                    if len(next_name) > len(prev_name):
-                        merged_items[-k + j]["name"] = next_name
-                break
+        overlap_len, pairs = _find_seam_overlap(merged_items, sec_items)
+        for m_idx, s_idx in pairs:
+            prev_name = str(merged_items[m_idx].get("name") or "")
+            next_name = str(sec_items[s_idx].get("name") or "")
+            if _is_better_item_name(next_name, prev_name):
+                merged_items[m_idx]["name"] = next_name
+                merged_items[m_idx]["amount"] = sec_items[s_idx].get("amount", merged_items[m_idx].get("amount"))
+                merged_items[m_idx]["category"] = sec_items[s_idx].get("category", merged_items[m_idx].get("category"))
         merged_items.extend(sec_items[overlap_len:])
+
+    # Sicherheitsnetz auch nach dem Zusammenführen: keine doppelte Gesamtsumme als letzter Artikel
+    if printed_total > 0 and len(merged_items) >= 2:
+        raw_sum = round(sum(float(i["price_eur"]) for i in merged_items), 2)
+        last_price = round(float(merged_items[-1]["price_eur"]), 2)
+        without_last = round(raw_sum - last_price + pfand_total + bag_total + discount_total, 2)
+        if abs(last_price - printed_total) <= 0.01 and abs(without_last - printed_total) <= 0.15:
+            merged_items.pop()
 
     cooking = round(sum(float(i["price_eur"]) for i in merged_items if str(i.get("budget_category", "")).startswith("🍳")), 2)
     snacks = round(sum(float(i["price_eur"]) for i in merged_items if str(i.get("budget_category", "")).startswith("🍿")), 2)
