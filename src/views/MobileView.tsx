@@ -204,12 +204,10 @@ import {
 } from '../lib/receiptOcrClient';
 import {
   MAX_GUIDED_RECEIPT_SECTIONS,
-  analyzeReceiptCompleteness,
   assessReceiptBatch,
   assessReceiptLength,
   getNextReceiptSectionGuidance,
   getReceiptSectionLabel,
-  type ReceiptCompletenessReport,
 } from '../lib/receiptCaptureGuide';
 import {
   buildStagedProductScanEntry,
@@ -1150,14 +1148,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
 
   const [queue, setQueue] = useState<QueuedShot[]>([]);
   const [multiSectionMode, setMultiSectionMode] = useState(false);
-  const [completenessReport, setCompletenessReport] = useState<ReceiptCompletenessReport | null>(null);
-  const [checkingCompleteness, setCheckingCompleteness] = useState(false);
   const [selectedShotId, setSelectedShotId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'info' | 'err'; text: string } | null>(null);
-  useEffect(() => {
-    setCompletenessReport(null);
-  }, [queue.length]);
   const [previewIdx, setPreviewIdx] = useState(0);
   const [barcodeOpen, setBarcodeOpen] = useState(false);
   const [applianceOpen, setApplianceOpen] = useState(false);
@@ -2397,35 +2390,6 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     }
   }
 
-  async function handleCheckReceiptCompleteness() {
-    const current = queueRef.current;
-    if (current.length === 0 || checkingCompleteness) return;
-    setCheckingCompleteness(true);
-    setFeedback(null);
-    try {
-      const files = current.map((s) => s.rawFile || s.file);
-      const result = await recognizeReceiptSmart(files, {
-        hintStore: storeHint.trim(),
-        autoRotate,
-      });
-      const report = analyzeReceiptCompleteness({
-        shots: current.map((s) => ({ width: s.width, height: s.height })),
-        ocrTexts: result.rawText ? [result.rawText] : [],
-      });
-      setCompletenessReport(report);
-      if (report.needsMorePhotos) {
-        setMultiSectionMode(true);
-      }
-    } catch (err) {
-      setFeedback({
-        tone: 'err',
-        text: err instanceof Error ? err.message : 'Vollständigkeitsprüfung fehlgeschlagen.',
-      });
-    } finally {
-      setCheckingCompleteness(false);
-    }
-  }
-
   async function toggleShotContrast(shotId: string) {
     const target = queue.find((q) => q.id === shotId);
     if (!target) return;
@@ -2687,6 +2651,23 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
             todayIso,
             smartOut.previewDataUrl ?? first.previewUrl
           );
+          const localDataUrls = (
+            await Promise.all(
+              rawFiles.map(
+                (blob) =>
+                  new Promise<string>((resolve) => {
+                    const reader = new FileReader();
+                    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+                    reader.onerror = () => resolve('');
+                    reader.readAsDataURL(blob);
+                  })
+              )
+            )
+          ).filter(Boolean);
+          if (localDataUrls.length > 0) {
+            staged.previewDataUrl = localDataUrls[0];
+            staged.previewDataUrls = localDataUrls;
+          }
           if (count > 1) {
             staged.sourceLabel = `${staged.sourceLabel} (${count} Teile)`;
           }
@@ -2746,21 +2727,32 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       setOcrProgressText('');
       setOptInVisionPayload(null);
 
-      let persistentPreviewUrl = '';
-      const previewBlob = uprightFiles[0] || first.rawFile;
-      if (previewBlob) {
-        persistentPreviewUrl = await new Promise<string>((resolve) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
-          reader.onerror = () => resolve('');
-          reader.readAsDataURL(previewBlob);
-        });
-      }
+      const previewBlobs = uprightFiles.length > 0 ? uprightFiles : rawFiles;
+      const previewDataUrls = (
+        await Promise.all(
+          previewBlobs.map(
+            (blob) =>
+              new Promise<string>((resolve) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+                reader.onerror = () => resolve('');
+                reader.readAsDataURL(blob);
+              })
+          )
+        )
+      ).filter(Boolean);
+      const persistentPreviewUrl = previewDataUrls[0] || '';
 
       const entryWithPreview: StagedScanEntry | null = res.entry
         ? {
             ...res.entry,
             previewDataUrl: res.entry.previewDataUrl || persistentPreviewUrl || undefined,
+            previewDataUrls:
+              res.entry.previewDataUrls && res.entry.previewDataUrls.length > 0
+                ? res.entry.previewDataUrls
+                : previewDataUrls.length > 0
+                  ? previewDataUrls
+                  : undefined,
           }
         : null;
       clearQueue();
@@ -3676,73 +3668,6 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   )}
                 </button>
 
-                {/* Single calm completeness check row (no duplicate yellow boxes) */}
-                {scanMode === 'receipt' && (() => {
-                  const activeReport =
-                    completenessReport ??
-                    analyzeReceiptCompleteness({
-                      shots: queue.map((q) => ({ width: q.width, height: q.height })),
-                    });
-                  const isOk = activeReport.status === 'complete';
-                  const needsMore = activeReport.needsMorePhotos;
-                  return (
-                    <div
-                      role="status"
-                      className={`rounded-xl border px-3 py-2 text-xs ${
-                        isOk
-                          ? 'border-[#6EC494]/40 bg-[#6EC494]/10 text-[#C8F0D8]'
-                          : needsMore
-                            ? 'border-[#E4B45C]/40 bg-[#E4B45C]/10 text-[#F4D89B]'
-                            : 'border-[#F5EFF3]/10 bg-[#1D1620] text-[#CFC1CB]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="min-w-0 flex-1 space-y-0.5">
-                          <p className="font-medium text-[#F5EFF3] leading-snug">
-                            {completenessReport ? activeReport.headline : `${queue.length} Foto${queue.length === 1 ? '' : 's'} bereit`}
-                          </p>
-                          <p className="text-[11px] leading-snug opacity-85">
-                            {completenessReport
-                              ? activeReport.detail
-                              : 'Auf Wunsch vor dem Auslesen auf Markt, Datum, Artikel & SUMME prüfen.'}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          disabled={checkingCompleteness || uploading}
-                          onClick={() => void handleCheckReceiptCompleteness()}
-                          className="min-h-[38px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/18 hover:border-[#C94B82]/60 text-[11px] font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 shrink-0 disabled:opacity-60 cursor-pointer"
-                        >
-                          {checkingCompleteness ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <Receipt className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                          )}
-                          <span>{checkingCompleteness ? 'Prüfe …' : completenessReport ? 'Neu prüfen' : 'Prüfen'}</span>
-                        </button>
-                      </div>
-                      {completenessReport && (
-                        <div className="pt-1.5 mt-1.5 border-t border-[#F5EFF3]/10 flex flex-wrap gap-x-3 gap-y-1 text-[11px] tabular-nums">
-                          <span className={activeReport.metadata.hasStore ? 'text-[#6EC494]' : 'text-[#F5B5B5]'}>
-                            {activeReport.metadata.hasStore ? '✓' : '✗'} Markt
-                          </span>
-                          <span className={activeReport.metadata.hasDate ? 'text-[#6EC494]' : 'text-[#F5B5B5]'}>
-                            {activeReport.metadata.hasDate ? '✓' : '✗'} Datum
-                          </span>
-                          <span className={activeReport.metadata.hasTime ? 'text-[#6EC494]' : 'text-[#A896A3]'}>
-                            {activeReport.metadata.hasTime ? '✓' : '○'} Uhrzeit
-                          </span>
-                          <span className={activeReport.metadata.hasItems ? 'text-[#6EC494]' : 'text-[#F5B5B5]'}>
-                            {activeReport.metadata.hasItems ? '✓' : '✗'} Artikel ({activeReport.metadata.detectedItemLines})
-                          </span>
-                          <span className={activeReport.metadata.hasTotal ? 'text-[#6EC494]' : 'text-[#F5B5B5]'}>
-                            {activeReport.metadata.hasTotal ? '✓' : '✗'} SUMME
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
               </div>
             )}
 

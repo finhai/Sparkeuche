@@ -277,6 +277,7 @@ export interface StagedScanEntry {
   otherFoodTotalEur: number;
   excludedNote: string;
   previewDataUrl?: string;
+  previewDataUrls?: string[];
   rawOcrText?: string;
   receiptDate?: string;
   printedTotalEur?: number;

@@ -173,11 +173,16 @@ _TAX_OR_NOISE_RE = re.compile(
     r"gesamt\s*betrag|gesamt|summe|zwischensumme|endbetrag|zu\s+zahlen|rechnungssumme|kartenbetrag|barzahlung|total|"
     r"gegeben|geg\.|bar\s+eur|kartenzahlung|girocard|mastercard|visa|maestro|debit|payback|punkte|iban|bic|"
     r"kasse\s*\d+|kassierer|bediener|bon[-\s]*nr|beleg[-\s]*nr|filiale|tel\.|telefon|öffnungszeiten|"
-    r"strasse|straße|str\.\s*\d|\d{5}\s+[a-zäöü]{3,}|www\.|http://|https://|@|ust[-\s]*id|uid[-\s]*nr|tse[-\s]|"
-    r"einzelpreis|gesamtpreis|menge\s+artikel|artikel\s+preis|posten|transaktion|genehmigung|autorisierung|"
+    r"strasse|straße|str\.\s*\d|www\.|http://|https://|@|ust[-\s]*id|uid[-\s]*nr|tse[-\s]|"
+    r"einzelpreis|gesamtpreis|menge\s+artikel|artikel\s+preis|nr\.?\s+artikel|artikel\s+eur|posten|transaktion|genehmigung|autorisierung|"
     r"kunden[-\s]*nr|karte\s+\d+|datum\s+\d{2}\.|uhrzeit\s+\d{2}:|summe\s+mwst|summe\s+steuer|rabatt\s*info)\b)",
     re.IGNORECASE,
 )
+_POSTAL_CITY_LINE_RE = re.compile(
+    r"(?:,\s*(?:[A-Z]{1,2}[-\s])?\d{5}\s+[A-Za-zÄÖÜäöüß\-]{3,}|^\s*(?:[A-Z]{1,2}[-\s])?\d{5}\s+[A-Za-zÄÖÜäöüß\-]{3,}\s*$)",
+)
+_LEADING_SKU_RE = re.compile(r"^\d{4,6}\s+(?=[A-Za-zÄÖÜäöüß])")
+_CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+")
 _PFAND_RE = re.compile(r"\b(?:einweg\s*pfand|mehrweg\s*pfand|pfand(?:betrag|artikel|glas|flasche|dose|kasten)?|leergut|dpg[-\s]*pfand)\b", re.IGNORECASE)
 _DISCOUNT_RE = re.compile(r"\b(?:rabatt|nachlass|coupon|preisvorteil|aktionsrabatt|app[-\s]*rabatt|treue[-\s]*rabatt|gutschein|abzug|sofortrabatt|mengenrabatt|ersparnis|lidl\s*plus\s*rabatt)\b", re.IGNORECASE)
 _BAG_RE = re.compile(r"\b(?:tragetasche|papiertragetasche|tüte|tuete|einkaufstüte|einkaufstasche|papiertüte|kühltasche|henkeltüte|knotenbeutel)\b", re.IGNORECASE)
@@ -301,9 +306,17 @@ def _classify_item_meta(name: str) -> tuple[str, str, int]:
 def _clean_item_name(raw: str) -> str:
     text = re.sub(r"\s+", " ", (raw or "").strip())
     text = re.sub(r"^(?:[\*•·\-–|¦/\\\[\]()]+|\d{1,2}[.)]\s+)+", "", text)
+    # Führende 4–6-stellige Artikelnummern (z. B. "39575 Nasi Reis") sauber entfernen
+    text = _LEADING_SKU_RE.sub("", text)
     text = re.sub(r"\s+(?:[ABCDE12]\s*\*?|\*+)$", "", text)
+    text = re.sub(r"\b\d{8,14}\b", "", text)  # EAN entfernen
+    # Zweisprachige Bons: CJK-Blöcke nur entfernen, wenn ein klarer lateinischer Produktname übrig bleibt
+    if _CJK_RE.search(text):
+        without_cjk = _CJK_RE.sub(" ", text)
+        without_cjk = re.sub(r"\s+", " ", without_cjk).strip(" :-_.,;|¦/\\()")
+        if len(re.findall(r"[A-Za-zÄÖÜäöüß]", without_cjk)) >= 3:
+            text = without_cjk
     text = re.sub(r"\s{2,}", " ", text).strip(" :-_.,;|¦/\\")
-    text = re.sub(r"\b\d{8,14}\b", "", text).strip()  # EAN entfernen
     text = re.sub(r"\s+", " ", text).strip()
     return text[:80]
 
@@ -311,10 +324,11 @@ def _clean_item_name(raw: str) -> str:
 def _looks_like_valid_item_name(name: str) -> bool:
     if len(name) < 2:
         return False
-    letters = re.findall(r"[A-Za-zÄÖÜäöüß]", name)
+    latin_only_text = _CJK_RE.sub("", name)
+    letters = re.findall(r"[A-Za-zÄÖÜäöüß]", latin_only_text)
     if len(letters) < 2:
         return False
-    compact = re.sub(r"\s+", "", name)
+    compact = re.sub(r"\s+", "", latin_only_text)
     if compact and (len(letters) / len(compact)) < 0.45:
         return False
     if _TAX_OR_NOISE_RE.search(name):
@@ -325,7 +339,7 @@ def _looks_like_valid_item_name(name: str) -> bool:
     toks = [t for t in name.split() if t]
     if len(toks) >= 2 and all(len(re.sub(r"[^A-Za-zÄÖÜäöüß0-9]", "", t)) <= 1 for t in toks):
         return False
-    if re.fullmatch(r"(?:eur|summe|gesamt|total|bar|mwst|ust|steuer|netto|brutto|pfand|rabatt|posten|anzahl)", name.strip(), re.IGNORECASE):
+    if re.fullmatch(r"(?:eur|summe|gesamt|total|bar|mwst|ust|steuer|netto|brutto|pfand|rabatt|posten|anzahl|nr|artikel)", name.strip(), re.IGNORECASE):
         return False
     return True
 
@@ -581,6 +595,27 @@ def parse_receipt_text_deterministic(
             line_total = _parse_money(line_total_raw) if line_total_raw else round(qty_val * unit_price, 2)
             if pending_name:
                 is_weight_unit = unit_hint in ("kg", "g", "ml", "l")
+                # Wenn bereits ein Artikel mit exakt demselben Gesamtpreis direkt davor steht und
+                # die Zwischenzeile nur eine umbrochene Unterzeile war (z. B. "2 X 0,84 EUR" nach 1,68 A),
+                # darf kein zweiter Artikel angelegt werden.
+                prev_matches_total = (
+                    not is_weight_unit
+                    and parsed_items
+                    and abs(parsed_items[-1].price_eur - line_total) <= 0.02
+                    and parsed_items[-1].quantity == 1.0
+                    and (
+                        pending_name[:1].islower()
+                        or pending_name.startswith(("-", "0g", "1g", "2g", "5g"))
+                        or bool(re.match(r"^\d{0,2}\s*(?:g|kg|ml|l)\b", pending_name, re.IGNORECASE))
+                    )
+                )
+                if prev_matches_total:
+                    prev = parsed_items[-1]
+                    prev.quantity = round(qty_val, 2)
+                    if prev.amount == "1 Stk.":
+                        prev.amount = f"{int(round(qty_val))} Stk." if abs(qty_val - round(qty_val)) < 1e-3 else f"{qty_val:g}".replace(".", ",") + " Stk."
+                    pending_name = None
+                    continue
                 inv_qty = 1.0 if is_weight_unit else qty_val
                 amt_override = f"{qty_val:g}".replace(".", ",") + f" {unit_hint}" if is_weight_unit else ""
                 _record_line(pending_name, line_total, qty=inv_qty, unit_hint=unit_hint, raw_line=line, amount_override=amt_override)
@@ -616,7 +651,7 @@ def parse_receipt_text_deterministic(
             pending_name = None
             continue
 
-        # Normale Zeile "Artikelname   1,99 B"
+        # Normale Zeile "Artikelname   1,99 B" (inkl. führender 4–6-stelliger Artikelnummer)
         m = _TRAILING_PRICE_RE.match(line)
         if m:
             raw_name = m.group("name").strip()
@@ -629,10 +664,20 @@ def parse_receipt_text_deterministic(
             if inline_mult:
                 qty_val = _parse_money(inline_mult.group("q"))
                 raw_name = inline_mult.group("rest").strip()
-            if _TAX_OR_NOISE_RE.search(raw_name):
+            sku_stripped_name = _LEADING_SKU_RE.sub("", raw_name).strip()
+            if _TAX_OR_NOISE_RE.search(sku_stripped_name):
                 pending_name = None
                 continue
+            # Umgebrochene Preiszeile wie "g 出前一丁包装面   0.84 A" mit vorherigem Namen verbinden
+            latin_letters = re.findall(r"[A-Za-zÄÖÜäöüß]", _CJK_RE.sub("", sku_stripped_name))
+            if pending_name and len(latin_letters) < 3:
+                raw_name = f"{pending_name} {sku_stripped_name}".strip()
             _record_line(raw_name, val, qty=qty_val, unit_hint=unit_hint, raw_line=line)
+            pending_name = None
+            continue
+
+        # Adresszeile ohne Preis (z. B. "Bahnhofplatz 1, 80335 München") nicht als Artikel merken
+        if _POSTAL_CITY_LINE_RE.search(line):
             pending_name = None
             continue
 

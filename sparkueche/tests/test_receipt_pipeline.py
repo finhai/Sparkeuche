@@ -289,3 +289,80 @@ def test_scan_receipt_images_learns_rotation_and_supports_eight_sections(monkeyp
     for idx in range(1, 8):
         idx_calls = [c for c in calls if c[0] == idx]
         assert idx_calls == [(idx, 90, False)]
+
+
+def test_go_asia_receipt_keeps_all_sku_and_cjk_items_across_three_sections() -> None:
+    sec1 = parse_receipt_text_deterministic(
+        """
+        go asia Supermarkt
+        Bahnhofplatz 1, 80335 München
+        089/ 35 89 85 85
+        Rechnung
+        Beleg-Nr 100012125
+        Datum: 12.12.2026 Zeit: 14:15:01
+        Kasse 764 Kassierer*in: 3573
+        Nr Artikel EUR
+        39575 Nasi Reis CHEF KOK 1kg 厨师炒饭 2.59 A
+        米 1kg
+        58673 TK Takoyaki 480g NIKORI NIKO 6.99 A
+        RI 章鱼小丸子
+        58673 TK Takoyaki 480g NIKORI NIKO 6.99 A
+        RI 章鱼小丸子
+        21244 Instant Nudeln Huhn NISSIN 100 0.84 A
+        g 出前一丁包装面 鸡蓉味
+        79885 TK Onigiri Reisbällchen New Orl 1.99 A
+        eans Hähnchen 100g YURU 裕如
+        """,
+        engine="rapidocr:natural",
+    )
+    sec2 = parse_receipt_text_deterministic(
+        """
+        79885 TK Onigiri Reisbällchen New Orl 1.99 A
+        75464 TK Mochi Eis m Vanilla 6x26g B 4.99 A
+        UONO BUONO糯米冰淇淋 香草味
+        21244 Instant Nudeln Huhn NISSIN 100 0.84 A
+        g 出前一丁包装面 鸡蓉味
+        58531 Joghurt Eis mit Fruchtgeschmack 2.69 B
+        -Milchpulver 470g COCON COC
+        77289 Kyoto Ramen Miso&Tonkotsu 18 3.59 A
+        2g ITSUKI 五木京都味噌豚骨拉面
+        """,
+        engine="rapidocr:natural",
+    )
+    sec3 = parse_receipt_text_deterministic(
+        """
+        77289 Kyoto Ramen Miso&Tonkotsu 18 3.59 A
+        60010 Dashi Kombu 113,4g WELPAC 6.99 B
+        WP日式高汤昆布片
+        61973 Tempurateig Mix OBENTO 500g 3.99 A
+        OBENTO天妇罗炸粉
+        21253 Instant-Nudeln Fünf-Gewürze-Ri 1.68 A
+        ndfleisch NISSIN 100g 出前一丁包装
+        2 X 0,84 EUR
+        20471 Instant-Nudeln pikant NISSIN 10 1.68 A
+        0g 出前一丁包装面 香辣麻油味
+        2 X 0,84 EUR
+        59156 Schwammkuchen handgemacht 2.99 A
+        120g RANLI 然利手工蛋糕(原味)
+        SUMME EUR 48,84
+        Kartenzahlung 48,84
+        """,
+        engine="rapidocr:natural",
+    )
+
+    merged = merge_receipt_sections([sec1, sec2, sec3])
+    names = [it["name"] for it in merged.items]
+    assert merged.store.lower() == "go asia"
+    assert merged.receipt_date == "2026-12-12"
+    assert len(merged.items) == 14, f"Expected 14 items, got {len(merged.items)}: {names}"
+    assert not any(n.startswith(("39575", "58673", "21244", "60010")) for n in names)
+    assert not any("München" in n or "Bahnhofplatz" in n for n in names)
+    assert sum(1 for n in names if "Takoyaki" in n) == 2
+    assert any("Nasi Reis" in n for n in names)
+    assert any("Dashi Kombu" in n for n in names)
+    assert any("Schwammkuchen" in n for n in names)
+    assert any("Tempurateig" in n for n in names)
+    assert merged.printed_total_eur == 48.84
+    assert merged.parsed_items_total_eur == 48.84
+    assert merged.checksum_status == "matched"
+

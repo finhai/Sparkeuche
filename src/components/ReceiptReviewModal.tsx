@@ -61,7 +61,22 @@ export const ReceiptReviewModal: React.FC<ReceiptReviewModalProps> = ({
   );
   const [imgRotate, setImgRotate] = useState(0);
   const [imgZoom, setImgZoom] = useState(1);
+  const [activePreviewIdx, setActivePreviewIdx] = useState(0);
+  const [previewExpanded, setPreviewExpanded] = useState(false);
+  const [previewHidden, setPreviewHidden] = useState(false);
   const [showRawText, setShowRawText] = useState(false);
+
+  const previewUrls = useMemo(() => {
+    const list = (entry.previewDataUrls || []).filter((u) => typeof u === 'string' && u.length > 0);
+    if (list.length > 0) return list;
+    return entry.previewDataUrl ? [entry.previewDataUrl] : [];
+  }, [entry.previewDataUrls, entry.previewDataUrl]);
+
+  useEffect(() => {
+    setActivePreviewIdx(0);
+    setImgRotate(0);
+    setImgZoom(1);
+  }, [entry.id]);
 
   const nameInputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const isReceipt = entry.scanType === 'receipt';
@@ -141,7 +156,8 @@ export const ReceiptReviewModal: React.FC<ReceiptReviewModalProps> = ({
     };
   };
 
-  const hasPreview = Boolean(entry.previewDataUrl);
+  const hasPreview = previewUrls.length > 0;
+  const activePreviewUrl = previewUrls[Math.min(activePreviewIdx, Math.max(0, previewUrls.length - 1))];
 
   return (
     <div
@@ -159,7 +175,7 @@ export const ReceiptReviewModal: React.FC<ReceiptReviewModalProps> = ({
         }`}
       >
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-white/10 px-4 py-3.5 sm:px-5">
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-white/10 px-4 py-3 sm:px-5">
           <div className="min-w-0">
             <h2 className="font-serif text-lg font-semibold leading-tight text-white">
               {isReceipt ? 'Bon prüfen & übernehmen' : 'Eintrag prüfen & übernehmen'}
@@ -167,67 +183,136 @@ export const ReceiptReviewModal: React.FC<ReceiptReviewModalProps> = ({
             <p className="mt-0.5 text-xs text-white/60">
               {formatEngineLabel(entry.ocrEngine)}
               {entry.createdAt ? ` · ${entry.createdAt.slice(0, 16)}` : ''}
-              {' · Positionen direkt korrigierbar'}
+              {previewUrls.length > 1 ? ` · ${previewUrls.length} Fotos` : ''}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg border border-white/10 bg-white/5 p-1.5 text-white/70 transition hover:bg-white/10 hover:text-white"
+            className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg border border-white/10 bg-white/5 p-1.5 text-white/70 transition hover:bg-white/10 hover:text-white"
             aria-label="Schließen"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Body */}
-        <div className={`grid min-h-0 flex-1 overflow-y-auto ${hasPreview ? 'lg:grid-cols-[minmax(0,38%)_minmax(0,62%)]' : ''}`}>
+        {/* Body: single smooth scroll on mobile, side-by-side independent scroll on desktop */}
+        <div
+          className={`flex min-h-0 flex-1 flex-col overflow-y-auto ${
+            hasPreview ? 'lg:grid lg:grid-cols-[minmax(0,38%)_minmax(0,62%)] lg:overflow-hidden' : ''
+          }`}
+        >
           {/* Optional Receipt Image Viewer */}
           {hasPreview && (
-            <div className="flex flex-col border-b border-white/10 bg-black/40 p-3 lg:border-b-0 lg:border-r">
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <span className="text-[11px] font-medium text-white/60">Original-Beleg</span>
-                <div className="flex items-center gap-1">
+            <div className="flex shrink-0 flex-col border-b border-white/10 bg-black/40 p-2.5 sm:p-3 lg:min-h-0 lg:border-b-0 lg:border-r">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-[11px] font-medium text-white/70 shrink-0">
+                    {previewUrls.length > 1
+                      ? `Beleg-Foto ${activePreviewIdx + 1}/${previewUrls.length}`
+                      : 'Original-Beleg'}
+                  </span>
                   <button
                     type="button"
-                    onClick={() => setImgZoom((z) => Math.max(0.75, +(z - 0.25).toFixed(2)))}
-                    className="rounded-md border border-white/10 bg-white/5 p-1 text-white/75 hover:bg-white/10"
-                    title="Verkleinern"
+                    onClick={() => setPreviewHidden((v) => !v)}
+                    className="rounded-md border border-white/10 bg-white/5 px-2 py-0.5 text-[11px] text-white/75 hover:bg-white/10 lg:hidden"
                   >
-                    <ZoomOut className="h-3.5 w-3.5" />
+                    {previewHidden ? 'Anzeigen' : 'Ausblenden'}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setImgZoom((z) => Math.min(2.5, +(z + 0.25).toFixed(2)))}
-                    className="rounded-md border border-white/10 bg-white/5 p-1 text-white/75 hover:bg-white/10"
-                    title="Vergrößern"
-                  >
-                    <ZoomIn className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setImgRotate((r) => (r + 90) % 360)}
-                    className="flex items-center gap-1 rounded-md border border-white/10 bg-white/5 px-2 py-1 text-[11px] text-white/80 hover:bg-white/10"
-                    title="Bild um 90° drehen"
-                  >
-                    <RotateCw className="h-3 w-3" />
-                    90°
-                  </button>
+                  {!previewHidden && (
+                    <button
+                      type="button"
+                      onClick={() => setPreviewExpanded((v) => !v)}
+                      className="rounded-md border border-white/10 bg-white/5 px-2 py-0.5 text-[11px] text-white/75 hover:bg-white/10 lg:hidden"
+                    >
+                      {previewExpanded ? 'Klein' : 'Groß'}
+                    </button>
+                  )}
                 </div>
+                {!previewHidden && (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setImgZoom((z) => Math.max(0.75, +(z - 0.25).toFixed(2)))}
+                      className="rounded-md border border-white/10 bg-white/5 p-1 text-white/75 hover:bg-white/10"
+                      title="Verkleinern"
+                    >
+                      <ZoomOut className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setImgZoom((z) => Math.min(2.5, +(z + 0.25).toFixed(2)))}
+                      className="rounded-md border border-white/10 bg-white/5 p-1 text-white/75 hover:bg-white/10"
+                      title="Vergrößern"
+                    >
+                      <ZoomIn className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setImgRotate((r) => (r + 90) % 360)}
+                      className="flex items-center gap-1 rounded-md border border-white/10 bg-white/5 px-2 py-1 text-[11px] text-white/80 hover:bg-white/10"
+                      title="Bild um 90° drehen"
+                    >
+                      <RotateCw className="h-3 w-3" />
+                      90°
+                    </button>
+                  </div>
+                )}
               </div>
-              <div className="flex min-h-[200px] flex-1 items-center justify-center overflow-auto rounded-xl bg-black/50 p-2 lg:max-h-[62dvh]">
-                <img
-                  src={entry.previewDataUrl}
-                  alt="Kassenbon-Vorschau"
-                  className="max-h-full max-w-full rounded object-contain transition-transform duration-150"
-                  style={{ transform: `rotate(${imgRotate}deg) scale(${imgZoom})` }}
-                />
-              </div>
+
+              {!previewHidden && (
+                <>
+                  <div
+                    className={`mt-2 flex items-center justify-center overflow-auto rounded-xl bg-black/50 p-2 lg:h-auto lg:min-h-[240px] lg:flex-1 lg:max-h-[62dvh] ${
+                      previewExpanded ? 'h-[52dvh]' : 'h-[24dvh] max-h-[200px]'
+                    }`}
+                  >
+                    <img
+                      src={activePreviewUrl}
+                      alt={`Kassenbon-Vorschau Foto ${activePreviewIdx + 1}`}
+                      className="max-h-full max-w-full rounded object-contain transition-transform duration-150"
+                      style={{ transform: `rotate(${imgRotate}deg) scale(${imgZoom})` }}
+                    />
+                  </div>
+                  {previewUrls.length > 1 && (
+                    <div className="mt-2 flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                      {previewUrls.map((url, idx) => {
+                        const active = idx === activePreviewIdx;
+                        return (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => {
+                              setActivePreviewIdx(idx);
+                              setImgZoom(1);
+                            }}
+                            className={`relative h-12 w-12 shrink-0 overflow-hidden rounded-lg border transition ${
+                              active
+                                ? 'border-[#DE6B9C] ring-1 ring-[#DE6B9C]/60'
+                                : 'border-white/15 opacity-70 hover:opacity-100'
+                            }`}
+                            aria-label={`Foto ${idx + 1} anzeigen`}
+                          >
+                            <img src={url} alt="" className="h-full w-full object-cover" />
+                            <span
+                              className={`absolute bottom-0.5 left-0.5 rounded px-1 text-[10px] font-bold leading-tight ${
+                                active ? 'bg-[#C94B82] text-white' : 'bg-black/75 text-white/90'
+                              }`}
+                            >
+                              {idx + 1}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           )}
 
           {/* Editor Column */}
-          <div className="flex flex-col gap-4 overflow-y-auto p-4 sm:p-5">
+          <div className="flex flex-col gap-3.5 p-3.5 sm:gap-4 sm:p-5 lg:min-h-0 lg:overflow-y-auto">
             {/* Mathematical Checksum Banner */}
             {isReceipt && (
               <div
@@ -506,18 +591,18 @@ export const ReceiptReviewModal: React.FC<ReceiptReviewModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="flex flex-col-reverse gap-2 border-t border-white/10 bg-black/30 px-4 py-3 sm:flex-row sm:items-center sm:justify-end sm:px-5">
+        <div className="flex shrink-0 flex-col-reverse gap-2 border-t border-white/10 bg-black/35 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:flex-row sm:items-center sm:justify-end sm:px-5">
           <button
             type="button"
             onClick={() => onSaveDraft(buildUpdatedEntry())}
-            className="rounded-xl border border-white/15 bg-white/5 px-4 py-2.5 text-sm font-medium text-white/90 transition hover:bg-white/10"
+            className="min-h-[44px] rounded-xl border border-white/15 bg-white/5 px-4 py-2.5 text-sm font-medium text-white/90 transition hover:bg-white/10"
           >
             Nur speichern
           </button>
           <button
             type="button"
             onClick={() => onCommit(buildUpdatedEntry())}
-            className="rounded-xl bg-[#b44c77] px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-[#c55986]"
+            className="min-h-[44px] rounded-xl bg-[#b44c77] px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-[#c55986]"
           >
             In Vorrat & Budget übernehmen
           </button>
