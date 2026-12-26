@@ -1153,6 +1153,7 @@ export default function App() {
 
   const showInventoryToast = useCallback(
     (message: string, tone: 'change' | 'undo' | 'redo' = 'change') => {
+      inventoryToastPausedRef.current = false;
       if (inventoryToastTimerRef.current !== null) {
         window.clearTimeout(inventoryToastTimerRef.current);
         inventoryToastTimerRef.current = null;
@@ -1163,14 +1164,19 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (!inventoryToast || inventoryToastPausedRef.current) return;
+    if (!inventoryToast) {
+      inventoryToastPausedRef.current = false;
+      return;
+    }
+    if (inventoryToastPausedRef.current) return;
     if (inventoryToastTimerRef.current !== null) {
       window.clearTimeout(inventoryToastTimerRef.current);
     }
     inventoryToastTimerRef.current = window.setTimeout(() => {
+      inventoryToastPausedRef.current = false;
       setInventoryToast(null);
       inventoryToastTimerRef.current = null;
-    }, 7000);
+    }, 3500);
     return () => {
       if (inventoryToastTimerRef.current !== null) {
         window.clearTimeout(inventoryToastTimerRef.current);
@@ -8141,21 +8147,25 @@ export default function App() {
           role="status"
           aria-live="polite"
           onMouseEnter={() => {
-            inventoryToastPausedRef.current = true;
-            if (inventoryToastTimerRef.current !== null) {
-              window.clearTimeout(inventoryToastTimerRef.current);
-              inventoryToastTimerRef.current = null;
+            if (typeof window !== 'undefined' && window.matchMedia?.('(hover: hover) and (pointer: fine)').matches) {
+              inventoryToastPausedRef.current = true;
+              if (inventoryToastTimerRef.current !== null) {
+                window.clearTimeout(inventoryToastTimerRef.current);
+                inventoryToastTimerRef.current = null;
+              }
             }
           }}
           onMouseLeave={() => {
-            inventoryToastPausedRef.current = false;
-            if (inventoryToastTimerRef.current !== null) {
-              window.clearTimeout(inventoryToastTimerRef.current);
+            if (inventoryToastPausedRef.current) {
+              inventoryToastPausedRef.current = false;
+              if (inventoryToastTimerRef.current !== null) {
+                window.clearTimeout(inventoryToastTimerRef.current);
+              }
+              inventoryToastTimerRef.current = window.setTimeout(() => {
+                setInventoryToast(null);
+                inventoryToastTimerRef.current = null;
+              }, 1500);
             }
-            inventoryToastTimerRef.current = window.setTimeout(() => {
-              setInventoryToast(null);
-              inventoryToastTimerRef.current = null;
-            }, 4500);
           }}
           className={`fixed ${
             handoffNotice ? 'bottom-28 sm:bottom-16' : 'bottom-20 sm:bottom-5'

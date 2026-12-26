@@ -8,7 +8,7 @@
 - **Active Phase:** **Area 1 — `Vorrat` (Units, Uncertain Amounts, Images & Phone-Only Camera)**
 - **Status:** `WAITING_FOR_USER_SERVER_VERIFICATION`
 - **Next Blocked Phase:** **Area 2 — `Einkauf & Wochenplan`** (do not start until Area 1 is marked `CONFIRMED`)
-- **Last Updated:** 2026-12-24
+- **Last Updated:** 2026-12-26
 - **Test User (`create_test_account.py`):** `testkonto` — expanded to **57 realistic everyday German household items** (and **44** in the in-browser preview `budgetTestAccount.ts`) across dairy, fresh produce, head salad, herbs, garlic, bread, dry goods, oils, condiments, drinks, freezer, and household/drugstore (plus 2 deliberate flagged receipt rows on the staged `Lidl Test-Bon` to test `Menge prüfen`).
 
 ---
@@ -81,11 +81,11 @@ Sign in as **`testkonto`** (or your test household account) and verify every box
 - [x] Clicking **`Bild ändern`** inside the lightbox opens the photo picker so you can search/pick/upload a better photo.
 
 ### D. Strict Phone-Only Camera & No PC↔Handy Switcher (RE-TEST ON SERVER)
-- [ ] **PC Desktop header:** **NO** `PC | Handy` toggle in the top header and **NO** `Handy-Ansicht` switch in the settings menu.
-- [ ] **PC `?view=mobile` lock:** Even opening `/?tab=inbox&view=mobile` on PC stays in desktop layout — never opens camera or `MobileView` shutter.
+- [x] **PC Desktop header:** **NO** `PC | Handy` toggle in the top header and **NO** `Handy-Ansicht` switch in the settings menu.
+- [x] **PC `?view=mobile` lock:** Even opening `/?tab=inbox&view=mobile` on PC stays in desktop layout — never opens camera or `MobileView` shutter.
 - [ ] **PC `Scannen / Inbox`:** Shows phone-only scanning instruction banner with **`Handy-Link kopieren`** and **`QR / Handy koppeln`**; **NO** `Handy-Kamera öffnen` button.
 - [ ] **PC `Barcode`, `Gerät`, `Produktfoto` modals:** Live camera stays disabled with phone-only guidance; only file upload / manual EAN entry appear.
-- [ ] **Real Smartphone (HTTPS `https://sparkueche.local` PWA):** Opening `Kamera` tab opens rear camera with portrait alignment overlay; `Barcode` scanner reads a real German EAN-13 item cleanly.
+- [x] **Real Smartphone (HTTPS `https://sparkueche.local` PWA):** Opening `Kamera` tab opens rear camera with portrait alignment overlay; `Barcode` scanner reads a real German EAN-13 item cleanly.
 
 ### E. Error Recovery & Safety Nets
 - [x] **Undo / Redo:** Consume `−1` egg, delete `Bananen`, then click **`Rückgängig`** twice → both restore accurately; **`Wiederholen`** reapplies them.
@@ -93,7 +93,7 @@ Sign in as **`testkonto`** (or your test household account) and verify every box
 - [ ] **Admin/data isolation:** Confirm `testkonto` changes do **not** affect your real household account or admin settings.
 
 ### F. Freshness Standards, Receipt Purchase Date & Hover Storage Toast (NEW — VERIFY ON SERVER)
-- [ ] **Realistic shelf lives:** `Knoblauch` (`45 T.` / `14 T.` offen), `Zwiebeln` (`35 T.`), `Speisekartoffeln` (`30 T.`), `Äpfel` (`28 T.`), `Zitronen` (`21 T.`), `Tomatenmark` Tube (`240 T.` / `45 T.` offen), `Senf`/`Ketchup` (`270 T.` / `150–180 T.` offen), `Sojasauce` (`365 T.` / `240 T.` offen).
+- [x] **Realistic shelf lives:** `Knoblauch` (`45 T.` / `14 T.` offen), `Zwiebeln` (`35 T.`), `Speisekartoffeln` (`30 T.`), `Äpfel` (`28 T.`), `Zitronen` (`21 T.`), `Tomatenmark` Tube (`240 T.` / `45 T.` offen), `Senf`/`Ketchup` (`270 T.` / `150–180 T.` offen), `Sojasauce` (`365 T.` / `240 T.` offen).
 - [ ] **Packaging/MHD reminders:** Expiry tooltip and stock editor clearly remind the user to always check packaging, MHD, and smell.
 - [ ] **Receipt purchase date anchors freshness:** Scanning/importing a bon dated 2 days ago anchors `addedAt`, `expiresAt`, `openedAt`, archived receipt date, and expense date to the receipt date (not today).
 - [ ] **Hover-only storage toast on every product picture (Desktop):** Hovering (or keyboard-focusing) any item image/glyph in `Vorrat` displays a storage guidance toast (location, storage tip, shelf life summary, packaging reminder); moving away hides it cleanly.
@@ -105,7 +105,7 @@ Sign in as **`testkonto`** (or your test household account) and verify every box
 - [ ] **Garlic equivalent on mobile row:** `Knoblauch` shows **`(≈ 20 Zehen)`** right on the mobile list row.
 - [ ] **Safe-area insets (iPhone/Android):** Bottom 5-tab bar sits cleanly above the Home Indicator / Android gesture bar (`viewport-fit=cover` + `env(safe-area-inset-bottom)`), with zero clipped icons or last list row overlap.
 - [ ] **Home-screen `Vorrat` shortcut:** Long-pressing the installed SparKüche PWA icon includes **`Vorrat`** alongside `Einkauf`, `Scannen`, `Kochen`, and `Kalender`.
-- [ ] **Mobile receipt review:** Opening a bon in the phone app fits cleanly on 390 px width, highlights `Menge prüfen` rows, and lets you adjust `Einkaufsdatum (Frische-Start)`.
+- [x] **Mobile receipt review:** Opening a bon in the phone app fits cleanly on 390 px width, highlights `Menge prüfen` rows, and lets you adjust `Einkaufsdatum (Frische-Start)` *(verified on live server with multi-photo `go asia` receipt — exact 14 items / 48,84 € match, `1 · 2 · 3` photo switcher, `single_pack_meal` countable packages)*.
 
 ---
 
@@ -133,6 +133,8 @@ Sign in as **`testkonto`** (or your test household account) and verify every box
 - **Realistic freshness & packaging reminders:** `src/lib/stock.ts`, `sparkueche/db/inventory_repo.py`, `sparkueche/services/receipt_pipeline.py`, `sparkueche/scripts/create_test_account.py`, `src/lib/budgetTestAccount.ts`, `src/components/InventoryStockEditor.tsx`.
 - **Receipt purchase-date anchoring:** `src/lib/receiptReviewHelpers.ts` (`resolveReceiptPurchaseIso`, `formatReceiptAgeHint`), `src/components/ReceiptReviewModal.tsx`, `src/lib/api.ts`, `src/App.tsx`, `sparkueche/server_app.py`, `sparkueche/db/inventory_repo.py` (`added_at` param).
 - **Storage guidance (hover on PC + tap on Phone):** `src/lib/storageGuidance.ts` (+ `.test.ts`), `src/components/ProductGlyph.tsx` (hover/focus portal tooltip + lightbox card), `src/components/InventoryStockEditor.tsx` (inline tip card).
+- **Multi-photo receipt scanner & countable package units (VERIFIED ON SERVER):** `sparkueche/services/receipt_pipeline.py` (+ `test_receipt_pipeline.py`, SKU/CJK handling, torn-edge anchor seam dedup, `Betrag` total filter, 8-photo cap, fast rotation learning), `src/components/ReceiptReviewModal.tsx` (multi-photo switcher, compact mobile viewer, safe-area footer), `src/views/MobileView.tsx` (removed redundant pre-scan `Prüfen` button, persistent multi-photo previews), `src/lib/unitStandards.ts` (+ `.test.ts`, `single_pack_meal` family + per-product countable unit memory).
+- **Delete/Undo toast auto-dismiss fix:** `src/App.tsx` (auto-dismisses after `3.5 s` / `1.5 s` post-hover, resets stuck hover pause on touch devices so the bottom of the screen stays clear).
 - **German household test user:** `sparkueche/scripts/create_test_account.py` & `src/lib/budgetTestAccount.ts` expanded with realistic everyday German staples, liquids, head salad, herbs, condiments, drinks, freezer items, household/drugstore products, and 2 flagged `Lidl Test-Bon` rows (`Knoblauch 1 Stk.`, `Salatgurke ""`).
 
 ### When the User Confirms Area 1 Passed
