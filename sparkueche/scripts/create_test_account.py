@@ -781,7 +781,15 @@ def seed_test_account(
     db_path: Path | None = None,
 ) -> dict[str, Any]:
     _ensure_root_on_path()
-    from db import auth_repo, budget_repo, calendar_repo, inbox_repo, inventory_repo, offers_repo, preferences_repo
+    from db import (
+        auth_repo,
+        budget_repo,
+        calendar_repo,
+        inbox_repo,
+        inventory_repo,
+        offers_repo,
+        preferences_repo,
+    )
     from db.connection import get_connection, init_db, seed_user_defaults
 
     clean_user = auth_repo.normalize_username(username)
