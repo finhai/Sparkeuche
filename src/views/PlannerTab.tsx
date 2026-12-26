@@ -72,6 +72,11 @@ import {
   storeMatches,
 } from '../lib/domain';
 import {
+  PlanImpactReport,
+  SelectedDayImpactBar,
+} from '../components/PlanImpactReport';
+import { buildPlanImpactReport } from '../lib/planReport';
+import {
   DAY_SCHEDULE_LABELS,
   DEFAULT_MEAL_SLOTS,
   computeInventorySignature,
@@ -454,6 +459,11 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   const [showExpiryDetails, setShowExpiryDetails] = useState(false);
   const [showUrgentSelect, setShowUrgentSelect] = useState(false);
   const [dismissedExpiryAlert, setDismissedExpiryAlert] = useState(false);
+  const [planReportExpanded, setPlanReportExpanded] = useState(false);
+  const planImpactReport = useMemo(
+    () => buildPlanImpactReport(displayMealPlan, inventory, todayIso),
+    [displayMealPlan, inventory, todayIso]
+  );
   const {
     schedulable: schedulableUrgentItems,
     unmatchable: unmatchableUrgentItems,
@@ -1767,6 +1777,21 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
               </div>
             );
           })()}
+
+          {hasAnyPlannedMeals && (
+            <PlanImpactReport
+              id="desktop-plan-report"
+              report={planImpactReport}
+              selectedDayIso={effectiveSelectedDayIso}
+              expanded={planReportExpanded}
+              onToggleExpanded={() => setPlanReportExpanded((v) => !v)}
+              onSelectDay={(dateIso) => {
+                setSelectedDayIso(dateIso);
+                setActiveSubTab('week');
+                setPlanViewMode('focus');
+              }}
+            />
+          )}
 
           <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3.5 space-y-2.5">
             <div className="flex flex-wrap items-start justify-between gap-2.5">
@@ -4144,6 +4169,15 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                   </div>
 
                   <div className="px-4 sm:px-5 pb-4 pt-3 space-y-3">
+                  <SelectedDayImpactBar
+                    daySummary={planImpactReport.byDay[day.dateIso]}
+                    onOpenFullReport={() => {
+                      setPlanReportExpanded(true);
+                      if (typeof document !== 'undefined') {
+                        document.getElementById('desktop-plan-report')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                      }
+                    }}
+                  />
                   {/* Copy day / slot target bar */}
                   {copyTarget && copyTarget.dayIndex === origIdx && onCopyDayOrSlot && (
                     <div className="rounded-lg bg-[#151018] border border-[#C94B82]/35 px-3 py-2.5 space-y-2 text-xs">

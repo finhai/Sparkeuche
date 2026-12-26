@@ -194,6 +194,11 @@ import {
   sendBrowserNotification,
 } from '../lib/notifications';
 import {
+  PlanImpactReport,
+  SelectedDayImpactBar,
+} from '../components/PlanImpactReport';
+import { buildPlanImpactReport } from '../lib/planReport';
+import {
   addDaysIso,
   computeInventorySignature,
   DEFAULT_MEAL_SLOTS,
@@ -1750,6 +1755,11 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   const [mobileShowExpiryDetails, setMobileShowExpiryDetails] = useState(false);
   const [mobileShowUrgentSelect, setMobileShowUrgentSelect] = useState(false);
   const [mobileDismissedExpiryAlert, setMobileDismissedExpiryAlert] = useState(false);
+  const [mobilePlanReportExpanded, setMobilePlanReportExpanded] = useState(false);
+  const mobilePlanImpactReport = useMemo(() => {
+    if (!mealPlan) return null;
+    return buildPlanImpactReport(mealPlan, inventory, todayIso);
+  }, [mealPlan, inventory, todayIso]);
   const mobileExpiryConflicts = useMemo(() => {
     if (tab !== 'shopping' || shoppingSubTab !== 'planner' || !mealPlan) return [];
     return dedupeExpiryScheduleConflicts(findExpiryScheduleConflicts(inventory, mealPlan.days, todayIso));
@@ -6048,6 +6058,21 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
 
                       return (
                         <div className="space-y-3">
+                          {mobilePlanImpactReport && (
+                            <PlanImpactReport
+                              id="mobile-plan-report"
+                              report={mobilePlanImpactReport}
+                              selectedDayIso={effectiveMobileSelectedDayIso}
+                              expanded={mobilePlanReportExpanded}
+                              onToggleExpanded={() => setMobilePlanReportExpanded((v) => !v)}
+                              onSelectDay={(dateIso) => {
+                                setMobileSelectedDayIso(dateIso);
+                                setMobilePlannerSection('days');
+                                setMobilePlannerViewMode('focus');
+                              }}
+                              compact
+                            />
+                          )}
                           <div
                             role="tablist"
                             aria-label="Wochenplan Bereich"
@@ -7559,6 +7584,18 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                       </span>
                                     )}
                                   </div>
+                                )}
+
+                                {mobilePlanImpactReport && (
+                                  <SelectedDayImpactBar
+                                    daySummary={mobilePlanImpactReport.byDay[d.dateIso]}
+                                    onOpenFullReport={() => {
+                                      setMobilePlanReportExpanded(true);
+                                      if (typeof document !== 'undefined') {
+                                        document.getElementById('mobile-plan-report')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                                      }
+                                    }}
+                                  />
                                 )}
 
                                 {d.slots && d.slots.length > 0 ? (
