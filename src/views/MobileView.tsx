@@ -35,6 +35,7 @@ import {
   Info,
   Link2,
   Loader2,
+  LogOut,
   Menu,
   MessageSquare,
   Minus,
@@ -589,6 +590,9 @@ interface MobileViewProps {
   renderParitySection?: (section: MobileParitySection) => React.ReactNode;
   onOpenCookingFocus?: (opts: { tab: 'custom' | 'shop_plan'; openCustomModal?: boolean; focusUrl?: boolean }) => void;
   onOpenIntroSetup?: () => void;
+  currentUsername?: string;
+  currentDisplayName?: string;
+  onLogout?: () => void;
 }
 
 const MOBILE_SESSION_STORAGE_KEY = 'sparkueche_mobile_session_v1';
@@ -1018,6 +1022,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   renderParitySection,
   onOpenCookingFocus,
   onOpenIntroSetup,
+  currentUsername,
+  currentDisplayName,
+  onLogout,
 }) => {
   const storeOptions = useMemo(() => {
     const base = selectedStores && selectedStores.length > 0 ? [...selectedStores] : [...DEFAULT_STORES];
@@ -12061,12 +12068,38 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   <button
                     type="button"
                     onClick={() => onSwitchToDesktop()}
-                    className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5"
+                    className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Monitor className="w-3.5 h-3.5 text-[#CFC1CB]" />
                     PC-Layout öffnen
                   </button>
                 </div>
+
+                {onLogout && (
+                  <div className="rounded-xl bg-[#1D1620] border border-[#E66A6A]/25 p-4 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-[#F5EFF3] truncate">
+                          {currentDisplayName || currentUsername || 'Konto'}
+                        </p>
+                        {currentUsername && (
+                          <p className="text-xs text-[#A896A3] truncate">
+                            Angemeldet als @{currentUsername}
+                          </p>
+                        )}
+                      </div>
+                      <span className="text-xs text-[#CFC1CB] shrink-0">Konto wechseln</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onLogout}
+                      className="w-full min-h-[44px] px-3.5 rounded-lg bg-[#E66A6A]/15 border border-[#E66A6A]/45 hover:bg-[#E66A6A]/25 text-xs font-semibold text-[#F5B5B5] inline-flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <LogOut className="w-4 h-4" />
+                      Abmelden{currentUsername ? ` (${currentUsername})` : ''}
+                    </button>
+                  </div>
+                )}
               </>
             )}
           </section>

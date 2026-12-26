@@ -7971,6 +7971,19 @@ export default function App() {
             linkedDeviceCount={linkedDevices.length}
             syncConnected={Boolean((serverMode && currentUser) || (firebaseUser && syncGroupId))}
             onOpenLinkedDevices={() => setDevicesModalOpen(true)}
+            currentUsername={serverMode && currentUser ? currentUser.username : undefined}
+            currentDisplayName={
+              serverMode && currentUser
+                ? currentUser.displayName || currentUser.username
+                : undefined
+            }
+            onLogout={
+              serverMode && currentUser
+                ? () => {
+                    void handleLogout();
+                  }
+                : undefined
+            }
             onFetchPhotoCandidates={handleFetchPhotoCandidates}
             onPickPhotoCandidate={handlePickPhotoCandidate}
             onUploadInventoryPhoto={handleUploadInventoryPhoto}
