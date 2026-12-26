@@ -206,3 +206,30 @@ Abgestimmt auf den **einzelnen Heimserver (`FastAPI + SQLite + Ollama`, 100 % lo
 - [x] **Automatisierte Tests** für TOTP-2FA, Recovery-Codes, Reset-Tokens, DSGVO-Export/-Löschung, Kontingente, Audit-Logs, CSP-/HSTS-Header, `429`/`503` `Retry-After` und Round-Robin-Fair-Queuing (`test_auth_and_isolation.py`, `test_llm_queue_and_icons.py`, `test_phase5_http.py`)
 - [x] **Hochlast-, Parallelitäts- & Backpressure-Stresstests** für SQLite-WAL-Konkurrenz inkl. Live-Backup, LLM-Queue-Überlastung, IP-Rate-Limiter sowie große Vorrats-/Angebots-Datensätze im Frontend (`sparkueche/tests/test_stress_load.py`, `src/lib/stress.test.ts`)
 - [ ] Optional bei späterem Hardware-Wachstum über einen Einzel-Host hinaus: externe Datenbank / verteilte Worker / Prometheus-Export
+
+---
+
+## Phase 6 — Native App-Shell (`Capacitor`) & Selbstgehostete OTA-Updates (`v3.1`)
+
+Ziel: **maximale Performance, Stabilität, Sicherheit und eine echte eingebaute Kamera** mit geführter Mehr-Foto-Kassenbon-Aufnahme — **ohne** die App bei jedem Feature-Update neu installieren zu müssen (100 % lokal auf `sparkueche.local`, ohne Cloud-Zwang).
+
+### 6.1 Native Shell & Wiederverwendung des bestehenden Frontends
+- [ ] **Capacitor-Wrapper (`android/` & optional `ios/`)** um das bestehende React/Vite-Frontend aufbauen (100 % Wiederverwendung der UI, kein kompletter Neubau nötig)
+- [ ] **Lokale Trust-/HTTPS-Konfiguration** für `https://sparkueche.local` inkl. sauberer Zertifikats-Unterstützung (verhindert blockierte Kameras oder Cookie-Verluste durch Browser-Warnungen)
+- [ ] **Sicherer nativer Speicher** (`Android Keystore` / `iOS Keychain`) für Sitzungstoken sowie optionales **Biometrie-Entsperren** (Fingerabdruck / Face ID)
+- [ ] **Verlässliches Wake Lock & lokale Push-Benachrichtigungen** (MHD-/Auftau-Hinweise und Koch-Timer direkt nativ, unabhängig von Browser-Tab-Drosselung)
+- [ ] **Natives Share-Target / OS-Teilen-Menü**: PDF-eBons direkt aus Lidl Plus, REWE, Dateien oder E-Mail an SparKüche teilen
+
+### 6.2 Eingebaute Kamera, Barcode-Scanner & Geführter Mehr-Foto-Bon
+- [ ] **Nativer Dokumenten- & Bon-Scanner** (Android: *Google ML Kit Document Scanner* / iOS: *VisionKit*) mit Autofokus, Blitz/Taschenlampe, Echtzeit-Kantenerkennung und Hardware-Auslöser statt fehleranfälligem Browser-`getUserMedia`
+- [ ] **Interaktive Mehr-Foto-Anleitung direkt im Sucher**: Live-Führung für lange Kassenbons (*Teil 1: Oben mit Markt & Datum* → *~20 % Überlappungs-Rahmen* → *Teil N bis SUMME*) inkl. direkter Vollständigkeitsprüfung vor dem Senden
+- [ ] **Nativer Barcode-Scanner** (ML Kit / Vision) für schnelles EAN-13-Scannen auch bei schlechtem Supermarkt-Licht
+
+### 6.3 Lokaler Update-Flow ohne App-Neuinstallation (Self-Hosted OTA + Rollback)
+- [ ] **Trennung von Shell & Web-Bundle**: Die native App-Shell wird nur bei Änderungen an nativen Plugins/Berechtigungen neu installiert (selten); UI, Logik und Workflows liegen als signiertes Web-Bundle (`dist/`) auf `sparkueche.local`
+- [ ] **Signierter Update-Endpunkt auf dem Heimserver** (`GET /api/app-update/manifest` + `GET /api/app-update/bundle/<version>.zip`): liefert Versionsnummer, kompatible Mindest-Shell-Version (`minNativeVersion`), **SHA-256-Prüfsumme** und **Ed25519-Signatur**
+- [ ] **Stiller Hintergrund-Abgleich (`@capgo/capacitor-updater` im Self-Hosted-Modus)**: App startet immer sofort aus dem lokalen Cache (auch offline im Supermarkt), lädt neue Bundles lautlos im Hintergrund, prüft Signatur + Prüfsumme und aktiviert sie beim nächsten Start (oder über das ruhige *„Neue Version verfügbar · Aktualisieren“*-Banner)
+- [ ] **Automatisches Rollback (Absturzschutz)**: Meldet ein neues Web-Bundle nach dem Start keinen erfolgreichen *Ready-Handshake*, springt die native Shell automatisch auf die letzte stabile Version zurück
+- [ ] **Ein-Befehl-Release im bestehenden Server-Skript**: `scripts/migrate_to_local_server.sh --pull` baut `frontend_dist`, signiert das neue OTA-Bundle atomar und veröffentlicht es zusammen mit dem Server-Update — Endnutzer müssen keine neue APK installieren
+- [ ] **Sichere Direkt-Verteilung der Basis-APK**: signiertes Android-Release-APK lokal über `https://sparkueche.local` (nur eingeloggt) bereitstellen; optional später Google Play Internal Testing / iOS TestFlight
+

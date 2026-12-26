@@ -318,6 +318,77 @@ export const HomeTab: React.FC<HomeTabProps> = memo(({
     return mealPlan.days.find((d) => d.dateIso === todayIso) ?? mealPlan.days[0];
   }, [mealPlan, todayIso]);
 
+  const dueTodayRecipes = useMemo(() => {
+    type DueRecipeItem = {
+      key: string;
+      title: string;
+      meta: string;
+      prepTime?: string;
+      targetTab: TabKey;
+      urgent?: boolean;
+      iconKey?: import('../lib/types').MealSlotIconKey;
+    };
+    const out: DueRecipeItem[] = [];
+    const seen = new Set<string>();
+    const pushUnique = (item: DueRecipeItem) => {
+      const norm = item.title.trim().toLowerCase();
+      if (!norm || seen.has(norm)) return;
+      seen.add(norm);
+      out.push(item);
+    };
+
+    if (activePlanned && (!activePlanned.cookDate || activePlanned.cookDate <= todayIso)) {
+      pushUnique({
+        key: `active-${activePlanned.id}`,
+        title: activePlanned.recipe.title,
+        meta: activePlanned.priority === 'hoch' ? 'Aktiv geplant · Dringend' : 'Aktiv zum Kochen',
+        prepTime: activePlanned.recipe.prepTime,
+        targetTab: 'kochen',
+        urgent: activePlanned.priority === 'hoch',
+      });
+    }
+
+    for (const pr of plannedRecipes) {
+      if (pr.cookDate && pr.cookDate.slice(0, 10) === todayIso) {
+        pushUnique({
+          key: `planned-${pr.id}`,
+          title: pr.recipe.title,
+          meta: pr.priority === 'hoch' ? 'Heute eingeplant · Dringend' : 'Heute eingeplant',
+          prepTime: pr.recipe.prepTime,
+          targetTab: 'kochen',
+          urgent: pr.priority === 'hoch',
+        });
+      }
+    }
+
+    const strictTodayPlan = mealPlan?.days?.find((d) => d.dateIso === todayIso) ?? null;
+    if (strictTodayPlan) {
+      for (const slot of strictTodayPlan.slots ?? []) {
+        if (slot.title?.trim()) {
+          pushUnique({
+            key: `slot-${slot.id}`,
+            title: slot.title.trim(),
+            meta: [slot.label, slot.time].filter(Boolean).join(' · '),
+            prepTime: slot.prepTime,
+            targetTab: 'wochenplan',
+            iconKey: slot.iconKey,
+          });
+        }
+      }
+      if ((strictTodayPlan.slots?.length ?? 0) === 0 && strictTodayPlan.mealTitle?.trim()) {
+        pushUnique({
+          key: `day-${strictTodayPlan.dateIso}`,
+          title: strictTodayPlan.mealTitle.trim(),
+          meta: 'Heute im Wochenplan',
+          prepTime: strictTodayPlan.prepTime,
+          targetTab: 'wochenplan',
+        });
+      }
+    }
+
+    return out;
+  }, [activePlanned, plannedRecipes, mealPlan, todayIso]);
+
   const topOffers = useMemo(() => {
     const activeStores = preferences.selectedStores;
     const pool = offers.filter((offer) => {
@@ -826,6 +897,67 @@ export const HomeTab: React.FC<HomeTabProps> = memo(({
           </div>
         )}
       </section>
+
+      {dueTodayRecipes.length > 0 && (
+        <section
+          aria-label="Heute fällige Rezepte"
+          className="rounded-xl bg-[#1D1620] border border-[#C94B82]/35 overflow-hidden"
+        >
+          <div className="px-5 py-3.5 border-b border-[#F5EFF3]/[0.08] flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-[#F5EFF3]">
+                Heute fällige Rezepte ({dueTodayRecipes.length})
+              </h2>
+              <p className="text-xs text-[#A896A3] mt-0.5">
+                Gerichte, die für heute eingeplant oder zum Kochen bereit sind.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate(dueTodayRecipes[0].targetTab)}
+              className="text-xs font-medium text-[#DE6B9C] hover:text-[#f08ab5] inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+            >
+              {dueTodayRecipes[0].targetTab === 'kochen' ? 'Kochen öffnen' : 'Wochenplan'}
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <ul className="divide-y divide-[#F5EFF3]/[0.07]">
+            {dueTodayRecipes.map((entry) => (
+              <li key={entry.key}>
+                <button
+                  type="button"
+                  onClick={() => onNavigate(entry.targetTab)}
+                  className="w-full px-5 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#241B28]/70 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    {entry.iconKey ? (
+                      <MealSlotIconBadge iconKey={entry.iconKey} size="sm" title={entry.meta} />
+                    ) : (
+                      <span
+                        className={`w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 ${
+                          entry.urgent
+                            ? 'bg-[#6D214F]/45 text-[#DE6B9C]'
+                            : 'bg-[#241B28] text-[#DE6B9C]'
+                        }`}
+                      >
+                        <ChefHat className="w-4 h-4" />
+                      </span>
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-[#F5EFF3] truncate">{entry.title}</p>
+                      <p className="text-xs text-[#A896A3] truncate tabular-nums">
+                        {entry.meta}
+                        {entry.prepTime ? ` · ${entry.prepTime}` : ''}
+                      </p>
+                    </div>
+                  </div>
+                  <ArrowRight className="w-4 h-4 text-[#A896A3] shrink-0" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {/* Main 2-Column Balanced Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">

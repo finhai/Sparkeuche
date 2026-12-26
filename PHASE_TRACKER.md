@@ -25,7 +25,7 @@
 | 3 | `Kochen & Rezepte` (scaling, timers, cooking deductions, undo) | Wake Lock, persistent kitchen timer, large touch step-cards, quick cooking undo | `BLOCKED` | Waiting for Area 2 sign-off |
 | 4 | `Budget & Verlauf` (month isolation, savings log, receipts, undo) | Compact phone charts, quick receipt upload/review from phone camera/PDF | `BLOCKED` | Waiting for Area 3 sign-off |
 | 5 | `Einstellungen & Admin` (invites, 2FA, backups, German stores) | Mobile 2FA/invite usability, discreet mode, 1-tap cache reset | `BLOCKED` | Waiting for Area 4 sign-off |
-| 6 | Cross-device Sync, PWA & Maintainability | SSE sync, offline queue recovery, PWA `share_target` (share eBon from Lidl/REWE), split 12k-line `MobileView.tsx` | `BLOCKED` | Waiting for Area 5 sign-off |
+| 6 | Cross-device Sync, PWA & Maintainability | SSE sync, offline queue recovery, PWA `share_target`, split 12k-line `MobileView.tsx`, **then Phase 6 Native App-Shell (`Capacitor`) + built-in multi-photo receipt camera + signed local OTA updates (see `ROADMAP.md`)** | `BLOCKED` | Waiting for Area 5 sign-off |
 
 *(For the broader architectural release roadmap `v1.0–v3.0`, see [`ROADMAP.md`](./ROADMAP.md).)*
 
@@ -121,6 +121,7 @@ Sign in as **`testkonto`** (or your test household account) and verify every box
 - **Tracked for later phases:**
   - **Area 2 (`Einkauf & Wochenplan`):** One-handed store aisle checklist, offline checkoffs, quick swipe-to-buy, touch-friendly substitution badges.
   - **Area 3 (`Kochen & Rezepte`):** Verify Wake Lock on iOS Safari / Android Chrome, kitchen timer notification reliability, one-tap portion scaling on 390 px.
+  - **Area 3 — Multi-Day / Resting Recipes (Design Note — Implement Later):** Keep `maxCookingTime` and **`Reste-Retter`** strictly limited to normal/quick single-session recipes by default (never auto-suggest overnight doughs or marinating dishes there). Allow users to explicitly add multi-day recipes and pick a **target ready date (`targetReadyDate`)**, scheduling backward prep reminders across the preceding days (e.g., `dayOffset: -2` *Vorteig ansetzen*, `dayOffset: -1` *Kalt gehen lassen*, `dayOffset: 0` *Backen*). Planned optional schema fields on `RecipeCard` / `PlannedRecipe`: `requiresMultiDayPrep?: boolean`, `prepLeadDays?: number`, `targetReadyDate?: string`, `prepSteps?: Array<{ dayOffset: number; label: string; activeMinutes: number; restNote?: string }>`. Only the prep step due **today** should surface in **`Heute fällige Rezepte`** above `Dringender Vorrat`.
   - **Area 4 (`Budget & Verlauf`):** Quick share/upload receipt PDF from phone gallery/files, thumb-friendly month switcher.
   - **Area 6 (`Sync, PWA & Architecture`):** Add PWA `share_target` (share eBon PDFs/images straight from Lidl Plus/REWE/Files into SparKüche), verify cold-start offline UX, and modularize the ~12,400-line `MobileView.tsx` into maintainable tab components.
 

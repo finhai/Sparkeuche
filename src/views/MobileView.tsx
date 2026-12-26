@@ -204,10 +204,12 @@ import {
 } from '../lib/receiptOcrClient';
 import {
   MAX_GUIDED_RECEIPT_SECTIONS,
+  analyzeReceiptCompleteness,
   assessReceiptBatch,
   assessReceiptLength,
   getNextReceiptSectionGuidance,
   getReceiptSectionLabel,
+  type ReceiptCompletenessReport,
 } from '../lib/receiptCaptureGuide';
 import {
   buildStagedProductScanEntry,
@@ -1143,9 +1145,14 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
 
   const [queue, setQueue] = useState<QueuedShot[]>([]);
   const [multiSectionMode, setMultiSectionMode] = useState(false);
+  const [completenessReport, setCompletenessReport] = useState<ReceiptCompletenessReport | null>(null);
+  const [checkingCompleteness, setCheckingCompleteness] = useState(false);
   const [selectedShotId, setSelectedShotId] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'info' | 'err'; text: string } | null>(null);
+  useEffect(() => {
+    setCompletenessReport(null);
+  }, [queue.length]);
   const [previewIdx, setPreviewIdx] = useState(0);
   const [barcodeOpen, setBarcodeOpen] = useState(false);
   const [applianceOpen, setApplianceOpen] = useState(false);
@@ -1948,25 +1955,51 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     await new Promise((r) => window.requestAnimationFrame(r));
     if (token !== cameraTokenRef.current) return;
 
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia(buildPortraitCameraConstraints());
-      if (token !== cameraTokenRef.current || !videoRef.current) {
-        stream.getTracks().forEach((t) => t.stop());
+    const candidates: MediaStreamConstraints[] = [
+      buildPortraitCameraConstraints(),
+      { video: { facingMode: { ideal: 'environment' } }, audio: false },
+      { video: true, audio: false },
+    ];
+    let lastErr: unknown = null;
+    for (const constraints of candidates) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia(constraints);
+        if (token !== cameraTokenRef.current || !videoRef.current) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        streamRef.current = stream;
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play();
+        setCameraState('active');
         return;
+      } catch (err) {
+        lastErr = err;
+        const name = err instanceof Error ? err.name.toLowerCase() : '';
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        if (
+          name.includes('notallowed') ||
+          name.includes('permission') ||
+          msg.includes('permission') ||
+          msg.includes('denied')
+        ) {
+          break;
+        }
       }
-      streamRef.current = stream;
-      videoRef.current.srcObject = stream;
-      await videoRef.current.play();
-      setCameraState('active');
-    } catch (err) {
-      stopCamera();
-      const msg = err instanceof Error ? err.message.toLowerCase() : '';
-      setCameraState('unavailable');
-      if (msg.includes('permission') || msg.includes('denied') || msg.includes('notallowed')) {
-        setCameraHint('Kamerafreigabe fehlt — tippe auf den Auslöser für ein Foto über die Systemkamera.');
-      } else {
-        setCameraHint('Live-Vorschau pausiert — tippe unten auf den Auslöser, um direkt zu fotografieren.');
-      }
+    }
+
+    stopCamera();
+    const errName = lastErr instanceof Error ? lastErr.name.toLowerCase() : '';
+    const msg = lastErr instanceof Error ? lastErr.message.toLowerCase() : '';
+    setCameraState('unavailable');
+    if (errName.includes('notallowed') || msg.includes('permission') || msg.includes('denied')) {
+      setCameraHint('Kamerafreigabe verweigert — erlaube die Kamera in den Browser-Einstellungen oder nutze „Systemkamera öffnen“.');
+    } else if (errName.includes('notfound') || msg.includes('requested device not found')) {
+      setCameraHint('Keine Rückkamera gefunden — tippe auf „Systemkamera öffnen“ oder lade ein Foto hoch.');
+    } else if (errName.includes('notreadable') || msg.includes('could not start video')) {
+      setCameraHint('Kamera wird bereits von einer anderen App genutzt — schließe sie oder nutze „Systemkamera öffnen“.');
+    } else {
+      setCameraHint('Live-Vorschau konnte nicht gestartet werden — nutze direkt „Systemkamera öffnen“.');
     }
   }, [isRealPhoneDevice, isSecure, stopCamera]);
 
@@ -2321,6 +2354,35 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
         tone: 'err',
         text: err instanceof Error ? err.message : 'Bild konnte nicht geladen werden.',
       });
+    }
+  }
+
+  async function handleCheckReceiptCompleteness() {
+    const current = queueRef.current;
+    if (current.length === 0 || checkingCompleteness) return;
+    setCheckingCompleteness(true);
+    setFeedback(null);
+    try {
+      const files = current.map((s) => s.rawFile || s.file);
+      const result = await recognizeReceiptSmart(files, {
+        hintStore: storeHint.trim(),
+        autoRotate,
+      });
+      const report = analyzeReceiptCompleteness({
+        shots: current.map((s) => ({ width: s.width, height: s.height })),
+        ocrTexts: result.rawText ? [result.rawText] : [],
+      });
+      setCompletenessReport(report);
+      if (report.needsMorePhotos) {
+        setMultiSectionMode(true);
+      }
+    } catch (err) {
+      setFeedback({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Vollständigkeitsprüfung fehlgeschlagen.',
+      });
+    } finally {
+      setCheckingCompleteness(false);
     }
   }
 
@@ -3601,31 +3663,43 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     </p>
                     <p className="text-xs text-[#A896A3] leading-relaxed">
                       {!isRealPhoneDevice
-                        ? 'Scannen mit Live-Führung ist nur auf Smartphone oder Tablet aktiv — auch in der Handy-Vorschau am PC. Lade hier Fotos oder PDF-eBons hoch.'
-                        : cameraHint ||
-                          'Starte unten die Live-Vorschau oder fotografiere bzw. wähle direkt über Auslöser & Galerie.'}
+                        ? 'Scannen mit Live-Führung ist nur auf Smartphone oder Tablet aktiv. Lade hier Fotos oder PDF-eBons hoch. Falls du am Handy bist: prüfe, ob „Desktop-Website“ aus ist.'
+                        : !isSecure
+                          ? 'Live-Vorschau benötigt HTTPS (https://sparkueche.local). Du kannst sofort über die Systemkamera fotografieren.'
+                          : cameraHint ||
+                            'Starte die Live-Vorschau oder fotografiere direkt über die Systemkamera.'}
                     </p>
                   </div>
                   {!isRealPhoneDevice ? (
                     <button
                       type="button"
                       onClick={() => galleryInputRef.current?.click()}
-                      className="min-h-[44px] px-4 rounded-xl bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5"
+                      className="min-h-[44px] px-4 rounded-xl bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <Upload className="w-4 h-4" />
                       Foto oder PDF-eBon hochladen
                     </button>
                   ) : (
-                    isSecure && cameraState !== 'starting' && (
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      {isSecure && cameraState !== 'starting' && (
+                        <button
+                          type="button"
+                          onClick={() => void startCamera()}
+                          className="min-h-[44px] px-4 rounded-xl bg-[#6D214F] hover:bg-[#82285f] border border-[#C94B82]/50 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Camera className="w-4 h-4" />
+                          {cameraState === 'unavailable' ? 'Live erneut starten' : 'Live-Vorschau starten'}
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => void startCamera()}
-                        className="min-h-[44px] px-4 rounded-xl bg-[#6D214F] hover:bg-[#82285f] border border-[#C94B82]/50 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5"
+                        onClick={() => nativeInputRef.current?.click()}
+                        className="min-h-[44px] px-4 rounded-xl bg-[#241B28] hover:bg-[#2d2232] border border-[#F5EFF3]/18 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
                       >
-                        <Camera className="w-4 h-4" />
-                        {cameraState === 'unavailable' ? 'Live-Vorschau erneut starten' : 'Live-Vorschau starten'}
+                        <Camera className="w-4 h-4 text-[#DE6B9C]" />
+                        Systemkamera öffnen
                       </button>
-                    )
+                    </div>
                   )}
                 </div>
               )}
@@ -3646,27 +3720,79 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                 scanMode === 'receipt' && (multiSectionMode || queueBatch.anyTooLong || queue.length > 1);
               return (
               <div className="space-y-2.5">
-                {showSectionGuide && (
-                  <div className="rounded-xl border border-[#E4B45C]/40 bg-[#E4B45C]/10 px-3 py-2.5 text-xs text-[#F4D89B] flex items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <p className="font-semibold">{nextGuide.label}</p>
-                      <p className="text-[11px] text-[#E9D8B8] leading-snug">{nextGuide.instruction}</p>
+                {scanMode === 'receipt' && (() => {
+                  const activeReport =
+                    completenessReport ??
+                    analyzeReceiptCompleteness({
+                      shots: queue.map((q) => ({ width: q.width, height: q.height })),
+                    });
+                  const isOk = activeReport.status === 'complete';
+                  const needsMore = activeReport.needsMorePhotos;
+                  return (
+                    <div
+                      role="status"
+                      className={`rounded-xl border px-3 py-2.5 text-xs space-y-2 ${
+                        isOk
+                          ? 'border-[#6EC494]/45 bg-[#6EC494]/10 text-[#C8F0D8]'
+                          : needsMore
+                            ? 'border-[#E4B45C]/45 bg-[#E4B45C]/10 text-[#F4D89B]'
+                            : 'border-[#F5EFF3]/12 bg-[#1D1620] text-[#CFC1CB]'
+                      }`}
+                    >
+                      <div className="space-y-0.5">
+                        <p className="font-semibold text-[#F5EFF3]">{activeReport.headline}</p>
+                        <p className="text-[11px] leading-snug opacity-90">{activeReport.detail}</p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={checkingCompleteness || uploading}
+                          onClick={() => void handleCheckReceiptCompleteness()}
+                          className="min-h-[40px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/18 hover:border-[#C94B82]/60 text-[11px] font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
+                        >
+                          {checkingCompleteness ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              Prüfe Bon …
+                            </>
+                          ) : (
+                            <>
+                              <Receipt className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                              {completenessReport ? 'Erneut prüfen' : 'Vollständigkeit prüfen'}
+                            </>
+                          )}
+                        </button>
+                        {queue.length < MAX_GUIDED_RECEIPT_SECTIONS && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMultiSectionMode(true);
+                              if (!isRealPhoneDevice) {
+                                galleryInputRef.current?.click();
+                              } else if (cameraState === 'active') {
+                                void handleCaptureLiveFrame();
+                              } else {
+                                nativeInputRef.current?.click();
+                              }
+                            }}
+                            className={`min-h-[40px] px-3 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                              needsMore
+                                ? 'bg-[#E4B45C]/25 border-[#E4B45C]/65 text-[#FAF0D7]'
+                                : 'bg-[#1D1620] border-[#F5EFF3]/15 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                            }`}
+                          >
+                            {activeReport.recommendedActionLabel || `+ Teil ${queue.length + 1} aufnehmen`}
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    {nextGuide.canAddMore && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          !isRealPhoneDevice
-                            ? galleryInputRef.current?.click()
-                            : cameraState === 'active'
-                              ? void handleCaptureLiveFrame()
-                              : nativeInputRef.current?.click()
-                        }
-                        className="min-h-[36px] px-2.5 rounded-lg bg-[#E4B45C]/25 border border-[#E4B45C]/65 text-[11px] font-semibold text-[#FAF0D7] shrink-0"
-                      >
-                        + Teil {queue.length + 1}
-                      </button>
-                    )}
+                  );
+                })()}
+
+                {showSectionGuide && !completenessReport && (
+                  <div className="rounded-xl border border-[#E4B45C]/35 bg-[#E4B45C]/[0.07] px-3 py-2 text-[11px] text-[#E9D8B8] leading-snug">
+                    <span className="font-semibold text-[#F4D89B]">{nextGuide.label}: </span>
+                    {nextGuide.instruction}
                   </div>
                 )}
 
@@ -3779,7 +3905,6 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                 type="file"
                 accept="image/*"
                 capture="environment"
-                multiple
                 className="sr-only"
                 onChange={(e) => {
                   const picked = e.target.files;
