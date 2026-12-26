@@ -195,6 +195,7 @@ import {
 } from '../lib/notifications';
 import {
   addDaysIso,
+  computeInventorySignature,
   DEFAULT_MEAL_SLOTS,
   formatPlanDateRangeLabel,
   previewIdentifyAppliance,
@@ -1726,7 +1727,13 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       equipment,
       todayIso,
     });
-    const attemptedSet = new Set(mealPlan.unschedulablePantryIds ?? []);
+    const liveInventorySig = computeInventorySignature(inventory);
+    const isPlanPantryStale = Boolean(
+      mealPlan.pantrySnapshotSignature && mealPlan.pantrySnapshotSignature !== liveInventorySig
+    );
+    const attemptedSet = new Set(
+      !isPlanPantryStale ? (mealPlan.unschedulablePantryIds ?? []) : []
+    );
     const actionable: InventoryItem[] = [];
     const attempted: InventoryItem[] = [];
     for (const item of partitioned.schedulable) {
@@ -5683,11 +5690,19 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               <div className="flex items-start justify-between gap-2">
                                 <div className="flex items-start gap-2 min-w-0">
                                   <Sparkles className="w-3.5 h-3.5 text-[#DE6B9C] shrink-0 mt-0.5" />
-                                  <p className="font-medium text-[#F5EFF3] leading-snug">
-                                    {mobileUrgentSchedulable.length === 1
-                                      ? `${mobileUrgentSchedulable[0]!.name} noch nicht im Plan`
-                                      : `${mobileUrgentSchedulable.length} offene Vorräte noch nicht im Plan`}
-                                  </p>
+                                  <div className="min-w-0">
+                                    <p className="font-medium text-[#F5EFF3] leading-snug">
+                                      {mobileUrgentSchedulable.length === 1
+                                        ? `${mobileUrgentSchedulable[0]!.name} noch nicht im Plan`
+                                        : `${mobileUrgentSchedulable.length} offene Vorräte noch nicht im Plan`}
+                                    </p>
+                                    {mobileUrgentSchedulable.length > 1 && !mobileShowUrgentSelect && (
+                                      <p className="text-[11px] text-[#A896A3] truncate mt-0.5">
+                                        {mobileUrgentSchedulable.slice(0, 3).map((i) => i.name).join(', ')}
+                                        {mobileUrgentSchedulable.length > 3 ? ` (+${mobileUrgentSchedulable.length - 3})` : ''}
+                                      </p>
+                                    )}
+                                  </div>
                                 </div>
                                 <button
                                   type="button"

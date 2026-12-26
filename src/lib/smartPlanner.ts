@@ -706,13 +706,7 @@ export function isLongLifeCondimentItem(item: InventoryItem): boolean {
   return false;
 }
 
-export function findUnscheduledUrgentPantryItems(
-  inventory: InventoryItem[],
-  mealPlanDays: MealPlanDay[],
-  dismissedIds?: Record<string, boolean>,
-  limit = 12,
-  refIso?: string
-): InventoryItem[] {
+function buildPlannedPantryMatcher(mealPlanDays: MealPlanDay[]): (item: InventoryItem) => boolean {
   const plannedChunks: string[] = [];
   const cleanPantryPhrase = (s: string) => s.replace(/\s*\(statt\b[^)]*\)/gi, '').trim();
   for (const day of mealPlanDays) {
@@ -739,7 +733,7 @@ export function findUnscheduledUrgentPantryItems(
   const plannedLower = plannedChunks.join(' ').toLowerCase();
   const plannedWords = tokenizeFoodWords(plannedLower);
 
-  const matchesPlanned = (item: InventoryItem): boolean => {
+  return (item: InventoryItem): boolean => {
     if (!plannedLower) return false;
     const rawName = item.name.trim();
     if (!rawName) return false;
@@ -763,6 +757,55 @@ export function findUnscheduledUrgentPantryItems(
     }
     return false;
   };
+}
+
+export function findScheduledUrgentPantryItems(
+  inventory: InventoryItem[],
+  mealPlanDays: MealPlanDay[],
+  refIso?: string
+): InventoryItem[] {
+  const matchesPlanned = buildPlannedPantryMatcher(mealPlanDays);
+  return inventory.filter((item) => {
+    if (item.quantity <= 0) return false;
+    if (isLongLifeCondimentItem(item) || isShelfStableNonCriticalItem(item)) return false;
+    if (!isItemUrgentOrCriticalFood(item, { includeOpen: true, refIso })) return false;
+    return matchesPlanned(item);
+  });
+}
+
+export function mergeProtectedUrgentPantryIds(params: {
+  inventory: InventoryItem[];
+  mealPlanDays: MealPlanDay[];
+  requestedIds: string[];
+  refIso?: string;
+  limit?: number;
+}): string[] {
+  const limit = params.limit ?? 24;
+  const scheduled = findScheduledUrgentPantryItems(
+    params.inventory,
+    params.mealPlanDays,
+    params.refIso
+  );
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (id: string) => {
+    if (!id || seen.has(id) || out.length >= limit) return;
+    seen.add(id);
+    out.push(id);
+  };
+  for (const id of params.requestedIds) push(id);
+  for (const item of scheduled) push(item.id);
+  return out;
+}
+
+export function findUnscheduledUrgentPantryItems(
+  inventory: InventoryItem[],
+  mealPlanDays: MealPlanDay[],
+  dismissedIds?: Record<string, boolean>,
+  limit = 12,
+  refIso?: string
+): InventoryItem[] {
+  const matchesPlanned = buildPlannedPantryMatcher(mealPlanDays);
 
   return inventory
     .filter((item) => {
@@ -8199,6 +8242,407 @@ export function refreshMealPlanWithLiveData(
     ...(updatedConstraintReport ? { constraintReport: updatedConstraintReport } : {}),
     ...(mealPlan.reviewStatus ? { reviewStatus: mealPlan.reviewStatus } : {}),
     ...(mealPlan.confirmedAt ? { confirmedAt: mealPlan.confirmedAt } : {}),
+  };
+}
+
+/**
+ * Integrates unscheduled urgent pantry items into an existing MealPlan by patching
+ * only non-protected slots. Already-scheduled urgent pantry items are never evicted,
+ * unrelated meals stay untouched, and items that cannot fit under current rules/budget
+ * are recorded in `unschedulablePantryIds` so the user does not loop forever.
+ */
+export function integrateUrgentPantryItemsIntoPlan(params: {
+  mealPlan: MealPlan;
+  targetItemIds: string[];
+  inventory: InventoryItem[];
+  offers: WeeklyOffer[];
+  preferences: UserPreferences;
+  excludedRules: ExcludedRule[];
+  equipment?: Record<string, boolean>;
+  todayIso: string;
+}): {
+  mealPlan: MealPlan;
+  addedNames: string[];
+  alreadyScheduledNames: string[];
+  unplacedItems: InventoryItem[];
+  patchedSlotCount: number;
+} {
+  const {
+    mealPlan,
+    targetItemIds,
+    inventory,
+    offers,
+    preferences,
+    excludedRules,
+    equipment,
+  } = params;
+  const todayIso = normalizeIsoDate(params.todayIso);
+  const workingPlan = sanitizeMealPlan(
+    mealPlan,
+    todayIso,
+    Math.max(1, preferences.servings || 1)
+  );
+  const workingDays: MealPlanDay[] = workingPlan.days.map((d) => ({
+    ...d,
+    slots: (d.slots ?? []).map((s) => ({
+      ...s,
+      usedFromPantry: [...s.usedFromPantry],
+      buyItems: [...s.buyItems],
+      ingredientDetails: s.ingredientDetails ? s.ingredientDetails.map((det) => ({ ...det })) : undefined,
+    })),
+  }));
+
+  const targetIdSet = new Set(targetItemIds.filter(Boolean));
+  const requestedItems = inventory.filter((it) => targetIdSet.has(it.id) && it.quantity > 0);
+  const initialMatcher = buildPlannedPantryMatcher(workingDays);
+  const alreadyScheduledNames: string[] = [];
+  const pendingItems: InventoryItem[] = [];
+
+  for (const item of requestedItems) {
+    if (initialMatcher(item)) alreadyScheduledNames.push(item.name);
+    else pendingItems.push(item);
+  }
+
+  pendingItems.sort((a, b) => {
+    const aCrit = a.status === 'Kritisch (1-2 Tage)' ? 0 : 1;
+    const bCrit = b.status === 'Kritisch (1-2 Tage)' ? 0 : 1;
+    if (aCrit !== bCrit) return aCrit - bCrit;
+    const aExp = getEffectiveItemExpiryIso(a) ?? '9999-12-31';
+    const bExp = getEffectiveItemExpiryIso(b) ?? '9999-12-31';
+    return aExp.localeCompare(bExp);
+  });
+
+  const hardRules = excludedRules.filter(
+    (r) => r.mode !== 'max_per_week' && isExclusionActiveOn(r, todayIso)
+  );
+  const dislikeTerms = (preferences.dislikes || '')
+    .split(/[,;\n/]+/)
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => s.length >= 2);
+  const convMode = preferences.convenienceMode ?? 'busy_only';
+  const safePool = RECIPE_CATALOG.filter((rec) => {
+    if (convMode === 'off' && rec.isConvenienceMeal) return false;
+    if (!recipeMatchesDiet(rec, preferences.diet)) return false;
+    if (!recipeMatchesDietaryTags(rec, preferences.dietaryTags)) return false;
+    if (!recipeMatchesEquipment(rec, equipment)) return false;
+    const text = [rec.title, rec.summary, ...rec.ingredients.map((i) => i.name)];
+    if (findMatchingExclusions(text, hardRules, todayIso).length > 0) return false;
+    if (hardRules.some((r) => rec.ingredients.some((ing) => matchesWithSynonyms(r.itemName, ing.name)))) {
+      return false;
+    }
+    if (dislikeTerms.some((term) => matchesDislikeTerm(term, text, rec.ingredients))) return false;
+    return true;
+  });
+  const pool = safePool.length > 0 ? safePool : RECIPE_CATALOG;
+
+  const slotConfigs =
+    workingPlan.slotConfigs && workingPlan.slotConfigs.length > 0
+      ? workingPlan.slotConfigs
+      : preferences.mealSlots && preferences.mealSlots.length > 0
+        ? preferences.mealSlots
+        : DEFAULT_MEAL_SLOTS;
+
+  const lookupCache = createPlannerLookupCache(inventory, offers, preferences, todayIso);
+  const skippedBuyKeySet = new Set(workingPlan.skippedBuyKeys ?? []);
+  const offerOverrides = workingPlan.offerOverrides;
+
+  const itemUsesFromPantry = (
+    item: InventoryItem,
+    usedFromPantry: string[],
+    details?: MealIngredientDetail[]
+  ): boolean =>
+    usedFromPantry.some((u) => matchesWithSynonyms(item.name, u)) ||
+    Boolean(
+      details?.some(
+        (det) =>
+          (det.status === 'vorrat' || det.status === 'ersetzt') &&
+          !det.alreadyInWeekShopping &&
+          matchesWithSynonyms(item.name, det.pantryMatchName || det.substituteWith || det.name)
+      )
+    );
+
+  // Protect every urgent item that is already scheduled before we touch any slot.
+  const protectedItems = findScheduledUrgentPantryItems(inventory, workingDays, todayIso);
+  const protectedById = new Map<string, InventoryItem>(protectedItems.map((it) => [it.id, it]));
+  const patchedSlotKeys = new Set<string>();
+  const addedNames: string[] = [];
+  const addedItemIds = new Set<string>();
+
+  const slotCoversItem = (day: MealPlanDay, slot: PlannedMealSlot, item: InventoryItem): boolean => {
+    if (itemUsesFromPantry(item, slot.usedFromPantry, slot.ingredientDetails)) return true;
+    const slotMatcher = buildPlannedPantryMatcher([
+      { ...day, usedFromPantry: [], mealTitle: '', slots: [slot] },
+    ]);
+    return slotMatcher(item);
+  };
+
+  for (const targetItem of pendingItems) {
+    const stillUnscheduledCheck = buildPlannedPantryMatcher(workingDays);
+    if (stillUnscheduledCheck(targetItem)) {
+      addedNames.push(targetItem.name);
+      addedItemIds.add(targetItem.id);
+      protectedById.set(targetItem.id, targetItem);
+      continue;
+    }
+
+    const activeProtected = Array.from(protectedById.values());
+    const unscheduledPending = pendingItems.filter(
+      (p) => p.id !== targetItem.id && !addedItemIds.has(p.id) && !stillUnscheduledCheck(p)
+    );
+
+    const matchingRecipes = pool.filter((rec) => {
+      const analysis = analyzeRecipeIngredients(rec, inventory, offers, preferences, todayIso, {
+        consumeLedger: false,
+        lookupCache,
+        offerOverrides,
+        skippedBuyKeys: skippedBuyKeySet,
+      });
+      return itemUsesFromPantry(targetItem, analysis.usedFromPantry, analysis.details);
+    });
+    if (matchingRecipes.length === 0) continue;
+
+    // Count how many times each recipe title currently appears & which slots cover each protected item.
+    const titleCounts = new Map<string, number>();
+    const protectedCoverageCount = new Map<string, number>();
+    for (const day of workingDays) {
+      for (const sl of day.slots ?? []) {
+        const tk = sl.title.trim().toLowerCase();
+        titleCounts.set(tk, (titleCounts.get(tk) ?? 0) + 1);
+        for (const pItem of activeProtected) {
+          if (slotCoversItem(day, sl, pItem)) {
+            protectedCoverageCount.set(pItem.id, (protectedCoverageCount.get(pItem.id) ?? 0) + 1);
+          }
+        }
+      }
+    }
+
+    const targetEffExp = getEffectiveItemExpiryIso(targetItem);
+    const currentTotalCost = workingDays.reduce(
+      (sum, d) => sum + (d.slots ?? []).reduce((s, sl) => s + (sl.estimatedCostEur || 0), 0),
+      0
+    );
+    const budgetCeiling =
+      workingPlan.planBudgetEur && workingPlan.planBudgetEur > 0
+        ? workingPlan.planBudgetEur
+        : Number.POSITIVE_INFINITY;
+    const strictBudget = Boolean(workingPlan.tightBudgetMode && Number.isFinite(budgetCeiling));
+
+    type CandidateMove = {
+      dayIdx: number;
+      slotIdx: number;
+      slot: PlannedMealSlot;
+      rec: RecipeCard;
+      analysis: ReturnType<typeof analyzeRecipeIngredients>;
+      score: number;
+      extraCovered: InventoryItem[];
+    };
+
+    let bestMove: CandidateMove | null = null;
+
+    for (let dayIdx = 0; dayIdx < workingDays.length; dayIdx++) {
+      const day = workingDays[dayIdx]!;
+      const slots = day.slots ?? [];
+      if (slots.length === 0) continue;
+      const scheduleType =
+        day.scheduleType ?? resolveDayScheduleType(day.dateIso, preferences.workSchedule);
+      const dayOtherTitles = (excludeIdx: number) =>
+        new Set(slots.filter((_, idx) => idx !== excludeIdx).map((s) => s.title.trim().toLowerCase()));
+
+      for (let slotIdx = 0; slotIdx < slots.length; slotIdx++) {
+        const slot = slots[slotIdx]!;
+        if (
+          slot.consumptionStatus === 'eaten' ||
+          slot.consumptionStatus === 'skipped' ||
+          slot.consumptionStatus === 'ate_other' ||
+          slot.storeHint === 'Vorrat (Batch-Rest)' ||
+          slot.storeHint === 'Vorrat (Meal-Prep)'
+        ) {
+          continue;
+        }
+        const slotKey = `${day.dateIso}:${slot.id}`;
+        if (patchedSlotKeys.has(slotKey)) continue;
+
+        const slotCfg =
+          slotConfigs.find((sc) => sc.id === slot.slotId) ?? {
+            id: slot.slotId,
+            slotType: slot.slotType,
+            label: slot.label,
+            time: slot.time,
+            iconKey: slot.iconKey,
+            enabled: true,
+            workdayRule: 'normal' as const,
+            freeDayRule: 'normal' as const,
+            maxWorkdayMinutes: 30,
+            maxFreeDayMinutes: 55,
+          };
+        const maxMin = slotMaxMinutes(slotCfg, scheduleType, preferences);
+        const uniquelyHeld = activeProtected.filter(
+          (pItem) => slotCoversItem(day, slot, pItem) && (protectedCoverageCount.get(pItem.id) ?? 0) <= 1
+        );
+        const otherDayTitles = dayOtherTitles(slotIdx);
+
+        for (const rec of matchingRecipes) {
+          if (!recipeMatchesSlot(rec, slotCfg)) continue;
+          const recLow = rec.title.trim().toLowerCase();
+          if (recLow === slot.title.trim().toLowerCase()) continue;
+          if (otherDayTitles.has(recLow)) continue;
+
+          const analysis = analyzeRecipeIngredients(rec, inventory, offers, preferences, todayIso, {
+            consumeLedger: false,
+            lookupCache,
+            offerOverrides,
+            skippedBuyKeys: skippedBuyKeySet,
+            cookDateIso: day.dateIso,
+          });
+          if (!itemUsesFromPantry(targetItem, analysis.usedFromPantry, analysis.details)) continue;
+
+          // Monotonic guarantee: never evict an already-scheduled urgent pantry item!
+          const trialSlot: PlannedMealSlot = {
+            ...slot,
+            title: rec.title,
+            usedFromPantry: analysis.usedFromPantry,
+            ingredientDetails: analysis.details,
+          };
+          const losesProtected = uniquelyHeld.some(
+            (pItem) => !slotCoversItem(day, trialSlot, pItem)
+          );
+          if (losesProtected) continue;
+
+          const costDelta = analysis.estimatedExtraCostEur - (slot.estimatedCostEur || 0);
+          if (strictBudget && currentTotalCost + costDelta > budgetCeiling + 0.05) continue;
+
+          const extraCovered = unscheduledPending.filter((p) =>
+            itemUsesFromPantry(p, analysis.usedFromPantry, analysis.details)
+          );
+          const oldRepeats = titleCounts.get(slot.title.trim().toLowerCase()) ?? 1;
+          const newRepeats = titleCounts.get(recLow) ?? 0;
+
+          let score = 100;
+          score += extraCovered.length * 85;
+          score -= costDelta * 14;
+          score += (oldRepeats - 1) * 32;
+          score -= newRepeats * 38;
+          score += analysis.usedFromPantry.length * 6;
+          score += analysis.matchedOffers.length * 5;
+          if (uniquelyHeld.length === 0) score += 28;
+          if (rec.prepMinutes <= maxMin) score += 18;
+          else score -= Math.min(35, (rec.prepMinutes - maxMin) * 1.2);
+          if (targetEffExp) {
+            if (day.dateIso <= targetEffExp) score += 26 - Math.min(18, dayIdx * 2.5);
+            else score -= 18;
+          }
+          if (!bestMove || score > bestMove.score) {
+            bestMove = { dayIdx, slotIdx, slot, rec, analysis, score, extraCovered };
+          }
+        }
+      }
+    }
+
+    if (!bestMove) continue;
+
+    const targetDay = workingDays[bestMove.dayIdx]!;
+    const prevDayBackup = targetDay;
+    const targetSlots = targetDay.slots ? [...targetDay.slots] : [];
+    const oldSlot = bestMove.slot;
+    const rec = bestMove.rec;
+    const analysis = bestMove.analysis;
+    const patchedSlot: PlannedMealSlot = {
+      ...oldSlot,
+      title: rec.title,
+      prepTime: rec.prepTime,
+      prepMinutes: rec.prepMinutes,
+      steps: rec.steps,
+      sourceTitle: rec.sourceTitle,
+      sourceUrl: rec.sourceUrl,
+      nutrients: rec.nutrients,
+      storeHint: analysis.bestStoreHint,
+      isBatchLeftover: false,
+      whyGoodForSlot: `${oldSlot.label}: ergänzt für offenen Vorrat (${targetItem.name}) ohne bestehende Vorräte zu verdrängen.`,
+      ingredientDetails: analysis.details,
+      usedFromPantry: analysis.usedFromPantry,
+      buyItems: analysis.buyItems,
+      estimatedCostEur: analysis.estimatedExtraCostEur,
+    };
+    targetSlots[bestMove.slotIdx] = patchedSlot;
+    workingDays[bestMove.dayIdx] = recomputeDayFromSlots({
+      ...targetDay,
+      slots: targetSlots,
+    });
+
+    // Verify full multi-day pantry depletion ledger did NOT drop any protected item.
+    const checkReconciled = refreshMealPlanWithLiveData(
+      {
+        ...workingPlan,
+        days: workingDays,
+        reviewStatus: 'draft',
+      },
+      { inventory, offers, preferences, todayIso }
+    );
+    const afterMatcher = buildPlannedPantryMatcher(checkReconciled.days);
+    const droppedProtected = activeProtected.some((pItem) => !afterMatcher(pItem));
+    if (droppedProtected || !afterMatcher(targetItem)) {
+      workingDays[bestMove.dayIdx] = prevDayBackup;
+      continue;
+    }
+
+    patchedSlotKeys.add(`${targetDay.dateIso}:${oldSlot.id}`);
+
+    addedNames.push(targetItem.name);
+    addedItemIds.add(targetItem.id);
+    protectedById.set(targetItem.id, targetItem);
+    for (const extra of bestMove.extraCovered) {
+      if (!addedItemIds.has(extra.id) && afterMatcher(extra)) {
+        addedItemIds.add(extra.id);
+        addedNames.push(extra.name);
+        protectedById.set(extra.id, extra);
+      }
+    }
+  }
+
+  const protectedIdsUnion = mergeProtectedUrgentPantryIds({
+    inventory,
+    mealPlanDays: workingDays,
+    requestedIds: [...(workingPlan.mustIncludePantryIds ?? []), ...Array.from(targetIdSet)],
+    refIso: todayIso,
+    limit: 24,
+  });
+
+  const refreshed = refreshMealPlanWithLiveData(
+    {
+      ...workingPlan,
+      days: workingDays,
+      mustIncludePantryIds: protectedIdsUnion.length > 0 ? protectedIdsUnion : undefined,
+      reviewStatus: 'draft',
+    },
+    { inventory, offers, preferences, todayIso }
+  );
+
+  // Verify against the final reconciled plan (source of truth)
+  const finalMatcher = buildPlannedPantryMatcher(refreshed.days);
+  const unplacedItems = pendingItems.filter((it) => !finalMatcher(it));
+  const nextUnschedSet = new Set<string>(
+    (refreshed.unschedulablePantryIds ?? []).filter((id) => {
+      const it = inventory.find((x) => x.id === id && x.quantity > 0);
+      return Boolean(it && !finalMatcher(it));
+    })
+  );
+  for (const unplaced of unplacedItems) nextUnschedSet.add(unplaced.id);
+
+  const finalPlan: MealPlan = {
+    ...refreshed,
+    unschedulablePantryIds:
+      nextUnschedSet.size > 0 ? Array.from(nextUnschedSet) : undefined,
+  };
+
+  return {
+    mealPlan: finalPlan,
+    addedNames: Array.from(new Set(addedNames.filter((n) => {
+      const match = pendingItems.find((p) => p.name === n);
+      return !match || finalMatcher(match);
+    }))),
+    alreadyScheduledNames,
+    unplacedItems,
+    patchedSlotCount: patchedSlotKeys.size,
   };
 }
 

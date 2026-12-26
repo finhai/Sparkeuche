@@ -18,12 +18,22 @@ import {
   autoResolveExpiryConflictsOnPlan,
   dedupeExpiryScheduleConflicts,
   findExpiryScheduleConflicts,
+  findScheduledUrgentPantryItems,
   findUnscheduledUrgentPantryItems,
   generateGuidedMealPlan,
+  integrateUrgentPantryItemsIntoPlan,
   matchesWithSynonyms,
+  mergeProtectedUrgentPantryIds,
   partitionUnscheduledUrgentPantryItems,
   scheduleShoppingTripsForPlan,
 } from './smartPlanner';
+import {
+  applyPwaUpdate,
+  dismissPwaUpdate,
+  isPwaUpdateAvailable,
+  PWA_UPDATE_SNOOZE_MS,
+  registerPwaUpdateHandler,
+} from './pwaUpdates';
 import { buildBudgetTestState } from './budgetTestAccount';
 import { formatGroupedStoreSummary, groupOffersAcrossMarkets } from './offerGrouping';
 import {
@@ -1034,6 +1044,164 @@ test('Scenario 18: Per-meal day exceptions scale only dinner servings, skip only
   assert.equal(copied.dateSlotServings?.['2027-01-05']?.[dinnerSlot.id], 3);
   assert.equal(copied.dateSlotAwayModes?.['2027-01-05']?.[lunchSlot.id], 'eating_out');
   assert.equal(copied.dateSlotPaceModes?.['2027-01-06']?.[dinnerSlot.id], 'busy');
+});
+
+test('Scenario 19: Targeted urgent pantry integration is monotonic, keeps existing meals mostly intact, and parks unplaceable items', () => {
+  const testState = buildBudgetTestState('2026-12-26');
+  const todayIso = '2026-12-26';
+
+  const basePlan = generateGuidedMealPlan({
+    startDateIso: todayIso,
+    planDaysCount: 7,
+    planBudgetEur: 85,
+    scenario: 'balanced_pantry',
+    calendarDays: testState.calendarDays,
+    inventory: testState.inventory,
+    offers: testState.offers,
+    preferences: testState.preferences,
+    excludedRules: testState.excludedRules,
+    cookedComponents: [],
+    todayIso,
+  });
+
+  // Add two fresh urgent items: one schedulable (Spinat/Brokkoli or Zucchini) and one exotic unmatchable
+  const extraSpinach: InventoryItem = {
+    id: 'extra-urgent-brokkoli',
+    name: 'Brokkoli',
+    quantity: 1,
+    amount: '500 g',
+    category: 'Frisch & Gemüse',
+    storageLocation: 'Kühlschrank',
+    shelfLifeDays: 4,
+    expiresAt: '2026-12-27',
+    status: 'Kritisch (1-2 Tage)',
+    iconKey: 'produce',
+    photoVerified: false,
+    addedAt: todayIso,
+  };
+  const exoticUrgent: InventoryItem = {
+    id: 'extra-urgent-drachenfrucht',
+    name: 'Exotische Drachenfrucht',
+    quantity: 1,
+    amount: '1 Stück',
+    category: 'Frisch & Gemüse',
+    storageLocation: 'Kühlschrank',
+    shelfLifeDays: 2,
+    expiresAt: '2026-12-27',
+    status: 'Kritisch (1-2 Tage)',
+    iconKey: 'produce',
+    photoVerified: false,
+    addedAt: todayIso,
+  };
+  const extendedInventory = [...testState.inventory, extraSpinach, exoticUrgent];
+
+  const scheduledBefore = findScheduledUrgentPantryItems(extendedInventory, basePlan.days, todayIso);
+  const missingBefore = findUnscheduledUrgentPantryItems(
+    extendedInventory,
+    basePlan.days,
+    undefined,
+    24,
+    todayIso
+  );
+  assert.ok(missingBefore.length >= 2, 'Expected added urgent items to start unscheduled');
+
+  const mergedIds = mergeProtectedUrgentPantryIds({
+    inventory: extendedInventory,
+    mealPlanDays: basePlan.days,
+    requestedIds: missingBefore.map((i) => i.id),
+    refIso: todayIso,
+  });
+  for (const prevItem of scheduledBefore) {
+    assert.ok(mergedIds.includes(prevItem.id), `Merged IDs must keep ${prevItem.name}`);
+  }
+
+  const integrated = integrateUrgentPantryItemsIntoPlan({
+    mealPlan: basePlan,
+    targetItemIds: missingBefore.map((i) => i.id),
+    inventory: extendedInventory,
+    offers: testState.offers,
+    preferences: testState.preferences,
+    excludedRules: testState.excludedRules,
+    equipment: testState.equipment,
+    todayIso,
+  });
+
+  // 1) Monotonic guarantee: NO previously scheduled urgent pantry item was evicted!
+  const scheduledAfterIds = new Set(
+    findScheduledUrgentPantryItems(extendedInventory, integrated.mealPlan.days, todayIso).map((i) => i.id)
+  );
+  for (const prevItem of scheduledBefore) {
+    assert.ok(
+      scheduledAfterIds.has(prevItem.id),
+      `Previously scheduled urgent item "${prevItem.name}" must NOT be evicted when adding new urgent items`
+    );
+  }
+
+  // 2) No infinite whack-a-mole loop: every still-unscheduled item is parked in unschedulablePantryIds!
+  const remainingAfter = findUnscheduledUrgentPantryItems(
+    extendedInventory,
+    integrated.mealPlan.days,
+    undefined,
+    24,
+    todayIso
+  );
+  const parkedSet = new Set(integrated.mealPlan.unschedulablePantryIds ?? []);
+  for (const rem of remainingAfter) {
+    assert.ok(
+      parkedSet.has(rem.id),
+      `Remaining unplaced item "${rem.name}" must be parked in unschedulablePantryIds`
+    );
+  }
+
+  // 3) Minimal disruption: most existing slots remain unchanged!
+  const beforeTitles = basePlan.days.flatMap((d) => (d.slots ?? []).map((s) => `${d.dateIso}:${s.slotId}:${s.title}`));
+  const afterTitles = integrated.mealPlan.days.flatMap((d) => (d.slots ?? []).map((s) => `${d.dateIso}:${s.slotId}:${s.title}`));
+  const unchangedCount = beforeTitles.filter((t, idx) => afterTitles[idx] === t).length;
+  assert.ok(
+    unchangedCount >= Math.floor(beforeTitles.length * 0.5),
+    `Expected minimal disruption (kept ${unchangedCount}/${beforeTitles.length} slots unchanged)`
+  );
+});
+
+test('Scenario 20: PWA update snooze suppresses re-prompts on reload until cooldown expires or update is applied', async () => {
+  const store = new Map<string, string>();
+  const origLocalStorage = globalThis.localStorage;
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+    },
+  });
+  try {
+    const t0 = 1_766_760_000_000;
+    let appliedCount = 0;
+    registerPwaUpdateHandler(() => { appliedCount += 1; }, { nowMs: t0 });
+    assert.equal(isPwaUpdateAvailable(), true);
+
+    dismissPwaUpdate(t0);
+    assert.equal(isPwaUpdateAvailable(), false);
+
+    // Reload 5 minutes later: must stay snoozed
+    registerPwaUpdateHandler(() => { appliedCount += 1; }, { nowMs: t0 + 5 * 60 * 1000 });
+    assert.equal(isPwaUpdateAvailable(), false);
+
+    // After snooze expires: banner may appear again
+    registerPwaUpdateHandler(() => { appliedCount += 1; }, { nowMs: t0 + PWA_UPDATE_SNOOZE_MS + 1000 });
+    assert.equal(isPwaUpdateAvailable(), true);
+
+    // Applying update invokes handler and clears snooze
+    await applyPwaUpdate();
+    assert.equal(appliedCount, 1);
+    assert.equal(isPwaUpdateAvailable(), false);
+    assert.equal(store.size, 0);
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: origLocalStorage,
+    });
+  }
 });
 
 

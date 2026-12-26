@@ -118,6 +118,7 @@ import {
   findUnscheduledUrgentPantryItems,
   generateGuidedMealPlan,
   getStorePlaceMeta,
+  integrateUrgentPantryItemsIntoPlan,
   matchPlannedItemToShoppingList,
   matchesWithSynonyms,
   normalizeLegacyMealPlan,
@@ -5958,6 +5959,43 @@ export default function App() {
       ? opts!.mustIncludePantryIds.filter(Boolean)
       : [];
     const isTargetedUrgentReplan = explicitIds.length > 0;
+    const hasPlannedMeals = prev.mealPlan.days.some(
+      (d) => Boolean(d.mealTitle) || (d.slots?.length ?? 0) > 0
+    );
+    const formatListWithOverflow = (names: string[], max = 4) =>
+      names.length > max ? `${names.slice(0, max).join(', ')} (+${names.length - max} weitere)` : names.join(', ');
+
+    if (isTargetedUrgentReplan && hasPlannedMeals) {
+      const integrated = integrateUrgentPantryItemsIntoPlan({
+        mealPlan: prev.mealPlan,
+        targetItemIds: explicitIds,
+        inventory: prev.inventory,
+        offers: prev.offers,
+        preferences: prev.preferences,
+        excludedRules: prev.excludedRules,
+        equipment: prev.equipment,
+        todayIso,
+      });
+      const addedList = integrated.addedNames;
+      const unplacedNames = integrated.unplacedItems.map((i) => i.name);
+      let replanNotice: string | null = null;
+      if (addedList.length > 0 && unplacedNames.length === 0) {
+        replanNotice = `Ergänzt (${integrated.patchedSlotCount} Slot${integrated.patchedSlotCount === 1 ? '' : 's'} angepasst, übrige Vorräte behalten): ${formatListWithOverflow(addedList, 5)}.`;
+      } else if (addedList.length > 0 && unplacedNames.length > 0) {
+        replanNotice = `Ergänzt: ${formatListWithOverflow(addedList, 4)} · Nicht ohne Verdrängung/Regelkonflikt passend: ${formatListWithOverflow(unplacedNames, 3)} (im Hinweis unten geparkt).`;
+      } else if (unplacedNames.length > 0) {
+        replanNotice = `Für ${formatListWithOverflow(unplacedNames, 3)} passt aktuell kein freier Slot ohne andere offene Vorräte zu verdrängen — im Hinweis unten geparkt.`;
+      }
+      setState((cur) => ({
+        ...cur,
+        mealPlan: integrated.mealPlan,
+        replanNotice,
+      }));
+      if (serverMode) {
+        void runServerMutation(() => api.saveMealPlan(integrated.mealPlan), { refresh: false }).catch(() => {});
+      }
+      return;
+    }
 
     const allActiveUrgentItems = prev.inventory.filter(
       (item) =>
@@ -5977,7 +6015,6 @@ export default function App() {
       }
     };
     if (isTargetedUrgentReplan) {
-      // Honor the user's explicit selection — never silently force unchecked items back in.
       for (const id of explicitIds) pushById(id);
     } else {
       for (const item of allActiveUrgentItems) pushById(item.id);
@@ -5998,12 +6035,9 @@ export default function App() {
         : explicitIds.length > 0
           ? explicitIds
           : []
-    ).slice(0, 20);
+    ).slice(0, 24);
 
     const prevFirstIso = prev.mealPlan.days[0]?.dateIso;
-    const hasPlannedMeals = prev.mealPlan.days.some(
-      (d) => Boolean(d.mealTitle) || (d.slots?.length ?? 0) > 0
-    );
     const effectiveStartDateIso =
       hasPlannedMeals && prevFirstIso && prevFirstIso >= todayIso ? prevFirstIso : todayIso;
 
@@ -6061,8 +6095,6 @@ export default function App() {
     const scheduledNames = requestedItems
       .filter((i) => !stillMissingIds.has(i.id))
       .map((i) => i.name);
-    const formatListWithOverflow = (names: string[], max = 4) =>
-      names.length > max ? `${names.slice(0, max).join(', ')} (+${names.length - max} weitere)` : names.join(', ');
 
     let replanNotice: string | null = null;
     if (requestedItems.length === 0) {
@@ -7874,7 +7906,7 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={dismissPwaUpdate}
+                onClick={() => dismissPwaUpdate()}
                 className="px-2.5 py-1 rounded bg-[#1D1620] border border-[#F5EFF3]/15 text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
               >
                 Später
