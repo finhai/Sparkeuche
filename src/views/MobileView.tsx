@@ -1974,6 +1974,15 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
           return;
         }
         streamRef.current = stream;
+        const primaryTrack = stream.getVideoTracks()[0];
+        if (primaryTrack) {
+          primaryTrack.onended = () => {
+            if (streamRef.current === stream) {
+              stopCamera();
+              setCameraHint('Kameravorschau wurde vom System pausiert — tippe zum Neustart.');
+            }
+          };
+        }
         videoRef.current.srcObject = stream;
         await videoRef.current.play();
         if (videoRef.current.videoWidth > 0 && videoRef.current.videoHeight > 0) {
@@ -3589,7 +3598,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                 <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-2.5 space-y-2">
                   <div className="flex items-center justify-between gap-2 text-[11px]">
                     <span className="font-medium text-[#CFC1CB] tabular-nums">
-                      {queue.length} / {MAX_GUIDED_RECEIPT_SECTIONS} Foto{queue.length === 1 ? '' : 's'} · Tippen zum Ansehen
+                      {scanMode === 'receipt' && queue.length > 1
+                        ? `${queue.length} Fotos → 1 Bon`
+                        : `${queue.length} / ${MAX_GUIDED_RECEIPT_SECTIONS} Foto${queue.length === 1 ? '' : 's'}`}
                     </span>
                     {queue.length > 1 && !uploading && (
                       <button

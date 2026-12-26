@@ -265,8 +265,8 @@ test('computeBoundedCanvasSize keeps narrow tall strips crisp while bounding meg
 
 test('isOcrPayloadWithinLimit and mergeMultiPhotoOcrTexts guard API limits and deduplicate overlap lines', () => {
   assert.equal(isOcrPayloadWithinLimit([]), false);
-  assert.equal(isOcrPayloadWithinLimit(['a', 'b', 'c', 'd', 'e']), true);
-  assert.equal(isOcrPayloadWithinLimit(['a', 'b', 'c', 'd', 'e', 'f']), false);
+  assert.equal(isOcrPayloadWithinLimit(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']), true);
+  assert.equal(isOcrPayloadWithinLimit(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i']), false);
   assert.equal(isOcrPayloadWithinLimit(['data:image/jpeg;base64,abc']), true);
   assert.equal(isOcrPayloadWithinLimit(['x'.repeat(1000)], 500), false);
 

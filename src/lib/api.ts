@@ -716,7 +716,7 @@ export const api = {
     allowVision = true
   ) => {
     const form = new FormData();
-    const maxFiles = scanType === 'receipt' || scanType === 'auto' ? 5 : 1;
+    const maxFiles = scanType === 'receipt' || scanType === 'auto' ? 8 : 1;
     for (const file of files.slice(0, maxFiles)) {
       form.append('files', file);
     }

@@ -201,3 +201,91 @@ def test_split_tall_image_into_tiles_creates_overlapping_bands() -> None:
     assert all(t.size[0] >= 900 for t in tiles)
 
 
+def test_merge_receipt_sections_handles_fuzzy_overlap_across_five_sections() -> None:
+    # Simuliert 5 überlappende Abschnitte eines langen go-asia-Bons inkl. echter Doppelposition (Takoyaki)
+    s1 = parse_receipt_text_deterministic(
+        "go asia Supermarkt\n12.12.2026 14:15\nNasi Reis CHEF 1kg   2,59 A\nTK Takoyaki 480g   6,99 A\nTK Takoyaki 480g   6,99 A\n",
+        engine="rapidocr:natural",
+    )
+    # Leichter OCR-Typo an der Nahtstelle („Takoyak1“ statt „Takoyaki“)
+    s2 = parse_receipt_text_deterministic(
+        "TK Takoyak1 480g   6,99 A\nInstant Nudeln Huhn   0,84 A\n",
+        engine="rapidocr:natural",
+    )
+    s3 = parse_receipt_text_deterministic(
+        "Instant Nudein Huhn   0,84 A\nDashi Kombu 113g   6,99 B\n",
+        engine="rapidocr:natural",
+    )
+    s4 = parse_receipt_text_deterministic(
+        "Dashi Kombu 113,4g   6,99 B\nTempurateig Mix 500g   3,99 A\n",
+        engine="rapidocr:natural",
+    )
+    s5 = parse_receipt_text_deterministic(
+        "Tempurateig Mix 500g   3,99 A\nSchwammkuchen 120g   2,99 A\nSUMME EUR   31,38\n",
+        engine="rapidocr:natural",
+    )
+    merged = merge_receipt_sections([s1, s2, s3, s4, s5])
+    assert merged.store
+    assert merged.receipt_date == "2026-12-12"
+    assert len(merged.items) == 7
+    assert merged.items[3]["name"] == "Instant Nudeln Huhn"
+    assert merged.items[4]["name"] == "Dashi Kombu 113,4g"
+    assert merged.printed_total_eur == 31.38
+    assert merged.checksum_status == "matched"
+
+
+def test_scan_receipt_images_learns_rotation_and_supports_eight_sections(monkeypatch) -> None:
+    import services.receipt_pipeline as rp
+
+    calls: list[tuple[int, int, bool]] = []
+
+    def _fake_load(_blob: bytes, *, rotation: int = 0) -> object:
+        class _Dummy:
+            size = (1200, 900)
+
+        return _Dummy()
+
+    def _fake_eval(
+        blob: bytes,
+        *,
+        hint_store: str = "",
+        rotation: int = 0,
+        paddle: object = None,
+        rapid: object = None,
+        has_tess: bool = False,
+        deadline: float | None = None,
+        fast_mode: bool = False,
+    ) -> tuple[float, object]:
+        idx = int(blob.decode("utf-8"))
+        calls.append((idx, rotation, fast_mode))
+        # Alle 8 Fotos liegen um 90° gedreht vor
+        if rotation == 90:
+            lines = [f"Artikel {idx}A   1,00 B", f"Artikel {idx}B   2,00 B"]
+            if idx == 0:
+                lines.insert(0, "EDEKA\n14.03.2026")
+            if idx == 7:
+                lines.append("SUMME EUR   24,00")
+            parsed = parse_receipt_text_deterministic("\n".join(lines), engine="mock_rapid")
+            return 90.0, parsed
+        return -10.0, parse_receipt_text_deterministic("", engine="mock_rapid")
+
+    monkeypatch.setattr(rp, "_get_paddleocr", lambda: None)
+    monkeypatch.setattr(rp, "_get_rapidocr", lambda: object())
+    monkeypatch.setattr(rp, "_has_tesseract", lambda: False)
+    monkeypatch.setattr(rp, "_load_pil_rgb", _fake_load)
+    monkeypatch.setattr(rp, "split_tall_image_into_tiles", lambda img: [img])
+    monkeypatch.setattr(rp, "_evaluate_image_bytes", _fake_eval)
+
+    blobs = [str(i).encode("utf-8") for i in range(8)]
+    out = rp.scan_receipt_images_deterministic(blobs, base_rotation=0)
+    assert len(out.items) == 16
+    assert out.store == "Edeka"
+    assert out.receipt_date == "2026-03-14"
+    assert out.checksum_status == "matched"
+    assert "8 Abschnitte zusammengeführt" in out.excluded_note
+    # Foto 0 testet 0° und lernt 90°; Fotos 1..7 treffen sofort beim 1. Versuch (90°)
+    assert calls[0] == (0, 0, False)
+    assert calls[1] == (0, 90, True)
+    for idx in range(1, 8):
+        idx_calls = [c for c in calls if c[0] == idx]
+        assert idx_calls == [(idx, 90, False)]

@@ -14,6 +14,7 @@ bewertet. Kein Vision-LLM, kein Text-LLM-Repair.
 from __future__ import annotations
 
 import csv
+import difflib
 import io
 import logging
 import os
@@ -23,6 +24,7 @@ import statistics
 import subprocess
 import tempfile
 import threading
+import time
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
@@ -36,6 +38,8 @@ _ENGINE_PROBED: set[str] = set()
 _MAX_WIDTH = 2000
 _MAX_HEIGHT = 5400
 _MAX_SAFE_PIXELS = 25_000_000
+MAX_RECEIPT_IMAGES = 8
+_DEFAULT_SCAN_BUDGET_SEC = 55.0
 
 
 @dataclass(frozen=True)
@@ -761,26 +765,12 @@ def _enhance_with_cv2(pil_rgb: Any) -> Any | None:
 
 
 def _enhance_with_pillow(pil_rgb: Any) -> Any:
-    from PIL import Image, ImageFilter, ImageOps
+    """Schnelle, C-beschleunigte Kontrast- & Schärfe-Optimierung ohne Python-Pixelschleife."""
+    from PIL import ImageFilter, ImageOps
 
     gray = pil_rgb.convert("L")
-    w, h = gray.size
-    if w >= 32 and h >= 32:
-        small = gray.resize((max(8, w // 4), max(8, h // 4)), Image.Resampling.BILINEAR)
-        radius = max(8, min(36, int(round(min(small.size) * 0.08))))
-        bg = small.filter(ImageFilter.BoxBlur(radius)).resize((w, h), Image.Resampling.BILINEAR)
-        g_bytes = gray.tobytes()
-        b_bytes = bg.tobytes()
-        flat_bytes = bytearray(len(g_bytes))
-        for i, (gv, bv) in enumerate(zip(g_bytes, b_bytes, strict=False)):
-            if bv < 20:
-                flat_bytes[i] = gv
-            else:
-                v = (gv * 245) // bv
-                flat_bytes[i] = 255 if v > 255 else v
-        gray = Image.frombytes("L", (w, h), bytes(flat_bytes))
     gray = ImageOps.autocontrast(gray, cutoff=(1, 2))
-    gray = gray.filter(ImageFilter.UnsharpMask(radius=1.1, percent=110, threshold=4))
+    gray = gray.filter(ImageFilter.UnsharpMask(radius=1.1, percent=115, threshold=4))
     return gray.convert("RGB")
 
 
@@ -1015,6 +1005,17 @@ def available_ocr_engines() -> list[str]:
     return names
 
 
+def _is_strong_candidate(parsed: ReceiptPipelineOutput, avg_conf: float) -> bool:
+    """Früher Abbruch sobald ein Abschnitt sicher & sauber gelesen wurde."""
+    if parsed.checksum_status == "matched":
+        return True
+    if len(parsed.items) >= 3 and avg_conf >= 0.68:
+        return True
+    if len(parsed.items) >= 4:
+        return True
+    return False
+
+
 def _evaluate_image_bytes(
     image_bytes: bytes,
     *,
@@ -1023,46 +1024,113 @@ def _evaluate_image_bytes(
     paddle: Any | None = None,
     rapid: Any | None = None,
     has_tess: bool = False,
+    deadline: float | None = None,
+    fast_mode: bool = False,
 ) -> tuple[float, ReceiptPipelineOutput]:
-    variants = prepare_deterministic_variants(image_bytes, rotation=rotation)
+    """Führt zuerst genau die stärkste verfügbare Engine auf der natürlichen Variante aus.
+
+    Nur wenn der erste Durchlauf schwach ist (< 3 Artikel und kein Summen-Match),
+    werden kontrastverstärkte Variante bzw. weitere Engines/PSM-Modi geprüft.
+    """
     best_score = -999.0
     best_out = ReceiptPipelineOutput(ocr_engine="none", rotation_applied=rotation)
 
-    for variant_name, img in variants:
-        engine_runs: list[tuple[str, list[OcrBox]]] = []
-        if paddle is not None:
+    def _time_left() -> float:
+        if deadline is None:
+            return 999.0
+        return deadline - time.monotonic()
+
+    natural = _load_pil_rgb(image_bytes, rotation=rotation)
+    primary_engine = "paddle" if paddle is not None else ("rapid" if rapid is not None else ("tess" if has_tess else "none"))
+
+    def _score_run(label: str, boxes: list[OcrBox]) -> tuple[float, ReceiptPipelineOutput, float]:
+        if not boxes:
+            return -999.0, ReceiptPipelineOutput(ocr_engine=label, rotation_applied=rotation), 0.0
+        rows = reconstruct_rows_from_boxes(boxes)
+        if not rows:
+            return -999.0, ReceiptPipelineOutput(ocr_engine=label, rotation_applied=rotation), 0.0
+        avg_conf = sum(b.conf for b in boxes) / max(1, len(boxes))
+        parsed = parse_receipt_text_deterministic(
+            "\n".join(rows),
+            hint_store=hint_store,
+            engine=label,
+            rotation_applied=rotation,
+        )
+        return score_receipt_candidate(parsed, avg_conf=avg_conf), parsed, avg_conf
+
+    def _try_engine_on_image(engine_key: str, variant_name: str, img: Any) -> bool:
+        nonlocal best_score, best_out
+        if _time_left() <= 1.0:
+            return True
+        runs: list[tuple[str, list[OcrBox]]] = []
+        if engine_key == "paddle" and paddle is not None:
             try:
-                engine_runs.append((f"paddleocr:{variant_name}", _run_paddleocr_boxes(paddle, img)))
+                runs.append((f"paddleocr:{variant_name}", _run_paddleocr_boxes(paddle, img)))
             except Exception as exc:
                 logger.warning("PaddleOCR fehlgeschlagen (%s): %s", variant_name, exc)
-        if rapid is not None:
+        elif engine_key == "rapid" and rapid is not None:
             try:
-                engine_runs.append((f"rapidocr:{variant_name}", _run_rapidocr_boxes(rapid, img)))
+                runs.append((f"rapidocr:{variant_name}", _run_rapidocr_boxes(rapid, img)))
             except Exception as exc:
                 logger.warning("RapidOCR fehlgeschlagen (%s): %s", variant_name, exc)
-        if has_tess:
-            for psm in (4, 6, 3):
+        elif engine_key == "tess" and has_tess:
+            psms = (4,) if fast_mode else (4, 6)
+            for psm in psms:
+                if _time_left() <= 1.5:
+                    break
                 boxes = _run_tesseract_boxes(img, psm=psm)
                 if boxes:
-                    engine_runs.append((f"tesseract_psm{psm}:{variant_name}", boxes))
+                    sc, parsed, avg_conf = _score_run(f"tesseract_psm{psm}:{variant_name}", boxes)
+                    if sc > best_score:
+                        best_score = sc
+                        best_out = parsed
+                    if _is_strong_candidate(parsed, avg_conf):
+                        return True
+            return False
 
-        for label, boxes in engine_runs:
-            if not boxes:
-                continue
-            rows = reconstruct_rows_from_boxes(boxes)
-            if not rows:
-                continue
-            avg_conf = sum(b.conf for b in boxes) / max(1, len(boxes))
-            parsed = parse_receipt_text_deterministic(
-                "\n".join(rows),
-                hint_store=hint_store,
-                engine=label,
-                rotation_applied=rotation,
-            )
-            sc = score_receipt_candidate(parsed, avg_conf=avg_conf)
+        for label, boxes in runs:
+            sc, parsed, avg_conf = _score_run(label, boxes)
             if sc > best_score:
                 best_score = sc
                 best_out = parsed
+            if _is_strong_candidate(parsed, avg_conf):
+                return True
+        return False
+
+    # 1. Schnellpfad: stärkste Engine auf natürlichem Bild
+    if primary_engine != "none":
+        if _try_engine_on_image(primary_engine, "natural", natural):
+            return best_score, best_out
+
+    # Im schnellen Rotations-Probe-Modus hier stoppen, um falsche Winkel sofort auszuschließen
+    if fast_mode or _time_left() <= 2.5:
+        return best_score, best_out
+
+    # 2. Kontrastverstärkte Variante nur bei schwachem Erstlauf
+    enhanced_img = None
+    cv_arr = _enhance_with_cv2(natural)
+    if cv_arr is not None:
+        from PIL import Image
+
+        enhanced_name, enhanced_img = "cv2_clahe", Image.fromarray(cv_arr)
+    else:
+        enhanced_name, enhanced_img = "pil_flat", _enhance_with_pillow(natural)
+
+    if primary_engine != "none":
+        if _try_engine_on_image(primary_engine, enhanced_name, enhanced_img):
+            return best_score, best_out
+
+    # 3. Sekundäre Engine nur als Fallback, wenn bisher kaum Artikel gefunden wurden
+    if len(best_out.items) < 2 and best_out.checksum_status != "matched" and _time_left() > 4.0:
+        for fallback_key in ("rapid", "tess"):
+            if fallback_key == primary_engine:
+                continue
+            if fallback_key == "rapid" and rapid is None:
+                continue
+            if fallback_key == "tess" and not has_tess:
+                continue
+            if _try_engine_on_image(fallback_key, "natural", natural):
+                return best_score, best_out
 
     return best_score, best_out
 
@@ -1095,15 +1163,41 @@ def split_tall_image_into_tiles(pil_img: Any, *, max_tiles: int = 5, overlap_rat
     return tiles
 
 
+def _norm_item_name(item: dict[str, Any]) -> str:
+    return re.sub(r"[^a-z0-9äöüß]+", "", str(item.get("name") or "").lower())
+
+
 def _norm_item_key(item: dict[str, Any]) -> tuple[str, float]:
     return (
-        re.sub(r"[^a-z0-9äöüß]+", "", str(item.get("name") or "").lower()),
+        _norm_item_name(item),
         round(float(item.get("price_eur") or 0.0), 2),
     )
 
 
+def _items_fuzzy_match(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Erkennt denselben Artikel an einer Foto-Nahtstelle trotz kleiner OCR-Abweichung.
+
+    Kurze Namen (< 10 Zeichen ohne Sonderzeichen) müssen exakt übereinstimmen,
+    damit unterschiedliche Produkte zum selben Preis (z. B. „Artikel 0A“ vs. „Artikel 1A“)
+    niemals fälschlich zusammengelegt werden.
+    """
+    pa = round(float(a.get("price_eur") or 0.0), 2)
+    pb = round(float(b.get("price_eur") or 0.0), 2)
+    if abs(pa - pb) > 0.005:
+        return False
+    na = _norm_item_name(a)
+    nb = _norm_item_name(b)
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    if min(len(na), len(nb)) < 10:
+        return False
+    return difflib.SequenceMatcher(None, na, nb).ratio() >= 0.84
+
+
 def merge_receipt_sections(sections: list[ReceiptPipelineOutput]) -> ReceiptPipelineOutput:
-    """Führt überlappende Fotos/Kacheln eines langen Bons zusammen und entfernt nur echte Grenz-Überlappungen."""
+    """Führt überlappende Fotos/Kacheln eines langen Bons zusammen und entfernt echte Grenz-Überlappungen (auch fuzzy)."""
     if not sections:
         return ReceiptPipelineOutput(ocr_engine="none")
     if len(sections) == 1:
@@ -1137,12 +1231,18 @@ def merge_receipt_sections(sections: list[ReceiptPipelineOutput]) -> ReceiptPipe
         # Überlappungs-Abgleich: Ende der bisherigen Liste gegen Anfang dieses Abschnitts prüfen
         sec_items = list(sec.items or [])
         overlap_len = 0
-        max_k = min(6, len(merged_items), len(sec_items))
+        max_k = min(8, len(merged_items), len(sec_items))
         for k in range(max_k, 0, -1):
-            tail_keys = [_norm_item_key(x) for x in merged_items[-k:]]
-            head_keys = [_norm_item_key(x) for x in sec_items[:k]]
-            if tail_keys == head_keys:
+            tail = merged_items[-k:]
+            head = sec_items[:k]
+            if all(_items_fuzzy_match(a, b) for a, b in zip(tail, head, strict=True)):
                 overlap_len = k
+                # Falls der zweite Scan einen vollständigeren Namen gelesen hat, übernehmen
+                for j in range(k):
+                    prev_name = str(merged_items[-k + j].get("name") or "")
+                    next_name = str(head[j].get("name") or "")
+                    if len(next_name) > len(prev_name):
+                        merged_items[-k + j]["name"] = next_name
                 break
         merged_items.extend(sec_items[overlap_len:])
 
@@ -1201,8 +1301,14 @@ def scan_receipt_images_deterministic(
     *,
     hint_store: str = "",
     base_rotation: int = 0,
+    max_budget_sec: float = _DEFAULT_SCAN_BUDGET_SEC,
 ) -> ReceiptPipelineOutput:
-    """Liest 1–5 Kassenbon-Fotos (oder automatisch gekachelte lange Bons) rein deterministisch ohne LLM aus."""
+    """Liest 1–8 Kassenbon-Fotos (oder gekachelte lange Bons) schnell & deterministisch ohne LLM aus.
+
+    Merkt sich die erkannte Drehung (z. B. 90°/270° bei quer fotografierten Bon-Streifen)
+    über alle Abschnitte desselben Bons und bricht zusätzliche Fallback-Durchläufe ab,
+    sobald das Zeitbudget erreicht ist (verhindert Gateway-Timeouts).
+    """
     if not raw_images:
         return ReceiptPipelineOutput(ocr_engine="none")
 
@@ -1216,32 +1322,52 @@ def scan_receipt_images_deterministic(
             "oder `apt install tesseract-ocr tesseract-ocr-deu` ausführen."
         )
 
+    deadline = time.monotonic() + max(10.0, float(max_budget_sec))
+    learned_rotation = base_rotation % 360
+    has_learned_rotation = False
     all_sections: list[ReceiptPipelineOutput] = []
-    for raw_blob in raw_images[:5]:
+
+    for raw_blob in raw_images[:MAX_RECEIPT_IMAGES]:
+        if time.monotonic() >= deadline:
+            logger.warning("Bon-OCR Zeitbudget erreicht nach %d Abschnitt(en).", len(all_sections))
+            break
+
         # Sehr lange Einzelbilder automatisch in überlappende Streifen kacheln
         tiled_blobs: list[bytes] = [raw_blob]
         try:
-            loaded = _load_pil_rgb(raw_blob, rotation=base_rotation)
+            loaded = _load_pil_rgb(raw_blob, rotation=learned_rotation if has_learned_rotation else base_rotation)
             tiles = split_tall_image_into_tiles(loaded)
             if len(tiles) > 1:
                 tiled_blobs = [_pil_to_png_bytes(t) for t in tiles]
         except Exception:
             tiled_blobs = [raw_blob]
 
-        tile_rotation = 0 if len(tiled_blobs) > 1 else base_rotation
+        start_rot = 0 if len(tiled_blobs) > 1 else (learned_rotation if has_learned_rotation else base_rotation)
         for blob in tiled_blobs:
+            if time.monotonic() >= deadline:
+                break
             best_score, best_out = _evaluate_image_bytes(
                 blob,
                 hint_store=hint_store,
-                rotation=tile_rotation,
+                rotation=start_rot,
                 paddle=paddle,
                 rapid=rapid,
                 has_tess=has_tess,
+                deadline=deadline,
             )
-            # Nur bei Einzelbildern mit wenig Treffern 90°/270°/180° testen
-            if len(tiled_blobs) == 1 and best_out.checksum_status != "matched" and len(best_out.items) < 2:
+            # Wenn ein Abschnitt bei der Start-Drehung kaum Artikel zeigt, andere Winkel im Fast-Modus testen
+            if (
+                len(tiled_blobs) == 1
+                and best_out.checksum_status != "matched"
+                and len(best_out.items) < 2
+                and (deadline - time.monotonic()) > 6.0
+            ):
                 for alt_rot in (90, 270, 180):
                     test_rot = (base_rotation + alt_rot) % 360
+                    if test_rot == start_rot:
+                        continue
+                    if (deadline - time.monotonic()) <= 3.0:
+                        break
                     alt_score, alt_out = _evaluate_image_bytes(
                         blob,
                         hint_store=hint_store,
@@ -1249,12 +1375,24 @@ def scan_receipt_images_deterministic(
                         paddle=paddle,
                         rapid=rapid,
                         has_tess=has_tess,
+                        deadline=deadline,
+                        fast_mode=True,
                     )
                     if alt_score > best_score + 6.0:
                         best_score = alt_score
                         best_out = alt_out
-                        if best_out.checksum_status == "matched":
+                        learned_rotation = test_rot
+                        has_learned_rotation = True
+                        if best_out.checksum_status == "matched" or len(best_out.items) >= 3:
                             break
+            elif len(best_out.items) >= 2 and not has_learned_rotation and len(tiled_blobs) == 1:
+                learned_rotation = start_rot
+                has_learned_rotation = True
+
             all_sections.append(best_out)
 
-    return merge_receipt_sections(all_sections)
+    merged = merge_receipt_sections(all_sections)
+    if len(all_sections) > 1:
+        part_note = f"{len(all_sections)} Abschnitte zusammengeführt"
+        merged.excluded_note = f"{part_note} · {merged.excluded_note}" if merged.excluded_note else part_note
+    return merged
