@@ -3144,7 +3144,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               : 'max-w-md'
         } mx-auto px-4 pt-3 space-y-3`}
       >
-        {/* Compact non-sticky top strip matching Desktop right-side anatomy (>= 44px touch targets) */}
+        {/* Hide redundant app header inside scanner so the viewfinder & shutter bar fit cleanly above the bottom nav */}
+        {tab !== 'camera' && (
         <header className="flex items-center justify-between gap-2 min-h-[44px]">
           <button
             type="button"
@@ -3168,7 +3169,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               aria-haspopup="dialog"
               aria-expanded={quickActionOpen}
               className={`min-h-[44px] px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer ${
-                quickActionOpen || tab === 'camera'
+                quickActionOpen
                   ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
                   : 'bg-[#1D1620] border-[#C94B82]/45 text-[#F5EFF3] hover:bg-[#6D214F]/35'
               }`}
@@ -3210,6 +3211,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
             </button>
           </div>
         </header>
+        )}
 
         {(offlineFallbackMode || !isOnline || offlineQueueCount > 0) && (
           <div
@@ -3284,39 +3286,48 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
         )}
 
         {tab === 'camera' && (
-          <section className="space-y-3" aria-label="Scannen über Server-OCR, PDF-eBon und Serien-Barcode">
-            <div className="flex items-center justify-between gap-2">
+          <section className="space-y-2.5" aria-label="Scannen über Server-OCR, PDF-eBon und Serien-Barcode">
+            {/* Compact single-row scanner header */}
+            <div className="flex items-center justify-between gap-2 min-h-[44px]">
               <button
                 type="button"
                 onClick={() => setTab(lastPrimaryTabRef.current)}
-                className="min-h-[44px] px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[44px] px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
               >
                 <ArrowLeft className="w-4 h-4 text-[#DE6B9C]" />
                 Zurück
               </button>
-              {inboxCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveMoreSection(null);
-                    setMobileMorePage('inbox');
-                    setTab('more');
-                  }}
-                  className="min-h-[44px] px-3 rounded-lg bg-[#1D1620] border border-[#C94B82]/45 text-xs font-medium text-[#DE6B9C] inline-flex items-center gap-1.5 cursor-pointer tabular-nums"
-                >
-                  <Inbox className="w-3.5 h-3.5" />
-                  Inbox ({inboxCount})
-                </button>
-              )}
+              <h1 className="font-serif text-lg font-medium text-[#F5EFF3] truncate">
+                Scannen
+              </h1>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {inboxCount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveMoreSection(null);
+                      setMobileMorePage('inbox');
+                      setTab('more');
+                    }}
+                    className="min-h-[44px] px-3 rounded-lg bg-[#1D1620] border border-[#C94B82]/45 text-xs font-medium text-[#DE6B9C] inline-flex items-center gap-1.5 cursor-pointer tabular-nums"
+                  >
+                    <Inbox className="w-3.5 h-3.5" />
+                    {inboxCount}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setBarcodeOpen(true)}
+                    aria-label="Barcode scannen"
+                    className="min-w-[44px] min-h-[44px] rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 hover:border-[#C94B82]/60 inline-flex items-center justify-center text-[#DE6B9C] cursor-pointer"
+                  >
+                    <ScanBarcode className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
             </div>
-            <div className="space-y-0.5 min-w-0">
-              <h1 className="font-serif text-2xl font-medium text-[#F5EFF3]">Scannen &amp; Bon erfassen</h1>
-              <p className="text-xs text-[#A896A3]">
-                {scanMode === 'receipt'
-                  ? 'Kassenbons über Server-OCR & PDF-eBon · ohne KI.'
-                  : 'Vorrat, Prospekt & Barcode lokal erfassen.'}
-              </p>
-            </div>
+
+            {/* Compact mode selector */}
             <div className="grid grid-cols-4 gap-1.5" role="group" aria-label="Scan-Typ wählen">
               {(
                 [
@@ -3333,7 +3344,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     setScanMode(opt.id);
                     if (opt.id === 'receipt') setContrastBoost(true);
                   }}
-                  className={`min-h-[44px] px-2 rounded-lg border text-xs font-medium transition-colors truncate ${
+                  className={`min-h-[40px] px-2 rounded-lg border text-xs font-medium transition-colors truncate cursor-pointer ${
                     scanMode === opt.id
                       ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
                       : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
@@ -3344,116 +3355,22 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               ))}
             </div>
 
-            {/* Controls sit cleanly above the viewfinder so nothing covers the receipt or detection frame */}
-            <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
-              {selectedShot ? (
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedShotId(null)}
-                    className="min-h-[40px] px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/18 text-xs font-medium text-[#F5EFF3]"
-                  >
-                    Zurück
-                  </button>
-                  {scanMode !== 'receipt' && (
-                    <button
-                      type="button"
-                      onClick={() => void toggleShotContrast(selectedShot.id)}
-                      className={`min-h-[40px] px-2.5 rounded-lg bg-[#1D1620] border text-xs font-medium ${
-                        selectedShot.enhanced
-                          ? 'border-[#6EC494]/60 text-[#6EC494]'
-                          : 'border-[#F5EFF3]/18 text-[#F5EFF3]'
-                      }`}
-                    >
-                      {selectedShot.enhanced ? 'Kontrast: An' : 'Original'}
-                    </button>
-                  )}
-                </div>
-              ) : cameraState === 'active' ? (
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <button
-                    type="button"
-                    onClick={stopCamera}
-                    className="min-h-[40px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/18 hover:border-[#C94B82]/60 text-xs font-medium text-[#F5EFF3] cursor-pointer"
-                  >
-                    Kamera aus
-                  </button>
-                </div>
-              ) : (
-                <div className="flex items-center gap-1.5 min-w-0">
-                  {scanMode !== 'receipt' && (
-                    <button
-                      type="button"
-                      aria-pressed={contrastBoost}
-                      onClick={() => setContrastBoost((v) => !v)}
-                      className={`min-h-[38px] px-2 rounded-lg bg-[#1D1620] border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
-                        contrastBoost
-                          ? 'border-[#6EC494]/55 text-[#6EC494]'
-                          : 'border-[#F5EFF3]/18 text-[#CFC1CB]'
-                      }`}
-                    >
-                      <Receipt className="w-3.5 h-3.5 shrink-0" />
-                      Kontrast
-                    </button>
-                  )}
-                </div>
-              )}
-
-              <div className="flex items-center gap-1 shrink-0">
-                {scanMode !== 'receipt' && (
-                  <button
-                    type="button"
-                    aria-pressed={autoRotate}
-                    onClick={() => setAutoRotate((v) => !v)}
-                    className={`min-h-[38px] px-2 rounded-lg bg-[#1D1620] border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
-                      autoRotate
-                        ? 'border-[#6EC494]/60 text-[#6EC494]'
-                        : 'border-[#F5EFF3]/18 text-[#A896A3]'
-                    }`}
-                    title="Schiefe oder quer liegende Kassenbons automatisch drehen"
-                  >
-                    <RotateCw className="w-3.5 h-3.5 shrink-0" />
-                    <span>{autoRotate ? 'Auto-Drehen: An' : 'Auto-Drehen: Aus'}</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setBarcodeOpen(true)}
-                  className="min-h-[38px] px-2 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/18 hover:border-[#C94B82]/70 text-[11px] font-medium text-[#F5EFF3] inline-flex items-center gap-1 whitespace-nowrap"
-                >
-                  <ScanBarcode className="w-3.5 h-3.5 text-[#DE6B9C] shrink-0" />
-                  Barcode
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setApplianceOpen(true)}
-                  aria-label="Gerät scannen"
-                  className="min-h-[38px] px-2 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/18 hover:border-[#C94B82]/70 text-[11px] font-medium text-[#F5EFF3] inline-flex items-center gap-1 whitespace-nowrap"
-                >
-                  <Wrench className="w-3.5 h-3.5 text-[#DE6B9C] shrink-0" />
-                  <span className="hidden min-[420px]:inline">Gerät</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Match viewfinder aspect ratio to actual (rotated) camera frame so object-contain shows 100% of the sensor with 1:1 SVG alignment */}
+            {/* Clean, unobstructed camera viewfinder (no overlap lines or truncated overlays) */}
             <div
-              className={`relative rounded-2xl overflow-hidden bg-black border border-[#F5EFF3]/12 w-full ${(() => {
-                if (queue.length > 0) return 'h-[32svh] min-h-[200px] max-h-[270px]';
-                if (!selectedShot && cameraState !== 'active') return 'h-[240px]';
-                const rawLandscape = Boolean(videoDims && videoDims.w > videoDims.h);
-                const isRot90 = rotation === 90 || rotation === 270;
-                const displayLandscape = cameraState === 'active' && !selectedShot && (isRot90 ? !rawLandscape : rawLandscape);
-                if (displayLandscape) return 'aspect-[4/3] max-h-[60svh]';
-                return scanMode === 'receipt' ? 'aspect-[3/4] max-h-[64svh]' : 'aspect-[3/4] max-h-[52svh]';
-              })()}`}
+              className={`relative rounded-2xl overflow-hidden bg-black border border-[#F5EFF3]/12 w-full ${
+                queue.length > 0
+                  ? 'h-[33svh] min-h-[190px] max-h-[260px]'
+                  : !selectedShot && cameraState !== 'active'
+                    ? 'h-[260px]'
+                    : 'h-[45svh] min-h-[240px] max-h-[390px]'
+              }`}
             >
               {selectedShot ? (
                 <img
                   src={selectedShot.previewUrl}
                   alt="Ausgewählte Aufnahme zur Vorschau"
                   referrerPolicy="no-referrer"
-                  className={`w-full h-full object-contain bg-black transition-transform duration-150 ${getRotatedVideoClass(selectedShot.rotation)}`}
+                  className={`w-full h-full object-contain bg-black ${getRotatedVideoClass(selectedShot.rotation)}`}
                 />
               ) : isRealPhoneDevice ? (
                 <video
@@ -3467,195 +3384,77 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                 />
               ) : null}
 
+              {/* Minimal floating controls when previewing a captured shot */}
+              {selectedShot && (
+                <div className="absolute top-2.5 inset-x-2.5 flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedShotId(null)}
+                    className="min-h-[36px] px-3 rounded-lg bg-black/75 border border-[#F5EFF3]/20 text-xs font-medium text-[#F5EFF3] cursor-pointer"
+                  >
+                    Live-Bild
+                  </button>
+                  {scanMode !== 'receipt' && (
+                    <button
+                      type="button"
+                      onClick={() => void toggleShotContrast(selectedShot.id)}
+                      className={`min-h-[36px] px-3 rounded-lg bg-black/75 border text-xs font-medium cursor-pointer ${
+                        selectedShot.enhanced
+                          ? 'border-[#6EC494]/60 text-[#6EC494]'
+                          : 'border-[#F5EFF3]/20 text-[#F5EFF3]'
+                      }`}
+                    >
+                      {selectedShot.enhanced ? 'Kontrast: An' : 'Original'}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Subtle unobstructed framing corners + single stop toggle when camera is live */}
               {!selectedShot && isRealPhoneDevice && cameraState === 'active' && (
                 <>
-                  <div
-                    className={`pointer-events-none absolute ${
-                      scanMode === 'receipt' ? 'inset-3' : 'inset-6'
-                    }`}
-                  >
-                    <span className="absolute top-0 left-0 w-5 h-5 border-t-2 border-l-2 border-[#F5EFF3]/45 rounded-tl-sm" />
-                    <span className="absolute top-0 right-0 w-5 h-5 border-t-2 border-r-2 border-[#F5EFF3]/45 rounded-tr-sm" />
-                    <span className="absolute bottom-0 left-0 w-5 h-5 border-b-2 border-l-2 border-[#F5EFF3]/45 rounded-bl-sm" />
-                    <span className="absolute bottom-0 right-0 w-5 h-5 border-b-2 border-r-2 border-[#F5EFF3]/45 rounded-br-sm" />
+                  <div className="pointer-events-none absolute inset-4">
+                    <span className="absolute top-0 left-0 w-5 h-5 border-t-2 border-l-2 border-[#F5EFF3]/35 rounded-tl-sm" />
+                    <span className="absolute top-0 right-0 w-5 h-5 border-t-2 border-r-2 border-[#F5EFF3]/35 rounded-tr-sm" />
+                    <span className="absolute bottom-0 left-0 w-5 h-5 border-b-2 border-l-2 border-[#F5EFF3]/35 rounded-bl-sm" />
+                    <span className="absolute bottom-0 right-0 w-5 h-5 border-b-2 border-r-2 border-[#F5EFF3]/35 rounded-br-sm" />
                   </div>
-
-                  {scanMode !== 'receipt' && liveDetection?.found && liveDetection.box && liveDetection.quality !== 'none' && (
-                    <svg
-                      viewBox="0 0 1000 1000"
-                      preserveAspectRatio="xMidYMid meet"
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-0 w-full h-full"
-                    >
-                      {(() => {
-                        const b = liveDetection.box;
-                        const isReady = liveDetection.quality === 'good';
-                        const isSideways = /quer/i.test(liveDetection.hint || '');
-                        const stroke = isReady && !isSideways ? '#6EC494' : '#E4B45C';
-                        const cornerLen = Math.min(76, Math.max(30, Math.round(Math.min(b.w, b.h) * 0.22)));
-                        return (
-                          <g>
-                            <rect
-                              x={b.x}
-                              y={b.y}
-                              width={b.w}
-                              height={b.h}
-                              rx={10}
-                              fill="none"
-                              stroke={stroke}
-                              strokeOpacity={0.35}
-                              strokeWidth={3}
-                            />
-                            <path
-                              d={`M ${b.x} ${b.y + cornerLen} L ${b.x} ${b.y} L ${b.x + cornerLen} ${b.y}`}
-                              fill="none"
-                              stroke={stroke}
-                              strokeWidth={8}
-                              strokeLinecap="round"
-                            />
-                            <path
-                              d={`M ${b.x + b.w - cornerLen} ${b.y} L ${b.x + b.w} ${b.y} L ${b.x + b.w} ${b.y + cornerLen}`}
-                              fill="none"
-                              stroke={stroke}
-                              strokeWidth={8}
-                              strokeLinecap="round"
-                            />
-                            <path
-                              d={`M ${b.x} ${b.y + b.h - cornerLen} L ${b.x} ${b.y + b.h} L ${b.x + cornerLen} ${b.y + b.h}`}
-                              fill="none"
-                              stroke={stroke}
-                              strokeWidth={8}
-                              strokeLinecap="round"
-                            />
-                            <path
-                              d={`M ${b.x + b.w - cornerLen} ${b.y + b.h} L ${b.x + b.w} ${b.y + b.h} L ${b.x + b.w} ${b.y + b.h - cornerLen}`}
-                              fill="none"
-                              stroke={stroke}
-                              strokeWidth={8}
-                              strokeLinecap="round"
-                            />
-                          </g>
-                        );
-                      })()}
-                    </svg>
-                  )}
-
-                  {scanMode === 'receipt' ? (() => {
-                    const showOverlapGuide = multiSectionMode && queue.length > 0;
-                    const needsMultiTip = stableReceiptGuide === 'long' && !multiSectionMode;
-                    const statusTone = showOverlapGuide || needsMultiTip ? 'warn' : 'ok';
-                    const shortLabel = showOverlapGuide
-                      ? `Teil ${queue.length + 1}: ~20 % überlappen`
-                      : needsMultiTip
-                        ? 'Langer Bon — in Teilen aufnehmen'
-                        : 'Bereit zum Fotografieren';
-                    return (
-                      <>
-                        {showOverlapGuide && (
-                          <div className="pointer-events-none absolute inset-x-3 top-3 h-[20%] rounded-t-md border-b-2 border-dashed border-[#E4B45C]/80 bg-[#E4B45C]/12 flex items-end justify-center pb-1">
-                            <span className="rounded bg-black/75 px-2 py-0.5 text-[10px] font-medium text-[#F4D89B]">
-                              Ende von Teil {queue.length} hier überlappen
-                            </span>
-                          </div>
-                        )}
-                        <div className="absolute inset-x-3 bottom-2.5 flex items-center justify-between gap-2">
-                          <div
-                            className={`min-w-0 flex-1 rounded-lg bg-black/82 border px-2.5 py-1.5 text-[11px] font-medium flex items-center gap-1.5 ${
-                              statusTone === 'warn'
-                                ? 'border-[#E4B45C]/65 text-[#F4D89B]'
-                                : 'border-[#F5EFF3]/20 text-[#E5DAE2]'
-                            }`}
-                          >
-                            <span
-                              className={`w-2 h-2 rounded-full shrink-0 ${
-                                statusTone === 'warn' ? 'bg-[#E4B45C]' : 'bg-[#6EC494]'
-                              }`}
-                            />
-                            <span className="whitespace-nowrap overflow-hidden text-ellipsis">
-                              {shortLabel}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => nativeInputRef.current?.click()}
-                            className="min-h-[34px] px-2.5 rounded-lg bg-black/82 border border-[#F5EFF3]/25 hover:border-[#C94B82]/70 text-[11px] font-semibold text-[#F5EFF3] shrink-0 cursor-pointer"
-                          >
-                            HD-Kamera
-                          </button>
-                        </div>
-                      </>
-                    );
-                  })() : (
-                    liveDetection && (
-                      <div className="absolute inset-x-3 bottom-2.5 flex items-center justify-between gap-2">
-                        {(() => {
-                          const isSidewaysAuto = autoRotate && /quer/i.test(liveDetection.hint || '');
-                          const hintText = isSidewaysAuto
-                            ? 'Bon liegt quer — wird automatisch gedreht'
-                            : liveDetection.hint;
-                          const goodTone = liveDetection.quality === 'good' || isSidewaysAuto;
-                          return (
-                            <div
-                              className={`min-w-0 flex-1 rounded-lg bg-black/75 border px-2.5 py-1.5 text-[11px] font-medium flex items-center gap-1.5 ${
-                                goodTone
-                                  ? 'border-[#6EC494]/55 text-[#6EC494]'
-                                  : liveDetection.quality === 'none'
-                                    ? 'border-[#F5EFF3]/20 text-[#CFC1CB]'
-                                    : 'border-[#E4B45C]/55 text-[#E4B45C]'
-                              }`}
-                            >
-                              <span
-                                className={`w-2 h-2 rounded-full shrink-0 ${
-                                  goodTone
-                                    ? 'bg-[#6EC494]'
-                                    : liveDetection.quality === 'none'
-                                      ? 'bg-[#A896A3]'
-                                      : 'bg-[#E4B45C]'
-                                }`}
-                              />
-                              <span className="truncate">{hintText}</span>
-                            </div>
-                          );
-                        })()}
-                        <button
-                          type="button"
-                          onClick={() => nativeInputRef.current?.click()}
-                          className="min-h-[34px] px-2.5 rounded-lg bg-black/80 border border-[#F5EFF3]/25 hover:border-[#C94B82]/70 text-[11px] font-semibold text-[#F5EFF3] shrink-0"
-                        >
-                          HD-Kamera
-                        </button>
-                      </div>
-                    )
-                  )}
+                  <button
+                    type="button"
+                    onClick={stopCamera}
+                    className="absolute top-2.5 right-2.5 min-h-[34px] px-2.5 rounded-lg bg-black/65 border border-[#F5EFF3]/20 text-[11px] font-medium text-[#F5EFF3] cursor-pointer"
+                  >
+                    Kamera aus
+                  </button>
                 </>
               )}
 
               {!selectedShot && (!isRealPhoneDevice || cameraState !== 'active') && (
-                <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center gap-3">
-                  <div className="w-14 h-14 rounded-full bg-[#241B28] border border-[#F5EFF3]/12 flex items-center justify-center">
+                <div className="absolute inset-0 flex flex-col items-center justify-center p-5 text-center gap-3">
+                  <div className="w-12 h-12 rounded-full bg-[#241B28] border border-[#F5EFF3]/12 flex items-center justify-center">
                     {!isRealPhoneDevice ? (
-                      <Monitor className="w-6 h-6 text-[#DE6B9C]" />
+                      <Monitor className="w-5 h-5 text-[#DE6B9C]" />
                     ) : cameraState === 'starting' ? (
-                      <Loader2 className="w-6 h-6 text-[#DE6B9C] animate-spin" />
+                      <Loader2 className="w-5 h-5 text-[#DE6B9C] animate-spin" />
                     ) : (
-                      <Camera className="w-6 h-6 text-[#DE6B9C]" />
+                      <Camera className="w-5 h-5 text-[#DE6B9C]" />
                     )}
                   </div>
-                  <div className="space-y-1 max-w-[290px]">
+                  <div className="space-y-1 max-w-[280px]">
                     <p className="text-sm font-medium text-[#F5EFF3]">
                       {!isRealPhoneDevice
                         ? 'Kamera nur auf dem Handy'
                         : cameraState === 'starting'
-                          ? 'Live-Vorschau wird gestartet …'
-                          : 'Kamera startet erst auf Tippen'}
+                          ? 'Kamera wird gestartet …'
+                          : 'Bereit zum Scannen'}
                     </p>
                     <p className="text-xs text-[#A896A3] leading-relaxed">
                       {!isRealPhoneDevice
-                        ? 'Scannen mit Live-Führung ist nur auf Smartphone oder Tablet aktiv. Lade hier Fotos oder PDF-eBons hoch. Falls du am Handy bist: prüfe, ob „Desktop-Website“ aus ist.'
+                        ? 'Lade Fotos oder PDF-eBons hoch. Am Handy: prüfe, ob „Desktop-Website“ aus ist.'
                         : !isSecure
-                          ? 'Live-Vorschau benötigt HTTPS (https://sparkueche.local). Du kannst sofort über die Systemkamera fotografieren.'
+                          ? 'Live-Vorschau benötigt HTTPS. Du kannst sofort die Systemkamera nutzen.'
                           : cameraHint ||
-                            'Starte die Live-Vorschau oder fotografiere direkt über die Systemkamera.'}
+                            'Live-Vorschau starten oder direkt mit dem Auslöser unten fotografieren.'}
                     </p>
                   </div>
                   {!isRealPhoneDevice ? (
@@ -3668,243 +3467,22 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       Foto oder PDF-eBon hochladen
                     </button>
                   ) : (
-                    <div className="flex flex-wrap items-center justify-center gap-2">
-                      {isSecure && cameraState !== 'starting' && (
-                        <button
-                          type="button"
-                          onClick={() => void startCamera()}
-                          className="min-h-[44px] px-4 rounded-xl bg-[#6D214F] hover:bg-[#82285f] border border-[#C94B82]/50 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Camera className="w-4 h-4" />
-                          {cameraState === 'unavailable' ? 'Live erneut starten' : 'Live-Vorschau starten'}
-                        </button>
-                      )}
+                    isSecure && cameraState !== 'starting' && (
                       <button
                         type="button"
-                        onClick={() => nativeInputRef.current?.click()}
-                        className="min-h-[44px] px-4 rounded-xl bg-[#241B28] hover:bg-[#2d2232] border border-[#F5EFF3]/18 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
+                        onClick={() => void startCamera()}
+                        className="min-h-[44px] px-4 rounded-xl bg-[#6D214F] hover:bg-[#82285f] border border-[#C94B82]/50 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
                       >
-                        <Camera className="w-4 h-4 text-[#DE6B9C]" />
-                        Systemkamera öffnen
+                        <Camera className="w-4 h-4" />
+                        {cameraState === 'unavailable' ? 'Live erneut starten' : 'Live-Vorschau starten'}
                       </button>
-                    </div>
+                    )
                   )}
                 </div>
               )}
 
               {flashActive && <div className="pointer-events-none absolute inset-0 bg-white/60" />}
             </div>
-
-            {queue.length > 0 && (() => {
-              const queueBatch = assessReceiptBatch(
-                queue.map((q) => ({ width: q.width, height: q.height }))
-              );
-              const nextGuide = getNextReceiptSectionGuidance(
-                queue.length,
-                Math.max(2, queueBatch.recommendedSections),
-                MAX_GUIDED_RECEIPT_SECTIONS
-              );
-              const showSectionGuide =
-                scanMode === 'receipt' && (multiSectionMode || queueBatch.anyTooLong || queue.length > 1);
-              return (
-              <div className="space-y-2.5">
-                {scanMode === 'receipt' && (() => {
-                  const activeReport =
-                    completenessReport ??
-                    analyzeReceiptCompleteness({
-                      shots: queue.map((q) => ({ width: q.width, height: q.height })),
-                    });
-                  const isOk = activeReport.status === 'complete';
-                  const needsMore = activeReport.needsMorePhotos;
-                  return (
-                    <div
-                      role="status"
-                      className={`rounded-xl border px-3 py-2.5 text-xs space-y-2 ${
-                        isOk
-                          ? 'border-[#6EC494]/45 bg-[#6EC494]/10 text-[#C8F0D8]'
-                          : needsMore
-                            ? 'border-[#E4B45C]/45 bg-[#E4B45C]/10 text-[#F4D89B]'
-                            : 'border-[#F5EFF3]/12 bg-[#1D1620] text-[#CFC1CB]'
-                      }`}
-                    >
-                      <div className="space-y-1">
-                        <p className="font-semibold text-[#F5EFF3]">{activeReport.headline}</p>
-                        <p className="text-[11px] leading-snug opacity-90">{activeReport.detail}</p>
-                        {completenessReport && (
-                          <div className="pt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11px] tabular-nums">
-                            <span className={activeReport.metadata.hasStore ? 'text-[#6EC494]' : 'text-[#F5B5B5]'}>
-                              {activeReport.metadata.hasStore ? '✓' : '✗'} Markt/Wo
-                            </span>
-                            <span className={activeReport.metadata.hasDate ? 'text-[#6EC494]' : 'text-[#F5B5B5]'}>
-                              {activeReport.metadata.hasDate ? '✓' : '✗'} Datum
-                            </span>
-                            <span className={activeReport.metadata.hasTime ? 'text-[#6EC494]' : 'text-[#A896A3]'}>
-                              {activeReport.metadata.hasTime ? '✓' : '○'} Uhrzeit
-                            </span>
-                            <span className={activeReport.metadata.hasItems ? 'text-[#6EC494]' : 'text-[#F5B5B5]'}>
-                              {activeReport.metadata.hasItems ? '✓' : '✗'} Produkte ({activeReport.metadata.detectedItemLines})
-                            </span>
-                            <span className={activeReport.metadata.hasTotal ? 'text-[#6EC494]' : 'text-[#F5B5B5]'}>
-                              {activeReport.metadata.hasTotal ? '✓' : '✗'} SUMME
-                            </span>
-                          </div>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={checkingCompleteness || uploading}
-                          onClick={() => void handleCheckReceiptCompleteness()}
-                          className="min-h-[40px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/18 hover:border-[#C94B82]/60 text-[11px] font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
-                        >
-                          {checkingCompleteness ? (
-                            <>
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              Prüfe Bon …
-                            </>
-                          ) : (
-                            <>
-                              <Receipt className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                              {completenessReport ? 'Erneut prüfen' : 'Vollständigkeit prüfen'}
-                            </>
-                          )}
-                        </button>
-                        {queue.length < MAX_GUIDED_RECEIPT_SECTIONS && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setMultiSectionMode(true);
-                              if (!isRealPhoneDevice) {
-                                galleryInputRef.current?.click();
-                              } else if (cameraState === 'active') {
-                                void handleCaptureLiveFrame();
-                              } else {
-                                nativeInputRef.current?.click();
-                              }
-                            }}
-                            className={`min-h-[40px] px-3 rounded-lg border text-[11px] font-semibold cursor-pointer ${
-                              needsMore
-                                ? 'bg-[#E4B45C]/25 border-[#E4B45C]/65 text-[#FAF0D7]'
-                                : 'bg-[#1D1620] border-[#F5EFF3]/15 text-[#CFC1CB] hover:text-[#F5EFF3]'
-                            }`}
-                          >
-                            {activeReport.recommendedActionLabel || `+ Teil ${queue.length + 1} aufnehmen`}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })()}
-
-                {showSectionGuide && !completenessReport && (
-                  <div className="rounded-xl border border-[#E4B45C]/35 bg-[#E4B45C]/[0.07] px-3 py-2 text-[11px] text-[#E9D8B8] leading-snug">
-                    <span className="font-semibold text-[#F4D89B]">{nextGuide.label}: </span>
-                    {nextGuide.instruction}
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  disabled={uploading}
-                  onClick={() => void handleSendQueue()}
-                  className="w-full min-h-[48px] rounded-xl bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-60 text-sm font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-2"
-                >
-                  {uploading ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>{ocrProgressText || 'Werte Kassenbon aus …'}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Send className="w-4 h-4" />
-                      <span>
-                        {scanMode === 'receipt'
-                          ? queue.length > 1
-                            ? `Alle ${queue.length} Teile als 1 Bon auslesen`
-                            : 'Kassenbon auslesen (1)'
-                          : `Erkennen & prüfen (${queue.length})`}
-                      </span>
-                    </>
-                  )}
-                </button>
-
-                <div className="flex items-center gap-2 overflow-x-auto py-1">
-                  {queue.map((shot, idx) => {
-                    const active = selectedShotId === shot.id;
-                    const secLabel = getReceiptSectionLabel(idx, queue.length);
-                    return (
-                      <div key={shot.id} className="relative shrink-0 space-y-1">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedShotId(active ? null : shot.id)}
-                          aria-label={`${secLabel} ansehen`}
-                          className={`block w-14 h-[74px] rounded-lg overflow-hidden bg-black border-2 transition-colors ${
-                            active ? 'border-[#C94B82]' : 'border-[#F5EFF3]/15'
-                          }`}
-                        >
-                          <img
-                            src={shot.previewUrl}
-                            alt={secLabel}
-                            referrerPolicy="no-referrer"
-                            className={`w-full h-full object-cover ${getRotatedVideoClass(shot.rotation)}`}
-                          />
-                        </button>
-                        {scanMode === 'receipt' && (
-                          <p className="text-center text-[9px] font-medium text-[#CFC1CB] leading-none truncate w-14">
-                            {secLabel.replace(/^Teil /, '')}
-                          </p>
-                        )}
-                        {shot.enhanced && (
-                          <span className="absolute left-1 bottom-4 px-1 rounded bg-black/80 text-[9px] font-semibold text-[#6EC494]">
-                            {shot.detectedBluePaper ? 'BLAU' : 'SW'}
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => removeShot(shot.id)}
-                          aria-label={`${secLabel} entfernen`}
-                          className="absolute -top-1.5 -right-1.5 w-7 h-7 rounded-full bg-[#161119] border border-[#F5EFF3]/25 inline-flex items-center justify-center text-[#F5EFF3]"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-              );
-            })()}
-
-            {feedback && (
-              <p
-                role={feedback.tone === 'err' ? 'alert' : 'status'}
-                className={`text-xs text-center px-3 py-2 rounded-lg bg-[#1D1620] border ${
-                  feedback.tone === 'ok'
-                    ? 'border-[#6EC494]/35 text-[#6EC494]'
-                    : feedback.tone === 'err'
-                      ? 'border-[#E66A6A]/40 text-[#F5B5B5]'
-                      : 'border-[#F5EFF3]/12 text-[#CFC1CB]'
-                }`}
-              >
-                {feedback.text}
-              </p>
-            )}
-
-            {!reviewEntry && optInVisionPayload && onUploadScanFiles && (
-              <div className="rounded-xl bg-[#241B28] border border-[#E4B45C]/35 p-2.5 flex items-center justify-between gap-2">
-                <span className="text-[11px] text-[#CFC1CB] leading-snug">
-                  Mit kompakter Bildgröße erneut an Server-KI senden?
-                </span>
-                <button
-                  type="button"
-                  disabled={uploading}
-                  onClick={() => void handleOptInServerVision()}
-                  className="min-h-[36px] px-2.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] disabled:opacity-50 text-[11px] font-semibold text-[#F5EFF3] shrink-0"
-                >
-                  {uploading ? 'Sende …' : 'Mit Server-KI nachlesen'}
-                </button>
-              </div>
-            )}
 
             {isRealPhoneDevice && (
               <input
@@ -3934,25 +3512,26 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               }}
             />
 
+            {/* Primary Shutter Bar sits directly beneath the viewfinder so it is always visible */}
             {isRealPhoneDevice ? (
-              <div className="pt-1 pb-1 flex items-center justify-center gap-8">
+              <div className="py-1.5 flex items-center justify-center gap-8">
                 <button
                   type="button"
                   onClick={() => galleryInputRef.current?.click()}
                   aria-label="Foto oder PDF-eBon aus Dateien wählen"
-                  className="w-12 h-12 rounded-full bg-[#1D1620] border border-[#F5EFF3]/15 hover:border-[#C94B82]/55 inline-flex items-center justify-center text-[#F5EFF3] active:scale-95 transition-transform"
+                  className="w-12 h-12 rounded-full bg-[#1D1620] border border-[#F5EFF3]/15 hover:border-[#C94B82]/55 inline-flex items-center justify-center text-[#F5EFF3] active:scale-95 transition-transform cursor-pointer"
                 >
                   <ImagePlus className="w-5 h-5 text-[#CFC1CB]" />
                 </button>
 
                 <button
                   type="button"
-                  disabled={uploading}
+                  disabled={uploading || queue.length >= MAX_GUIDED_RECEIPT_SECTIONS}
                   onClick={() => void handleCaptureLiveFrame()}
                   aria-label={cameraState === 'active' ? 'Foto aufnehmen' : 'Handy-Kamera öffnen'}
-                  className="w-[68px] h-[68px] rounded-full bg-[#F5EFF3] ring-4 ring-[#C94B82]/80 ring-offset-4 ring-offset-[#120F14] disabled:opacity-50 active:scale-95 transition-transform flex items-center justify-center"
+                  className="w-16 h-16 rounded-full bg-[#F5EFF3] ring-4 ring-[#C94B82]/80 ring-offset-[3px] ring-offset-[#120F14] disabled:opacity-45 active:scale-95 transition-transform flex items-center justify-center cursor-pointer"
                 >
-                  <span className="w-14 h-14 rounded-full border-2 border-[#120F14]/15" />
+                  <span className="w-[52px] h-[52px] rounded-full border-2 border-[#120F14]/15" />
                 </button>
 
                 <button
@@ -3965,7 +3544,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                 </button>
               </div>
             ) : (
-              <div className="pt-1 pb-1 flex items-center justify-center gap-3">
+              <div className="py-1 flex items-center justify-center gap-3">
                 <button
                   type="button"
                   disabled={uploading}
@@ -3977,6 +3556,189 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                 </button>
               </div>
             )}
+
+            {/* Compact Queue & Primary Read Action */}
+            {queue.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex items-center gap-2 overflow-x-auto py-0.5 min-w-0 flex-1">
+                    {queue.map((shot, idx) => {
+                      const active = selectedShotId === shot.id;
+                      return (
+                        <div key={shot.id} className="relative shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedShotId(active ? null : shot.id)}
+                            aria-label={`Foto ${idx + 1} ansehen`}
+                            className={`block w-11 h-14 rounded-lg overflow-hidden bg-black border-2 transition-colors cursor-pointer ${
+                              active ? 'border-[#C94B82]' : 'border-[#F5EFF3]/15'
+                            }`}
+                          >
+                            <img
+                              src={shot.previewUrl}
+                              alt={`Foto ${idx + 1}`}
+                              referrerPolicy="no-referrer"
+                              className={`w-full h-full object-cover ${getRotatedVideoClass(shot.rotation)}`}
+                            />
+                            <span className="absolute left-0.5 bottom-0.5 px-1 rounded bg-black/75 text-[9px] font-semibold text-[#F5EFF3] tabular-nums">
+                              {idx + 1}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => removeShot(shot.id)}
+                            aria-label={`Foto ${idx + 1} entfernen`}
+                            className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#161119] border border-[#F5EFF3]/30 inline-flex items-center justify-center text-[#F5EFF3] cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={uploading}
+                    onClick={() => void handleSendQueue()}
+                    className="min-h-[48px] px-4 rounded-xl bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-60 text-sm font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    {uploading ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>{ocrProgressText || 'Lese …'}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Send className="w-4 h-4" />
+                        <span className="tabular-nums">
+                          {scanMode === 'receipt' ? `Auslesen (${queue.length})` : `Prüfen (${queue.length})`}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {/* Single calm completeness check row (no duplicate yellow boxes) */}
+                {scanMode === 'receipt' && (() => {
+                  const activeReport =
+                    completenessReport ??
+                    analyzeReceiptCompleteness({
+                      shots: queue.map((q) => ({ width: q.width, height: q.height })),
+                    });
+                  const isOk = activeReport.status === 'complete';
+                  const needsMore = activeReport.needsMorePhotos;
+                  return (
+                    <div
+                      role="status"
+                      className={`rounded-xl border px-3 py-2 text-xs ${
+                        isOk
+                          ? 'border-[#6EC494]/40 bg-[#6EC494]/10 text-[#C8F0D8]'
+                          : needsMore
+                            ? 'border-[#E4B45C]/40 bg-[#E4B45C]/10 text-[#F4D89B]'
+                            : 'border-[#F5EFF3]/10 bg-[#1D1620] text-[#CFC1CB]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <p className="font-medium text-[#F5EFF3] leading-snug">
+                            {completenessReport ? activeReport.headline : `${queue.length} Foto${queue.length === 1 ? '' : 's'} bereit`}
+                          </p>
+                          <p className="text-[11px] leading-snug opacity-85">
+                            {completenessReport
+                              ? activeReport.detail
+                              : 'Auf Wunsch vor dem Auslesen auf Markt, Datum, Artikel & SUMME prüfen.'}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={checkingCompleteness || uploading}
+                          onClick={() => void handleCheckReceiptCompleteness()}
+                          className="min-h-[38px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/18 hover:border-[#C94B82]/60 text-[11px] font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 shrink-0 disabled:opacity-60 cursor-pointer"
+                        >
+                          {checkingCompleteness ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Receipt className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                          )}
+                          <span>{checkingCompleteness ? 'Prüfe …' : completenessReport ? 'Neu prüfen' : 'Prüfen'}</span>
+                        </button>
+                      </div>
+                      {completenessReport && (
+                        <div className="pt-1.5 mt-1.5 border-t border-[#F5EFF3]/10 flex flex-wrap gap-x-3 gap-y-1 text-[11px] tabular-nums">
+                          <span className={activeReport.metadata.hasStore ? 'text-[#6EC494]' : 'text-[#F5B5B5]'}>
+                            {activeReport.metadata.hasStore ? '✓' : '✗'} Markt
+                          </span>
+                          <span className={activeReport.metadata.hasDate ? 'text-[#6EC494]' : 'text-[#F5B5B5]'}>
+                            {activeReport.metadata.hasDate ? '✓' : '✗'} Datum
+                          </span>
+                          <span className={activeReport.metadata.hasTime ? 'text-[#6EC494]' : 'text-[#A896A3]'}>
+                            {activeReport.metadata.hasTime ? '✓' : '○'} Uhrzeit
+                          </span>
+                          <span className={activeReport.metadata.hasItems ? 'text-[#6EC494]' : 'text-[#F5B5B5]'}>
+                            {activeReport.metadata.hasItems ? '✓' : '✗'} Artikel ({activeReport.metadata.detectedItemLines})
+                          </span>
+                          <span className={activeReport.metadata.hasTotal ? 'text-[#6EC494]' : 'text-[#F5B5B5]'}>
+                            {activeReport.metadata.hasTotal ? '✓' : '✗'} SUMME
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
+
+            {feedback && (
+              <p
+                role={feedback.tone === 'err' ? 'alert' : 'status'}
+                className={`text-xs text-center px-3 py-2 rounded-lg bg-[#1D1620] border ${
+                  feedback.tone === 'ok'
+                    ? 'border-[#6EC494]/35 text-[#6EC494]'
+                    : feedback.tone === 'err'
+                      ? 'border-[#E66A6A]/40 text-[#F5B5B5]'
+                      : 'border-[#F5EFF3]/12 text-[#CFC1CB]'
+                }`}
+              >
+                {feedback.text}
+              </p>
+            )}
+
+            {!reviewEntry && optInVisionPayload && onUploadScanFiles && (
+              <div className="rounded-xl bg-[#241B28] border border-[#E4B45C]/35 p-2.5 flex items-center justify-between gap-2">
+                <span className="text-[11px] text-[#CFC1CB] leading-snug">
+                  Mit kompakter Bildgröße erneut an Server-KI senden?
+                </span>
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={() => void handleOptInServerVision()}
+                  className="min-h-[36px] px-2.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] disabled:opacity-50 text-[11px] font-semibold text-[#F5EFF3] shrink-0 cursor-pointer"
+                >
+                  {uploading ? 'Sende …' : 'Mit Server-KI nachlesen'}
+                </button>
+              </div>
+            )}
+
+            {/* Quick secondary scanners neatly below the fold */}
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setBarcodeOpen(true)}
+                className="min-h-[42px] px-3 rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/55 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <ScanBarcode className="w-4 h-4 text-[#DE6B9C]" />
+                Barcode
+              </button>
+              <button
+                type="button"
+                onClick={() => setApplianceOpen(true)}
+                className="min-h-[42px] px-3 rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/55 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Wrench className="w-4 h-4 text-[#DE6B9C]" />
+                Gerät scannen
+              </button>
+            </div>
 
             <div className="pt-2 flex flex-col items-center gap-2">
               <div className="w-full rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3 space-y-2.5">
