@@ -716,6 +716,7 @@ export interface MealPlan {
   pantrySnapshotSignature?: string;
   appliedOccasionRules?: string[];
   constraintReport?: PlanConstraintReport;
+  planningStrategy?: 'diversity' | 'budget_pantry';
   reviewStatus?: 'draft' | 'confirmed';
   confirmedAt?: string;
 }
@@ -1225,6 +1226,8 @@ export interface UserPreferences {
   offersStaleAfterDays?: number;
   defaultPlanDays?: number;
   favoriteDishes?: FavoriteDishEntry[];
+  unitSystem?: 'metric' | 'imperial';
+  storeAisleOrders?: Record<string, string[]>;
 }
 
 export interface QueueJobNotice {

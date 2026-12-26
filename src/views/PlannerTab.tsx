@@ -12,6 +12,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Copy,
   ExternalLink,
   Heart,
@@ -50,6 +51,13 @@ import {
   STAPLE_GROUP_META,
   inferStapleGroup,
 } from '../lib/catalogs';
+import {
+  AISLE_LABELS,
+  classifyShoppingAisle,
+  getAisleSortIndex,
+  getStoreAisleOrder,
+  type AisleKey,
+} from '../lib/aisleOrder';
 import {
   DEFAULT_STORES,
   INVENTORY_CATEGORIES,
@@ -143,7 +151,7 @@ type BasketSortKey = 'subtotal' | 'store' | 'count';
 type MatchSortKey = 'savings' | 'price' | 'store' | 'item';
 type DaySortKey = 'date' | 'prep_time' | 'cost' | 'title' | 'store' | 'buy_count';
 type ShoppingSortKey = 'status' | 'item' | 'store' | 'category' | 'price' | 'priority';
-type ShoppingGroupMode = 'store' | 'buy_date' | 'category' | 'flat';
+type ShoppingGroupMode = 'store' | 'buy_date' | 'aisle' | 'category' | 'flat';
 
 const PRIORITY_RANK: Record<ShoppingPriority, number> = {
   hoch: 0,
@@ -221,6 +229,8 @@ interface PlannerTabProps {
   onAddStapleRule?: (rule: Omit<StapleRule, 'id'>) => void;
   onUpdateStapleRules?: (next: StapleRule[]) => void;
   preferences?: UserPreferences;
+  storeAisleOrders?: Record<string, string[]>;
+  onUpdateStoreAisleOrder?: (store: string, nextOrder: string[]) => void;
   calendarDays?: CalendarDayEntry[];
   onOpenCalendar?: () => void;
   display?: DisplayPreferences;
@@ -343,6 +353,8 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   onAddStapleRule,
   onUpdateStapleRules,
   preferences,
+  storeAisleOrders,
+  onUpdateStoreAisleOrder,
   calendarDays = [],
   onOpenCalendar,
   display = DEFAULT_DISPLAY_PREFERENCES,
@@ -749,7 +761,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
       }
       return cmp * factor || a.item.localeCompare(b.item, 'de');
     });
-  }, [shoppingList, scopeFilter, shopSort, shopSortDir]);
+  }, [shoppingList, scopeFilter, originFilter, shopSort, shopSortDir]);
 
   const resolveShoppingRowBuyMeta = (item: ShoppingItem): { dateIso: string; label: string } | null => {
     if (item.plannedBuyDate) {
@@ -796,6 +808,24 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
         .sort((a, b) => a.sortKey.localeCompare(b.sortKey, 'de'))
         .map((b) => [b.title, b.items] as [string, ShoppingItem[]]);
     }
+    if (shopGroup === 'aisle') {
+      const orderStoreKey = storeOptions[0] ?? 'default';
+      const activeOrders = storeAisleOrders ?? preferences?.storeAisleOrders;
+      const aisleMap = new Map<AisleKey, ShoppingItem[]>();
+      for (const item of sortedShopping) {
+        const aisleKey = classifyShoppingAisle(item.item, item.category);
+        const arr = aisleMap.get(aisleKey) ?? [];
+        arr.push(item);
+        aisleMap.set(aisleKey, arr);
+      }
+      return Array.from(aisleMap.entries())
+        .sort(
+          (a, b) =>
+            getAisleSortIndex(a[0], orderStoreKey, activeOrders) -
+            getAisleSortIndex(b[0], orderStoreKey, activeOrders)
+        )
+        .map(([aisleKey, items]) => [AISLE_LABELS[aisleKey] ?? aisleKey, items] as [string, ShoppingItem[]]);
+    }
     const map = new Map<string, ShoppingItem[]>();
     for (const item of sortedShopping) {
       const key = shopGroup === 'category' ? item.category : item.store || 'Beliebig';
@@ -814,7 +844,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
       const ib = storeOptions.findIndex((s) => storeMatches(b[0], s));
       return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || a[0].localeCompare(b[0], 'de');
     });
-  }, [sortedShopping, shopGroup, storeOptions, displayMealPlan.shoppingTrips]);
+  }, [sortedShopping, shopGroup, storeOptions, displayMealPlan.shoppingTrips, storeAisleOrders, preferences?.storeAisleOrders]);
 
   const costSummary = useMemo(
     () => calculateShoppingCostSummary(shoppingList, offers, storeOptions),
@@ -1654,6 +1684,17 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                   {displayMealPlan.scenario && (
                     <span className="text-xs font-medium text-[#DE6B9C]">
                       · {PLAN_SCENARIO_META.find((m) => m.key === displayMealPlan.scenario)?.shortLabel ?? displayMealPlan.scenario}
+                    </span>
+                  )}
+                  {displayMealPlan.planningStrategy && (
+                    <span
+                      className={`text-xs font-medium ${
+                        displayMealPlan.planningStrategy === 'budget_pantry'
+                          ? 'text-[#E4B45C]'
+                          : 'text-[#6EC494]'
+                      }`}
+                    >
+                      · {displayMealPlan.planningStrategy === 'budget_pantry' ? 'Vorrat zuerst (Budget)' : 'Abwechslung zuerst'}
                     </span>
                   )}
                   {displayMealPlan.reviewStatus === 'draft' && (
@@ -2500,33 +2541,18 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                   </div>
                 </div>
 
-                {shoppingTrips.length > 1 && (
-                  <div className="flex flex-wrap items-center gap-1.5">
+                {activeTripMeta && (
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#CFC1CB]">
+                    <span>
+                      Gefiltert nach <span className="font-semibold text-[#F5EFF3]">Einkauf {activeTripMeta.dayLabel}</span>
+                    </span>
                     <button
                       type="button"
                       onClick={() => setSelectedTripFilter('all')}
-                      className={`h-7 px-2.5 rounded-md border text-[11px] font-medium cursor-pointer ${
-                        activeTripFilter === 'all'
-                          ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
-                          : 'bg-[#18121B] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
-                      }`}
+                      className="h-6 px-2 rounded-md bg-[#18121B] border border-[#F5EFF3]/12 text-[#DE6B9C] hover:text-[#F5EFF3] cursor-pointer"
                     >
-                      Alle ({plannedItems.length})
+                      Filter zurücksetzen ({plannedItems.length} gesamt)
                     </button>
-                    {shoppingTrips.map((trip, idx) => (
-                      <button
-                        key={trip.id}
-                        type="button"
-                        onClick={() => setSelectedTripFilter(trip.id)}
-                        className={`h-7 px-2.5 rounded-md border text-[11px] font-medium cursor-pointer ${
-                          activeTripFilter === trip.id
-                            ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
-                            : 'bg-[#18121B] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
-                        }`}
-                      >
-                        Einkauf {idx + 1} · {trip.dayLabel} ({trip.itemKeys.length})
-                      </button>
-                    ))}
                   </div>
                 )}
 
@@ -2543,22 +2569,13 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                       {stagedWatchList.length > 0 && <span className="text-[#CFC1CB]">{stagedWatchList.length}× Wache</span>}
                       {stagedOfferCount > 0 && <span className="text-[#6EC494]">{stagedOfferCount}× Angebot gewechselt</span>}
                     </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={applyStagedUpdates}
-                        className="h-7 px-2.5 rounded-md bg-[#6D214F] hover:bg-[#822B60] text-[11px] font-semibold text-[#F5EFF3] cursor-pointer"
-                      >
-                        {needsPlanRework ? 'Aktualisieren & Plan neu berechnen' : 'Änderungen übernehmen'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={clearStagedUpdates}
-                        className="h-7 px-2 rounded-md border border-[#F5EFF3]/15 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
-                      >
-                        Zurücksetzen
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={clearStagedUpdates}
+                      className="h-7 px-2 rounded-md border border-[#F5EFF3]/15 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                    >
+                      Zurücksetzen
+                    </button>
                   </div>
                 )}
 
@@ -5124,6 +5141,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                 {(
                   [
                     ['store', 'Markt'],
+                    ['aisle', 'Abteilung'],
                     ['buy_date', 'Einkaufstag'],
                     ['category', 'Kategorie'],
                     ['flat', 'Liste'],
@@ -5298,10 +5316,71 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
             <p className="text-sm text-[#CFC1CB] py-4 text-center">Keine Artikel auf der Liste.</p>
           ) : (
             <div className="space-y-4">
-              {grouped.map(([groupTitle, rows]) => (
+              {grouped.map(([groupTitle, rows], grpIdx) => {
+                const aisleOrderStore = storeOptions[0] ?? 'default';
+                const currentOrder =
+                  shopGroup === 'aisle'
+                    ? getStoreAisleOrder(aisleOrderStore, storeAisleOrders ?? preferences?.storeAisleOrders)
+                    : null;
+                const currentAisleKey: AisleKey | undefined =
+                  shopGroup === 'aisle'
+                    ? (Object.entries(AISLE_LABELS).find(([, lbl]) => lbl === groupTitle)?.[0] as AisleKey | undefined)
+                    : undefined;
+                return (
                 <div key={groupTitle} className="space-y-1.5">
                   {shopGroup !== 'flat' && (
-                    <h3 className="text-xs font-semibold text-[#DE6B9C]">{groupTitle}</h3>
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold text-[#DE6B9C]">
+                        {groupTitle}
+                        <span className="ml-1.5 text-[11px] font-normal text-[#A896A3] tabular-nums">
+                          ({rows.length})
+                        </span>
+                      </h3>
+                      {shopGroup === 'aisle' && onUpdateStoreAisleOrder && currentOrder && currentAisleKey && (
+                        <div className="inline-flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            disabled={grpIdx === 0}
+                            onClick={() => {
+                              const prevTitle = grouped[grpIdx - 1]?.[0];
+                              const prevKey = Object.entries(AISLE_LABELS).find(([, lbl]) => lbl === prevTitle)?.[0] as AisleKey | undefined;
+                              if (!prevKey) return;
+                              const fromIdx = currentOrder.indexOf(currentAisleKey);
+                              const toIdx = currentOrder.indexOf(prevKey);
+                              if (fromIdx === -1 || toIdx === -1) return;
+                              const nextOrder = [...currentOrder];
+                              const [moved] = nextOrder.splice(fromIdx, 1);
+                              nextOrder.splice(toIdx, 0, moved);
+                              onUpdateStoreAisleOrder(aisleOrderStore, nextOrder);
+                            }}
+                            aria-label={`${groupTitle} nach oben verschieben`}
+                            className="w-6 h-6 rounded border border-[#F5EFF3]/10 text-[#A896A3] hover:text-[#F5EFF3] disabled:opacity-30 inline-flex items-center justify-center cursor-pointer"
+                          >
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={grpIdx === grouped.length - 1}
+                            onClick={() => {
+                              const nextTitle = grouped[grpIdx + 1]?.[0];
+                              const nextKey = Object.entries(AISLE_LABELS).find(([, lbl]) => lbl === nextTitle)?.[0] as AisleKey | undefined;
+                              if (!nextKey) return;
+                              const fromIdx = currentOrder.indexOf(currentAisleKey);
+                              const toIdx = currentOrder.indexOf(nextKey);
+                              if (fromIdx === -1 || toIdx === -1) return;
+                              const nextOrder = [...currentOrder];
+                              const [moved] = nextOrder.splice(fromIdx, 1);
+                              nextOrder.splice(toIdx, 0, moved);
+                              onUpdateStoreAisleOrder(aisleOrderStore, nextOrder);
+                            }}
+                            aria-label={`${groupTitle} nach unten verschieben`}
+                            className="w-6 h-6 rounded border border-[#F5EFF3]/10 text-[#A896A3] hover:text-[#F5EFF3] disabled:opacity-30 inline-flex items-center justify-center cursor-pointer"
+                          >
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   )}
                   <ul className="divide-y divide-[#F5EFF3]/[0.06]">
                     {rows.map((row) => {
@@ -5384,7 +5463,8 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                     })}
                   </ul>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
 

@@ -71,7 +71,13 @@ test('suggests pantry swap when expiring fridge item matches a similar missing r
     ['100 g', 'Rucola'],
   ]);
   const inventory = [
-    makeInventoryItem('i1', 'Babyspinat', 'Kritisch (1-2 Tage)', true),
+    {
+      ...makeInventoryItem('i1', 'Babyspinat', 'Kritisch (1-2 Tage)', true),
+      stock: {
+        sealedCount: 0,
+        openUnits: [{ id: 'ou1', remainingAmount: 100, unit: 'g' as const, fillPercent: 100, openedAt: '2026-12-20' }],
+      },
+    },
     makeInventoryItem('i2', 'Spaghetti', 'Vorrat (haltbar)'),
   ];
 
@@ -158,4 +164,37 @@ test('suggests exchanging a recipe when urgent pantry perishable is completely u
   assert.equal(res.recipeSuggestions[0].replaceRecipeId, 'r1');
   assert.equal(res.recipeSuggestions[0].suggestedRecipe.id, 'r2');
   assert.deepEqual(res.recipeSuggestions[0].rescuedPantryItems, ['Babyspinat']);
+});
+
+test('aggregates compatible units numerically and detects partial pantry shortfalls', () => {
+  const r1 = makeRecipe('r1', 'Pilz-Pasta', [['200 g', 'Champignons']]);
+  const r2 = makeRecipe('r2', 'Pilz-Pfanne', [['150 g', 'Champignons']]);
+  const partialStock: InventoryItem = {
+    ...makeInventoryItem('i-mush', 'Champignons', 'Bald (diese Woche)', true),
+    amount: '250 g',
+    stock: {
+      packSize: 250,
+      packUnit: 'g',
+      sealedCount: 0,
+      openUnits: [{ id: 'ou-m', remainingAmount: 100, unit: 'g', fillPercent: 40, openedAt: '2026-12-20' }],
+    },
+  };
+
+  const res = analyzeRecipeShoppingPlan({
+    selectedRecipes: [
+      { recipe: r1, servings: 2 },
+      { recipe: r2, servings: 2 },
+    ],
+    allAvailableRecipes: [r1, r2],
+    inventory: [partialStock],
+    todayIso: '2026-12-21',
+  });
+
+  const line = res.shoppingLines.find((l) => l.name.toLowerCase().includes('champignon'));
+  assert.ok(line);
+  assert.equal(line.aggregatedAmountLabel, '350 g');
+  assert.equal(line.inStock, false);
+  assert.equal(line.remainingToBuyLabel, '250 g');
+  assert.match(line.partialStockNote ?? '', /100 g im Vorrat/);
+  assert.equal(line.packSizeHint, 'ca. 1× 250 g Schale');
 });

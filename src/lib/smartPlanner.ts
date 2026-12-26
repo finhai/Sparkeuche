@@ -4895,7 +4895,11 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
 
   const goals: GuidedPlanGoals = {
     prioritizePantry:
-      input.goals?.prioritizePantry ?? (scenario === 'empty_fridge' || true),
+      input.goals?.prioritizePantry ??
+      (scenario === 'empty_fridge' ||
+        scenario === 'strict_budget' ||
+        Boolean(input.goals?.tightBudgetMode) ||
+        Boolean(input.preferences.strictBudgetEnforcement)),
     prioritizeOffersAndFavorites: input.goals?.prioritizeOffersAndFavorites ?? true,
     balanceDailyNutrients: input.goals?.balanceDailyNutrients ?? true,
     includeBatchLeftovers:
@@ -4904,9 +4908,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     strictCheapOffersOnly: input.goals?.strictCheapOffersOnly ?? true,
     tightBudgetMode:
       input.goals?.tightBudgetMode ??
-      (isFlexibleLifestyle ||
-        scenario === 'strict_budget' ||
-        Boolean(input.preferences.strictBudgetEnforcement)),
+      (scenario === 'strict_budget' || Boolean(input.preferences.strictBudgetEnforcement)),
     focusBatchMode: input.goals?.focusBatchMode ?? scenario === 'batch_focus',
   };
 
@@ -5505,26 +5507,44 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             }
           }
 
-          // Pantry rescue & urgency + depleted multi-day awareness
-          if (goals.prioritizePantry || isEmptyFridgeDay) {
-            const pantryWeight = isEmptyFridgeDay ? 12 : 7;
+          // Pantry reuse & urgency: ONLY prioritized when funds are tight/insufficient,
+          // empty_fridge mode is active, or user explicitly opted into prioritizePantry.
+          // When budget is sufficient, keep scoring diversity-first!
+          const pantryFirstActive =
+            passOpts.frugalBias > 0 ||
+            goals.tightBudgetMode ||
+            strictBudgetEnforced ||
+            scenario === 'empty_fridge' ||
+            isEmptyFridgeDay ||
+            Boolean(input.goals?.prioritizePantry);
+
+          if (pantryFirstActive) {
+            const pantryWeight =
+              scenario === 'empty_fridge' || isEmptyFridgeDay
+                ? 14
+                : passOpts.frugalBias >= 2
+                  ? 10
+                  : 7;
             score += analysis.usedFromPantry.length * pantryWeight;
             for (const u of analysis.usedFromPantry) {
               const uLow = u.toLowerCase();
               if (urgentSet.has(uLow)) {
-                const unscheduledUrgentBonus = !scheduledUrgentNames.has(uLow) ? 26 : 10;
-                score += isEmptyFridgeDay ? unscheduledUrgentBonus + 10 : unscheduledUrgentBonus;
+                const unscheduledUrgentBonus = !scheduledUrgentNames.has(uLow) ? 28 : 10;
+                score +=
+                  scenario === 'empty_fridge' || isEmptyFridgeDay
+                    ? unscheduledUrgentBonus + 12
+                    : unscheduledUrgentBonus;
               } else if (soonSet.has(uLow)) {
-                score += isEmptyFridgeDay ? 16 : 6;
+                score += scenario === 'empty_fridge' || isEmptyFridgeDay ? 22 : 6;
               }
             }
-            if (isEmptyFridgeDay && analysis.buyItems.length === 0) {
-              score += 22;
+            if ((scenario === 'empty_fridge' || isEmptyFridgeDay) && analysis.buyItems.length === 0) {
+              score += 24;
             }
           }
 
-          // Package sharing synergy across the week (reusing bought Haferflocken, Eier, Brot, Passata, etc.)
-          if (analysis.sharedPurchasedCount > 0) {
+          // Package sharing synergy across the week: only push heavily when funds are tight
+          if (pantryFirstActive && analysis.sharedPurchasedCount > 0) {
             score += analysis.sharedPurchasedCount * (passOpts.frugalBias > 0 ? 15 : 8);
           }
 
@@ -5623,9 +5643,9 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
                 score -= 42;
               }
               if (totalBaseCount === 0) {
-                score += 26;
+                score += pantryFirstActive ? 26 : 36;
               } else if (totalBaseCount === 1 && recentMainBasesAll.length >= 4) {
-                score += 12;
+                score += pantryFirstActive ? 12 : 16;
               }
             }
 
@@ -5646,9 +5666,9 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
                 score -= 18;
               }
               if (totalCuisineCount === 0) {
-                score += 24;
+                score += pantryFirstActive ? 24 : 34;
               } else if (totalCuisineCount === 1 && recentMainCuisinesAll.length >= 4) {
-                score += 10;
+                score += pantryFirstActive ? 10 : 15;
               }
             }
 
@@ -5669,9 +5689,9 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
                 score -= 16;
               }
               if (totalFormatCount === 0) {
-                score += 22;
+                score += pantryFirstActive ? 22 : 30;
               } else if (totalFormatCount === 1 && recentMainFormatsAll.length >= 4) {
-                score += 8;
+                score += pantryFirstActive ? 8 : 12;
               }
             }
 
@@ -7238,16 +7258,18 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     return mustIncludeItems.length - unscheduled.length;
   };
 
-  // Pass 1: Balanced preference + budget-aware pass
+  // Pass 1: Diversity-first pass (unless user explicitly requested strict_budget / tightBudgetMode / empty_fridge)
+  const initialPantryFirst =
+    strictBudgetEnforced || goals.tightBudgetMode || scenario === 'empty_fridge';
   const pass1 = runSchedulePass({
     frugalBias: strictBudgetEnforced || goals.tightBudgetMode ? 1 : 0,
     forceBatchOnTight: false,
   });
   let chosen = optimizeDownToBudget(pass1);
+  let usedBudgetPantryFallback = initialPantryFirst;
 
-  // Pass 2: If strict budget is still exceeded, run aggressive frugal + fridge-carryover pass and keep lower cost
-  // unless doing so drops mustInclude pantry coverage
-  if (strictBudgetEnforced && chosen.reconciled.totalCost > planBudgetEur) {
+  // Pass 2: If funds are NOT enough (exceeds planBudgetEur), automatically switch to pantry-reuse / frugal pass!
+  if (chosen.reconciled.totalCost > planBudgetEur) {
     const pass2 = runSchedulePass({
       frugalBias: 3,
       forceBatchOnTight: true,
@@ -7255,8 +7277,17 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     const opt2 = optimizeDownToBudget(pass2);
     const chosenMustCov = countReconciledMustCoverage(chosen.reconciled.days);
     const opt2MustCov = countReconciledMustCoverage(opt2.reconciled.days);
-    if (opt2MustCov > chosenMustCov || (opt2MustCov === chosenMustCov && opt2.reconciled.totalCost < chosen.reconciled.totalCost)) {
+    if (
+      opt2MustCov > chosenMustCov ||
+      (opt2MustCov === chosenMustCov && opt2.reconciled.totalCost < chosen.reconciled.totalCost)
+    ) {
       chosen = opt2;
+      usedBudgetPantryFallback = true;
+      if (!initialPantryFirst) {
+        constraintNotes.push(
+          `Budget (${planBudgetEur.toFixed(0)} €) war für maximale Abwechslung knapp — Vorratsverwertung automatisch aktiviert.`
+        );
+      }
     }
   }
 
@@ -7391,6 +7422,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     pantrySnapshotSignature: computeInventorySignature(input.inventory),
     appliedOccasionRules: Array.from(weekAppliedOccasions),
     constraintReport,
+    planningStrategy: usedBudgetPantryFallback ? 'budget_pantry' : 'diversity',
     reviewStatus: 'draft',
   };
 }

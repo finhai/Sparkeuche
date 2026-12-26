@@ -27,6 +27,11 @@ import { CustomRecipeModal } from '../components/CustomRecipeModal';
 import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
 import { PreferenceSuggestionCard } from '../components/PreferenceSuggestionCard';
 import { RecipeShoppingOptimizer } from '../components/RecipeShoppingOptimizer';
+import {
+  convertRecipeStepUnits,
+  formatIngredientForUnitSystem,
+  type UnitSystem,
+} from '../lib/cookingUnits';
 import { SortControl, type SortOption } from '../components/SortControl';
 import { SubTabBar } from '../components/SubTabBar';
 import { DEFAULT_DISPLAY_PREFERENCES, SPICE_LEVEL_OPTIONS } from '../lib/catalogs';
@@ -158,6 +163,8 @@ interface CookingTabProps {
   preferenceSuggestions?: PreferenceSuggestion[];
   onRespondSuggestion?: (id: string, action: 'accept' | 'snooze' | 'dismiss') => void;
   initialSubTab?: CookingFocusRequest | null;
+  unitSystem?: UnitSystem;
+  onChangeUnitSystem?: (next: UnitSystem) => void;
 }
 
 export const CookingTab: React.FC<CookingTabProps> = memo(({
@@ -200,8 +207,16 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
   preferenceSuggestions = [],
   onRespondSuggestion,
   initialSubTab = null,
+  unitSystem: unitSystemProp,
+  onChangeUnitSystem,
 }) => {
   const vis = display.cooking;
+  const [localUnitSystem, setLocalUnitSystem] = useState<UnitSystem>('metric');
+  const unitSystem: UnitSystem = unitSystemProp ?? localUnitSystem;
+  const setUnitSystem = (next: UnitSystem) => {
+    setLocalUnitSystem(next);
+    onChangeUnitSystem?.(next);
+  };
 
   const [wish, setWish] = useState('');
   const [appliedWish, setAppliedWish] = useState('');
@@ -907,9 +922,12 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
                       {recipe.ingredients.map((ing) => {
                         const rowKey = `${recipe.id}::${ing.name}`;
                         const menuOpen = openOptOutKey === rowKey;
-                        const scaledAmt = scaleIngredientAmount(
-                          hasScale ? ing.amount : ing.amountNoScale,
-                          scaleRatio
+                        const scaledAmt = formatIngredientForUnitSystem(
+                          scaleIngredientAmount(
+                            hasScale ? ing.amount : ing.amountNoScale,
+                            scaleRatio
+                          ),
+                          unitSystem
                         );
                         return (
                           <li key={ing.name} className="space-y-1">
@@ -1317,6 +1335,32 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
                     <Plus className="w-3.5 h-3.5" />
                   </button>
                 </div>
+                <div
+                  className="inline-flex items-center gap-0.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 p-0.5 shrink-0 text-[11px]"
+                  role="group"
+                  aria-label="Einheitensystem beim Kochen"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={unitSystem === 'metric'}
+                    onClick={() => setUnitSystem('metric')}
+                    className={`h-7 px-2 rounded-md font-medium transition-colors cursor-pointer ${
+                      unitSystem === 'metric' ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
+                    }`}
+                  >
+                    g / ml / °C
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={unitSystem === 'imperial'}
+                    onClick={() => setUnitSystem('imperial')}
+                    className={`h-7 px-2 rounded-md font-medium transition-colors cursor-pointer ${
+                      unitSystem === 'imperial' ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
+                    }`}
+                  >
+                    oz / cup / °F
+                  </button>
+                </div>
               </div>
               {activePlanned.recipe.ingredients.length > 0 && (
                 <details className="border-t border-[#F5EFF3]/10 pt-3 text-xs">
@@ -1332,9 +1376,12 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
                   <ul className="mt-2.5 space-y-1.5">
                     {activePlanned.recipe.ingredients.map((ing) => {
                       const activeShopKey = `active-${activePlanned.id}-${ing.name}`;
-                      const scaledAmt = scaleIngredientAmount(
-                        hasScale ? ing.amount : ing.amountNoScale,
-                        activeScale
+                      const scaledAmt = formatIngredientForUnitSystem(
+                        scaleIngredientAmount(
+                          hasScale ? ing.amount : ing.amountNoScale,
+                          activeScale
+                        ),
+                        unitSystem
                       );
                       return (
                         <li key={ing.name} className="flex items-center justify-between gap-2">
@@ -1377,7 +1424,7 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
                           className="mt-1 accent-[#C94B82]"
                         />
                         <span className={done ? 'line-through text-[#A896A3]' : 'text-[#F5EFF3]'}>
-                          {idx + 1}. {step}
+                          {idx + 1}. {convertRecipeStepUnits(step, unitSystem)}
                         </span>
                       </label>
                     </li>

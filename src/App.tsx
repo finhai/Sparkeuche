@@ -740,6 +740,14 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
     favoriteDishes: Array.isArray(incoming.preferences?.favoriteDishes)
       ? incoming.preferences!.favoriteDishes
       : (base.preferences.favoriteDishes ?? []),
+    unitSystem:
+      incoming.preferences?.unitSystem === 'imperial' || incoming.preferences?.unitSystem === 'metric'
+        ? incoming.preferences.unitSystem
+        : (base.preferences.unitSystem ?? 'metric'),
+    storeAisleOrders:
+      incoming.preferences?.storeAisleOrders && typeof incoming.preferences.storeAisleOrders === 'object'
+        ? { ...(base.preferences.storeAisleOrders ?? {}), ...incoming.preferences.storeAisleOrders }
+        : (base.preferences.storeAisleOrders ?? {}),
   };
   const favoriteStoreNames = getFavoriteStoreNames(mergedPreferences.storePlaces);
   const dedupedOffers = deduplicateOffersCheapestAcrossStores(mergedOffers, favoriteStoreNames);
@@ -6574,6 +6582,8 @@ export default function App() {
       todayIso={todayIso}
       display={effectiveDisplay}
       onChangeDisplay={handleChangeDisplay}
+      unitSystem={state.preferences.unitSystem ?? 'metric'}
+      onChangeUnitSystem={(unitSystem) => handleUpdatePreferences({ unitSystem })}
       excludedRules={state.excludedRules}
       plannedRecipes={state.plannedRecipes}
       cookedRecipes={state.cookedRecipes}
@@ -6867,6 +6877,15 @@ export default function App() {
       inventory={state.inventory}
       cookedComponents={state.cookedComponents}
       preferences={state.preferences}
+      storeAisleOrders={state.preferences.storeAisleOrders}
+      onUpdateStoreAisleOrder={(store, nextOrder) =>
+        handleUpdatePreferences({
+          storeAisleOrders: {
+            ...(state.preferences.storeAisleOrders ?? {}),
+            [store]: nextOrder,
+          },
+        })
+      }
       calendarDays={state.calendarDays}
       stapleRules={state.stapleRules ?? []}
       equipment={state.equipment}

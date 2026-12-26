@@ -4670,5 +4670,69 @@ test('findUnscheduledUrgentPantryItems honors explicit refIso for open-unit urge
   assert.deepEqual(urgentOn10, []);
 });
 
+test('planner defaults to diversity-first strategy when funds suffice and switches to budget_pantry when budget is tight', () => {
+  const initial = createInitialState();
+  const basePrefs = {
+    ...initial.preferences,
+    strictBudgetEnforcement: false,
+    workSchedule: {
+      ...(initial.preferences.workSchedule ?? {}),
+      weekdayTypes: initial.preferences.workSchedule?.weekdayTypes ?? {},
+      preset: 'flexible_focus' as const,
+    },
+  };
 
+  const generousPlan = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 7,
+    planBudgetEur: 95,
+    scenario: 'balanced_pantry',
+    calendarDays: [],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: basePrefs,
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
 
+  assert.equal(
+    generousPlan.planningStrategy,
+    'diversity',
+    `Expected diversity strategy when budget is generous, got ${generousPlan.planningStrategy}`
+  );
+  const uniqueMainTitles = new Set(
+    generousPlan.days
+      .flatMap((d) => d.slots ?? [])
+      .filter((s) => s.slotType !== 'breakfast' && !s.isBatchLeftover)
+      .map((s) => s.title.toLowerCase())
+  );
+  assert.ok(
+    uniqueMainTitles.size >= 5,
+    `Expected diverse main meals across 7 days (>=5 unique), got ${uniqueMainTitles.size}: ${Array.from(uniqueMainTitles).join(', ')}`
+  );
+
+  const tightPlan = generateGuidedMealPlan({
+    startDateIso: TODAY_ISO,
+    planDaysCount: 7,
+    planBudgetEur: 12,
+    scenario: 'balanced_pantry',
+    calendarDays: [],
+    inventory: initial.inventory,
+    offers: initial.offers,
+    preferences: basePrefs,
+    excludedRules: [],
+    cookedComponents: [],
+    todayIso: TODAY_ISO,
+  });
+
+  assert.equal(
+    tightPlan.planningStrategy,
+    'budget_pantry',
+    `Expected budget_pantry fallback when budget is insufficient, got ${tightPlan.planningStrategy}`
+  );
+  assert.ok(
+    tightPlan.estimatedTotalEur <= generousPlan.estimatedTotalEur + 0.01,
+    `Expected tight budget fallback (${tightPlan.estimatedTotalEur}) not to exceed generous plan (${generousPlan.estimatedTotalEur})`
+  );
+});

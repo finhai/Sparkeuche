@@ -212,11 +212,13 @@ export const RecipeShoppingOptimizer: React.FC<RecipeShoppingOptimizerProps> = (
 
   const formatLineNote = (line: ConsolidatedShoppingLine): string => {
     const recipesLabel = line.usedInRecipes.map((u) => u.recipeTitle).join(', ');
-    const amountLabel = line.displayAmounts.length > 0 ? ` (${line.displayAmounts.join(' + ')})` : '';
+    const qtyLabel = line.remainingToBuyLabel ?? line.aggregatedAmountLabel ?? line.displayAmounts.join(' + ');
+    const amountLabel = qtyLabel ? ` (${qtyLabel})` : '';
+    const packNote = line.packSizeHint ? ` · ${line.packSizeHint}` : '';
     const offerNote = line.bestOffer
       ? ` · Angebot ${line.bestOffer.store}: ${formatEur(line.bestOffer.price)}`
       : '';
-    return `Für: ${recipesLabel}${amountLabel}${offerNote}`;
+    return `Für: ${recipesLabel}${amountLabel}${packNote}${offerNote}`;
   };
 
   const handlePushLine = (line: ConsolidatedShoppingLine) => {
@@ -620,9 +622,14 @@ export const RecipeShoppingOptimizer: React.FC<RecipeShoppingOptimizerProps> = (
                       <div className="min-w-0 space-y-0.5">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="text-sm font-medium text-[#F5EFF3]">{line.name}</span>
-                          {line.displayAmounts.length > 0 && (
+                          {(line.remainingToBuyLabel || line.aggregatedAmountLabel || line.displayAmounts.length > 0) && (
                             <span className="text-[11px] text-[#CFC1CB] tabular-nums">
-                              ({line.displayAmounts.join(' + ')})
+                              ({line.remainingToBuyLabel ?? line.aggregatedAmountLabel ?? line.displayAmounts.join(' + ')})
+                            </span>
+                          )}
+                          {line.packSizeHint && (
+                            <span className="text-[10px] font-medium text-[#90C2F0] bg-[#90C2F0]/12 border border-[#90C2F0]/30 rounded px-1.5 py-0.5">
+                              {line.packSizeHint}
                             </span>
                           )}
                           {line.usedInRecipes.length >= 2 && (
@@ -636,6 +643,9 @@ export const RecipeShoppingOptimizer: React.FC<RecipeShoppingOptimizerProps> = (
                             </span>
                           )}
                         </div>
+                        {line.partialStockNote && (
+                          <p className="text-[11px] text-[#6EC494] tabular-nums">{line.partialStockNote}</p>
+                        )}
                         <p className="text-[11px] text-[#A896A3] truncate">
                           {line.usedInRecipes.map((u) => u.recipeTitle).join(' · ')}
                           {line.bestOffer

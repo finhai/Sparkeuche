@@ -159,6 +159,17 @@ import {
 } from '../lib/domain';
 import { clearLazyPhotoCache } from '../lib/productPhotoFinder';
 import { getOfferSourceStatusBadge } from '../lib/offerDedup';
+import { formatGroupedStoreSummary, groupOffersAcrossMarkets } from '../lib/offerGrouping';
+import {
+  convertRecipeStepUnits,
+  formatIngredientForUnitSystem,
+  type UnitSystem,
+} from '../lib/cookingUnits';
+import {
+  AISLE_LABELS,
+  classifyShoppingAisle,
+  getAisleSortIndex,
+} from '../lib/aisleOrder';
 import { getOfflineQueueCount, subscribeOfflineQueue } from '../lib/offlineQueue';
 import {
   buildPortraitCameraConstraints,
@@ -604,7 +615,7 @@ interface MobileSessionSnapshot {
   invViewMode: 'quick' | 'full';
   activeMoreSection: MobileParitySection | null;
   shopGroupedByStore: boolean;
-  shopGroupMode?: 'none' | 'store' | 'buy_date';
+  shopGroupMode?: 'none' | 'store' | 'buy_date' | 'aisle';
   offerStoreFilter: string;
   cookServingsById: Record<string, number>;
   checkedCookIngredients: Record<string, boolean>;
@@ -1073,16 +1084,27 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     initialSession.invViewMode === 'full' ? 'full' : 'quick'
   );
   const [activeMoreSection, setActiveMoreSection] = useState<MobileParitySection | null>(null);
-  const [shopGroupMode, setShopGroupMode] = useState<'none' | 'store' | 'buy_date'>(() => {
+  const [shopGroupMode, setShopGroupMode] = useState<'none' | 'store' | 'buy_date' | 'aisle'>(() => {
     if (
       initialSession.shopGroupMode === 'none' ||
       initialSession.shopGroupMode === 'store' ||
-      initialSession.shopGroupMode === 'buy_date'
+      initialSession.shopGroupMode === 'buy_date' ||
+      initialSession.shopGroupMode === 'aisle'
     ) {
       return initialSession.shopGroupMode;
     }
     return initialSession.shopGroupedByStore ? 'store' : 'none';
   });
+  const [mobileShopStoreFilter, setMobileShopStoreFilter] = useState<string>('all');
+  const [mobileShopTripFilter, setMobileShopTripFilter] = useState<string>('all');
+  const [mobileOffersGroupByProduct, setMobileOffersGroupByProduct] = useState<boolean>(true);
+  const [expandedOfferGroupKeys, setExpandedOfferGroupKeys] = useState<Record<string, boolean>>({});
+  const [localUnitSystem, setLocalUnitSystem] = useState<UnitSystem>('metric');
+  const activeUnitSystem: UnitSystem = preferences?.unitSystem ?? localUnitSystem;
+  const handleSetUnitSystem = (next: UnitSystem) => {
+    setLocalUnitSystem(next);
+    onUpdatePreferences?.({ unitSystem: next });
+  };
   const [offerStoreFilter, setOfferStoreFilter] = useState<string>(() =>
     initialSession.offerStoreFilter || 'Alle'
   );
@@ -1723,12 +1745,49 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     return days.find((d) => d.dateIso === todayIso)?.dateIso ?? days[0].dateIso;
   }, [mealPlan, mobileSelectedDayIso, todayIso]);
 
+  const mobileShopStoreCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of openShopping) {
+      const s = (item.offerStore || item.store || 'Beliebig').trim() || 'Beliebig';
+      counts.set(s, (counts.get(s) ?? 0) + 1);
+    }
+    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'de'));
+  }, [openShopping]);
+
+  const mobileShopTripCounts = useMemo(() => {
+    const counts = new Map<string, { label: string; count: number }>();
+    for (const item of openShopping) {
+      const meta = resolveMobileShoppingBuyMeta(item);
+      if (!meta.dateIso) continue;
+      const cur = counts.get(meta.dateIso) ?? { label: meta.label || meta.dateIso, count: 0 };
+      cur.count += 1;
+      counts.set(meta.dateIso, cur);
+    }
+    return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0], 'de'));
+  }, [openShopping]);
+
+  const visibleOpenShopping = useMemo(() => {
+    return openShopping.filter((item) => {
+      if (mobileShopStoreFilter !== 'all') {
+        const s = (item.offerStore || item.store || 'Beliebig').trim() || 'Beliebig';
+        if (s !== mobileShopStoreFilter) return false;
+      }
+      if (mobileShopTripFilter !== 'all') {
+        const meta = resolveMobileShoppingBuyMeta(item);
+        if (meta.dateIso !== mobileShopTripFilter) return false;
+      }
+      return true;
+    });
+  }, [openShopping, mobileShopStoreFilter, mobileShopTripFilter]);
+
   const groupedOpenShopping = useMemo(() => {
     const groups = new Map<
       string,
       { key: string; store: string; items: ShoppingItem[]; subtotal: number; sortKey: string }
     >();
-    for (const item of openShopping) {
+    const activeOrderStore =
+      mobileShopStoreFilter !== 'all' ? mobileShopStoreFilter : storeOptions[0] ?? 'default';
+    for (const item of visibleOpenShopping) {
       if (shopGroupMode === 'buy_date') {
         const buyMeta = resolveMobileShoppingBuyMeta(item);
         const label = buyMeta.label ? `Einkauf: ${buyMeta.label}` : 'Ohne Einkaufstag';
@@ -1740,6 +1799,18 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
           bucket.subtotal = Math.round((bucket.subtotal + item.offerPrice) * 100) / 100;
         }
         groups.set(key, bucket);
+      } else if (shopGroupMode === 'aisle') {
+        const aisleKey = classifyShoppingAisle(item.item, item.category);
+        const label = AISLE_LABELS[aisleKey] ?? aisleKey;
+        const sortKey = String(
+          getAisleSortIndex(aisleKey, activeOrderStore, preferences?.storeAisleOrders)
+        ).padStart(3, '0');
+        const bucket = groups.get(aisleKey) ?? { key: aisleKey, store: label, items: [], subtotal: 0, sortKey };
+        bucket.items.push(item);
+        if (typeof item.offerPrice === 'number' && item.offerPrice > 0) {
+          bucket.subtotal = Math.round((bucket.subtotal + item.offerPrice) * 100) / 100;
+        }
+        groups.set(aisleKey, bucket);
       } else {
         const storeName = (item.offerStore || item.store || 'Beliebig').trim() || 'Beliebig';
         const bucket = groups.get(storeName) ?? {
@@ -1757,11 +1828,11 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       }
     }
     return Array.from(groups.values()).sort((a, b) =>
-      shopGroupMode === 'buy_date'
+      shopGroupMode === 'buy_date' || shopGroupMode === 'aisle'
         ? a.sortKey.localeCompare(b.sortKey, 'de')
         : b.items.length - a.items.length || a.store.localeCompare(b.store, 'de')
     );
-  }, [openShopping, shopGroupMode]);
+  }, [visibleOpenShopping, shopGroupMode, mobileShopStoreFilter, storeOptions, preferences?.storeAisleOrders]);
 
   const matchedStoresByRawStore = useMemo(() => {
     const cache = new Map<string, string[]>();
@@ -3064,7 +3135,13 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
 
   return (
     <div
-      className="min-h-[100svh] bg-[#120F14] text-[#F5EFF3] pb-[calc(6rem+env(safe-area-inset-bottom))]"
+      className={`min-h-[100svh] bg-[#120F14] text-[#F5EFF3] ${
+        tab === 'shopping' &&
+        shoppingSubTab === 'list' &&
+        (mobileShopStoreCounts.length > 1 || mobileShopTripCounts.length > 1)
+          ? 'pb-[calc(9.5rem+env(safe-area-inset-bottom))]'
+          : 'pb-[calc(6rem+env(safe-area-inset-bottom))]'
+      }`}
       onTouchStart={(e) => {
         if (e.touches.length !== 1 || pullRefreshing) {
           pullStartRef.current = null;
@@ -9185,10 +9262,48 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       </div>
                     );
                   })()
-                ) : (
+                ) : (() => {
+                  const groupedMobileOffers = groupOffersAcrossMarkets(filteredMobileOffers);
+                  const displayOfferRows = mobileOffersGroupByProduct
+                    ? groupedMobileOffers.slice(0, mobileOffersLimit).map((g) => ({
+                        offer: g.primary,
+                        group: g,
+                      }))
+                    : filteredMobileOffers.slice(0, mobileOffersLimit).map((o) => ({
+                        offer: o,
+                        group: null,
+                      }));
+                  const totalDisplayCount = mobileOffersGroupByProduct
+                    ? groupedMobileOffers.length
+                    : filteredMobileOffers.length;
+                  return (
                   <>
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <div className="inline-flex rounded-lg bg-[#161119] p-0.5 border border-[#F5EFF3]/10">
+                      <button
+                        type="button"
+                        onClick={() => setMobileOffersGroupByProduct(true)}
+                        aria-pressed={mobileOffersGroupByProduct}
+                        className={`min-h-[36px] px-2.5 rounded-md font-medium ${
+                          mobileOffersGroupByProduct ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#A896A3]'
+                        }`}
+                      >
+                        Nach Produkt ({groupedMobileOffers.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMobileOffersGroupByProduct(false)}
+                        aria-pressed={!mobileOffersGroupByProduct}
+                        className={`min-h-[36px] px-2.5 rounded-md font-medium ${
+                          !mobileOffersGroupByProduct ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#A896A3]'
+                        }`}
+                      >
+                        Einzeln ({filteredMobileOffers.length})
+                      </button>
+                    </div>
+                  </div>
                   <ul className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07] overflow-hidden">
-                    {filteredMobileOffers.slice(0, mobileOffersLimit).map((offer) => {
+                    {displayOfferRows.map(({ offer, group }) => {
                       const discPct = computeDiscountPercent(offer.price, offer.originalPrice);
                       const unitPrice = computeNormalizedUnitPrice(
                         offer.price,
@@ -9197,8 +9312,13 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         offer.basePrice
                       );
                       const busyReload = reloadingOfferId === offer.id;
+                      const isGroupExpanded = Boolean(group && expandedOfferGroupKeys[group.groupKey]);
+                      const hasAlternatives = Boolean(group && group.otherMarkets.length > 0);
+                      const maxDiff = hasAlternatives
+                        ? group!.otherMarkets[group!.otherMarkets.length - 1]!.priceDiffEur
+                        : 0;
                       return (
-                        <li key={offer.id} className="px-3.5 py-3 space-y-2">
+                        <li key={group ? group.groupKey : offer.id} className="px-3.5 py-3 space-y-2">
                           <div className="flex items-start gap-2.5">
                             <ProductGlyph
                               iconKey={offer.iconKey || resolveIngredientIconKey(offer.product)}
@@ -9213,7 +9333,12 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                 {offer.product}
                               </p>
                               <p className="mt-0.5 text-[11px] text-[#A896A3] truncate tabular-nums">
-                                <span className="text-[#CFC1CB]">{offer.store}</span>
+                                <span className="text-[#CFC1CB]">
+                                  {group ? formatGroupedStoreSummary(group) : offer.store}
+                                </span>
+                                {group && hasAlternatives && (
+                                  <span className="text-[#6EC494]"> (günstigster)</span>
+                                )}
                                 {offer.unit ? ` · ${offer.unit}` : ''}
                                 {unitPrice ? ` · ${unitPrice.label}` : ''}
                               </p>
@@ -9391,30 +9516,103 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               )}
                             </div>
                           )}
+                          {group && hasAlternatives && (
+                            <div className="pt-1">
+                              <button
+                                type="button"
+                                aria-expanded={isGroupExpanded}
+                                onClick={() =>
+                                  setExpandedOfferGroupKeys((prev) => ({
+                                    ...prev,
+                                    [group.groupKey]: !prev[group.groupKey],
+                                  }))
+                                }
+                                className="w-full min-h-[44px] px-3 rounded-lg bg-[#161119] border border-[#F5EFF3]/10 text-xs text-[#CFC1CB] flex items-center justify-between gap-2"
+                              >
+                                <span className="tabular-nums">
+                                  +{group.otherMarkets.length}{' '}
+                                  {group.otherMarkets.length === 1 ? 'weiterer Markt' : 'weitere Märkte'}
+                                  {maxDiff > 0 ? ` (bis +${formatEur(maxDiff)})` : ' (gleichpreisig)'}
+                                </span>
+                                <ChevronDown
+                                  className={`w-4 h-4 text-[#A896A3] transition-transform ${
+                                    isGroupExpanded ? 'rotate-180' : ''
+                                  }`}
+                                />
+                              </button>
+                              {isGroupExpanded && (
+                                <div className="mt-1.5 rounded-lg bg-[#161119] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.06] overflow-hidden">
+                                  {group.otherMarkets.map((alt) => (
+                                    <div
+                                      key={alt.offer.id}
+                                      className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                                    >
+                                      <div className="min-w-0 flex-1">
+                                        <p className="font-medium text-[#F5EFF3] truncate">{alt.offer.store}</p>
+                                        <p className="text-[11px] text-[#A896A3] truncate tabular-nums">
+                                          {alt.offer.unit || alt.offer.product}
+                                          {alt.priceDiffEur > 0.005
+                                            ? ` · +${formatEur(alt.priceDiffEur)}`
+                                            : ' · Gleichpreisig'}
+                                        </p>
+                                      </div>
+                                      <span className="font-semibold text-[#CFC1CB] tabular-nums whitespace-nowrap">
+                                        {formatEur(alt.offer.price)}
+                                      </span>
+                                      {(onAddOfferToShopping || onAddShoppingItem) && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            if (onAddOfferToShopping) {
+                                              onAddOfferToShopping(alt.offer);
+                                            } else if (onAddShoppingItem) {
+                                              onAddShoppingItem(
+                                                alt.offer.unit
+                                                  ? `${alt.offer.product} ${alt.offer.unit}`
+                                                  : alt.offer.product,
+                                                alt.offer.store
+                                              );
+                                            }
+                                            setMobileOfferHint(
+                                              `„${alt.offer.product}“ (${alt.offer.store}) auf die Einkaufsliste gesetzt.`
+                                            );
+                                          }}
+                                          className="min-h-[36px] px-2.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 text-[11px] font-medium text-[#DE6B9C] shrink-0"
+                                        >
+                                          + Liste
+                                        </button>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </li>
                       );
                     })}
                   </ul>
-                  {filteredMobileOffers.length > mobileOffersLimit && (
+                  {totalDisplayCount > mobileOffersLimit && (
                     <div className="flex items-center justify-center gap-2 pt-2">
                       <button
                         type="button"
                         onClick={() => setMobileOffersLimit((n) => n + MOBILE_OFFERS_PAGE_SIZE)}
                         className="min-h-[38px] px-4 rounded-xl bg-[#241B28] border border-[#F5EFF3]/15 text-xs font-medium text-[#F5EFF3]"
                       >
-                        Weitere {Math.min(MOBILE_OFFERS_PAGE_SIZE, filteredMobileOffers.length - mobileOffersLimit)} anzeigen
+                        Weitere {Math.min(MOBILE_OFFERS_PAGE_SIZE, totalDisplayCount - mobileOffersLimit)} anzeigen
                       </button>
                       <button
                         type="button"
-                        onClick={() => setMobileOffersLimit(filteredMobileOffers.length)}
+                        onClick={() => setMobileOffersLimit(totalDisplayCount)}
                         className="min-h-[38px] px-3 rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 text-xs text-[#A896A3]"
                       >
-                        Alle ({filteredMobileOffers.length})
+                        Alle ({totalDisplayCount})
                       </button>
                     </div>
                   )}
                   </>
-                )}
+                  );
+                })()}
               </div>
             ) : (
               <>
@@ -9467,6 +9665,20 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       )}
                       {openShopping.length > 0 && (
                         <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setShopGroupMode((prev) => (prev === 'aisle' ? 'none' : 'aisle'))
+                            }
+                            aria-pressed={shopGroupMode === 'aisle'}
+                            className={`min-h-[44px] px-3 rounded-lg border text-xs font-medium ${
+                              shopGroupMode === 'aisle'
+                                ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                                : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                            }`}
+                          >
+                            {shopGroupMode === 'aisle' ? 'Abteilung ✓' : 'Abteilung'}
+                          </button>
                           <button
                             type="button"
                             onClick={() =>
@@ -9671,9 +9883,25 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               </form>
             )}
 
-            {openShopping.length === 0 ? (
-              <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-6 text-center text-sm text-[#CFC1CB]">
-                Alles erledigt — keine offenen Artikel.
+            {visibleOpenShopping.length === 0 ? (
+              <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-6 text-center text-sm text-[#CFC1CB] space-y-2">
+                <p>
+                  {openShopping.length === 0
+                    ? 'Alles erledigt — keine offenen Artikel.'
+                    : 'Keine offenen Artikel für diesen Filter.'}
+                </p>
+                {openShopping.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileShopStoreFilter('all');
+                      setMobileShopTripFilter('all');
+                    }}
+                    className="min-h-[40px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs font-medium text-[#DE6B9C]"
+                  >
+                    Filter zurücksetzen
+                  </button>
+                )}
               </div>
             ) : shopGroupMode !== 'none' ? (
               <div className="space-y-3">
@@ -9698,6 +9926,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                             <SwipeRow
                               rightHint="Erledigt ✓"
                               onSwipeRight={() => onToggleShopping(item.id)}
+                              leftHint={onRemoveShoppingItem ? 'Entfernen' : undefined}
+                              onSwipeLeft={onRemoveShoppingItem ? () => onRemoveShoppingItem(item.id) : undefined}
                             >
                               <div className="px-3.5 py-2 flex items-center gap-2">
                                 <button
@@ -9758,7 +9988,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
             ) : (
               <div className="space-y-1.5">
                 <ul className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07] overflow-hidden">
-                  {openShopping.map((item) => {
+                  {visibleOpenShopping.map((item) => {
                     const match = shoppingCostSummary.cheaperMatches.find((m) => m.shoppingItemId === item.id);
                     const buyMeta = resolveMobileShoppingBuyMeta(item);
                     return (
@@ -9766,6 +9996,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         <SwipeRow
                           rightHint="Erledigt ✓"
                           onSwipeRight={() => onToggleShopping(item.id)}
+                          leftHint={onRemoveShoppingItem ? 'Entfernen' : undefined}
+                          onSwipeLeft={onRemoveShoppingItem ? () => onRemoveShoppingItem(item.id) : undefined}
                         >
                           <div className="px-3.5 py-2 flex items-center gap-2">
                             <button
@@ -10383,8 +10615,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   onSyncState={handleSyncTimerState}
                 />
 
-                <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 px-3.5 py-2 flex items-center justify-between gap-2 text-xs">
-                  <span className="text-[#CFC1CB] font-medium">Portionen anpassen</span>
+                <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="inline-flex items-center gap-1 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 p-0.5 tabular-nums">
                     <button
                       type="button"
@@ -10414,6 +10645,32 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       className="min-w-[44px] min-h-[44px] rounded-md text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center"
                     >
                       <Plus className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="Einheitensystem"
+                    className="inline-flex items-center rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 p-0.5 text-[11px]"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={activeUnitSystem === 'metric'}
+                      onClick={() => handleSetUnitSystem('metric')}
+                      className={`min-h-[36px] px-2.5 rounded-md font-medium ${
+                        activeUnitSystem === 'metric' ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#A896A3]'
+                      }`}
+                    >
+                      g / ml / °C
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={activeUnitSystem === 'imperial'}
+                      onClick={() => handleSetUnitSystem('imperial')}
+                      className={`min-h-[36px] px-2.5 rounded-md font-medium ${
+                        activeUnitSystem === 'imperial' ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#A896A3]'
+                      }`}
+                    >
+                      oz / cup / °F
                     </button>
                   </div>
                 </div>
@@ -10485,7 +10742,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         </button>
                         <span className="inline-flex items-center gap-2 shrink-0">
                           <span className="text-xs text-[#A896A3] tabular-nums">
-                            {scaleIngredientAmount(ing.amount, scaleRatio)}
+                            {formatIngredientForUnitSystem(scaleIngredientAmount(ing.amount, scaleRatio), activeUnitSystem)}
                           </span>
                           {onAddShoppingItem && ing.status === 'fehlt' && (
                             <button
@@ -10528,7 +10785,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                             {done ? <Check className="w-3.5 h-3.5" /> : idx + 1}
                           </span>
                           <span className={`text-sm leading-relaxed ${done ? 'line-through text-[#A896A3]' : 'text-[#F5EFF3]'}`}>
-                            {step}
+                            {convertRecipeStepUnits(step, activeUnitSystem)}
                           </span>
                         </button>
                       </li>
@@ -11959,6 +12216,67 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
           </section>
         )}
       </div>
+
+      {/* Thumb-zone active store / trip filter strip while shopping */}
+      {tab === 'shopping' &&
+        shoppingSubTab === 'list' &&
+        (mobileShopStoreCounts.length > 1 || mobileShopTripCounts.length > 1) && (
+          <div className="fixed inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-20 bg-[#161119]/95 backdrop-blur border-t border-[#F5EFF3]/10">
+            <div className="max-w-md mx-auto px-3 py-1.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar text-[11px]">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileShopStoreFilter('all');
+                  setMobileShopTripFilter('all');
+                }}
+                aria-pressed={mobileShopStoreFilter === 'all' && mobileShopTripFilter === 'all'}
+                className={`min-h-[34px] px-2.5 rounded-lg border font-medium whitespace-nowrap shrink-0 ${
+                  mobileShopStoreFilter === 'all' && mobileShopTripFilter === 'all'
+                    ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                    : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB]'
+                }`}
+              >
+                Alle ({openShopping.length})
+              </button>
+              {mobileShopStoreCounts.length > 1 &&
+                mobileShopStoreCounts.map(([storeName, count]) => (
+                  <button
+                    key={`st-${storeName}`}
+                    type="button"
+                    onClick={() =>
+                      setMobileShopStoreFilter((prev) => (prev === storeName ? 'all' : storeName))
+                    }
+                    aria-pressed={mobileShopStoreFilter === storeName}
+                    className={`min-h-[34px] px-2.5 rounded-lg border font-medium whitespace-nowrap shrink-0 ${
+                      mobileShopStoreFilter === storeName
+                        ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                        : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB]'
+                    }`}
+                  >
+                    {storeName} ({count})
+                  </button>
+                ))}
+              {mobileShopTripCounts.length > 1 &&
+                mobileShopTripCounts.map(([dateIso, meta]) => (
+                  <button
+                    key={`tr-${dateIso}`}
+                    type="button"
+                    onClick={() =>
+                      setMobileShopTripFilter((prev) => (prev === dateIso ? 'all' : dateIso))
+                    }
+                    aria-pressed={mobileShopTripFilter === dateIso}
+                    className={`min-h-[34px] px-2.5 rounded-lg border font-medium whitespace-nowrap shrink-0 ${
+                      mobileShopTripFilter === dateIso
+                        ? 'bg-[#244132] border-[#6EC494]/60 text-[#6EC494]'
+                        : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#90C2F0]'
+                    }`}
+                  >
+                    {meta.label} ({meta.count})
+                  </button>
+                ))}
+            </div>
+          </div>
+        )}
 
       {/* Unified 5-tab bottom navigation bar matching Desktop order (>= 44px touch targets) */}
       <nav

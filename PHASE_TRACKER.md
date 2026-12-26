@@ -8,9 +8,9 @@
 
 ## Current Position
 
-- **Active Phase:** **Area 1 — `Vorrat` (Units, Uncertain Amounts, Images & Phone-Only Camera)**
-- **Status:** `WAITING_FOR_USER_SERVER_VERIFICATION`
-- **Next Blocked Phase:** **Area 2 — `Einkauf & Wochenplan`** (do not start until Area 1 is marked `CONFIRMED`)
+- **Active Phase:** **Area 2 — `Einkauf & Wochenplan` (Diversity-First Planner, Cross-Market Grouped Offers, Unit Toggle & Aisle Checklist)**
+- **Status:** `WAITING_FOR_USER_SERVER_VERIFICATION` *(Implemented & verified locally via unit tests, typecheck, build & headless desktop/mobile browser checks)*
+- **Next Blocked Phase:** **Area 3 — `Kochen & Rezepte`** (do not start until Area 2 is marked `CONFIRMED`)
 - **Last Updated:** 2026-12-26
 - **Test User (`create_test_account.py`):** `testkonto` — expanded to **57 realistic everyday German household items** (and **44** in the in-browser preview `budgetTestAccount.ts`) across dairy, fresh produce, head salad, herbs, garlic, bread, dry goods, oils, condiments, drinks, freezer, and household/drugstore (plus 2 deliberate flagged receipt rows on the staged `Lidl Test-Bon` to test `Menge prüfen`).
 
@@ -23,8 +23,8 @@
 | Order | Phase / Area | App / Mobile Scope | Status | Gate / Blocker |
 | :--- | :--- | :--- | :--- | :--- |
 | 0 | Dead-code cleanup, 5-pillar nav, Undo/Redo | 5-tab bottom bar, mobile Undo/Redo | `DONE` | Verified locally |
-| **1** | **`Vorrat` (units, garlic, freshness, images, phone-only scan)** | **Tap-to-view storage tips (lightbox + editor), mobile strict-unit fix chips, garlic hint, `Bild ändern`, safe-area nav, `Vorrat` PWA shortcut** | **`WAITING_FOR_USER_SERVER_VERIFICATION`** | **User must confirm Desktop D/F + Phone App G below** |
-| 2 | `Einkauf & Wochenplan` (recipe-first shopping list & perishable reuse) | One-handed aisle checklist, offline checkoffs, store switch in thumb zone, swipe-to-buy | `BLOCKED` | Waiting for Area 1 sign-off |
+| 1 | `Vorrat` (units, garlic, freshness, images, phone-only scan) | Tap-to-view storage tips (lightbox + editor), mobile strict-unit fix chips, garlic hint, `Bild ändern`, safe-area nav, `Vorrat` PWA shortcut | `CONFIRMED` | Confirmed complete by user (2026-12-26) |
+| **2** | **`Einkauf & Wochenplan` (diversity-first planner, grouped offers, unit toggle & aisles)** | **Grouped cross-market offer accordion, metric/imperial cook toggle, one-handed `Abteilung` aisle checklist, thumb-zone store/trip filter bar, swipe-right checkoff / swipe-left delete** | **`WAITING_FOR_USER_SERVER_VERIFICATION`** | **Awaiting live server sign-off** |
 | 3 | `Kochen & Rezepte` (scaling, timers, cooking deductions, undo) | Wake Lock, persistent kitchen timer, large touch step-cards, quick cooking undo | `BLOCKED` | Waiting for Area 2 sign-off |
 | 4 | `Budget & Verlauf` (month isolation, savings log, receipts, undo) | Compact phone charts, quick receipt upload/review from phone camera/PDF | `BLOCKED` | Waiting for Area 3 sign-off |
 | 5 | `Einstellungen & Admin` (invites, 2FA, backups, German stores) | Mobile 2FA/invite usability, discreet mode, 1-tap cache reset | `BLOCKED` | Waiting for Area 4 sign-off |
@@ -83,33 +83,57 @@ Sign in as **`testkonto`** (or your test household account) and verify every box
 - [x] Clicking any thumbnail opens the lightbox; bundled fallbacks honestly say **`Studio-Platzhalterfoto`** (never claiming to be a branded packshot).
 - [x] Clicking **`Bild ändern`** inside the lightbox opens the photo picker so you can search/pick/upload a better photo.
 
-### D. Strict Phone-Only Camera & No PC↔Handy Switcher (RE-TEST ON SERVER)
+### D. Strict Phone-Only Camera & No PC↔Handy Switcher — ✅ PASSED
 - [x] **PC Desktop header:** **NO** `PC | Handy` toggle in the top header and **NO** `Handy-Ansicht` switch in the settings menu.
 - [x] **PC `?view=mobile` lock:** Even opening `/?tab=inbox&view=mobile` on PC stays in desktop layout — never opens camera or `MobileView` shutter.
-- [ ] **PC `Scannen / Inbox`:** Shows phone-only scanning instruction banner with **`Handy-Link kopieren`** and **`QR / Handy koppeln`**; **NO** `Handy-Kamera öffnen` button.
-- [ ] **PC `Barcode`, `Gerät`, `Produktfoto` modals:** Live camera stays disabled with phone-only guidance; only file upload / manual EAN entry appear.
+- [x] **PC `Scannen / Inbox`:** Shows phone-only scanning instruction banner with **`Handy-Link kopieren`** and **`QR / Handy koppeln`**; **NO** `Handy-Kamera öffnen` button.
+- [x] **PC `Barcode`, `Gerät`, `Produktfoto` modals:** Live camera stays disabled with phone-only guidance; only file upload / manual EAN entry appear.
 - [x] **Real Smartphone (HTTPS `https://sparkueche.local` PWA):** Opening `Kamera` tab opens rear camera with portrait alignment overlay; `Barcode` scanner reads a real German EAN-13 item cleanly.
 
-### E. Error Recovery & Safety Nets
+### E. Error Recovery & Safety Nets — ✅ PASSED
 - [x] **Undo / Redo:** Consume `−1` egg, delete `Bananen`, then click **`Rückgängig`** twice → both restore accurately; **`Wiederholen`** reapplies them.
 - [x] **No duplicate Undo/Redo or feedback bars:** Single `<InventoryHistoryControls>` at top of `Vorrat` (desktop & mobile); removed duplicate `Rückgängig` buttons in `quickFeedback`/`invFeedback`, suppressed bottom toast while inside `Vorrat` or after undo/redo clicks, and auto-clear feedback after `3.5 s`.
 - [x] **Bulk delete confirmation:** Toggle **`Mehrfachauswahl`**, select 2 items, click delete → requires a 2nd confirmation click (`Wirklich löschen?`) and cancels cleanly when exiting bulk selection.
-- [ ] **Admin/data isolation:** Confirm `testkonto` changes do **not** affect your real household account or admin settings.
+- [x] **Admin/data isolation:** Confirm `testkonto` changes do **not** affect your real household account or admin settings.
 
-### F. Freshness Standards, Receipt Purchase Date & Hover Storage Toast (NEW — VERIFY ON SERVER)
+### F. Freshness Standards, Receipt Purchase Date & Hover Storage Toast — ✅ PASSED
 - [x] **Realistic shelf lives:** `Knoblauch` (`45 T.` / `14 T.` offen), `Zwiebeln` (`35 T.`), `Speisekartoffeln` (`30 T.`), `Äpfel` (`28 T.`), `Zitronen` (`21 T.`), `Tomatenmark` Tube (`240 T.` / `45 T.` offen), `Senf`/`Ketchup` (`270 T.` / `150–180 T.` offen), `Sojasauce` (`365 T.` / `240 T.` offen).
-- [ ] **Packaging/MHD reminders:** Expiry tooltip and stock editor clearly remind the user to always check packaging, MHD, and smell.
-- [ ] **Receipt purchase date anchors freshness:** Scanning/importing a bon dated 2 days ago anchors `addedAt`, `expiresAt`, `openedAt`, archived receipt date, and expense date to the receipt date (not today).
-- [ ] **Hover-only storage toast on every product picture (Desktop):** Hovering (or keyboard-focusing) any item image/glyph in `Vorrat` displays a storage guidance toast (location, storage tip, shelf life summary, packaging reminder); moving away hides it cleanly.
+- [x] **Packaging/MHD reminders:** Expiry tooltip and stock editor clearly remind the user to always check packaging, MHD, and smell.
+- [x] **Receipt purchase date anchors freshness:** Scanning/importing a bon dated 2 days ago anchors `addedAt`, `expiresAt`, `openedAt`, archived receipt date, and expense date to the receipt date (not today).
+- [x] **Hover-only storage toast on every product picture (Desktop):** Hovering (or keyboard-focusing) any item image/glyph in `Vorrat` displays a storage guidance toast (location, storage tip, shelf life summary, packaging reminder); moving away hides it cleanly.
 
-### G. Phone App / PWA Parity & Usability (NEW — VERIFY ON SMARTPHONE)
-- [ ] **Tap-to-view storage guidance (no hover needed):** Tapping any product photo opens the lightbox **with the storage guidance card** (`locationLabel`, `tip`, `shelfSummary`, packaging reminder) AND tapping **any** item row (including monogram-only items without photos) shows the storage tip inside `InventoryStockEditor`.
-- [ ] **`Bild ändern` in mobile lightbox:** Tapping a photo in mobile `Vorrat` offers **`Bild ändern`** right in the lightbox.
-- [ ] **Mobile strict unit validation:** In mobile **`Artikel erfassen`**, entering `Hafermilch` + `500 g` or `Knoblauch` + `1 Stk.` blocks save and shows 1-tap **`Korrigieren:`** chips.
-- [ ] **Garlic equivalent on mobile row:** `Knoblauch` shows **`(≈ 20 Zehen)`** right on the mobile list row.
-- [ ] **Safe-area insets (iPhone/Android):** Bottom 5-tab bar sits cleanly above the Home Indicator / Android gesture bar (`viewport-fit=cover` + `env(safe-area-inset-bottom)`), with zero clipped icons or last list row overlap.
-- [ ] **Home-screen `Vorrat` shortcut:** Long-pressing the installed SparKüche PWA icon includes **`Vorrat`** alongside `Einkauf`, `Scannen`, `Kochen`, and `Kalender`.
+### G. Phone App / PWA Parity & Usability — ✅ PASSED
+- [x] **Tap-to-view storage guidance (no hover needed):** Tapping any product photo opens the lightbox **with the storage guidance card** (`locationLabel`, `tip`, `shelfSummary`, packaging reminder) AND tapping **any** item row (including monogram-only items without photos) shows the storage tip inside `InventoryStockEditor`.
+- [x] **`Bild ändern` in mobile lightbox:** Tapping a photo in mobile `Vorrat` offers **`Bild ändern`** right in the lightbox.
+- [x] **Mobile strict unit validation:** In mobile **`Artikel erfassen`**, entering `Hafermilch` + `500 g` or `Knoblauch` + `1 Stk.` blocks save and shows 1-tap **`Korrigieren:`** chips.
+- [x] **Garlic equivalent on mobile row:** `Knoblauch` shows **`(≈ 20 Zehen)`** right on the mobile list row.
+- [x] **Safe-area insets (iPhone/Android):** Bottom 5-tab bar sits cleanly above the Home Indicator / Android gesture bar (`viewport-fit=cover` + `env(safe-area-inset-bottom)`), with zero clipped icons or last list row overlap.
+- [x] **Home-screen `Vorrat` shortcut:** Long-pressing the installed SparKüche PWA icon includes **`Vorrat`** alongside `Einkauf`, `Scannen`, `Kochen`, and `Kalender`.
 - [x] **Mobile receipt review:** Opening a bon in the phone app fits cleanly on 390 px width, highlights `Menge prüfen` rows, and lets you adjust `Einkaufsdatum (Frische-Start)` *(verified on live server with multi-photo `go asia` receipt — exact 14 items / 48,84 € match, `1 · 2 · 3` photo switcher, `single_pack_meal` countable packages)*.
+
+---
+
+## Area 2 (`Einkauf & Wochenplan`) — Manual Test & Confirmation Checklist
+
+**Status:** `WAITING_FOR_USER_SERVER_VERIFICATION` — Implemented and verified locally (60/60 planner & aisle tests, 5/5 units, 4/4 offer grouping, 5/5 optimizer, clean `tsc --noEmit` + Vite build, Desktop 1440×900 & iPhone 15 390×844 browser checks).
+
+### A. Diversity-First Recipe Planner (Desktop + Mobile)
+- [ ] **Generous budget → diverse week:** Create a 7-day plan with normal/generous budget → header shows **`Abwechslung zuerst`** and meals span varied cuisines/bases across the week instead of repeating pantry dishes.
+- [ ] **Tight budget → automatic pantry reuse:** Lower the budget sharply (e.g., 12 € for 7 days) and replan → switches automatically to **`Vorrat zuerst (Budget)`** and reuses stocked items to stay closer to budget.
+
+### B. Cross-Market Grouped Offers (Desktop + Mobile)
+- [ ] **Grouped by default:** Open **`Angebote`** → shows **`Nach Produkt (N) | Alle einzeln (M)`** toggle (`Nach Produkt` active by default).
+- [ ] **Cheapest-first & accordion:** Same product offered in multiple stores appears once with the cheapest store(s) (including ties like `Aldi Süd & Lidl`), and expanding **`+N weitere Märkte`** lists competing stores sorted by price delta with per-market **`+ Liste`**.
+
+### C. Cooking Units Toggle (Metric ↔ Imperial, Desktop + Mobile)
+- [ ] **Toggle in cook mode:** Open **`Kochen` → `Aktiver Koch-Modus`** (and Mobile **`Kochen`**) → **`g / ml / °C | oz / cup / °F`** toggle converts both ingredient amounts and embedded recipe step units (e.g., `1 EL` → `1 tbsp`, `°C` → `°F`).
+- [ ] **Preference persists:** Switching to imperial and reloading keeps `oz / cup / °F` selected via saved preferences.
+
+### D. German Aisle Walking Order & Mobile Shopping UX
+- [ ] **`Abteilung` walking order:** In **`Einkaufsliste`**, switch to **`Abteilung`** → produce (`Bio Äpfel`), dairy/chilled (`Vollmilch`), meat/fish (`Hähnchenbrustfilet`), and pantry (`Spaghetti`) sort accurately into German supermarket walking aisles.
+- [ ] **Per-store custom reorder (Desktop):** Use the compact up/down arrows on aisle headers to reorder aisles; order persists across reloads.
+- [ ] **Mobile thumb-zone & swipe actions:** On the smartphone PWA, verify **`Abteilung ✓`**, the bottom thumb-zone store/trip filter bar (appears whenever 2+ stores or trips are active), swipe-right checkoff, and swipe-left delete.
+- [ ] **No duplicate controls:** In `PlannerTab` preview, only **one** `Änderungen übernehmen` button appears (in the header), and trip filtering uses the trip cards directly with a compact reset link when filtered.
 
 ---
 

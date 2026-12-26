@@ -1,8 +1,9 @@
 import { SUBSTITUTION_RULES, matchesWithSynonyms, rankAllOfferCandidatesForIngredient } from './smartPlanner';
-import { getEffectiveUrgencyStatus } from './stock';
+import { computeStockMetrics, getEffectiveUrgencyStatus, parsePackSpec } from './stock';
 import type {
   InventoryItem,
   RecipeCard,
+  StockUnit,
   StorePlaceMeta,
   WeeklyOffer,
 } from './types';
@@ -75,6 +76,14 @@ export interface ConsolidatedShoppingLine {
   key: string;
   name: string;
   displayAmounts: string[];
+  /** Numerically summed compatible amount label, e.g. "350 g" or "400 ml". */
+  aggregatedAmountLabel?: string;
+  /** Remaining quantity to buy after deducting partial pantry stock. */
+  remainingToBuyLabel?: string;
+  /** Explains partial pantry coverage, e.g. "100 g im Vorrat · ca. 250 g nachkaufen". */
+  partialStockNote?: string;
+  /** Practical German supermarket pack-size hint, e.g. "ca. 2× 250 g Schale". */
+  packSizeHint?: string;
   usedInRecipes: Array<{ recipeId: string; recipeTitle: string; amount: string; swappedFrom?: string }>;
   isPerishable: boolean;
   perishableLabel: string;
@@ -365,6 +374,65 @@ function getEffectiveIngredientName(recipeId: string, originalName: string, appl
   return { name: originalName };
 }
 
+function toBaseMeasure(rawAmount: string, scale: number): { family: 'mass' | 'vol' | 'count'; baseAmount: number; unit: StockUnit } | null {
+  const clean = (rawAmount || '').trim();
+  if (!clean) return null;
+  const spec = parsePackSpec(clean);
+  if (!spec.packSize || !spec.packUnit) return null;
+  const scaled = spec.packSize * scale;
+  if (spec.packUnit === 'g') return { family: 'mass', baseAmount: scaled, unit: 'g' };
+  if (spec.packUnit === 'kg') return { family: 'mass', baseAmount: scaled * 1000, unit: 'g' };
+  if (spec.packUnit === 'ml') return { family: 'vol', baseAmount: scaled, unit: 'ml' };
+  if (spec.packUnit === 'l') return { family: 'vol', baseAmount: scaled * 1000, unit: 'ml' };
+  return { family: 'count', baseAmount: scaled, unit: spec.packUnit };
+}
+
+function formatBaseMeasure(family: 'mass' | 'vol' | 'count', amount: number, unit: StockUnit): string {
+  const rounded = amount >= 10 ? Math.round(amount) : Math.round(amount * 10) / 10;
+  if (family === 'mass' && rounded >= 1000) {
+    return `${(Math.round((rounded / 1000) * 100) / 100).toString().replace('.', ',')} kg`;
+  }
+  if (family === 'vol' && rounded >= 1000) {
+    return `${(Math.round((rounded / 1000) * 100) / 100).toString().replace('.', ',')} l`;
+  }
+  const unitLabel =
+    unit === 'stk' ? 'Stk.' : unit === 'knolle' ? (rounded === 1 ? 'Knolle' : 'Knollen') : unit === 'zehe' ? (rounded === 1 ? 'Zehe' : 'Zehen') : unit;
+  return `${String(rounded).replace('.', ',')} ${unitLabel}`;
+}
+
+function inferGermanPackSizeHint(name: string, family: 'mass' | 'vol' | 'count', neededBase: number): string | undefined {
+  const low = (name || '').toLowerCase();
+  if (family === 'mass') {
+    if (/\b(?:champignon|pilz|shiitake)/i.test(low) && neededBase > 0) {
+      const trays = Math.max(1, Math.ceil(neededBase / 250));
+      return `ca. ${trays}× 250 g Schale`;
+    }
+    if (/\b(?:schmand|crème\s*fraîche|sauerrahm|sahne)/i.test(low) && neededBase > 0) {
+      const cups = Math.max(1, Math.ceil(neededBase / 200));
+      return `ca. ${cups}× 200 g Becher`;
+    }
+    if (/\b(?:tofu|räuchertofu)/i.test(low) && neededBase > 0) {
+      const blocks = Math.max(1, Math.ceil(neededBase / 200));
+      return `ca. ${blocks}× 200 g Block`;
+    }
+    if (/\b(?:mozzarella)/i.test(low) && neededBase > 0) {
+      const balls = Math.max(1, Math.ceil(neededBase / 125));
+      return `ca. ${balls}× 125 g Kugel`;
+    }
+  }
+  if (family === 'vol') {
+    if (/\b(?:schlagsahne|kochsahne)/i.test(low) && neededBase > 0) {
+      const cups = Math.max(1, Math.ceil(neededBase / 200));
+      return `ca. ${cups}× 200 ml Becher`;
+    }
+    if (/\b(?:kokosmilch)/i.test(low) && neededBase > 0) {
+      const cans = Math.max(1, Math.ceil(neededBase / 400));
+      return `ca. ${cans}× 400 ml Dose`;
+    }
+  }
+  return undefined;
+}
+
 export function analyzeRecipeShoppingPlan(params: {
   selectedRecipes: SelectedPlanRecipe[];
   allAvailableRecipes: RecipeCard[];
@@ -388,6 +456,7 @@ export function analyzeRecipeShoppingPlan(params: {
 
   // 1. Consolidate ingredients across all selected recipes (after applying user swaps)
   const consolidatedMap = new Map<string, ConsolidatedShoppingLine>();
+  const measureAccum = new Map<string, { family: 'mass' | 'vol' | 'count'; unit: StockUnit; total: number; matchedInv?: InventoryItem }>();
 
   for (const { recipe, servings } of selectedRecipes) {
     const baseServings = Math.max(1, recipe.servings || 2);
@@ -399,7 +468,13 @@ export function analyzeRecipeShoppingPlan(params: {
       if (!normKey) continue;
 
       const rawAmount = (ing.amount || '').trim();
-      const amountLabel = rawAmount && Math.abs(scale - 1) > 0.05 ? `${rawAmount} (×${scale.toFixed(1).replace('.0', '')})` : rawAmount;
+      const parsedMeasure = toBaseMeasure(rawAmount, scale);
+      const amountLabel =
+        parsedMeasure
+          ? formatBaseMeasure(parsedMeasure.family, parsedMeasure.baseAmount, parsedMeasure.unit)
+          : rawAmount && Math.abs(scale - 1) > 0.05
+            ? `${rawAmount} (×${scale.toFixed(1).replace('.0', '')})`
+            : rawAmount;
       const perishableInfo = classifyPerishableIngredient(effectiveName);
       const matchedInv = findMatchingInventoryItem(effectiveName, inventory);
       const matchedUrgency = matchedInv ? getInventoryUrgencyRank(matchedInv) : undefined;
@@ -421,6 +496,21 @@ export function analyzeRecipeShoppingPlan(params: {
         consolidatedMap.set(normKey, existing);
       }
 
+      if (parsedMeasure) {
+        const cur = measureAccum.get(normKey);
+        if (!cur) {
+          measureAccum.set(normKey, {
+            family: parsedMeasure.family,
+            unit: parsedMeasure.unit,
+            total: parsedMeasure.baseAmount,
+            matchedInv,
+          });
+        } else if (cur.family === parsedMeasure.family && (cur.family !== 'count' || cur.unit === parsedMeasure.unit)) {
+          cur.total += parsedMeasure.baseAmount;
+          if (!cur.matchedInv && matchedInv) cur.matchedInv = matchedInv;
+        }
+      }
+
       if (amountLabel) existing.displayAmounts.push(amountLabel);
       if (!existing.usedInRecipes.some((u) => u.recipeId === recipe.id)) {
         existing.usedInRecipes.push({
@@ -433,9 +523,36 @@ export function analyzeRecipeShoppingPlan(params: {
     }
   }
 
-  // Match optional offers & mark single-use perishables
+  // Finalize numeric aggregation, partial pantry deduction, offers, & single-use perishables
   const shoppingLines: ConsolidatedShoppingLine[] = [];
   for (const line of consolidatedMap.values()) {
+    const accum = measureAccum.get(line.key);
+    if (accum && accum.total > 0) {
+      line.aggregatedAmountLabel = formatBaseMeasure(accum.family, accum.total, accum.unit);
+      if (accum.matchedInv) {
+        const metrics = computeStockMetrics(accum.matchedInv);
+        const stockTotal =
+          accum.family === 'mass'
+            ? metrics.totalMassG
+            : accum.family === 'vol'
+              ? metrics.totalVolumeMl
+              : null;
+        if (stockTotal !== null && stockTotal > 0) {
+          if (stockTotal >= accum.total * 0.9) {
+            line.inStock = true;
+          } else {
+            const shortfall = Math.max(0, accum.total - stockTotal);
+            line.inStock = false;
+            line.remainingToBuyLabel = formatBaseMeasure(accum.family, shortfall, accum.unit);
+            line.partialStockNote = `${formatBaseMeasure(accum.family, stockTotal, accum.unit)} im Vorrat · ca. ${line.remainingToBuyLabel} nachkaufen`;
+            line.packSizeHint = inferGermanPackSizeHint(line.name, accum.family, shortfall);
+          }
+        }
+      } else {
+        line.packSizeHint = inferGermanPackSizeHint(line.name, accum.family, accum.total);
+      }
+    }
+
     line.singleUseRisk = line.isPerishable && !line.inStock && line.usedInRecipes.length === 1;
     if (!line.inStock && offers.length > 0 && selectedStores.length > 0) {
       const ranked = rankAllOfferCandidatesForIngredient(

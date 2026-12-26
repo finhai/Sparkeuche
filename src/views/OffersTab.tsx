@@ -55,6 +55,7 @@ import {
   storeMatches,
 } from '../lib/domain';
 import { getOfferSourceStatusBadge } from '../lib/offerDedup';
+import { formatGroupedStoreSummary, groupOffersAcrossMarkets } from '../lib/offerGrouping';
 import { isOfferStale } from '../lib/plannerLogic';
 import { REFERENCE_TODAY_ISO } from '../lib/seedData';
 import { getStorePlaceMeta, matchesWithSynonyms } from '../lib/smartPlanner';
@@ -246,6 +247,8 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
   const [localExclusions, setLocalExclusions] = useState<OfferExclusionPreferences>(DEFAULT_OFFER_EXCLUSIONS);
   const [sortBy, setSortBy] = useState<OfferSortKey>('price');
   const [sortDir, setSortDir] = useState<SortDirection>('asc');
+  const [groupByProduct, setGroupByProduct] = useState(true);
+  const [expandedGroupKeys, setExpandedGroupKeys] = useState<Record<string, boolean>>({});
 
   const activeExclusions = offerExclusions ?? localExclusions;
   const setOfferExclusions = (next: OfferExclusionPreferences) => {
@@ -606,6 +609,13 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
     sortBy,
     sortDir,
   ]);
+
+  const groupedOffers = useMemo(() => {
+    const favoriteStores = Object.values(storePlaces)
+      .filter((p) => p.isFavorite)
+      .map((p) => p.store);
+    return groupOffersAcrossMarkets(filtered, { favoriteStores });
+  }, [filtered, storePlaces]);
 
   const bestUnitPriceIds = useMemo(() => {
     const groups = new Map<string, Array<{ id: string; value: number }>>();
@@ -1949,8 +1959,40 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
         })()
       ) : (
         <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="inline-flex rounded-lg bg-[#1D1620] p-0.5 border border-[#F5EFF3]/10">
+              <button
+                type="button"
+                aria-pressed={groupByProduct}
+                onClick={() => setGroupByProduct(true)}
+                className={`h-7 px-2.5 rounded-md font-medium transition-colors cursor-pointer ${
+                  groupByProduct ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
+                }`}
+              >
+                Nach Produkt ({groupedOffers.length})
+              </button>
+              <button
+                type="button"
+                aria-pressed={!groupByProduct}
+                onClick={() => setGroupByProduct(false)}
+                className={`h-7 px-2.5 rounded-md font-medium transition-colors cursor-pointer ${
+                  !groupByProduct ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
+                }`}
+              >
+                Alle einzeln ({filtered.length})
+              </button>
+            </div>
+            {groupByProduct && groupedOffers.length < filtered.length && (
+              <span className="text-[11px] text-[#6EC494] tabular-nums">
+                {filtered.length - groupedOffers.length} Doppelangebote über Märkte zusammengefasst
+              </span>
+            )}
+          </div>
           <ul className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07]">
-            {filtered.slice(0, visibleLimit).map((offer) => {
+            {(groupByProduct
+              ? groupedOffers.slice(0, visibleLimit).map((g) => ({ offer: g.primary, group: g }))
+              : filtered.slice(0, visibleLimit).map((offer) => ({ offer, group: null }))
+            ).map(({ offer, group }) => {
             const normUnit = computeNormalizedUnitPrice(
               offer.price,
               offer.unit,
@@ -1977,8 +2019,11 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
             const pkgLabel = vis.showPackaging
               ? getPackagingLabel(detectContainerKind(`${offer.product} ${offer.unit}`, true))
               : '';
+            const isGroupExpanded = Boolean(group && expandedGroupKeys[group.groupKey]);
+            const storeDisplayLabel = group ? formatGroupedStoreSummary(group) : offer.store;
             return (
-              <li key={offer.id} className="px-4 py-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 sm:gap-3 min-w-0">
+              <li key={group ? group.groupKey : offer.id} className="px-4 py-3 space-y-2 min-w-0">
+                <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 sm:gap-3 min-w-0">
                 <div className="flex items-center gap-3 min-w-0 w-full sm:w-auto sm:flex-1">
                   {vis.showPhoto && (
                     <ProductGlyph
@@ -2001,6 +2046,26 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2 min-w-0">
                       <p className="text-sm font-medium text-[#F5EFF3] truncate">{offer.product}</p>
+                      {group && group.otherMarkets.length > 0 && (
+                        <button
+                          type="button"
+                          aria-expanded={isGroupExpanded}
+                          onClick={() =>
+                            setExpandedGroupKeys((prev) => ({
+                              ...prev,
+                              [group.groupKey]: !prev[group.groupKey],
+                            }))
+                          }
+                          className="h-5 px-1.5 rounded bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#DE6B9C]/55 text-[10px] font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-0.5 shrink-0 cursor-pointer"
+                        >
+                          <span>
+                            {group.savingsSpreadEur > 0
+                              ? `+${group.otherMarkets.length} Markt${group.otherMarkets.length > 1 ? 'e' : ''} (bis +${formatEur(group.savingsSpreadEur)})`
+                              : `+${group.otherMarkets.length} weitere`}
+                          </span>
+                          <ChevronDown className={`w-3 h-3 transition-transform ${isGroupExpanded ? 'rotate-180' : ''}`} />
+                        </button>
+                      )}
                       {matchedRule && (
                         <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#F092BA] shrink-0">
                           {matchedRule.liked && <Heart className="w-3 h-3 fill-current" />}
@@ -2019,9 +2084,12 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
                       )}
                     </div>
                     <p className="text-xs text-[#A896A3] mt-0.5 tabular-nums truncate">
-                      <span className="text-[#CFC1CB]">
+                      <span className={group && group.otherMarkets.length > 0 ? 'text-[#6EC494] font-medium' : 'text-[#CFC1CB]'}>
                         {offerPlace.isFavorite ? '★ ' : ''}
-                        {offer.store}
+                        {storeDisplayLabel}
+                        {group && group.otherMarkets.length > 0 ? ' (günstigster)' : ''}
+                      </span>
+                      <span className="text-[#CFC1CB]">
                         {offerPlace.distanceKm !== undefined
                           ? ` (${offerPlace.distanceIsStale ? '~' : ''}${offerPlace.distanceKm} km)`
                           : ''}
@@ -2076,7 +2144,7 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
                         type="button"
                         onClick={() => {
                           const invCat = mapOfferCategoryToInventoryCategory(offer.offerCategory, offer.product);
-                          const group = inferStapleGroup(offer.product, invCat);
+                          const groupKey = inferStapleGroup(offer.product, invCat);
                           onUpsertStapleRule({
                             id: matchedRule?.id,
                             name: matchedRule?.name || offer.product,
@@ -2085,10 +2153,10 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
                             category: matchedRule?.category || invCat,
                             preferredStore: offer.store,
                             enabled: true,
-                            group: matchedRule?.group || group,
+                            group: matchedRule?.group || groupKey,
                             liked: matchedRule ? !matchedRule.liked : true,
                             preferredVariant: offer.product,
-                            buyStrategy: matchedRule?.buyStrategy ?? inferDefaultBuyStrategy(group),
+                            buyStrategy: matchedRule?.buyStrategy ?? inferDefaultBuyStrategy(groupKey),
                           });
                           setAddedHintTone('ok');
                           setAddedHint(
@@ -2142,28 +2210,77 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
                     </button>
                   </div>
                 </div>
+                </div>
+                {group && isGroupExpanded && group.otherMarkets.length > 0 && (
+                  <div className="ml-0 sm:ml-11 rounded-lg bg-[#140F17] border border-[#F5EFF3]/[0.08] divide-y divide-[#F5EFF3]/[0.06]">
+                    {group.otherMarkets.map((alt) => {
+                      const altUnit = computeNormalizedUnitPrice(
+                        alt.offer.price,
+                        alt.offer.unit,
+                        alt.offer.product,
+                        alt.offer.basePrice
+                      );
+                      return (
+                        <div
+                          key={alt.offer.id}
+                          className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-medium text-[#F5EFF3]">{alt.offer.store}</span>
+                            <span className="text-[#A896A3] tabular-nums">
+                              {alt.offer.unit ? ` · ${alt.offer.unit}` : ''}
+                              {altUnit?.label ? ` · ${altUnit.label}` : ''}
+                            </span>
+                            {alt.offer.product !== offer.product && (
+                              <p className="text-[11px] text-[#A896A3] truncate">{alt.offer.product}</p>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2.5 shrink-0 tabular-nums">
+                            <span className={alt.isTiedCheapest ? 'text-[#6EC494] font-medium' : 'text-[#E4B45C]'}>
+                              {alt.isTiedCheapest ? 'Gleichpreisig' : `+${formatEur(alt.priceDiffEur)}`}
+                            </span>
+                            <span className="font-semibold text-[#F5EFF3]">{formatEur(alt.offer.price)}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onAddToShopping(alt.offer);
+                                setAddedHint(`„${alt.offer.product}“ (${alt.offer.store}) auf die Einkaufsliste gesetzt.`);
+                              }}
+                              className="h-7 px-2 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[11px] font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                            >
+                              + Liste
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </li>
             );
             })}
           </ul>
-          {filtered.length > visibleLimit && (
-            <div className="flex flex-wrap items-center justify-center gap-2 pt-1 text-xs">
-              <button
-                type="button"
-                onClick={() => setVisibleLimit((n) => n + OFFERS_PAGE_SIZE)}
-                className="h-8 px-3.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#F5EFF3] font-medium cursor-pointer tabular-nums"
-              >
-                Weitere {Math.min(OFFERS_PAGE_SIZE, filtered.length - visibleLimit)} anzeigen (noch {filtered.length - visibleLimit})
-              </button>
-              <button
-                type="button"
-                onClick={() => setVisibleLimit(filtered.length)}
-                className="h-8 px-3 rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 hover:border-[#C94B82]/40 text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer tabular-nums"
-              >
-                Alle {filtered.length} laden
-              </button>
-            </div>
-          )}
+          {(() => {
+            const totalListCount = groupByProduct ? groupedOffers.length : filtered.length;
+            return totalListCount > visibleLimit ? (
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit((n) => n + OFFERS_PAGE_SIZE)}
+                  className="h-8 px-3.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#F5EFF3] font-medium cursor-pointer tabular-nums"
+                >
+                  Weitere {Math.min(OFFERS_PAGE_SIZE, totalListCount - visibleLimit)} anzeigen (noch {totalListCount - visibleLimit})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit(totalListCount)}
+                  className="h-8 px-3 rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 hover:border-[#C94B82]/40 text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer tabular-nums"
+                >
+                  Alle {totalListCount} laden
+                </button>
+              </div>
+            ) : null;
+          })()}
         </div>
       )}
       </div>
