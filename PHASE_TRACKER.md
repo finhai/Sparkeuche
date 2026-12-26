@@ -140,10 +140,20 @@ Sign in as **`testkonto`** (or your test household account) and verify every box
 - [ ] **Per-store custom reorder (Desktop):** Use the compact up/down arrows on aisle headers to reorder aisles; order persists across reloads.
 - [ ] **Mobile thumb-zone & swipe actions:** On the smartphone PWA, verify **`Abteilung ✓`**, the bottom thumb-zone store/trip filter bar (appears whenever 2+ stores or trips are active), swipe-right checkoff, and swipe-left delete.
 - [ ] **No duplicate controls:** In `PlannerTab` preview, only **one** `Änderungen übernehmen` button appears (in the header), and trip filtering uses the trip cards directly with a compact reset link when filtered.
+- [ ] **Clear `Abwechslung gilt für:` control & no `Planer-Chat`:** In `Plan anpassen`, verify `Abwechslung gilt für:` explains dynamically which meals must vary vs. may repeat across `Abends`, `Hauptgerichte`, `Alle Mahlzeiten`, `Entspannt`. Verify **no** `Planer-Chat` button/panel appears on Desktop or Mobile.
+- [ ] **No fake search-page `Originalrezept` links:** Planned slots must **never** open `chefkoch.de/rs/s0/...` search results labeled `Originalrezept` / `Original-Rezept`. External links appear only for verified single-recipe URLs (`isDirectRecipeUrl`). In-app `Zubereitung` steps open directly inside Desktop & Mobile slot cards (starting with technique-rich core dishes such as `Bratkartoffeln mit Spiegelei`).
 
 ---
 
 ## Agent Handoff Notes
+
+### Recipe Architecture & Task Relation (`Vorrat` → `Einkauf & Wochenplan` → `Kochen & Rezepte`)
+- **Area 1 (`Vorrat` — Source of Truth for What You Have):** Tracks real stocked items, exact units, freshness/MHD anchored to receipt purchase date, and open packs.
+- **Area 2 (`Einkauf & Wochenplan` — Source of Truth for What to Buy & Cook Next):** Combines live `Vorrat` + active offers/markets + budget + eating rhythm (`Abwechslung gilt für:`) to pick diverse real recipes and generate aisle-sorted shopping lists. **Zero fabricated search-page URLs** (`chefkoch.de/rs/s0/...`); `Planer-Chat` removed from Desktop & Mobile until a dedicated UX home is designed later.
+- **Area 3 (`Kochen & Rezepte` — Authoritative In-App Recipe Database — Blocked until Area 2 `CONFIRMED`):**
+  - **Primary source:** Self-contained structured recipes stored in-app (`seedData.ts` + user custom/imported recipes) with **real cooking-technique steps** (drying, heat control, pan crowding, aromatics timing, deglazing/emulsifying, resting & seasoning), pantry-vs.-buy ingredient mapping, scaling, timers, and Wake Lock.
+  - **External links policy:** Show an external **`Originalrezept`** link **only** when `isDirectRecipeUrl(url)` confirms a real single-recipe page (e.g. user-imported via `recipe_importer.py` / `JSON-LD` Recipe schema). Never fabricate or display search-results pages as an original recipe.
+  - **Planned Area 3 expansion:** Systematically upgrade remaining terse seed recipes to technique-level steps and add structured per-step timer/heat cues (`heatLevel`, `durationMinutes`, `techniqueTip`).
 
 ### Mobile App Audit Findings (Integrated into Phases 1–6)
 - **Fixed in Area 1:**

@@ -121,7 +121,10 @@ test('generateGuidedMealPlan creates custom-length plans, respects away locks, a
   assert.ok(activeDay);
   assert.equal(activeDay.slots?.length, 3);
   for (const slot of activeDay.slots ?? []) {
-    assert.ok(slot.sourceUrl && slot.sourceUrl.startsWith('https://'));
+    assert.ok(
+      !slot.sourceUrl || !/chefkoch\.de\/rs\//i.test(slot.sourceUrl),
+      `Expected no fake Chefkoch search URL for ${slot.title}, got ${slot.sourceUrl}`
+    );
     assert.ok(slot.whyGoodForSlot.length > 10);
     assert.ok((slot.steps?.length ?? 0) > 0);
   }
@@ -400,7 +403,7 @@ test('multi-slot plan syncs to calendar and exports per-slot events with icon me
   const firstDayCooks = upcoming.filter((e) => e.dateIso === TODAY_ISO && e.kind === 'cook');
   assert.equal(firstDayCooks.length, 3);
   assert.ok(firstDayCooks.every((e) => Boolean(e.slotIconKey) && Boolean(e.slotLabel)));
-  assert.ok(firstDayCooks.some((e) => e.description.includes('https://')));
+  assert.ok(firstDayCooks.every((e) => !/chefkoch\.de\/rs\//i.test(e.description)));
 
   const ics = buildScopedIcsContent(syncedCalendar, [], plan, 'cooking_only');
   assert.match(ics, /Frühstück:/);

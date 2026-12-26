@@ -7,6 +7,7 @@ import {
   Ban,
   Bell,
   BookMarked,
+  BookOpen,
   BookmarkPlus,
   CalendarCheck2,
   CalendarDays,
@@ -37,7 +38,6 @@ import {
   Loader2,
   LogOut,
   Menu,
-  MessageSquare,
   Minus,
   Monitor,
   MoreHorizontal,
@@ -100,9 +100,6 @@ const ProductCatalogModal = lazy(() =>
 );
 const ProductPhotoShoppingModal = lazy(() =>
   import('../components/ProductPhotoShoppingModal').then((m) => ({ default: m.ProductPhotoShoppingModal }))
-);
-const WeekPlanChatPanel = lazy(() =>
-  import('../components/WeekPlanChatPanel').then((m) => ({ default: m.WeekPlanChatPanel }))
 );
 
 const MOBILE_INV_PAGE_SIZE = 60;
@@ -270,8 +267,7 @@ import {
   formatGarlicHint,
   validateItemUnit,
 } from '../lib/unitStandards';
-import { extractSafeHttpUrl } from '../lib/tasteLearning';
-import type { WeekPlanChatContextInput } from '../lib/weekPlanChat';
+import { extractSafeHttpUrl, isDirectRecipeUrl } from '../lib/tasteLearning';
 import type {
   AppState,
   ApplianceIdentifyResult,
@@ -296,7 +292,6 @@ import type {
   InventoryCategory,
   InventoryItem,
   MealPlan,
-  MealPlanChatMessage,
   MealPlanDay,
   MealPlanOfferOverride,
   MealSlotConfig,
@@ -515,11 +510,6 @@ interface MobileViewProps {
   stapleRules?: StapleRule[];
   onUpdateStapleRules?: (next: StapleRule[]) => void;
   onUpsertStapleRule?: (rule: Omit<StapleRule, 'id'> & { id?: string }) => void;
-  chatMessages?: MealPlanChatMessage[];
-  weekPlanContext?: WeekPlanChatContextInput;
-  onAppendChatMessages?: (msgs: MealPlanChatMessage[]) => void;
-  onResetChat?: () => void;
-  onApplyProposedDays?: (msgId: string, days: MealPlanDay[], summary?: string, alsoAddShopping?: boolean) => void;
   onReplanWeek?: (opts?: { mustIncludePantryIds?: string[] }) => void;
   onApplyPlannedShoppingUpdates?: (payload: {
     actions: Record<string, PlannedShoppingRowAction>;
@@ -1006,11 +996,6 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   stapleRules = [],
   onUpdateStapleRules,
   onUpsertStapleRule,
-  chatMessages = [],
-  weekPlanContext,
-  onAppendChatMessages,
-  onResetChat,
-  onApplyProposedDays,
   onReplanWeek,
   onApplyPlannedShoppingUpdates,
   onReplanDay,
@@ -1351,6 +1336,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
   const longPressFiredRef = useRef(false);
   const [mobileSlotPicker, setMobileSlotPicker] = useState<{ dayIndex: number; slotId: string } | null>(null);
+  const [mobileExpandedSteps, setMobileExpandedSteps] = useState<Record<string, boolean>>({});
   const [mobileSlotQuery, setMobileSlotQuery] = useState('');
   const [mobileSlotFilterMode, setMobileSlotFilterMode] = useState<'all' | 'quick_frozen'>('all');
   const [mobileRegeneratedHistory, setMobileRegeneratedHistory] = useState<Record<string, string[]>>({});
@@ -5299,7 +5285,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
                   }`}
                 >
-                  <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                  <CalendarDays className="w-3.5 h-3.5 shrink-0" />
                   Planer
                 </button>
               )}
@@ -8335,9 +8321,28 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                 Als Rest
                                               </button>
                                             )}
+                                            {slot.steps && slot.steps.length > 0 && (
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  setMobileExpandedSteps((prev) => ({
+                                                    ...prev,
+                                                    [slot.id]: !prev[slot.id],
+                                                  }))
+                                                }
+                                                className={`min-h-[30px] px-2 rounded-md border text-[10px] font-medium inline-flex items-center gap-1 whitespace-nowrap ${
+                                                  mobileExpandedSteps[slot.id]
+                                                    ? 'bg-[#6D214F]/40 border-[#C94B82] text-[#F5EFF3]'
+                                                    : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                                                }`}
+                                              >
+                                                <BookOpen className="w-3 h-3 text-[#DE6B9C]" />
+                                                {mobileExpandedSteps[slot.id] ? 'Schritte ausblenden' : 'Zubereitung'}
+                                              </button>
+                                            )}
                                             {(() => {
                                               const safeSlotUrl = extractSafeHttpUrl(slot.sourceUrl);
-                                              if (!safeSlotUrl) return null;
+                                              if (!safeSlotUrl || !isDirectRecipeUrl(safeSlotUrl)) return null;
                                               return (
                                                 <a
                                                   href={safeSlotUrl}
@@ -8346,7 +8351,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                   className="inline-flex items-center gap-1 text-[10px] text-[#DE6B9C] hover:underline"
                                                 >
                                                   <ExternalLink className="w-3 h-3" />
-                                                  {slot.sourceTitle || 'Rezept'}
+                                                  {slot.sourceTitle || 'Originalrezept'}
                                                 </a>
                                               );
                                             })()}
@@ -8367,6 +8372,19 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                                 </button>
                                               )}
                                           </div>
+
+                                          {mobileExpandedSteps[slot.id] && slot.steps && slot.steps.length > 0 && (
+                                            <div className="rounded-lg bg-[#161119] border border-[#C94B82]/30 p-2.5 space-y-1.5">
+                                              <p className="text-[11px] font-semibold text-[#DE6B9C]">
+                                                Zubereitung ({slot.steps.length} {slot.steps.length === 1 ? 'Schritt' : 'Schritte'})
+                                              </p>
+                                              <ol className="list-decimal list-inside space-y-1 text-[11px] text-[#CFC1CB] leading-relaxed">
+                                                {slot.steps.map((st, sIdx) => (
+                                                  <li key={sIdx}>{st}</li>
+                                                ))}
+                                              </ol>
+                                            </div>
+                                          )}
 
                                           {pickerOpen && onReplaceSlotRecipe && (
                                             <div className="rounded-lg bg-[#161119] border border-[#C94B82]/40 p-2 space-y-2 text-[11px]">
@@ -8686,24 +8704,6 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     );
                   })()}
 
-                  {mobilePlannerSection === 'days' && weekPlanContext && onAppendChatMessages && onResetChat && onApplyProposedDays && (
-                    <Suspense
-                      fallback={
-                        <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 text-xs text-[#CFC1CB]">
-                          Plan-Chat wird geladen …
-                        </div>
-                      }
-                    >
-                      <WeekPlanChatPanel
-                        compact
-                        messages={chatMessages}
-                        context={weekPlanContext}
-                        onAppendMessages={onAppendChatMessages}
-                        onResetChat={onResetChat}
-                        onApplyProposedDays={onApplyProposedDays}
-                      />
-                    </Suspense>
-                  )}
                 </div>
               ) : renderParitySection ? (
                 <div>{renderParitySection('planner')}</div>

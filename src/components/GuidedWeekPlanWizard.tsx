@@ -1125,36 +1125,65 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                     ))}
                   </div>
                 </div>
-                <div className="pt-2 border-t border-[#F5EFF3]/[0.07] flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] font-medium text-[#CFC1CB]">
-                    Abwechslung — leichte Mahlzeiten (z. B. Toast/Frühstück) dürfen sich wiederholen:
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {(
-                      [
-                        ['dinner', 'Abends'],
-                        ['main', 'Hauptgerichte'],
-                        ['all', 'Alle Mahlzeiten'],
-                        ['relaxed', 'Entspannt'],
-                      ] as const
-                    ).map(([divKey, lbl]) => (
-                      <button
-                        key={divKey}
-                        type="button"
-                        onClick={() => {
-                          dirtyDiversityFocusRef.current = true;
-                          setDiversityFocus(divKey);
-                        }}
-                        className={`h-7 px-2.5 rounded-md text-[11px] font-medium border cursor-pointer transition-colors ${
-                          diversityFocus === divKey
-                            ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
-                            : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
-                        }`}
-                      >
-                        {lbl}
-                      </button>
-                    ))}
+                <div className="pt-2 border-t border-[#F5EFF3]/[0.07] space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-[#CFC1CB]">
+                      Abwechslung gilt für:
+                    </span>
+                    <div className="flex flex-wrap gap-1.5" role="group" aria-label="Abwechslung gilt für">
+                      {(
+                        [
+                          [
+                            'dinner',
+                            'Abends',
+                            'Nur Abendessen wechselt täglich — Frühstück & Mittag dürfen sich wiederholen.',
+                          ],
+                          [
+                            'main',
+                            'Hauptgerichte',
+                            'Mittag- & Abendessen wechseln täglich — leichte Mahlzeiten (z. B. Toast/Frühstück) dürfen sich wiederholen.',
+                          ],
+                          [
+                            'all',
+                            'Alle Mahlzeiten',
+                            'Frühstück, Mittag- und Abendessen wechseln täglich für maximale Vielfalt.',
+                          ],
+                          [
+                            'relaxed',
+                            'Entspannt',
+                            'Wiederholungen sind überall erlaubt — ideal für Reste, Favoriten oder wenig Aufwand.',
+                          ],
+                        ] as const
+                      ).map(([divKey, lbl, hint]) => (
+                        <button
+                          key={divKey}
+                          type="button"
+                          aria-pressed={diversityFocus === divKey}
+                          title={hint}
+                          onClick={() => {
+                            dirtyDiversityFocusRef.current = true;
+                            setDiversityFocus(divKey);
+                          }}
+                          className={`h-7 px-2.5 rounded-md text-[11px] font-medium border cursor-pointer transition-colors ${
+                            diversityFocus === divKey
+                              ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                              : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
                   </div>
+                  <p className="text-[11px] text-[#A896A3] leading-snug">
+                    {diversityFocus === 'dinner'
+                      ? 'Nur das Abendessen wechselt täglich — Frühstück und Mittagessen dürfen sich wiederholen.'
+                      : diversityFocus === 'all'
+                        ? 'Frühstück, Mittag- und Abendessen wechseln täglich — maximale Vielfalt im ganzen Plan.'
+                        : diversityFocus === 'relaxed'
+                          ? 'Wiederholungen sind in allen Mahlzeiten erlaubt — praktisch für Reste, Lieblingsgerichte oder wenig Aufwand.'
+                          : 'Mittag- und Abendessen wechseln täglich — nur leichte Mahlzeiten (z. B. Toast oder Frühstück) dürfen sich wiederholen.'}
+                  </p>
                 </div>
               </div>
 

@@ -60,7 +60,7 @@ import {
   triageStockUpOffers,
 } from '../lib/plannerLogic';
 import { resolveDayPlanStatus } from '../lib/planLifecycle';
-import { extractSafeHttpUrl } from '../lib/tasteLearning';
+import { extractSafeHttpUrl, isDirectRecipeUrl } from '../lib/tasteLearning';
 import type {
   CalendarDayEntry,
   CalendarDayMode,
@@ -810,7 +810,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
                               )}
                               {(() => {
                                 const safeSlotUrl = extractSafeHttpUrl(slot.sourceUrl);
-                                if (!safeSlotUrl) return null;
+                                if (!safeSlotUrl || !isDirectRecipeUrl(safeSlotUrl)) return null;
                                 return (
                                   <a
                                     href={safeSlotUrl}

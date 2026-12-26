@@ -16,7 +16,6 @@ import {
   Heart,
   Lock,
   MapPin,
-  MessageSquare,
   Minus,
   MoreHorizontal,
   Plus,
@@ -41,9 +40,6 @@ import { SubTabBar } from '../components/SubTabBar';
 
 const GuidedWeekPlanWizard = lazy(() =>
   import('../components/GuidedWeekPlanWizard').then((m) => ({ default: m.GuidedWeekPlanWizard }))
-);
-const WeekPlanChatPanel = lazy(() =>
-  import('../components/WeekPlanChatPanel').then((m) => ({ default: m.WeekPlanChatPanel }))
 );
 import {
   DEFAULT_DISPLAY_PREFERENCES,
@@ -127,12 +123,12 @@ import { isItemCriticalFood, isShelfStableNonCriticalItem } from '../lib/stock';
 import {
   addDaysIso,
   extractSafeHttpUrl,
+  isDirectRecipeUrl,
   isExclusionActiveOn,
   mealMatchesExclusion,
   stripQuantityPrefix,
 } from '../lib/tasteLearning';
 import { PLANNER_COLOR_LEGEND, SEMANTIC_CATEGORIES } from '../lib/semanticColors';
-import type { WeekPlanChatContextInput } from '../lib/weekPlanChat';
 import type {
   CalendarDayEntry,
   CookedComponent,
@@ -145,7 +141,6 @@ import type {
   InventoryCategory,
   InventoryItem,
   MealPlan,
-  MealPlanChatMessage,
   MealPlanDay,
   MealPlanOfferOverride,
   MealSlotConfig,
@@ -367,16 +362,6 @@ interface PlannerTabProps {
   onQueueAction: (id: string, action: ShoppingAction) => void;
   onApplyPending: () => void;
   onClearChecked: () => void;
-  chatMessages?: MealPlanChatMessage[];
-  chatContext?: WeekPlanChatContextInput;
-  onAppendChatMessages?: (nextMsgs: MealPlanChatMessage[]) => void;
-  onResetChat?: () => void;
-  onApplyProposedDays?: (
-    msgId: string,
-    days: MealPlanDay[],
-    summary?: string,
-    alsoAddShopping?: boolean
-  ) => void;
 }
 
 const ACTION_LABELS: Record<ShoppingAction, string> = {
@@ -453,11 +438,6 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   onQueueAction,
   onApplyPending,
   onClearChecked,
-  chatMessages = [],
-  chatContext,
-  onAppendChatMessages,
-  onResetChat,
-  onApplyProposedDays,
 }) => {
   const vis = display.planner;
   const defaultHouseholdServings = Math.max(1, preferences?.servings || 1);
@@ -601,7 +581,6 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   }, [displayMealPlan.plannedShoppingList]);
   const [activeSubTab, setActiveSubTab] = useState<PlannerSubTab>('week');
   const [justAddedManual, setJustAddedManual] = useState(false);
-  const [showChatAdvisor, setShowChatAdvisor] = useState(false);
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
   const [collapsedSlots, setCollapsedSlots] = useState<Record<string, boolean>>({});
   const [expiryActionFeedback, setExpiryActionFeedback] = useState<string | null>(null);
@@ -2018,16 +1997,6 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                       {reconciledFeedback ? 'Liste abgeglichen ✓' : 'Liste abgleichen'}
                     </button>
                   )}
-                {chatContext && onAppendChatMessages && onResetChat && onApplyProposedDays && (
-                  <button
-                    type="button"
-                    onClick={() => setShowChatAdvisor((v) => !v)}
-                    className="h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg bg-[#18121B] border border-[#F5EFF3]/12 hover:border-[#C94B82]/45 text-xs text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer whitespace-nowrap"
-                  >
-                    <MessageSquare className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                    Planer-Chat
-                  </button>
-                )}
               </div>
             </div>
 
@@ -2133,24 +2102,6 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                   </button>
                 )}
               </div>
-            )}
-
-            {chatContext && onAppendChatMessages && onResetChat && onApplyProposedDays && showChatAdvisor && (
-              <Suspense
-                fallback={
-                  <div className="rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 p-3 text-xs text-[#A896A3]">
-                    Planer-Chat wird geladen …
-                  </div>
-                }
-              >
-                <WeekPlanChatPanel
-                  messages={chatMessages}
-                  context={chatContext}
-                  onAppendMessages={onAppendChatMessages}
-                  onResetChat={onResetChat}
-                  onApplyProposedDays={onApplyProposedDays}
-                />
-              </Suspense>
             )}
 
             {!displayMealPlan.days.some((d) => Boolean(d.mealTitle) || (d.slots?.length ?? 0) > 0) && (
@@ -4720,12 +4671,13 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                         const isAteOther = slot.consumptionStatus === 'ate_other';
                         const actionsOpen = Boolean(expandedSlotActions[slot.id]);
                         const safeSlotUrl = extractSafeHttpUrl(slot.sourceUrl);
+                        const hasDirectRecipeLink = Boolean(safeSlotUrl && isDirectRecipeUrl(safeSlotUrl));
                         const hasSecondaryActions = Boolean(
                           (onSwapMealSlots && displayMealPlan.days.length > 1) ||
                             (onCopyDayOrSlot && displayMealPlan.days.length > 1) ||
                             onSetSlotConsumptionStatus ||
                             onUpdateSlotIngredients ||
-                            safeSlotUrl ||
+                            hasDirectRecipeLink ||
                             onToggleSlotForDay ||
                             onRemoveSlotFromDay
                         );
@@ -5064,7 +5016,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                     {slotIngEditing ? 'Zutaten-Bearbeitung fertig' : '+ Zutat ergänzen'}
                                   </button>
                                 )}
-                                {safeSlotUrl && (
+                                {hasDirectRecipeLink && safeSlotUrl && (
                                   <a
                                     href={safeSlotUrl}
                                     target="_blank"

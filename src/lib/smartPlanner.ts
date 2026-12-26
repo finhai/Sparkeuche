@@ -29,7 +29,6 @@ import {
   isShelfStableNonCriticalItem,
 } from './stock';
 import {
-  buildRecipeSearchFallbackUrl,
   findMatchingExclusions,
   isExclusionActiveOn,
 } from './tasteLearning';
@@ -5651,7 +5650,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
           requiredEquipment: [],
           equipmentNotes: '',
           sourceTitle: slot.sourceTitle ?? 'SparKüche',
-          sourceUrl: slot.sourceUrl ?? buildRecipeSearchFallbackUrl(slot.title),
+          sourceUrl: slot.sourceUrl ?? '',
         };
         const targetSlotServings = Math.max(1, slot.servings || day.servings || 1);
         const analysis = analyzeRecipeIngredients(
@@ -6433,7 +6432,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             ],
             steps: [`${usableComponent.name} erwärmen und mit ${base} servieren.`],
             sourceTitle: 'Meal-Prep Vorrat',
-            sourceUrl: buildRecipeSearchFallbackUrl(usableComponent.name),
+            sourceUrl: '',
             nutrients: winner.rec.nutrients,
             isQuickAdd: false,
           });
@@ -8320,7 +8319,7 @@ export function refreshMealPlanWithLiveData(
           requiredEquipment: [],
           equipmentNotes: '',
           sourceTitle: slot.sourceTitle ?? 'SparKüche',
-          sourceUrl: slot.sourceUrl ?? buildRecipeSearchFallbackUrl(slot.title),
+          sourceUrl: slot.sourceUrl ?? '',
         };
 
         const targetSlotServings = Math.max(1, slot.servings || day.servings || 1);
@@ -9395,7 +9394,7 @@ export function createQuickMealSlot(params: {
       customIngredients: normalizedCustomIngs,
       steps: [`${title} mit ${normalizedCustomIngs.map((i) => i.name).join(', ')} zubereiten.`],
       sourceTitle: 'Eigenes Gericht',
-      sourceUrl: `https://www.chefkoch.de/rs/s0/${encodeURIComponent(title)}/Rezepte.html`,
+      sourceUrl: '',
       nutrients: {
         protein: isProtein ? 'medium' : 'low',
         fiberVeggies: isVeggie ? 'medium' : 'low',
@@ -9460,7 +9459,7 @@ export function createQuickMealSlot(params: {
     ],
     steps: [`${title} kurz zubereiten oder anrichten.`],
     sourceTitle: 'Eigenes Gericht',
-    sourceUrl: `https://www.chefkoch.de/rs/s0/${encodeURIComponent(title)}/Rezepte.html`,
+    sourceUrl: '',
     nutrients: {
       protein: isProtein ? 'medium' : 'low',
       fiberVeggies: isVeggie ? 'medium' : 'low',
@@ -9809,7 +9808,7 @@ export function normalizeLegacyMealPlan(
       buyItems: parsed.buyItems,
       ingredientDetails: parsed.ingredientDetails.slice(0, 14),
       steps: parsed.steps,
-      sourceTitle: 'Originalrezept',
+      sourceTitle: parsed.sourceUrl ? 'Originalrezept' : 'SparKüche Rezept',
       sourceUrl: parsed.sourceUrl,
       nutrients: {
         protein: 'medium',

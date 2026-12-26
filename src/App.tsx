@@ -239,7 +239,6 @@ import {
 } from './lib/tasteLearning';
 import { isRealMobilePhoneDevice } from './lib/deviceCapabilities';
 import { resolveReceiptPurchaseIso } from './lib/receiptReviewHelpers';
-import { mergeProposedDaysIntoMealPlan, type WeekPlanChatContextInput } from './lib/weekPlanChat';
 import type { BarcodeConfirmPayload } from './components/BarcodeScannerModal';
 import type {
   ApplianceIdentifyResult,
@@ -260,7 +259,6 @@ import type {
   InventoryCategory,
   InventoryItem,
   MealPlan,
-  MealPlanChatMessage,
   MealPlanDay,
   MealSlotConfig,
   MobileStartTab,
@@ -4095,33 +4093,6 @@ export default function App() {
     [state.budgetLimits, cookingSpentCurrent, activeMonth, todayIso]
   );
 
-  const weekPlanChatContext = useMemo<WeekPlanChatContextInput>(
-    () => ({
-      todayIso,
-      mealPlan: state.mealPlan,
-      inventory: state.inventory,
-      offers: state.offers,
-      preferences: state.preferences,
-      excludedRules: state.excludedRules,
-      calendarDays: state.calendarDays,
-      cookedComponents: state.cookedComponents,
-      stapleRules: state.stapleRules ?? [],
-      equipment: state.equipment,
-    }),
-    [
-      todayIso,
-      state.mealPlan,
-      state.inventory,
-      state.offers,
-      state.preferences,
-      state.excludedRules,
-      state.calendarDays,
-      state.cookedComponents,
-      state.stapleRules,
-      state.equipment,
-    ]
-  );
-
   const allowExternalAutoLookup =
     !state.preferences.privacy?.localOnlyStrict &&
     !state.preferences.privacy?.excludeExternalImageEnrichment;
@@ -4860,97 +4831,6 @@ export default function App() {
 
   const visibleSuggestions =
     state.preferences.adaptivePromptsEnabled === false ? [] : (state.preferenceSuggestions ?? []);
-
-  function handleAppendWeekPlanChat(nextMsgs: MealPlanChatMessage[]) {
-    if (nextMsgs.length === 0) return;
-    const nextChat = [...(stateRef.current.mealPlanChat ?? []), ...nextMsgs].slice(-40);
-    setState((prev) => ({
-      ...prev,
-      mealPlanChat: nextChat,
-    }));
-    if (serverMode && currentUser && !offlineFallbackMode) {
-      void runServerMutation(() => api.patchPreferences({ mealPlanChat: nextChat }), {
-        refresh: false,
-      }).catch(() => {});
-    }
-  }
-
-  function handleResetWeekPlanChat() {
-    setState((prev) => ({
-      ...prev,
-      mealPlanChat: [],
-    }));
-    if (serverMode && currentUser && !offlineFallbackMode) {
-      void runServerMutation(() => api.patchPreferences({ mealPlanChat: [] }), {
-        refresh: false,
-      }).catch(() => {});
-    }
-  }
-
-  function handleApplyProposedWeekPlanDays(
-    msgId: string,
-    days: MealPlanDay[],
-    summary?: string,
-    alsoAddShopping?: boolean
-  ) {
-    const newBuyItems: Array<{ item: string; store: string; note: string }> = [];
-    if (alsoAddShopping) {
-      const existingNames = new Set(stateRef.current.shoppingList.map((s) => s.item.trim().toLowerCase()));
-      for (const d of days) {
-        if (!d.mealTitle || !Array.isArray(d.buyItems)) continue;
-        const targetStore =
-          (d.storeHint && d.storeHint !== 'Vorrat' ? d.storeHint : '') ||
-          stateRef.current.preferences.defaultShoppingStore ||
-          stateRef.current.preferences.selectedStores[0] ||
-          'Rewe';
-        for (const rawIng of d.buyItems) {
-          const clean = rawIng.trim();
-          if (!clean || existingNames.has(clean.toLowerCase())) continue;
-          existingNames.add(clean.toLowerCase());
-          newBuyItems.push({
-            item: clean,
-            store: targetStore,
-            note: `${d.day}: ${d.mealTitle}`,
-          });
-        }
-      }
-    }
-
-    const nextMealPlan = mergeProposedDaysIntoMealPlan(stateRef.current.mealPlan, days, summary);
-    const nextChat = (stateRef.current.mealPlanChat ?? []).map((m) =>
-      m.id === msgId ? { ...m, appliedAt: todayIso } : m
-    );
-
-    setState((prev) => {
-      const nextShopping =
-        newBuyItems.length > 0
-          ? mergeShoppingItems(prev.shoppingList, newBuyItems, [])
-          : prev.shoppingList;
-      return {
-        ...prev,
-        mealPlan: nextMealPlan,
-        mealPlanChat: nextChat,
-        shoppingList: nextShopping,
-        replanNotice:
-          newBuyItems.length > 0
-            ? `Wochenplan (${days.length} Tage) & ${newBuyItems.length} fehlende Zutat(en) übernommen.`
-            : `Wochenplan (${days.length} Tage) aus dem Gespräch übernommen.`,
-      };
-    });
-
-    if (serverMode) {
-      void runServerMutation(
-        async () => {
-          await api.saveMealPlan(nextMealPlan);
-          await api.patchPreferences({ mealPlanChat: nextChat });
-          for (const buy of newBuyItems) {
-            await api.createShoppingItem(buy);
-          }
-        },
-        { refresh: newBuyItems.length > 0 }
-      ).catch(() => {});
-    }
-  }
 
   async function handleResetHistoryKeepInventory(opts?: { clearOffers?: boolean }) {
     if (serverMode) {
@@ -7440,11 +7320,6 @@ export default function App() {
       }
       onApplyPending={() => applyPendingShoppingActions(false)}
       onClearChecked={handleClearCheckedShopping}
-      chatMessages={state.mealPlanChat ?? []}
-      chatContext={weekPlanChatContext}
-      onAppendChatMessages={handleAppendWeekPlanChat}
-      onResetChat={handleResetWeekPlanChat}
-      onApplyProposedDays={handleApplyProposedWeekPlanDays}
     />
     </AppErrorBoundary>
   );
@@ -8497,11 +8372,6 @@ export default function App() {
             stapleRules={state.stapleRules ?? []}
             onUpdateStapleRules={handleUpdateStapleRules}
             onUpsertStapleRule={handleUpsertStapleRule}
-            chatMessages={state.mealPlanChat ?? []}
-            weekPlanContext={weekPlanChatContext}
-            onAppendChatMessages={handleAppendWeekPlanChat}
-            onResetChat={handleResetWeekPlanChat}
-            onApplyProposedDays={handleApplyProposedWeekPlanDays}
             onReplanWeek={handleReplanWeek}
             onReplanDay={handleReplanDay}
             onApplyPlannedShoppingUpdates={handleApplyPlannedShoppingUpdates}
