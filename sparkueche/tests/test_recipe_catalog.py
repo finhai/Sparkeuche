@@ -127,4 +127,169 @@ def test_cli_importer_kaggle_de_and_stats(tmp_path: Path) -> None:
     assert stats["totalRecipes"] == 1
     assert stats["canonicalCount"] == 1
     assert stats["sources"]["kaggle_chefkoch"] == 1
+    assert stats["categories"]["cooking"] == 1
     assert stats["sizeBytes"] > 0
+
+
+def test_legacy_db_migration_and_baking_category_filter(tmp_path: Path) -> None:
+    import sqlite3
+
+    db_path = tmp_path / "legacy_recipes_catalog.db"
+    # Simuliere die bestehende Server-DB vor dem `category`-Update
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        """
+        CREATE TABLE recipes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source_name TEXT NOT NULL DEFAULT 'wikibooks_de',
+            source_url TEXT NOT NULL DEFAULT '',
+            source_domain TEXT NOT NULL DEFAULT '',
+            language TEXT NOT NULL DEFAULT 'de',
+            content_hash TEXT NOT NULL UNIQUE,
+            cluster_key TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL,
+            normalized_title TEXT NOT NULL DEFAULT '',
+            summary TEXT NOT NULL DEFAULT '',
+            short_instructions TEXT NOT NULL DEFAULT '',
+            ingredients_json TEXT NOT NULL DEFAULT '[]',
+            core_ingredients_json TEXT NOT NULL DEFAULT '[]',
+            steps_json TEXT NOT NULL DEFAULT '[]',
+            variant_tags_json TEXT NOT NULL DEFAULT '[]',
+            technique_tags_json TEXT NOT NULL DEFAULT '[]',
+            meal_types_json TEXT NOT NULL DEFAULT '[]',
+            diet_tags_json TEXT NOT NULL DEFAULT '[]',
+            allergens_json TEXT NOT NULL DEFAULT '[]',
+            equipment_json TEXT NOT NULL DEFAULT '[]',
+            season_tags_json TEXT NOT NULL DEFAULT '[]',
+            nutrition_json TEXT NOT NULL DEFAULT '{}',
+            cuisine TEXT NOT NULL DEFAULT '',
+            difficulty TEXT NOT NULL DEFAULT 'einfach',
+            prep_minutes INTEGER NOT NULL DEFAULT 0,
+            cook_minutes INTEGER NOT NULL DEFAULT 0,
+            total_minutes INTEGER NOT NULL DEFAULT 0,
+            servings INTEGER NOT NULL DEFAULT 2,
+            estimated_cost_tier TEXT NOT NULL DEFAULT 'normal',
+            rating REAL NOT NULL DEFAULT 0.0,
+            rating_count INTEGER NOT NULL DEFAULT 0,
+            requires_multi_day_prep INTEGER NOT NULL DEFAULT 0,
+            prep_lead_days INTEGER NOT NULL DEFAULT 0,
+            notes TEXT NOT NULL DEFAULT '',
+            quality_score REAL NOT NULL DEFAULT 0.0,
+            is_canonical INTEGER NOT NULL DEFAULT 1,
+            imported_at TEXT NOT NULL DEFAULT (datetime('now', 'utc')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now', 'utc'))
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO recipes (content_hash, title, cluster_key, source_url, core_ingredients_json)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        ("abc123", "Omas Apfelkuchen mit Streuseln", "apfelkuchen-streuseln", "https://de.wikibooks.org/wiki/Kochbuch/Apfelkuchen", '["äpfel","mehl","butter","zucker"]'),
+    )
+    conn.commit()
+    conn.close()
+
+    # Migration ergänzt Spalte & klassifiziert Bestand ohne Datenverlust
+    recipe_catalog_repo.init_recipe_catalog_db(db_path)
+    recipe_catalog_repo.upsert_recipes_bulk(
+        [
+            {
+                "title": "Sauerteigbrot aus Dinkelmehl",
+                "ingredients": ["500 g Dinkelmehl", "100 g Sauerteig", "350 ml Wasser", "10 g Salz"],
+                "steps": ["Teig falten und über Nacht kalt gehen lassen.", "Im heißen Topf 45 Minuten backen."],
+            },
+            {
+                "title": "Herzhafter Zwiebelkuchen",
+                "ingredients": ["500 g Zwiebeln", "200 g Schmand", "200 g Mehl"],
+                "steps": ["Zwiebeln glasig anschwitzen und auf dem Teig bei 190 °C backen."],
+            },
+            {
+                "title": "Klassisches Tiramisu",
+                "ingredients": ["250 g Mascarpone", "200 g Löffelbiskuits", "100 ml Espresso"],
+                "steps": ["Mascarpone cremig rühren, schichten und kühl stellen."],
+            },
+            {
+                "title": "Overnight Oats mit Beeren",
+                "ingredients": ["60 g Haferflocken", "150 ml Hafermilch", "80 g Beeren"],
+                "steps": ["Alles verrühren und über Nacht kalt stellen."],
+            },
+        ],
+        source_name="test_multi",
+        db_path=db_path,
+    )
+
+    stats = recipe_catalog_repo.get_catalog_stats(db_path)
+    assert stats["totalRecipes"] == 5
+    assert stats["categories"]["baking"] == 1
+    assert stats["categories"]["bread"] == 1
+    assert stats["categories"]["cooking"] == 1  # Zwiebelkuchen stays cooking!
+    assert stats["categories"]["dessert"] == 1
+    assert stats["categories"]["breakfast"] == 1
+
+    baking_only = recipe_catalog_repo.search_catalog(category="baking", db_path=db_path)
+    assert [i["title"] for i in baking_only["items"]] == ["Omas Apfelkuchen mit Streuseln"]
+
+
+def test_openrecipes_enwikibooks_jsonld_and_sitemap(tmp_path: Path) -> None:
+    import gzip
+
+    from scripts import fetch_recipe_sources
+
+    # 1) openrecipes (.json.gz) überspringt Einträge ohne Schritte
+    gz_path = tmp_path / "recipeitems.json.gz"
+    lines = [
+        json.dumps({"name": "Ohne Schritte", "ingredients": "1 egg\n1 cup flour"}),
+        json.dumps(
+            {
+                "name": "Classic Chocolate Chip Cookies",
+                "ingredients": "200 g flour\n100 g butter\n1 tsp baking powder\n100 g chocolate chips",
+                "recipeInstructions": "Mix butter and dough.\nBake at 180 C for 12 minutes.",
+                "url": "https://www.einfachbacken.de/rezepte/chocolate-chip-cookies",
+            }
+        ),
+    ]
+    with gzip.open(gz_path, "wt", encoding="utf-8") as fh:
+        fh.write("\n".join(lines))
+    parsed_or = list(import_recipe_catalog.iter_openrecipes(gz_path))
+    assert len(parsed_or) == 1
+    assert parsed_or[0]["title"] == "Classic Chocolate Chip Cookies"
+
+    # 2) Wikibooks EN Cookbook parser
+    en_rec = import_recipe_catalog._parse_wikibooks_en_page(
+        "Cookbook:Apple Pie",
+        "== Ingredients ==\n* 6 apples\n* 2 cups flour\n== Procedure ==\nSlice apples and bake in crust for 45 minutes.\n[[Category:Baking]]",
+    )
+    assert en_rec is not None
+    assert en_rec["source_name"] == "wikibooks_en"
+    assert en_rec["language"] == "en"
+    assert "Baking" in en_rec["tags"]
+
+    # 3) Schema.org JSON-LD @graph + HowToSection + HTML entity unescape
+    sample_html = """
+    <html><head>
+    <script type="application/ld+json">
+    {"@context":"https://schema.org","@graph":[{"@type":"WebPage","name":"x"},{"@type":"Recipe","name":"Zitronenkuchen &amp; Guss","recipeCategory":"Backen","recipeIngredient":["250 g Mehl","1 Pck. Backpulver","200 g Zucker"],"recipeInstructions":[{"@type":"HowToSection","name":"Teig","itemListElement":[{"@type":"HowToStep","text":"Ofen auf 180 &deg;C vorheizen."},{"@type":"HowToStep","text":"Teig glatt rühren und 45 Minuten backen."}]}],"totalTime":"PT1H"}]}
+    </script></head></html>
+    """
+    extracted = import_recipe_catalog.extract_json_ld_recipes_from_html(
+        sample_html,
+        page_url="https://www.einfachbacken.de/rezepte/zitronenkuchen",
+        source_name="einfachbacken_de",
+    )
+    assert len(extracted) == 1
+    assert extracted[0]["title"] == "Zitronenkuchen & Guss"
+    assert extracted[0]["total_minutes"] == 60
+    assert len(extracted[0]["steps"]) == 2
+
+    # 4) Sitemap-Index & URL-Parsing
+    idx_xml = b'<?xml version="1.0"?><sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>https://example.org/recipes.xml</loc></sitemap></sitemapindex>'
+    subs, pages = fetch_recipe_sources.parse_sitemap_xml(idx_xml)
+    assert subs == ["https://example.org/recipes.xml"]
+    assert pages == []
+
+    url_xml = b'<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://www.einfachbacken.de/rezepte/apfelkuchen</loc></url></urlset>'
+    subs2, pages2 = fetch_recipe_sources.parse_sitemap_xml(url_xml)
+    assert subs2 == []
+    assert pages2 == ["https://www.einfachbacken.de/rezepte/apfelkuchen"]

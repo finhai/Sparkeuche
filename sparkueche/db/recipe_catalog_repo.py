@@ -79,6 +79,19 @@ _DIRECT_RECIPE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?:^|\.)gutekueche\.(?:de|at)/[a-z0-9-]+-rezept-\d+", re.IGNORECASE),
     re.compile(r"(?:^|\.)kuechengoetter\.de/rezepte/[a-z0-9-]+-\d+", re.IGNORECASE),
     re.compile(r"(?:^|\.)de\.wikibooks\.org/wiki/Kochbuch/", re.IGNORECASE),
+    re.compile(r"(?:^|\.)en\.wikibooks\.org/wiki/Cookbook:", re.IGNORECASE),
+    re.compile(r"(?:^|\.)einfachbacken\.de/rezepte/[a-z0-9äöüß-]+", re.IGNORECASE),
+    re.compile(r"(?:^|\.)einfachkochen\.de/rezepte/[a-z0-9äöüß-]+", re.IGNORECASE),
+    re.compile(r"(?:^|\.)backenmachtgluecklich\.de/rezepte/[a-z0-9äöüß-]+", re.IGNORECASE),
+    re.compile(r"(?:^|\.)sallys-blog\.de/rezepte/[a-z0-9äöüß-]+", re.IGNORECASE),
+    re.compile(r"(?:^|\.)(?:www\.)?(?:oetker|dr-oetker)\.de/rezepte/r/[a-z0-9äöüß-]+", re.IGNORECASE),
+    re.compile(r"(?:^|\.)eatbetter\.de/rezepte/[a-z0-9äöüß-]+", re.IGNORECASE),
+    re.compile(r"(?:^|\.)bettybossi\.ch/(?:de|fr)/rezept/[a-z0-9äöüß-]+", re.IGNORECASE),
+    re.compile(r"(?:^|\.)kochkarussell\.com/[a-z0-9äöüß-]+/?$", re.IGNORECASE),
+    re.compile(r"(?:^|\.)malteskitchen\.de/[a-z0-9äöüß-]+/?$", re.IGNORECASE),
+    re.compile(r"(?:^|\.)marcelpaa\.com/rezepte/[a-z0-9äöüß-]+", re.IGNORECASE),
+    re.compile(r"(?:^|\.)hefe-und-mehr\.de/\d{4}/\d{2}/[a-z0-9äöüß-]+", re.IGNORECASE),
+    re.compile(r"(?:^|\.)ploetzblog\.de/rezepte/[a-z0-9äöüß-]+", re.IGNORECASE),
 )
 
 
@@ -290,6 +303,68 @@ _MULTI_DAY_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Feste Hauptkategorien trennen Back-, Brot- und Dessert-Rezepte sauber vom Abendessen-Planer.
+VALID_RECIPE_CATEGORIES: frozenset[str] = frozenset(
+    {"cooking", "baking", "bread", "dessert", "breakfast", "drink"}
+)
+
+_CATEGORY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "bread",
+        re.compile(
+            r"\b(?:brot|brötchen|bauernbrot|vollkornbrot|weißbrot|graubrot|mischbrot|mischbrote|toastbrot|knäckebrot|"
+            r"baguette|ciabatta|focaccia|sauerteig\w*|vorteig|brezel\w*|laugengebäck|laugenecken|stuten|fladenbrot|"
+            r"pizzateig|hefeteig\s+grundrezept|sourdough|loaf|flatbread|naan|pita|brioche|buns?|bagels?|rolls?)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "baking",
+        re.compile(
+            r"\b(?:kuchen|torte\w*|käsekuchen|apfelkuchen|blechkuchen|rührkuchen|napfkuchen|gugelhupf|sandkuchen|"
+            r"muffin\w*|cupcake\w*|brownie\w*|blondie\w*|keks\w*|plätzchen|cookies?|tarte|tart|quiche\s+süß|pie\b|"
+            r"strudel|hefezopf|zopf|zimtschneck\w*|schnecken|croissant\w*|gebäck|biskuit|mürbeteig|rührteig|"
+            r"brandteig|blätterteig|streusel\w*|scones?|shortbread|biscuits?|cake|cakes|pastry|pastries|baking|baked\s+goods|"
+            r"backen|backmischung|lebkuchen|stollen|waffelteig|macaron\w*|meringue|baiser|donut\w*|berliner|krapfen)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "dessert",
+        re.compile(
+            r"\b(?:dessert\w*|nachtisch|pudding|mousse|tiramisu|eiscreme|speiseeis|sorbet|parfait|panna\s+cotta|"
+            r"creme\s+br[uû]l[eé]e|cr[eè]me|kompott|crumble|pralin\w*|konfekt|trüffel|süßspeise|grießbrei|milchreis|"
+            r"rote\s+grütze|kaiserschmarrn|apfelmus|fudge|trifle|custard|gelato|ice\s+cream|cheesecake)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "breakfast",
+        re.compile(
+            r"\b(?:frühstück\w*|porridge|müsli|granola|overnight\s+oats|pancake\w*|pfannkuchen|cr[eê]pe\w*|waffel\w*|"
+            r"waffles?|rührei|omelett\w*|french\s+toast|smoothie\s+bowl|chia[\s-]?pudding|breakfast|brunch|oatmeal)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "drink",
+        re.compile(
+            r"\b(?:smoothie|milkshake|milchshake|cocktail|mocktail|limonade|eistee|iced\s+tea|punsch|glühwein|"
+            r"bowle|lassi|saft|drink|beverage|getränk|schorle|espresso|cappuccino|latte|matcha|chai|kakao)\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+_BAKING_TITLE_EXCLUDES_RE = re.compile(
+    r"\b(?:zwiebelkuchen|flammkuchen|kartoffelkuchen|gemüsekuchen|herzhaft\w*|pikant\w*|fleischkäse|leberkäse|fischbrötchen|hamburgerbrötchen\s+mit\s+patty|brotzeit|brotsalat|brotsuppe|knoblauchbrot)\b",
+    re.IGNORECASE,
+)
+
+_BAKING_INGREDIENT_HINTS: frozenset[str] = frozenset(
+    {"backpulver", "hefe", "trockenhefe", "vanillezucker", "vanillinzucker", "baking powder", "baking soda", "yeast", "puderzucker"}
+)
+
 _CATALOG_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS recipes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -315,6 +390,7 @@ CREATE TABLE IF NOT EXISTS recipes (
     season_tags_json TEXT NOT NULL DEFAULT '[]',
     nutrition_json TEXT NOT NULL DEFAULT '{}',
     cuisine TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'cooking',
     difficulty TEXT NOT NULL DEFAULT 'einfach',
     prep_minutes INTEGER NOT NULL DEFAULT 0,
     cook_minutes INTEGER NOT NULL DEFAULT 0,
@@ -400,10 +476,45 @@ def get_catalog_connection(db_path: str | Path | None = None) -> Iterator[sqlite
         conn.close()
 
 
+def _migrate_recipe_catalog_schema(conn: sqlite3.Connection) -> None:
+    """Ergänzt neue Spalten auf bestehenden Datenbanken verlustfrei (z. B. `category`)."""
+    cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(recipes)").fetchall()}
+    if "category" not in cols:
+        conn.execute("ALTER TABLE recipes ADD COLUMN category TEXT NOT NULL DEFAULT 'cooking'")
+        rows = conn.execute(
+            "SELECT id, title, source_url, core_ingredients_json, meal_types_json, variant_tags_json FROM recipes"
+        ).fetchall()
+        updates: list[tuple[str, int]] = []
+        for r in rows:
+            try:
+                core_ings = json.loads(r["core_ingredients_json"] or "[]")
+            except json.JSONDecodeError:
+                core_ings = []
+            try:
+                meal_types = json.loads(r["meal_types_json"] or "[]")
+            except json.JSONDecodeError:
+                meal_types = []
+            try:
+                variant_tags = json.loads(r["variant_tags_json"] or "[]")
+            except json.JSONDecodeError:
+                variant_tags = []
+            cat = classify_recipe_category(
+                str(r["title"] or ""),
+                source_url=str(r["source_url"] or ""),
+                core_ingredients=core_ings,
+                tags=meal_types + variant_tags,
+            )
+            updates.append((cat, int(r["id"])))
+        if updates:
+            conn.executemany("UPDATE recipes SET category = ? WHERE id = ?", updates)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_recipes_category ON recipes(category)")
+
+
 def init_recipe_catalog_db(db_path: str | Path | None = None) -> Path:
     path = _resolve_db_path(db_path)
     with get_catalog_connection(path) as conn:
         conn.executescript(_CATALOG_SCHEMA_SQL)
+        _migrate_recipe_catalog_schema(conn)
     return path
 
 
@@ -491,6 +602,51 @@ def detect_techniques(steps: list[str]) -> list[str]:
     return sorted(tag for tag, pat in _TECHNIQUE_PATTERNS if pat.search(blob))
 
 
+def classify_recipe_category(
+    title: str,
+    *,
+    source_url: str = "",
+    core_ingredients: list[str] | None = None,
+    tags: list[str] | None = None,
+    explicit_category: str = "",
+) -> str:
+    """Klassifiziert ein Rezept in cooking/baking/bread/dessert/breakfast/drink."""
+    exp = str(explicit_category or "").strip().lower()
+    if exp in VALID_RECIPE_CATEGORIES:
+        return exp
+
+    title_str = str(title or "").strip()
+    tag_blob = " ".join(str(t or "") for t in (tags or []))
+    url_low = str(source_url or "").lower()
+
+    # Herzhafte Ausnahmen wie Zwiebelkuchen/Flammkuchen bleiben Kochen (außer es ist explizit Brot-Backen).
+    if _BAKING_TITLE_EXCLUDES_RE.search(title_str):
+        return "cooking"
+
+    title_and_tags = f"{title_str} {tag_blob}"
+    for cat, pat in _CATEGORY_PATTERNS:
+        if pat.search(title_str):
+            return cat
+
+    if any(host in url_low for host in ("marcelpaa.com", "hefe-und-mehr.de", "ploetzblog.de")):
+        return "bread"
+    if any(host in url_low for host in ("einfachbacken.de", "backenmachtgluecklich.de")):
+        return "baking"
+
+    for cat, pat in _CATEGORY_PATTERNS:
+        if pat.search(title_and_tags):
+            return cat
+
+    ing_set = {str(i).lower() for i in (core_ingredients or [])}
+    if ing_set & _BAKING_INGREDIENT_HINTS and any(
+        w in ing_set for w in ("mehl", "weizenmehl", "dinkelmehl", "roggenmehl", "flour", "all purpose flour")
+    ):
+        if any(w in title_str.lower() for w in ("brot", "brötchen", "bread", "bun", "teig", "dough", "pizza")):
+            return "bread"
+        return "baking"
+    return "cooking"
+
+
 def clean_steps(raw_steps: Any) -> list[str]:
     items: list[str] = []
     if isinstance(raw_steps, list):
@@ -522,13 +678,15 @@ def build_short_instructions(steps: list[str], *, max_chars: int = 240) -> str:
     return joined[: max_chars - 1].rsplit(" ", 1)[0].rstrip(",;:") + "…"
 
 
-def build_cluster_key(title: str, variant_tags: list[str]) -> str:
+def build_cluster_key(title: str, variant_tags: list[str], category: str = "cooking") -> str:
     norm_title = normalize_dish_title(title)
     key_tokens = norm_title.split()[:4]
     base = "-".join(sorted(key_tokens)) if key_tokens else "unbenannt"
-    # Nur ernährungs-/formprägende Varianten trennen Cluster (z. B. vegan vs klassisch, Suppe vs Pfanne)
+    # Nur ernährungs-/formprägende Varianten trennen Cluster (z. B. vegan vs klassisch, Suppe vs Pfanne, Backen vs Kochen)
     sig_variants = [v for v in variant_tags if v in ("vegan", "vegetarisch", "low-carb", "glutenfrei", "suppe", "salat", "ofen")]
-    return f"{base}::{'+'.join(sorted(sig_variants))}" if sig_variants else base
+    if category and category != "cooking":
+        sig_variants.append(category)
+    return f"{base}::{'+'.join(sorted(set(sig_variants)))}" if sig_variants else base
 
 
 def compute_content_hash(title: str, core_ingredients: list[str], source_url: str, steps: list[str]) -> str:
@@ -651,7 +809,16 @@ def normalize_recipe_record(raw: dict[str, Any], *, default_source: str = "manua
         summary = build_short_instructions(steps, max_chars=180)
     short_instructions = build_short_instructions(steps)
 
-    cluster_key = build_cluster_key(title, variant_tags)
+    meal_types = [str(x).strip().lower() for x in (raw.get("meal_types") or raw.get("mealTypes") or []) if str(x).strip()]
+    category = classify_recipe_category(
+        title,
+        source_url=source_url,
+        core_ingredients=core_ings,
+        tags=extra_tags + meal_types + diet_tags,
+        explicit_category=str(raw.get("category") or ""),
+    )
+
+    cluster_key = build_cluster_key(title, variant_tags, category)
     content_hash = compute_content_hash(title, core_ings, source_url, steps)
     quality = score_recipe_quality(
         structured_ingredients=structured_ings,
@@ -684,13 +851,14 @@ def normalize_recipe_record(raw: dict[str, Any], *, default_source: str = "manua
         "steps": steps,
         "variant_tags": variant_tags,
         "technique_tags": technique_tags,
-        "meal_types": [str(x).strip().lower() for x in (raw.get("meal_types") or raw.get("mealTypes") or []) if str(x).strip()],
+        "meal_types": meal_types,
         "diet_tags": diet_tags,
         "allergens": [str(x).strip().lower() for x in (raw.get("allergens") or []) if str(x).strip()],
         "equipment": [str(x).strip() for x in (raw.get("equipment") or raw.get("requiredEquipment") or []) if str(x).strip()],
         "season_tags": [str(x).strip().lower() for x in (raw.get("season_tags") or []) if str(x).strip()],
         "nutrition": raw.get("nutrition") if isinstance(raw.get("nutrition"), dict) else {},
         "cuisine": str(raw.get("cuisine") or "").strip()[:80],
+        "category": category,
         "difficulty": str(raw.get("difficulty") or "einfach").strip()[:32],
         "prep_minutes": prep_min,
         "cook_minutes": cook_min,
@@ -765,7 +933,7 @@ def upsert_recipes_bulk(
                         steps_json = ?, variant_tags_json = ?, technique_tags_json = ?,
                         meal_types_json = ?, diet_tags_json = ?, allergens_json = ?,
                         equipment_json = ?, season_tags_json = ?, nutrition_json = ?,
-                        cuisine = ?, difficulty = ?, prep_minutes = ?, cook_minutes = ?,
+                        cuisine = ?, category = ?, difficulty = ?, prep_minutes = ?, cook_minutes = ?,
                         total_minutes = ?, servings = ?, estimated_cost_tier = ?,
                         rating = ?, rating_count = ?, requires_multi_day_prep = ?,
                         prep_lead_days = ?, notes = ?, quality_score = ?, updated_at = ?
@@ -785,7 +953,7 @@ def upsert_recipes_bulk(
                         json.dumps(rec["equipment"], ensure_ascii=False),
                         json.dumps(rec["season_tags"], ensure_ascii=False),
                         json.dumps(rec["nutrition"], ensure_ascii=False),
-                        rec["cuisine"], rec["difficulty"], rec["prep_minutes"], rec["cook_minutes"],
+                        rec["cuisine"], rec["category"], rec["difficulty"], rec["prep_minutes"], rec["cook_minutes"],
                         rec["total_minutes"], rec["servings"], rec["estimated_cost_tier"],
                         rec["rating"], rec["rating_count"], rec["requires_multi_day_prep"],
                         rec["prep_lead_days"], rec["notes"], rec["quality_score"], now, recipe_id,
@@ -800,11 +968,11 @@ def upsert_recipes_bulk(
                         cluster_key, title, normalized_title, summary, short_instructions,
                         ingredients_json, core_ingredients_json, steps_json, variant_tags_json,
                         technique_tags_json, meal_types_json, diet_tags_json, allergens_json,
-                        equipment_json, season_tags_json, nutrition_json, cuisine, difficulty,
+                        equipment_json, season_tags_json, nutrition_json, cuisine, category, difficulty,
                         prep_minutes, cook_minutes, total_minutes, servings, estimated_cost_tier,
                         rating, rating_count, requires_multi_day_prep, prep_lead_days, notes,
                         quality_score, imported_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         rec["source_name"], rec["source_url"], rec["source_domain"], rec["language"],
@@ -821,7 +989,7 @@ def upsert_recipes_bulk(
                         json.dumps(rec["equipment"], ensure_ascii=False),
                         json.dumps(rec["season_tags"], ensure_ascii=False),
                         json.dumps(rec["nutrition"], ensure_ascii=False),
-                        rec["cuisine"], rec["difficulty"], rec["prep_minutes"], rec["cook_minutes"],
+                        rec["cuisine"], rec["category"], rec["difficulty"], rec["prep_minutes"], rec["cook_minutes"],
                         rec["total_minutes"], rec["servings"], rec["estimated_cost_tier"],
                         rec["rating"], rec["rating_count"], rec["requires_multi_day_prep"],
                         rec["prep_lead_days"], rec["notes"], rec["quality_score"], now, now,
@@ -966,6 +1134,7 @@ def _deserialize_recipe(row: sqlite3.Row, *, include_steps: bool = True, variant
         "seasonTags": _load("season_tags_json", []),
         "nutrition": _load("nutrition_json", {}),
         "cuisine": str(row["cuisine"]),
+        "category": str(row["category"]) if "category" in row.keys() and row["category"] else "cooking",
         "difficulty": str(row["difficulty"]),
         "prepMinutes": int(row["prep_minutes"]),
         "cookMinutes": int(row["cook_minutes"]),
@@ -999,6 +1168,7 @@ def search_catalog(
     pantry_items: list[str] | None = None,
     max_minutes: int | None = None,
     diet: str = "",
+    category: str = "",
     only_canonical: bool = True,
     limit: int = 20,
     offset: int = 0,
@@ -1026,6 +1196,10 @@ def search_catalog(
         where.append("(LOWER(r.diet_tags_json) LIKE ? OR LOWER(r.variant_tags_json) LIKE ?)")
         dpat = f"%{diet.strip().lower()}%"
         params.extend([dpat, dpat])
+    cat_clean = category.strip().lower()
+    if cat_clean and cat_clean in VALID_RECIPE_CATEGORIES:
+        where.append("r.category = ?")
+        params.append(cat_clean)
 
     with get_catalog_connection(path) as conn:
         if fts_expr:
@@ -1120,6 +1294,17 @@ def get_recipe_with_variants(recipe_id: int, *, db_path: str | Path | None = Non
     return {"recipe": canonical, "variants": variants, "clusterKey": ckey}
 
 
+def get_existing_source_urls(db_path: str | Path | None = None) -> set[str]:
+    """Liefert alle bereits importierten Rezept-URLs (kleingeschrieben) für schnelles Resuming."""
+    path = _resolve_db_path(db_path)
+    if not path.is_file():
+        return set()
+    init_recipe_catalog_db(path)
+    with get_catalog_connection(path) as conn:
+        rows = conn.execute("SELECT source_url FROM recipes WHERE source_url != ''").fetchall()
+    return {str(r["source_url"]).strip().lower().rstrip("/") for r in rows if r["source_url"]}
+
+
 def get_catalog_stats(db_path: str | Path | None = None) -> dict[str, Any]:
     path = _resolve_db_path(db_path)
     if not path.is_file():
@@ -1131,6 +1316,8 @@ def get_catalog_stats(db_path: str | Path | None = None) -> dict[str, Any]:
             "canonicalCount": 0,
             "variantCount": 0,
             "sources": {},
+            "categories": {},
+            "languages": {},
             "recentImports": [],
         }
     init_recipe_catalog_db(path)
@@ -1141,6 +1328,18 @@ def get_catalog_stats(db_path: str | Path | None = None) -> dict[str, Any]:
             str(r["source_name"]): int(r["cnt"])
             for r in conn.execute(
                 "SELECT source_name, COUNT(*) AS cnt FROM recipes GROUP BY source_name ORDER BY cnt DESC"
+            ).fetchall()
+        }
+        categories = {
+            str(r["category"]): int(r["cnt"])
+            for r in conn.execute(
+                "SELECT category, COUNT(*) AS cnt FROM recipes GROUP BY category ORDER BY cnt DESC"
+            ).fetchall()
+        }
+        languages = {
+            str(r["language"]): int(r["cnt"])
+            for r in conn.execute(
+                "SELECT language, COUNT(*) AS cnt FROM recipes GROUP BY language ORDER BY cnt DESC"
             ).fetchall()
         }
         recent_imports = [
@@ -1157,5 +1356,7 @@ def get_catalog_stats(db_path: str | Path | None = None) -> dict[str, Any]:
         "canonicalCount": canonical,
         "variantCount": max(0, total - canonical),
         "sources": sources,
+        "categories": categories,
+        "languages": languages,
         "recentImports": recent_imports,
     }
