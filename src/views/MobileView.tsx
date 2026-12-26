@@ -1141,8 +1141,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   const [cameraHint, setCameraHint] = useState('');
   const [flashActive, setFlashActive] = useState(false);
   const [liveDetection, setLiveDetection] = useState<DocumentDetectionResult | null>(null);
-  const [stableReceiptGuide, setStableReceiptGuide] = useState<'ok' | 'landscape' | 'long'>('ok');
-  const guideStreakRef = useRef<{ candidate: 'ok' | 'landscape' | 'long'; count: number }>({
+  const [stableReceiptGuide, setStableReceiptGuide] = useState<'ok' | 'long'>('ok');
+  const guideStreakRef = useRef<{ candidate: 'ok' | 'long'; count: number }>({
     candidate: 'ok',
     count: 0,
   });
@@ -2051,13 +2051,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
       setLiveDetection(res);
 
       // Hysteresis: require 3 consecutive agreeing checks (~2s) before switching the receipt guide state
-      let candidate: 'ok' | 'landscape' | 'long' = 'ok';
+      let candidate: 'ok' | 'long' = 'ok';
       if (scanMode === 'receipt' && res.found && res.box) {
-        const isLandscapeBox =
-          /quer/i.test(res.hint || '') || res.box.w > res.box.h * 1.15;
-        if (isLandscapeBox) {
-          candidate = 'landscape';
-        } else if (res.clippedEdges.top && res.clippedEdges.bottom) {
+        if (res.clippedEdges.top && res.clippedEdges.bottom) {
           candidate = 'long';
         } else if (res.box.h / Math.max(1, res.box.w) >= 1.95) {
           candidate = 'long';
@@ -3378,18 +3374,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   <button
                     type="button"
                     onClick={stopCamera}
-                    className="min-h-[40px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/18 hover:border-[#C94B82]/60 text-xs font-medium text-[#F5EFF3]"
+                    className="min-h-[40px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/18 hover:border-[#C94B82]/60 text-xs font-medium text-[#F5EFF3] cursor-pointer"
                   >
                     Kamera aus
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setRotation((prev) => rotateClockwise(prev))}
-                    className="min-h-[40px] px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/18 hover:border-[#C94B82]/60 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1"
-                    title="Kamera-Ausrichtung um 90° drehen"
-                  >
-                    <RotateCw className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                    <span>{rotation === 0 ? '90°' : `${rotation}°`}</span>
                   </button>
                 </div>
               ) : (
@@ -3408,11 +3395,6 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       <Receipt className="w-3.5 h-3.5 shrink-0" />
                       Kontrast
                     </button>
-                  )}
-                  {rotation !== 0 && (
-                    <span className="px-1.5 py-1 rounded-md bg-[#1D1620] border border-[#F5EFF3]/12 text-[11px] font-medium text-[#F5EFF3] tabular-nums">
-                      {rotation}°
-                    </span>
                   )}
                 </div>
               )}
@@ -3479,9 +3461,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   muted
                   playsInline
                   autoPlay
-                  className={`w-full h-full object-contain bg-black transition-transform duration-150 ${
+                  className={`w-full h-full object-contain bg-black ${
                     cameraState === 'active' ? 'opacity-100' : 'opacity-0'
-                  } ${getRotatedVideoClass(rotation)}`}
+                  }`}
                 />
               ) : null}
 
@@ -3560,33 +3542,22 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
 
                   {scanMode === 'receipt' ? (() => {
                     const showOverlapGuide = multiSectionMode && queue.length > 0;
-                    const isLandscape = stableReceiptGuide === 'landscape';
                     const needsMultiTip = stableReceiptGuide === 'long' && !multiSectionMode;
-                    const statusTone =
-                      showOverlapGuide || needsMultiTip || isLandscape ? 'warn' : 'ok';
+                    const statusTone = showOverlapGuide || needsMultiTip ? 'warn' : 'ok';
                     const shortLabel = showOverlapGuide
                       ? `Teil ${queue.length + 1}: ~20 % überlappen`
-                      : isLandscape
-                        ? 'Bon liegt quer — 90° drehen'
-                        : needsMultiTip
-                          ? 'Langer Bon — in Teilen aufnehmen'
-                          : 'Bereit zum Fotografieren';
+                      : needsMultiTip
+                        ? 'Langer Bon — in Teilen aufnehmen'
+                        : 'Bereit zum Fotografieren';
                     return (
                       <>
-                        {showOverlapGuide &&
-                          (isLandscape ? (
-                            <div className="pointer-events-none absolute inset-y-3 left-3 w-[20%] rounded-l-md border-r-2 border-dashed border-[#E4B45C]/80 bg-[#E4B45C]/12 flex items-center justify-center p-1">
-                              <span className="rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-medium text-[#F4D89B] text-center leading-tight">
-                                Überlappen
-                              </span>
-                            </div>
-                          ) : (
-                            <div className="pointer-events-none absolute inset-x-3 top-3 h-[20%] rounded-t-md border-b-2 border-dashed border-[#E4B45C]/80 bg-[#E4B45C]/12 flex items-end justify-center pb-1">
-                              <span className="rounded bg-black/75 px-2 py-0.5 text-[10px] font-medium text-[#F4D89B]">
-                                Ende von Teil {queue.length} hier überlappen
-                              </span>
-                            </div>
-                          ))}
+                        {showOverlapGuide && (
+                          <div className="pointer-events-none absolute inset-x-3 top-3 h-[20%] rounded-t-md border-b-2 border-dashed border-[#E4B45C]/80 bg-[#E4B45C]/12 flex items-end justify-center pb-1">
+                            <span className="rounded bg-black/75 px-2 py-0.5 text-[10px] font-medium text-[#F4D89B]">
+                              Ende von Teil {queue.length} hier überlappen
+                            </span>
+                          </div>
+                        )}
                         <div className="absolute inset-x-3 bottom-2.5 flex items-center justify-between gap-2">
                           <div
                             className={`min-w-0 flex-1 rounded-lg bg-black/82 border px-2.5 py-1.5 text-[11px] font-medium flex items-center gap-1.5 ${
@@ -3604,24 +3575,13 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               {shortLabel}
                             </span>
                           </div>
-                          {isLandscape ? (
-                            <button
-                              type="button"
-                              onClick={() => setRotation((prev) => rotateClockwise(prev))}
-                              className="min-h-[34px] px-2.5 rounded-lg bg-[#E4B45C]/25 border border-[#E4B45C]/70 text-[11px] font-semibold text-[#FAF0D7] shrink-0 inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <RotateCw className="w-3 h-3" />
-                              90°
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => nativeInputRef.current?.click()}
-                              className="min-h-[34px] px-2.5 rounded-lg bg-black/82 border border-[#F5EFF3]/25 hover:border-[#C94B82]/70 text-[11px] font-semibold text-[#F5EFF3] shrink-0 cursor-pointer"
-                            >
-                              HD-Kamera
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => nativeInputRef.current?.click()}
+                            className="min-h-[34px] px-2.5 rounded-lg bg-black/82 border border-[#F5EFF3]/25 hover:border-[#C94B82]/70 text-[11px] font-semibold text-[#F5EFF3] shrink-0 cursor-pointer"
+                          >
+                            HD-Kamera
+                          </button>
                         </div>
                       </>
                     );
@@ -3997,16 +3957,11 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
 
                 <button
                   type="button"
-                  onClick={() => void handleRotateAction()}
-                  aria-label="Bildausrichtung um 90 Grad drehen"
-                  className="relative w-12 h-12 rounded-full bg-[#1D1620] border border-[#F5EFF3]/15 hover:border-[#C94B82]/55 inline-flex items-center justify-center text-[#F5EFF3] active:scale-95 transition-transform"
+                  onClick={() => nativeInputRef.current?.click()}
+                  aria-label="Systemkamera öffnen"
+                  className="w-12 h-12 rounded-full bg-[#1D1620] border border-[#F5EFF3]/15 hover:border-[#C94B82]/55 inline-flex items-center justify-center text-[#F5EFF3] active:scale-95 transition-transform cursor-pointer"
                 >
-                  <RotateCw className="w-5 h-5 text-[#CFC1CB]" />
-                  {(selectedShot ? selectedShot.rotation : rotation) !== 0 && (
-                    <span className="absolute -bottom-5 text-[10px] text-[#DE6B9C] font-medium tabular-nums">
-                      {selectedShot ? selectedShot.rotation : rotation}°
-                    </span>
-                  )}
+                  <Camera className="w-5 h-5 text-[#CFC1CB]" />
                 </button>
               </div>
             ) : (
@@ -4015,22 +3970,11 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   type="button"
                   disabled={uploading}
                   onClick={() => galleryInputRef.current?.click()}
-                  className="min-h-[44px] px-4 rounded-xl bg-[#1D1620] border border-[#F5EFF3]/15 hover:border-[#C94B82]/55 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-2 disabled:opacity-50"
+                  className="min-h-[44px] px-4 rounded-xl bg-[#1D1620] border border-[#F5EFF3]/15 hover:border-[#C94B82]/55 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-2 disabled:opacity-50 cursor-pointer"
                 >
                   <ImagePlus className="w-4 h-4 text-[#DE6B9C]" />
                   Weitere Dateien wählen
                 </button>
-                {selectedShot && (
-                  <button
-                    type="button"
-                    onClick={() => void handleRotateAction()}
-                    aria-label="Bildausrichtung um 90 Grad drehen"
-                    className="min-h-[44px] px-3 rounded-xl bg-[#1D1620] border border-[#F5EFF3]/15 hover:border-[#C94B82]/55 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5"
-                  >
-                    <RotateCw className="w-4 h-4 text-[#CFC1CB]" />
-                    <span className="tabular-nums">{selectedShot.rotation}°</span>
-                  </button>
-                )}
               </div>
             )}
 
