@@ -115,21 +115,27 @@ Sign in as **`testkonto`** (or your test household account) and verify every box
 
 ## Area 2 (`Einkauf & Wochenplan`) — Manual Test & Confirmation Checklist
 
-**Status:** `WAITING_FOR_USER_SERVER_VERIFICATION` — Implemented and verified locally (60/60 planner & aisle tests, 5/5 units, 4/4 offer grouping, 5/5 optimizer, clean `tsc --noEmit` + Vite build, Desktop 1440×900 & iPhone 15 390×844 browser checks).
+**Status:** `WAITING_FOR_USER_SERVER_VERIFICATION` — Implemented with **Two-Tier Schedule Editor** (template + date exceptions), **4 eating rhythms** (incl. `Brunch / 16:8` & `1 Hauptmahlzeit (OMAD)`), `Ohne Job / Flexibel` without forced frugal bias, automated scenario suite ([`src/lib/area2Scenarios.test.ts`](./src/lib/area2Scenarios.test.ts)), and full manual QA & iteration matrix ([`docs/AREA2_TEST_FRAMEWORK.md`](./docs/AREA2_TEST_FRAMEWORK.md)).
 
-### A. Diversity-First Recipe Planner (Desktop + Mobile)
+### A. Two-Tier Schedule Editor & Real-World Lifestyles (Desktop + Mobile)
+- [ ] **Zero duplicate 7-row lists (`Plan anpassen` Step 2):** Base template (`Essens-Rhythmus`, `Lebenssituation`, compact `Mo–So` chips) + collapsed optional weekday/all-dates drawers + Tier 2 `Ausnahmen für bestimmte Tage`.
+- [ ] **`Ohne Job / Flexibel` + `Kein Frühstück (2 Mahlzeiten)`:** Generates 2 varied meals/day without forcing frugal pantry-reuse mode when budget is sufficient.
+- [ ] **`Frühstück mittags (Brunch / 16:8)` & `1 Hauptmahlzeit (OMAD)`:** Brunch sets midday to `12:00` with breakfast-friendly dishes; OMAD schedules exactly 1 meal/day (`Hauptmahlzeit`) and restores labels cleanly when switched back.
+- [ ] **Date exceptions (`+ Ausnahme`):** `Auswärts essen` clears meals on that date; `Besuch (+2 Portionen)` scales servings on that date only.
+
+### B. Diversity-First Recipe Planner (Desktop + Mobile)
 - [ ] **Generous budget → diverse week:** Create a 7-day plan with normal/generous budget → header shows **`Abwechslung zuerst`** and meals span varied cuisines/bases across the week instead of repeating pantry dishes.
 - [ ] **Tight budget → automatic pantry reuse:** Lower the budget sharply (e.g., 12 € for 7 days) and replan → switches automatically to **`Vorrat zuerst (Budget)`** and reuses stocked items to stay closer to budget.
 
-### B. Cross-Market Grouped Offers (Desktop + Mobile)
+### C. Cross-Market Grouped Offers (Desktop + Mobile)
 - [ ] **Grouped by default:** Open **`Angebote`** → shows **`Nach Produkt (N) | Alle einzeln (M)`** toggle (`Nach Produkt` active by default).
 - [ ] **Cheapest-first & accordion:** Same product offered in multiple stores appears once with the cheapest store(s) (including ties like `Aldi Süd & Lidl`), and expanding **`+N weitere Märkte`** lists competing stores sorted by price delta with per-market **`+ Liste`**.
 
-### C. Cooking Units Toggle (Metric ↔ Imperial, Desktop + Mobile)
+### D. Cooking Units Toggle (Metric ↔ Imperial, Desktop + Mobile)
 - [ ] **Toggle in cook mode:** Open **`Kochen` → `Aktiver Koch-Modus`** (and Mobile **`Kochen`**) → **`g / ml / °C | oz / cup / °F`** toggle converts both ingredient amounts and embedded recipe step units (e.g., `1 EL` → `1 tbsp`, `°C` → `°F`).
 - [ ] **Preference persists:** Switching to imperial and reloading keeps `oz / cup / °F` selected via saved preferences.
 
-### D. German Aisle Walking Order & Mobile Shopping UX
+### E. German Aisle Walking Order & Mobile Shopping UX
 - [ ] **`Abteilung` walking order:** In **`Einkaufsliste`**, switch to **`Abteilung`** → produce (`Bio Äpfel`), dairy/chilled (`Vollmilch`), meat/fish (`Hähnchenbrustfilet`), and pantry (`Spaghetti`) sort accurately into German supermarket walking aisles.
 - [ ] **Per-store custom reorder (Desktop):** Use the compact up/down arrows on aisle headers to reorder aisles; order persists across reloads.
 - [ ] **Mobile thumb-zone & swipe actions:** On the smartphone PWA, verify **`Abteilung ✓`**, the bottom thumb-zone store/trip filter bar (appears whenever 2+ stores or trips are active), swipe-right checkoff, and swipe-left delete.

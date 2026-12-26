@@ -124,7 +124,11 @@ export const DEFAULT_MEAL_SLOTS: MealSlotConfig[] = [
   },
 ];
 
-export type EatingRhythmPreset = 'classic_3' | 'late_breakfast' | 'two_meals_flex';
+export type EatingRhythmPreset =
+  | 'classic_3'
+  | 'late_breakfast'
+  | 'two_meals_flex'
+  | 'one_meal_day';
 
 export const EATING_RHYTHM_META: Array<{
   id: EatingRhythmPreset;
@@ -133,18 +137,23 @@ export const EATING_RHYTHM_META: Array<{
 }> = [
   {
     id: 'classic_3',
-    label: 'Klassisch (Frühstück · Mittag · Abend)',
-    hint: '3 geregelte Mahlzeiten ab morgens.',
+    label: '3 Mahlzeiten',
+    hint: 'Frühstück, Mittagessen und Abendessen ab morgens.',
   },
   {
     id: 'late_breakfast',
-    label: 'Frühstück erst mittags (Brunch / 16:8)',
-    hint: 'Morgens nur Kaffee/frei; um 12:00 Uhr sind sowohl Frühstücks- als auch schnelle Mittagsgerichte möglich.',
+    label: 'Frühstück mittags (Brunch / 16:8)',
+    hint: 'Morgens nur Kaffee/frei; um 12:00 Uhr gibt es Frühstücks- oder Brunch-Gerichte, abends regulär.',
   },
   {
     id: 'two_meals_flex',
-    label: '2 Hauptmahlzeiten (Mittag + Abend flexibel)',
-    hint: 'Kein separates Früh-Frühstück; mittags auf Wunsch auch Frühstücksgerichte oder Warmes.',
+    label: 'Kein Frühstück (2 Mahlzeiten)',
+    hint: 'Kein separates Frühstück. Mittags flexibel (warm oder Frühstücksgericht) + Abendessen.',
+  },
+  {
+    id: 'one_meal_day',
+    label: '1 Hauptmahlzeit (OMAD)',
+    hint: 'Ideal bei Intervallfasten (20:4), wenig Hunger oder minimalem Aufwand: nur 1 ausgewogene Mahlzeit am Tag.',
   },
 ];
 
@@ -167,7 +176,7 @@ export function buildMealSlotsForRhythm(
         return {
           ...slot,
           enabled: true,
-          label: slot.label === 'Mittag / Brunch' ? 'Mittagessen' : slot.label,
+          label: slot.label === 'Mittag / Brunch' || slot.label === 'Brunch / spätes Frühstück' ? 'Mittagessen' : slot.label,
           allowedMealTypes: cleaned && cleaned.length > 0 ? cleaned : undefined,
         };
       }
@@ -196,6 +205,26 @@ export function buildMealSlotsForRhythm(
     });
   }
 
+  if (rhythm === 'one_meal_day') {
+    return base.map((slot) => {
+      if (slot.id === 'breakfast' || slot.slotType === 'breakfast') {
+        return { ...slot, enabled: false };
+      }
+      if (slot.id === 'lunch' || slot.slotType === 'lunch') {
+        return { ...slot, enabled: false };
+      }
+      if (slot.id === 'dinner' || slot.slotType === 'dinner') {
+        return {
+          ...slot,
+          enabled: true,
+          label: slot.label === 'Abendessen' ? 'Hauptmahlzeit' : slot.label,
+          allowedMealTypes: ['dinner', 'lunch', 'breakfast'],
+        };
+      }
+      return { ...slot, enabled: false };
+    });
+  }
+
   // two_meals_flex
   return base.map((slot) => {
     if (slot.id === 'breakfast' || slot.slotType === 'breakfast') {
@@ -205,8 +234,15 @@ export function buildMealSlotsForRhythm(
       return {
         ...slot,
         enabled: true,
-        label: slot.label === 'Mittag / Brunch' ? 'Mittagessen' : slot.label,
+        label: slot.label === 'Mittag / Brunch' || slot.label === 'Brunch / spätes Frühstück' ? 'Mittagessen' : slot.label,
         allowedMealTypes: ['lunch', 'breakfast'],
+      };
+    }
+    if (slot.id === 'dinner' || slot.slotType === 'dinner') {
+      return {
+        ...slot,
+        enabled: true,
+        label: slot.label === 'Hauptmahlzeit' ? 'Abendessen' : slot.label,
       };
     }
     return { ...slot, enabled: true };
@@ -220,22 +256,22 @@ export const SHIFT_PRESET_META: Array<{
 }> = [
   {
     preset: 'standard',
-    label: 'Vollzeit (Mo–Fr Arbeit)',
+    label: 'Vollzeit (Mo–Fr)',
     hint: 'Mo–Fr Arbeitstag (mittags schnell), Sa–So frei (mehr Zeit zum Kochen).',
   },
   {
     preset: 'flexible_focus',
-    label: 'Viel Zeit / Jobsuche & Fokus',
-    hint: 'Ideal bei Jobsuche, Projektarbeit oder Software-Entwicklung: entspannt frisch kochen, maximal sparsam & nährstoffreich.',
+    label: 'Ohne Job / Flexibel',
+    hint: 'Ideal bei Jobsuche, Projektarbeit oder Auszeit: flexible Essenszeiten, entspannt frisch kochen & Abwechslung (Sparsam-Modus nur bei knappem Budget).',
   },
   {
     preset: 'homeoffice_hybrid',
     label: 'Homeoffice / Studium',
-    hint: 'Flexibel von zu Hause: mittags frische Küche möglich, abends ausgewogen.',
+    hint: 'Flexibel von zu Hause oder in der Klausurphase: mittags frische Küche möglich, abends ausgewogen.',
   },
   {
     preset: 'part_time',
-    label: 'Teilzeit (Mo–Mi Arbeit)',
+    label: 'Teilzeit (Mo–Mi)',
     hint: 'Halbe Woche getaktet (Mo–Mi schnell), Do–So viel Zeit zum Kochen & Vorkochen.',
   },
   {
