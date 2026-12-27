@@ -26,9 +26,15 @@ import {
 import { api } from '../lib/api';
 import {
   CATALOG_BROWSE_CATEGORIES,
+  categoryToBackendParam,
+  extractRecipeQualityScore,
   mapBackendCatalogRowToRecipeCard,
   matchesCatalogCategory,
+  matchesCatalogDiet,
+  matchesCatalogIngredient,
   type CatalogBrowseCategory,
+  type CatalogDietFilter,
+  type CatalogSortKey,
 } from '../lib/recipeCatalogAdapter';
 import { CustomRecipeModal } from '../components/CustomRecipeModal';
 import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
@@ -92,8 +98,19 @@ export interface CookingFocusRequest {
   nonce: number;
 }
 
-type RecipeSortKey = 'score' | 'missing' | 'prep_time' | 'cost' | 'servings' | 'title' | 'spice';
+type RecipeSortKey =
+  | 'score'
+  | 'title'
+  | 'prep_time'
+  | 'ingredients'
+  | 'quality'
+  | 'missing'
+  | 'cost'
+  | 'servings'
+  | 'spice';
 type HistorySortKey = 'cookedAt' | 'title' | 'prep_time' | 'deducted';
+
+const CATALOG_PAGE_SIZE = 24;
 
 const SPICE_RANK: Record<SpiceLevel, number> = {
   mild: 1,
@@ -103,24 +120,34 @@ const SPICE_RANK: Record<SpiceLevel, number> = {
 };
 
 const RECIPE_SORT_OPTIONS: Array<SortOption<RecipeSortKey>> = [
-  { value: 'score', label: 'Passt zum Vorrat' },
+  { value: 'score', label: 'Relevanz / Vorrat' },
+  { value: 'title', label: 'Name (A–Z)' },
+  { value: 'prep_time', label: 'Zubereitungszeit' },
+  { value: 'ingredients', label: 'Zutaten-Anzahl' },
+  { value: 'quality', label: 'Qualität / Bewertung' },
   { value: 'missing', label: 'Fehlende Zutaten' },
-  { value: 'prep_time', label: 'Kochzeit' },
   { value: 'cost', label: 'Zusatzkosten' },
   { value: 'servings', label: 'Portionen' },
-  { value: 'title', label: 'Titel' },
   { value: 'spice', label: 'Schärfegrad' },
 ];
 
 const DEFAULT_RECIPE_DIR: Record<RecipeSortKey, SortDirection> = {
   score: 'desc',
-  missing: 'asc',
+  title: 'asc',
   prep_time: 'asc',
+  ingredients: 'asc',
+  quality: 'desc',
+  missing: 'asc',
   cost: 'asc',
   servings: 'desc',
-  title: 'asc',
   spice: 'asc',
 };
+
+function toBackendSortKey(sort: RecipeSortKey): CatalogSortKey {
+  if (sort === 'title' || sort === 'ingredients' || sort === 'quality') return sort;
+  if (sort === 'prep_time') return 'time';
+  return 'relevance';
+}
 
 const HISTORY_SORT_OPTIONS: Array<SortOption<HistorySortKey>> = [
   { value: 'cookedAt', label: 'Datum' },
@@ -298,9 +325,18 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
     const [prioritizeOpened, setPrioritizeOpened] = useState(true);
     const [browseMode, setBrowseMode] = useState<'all' | 'pantry'>('all');
     const [browseCategory, setBrowseCategory] = useState<CatalogBrowseCategory>('');
-    const [quickVegOnly, setQuickVegOnly] = useState(false);
+    const [dietFilter, setDietFilter] = useState<CatalogDietFilter>('all');
     const [quickFastOnly, setQuickFastOnly] = useState(false);
+    const [ingredientInput, setIngredientInput] = useState('');
+    const [appliedIngredient, setAppliedIngredient] = useState('');
+    const [ingredientFocused, setIngredientFocused] = useState(false);
     const [showPrefHistory, setShowPrefHistory] = useState(false);
+    const [recipeSort, setRecipeSort] = useState<RecipeSortKey>('score');
+    const [recipeSortDir, setRecipeSortDir] = useState<SortDirection>('desc');
+    const [historySort, setHistorySort] = useState<HistorySortKey>('cookedAt');
+    const [historySortDir, setHistorySortDir] = useState<SortDirection>('desc');
+    const [localVisibleCount, setLocalVisibleCount] = useState(CATALOG_PAGE_SIZE);
+    const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
     const [remoteCatalog, setRemoteCatalog] = useState<{
       items: RecipeCard[];
       total: number;
@@ -310,35 +346,73 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
     }>({ items: [], total: 0, dbExists: false, loading: false, failed: false });
     const [remoteOffset, setRemoteOffset] = useState(0);
 
+    // Zutat-Eingabe nach kurzer Tipp-Pause anwenden (funktioniert auch für Zutaten außerhalb des Vorrats).
+    useEffect(() => {
+      const next = ingredientInput.trim();
+      if (next === appliedIngredient) return;
+      const t = window.setTimeout(() => {
+        setAppliedIngredient(next);
+        setRemoteOffset(0);
+      }, next ? 220 : 0);
+      return () => window.clearTimeout(t);
+    }, [ingredientInput, appliedIngredient]);
+
     useEffect(() => {
       if (!serverMode || browseMode !== 'all') return;
       let cancelled = false;
-      setRemoteCatalog((prev) => ({ ...prev, loading: true, failed: false }));
+      setRemoteCatalog((prev) => ({
+        ...prev,
+        items: remoteOffset === 0 ? [] : prev.items,
+        loading: true,
+        failed: false,
+      }));
       const maxMinNum = quickFastOnly
         ? 25
         : Number.parseInt(maxMinutes, 10) > 0
           ? Number.parseInt(maxMinutes, 10)
           : undefined;
+      const backendDiet =
+        dietFilter === 'vegan'
+          ? 'vegan'
+          : dietFilter === 'vegetarian'
+            ? 'vegetar'
+            : undefined;
       api
         .searchRecipeCatalog({
           q: appliedWish.trim() || undefined,
-          category: browseCategory || undefined,
-          diet: quickVegOnly ? 'vegetar' : undefined,
+          ingredient: appliedIngredient.trim() || undefined,
+          category: categoryToBackendParam(browseCategory),
+          diet: backendDiet,
           maxMinutes: maxMinNum,
           onlyCanonical: true,
-          limit: 24,
+          sort: toBackendSortKey(recipeSort),
+          sortDir: recipeSortDir,
+          limit: CATALOG_PAGE_SIZE,
           offset: remoteOffset,
         })
         .then((res) => {
           if (cancelled) return;
           const mapped = (res.items ?? []).map(mapBackendCatalogRowToRecipeCard);
-          setRemoteCatalog((prev) => ({
-            items: remoteOffset === 0 ? mapped : [...prev.items, ...mapped],
-            total: res.total ?? mapped.length,
-            dbExists: Boolean(res.dbExists),
-            loading: false,
-            failed: false,
-          }));
+          setRemoteCatalog((prev) => {
+            if (remoteOffset === 0) {
+              return {
+                items: mapped,
+                total: res.total ?? mapped.length,
+                dbExists: Boolean(res.dbExists),
+                loading: false,
+                failed: false,
+              };
+            }
+            const seen = new Set(prev.items.map((r) => r.id));
+            const merged = [...prev.items, ...mapped.filter((r) => !seen.has(r.id))];
+            return {
+              items: merged,
+              total: res.total ?? merged.length,
+              dbExists: Boolean(res.dbExists),
+              loading: false,
+              failed: false,
+            };
+          });
         })
         .catch(() => {
           if (cancelled) return;
@@ -347,12 +421,37 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
       return () => {
         cancelled = true;
       };
-    }, [serverMode, browseMode, appliedWish, browseCategory, quickVegOnly, quickFastOnly, maxMinutes, remoteOffset]);
+    }, [
+      serverMode,
+      browseMode,
+      appliedWish,
+      appliedIngredient,
+      browseCategory,
+      dietFilter,
+      quickFastOnly,
+      maxMinutes,
+      recipeSort,
+      recipeSortDir,
+      remoteOffset,
+    ]);
 
-    const [recipeSort, setRecipeSort] = useState<RecipeSortKey>('score');
-    const [recipeSortDir, setRecipeSortDir] = useState<SortDirection>('desc');
-    const [historySort, setHistorySort] = useState<HistorySortKey>('cookedAt');
-    const [historySortDir, setHistorySortDir] = useState<SortDirection>('desc');
+    useEffect(() => {
+      setLocalVisibleCount(CATALOG_PAGE_SIZE);
+    }, [
+      browseMode,
+      browseCategory,
+      dietFilter,
+      quickFastOnly,
+      appliedWish,
+      appliedIngredient,
+      maxMinutes,
+      cuisineFilter,
+      spiceFilter,
+      difficultyFilter,
+      onlyAvailableEquipment,
+      recipeSort,
+      recipeSortDir,
+    ]);
 
     const [questionByRecipe, setQuestionByRecipe] = useState<Record<string, string>>({});
     const [answerByRecipe, setAnswerByRecipe] = useState<Record<string, string>>({});
@@ -496,6 +595,46 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
       [baseRanked]
     );
 
+    // Vorrats-Zutaten für Autofill-Vorschläge (offene/bald ablaufende Artikel zuerst).
+    const pantrySuggestions = useMemo(() => {
+      const seen = new Set<string>();
+      const urgentCutoff = addDaysIso(4, new Date(`${todayIso}T12:00:00Z`));
+      const sorted = [...inventory].sort((a, b) => {
+        const aOpen = (a.stock?.openUnits?.length ?? 0) > 0;
+        const bOpen = (b.stock?.openUnits?.length ?? 0) > 0;
+        const aScore = (aOpen ? 2 : 0) + (a.expiresAt && a.expiresAt <= urgentCutoff ? 1 : 0);
+        const bScore = (bOpen ? 2 : 0) + (b.expiresAt && b.expiresAt <= urgentCutoff ? 1 : 0);
+        return bScore - aScore || a.name.localeCompare(b.name, 'de');
+      });
+      const out: Array<{ label: string; isUrgent: boolean }> = [];
+      for (const item of sorted) {
+        const clean = (stripQuantityPrefix(item.name) || item.name).trim();
+        const key = clean.toLowerCase();
+        if (!clean || clean.length < 2 || seen.has(key)) continue;
+        seen.add(key);
+        const isOpen = (item.stock?.openUnits?.length ?? 0) > 0;
+        out.push({
+          label: clean,
+          isUrgent: Boolean(isOpen || (item.expiresAt && item.expiresAt <= urgentCutoff)),
+        });
+      }
+      return out;
+    }, [inventory, todayIso]);
+
+    const filteredPantryChips = useMemo(() => {
+      const q = ingredientInput.trim().toLowerCase();
+      if (!q) return pantrySuggestions.slice(0, 8);
+      return pantrySuggestions
+        .filter((s) => s.label.toLowerCase().includes(q) && s.label.toLowerCase() !== q)
+        .slice(0, 6);
+    }, [pantrySuggestions, ingredientInput]);
+
+    const appliedIngredientInPantry = useMemo(() => {
+      const q = appliedIngredient.trim().toLowerCase();
+      if (!q) return false;
+      return inventory.some((item) => item.name.toLowerCase().includes(q));
+    }, [inventory, appliedIngredient]);
+
     const activeFilterCount =
       Number(Boolean(maxMinutes)) +
       Number(cuisineFilter !== 'Alle') +
@@ -503,50 +642,57 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
       Number(difficultyFilter !== 'Alle') +
       Number(onlyAvailableEquipment);
 
+    const hasRemoteCatalogDb =
+      browseMode === 'all' && serverMode && remoteCatalog.dbExists && !remoteCatalog.failed;
+
+    const usingRemoteItems = hasRemoteCatalogDb && remoteCatalog.items.length > 0;
+    const usingCuratedFallback =
+      hasRemoteCatalogDb && !remoteCatalog.loading && remoteCatalog.items.length === 0;
+
     const ranked = useMemo(() => {
       const maxMin = quickFastOnly ? 25 : Number.parseInt(maxMinutes, 10);
-      const sourceEntries =
-        browseMode === 'all' && serverMode && remoteCatalog.dbExists && !remoteCatalog.failed
-          ? remoteCatalog.items.map((recipe, idx) => ({
-              recipe,
-              urgentHits: recipe.usedIngredients.slice(0, 3),
-              openHits: [] as string[],
-              score: Math.max(0, remoteCatalog.items.length - idx),
-            }))
-          : browseMode === 'all'
-            ? RECIPE_CATALOG.filter((recipe) => {
-                if (appliedWish.trim()) {
-                  const q = appliedWish.trim().toLowerCase();
-                  const hay = [
-                    recipe.title,
-                    recipe.cuisine,
-                    recipe.summary,
-                    ...recipe.ingredients.map((i) => i.name),
-                  ]
-                    .join(' ')
-                    .toLowerCase();
-                  if (!hay.includes(q)) return false;
+      const sourceEntries = usingRemoteItems
+        ? remoteCatalog.items.map((recipe, idx) => ({
+            recipe,
+            urgentHits: recipe.usedIngredients.slice(0, 3),
+            openHits: [] as string[],
+            score: Math.max(0, remoteCatalog.items.length - idx),
+          }))
+        : browseMode === 'all'
+          ? RECIPE_CATALOG.filter((recipe) => {
+              if (appliedWish.trim()) {
+                const q = appliedWish.trim().toLowerCase();
+                const hay = [
+                  recipe.title,
+                  recipe.cuisine,
+                  recipe.summary,
+                  ...(recipe.tags ?? []),
+                  ...recipe.ingredients.map((i) => i.name),
+                ]
+                  .join(' ')
+                  .toLowerCase();
+                if (!hay.includes(q)) return false;
+              }
+              return matchesCatalogCategory(recipe, browseCategory);
+            }).map((recipe, idx) => {
+              const pantryHit = baseRanked.find((b) => b.recipe.id === recipe.id);
+              return (
+                pantryHit ?? {
+                  recipe,
+                  urgentHits: [],
+                  openHits: [],
+                  score: Math.max(0, RECIPE_CATALOG.length - idx),
                 }
-                return matchesCatalogCategory(recipe, browseCategory);
-              }).map((recipe, idx) => {
-                const pantryHit = baseRanked.find((b) => b.recipe.id === recipe.id);
-                return (
-                  pantryHit ?? {
-                    recipe,
-                    urgentHits: [],
-                    openHits: [],
-                    score: Math.max(0, RECIPE_CATALOG.length - idx),
-                  }
-                );
-              })
-            : baseRanked;
+              );
+            })
+          : baseRanked;
 
       const filtered = sourceEntries.filter(({ recipe }) => {
         if (recipe.requiresMultiDayPrep) return false;
         if (!matchesCatalogCategory(recipe, browseCategory)) return false;
-        if (quickVegOnly) {
-          const dt = [...recipe.dietTags, ...(recipe.tags ?? [])].join(' ').toLowerCase();
-          if (!/vegetar|vegan/.test(dt)) return false;
+        if (!matchesCatalogDiet(recipe, dietFilter)) return false;
+        if (appliedIngredient.trim() && !matchesCatalogIngredient(recipe, appliedIngredient)) {
+          return false;
         }
         if (Number.isFinite(maxMin) && maxMin > 0 && recipe.prepMinutes > maxMin) return false;
         if (cuisineFilter !== 'Alle' && recipe.cuisine !== cuisineFilter) return false;
@@ -561,10 +707,28 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
         return true;
       });
 
+      // Bei aktiver Remote-Sortierung die Seiten-Reihenfolge vom Server stabil beibehalten.
+      if (
+        usingRemoteItems &&
+        (recipeSort === 'title' ||
+          recipeSort === 'prep_time' ||
+          recipeSort === 'ingredients' ||
+          recipeSort === 'quality' ||
+          recipeSort === 'score')
+      ) {
+        return filtered;
+      }
+
       const factor = recipeSortDir === 'asc' ? 1 : -1;
       return [...filtered].sort((a, b) => {
         let cmp = 0;
         switch (recipeSort) {
+          case 'ingredients':
+            cmp = a.recipe.ingredients.length - b.recipe.ingredients.length;
+            break;
+          case 'quality':
+            cmp = extractRecipeQualityScore(a.recipe) - extractRecipeQualityScore(b.recipe);
+            break;
           case 'missing':
             cmp = a.recipe.missingIngredients.length - b.recipe.missingIngredients.length;
             break;
@@ -596,12 +760,11 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
       baseRanked,
       browseMode,
       browseCategory,
-      quickVegOnly,
+      dietFilter,
       quickFastOnly,
       appliedWish,
-      serverMode,
-      remoteCatalog.dbExists,
-      remoteCatalog.failed,
+      appliedIngredient,
+      usingRemoteItems,
       remoteCatalog.items,
       maxMinutes,
       cuisineFilter,
@@ -611,6 +774,95 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
       equipment,
       recipeSort,
       recipeSortDir,
+    ]);
+
+    const visibleRanked = useMemo(
+      () => (usingRemoteItems ? ranked : ranked.slice(0, localVisibleCount)),
+      [usingRemoteItems, ranked, localVisibleCount]
+    );
+
+    const hasMoreToLoad = usingRemoteItems
+      ? remoteCatalog.items.length < remoteCatalog.total
+      : visibleRanked.length < ranked.length;
+    const totalAvailableCount = usingRemoteItems ? remoteCatalog.total : ranked.length;
+
+    // Lazy Loading beim Scrollen über IntersectionObserver (Button bleibt als Fallback).
+    useEffect(() => {
+      if (activeSubTab !== 'catalog' || !hasMoreToLoad) return;
+      const node = loadMoreSentinelRef.current;
+      if (!node || typeof IntersectionObserver === 'undefined') return;
+      const observer = new IntersectionObserver(
+        (entries) => {
+          if (!entries.some((e) => e.isIntersecting)) return;
+          if (usingRemoteItems) {
+            if (!remoteCatalog.loading) {
+              setRemoteOffset((o) => o + CATALOG_PAGE_SIZE);
+            }
+          } else {
+            setLocalVisibleCount((c) => c + CATALOG_PAGE_SIZE);
+          }
+        },
+        { rootMargin: '240px' }
+      );
+      observer.observe(node);
+      return () => observer.disconnect();
+    }, [activeSubTab, hasMoreToLoad, usingRemoteItems, remoteCatalog.loading, visibleRanked.length]);
+
+    const resetAllCatalogFilters = () => {
+      setWish('');
+      setAppliedWish('');
+      setLiveRecipes(null);
+      setIngredientInput('');
+      setAppliedIngredient('');
+      setBrowseCategory('');
+      setDietFilter('all');
+      setQuickFastOnly(false);
+      setMaxMinutes('');
+      setCuisineFilter('Alle');
+      setSpiceFilter('Alle');
+      setDifficultyFilter('Alle');
+      setOnlyAvailableEquipment(false);
+      setRemoteOffset(0);
+    };
+
+    const emptyFilterReasons = useMemo(() => {
+      const reasons: string[] = [];
+      if (appliedWish.trim()) reasons.push(`Suchbegriff „${appliedWish.trim()}“`);
+      if (appliedIngredient.trim()) {
+        reasons.push(
+          `Zutat „${appliedIngredient.trim()}“${appliedIngredientInPantry ? ' (im Vorrat)' : ' (nicht im Vorrat)'}`
+        );
+      }
+      if (browseCategory) {
+        const label =
+          CATALOG_BROWSE_CATEGORIES.find((c) => c.key === browseCategory)?.label ?? browseCategory;
+        reasons.push(`Kategorie „${label}“`);
+      }
+      if (dietFilter === 'vegetarian') reasons.push('Ernährung „Vegetarisch (inkl. Vegan)“');
+      if (dietFilter === 'vegan') reasons.push('Ernährung „Vegan“');
+      if (quickFastOnly) reasons.push('Schnell (≤ 25 Min.)');
+      else if (maxMinutes) reasons.push(`Max. ${maxMinutes} Min.`);
+      if (cuisineFilter !== 'Alle') reasons.push(`Küche „${cuisineFilter}“`);
+      if (spiceFilter !== 'Alle') reasons.push(`Schärfe „${spiceFilter}“`);
+      if (difficultyFilter !== 'Alle') reasons.push(`Schwierigkeit „${difficultyFilter}“`);
+      if (onlyAvailableEquipment) reasons.push('Nur vorhandene Ausstattung');
+      if (hiddenByExclusions > 0) {
+        reasons.push(`${hiddenByExclusions} Rezepte durch deine Ausschlüsse ausgeblendet`);
+      }
+      return reasons;
+    }, [
+      appliedWish,
+      appliedIngredient,
+      appliedIngredientInPantry,
+      browseCategory,
+      dietFilter,
+      quickFastOnly,
+      maxMinutes,
+      cuisineFilter,
+      spiceFilter,
+      difficultyFilter,
+      onlyAvailableEquipment,
+      hiddenByExclusions,
     ]);
 
     const sortedHistory = useMemo(() => {
@@ -921,7 +1173,7 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
               key: 'catalog',
               label: 'Katalog',
               icon: <Flame className="w-3.5 h-3.5" />,
-              badge: ranked.length,
+              badge: totalAvailableCount,
             },
             {
               key: 'custom',
@@ -1020,8 +1272,12 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
                 onChangeValue={(next) => {
                   setRecipeSort(next);
                   setRecipeSortDir(DEFAULT_RECIPE_DIR[next]);
+                  setRemoteOffset(0);
                 }}
-                onToggleDirection={() => setRecipeSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+                onToggleDirection={() => {
+                  setRecipeSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+                  setRemoteOffset(0);
+                }}
                 size="md"
               />
             </div>
@@ -1080,18 +1336,35 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
                   ))}
                 <button
                   type="button"
-                  aria-pressed={quickVegOnly}
+                  aria-pressed={dietFilter === 'vegetarian'}
                   onClick={() => {
-                    setQuickVegOnly((v) => !v);
+                    setDietFilter((d) => (d === 'vegetarian' ? 'all' : 'vegetarian'));
                     setRemoteOffset(0);
                   }}
                   className={`h-8 px-2.5 rounded-lg border cursor-pointer transition-colors ${
-                    quickVegOnly
+                    dietFilter === 'vegetarian'
                       ? 'bg-[#6EC494]/20 border-[#6EC494]/60 text-[#8DD8AE] font-medium'
                       : 'bg-[#1D1620] border-[#F5EFF3]/10 text-[#CFC1CB] hover:border-[#6EC494]/40'
                   }`}
+                  title="Zeigt vegetarische und vegane Rezepte"
                 >
                   Vegetarisch
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={dietFilter === 'vegan'}
+                  onClick={() => {
+                    setDietFilter((d) => (d === 'vegan' ? 'all' : 'vegan'));
+                    setRemoteOffset(0);
+                  }}
+                  className={`h-8 px-2.5 rounded-lg border cursor-pointer transition-colors ${
+                    dietFilter === 'vegan'
+                      ? 'bg-[#4ADE80]/20 border-[#4ADE80]/60 text-[#A7F3D0] font-medium'
+                      : 'bg-[#1D1620] border-[#F5EFF3]/10 text-[#CFC1CB] hover:border-[#4ADE80]/40'
+                  }`}
+                  title="Zeigt ausschließlich rein pflanzliche Rezepte"
+                >
+                  Vegan
                 </button>
                 <button
                   type="button"
@@ -1111,7 +1384,107 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
               </div>
             </div>
 
-            {browseMode === 'all' && serverMode && remoteCatalog.loading && (
+            {/* Zutat-Suche mit Vorrats-Autofill (funktioniert auch für nicht vorrätige Zutaten) */}
+            <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex-1 min-w-[220px]">
+                  <Search className="w-3.5 h-3.5 text-[#A896A3] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <label htmlFor="catalog-ingredient-input" className="sr-only">
+                    Nach bestimmter Zutat filtern
+                  </label>
+                  <input
+                    id="catalog-ingredient-input"
+                    type="text"
+                    list="catalog-pantry-datalist"
+                    value={ingredientInput}
+                    onFocus={() => setIngredientFocused(true)}
+                    onBlur={() => {
+                      window.setTimeout(() => setIngredientFocused(false), 160);
+                    }}
+                    onChange={(e) => setIngredientInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        setAppliedIngredient(ingredientInput.trim());
+                        setRemoteOffset(0);
+                      }
+                    }}
+                    placeholder="Zutat finden (z. B. Kichererbsen, Schmand, Dinkelmehl — auch ohne Vorrat) …"
+                    className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 pl-8 pr-8 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
+                  />
+                  {ingredientInput && (
+                    <button
+                      type="button"
+                      aria-label="Zutat löschen"
+                      onClick={() => {
+                        setIngredientInput('');
+                        setAppliedIngredient('');
+                        setRemoteOffset(0);
+                      }}
+                      className="w-6 h-6 rounded-md text-[#A896A3] hover:text-[#F5EFF3] inline-flex items-center justify-center absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  <datalist id="catalog-pantry-datalist">
+                    {pantrySuggestions.map((s) => (
+                      <option key={s.label} value={s.label} />
+                    ))}
+                  </datalist>
+                </div>
+
+                {appliedIngredient.trim() && (
+                  <span
+                    className={`h-8 px-2.5 inline-flex items-center rounded-lg border text-[11px] font-medium ${
+                      appliedIngredientInPantry
+                        ? 'bg-[#6EC494]/15 border-[#6EC494]/40 text-[#8DD8AE]'
+                        : 'bg-[#7DD3FC]/10 border-[#7DD3FC]/35 text-[#BAE6FD]'
+                    }`}
+                  >
+                    {appliedIngredientInPantry
+                      ? `Aus deinem Vorrat: ${appliedIngredient}`
+                      : `Nicht im Vorrat — zeige Rezepte mit „${appliedIngredient}“`}
+                  </span>
+                )}
+              </div>
+
+              {(ingredientFocused || !appliedIngredient) && filteredPantryChips.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="text-[#A896A3] mr-0.5">Aus Vorrat übernehmen:</span>
+                  {filteredPantryChips.map((chip) => (
+                    <button
+                      key={chip.label}
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setIngredientInput(chip.label);
+                        setAppliedIngredient(chip.label);
+                        setRemoteOffset(0);
+                        setIngredientFocused(false);
+                      }}
+                      className={`px-2 py-0.5 rounded-md border cursor-pointer transition-colors ${
+                        chip.isUrgent
+                          ? 'bg-[#F59E0B]/15 border-[#F59E0B]/40 text-[#FCD34D] hover:bg-[#F59E0B]/25'
+                          : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB] hover:border-[#DE6B9C]/50 hover:text-[#F5EFF3]'
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {usingCuratedFallback && ranked.length > 0 && (
+              <p className="rounded-lg bg-[#241B28] border border-[#7DD3FC]/30 px-3 py-2 text-xs text-[#CFC1CB]">
+                <span className="text-[#BAE6FD] font-medium">Hinweis:</span> Im lokalen
+                Server-Katalog gab es 0 Treffer für diese Filter — zeige{' '}
+                <strong className="text-[#F5EFF3] tabular-nums">{ranked.length}</strong> passende
+                Rezepte aus dem kuratierten Basis-Katalog.
+              </p>
+            )}
+
+            {browseMode === 'all' && serverMode && remoteCatalog.loading && remoteOffset === 0 && (
               <p className="text-xs text-[#A896A3] inline-flex items-center gap-1.5">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-[#DE6B9C]" />
                 Lade Rezepte aus deinem lokalen Katalog …
@@ -1225,12 +1598,69 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
             )}
 
             {ranked.length === 0 ? (
-              <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-8 text-center text-sm text-[#CFC1CB]">
-                Keine passenden Rezepte für diese Filter gefunden.
+              <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-6 sm:p-8 text-center space-y-3">
+                <p className="text-sm font-medium text-[#F5EFF3]">
+                  Keine passenden Rezepte für diese Filter gefunden.
+                </p>
+                {emptyFilterReasons.length > 0 ? (
+                  <p className="text-xs text-[#A896A3] max-w-xl mx-auto">
+                    Aktive Einschränkungen: {emptyFilterReasons.join(' · ')}
+                  </p>
+                ) : (
+                  <p className="text-xs text-[#A896A3] max-w-xl mx-auto">
+                    Probiere einen allgemeineren Suchbegriff oder wähle „Alle Rezepte“.
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={resetAllCatalogFilters}
+                    className="h-9 px-3.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] cursor-pointer"
+                  >
+                    Alle Filter zurücksetzen
+                  </button>
+                  {appliedIngredient.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIngredientInput('');
+                        setAppliedIngredient('');
+                        setRemoteOffset(0);
+                      }}
+                      className="h-9 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#DE6B9C]/60 text-xs text-[#F5EFF3] cursor-pointer"
+                    >
+                      Zutat „{appliedIngredient}“ löschen
+                    </button>
+                  )}
+                  {browseCategory && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBrowseCategory('');
+                        setRemoteOffset(0);
+                      }}
+                      className="h-9 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#DE6B9C]/60 text-xs text-[#F5EFF3] cursor-pointer"
+                    >
+                      Ohne Kategorie suchen
+                    </button>
+                  )}
+                  {dietFilter !== 'all' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDietFilter('all');
+                        setRemoteOffset(0);
+                      }}
+                      className="h-9 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#DE6B9C]/60 text-xs text-[#F5EFF3] cursor-pointer"
+                    >
+                      Ernährung auf „Alle“
+                    </button>
+                  )}
+                </div>
               </div>
             ) : (
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                {ranked.map(({ recipe, urgentHits, openHits }) => {
+                {visibleRanked.map(({ recipe, urgentHits, openHits }) => {
                   const baseServings = Math.max(1, recipe.servings || 2);
                   const targetServings = servingsByKey[recipe.id] ?? baseServings;
                   const scaleRatio = targetServings / baseServings;
@@ -1655,24 +2085,39 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
                 })}
               </div>
             )}
-            {browseMode === 'all' &&
-              serverMode &&
-              remoteCatalog.dbExists &&
-              !remoteCatalog.failed &&
-              remoteCatalog.items.length < remoteCatalog.total && (
-                <div className="flex justify-center pt-2">
-                  <button
-                    type="button"
-                    disabled={remoteCatalog.loading}
-                    onClick={() => setRemoteOffset((o) => o + 24)}
-                    className="h-9 px-4 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#DE6B9C]/60 text-xs font-medium text-[#F5EFF3] cursor-pointer disabled:opacity-50"
-                  >
-                    {remoteCatalog.loading
-                      ? 'Lade weitere Rezepte …'
-                      : `Mehr laden (${remoteCatalog.items.length} von ${remoteCatalog.total})`}
-                  </button>
-                </div>
-              )}
+            {ranked.length > 0 && (
+              <div className="flex flex-col items-center gap-2 pt-2">
+                <p className="text-[11px] text-[#A896A3] tabular-nums">
+                  {visibleRanked.length} von {totalAvailableCount} Rezepten geladen
+                </p>
+                {hasMoreToLoad && (
+                  <>
+                    <div ref={loadMoreSentinelRef} className="h-1 w-full" aria-hidden="true" />
+                    <button
+                      type="button"
+                      disabled={usingRemoteItems && remoteCatalog.loading}
+                      onClick={() => {
+                        if (usingRemoteItems) {
+                          setRemoteOffset((o) => o + CATALOG_PAGE_SIZE);
+                        } else {
+                          setLocalVisibleCount((c) => c + CATALOG_PAGE_SIZE);
+                        }
+                      }}
+                      className="h-9 px-4 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#DE6B9C]/60 text-xs font-medium text-[#F5EFF3] cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+                    >
+                      {usingRemoteItems && remoteCatalog.loading ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#DE6B9C]" />
+                          Lade weitere Rezepte …
+                        </>
+                      ) : (
+                        `Mehr laden (${visibleRanked.length} von ${totalAvailableCount})`
+                      )}
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
           </section>
         )}
 

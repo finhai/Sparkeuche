@@ -49,12 +49,17 @@ import {
   type EatingRhythmPreset,
 } from '../lib/plannerLogic';
 import {
+  analyzeReservedBudgetConflict,
+  type ReservedBudgetAnalysis,
+} from '../lib/reservedBudgetResolver';
+import {
   evaluatePlanStapleAdvisories,
   generateGuidedMealPlan,
   getStorePlaceMeta,
   isLongLifeCondimentItem,
   partitionUnscheduledUrgentPantryItems,
   type GuidedPlanGoals,
+  type GuidedPlanInput,
 } from '../lib/smartPlanner';
 import { computeNextUnplannedDateIso, hasActiveConfirmedPlan } from '../lib/planLifecycle';
 import { isItemUrgentOrCriticalFood, isShelfStableNonCriticalItem } from '../lib/stock';
@@ -155,6 +160,12 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   const [expanded, setExpanded] = useState(false);
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [genError, setGenError] = useState<string | null>(null);
+  const [budgetConflict, setBudgetConflict] = useState<{
+    analysis: ReservedBudgetAnalysis;
+    input: GuidedPlanInput;
+    committedPlaces: Record<string, StorePlaceMeta>;
+    excludedIds: string[];
+  } | null>(null);
   const lastEditorSignalRef = useRef<number | null>(null);
 
   const hasExistingPlan = currentPlan.days.some((d) => Boolean(d.mealTitle) || (d.slots?.length ?? 0) > 0);
@@ -729,7 +740,41 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
     onUpdateStorePlace?.(store, next);
   }
 
-  function runGuidedGeneration(opts?: { scenarioOverride?: PlanScenarioKey }) {
+  function applyGeneratedPlanNow(
+    nextPlan: MealPlan,
+    committedPlaces: Record<string, StorePlaceMeta>
+  ) {
+    dirtyMealSlotsRef.current = false;
+    dirtyWorkScheduleRef.current = false;
+    dirtyStrictBudgetRef.current = false;
+    dirtyBudgetRef.current = false;
+    dirtyDaysRef.current = false;
+    dirtyScenarioRef.current = false;
+    dirtyServingsRef.current = false;
+    dirtyShoppingScheduleRef.current = false;
+    dirtyConvenienceModeRef.current = false;
+    dirtyDiversityFocusRef.current = false;
+    dirtyApplyModeRef.current = false;
+    setBudgetConflict(null);
+    onGenerateAndApply(nextPlan, {
+      syncToCalendar: true,
+      applyMode: hasActivePlan ? applyMode : 'replace',
+      mealSlots,
+      workSchedule,
+      defaultPlanDays: planDaysCount,
+      storePlaces: committedPlaces,
+      servings: defaultServings,
+      shoppingSchedule,
+      convenienceMode,
+      diversityFocus,
+    });
+    setExpanded(false);
+  }
+
+  function runGuidedGeneration(opts?: {
+    scenarioOverride?: PlanScenarioKey;
+    bypassBudgetConflict?: boolean;
+  }) {
     setGenError(null);
     const activeScenario = opts?.scenarioOverride ?? scenario;
     const isOneClickBasic = opts?.scenarioOverride === 'simple_basic';
@@ -805,7 +850,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
     );
     const mustIncludePantryIds = schedulableUrgent.slice(0, 20).map((i) => i.id);
     try {
-      const generated = generateGuidedMealPlan({
+      const planInput: GuidedPlanInput = {
         startDateIso: safeStartIso,
         planDaysCount,
         planBudgetEur,
@@ -828,31 +873,25 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
         offerOverrides: currentPlan?.offerOverrides,
         diversityFocus,
         reservedRecipes,
-      });
-      dirtyMealSlotsRef.current = false;
-      dirtyWorkScheduleRef.current = false;
-      dirtyStrictBudgetRef.current = false;
-      dirtyBudgetRef.current = false;
-      dirtyDaysRef.current = false;
-      dirtyScenarioRef.current = false;
-      dirtyServingsRef.current = false;
-      dirtyShoppingScheduleRef.current = false;
-      dirtyConvenienceModeRef.current = false;
-      dirtyDiversityFocusRef.current = false;
-      dirtyApplyModeRef.current = false;
-      onGenerateAndApply(generated, {
-        syncToCalendar: true,
-        applyMode: hasActivePlan ? applyMode : 'replace',
-        mealSlots,
-        workSchedule,
-        defaultPlanDays: planDaysCount,
-        storePlaces: committedPlaces,
-        servings: defaultServings,
-        shoppingSchedule,
-        convenienceMode,
-        diversityFocus,
-      });
-      setExpanded(false);
+      };
+      const generated = generateGuidedMealPlan(planInput);
+      if (reservedRecipes.length > 0 && !opts?.bypassBudgetConflict) {
+        const analysis = analyzeReservedBudgetConflict({
+          input: planInput,
+          generatedPlan: generated,
+          reservedRecipes,
+        });
+        if (analysis.hasConflict) {
+          setBudgetConflict({
+            analysis,
+            input: planInput,
+            committedPlaces,
+            excludedIds: [],
+          });
+          return;
+        }
+      }
+      applyGeneratedPlanNow(generated, committedPlaces);
     } catch (err) {
       setGenError(
         err instanceof Error && err.message
@@ -860,6 +899,30 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
           : 'Plan konnte nicht erzeugt werden. Bitte Datum und Eingaben prüfen.'
       );
     }
+  }
+
+  function toggleExcludedReservedInConflict(reservedId: string) {
+    if (!budgetConflict) return;
+    const nextExcluded = budgetConflict.excludedIds.includes(reservedId)
+      ? budgetConflict.excludedIds.filter((id) => id !== reservedId)
+      : [...budgetConflict.excludedIds, reservedId];
+    const remainingReserved = reservedRecipes.filter((r) => !nextExcluded.includes(r.id));
+    const nextInput: GuidedPlanInput = {
+      ...budgetConflict.input,
+      reservedRecipes: remainingReserved,
+    };
+    const nextPlan = generateGuidedMealPlan(nextInput);
+    const nextAnalysis = analyzeReservedBudgetConflict({
+      input: nextInput,
+      generatedPlan: nextPlan,
+      reservedRecipes,
+      excludedReservedIds: nextExcluded,
+    });
+    setBudgetConflict({
+      ...budgetConflict,
+      excludedIds: nextExcluded,
+      analysis: nextAnalysis,
+    });
   }
 
   const enabledSlotCount = mealSlots.filter((s) => s.enabled).length;
@@ -1001,6 +1064,134 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
           >
             Schließen
           </button>
+        </div>
+      )}
+
+      {budgetConflict && (
+        <div
+          role="region"
+          aria-label="Budget-Konflikt mit vorgemerkten Rezepten lösen"
+          className="px-4 py-3.5 border-t border-[#E4B45C]/45 bg-[#2A1C16]/85 space-y-3 text-xs"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="space-y-1">
+              <p className="font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 text-[#E4B45C] shrink-0" />
+                {budgetConflict.analysis.hasConflict
+                  ? 'Vorgemerkte Rezepte überschreiten dein Budget'
+                  : 'Passt jetzt in dein Budget!'}
+              </p>
+              <p className="text-[#E6D6CE] leading-relaxed">
+                {budgetConflict.analysis.hasConflict
+                  ? budgetConflict.analysis.reasonText
+                  : `Mit deiner Auswahl liegt die geschätzte Woche bei ca. ${formatEur(budgetConflict.analysis.cheapestPlan.estimatedTotalEur)} (Budget: ${formatEur(budgetConflict.analysis.currentBudgetEur)}).`}
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-label="Konflikt-Dialog schließen"
+              onClick={() => setBudgetConflict(null)}
+              className="w-7 h-7 rounded-md text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="space-y-1.5">
+            <p className="text-[11px] text-[#CFC1CB]">
+              Wähle ab, welche vorgemerkten Gerichte diesmal pausieren sollen (Kosten aktualisieren
+              sich sofort):
+            </p>
+            <div className="space-y-1.5">
+              {reservedRecipes.map((r) => {
+                const isExcluded = budgetConflict.excludedIds.includes(r.id);
+                const costInfo = budgetConflict.analysis.perRecipeCosts.find(
+                  (c) => c.reservedId === r.id
+                );
+                const extraDisplay = costInfo
+                  ? `ca. ${formatEur(costInfo.estimatedExtraCostEur)} extra`
+                  : '';
+                return (
+                  <label
+                    key={r.id}
+                    className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-2 cursor-pointer transition-colors ${
+                      isExcluded
+                        ? 'bg-[#18121B]/70 border-[#F5EFF3]/10 text-[#A896A3] line-through'
+                        : 'bg-[#1D1620] border-[#F5EFF3]/15 text-[#F5EFF3]'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={!isExcluded}
+                        onChange={() => toggleExcludedReservedInConflict(r.id)}
+                        className="accent-[#C94B82] shrink-0"
+                      />
+                      <span className="truncate font-medium">{r.recipe.title}</span>
+                    </span>
+                    <span className="text-[11px] tabular-nums shrink-0 text-[#E4B45C]">
+                      {isExcluded ? 'pausiert' : extraDisplay}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            {budgetConflict.analysis.hasConflict && (
+              <button
+                type="button"
+                onClick={() => {
+                  const targetBudget = budgetConflict.analysis.minRequiredBudgetEur;
+                  dirtyBudgetRef.current = true;
+                  setPlanBudgetEur(targetBudget);
+                  applyGeneratedPlanNow(
+                    { ...budgetConflict.analysis.cheapestPlan, planBudgetEur: targetBudget },
+                    budgetConflict.committedPlaces
+                  );
+                }}
+                className="h-9 px-3.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] cursor-pointer tabular-nums"
+              >
+                Budget auf {formatEur(budgetConflict.analysis.minRequiredBudgetEur)} erhöhen &amp;
+                Plan erstellen
+              </button>
+            )}
+            {(budgetConflict.excludedIds.length > 0 || !budgetConflict.analysis.hasConflict) && (
+              <button
+                type="button"
+                onClick={() =>
+                  applyGeneratedPlanNow(
+                    budgetConflict.analysis.cheapestPlan,
+                    budgetConflict.committedPlaces
+                  )
+                }
+                className={`h-9 px-3.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                  budgetConflict.analysis.hasConflict
+                    ? 'bg-[#241B28] border border-[#6EC494]/50 text-[#8DD8AE] hover:bg-[#6EC494]/15'
+                    : 'bg-[#6EC494] text-[#141016] hover:bg-[#8DD8AE]'
+                }`}
+              >
+                {budgetConflict.excludedIds.length > 0
+                  ? `Ohne ${budgetConflict.excludedIds.length} abgewählte erstellen`
+                  : 'Plan erstellen'}
+              </button>
+            )}
+            {budgetConflict.analysis.hasConflict && (
+              <button
+                type="button"
+                onClick={() =>
+                  applyGeneratedPlanNow(
+                    budgetConflict.analysis.generatedPlan,
+                    budgetConflict.committedPlaces
+                  )
+                }
+                className="h-9 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#E4B45C]/60 text-xs text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer tabular-nums"
+              >
+                Trotzdem mit {formatEur(budgetConflict.analysis.currentBudgetEur)} erstellen
+              </button>
+            )}
+          </div>
         </div>
       )}
 

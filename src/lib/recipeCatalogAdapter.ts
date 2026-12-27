@@ -1,6 +1,8 @@
 import type { RecipeCard } from './types';
 
 export type CatalogBrowseCategory = '' | 'cooking' | 'breakfast' | 'baking' | 'dessert';
+export type CatalogDietFilter = 'all' | 'vegetarian' | 'vegan';
+export type CatalogSortKey = 'relevance' | 'title' | 'time' | 'ingredients' | 'quality';
 
 export const CATALOG_BROWSE_CATEGORIES: Array<{ key: CatalogBrowseCategory; label: string }> = [
   { key: '', label: 'Alle' },
@@ -9,6 +11,12 @@ export const CATALOG_BROWSE_CATEGORIES: Array<{ key: CatalogBrowseCategory; labe
   { key: 'baking', label: 'Backen & Brot' },
   { key: 'dessert', label: 'Snacks & Desserts' },
 ];
+
+export function categoryToBackendParam(category: CatalogBrowseCategory): string | undefined {
+  if (!category) return undefined;
+  if (category === 'baking') return 'baking,bread';
+  return category;
+}
 
 export function mapBackendCatalogRowToRecipeCard(raw: Record<string, unknown>): RecipeCard {
   const idNum = Number(raw.id ?? 0);
@@ -58,6 +66,11 @@ export function mapBackendCatalogRowToRecipeCard(raw: Record<string, unknown>): 
   );
   const category = String(raw.category ?? 'cooking').trim().toLowerCase();
   const dietTags = rawDietTags.map((x) => String(x)).filter(Boolean);
+  const qualityRaw = Number(raw.qualityScore ?? raw.quality_score ?? 0);
+  const extraTags = [
+    ...(category ? [category] : []),
+    ...(Number.isFinite(qualityRaw) && qualityRaw > 0 ? [`quality:${Math.round(qualityRaw)}`] : []),
+  ];
 
   return {
     id: `catdb-${idNum || Math.random().toString(36).slice(2, 8)}`,
@@ -66,7 +79,7 @@ export function mapBackendCatalogRowToRecipeCard(raw: Record<string, unknown>): 
     prepMinutes: totalMin || 25,
     servings,
     dietTags,
-    cuisine: String(raw.cuisine ?? (category === 'baking' ? 'Backen' : 'International')),
+    cuisine: String(raw.cuisine ?? (category === 'baking' || category === 'bread' ? 'Backen' : 'International')),
     requiredEquipment: [],
     estimatedExtraCostEur: 0,
     summary: String(raw.description ?? raw.summary ?? '').trim(),
@@ -78,12 +91,50 @@ export function mapBackendCatalogRowToRecipeCard(raw: Record<string, unknown>): 
     sourceTitle: String(raw.sourceName ?? raw.source_name ?? 'Lokaler Katalog'),
     sourceUrl,
     isDirectSource,
-    tags: category ? [category] : undefined,
+    tags: extraTags.length > 0 ? extraTags : undefined,
   };
+}
+
+export function extractRecipeQualityScore(recipe: RecipeCard): number {
+  const qTag = (recipe.tags ?? []).find((t) => t.startsWith('quality:'));
+  if (qTag) {
+    const parsed = Number(qTag.slice('quality:'.length));
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  // Kuratierte Basis-Rezepte bekommen eine faire Vergleichs-Punktzahl aus Vollständigkeit & Zutateninfos.
+  let score = 65;
+  if (recipe.steps.length >= 3) score += 10;
+  if (recipe.ingredients.length >= 4) score += 5;
+  if (recipe.nutrients) score += 8;
+  if (recipe.whyGoodHint) score += 5;
+  return score;
+}
+
+export function matchesCatalogDiet(recipe: RecipeCard, dietFilter: CatalogDietFilter): boolean {
+  if (dietFilter === 'all') return true;
+  const hay = [...(recipe.dietTags ?? []), ...(recipe.tags ?? [])].join(' ').toLowerCase();
+  const isVegan = /\bvegan\b/.test(hay);
+  if (dietFilter === 'vegan') return isVegan;
+  // Vegetarisch schließt vegane Rezepte automatisch ein.
+  return isVegan || /vegetar/.test(hay);
+}
+
+export function matchesCatalogIngredient(recipe: RecipeCard, ingredientQuery: string): boolean {
+  const needle = ingredientQuery.trim().toLowerCase();
+  if (!needle) return true;
+  const ingHay = [
+    ...recipe.ingredients.map((i) => i.name),
+    ...(recipe.usedIngredients ?? []),
+    ...(recipe.missingIngredients ?? []),
+  ]
+    .join(' ')
+    .toLowerCase();
+  return ingHay.includes(needle);
 }
 
 export function matchesCatalogCategory(recipe: RecipeCard, category: CatalogBrowseCategory): boolean {
   if (!category) return true;
+  const tagsLow = (recipe.tags ?? []).map((t) => t.toLowerCase());
   const hay = [
     recipe.title,
     recipe.cuisine,
@@ -95,26 +146,41 @@ export function matchesCatalogCategory(recipe: RecipeCard, category: CatalogBrow
     .toLowerCase();
   if (category === 'breakfast') {
     return (
+      tagsLow.includes('breakfast') ||
       Boolean(recipe.mealTypes?.includes('breakfast')) ||
-      /frühstück|porridge|müsli|overnight|rührei|spiegelei|pancake|pfannkuchen|stulle|omelette|joghurt|quark|bowl|smoothie/.test(
+      /frühstück|porridge|müsli|overnight|rührei|spiegelei|pancake|pfannkuchen|stulle|omelette|joghurt|quark|bowl|smoothie|bananenbrot/.test(
         hay
       )
     );
   }
   if (category === 'baking') {
-    return /\b(backen|bread|brot|brötchen|kuchen|torte|muffin|keks|biscuit|sauerteig|hefeteig|gebäck|focaccia|pizza|quiche|strudel)\b/.test(
-      hay
+    return (
+      tagsLow.includes('baking') ||
+      tagsLow.includes('bread') ||
+      /\b(backen|baking|bread|brot|vollkornbrot|dinkelbrot|bananenbrot|brötchen|kuchen|torte|muffin|muffins|keks|kekse|biscuit|sauerteig|hefeteig|hefebrötchen|gebäck|focaccia|pizza|quiche|strudel|crumble|zopf|zimtschnecken|brezel)\b/.test(
+        hay
+      )
     );
   }
   if (category === 'dessert') {
-    return /\b(dessert|nachtisch|sweet|süß|pudding|kuchen|torte|muffin|keks|eis|creme|mousse|snack|riegel)\b/.test(
-      hay
+    return (
+      tagsLow.includes('dessert') ||
+      /\b(dessert|nachtisch|sweet|süß|pudding|kuchen|torte|muffin|muffins|keks|kekse|eis|creme|mousse|snack|riegel|crumble|bananenbrot|auflauf.*beeren)\b/.test(
+        hay
+      )
     );
   }
   // cooking = main dishes
-  return !(
-    recipe.mealTypes?.length === 1 &&
-    recipe.mealTypes[0] === 'breakfast' &&
-    !/mittag|abend/.test(hay)
+  return (
+    tagsLow.includes('cooking') ||
+    !(
+      (tagsLow.includes('baking') || tagsLow.includes('bread') || tagsLow.includes('dessert')) &&
+      !(recipe.mealTypes?.includes('lunch') || recipe.mealTypes?.includes('dinner'))
+    ) &&
+      !(
+        recipe.mealTypes?.length === 1 &&
+        recipe.mealTypes[0] === 'breakfast' &&
+        !/mittag|abend/.test(hay)
+      )
   );
 }

@@ -1981,18 +1981,12 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
               onSelectDay={(dateIso) => {
                 setSelectedDayIso(dateIso);
                 setActiveSubTab('week');
-                setPlanViewMode('focus');
+                setReviewModalOpen(true);
               }}
             />
           )}
 
-          <div
-            className={`bg-[#1D1620] border border-[#F5EFF3]/10 p-3.5 space-y-2.5 ${
-              isFocusConnected
-                ? 'rounded-t-xl rounded-b-none border-b-0 pb-0'
-                : 'rounded-xl'
-            }`}
-          >
+          <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-3">
             <div className="flex flex-wrap items-start justify-between gap-2.5">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
@@ -2089,10 +2083,20 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                       }
                       setReviewModalOpen(true);
                     }}
-                    className="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg border bg-[#241B28] border-[#C94B82]/50 hover:border-[#C94B82] text-xs font-semibold text-[#F5EFF3] cursor-pointer whitespace-nowrap transition-colors"
+                    className="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg border bg-[#C94B82] border-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] cursor-pointer whitespace-nowrap transition-colors"
                   >
-                    <Maximize2 className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                    <Maximize2 className="w-3.5 h-3.5" />
                     {hasActivePlan ? 'Plan im Fenster bearbeiten' : 'Plan im Fenster öffnen'}
+                  </button>
+                )}
+                {onOpenCalendar && (
+                  <button
+                    type="button"
+                    onClick={onOpenCalendar}
+                    className="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg border bg-[#241B28] border-[#F5EFF3]/15 hover:border-[#DE6B9C]/60 text-xs font-medium text-[#F5EFF3] cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    <CalendarDays className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                    Im Kalender ansehen
                   </button>
                 )}
                 {displayMealPlan.days.some(isPlanDayPopulated) && onDeleteMealPlan && (
@@ -2426,329 +2430,58 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
               </div>
             )}
 
-            {/* Week Switcher + Quick-Jump Overview Grid */}
-            {!hasAnyPlannedMeals && !showEmptyDays ? (
-              <div className="pt-2.5 border-t border-[#F5EFF3]/[0.08] flex flex-wrap items-center justify-between gap-3">
-                <p className="text-xs text-[#CFC1CB]">
-                  Noch keine Rezepte geplant — erzeuge oben mit <span className="font-semibold text-[#F5EFF3]">„Smart-Plan erzeugen“</span> passende Vorschläge aus Vorrat &amp; Angeboten, oder plane einzelne Tage selbst.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setShowEmptyDays(true)}
-                  className="h-8 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] whitespace-nowrap cursor-pointer"
-                >
-                  Leere Tage manuell bearbeiten
-                </button>
-              </div>
-            ) : displayMealPlan.days.length > 0 && (
-              <div className="pt-2.5 border-t border-[#F5EFF3]/[0.08] space-y-2.5">
-                {isMultiWeek && (
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="inline-flex flex-wrap rounded-lg bg-[#140F17] p-0.5 border border-[#F5EFF3]/10 text-xs">
-                      {(
-                        [
-                          ['all', `Alle (${displayMealPlan.days.length} T.)`, displayMealPlan.estimatedTotalEur],
-                          ['w1', 'Woche 1 (1–7)', week1TotalEur],
-                          ['w2', `Woche 2 (8–${Math.min(14, displayMealPlan.days.length)})`, week2TotalEur],
-                          ...(displayMealPlan.days.length > 14
-                            ? ([['w3', `Woche 3 (15–${Math.min(21, displayMealPlan.days.length)})`, week3TotalEur]] as const)
-                            : []),
-                          ...(displayMealPlan.days.length > 21
-                            ? ([['w4', `Woche 4 (22–${displayMealPlan.days.length})`, week4TotalEur]] as const)
-                            : []),
-                        ] as const
-                      ).map(([key, label, cost]) => (
-                        <button
-                          key={key}
-                          type="button"
-                          onClick={() => setWeekFilter(key)}
-                          className={`h-7 px-2.5 rounded-md font-medium whitespace-nowrap cursor-pointer transition-colors tabular-nums ${
-                            effectiveWeekFilter === key
-                              ? 'bg-[#6D214F] text-[#F5EFF3]'
-                              : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
-                          }`}
-                        >
-                          {label} · {formatEur(cost)}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-3 text-[11px]">
-                      <span className="text-[#A896A3]">
-                        Klick auf einen Tag springt direkt zur Bearbeitung
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const el = document.getElementById('plan-days-section');
-                          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                        }}
-                        className="text-[#DE6B9C] hover:underline font-medium cursor-pointer"
-                      >
-                        ↓ Zu den Tages-Rezepten
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Ribbon controls inline (no separate toolbar splitting the week strip from its day card) */}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="inline-flex rounded-lg bg-[#140F17] border border-[#F5EFF3]/10 p-0.5 text-xs">
+            {/* Calm Status Summary (no inline meal grid — editing lives in PlanReviewModal, schedule lives in Kalender & Reste) */}
+            <div className="pt-2.5 border-t border-[#F5EFF3]/[0.08] flex flex-wrap items-center justify-between gap-3 text-xs">
+              {!hasAnyPlannedMeals ? (
+                <>
+                  <p className="text-[#CFC1CB]">
+                    Noch kein aktiver Wochenplan — erstelle oben mit{' '}
+                    <span className="font-semibold text-[#F5EFF3]">„Smart-Plan erzeugen“</span>{' '}
+                    einen Plan aus Vorrat, Angeboten &amp; deinen vorgemerkten Gerichten.
+                  </p>
+                  {onOpenCalendar && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setPlanViewMode('focus');
-                        if (daySort !== 'date') setDaySort('date');
-                      }}
-                      aria-pressed={planViewMode === 'focus' && daySort === 'date'}
-                      className={`h-7 px-2.5 rounded-md font-medium whitespace-nowrap cursor-pointer transition-colors ${
-                        planViewMode === 'focus' && daySort === 'date'
-                          ? 'bg-[#6D214F] text-[#F5EFF3]'
-                          : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
-                      }`}
+                      onClick={onOpenCalendar}
+                      className="text-[#DE6B9C] hover:underline font-medium cursor-pointer whitespace-nowrap"
                     >
-                      Einzelner Tag
+                      Kalender &amp; Reste öffnen →
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setPlanViewMode('all')}
-                      aria-pressed={planViewMode === 'all' || daySort !== 'date'}
-                      className={`h-7 px-2.5 rounded-md font-medium whitespace-nowrap cursor-pointer transition-colors tabular-nums ${
-                        planViewMode === 'all' || daySort !== 'date'
-                          ? 'bg-[#6D214F] text-[#F5EFF3]'
-                          : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
-                      }`}
-                    >
-                      Alle {sortedDays.length} Tage
-                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[#CFC1CB] tabular-nums">
+                    <span>
+                      Zeitraum:{' '}
+                      <strong className="text-[#F5EFF3]">
+                        {displayMealPlan.days[0]?.dateIso
+                          ? `${displayMealPlan.days[0].dateIso.slice(8, 10)}.${displayMealPlan.days[0].dateIso.slice(5, 7)}.`
+                          : '—'}{' '}
+                        –{' '}
+                        {displayMealPlan.days[displayMealPlan.days.length - 1]?.dateIso
+                          ? `${displayMealPlan.days[displayMealPlan.days.length - 1].dateIso.slice(8, 10)}.${displayMealPlan.days[displayMealPlan.days.length - 1].dateIso.slice(5, 7)}.`
+                          : '—'}
+                      </strong>
+                    </span>
+                    <span>
+                      Vorgemerkt:{' '}
+                      <strong className="text-[#F5EFF3]">{reservedRecipes.length}</strong>
+                    </span>
+                    <span>
+                      Einkaufstermine:{' '}
+                      <strong className="text-[#F5EFF3]">
+                        {displayMealPlan.shoppingTrips?.length ?? 0}
+                      </strong>
+                    </span>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {onAddExclusion && (
-                      <button
-                        type="button"
-                        onClick={() => setShowAddExclusion((v) => !v)}
-                        className="h-7 px-2.5 inline-flex items-center gap-1 rounded-md bg-[#18121B] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
-                      >
-                        <Ban className="w-3 h-3 text-[#DE6B9C]" />
-                        Zutat ausschließen
-                      </button>
-                    )}
-                    <SortControl
-                      id="day-sort"
-                      label="Tage sortieren"
-                      options={DAY_SORT_OPTIONS}
-                      value={daySort}
-                      direction={daySortDir}
-                      onChangeValue={(next) => {
-                        setDaySort(next);
-                        if (next !== 'date') setPlanViewMode('all');
-                      }}
-                      onToggleDirection={() => setDaySortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
-                    />
-                  </div>
-                </div>
-
-                {(activeExclusions.length > 0 || showAddExclusion) && (
-                  <div className="rounded-lg bg-[#140F17] border border-[#F5EFF3]/10 px-3 py-2 space-y-2 text-xs">
-                    {activeExclusions.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[11px] text-[#A896A3] mr-1">Im Plan gemieden:</span>
-                        {activeExclusions.map((rule) => (
-                          <span
-                            key={rule.id}
-                            className="inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#F5EFF3]/10 px-2 py-0.5 text-[11px] text-[#F5EFF3]"
-                          >
-                            {rule.itemName}
-                            <span className="text-[#A896A3]">
-                              {rule.mode === 'snooze' ? '(Plan)' : rule.mode === 'max_per_week' ? `(max. ${rule.maxPerWeek ?? 1}×)` : '(dauerhaft)'}
-                            </span>
-                            {onRemoveExclusion && (
-                              <button
-                                type="button"
-                                onClick={() => onRemoveExclusion(rule.id)}
-                                aria-label={`${rule.itemName} wieder zulassen`}
-                                className="text-[#A896A3] hover:text-[#F5EFF3] cursor-pointer"
-                              >
-                                <X className="w-3 h-3" />
-                              </button>
-                            )}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    {showAddExclusion && onAddExclusion && (
-                      <form onSubmit={submitQuickExclusion} className="flex flex-wrap items-center gap-1.5">
-                        <input
-                          type="text"
-                          value={exclInput}
-                          onChange={(e) => setExclInput(e.target.value)}
-                          placeholder="Zutat, z. B. Brokkoli, Pilze, Tofu …"
-                          className="flex-1 min-w-[160px] h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
-                        />
-                        <select
-                          aria-label="Dauer des Ausschlusses"
-                          value={exclMode}
-                          onChange={(e) => setExclMode(e.target.value as 'snooze' | 'never')}
-                          className="h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
-                        >
-                          <option value="snooze">Nur diesen Plan ({planSnoozeDays} Tage)</option>
-                          <option value="never">Dauerhaft</option>
-                        </select>
-                        <button
-                          type="submit"
-                          className="h-8 px-3 rounded-md bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] cursor-pointer"
-                        >
-                          Merken
-                        </button>
-                      </form>
-                    )}
-                  </div>
-                )}
-
-                <div
-                  className={`flex overflow-x-auto snap-x snap-mandatory lg:grid lg:grid-cols-7 divide-x divide-[#F5EFF3]/[0.07] [scrollbar-width:thin] [scrollbar-color:rgba(201,75,130,0.45)_transparent] ${
-                    isFocusConnected
-                      ? 'border-t border-[#F5EFF3]/10 bg-[#140F17] -mx-3.5 px-0'
-                      : 'rounded-xl border border-[#F5EFF3]/10 bg-[#16101A]'
-                  }`}
-                >
-                  {displayMealPlan.days
-                    .map((d, idx) => ({ d, idx }))
-                    .filter(({ idx }) => {
-                      if (effectiveWeekFilter === 'all') return true;
-                      if (effectiveWeekFilter === 'w1') return idx < 7;
-                      if (effectiveWeekFilter === 'w2') return idx >= 7 && idx < 14;
-                      if (effectiveWeekFilter === 'w3') return idx >= 14 && idx < 21;
-                      return idx >= 21;
-                    })
-                    .map(({ d, idx }) => {
-                      const cal = calendarByDate.get(d.dateIso);
-                      const awayMode =
-                        preferences?.workSchedule?.dateAwayModes?.[d.dateIso] ??
-                        (cal?.dayMode === 'eating_out'
-                          ? 'eating_out'
-                          : cal?.skipStorageConsumption || cal?.dayMode === 'away'
-                            ? 'away'
-                            : null);
-                      const sched =
-                        d.scheduleType ??
-                        resolveDayScheduleType(d.dateIso, preferences?.workSchedule, cal?.dayScheduleType);
-                      const shortSched =
-                        awayMode === 'eating_out'
-                          ? 'Auswärts'
-                          : awayMode === 'away'
-                            ? 'Kein Kochen'
-                            : DAY_SCHEDULE_LABELS[sched]?.short ?? 'Arbeit';
-                      const dayShort = d.day.slice(0, 2);
-                      const dateShort = `${d.dateIso.slice(8, 10)}.${d.dateIso.slice(5, 7)}.`;
-                      const dayTrip = shoppingTripByDate.get(d.dateIso);
-                      const isTodayCell = d.dateIso === todayIso;
-                      const isPastCell = d.dateIso < todayIso;
-                      const dayStatus = resolveDayPlanStatus(d, displayMealPlan);
-                      const isDraftCell = dayStatus === 'draft';
-                      const isCycleBoundary =
-                        cyclePartition.hasMixedCycles &&
-                        cyclePartition.firstDraftDateIso === d.dateIso;
-                      const isSelectedFocus =
-                        (planViewMode === 'focus' && daySort === 'date' && effectiveSelectedDayIso === d.dateIso) ||
-                        highlightedDayIso === d.dateIso;
-                      return (
-                        <button
-                          key={`overview-${d.dateIso}-${idx}`}
-                          type="button"
-                          onClick={() => jumpToPlanDay(d.dateIso, idx)}
-                          aria-current={isSelectedFocus ? 'date' : undefined}
-                          className={`w-[172px] lg:w-auto lg:min-w-0 shrink-0 snap-start px-3 py-3 text-left cursor-pointer transition-all relative flex flex-col justify-between gap-2 ${
-                            isCycleBoundary ? 'border-l-2 border-l-[#E4B45C]/80' : ''
-                          } ${
-                            isSelectedFocus
-                              ? isFocusConnected
-                                ? 'bg-gradient-to-b from-[#6D214F]/75 to-[#441634]/85 shadow-[inset_0_3px_0_0_#F092BA] text-white'
-                                : 'bg-gradient-to-b from-[#6D214F]/65 to-[#3D142E]/75 shadow-[inset_0_0_0_1.5px_#F092BA] text-white'
-                              : isPastCell
-                                ? `bg-[#120D15]/90 opacity-60 hover:opacity-100 ${isFocusConnected ? 'shadow-[inset_0_-1px_0_0_rgba(245,239,243,0.1)]' : ''}`
-                                : isDraftCell
-                                  ? `bg-[#E4B45C]/[0.04] hover:bg-[#E4B45C]/[0.09] shadow-[inset_0_2px_0_0_rgba(228,180,92,0.55)]`
-                                  : awayMode
-                                    ? `bg-[#1B151D] hover:bg-[#241B28] ${isFocusConnected ? 'shadow-[inset_0_-1px_0_0_rgba(245,239,243,0.1)]' : ''}`
-                                    : isTodayCell
-                                      ? `bg-[#241622] hover:bg-[#2D1B2B] shadow-[inset_0_2px_0_0_rgba(222,107,156,0.75)]`
-                                      : `hover:bg-[#221926] ${isFocusConnected ? 'shadow-[inset_0_-1px_0_0_rgba(245,239,243,0.1)]' : ''}`
-                          }`}
-                        >
-                          <div className="w-full flex items-baseline justify-between gap-1.5 tabular-nums">
-                            <span
-                              className={`inline-flex items-center gap-1 text-[11px] font-semibold whitespace-nowrap ${
-                                isSelectedFocus
-                                  ? 'text-white'
-                                  : isTodayCell
-                                    ? 'text-[#F092BA]'
-                                    : 'text-[#E7DCE3]'
-                              }`}
-                            >
-                              {(isPastCell || (dayStatus === 'active' && !unlockActivePlan)) && (
-                                <Lock
-                                  className={`w-2.5 h-2.5 shrink-0 ${isSelectedFocus ? 'text-[#F5EFF3]/80' : 'text-[#A896A3]'}`}
-                                  aria-label={isPastCell ? 'Vergangen' : 'Gesperrt'}
-                                />
-                              )}
-                              <span>{isTodayCell ? 'Heute' : dayShort}</span>
-                              <span className={isSelectedFocus ? 'text-[#F5EFF3]/75 font-normal' : 'text-[#A896A3] font-normal'}>
-                                {dateShort}
-                              </span>
-                            </span>
-                            <span
-                              className={`text-[11px] font-semibold whitespace-nowrap ${
-                                isSelectedFocus
-                                  ? 'text-[#8CE0B0]'
-                                  : d.estimatedCostEur > 0
-                                    ? 'text-[#6EC494]'
-                                    : 'text-[#A896A3]'
-                              }`}
-                            >
-                              {d.estimatedCostEur > 0 ? formatEur(d.estimatedCostEur) : 'Vorrat'}
-                            </span>
-                          </div>
-                          <p
-                            className={`text-[12px] leading-snug line-clamp-2 min-h-[2.15rem] ${
-                              isSelectedFocus ? 'text-white font-semibold' : 'text-[#F5EFF3]/92 font-medium'
-                            }`}
-                          >
-                            {d.mealTitle || d.note || 'Offen'}
-                          </p>
-                          <div
-                            className={`flex items-center justify-between gap-1 text-[10px] tabular-nums pt-0.5 ${
-                              isSelectedFocus ? 'text-[#F5EFF3]/80' : 'text-[#A896A3]'
-                            }`}
-                          >
-                            <span className="truncate">
-                              {isMultiWeek ? `W${Math.floor(idx / 7) + 1} · ` : ''}
-                              {isDraftCell ? (
-                                <span className={isSelectedFocus ? 'text-[#F6CF7D] font-medium' : 'text-[#E4B45C] font-medium'}>
-                                  Entwurf
-                                </span>
-                              ) : isPastCell ? (
-                                'Vergangen'
-                              ) : (
-                                shortSched
-                              )}
-                            </span>
-                            {dayTrip ? (
-                              <span
-                                className={`inline-flex items-center gap-0.5 whitespace-nowrap font-medium ${
-                                  isSelectedFocus ? 'text-[#B5D8F8]' : 'text-[#90C2F0]'
-                                }`}
-                              >
-                                <ShoppingCart className="w-2.5 h-2.5" />
-                                {dayTrip.itemKeys.length}
-                              </span>
-                            ) : null}
-                          </div>
-                        </button>
-                      );
-                    })}
-                </div>
-              </div>
-            )}
+                  <p className="text-[11px] text-[#A896A3]">
+                    Tagesdetails öffnest du über <span className="text-[#F5EFF3]">„Plan im Fenster bearbeiten“</span> oder unter{' '}
+                    <span className="text-[#F5EFF3]">„Kalender &amp; Reste“</span>.
+                  </p>
+                </>
+              )}
+            </div>
           </div>
 
           {!isFocusConnected && deduplicatedInfoOnlyUrgentNames.length > 0 && (
@@ -4317,13 +4050,14 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
         </section>
       )}
 
-      {activeSubTab === 'week' && (
+      {/* Inline day-by-day meal grid intentionally hidden — full schedule lives in PlanReviewModal (editing) and Kalender & Reste (overview). */}
+      {false && activeSubTab === 'week' && (
         <section id="plan-days-section" className={isFocusConnected ? 'mt-0! space-y-3 scroll-mt-4' : 'space-y-4 scroll-mt-4'}>
           {swapSource && (
             <div className="sticky top-2 z-20 rounded-xl bg-[#6D214F] border border-[#F092BA]/60 px-4 py-2.5 flex items-center justify-between gap-3 text-xs shadow-lg">
               <div className="min-w-0">
                 <p className="font-semibold text-white truncate">
-                  ⇄ Tauschen: „{swapSource.title}“ ({swapSource.dayLabel})
+                  ⇄ Tauschen: „{swapSource?.title}“ ({swapSource?.dayLabel})
                 </p>
                 <p className="text-[11px] text-[#F5EFF3]/85">
                   Klicke bei einem anderen Gericht auf „Hier tauschen“, um beide Tage zu tauschen.

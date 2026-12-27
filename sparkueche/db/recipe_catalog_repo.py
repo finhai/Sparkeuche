@@ -1162,19 +1162,44 @@ def _build_fts_query(raw_query: str) -> str:
     return " AND ".join(f'"{t}"*' for t in tokens[:8])
 
 
+_ALLOWED_SORT_KEYS: frozenset[str] = frozenset({"relevance", "title", "time", "ingredients", "quality"})
+
+
+def _build_catalog_order_by(sort_key: str, sort_dir: str, *, has_fts: bool) -> str:
+    safe_key = sort_key if sort_key in _ALLOWED_SORT_KEYS else "relevance"
+    direction = "ASC" if sort_dir == "asc" else "DESC"
+    if safe_key == "title":
+        return f"LOWER(r.title) {direction}, r.id ASC"
+    if safe_key == "time":
+        return f"CASE WHEN r.total_minutes > 0 THEN 0 ELSE 1 END ASC, r.total_minutes {direction}, r.quality_score DESC, r.id ASC"
+    if safe_key == "ingredients":
+        return (
+            "COALESCE(json_array_length(CASE WHEN json_valid(r.core_ingredients_json) "
+            f"THEN r.core_ingredients_json ELSE '[]' END), 0) {direction}, r.quality_score DESC, r.id ASC"
+        )
+    if safe_key == "quality":
+        return f"r.quality_score {direction}, r.id ASC"
+    if has_fts:
+        return "bm25(recipes_fts), r.quality_score DESC, r.id ASC"
+    return f"r.quality_score {direction}, r.id ASC"
+
+
 def search_catalog(
     *,
     query: str = "",
+    ingredient: str = "",
     pantry_items: list[str] | None = None,
     max_minutes: int | None = None,
     diet: str = "",
     category: str = "",
     only_canonical: bool = True,
+    sort: str = "relevance",
+    sort_dir: str = "desc",
     limit: int = 20,
     offset: int = 0,
     db_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Durchsucht den lokalen Rezeptkatalog per FTS5 + Vorrats-Überlappung (für knappe Budgets/Vorräte)."""
+    """Durchsucht den lokalen Rezeptkatalog per FTS5 + Zutaten-/Sortierfilter + Vorrats-Überlappung."""
     path = _resolve_db_path(db_path)
     if not path.is_file():
         return {"items": [], "total": 0, "dbExists": False}
@@ -1182,6 +1207,12 @@ def search_catalog(
     init_recipe_catalog_db(path)
     safe_limit = max(1, min(100, int(limit)))
     safe_offset = max(0, int(offset))
+    safe_sort = str(sort or "relevance").strip().lower()
+    if safe_sort not in _ALLOWED_SORT_KEYS:
+        safe_sort = "relevance"
+    safe_dir = "asc" if str(sort_dir or "").strip().lower() == "asc" else "desc"
+    if safe_sort == "title" and str(sort_dir or "").strip().lower() not in ("asc", "desc"):
+        safe_dir = "asc"
     fts_expr = _build_fts_query(query)
     pantry_norms = {normalize_ingredient_name(p) for p in (pantry_items or []) if normalize_ingredient_name(p)}
 
@@ -1192,14 +1223,52 @@ def search_catalog(
     if max_minutes is not None and max_minutes > 0:
         where.append("(r.total_minutes = 0 OR r.total_minutes <= ?)")
         params.append(int(max_minutes))
-    if diet.strip():
-        where.append("(LOWER(r.diet_tags_json) LIKE ? OR LOWER(r.variant_tags_json) LIKE ?)")
-        dpat = f"%{diet.strip().lower()}%"
-        params.extend([dpat, dpat])
-    cat_clean = category.strip().lower()
-    if cat_clean and cat_clean in VALID_RECIPE_CATEGORIES:
-        where.append("r.category = ?")
-        params.append(cat_clean)
+    diet_clean = str(diet or "").strip().lower()
+    if diet_clean:
+        if diet_clean.startswith("vegetar"):
+            # Vegan ist eine Teilmenge von Vegetarisch (verhindert 0-Treffer bei fehlendem Doppel-Tag).
+            where.append(
+                "(LOWER(r.diet_tags_json) LIKE ? OR LOWER(r.diet_tags_json) LIKE ? "
+                "OR LOWER(r.variant_tags_json) LIKE ? OR LOWER(r.variant_tags_json) LIKE ?)"
+            )
+            params.extend(["%vegetar%", "%vegan%", "%vegetar%", "%vegan%"])
+        elif diet_clean.startswith("vegan"):
+            where.append("(LOWER(r.diet_tags_json) LIKE ? OR LOWER(r.variant_tags_json) LIKE ?)")
+            params.extend(["%vegan%", "%vegan%"])
+        else:
+            where.append("(LOWER(r.diet_tags_json) LIKE ? OR LOWER(r.variant_tags_json) LIKE ?)")
+            dpat = f"%{diet_clean}%"
+            params.extend([dpat, dpat])
+
+    cat_parts = [c.strip().lower() for c in str(category or "").split(",") if c.strip().lower() in VALID_RECIPE_CATEGORIES]
+    if cat_parts:
+        # Deduplizieren bei Erhalt der Reihenfolge
+        unique_cats = list(dict.fromkeys(cat_parts))
+        if len(unique_cats) == 1:
+            where.append("r.category = ?")
+            params.append(unique_cats[0])
+        else:
+            placeholders = ",".join("?" for _ in unique_cats)
+            where.append(f"r.category IN ({placeholders})")
+            params.extend(unique_cats)
+
+    ing_clean = str(ingredient or "").strip().lower()
+    if ing_clean:
+        ing_norm = normalize_ingredient_name(ing_clean)
+        ing_pat = f"%{ing_clean}%"
+        if ing_norm and ing_norm != ing_clean:
+            norm_pat = f"%{ing_norm}%"
+            where.append(
+                "(LOWER(r.ingredients_json) LIKE ? OR LOWER(r.core_ingredients_json) LIKE ? "
+                "OR LOWER(r.ingredients_json) LIKE ? OR LOWER(r.core_ingredients_json) LIKE ?)"
+            )
+            params.extend([ing_pat, ing_pat, norm_pat, norm_pat])
+        else:
+            where.append("(LOWER(r.ingredients_json) LIKE ? OR LOWER(r.core_ingredients_json) LIKE ?)")
+            params.extend([ing_pat, ing_pat])
+
+    order_sql = _build_catalog_order_by(safe_sort, safe_dir, has_fts=bool(fts_expr))
+    use_pantry_rerank = bool(pantry_norms) and safe_sort == "relevance" and safe_offset == 0
 
     with get_catalog_connection(path) as conn:
         if fts_expr:
@@ -1210,11 +1279,22 @@ def search_catalog(
                 FROM recipes_fts f
                 JOIN recipes r ON r.id = f.rowid
                 WHERE recipes_fts MATCH ? {where_sql}
-                ORDER BY bm25(recipes_fts), r.quality_score DESC
+                ORDER BY {order_sql}
                 LIMIT ? OFFSET ?
                 """,
-                [fts_expr, *params, safe_limit * 3 if pantry_norms else safe_limit, safe_offset],
+                [fts_expr, *params, safe_limit * 3 if use_pantry_rerank else safe_limit, safe_offset],
             ).fetchall()
+            total = int(
+                conn.execute(
+                    f"""
+                    SELECT COUNT(*)
+                    FROM recipes_fts f
+                    JOIN recipes r ON r.id = f.rowid
+                    WHERE recipes_fts MATCH ? {where_sql}
+                    """,
+                    [fts_expr, *params],
+                ).fetchone()[0]
+            )
         else:
             where_sql = f"WHERE {' AND '.join(where)}" if where else ""
             rows = conn.execute(
@@ -1222,14 +1302,15 @@ def search_catalog(
                 SELECT r.*
                 FROM recipes r
                 {where_sql}
-                ORDER BY r.quality_score DESC, r.id ASC
+                ORDER BY {order_sql}
                 LIMIT ? OFFSET ?
                 """,
-                [*params, safe_limit * 3 if pantry_norms else safe_limit, safe_offset],
+                [*params, safe_limit * 3 if use_pantry_rerank else safe_limit, safe_offset],
             ).fetchall()
+            total = int(conn.execute(f"SELECT COUNT(*) FROM recipes r {where_sql}", params).fetchone()[0])
 
         if not rows:
-            return {"items": [], "total": 0, "dbExists": True}
+            return {"items": [], "total": total, "dbExists": True}
 
         cluster_keys = list({str(r["cluster_key"]) for r in rows if r["cluster_key"]})
         variant_counts: dict[str, int] = {}
@@ -1258,7 +1339,7 @@ def search_catalog(
                 item["missingCore"] = missing
             items.append(item)
 
-        if pantry_norms:
+        if use_pantry_rerank:
             items.sort(
                 key=lambda x: (
                     -int(x.get("pantryMatchCount", 0)),
@@ -1267,9 +1348,6 @@ def search_catalog(
                 )
             )
         items = items[:safe_limit]
-
-        total_sql = f"SELECT COUNT(*) FROM recipes r {'WHERE ' + ' AND '.join(where) if where else ''}"
-        total = int(conn.execute(total_sql, params).fetchone()[0])
 
     return {"items": items, "total": total, "dbExists": True}
 

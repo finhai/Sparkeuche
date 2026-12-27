@@ -3736,23 +3736,33 @@ def api_recipe_catalog_stats(_user: dict[str, Any] = Depends(require_user)) -> d
 @app.get("/api/recipes/catalog/search")
 def api_recipe_catalog_search(
     q: str = Query("", max_length=160),
+    ingredient: str = Query("", max_length=120),
     pantry: str = Query("", max_length=800),
     max_minutes: int | None = Query(None, ge=1, le=1440),
     diet: str = Query("", max_length=64),
-    category: str = Query("", max_length=32),
+    category: str = Query("", max_length=64),
     only_canonical: bool = Query(True),
+    sort: str = Query("relevance", max_length=24),
+    sort_dir: str = Query("desc", max_length=8),
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0, le=10000),
     _user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
     pantry_items = [p.strip() for p in pantry.split(",") if p.strip()][:60]
+    safe_sort = sort.strip().lower()
+    if safe_sort not in {"relevance", "title", "time", "ingredients", "quality"}:
+        safe_sort = "relevance"
+    safe_sort_dir = "asc" if sort_dir.strip().lower() == "asc" else "desc"
     return recipe_catalog_repo.search_catalog(
         query=q,
+        ingredient=ingredient,
         pantry_items=pantry_items,
         max_minutes=max_minutes,
         diet=diet,
         category=category,
         only_canonical=only_canonical,
+        sort=safe_sort,
+        sort_dir=safe_sort_dir,
         limit=limit,
         offset=offset,
     )

@@ -11,13 +11,13 @@ import {
 test('PRIMARY_PILLARS defines exactly 5 streamlined top-level pillars', () => {
   assert.deepEqual(
     PRIMARY_PILLARS.map((p) => p.label),
-    ['Heute', 'Vorrat', 'Einkauf', 'Kochen', 'Budget']
+    ['Heute', 'Vorrat', 'Plan & Einkauf', 'Kochen', 'Budget']
   );
 });
 
 test('resolveActivePillar maps every consolidated tab and excludes utility header destinations', () => {
   assert.equal(resolveActivePillar('home'), 'heute');
-  assert.equal(resolveActivePillar('kalender'), 'heute');
+  assert.equal(resolveActivePillar('kalender'), 'einkauf');
   assert.equal(resolveActivePillar('vorrat'), 'vorrat');
   assert.equal(resolveActivePillar('kochen'), 'kochen');
   assert.equal(resolveActivePillar('wochenplan'), 'einkauf');
@@ -29,13 +29,10 @@ test('resolveActivePillar maps every consolidated tab and excludes utility heade
 });
 
 test('getPillarSubTabs exposes sub-navigation only for multi-view pillars', () => {
-  assert.deepEqual(
-    getPillarSubTabs('heute').map((t) => t.key),
-    ['home', 'kalender']
-  );
+  assert.deepEqual(getPillarSubTabs('heute'), []);
   assert.deepEqual(
     getPillarSubTabs('einkauf').map((t) => t.key),
-    ['wochenplan', 'angebote']
+    ['wochenplan', 'kalender', 'angebote']
   );
   assert.deepEqual(getPillarSubTabs('vorrat'), []);
   assert.deepEqual(getPillarSubTabs('kochen'), []);

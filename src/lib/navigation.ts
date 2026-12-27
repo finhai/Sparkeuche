@@ -14,10 +14,7 @@ export const PRIMARY_PILLARS: ReadonlyArray<PrimaryPillarDef> = [
     key: 'heute',
     label: 'Heute',
     defaultTab: 'home',
-    tabs: [
-      { key: 'home', label: 'Übersicht' },
-      { key: 'kalender', label: 'Kalender & Reste' },
-    ],
+    tabs: [{ key: 'home', label: 'Übersicht' }],
   },
   {
     key: 'vorrat',
@@ -27,10 +24,11 @@ export const PRIMARY_PILLARS: ReadonlyArray<PrimaryPillarDef> = [
   },
   {
     key: 'einkauf',
-    label: 'Einkauf',
+    label: 'Plan & Einkauf',
     defaultTab: 'wochenplan',
     tabs: [
-      { key: 'wochenplan', label: 'Wochenplan & Liste' },
+      { key: 'wochenplan', label: 'Planer & Liste' },
+      { key: 'kalender', label: 'Kalender & Reste' },
       { key: 'angebote', label: 'Angebote & Märkte' },
     ],
   },
@@ -54,7 +52,7 @@ export const TAB_LABELS: Record<TabKey, string> = {
   inbox: 'Scannen & Inbox',
   kochen: 'Kochen',
   angebote: 'Angebote & Märkte',
-  wochenplan: 'Wochenplan & Liste',
+  wochenplan: 'Planer & Liste',
   kalender: 'Kalender & Reste',
   budget: 'Budget',
   einstellungen: 'Einstellungen',

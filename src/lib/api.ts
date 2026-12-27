@@ -1326,21 +1326,27 @@ export const api = {
     }>('/api/recipes/catalog/stats'),
   searchRecipeCatalog: (params: {
     q?: string;
+    ingredient?: string;
     pantry?: string[];
     maxMinutes?: number;
     diet?: string;
     category?: string;
     onlyCanonical?: boolean;
+    sort?: 'relevance' | 'title' | 'time' | 'ingredients' | 'quality';
+    sortDir?: 'asc' | 'desc';
     limit?: number;
     offset?: number;
   }) => {
     const qs = new URLSearchParams();
     if (params.q) qs.set('q', params.q);
+    if (params.ingredient) qs.set('ingredient', params.ingredient);
     if (params.pantry && params.pantry.length > 0) qs.set('pantry', params.pantry.slice(0, 60).join(','));
     if (params.maxMinutes && params.maxMinutes > 0) qs.set('max_minutes', String(Math.round(params.maxMinutes)));
     if (params.diet) qs.set('diet', params.diet);
     if (params.category) qs.set('category', params.category);
     if (params.onlyCanonical !== undefined) qs.set('only_canonical', params.onlyCanonical ? 'true' : 'false');
+    if (params.sort) qs.set('sort', params.sort);
+    if (params.sortDir) qs.set('sort_dir', params.sortDir);
     qs.set('limit', String(params.limit ?? 24));
     qs.set('offset', String(params.offset ?? 0));
     return requestJson<{
