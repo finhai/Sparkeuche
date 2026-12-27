@@ -4306,6 +4306,8 @@ export interface GuidedPlanInput {
   clearedAwayDates?: string[];
   /** Wenn true, gelten nur explizite Einträge aus workSchedule.dateAwayModes (nicht ältere calendarDays-Flags). */
   ignoreCalendarAwayModes?: boolean;
+  /** Wenn true, überschreiben ältere calendarDays.disabledSlotIds nicht die aktuell gewählten Essenszeiten. */
+  ignoreCalendarDisabledSlots?: boolean;
 }
 
 function formatShortGermanTripDate(dateIso: string): string {
@@ -5909,7 +5911,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
         const disabledIds = resolveDayDisabledSlotIds(
           d,
           workSchedule,
-          cal,
+          input.ignoreCalendarDisabledSlots ? undefined : cal,
           input.perDateDisabledSlotIds?.[d]
         );
         const activeSlotsForDate = orderedSlots.filter((s) => !disabledIds.includes(s.id));
@@ -5976,7 +5978,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       const dayDisabledSlotIds = resolveDayDisabledSlotIds(
         dateIso,
         workSchedule,
-        cal,
+        input.ignoreCalendarDisabledSlots ? undefined : cal,
         input.perDateDisabledSlotIds?.[dateIso]
       );
       const daySlotConfigs = orderedSlots.filter((s) => !dayDisabledSlotIds.includes(s.id));
@@ -10808,7 +10810,9 @@ export function updateDayScheduleAndReplan(params: {
       scenario: mealPlan.scenario,
       todayIso,
       avoidTitles: Array.from(new Set(otherTitles)),
-      ...(targetDay.disabledSlotIds !== undefined
+      ignoreCalendarAwayModes: true,
+      ignoreCalendarDisabledSlots: wasEmpty,
+      ...(!wasEmpty && targetDay.disabledSlotIds !== undefined
         ? { perDateDisabledSlotIds: { [targetDay.dateIso]: targetDay.disabledSlotIds } }
         : {}),
     });

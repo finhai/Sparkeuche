@@ -55,7 +55,14 @@ export function mapBackendCatalogRowToRecipeCard(raw: Record<string, unknown>): 
     }
     const obj = item as Record<string, unknown>;
     const name = String(obj.name ?? obj.raw ?? '').trim();
-    const amount = [obj.amount, obj.unit].filter(Boolean).join(' ').trim() || String(obj.quantity ?? '');
+    const rawAmt = String(obj.amount ?? '').trim();
+    const rawUnit = String(obj.unit ?? '').trim();
+    const amount =
+      rawAmt && rawUnit
+        ? rawAmt.toLowerCase().endsWith(rawUnit.toLowerCase())
+          ? rawAmt
+          : `${rawAmt} ${rawUnit}`
+        : rawAmt || rawUnit || String(obj.quantity ?? '');
     return {
       name: name || 'Zutat',
       amount,

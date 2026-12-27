@@ -213,7 +213,13 @@ export function buildMealSlotsForRhythm(
     });
     if (!mapped.some((s) => s.slotType === 'dinner' && s.enabled)) {
       const fallbackDinner = DEFAULT_MEAL_SLOTS.find((s) => s.slotType === 'dinner');
-      if (fallbackDinner) mapped.push({ ...fallbackDinner, enabled: true });
+      if (fallbackDinner) {
+        mapped.push({
+          ...fallbackDinner,
+          allowedMealTypes: fallbackDinner.allowedMealTypes ? [...fallbackDinner.allowedMealTypes] : undefined,
+          enabled: true,
+        });
+      }
     }
     return mapped;
   }

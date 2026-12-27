@@ -372,7 +372,7 @@ _BAKING_INGREDIENT_HINTS: frozenset[str] = frozenset(
     {"backpulver", "hefe", "trockenhefe", "vanillezucker", "vanillinzucker", "baking powder", "baking soda", "yeast", "puderzucker"}
 )
 
-CATEGORY_CLASSIFIER_VERSION = "2"
+CATEGORY_CLASSIFIER_VERSION = "3"
 
 _CATALOG_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS recipes (
@@ -645,9 +645,6 @@ def classify_recipe_category(
 ) -> str:
     """Klassifiziert ein Rezept in cooking/baking/bread/dessert/breakfast/drink."""
     exp = str(explicit_category or "").strip().lower()
-    if exp in VALID_RECIPE_CATEGORIES and exp != "cooking":
-        return exp
-
     title_str = str(title or "").strip()
     tag_blob = " ".join(str(t or "") for t in (tags or []))
     url_low = str(source_url or "").lower()
@@ -668,6 +665,9 @@ def classify_recipe_category(
     for cat, pat in _CATEGORY_PATTERNS:
         if pat.search(title_str):
             return cat
+
+    if exp in VALID_RECIPE_CATEGORIES and exp != "cooking":
+        return exp
 
     if any(host in url_low for host in ("marcelpaa.com", "hefe-und-mehr.de", "ploetzblog.de")):
         return "bread"

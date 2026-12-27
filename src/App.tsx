@@ -6892,6 +6892,26 @@ export default function App() {
       ),
     };
 
+    const prevReservedSnapshot = prev.mealPlan.reservedRecipesSnapshot ?? [];
+    const samePlanWindow = Boolean(
+      prev.mealPlan.days?.[0]?.dateIso && prev.mealPlan.days[0].dateIso === effectiveStartDateIso
+    );
+    const effectiveReservedRecipes: ReservedRecipe[] = (() => {
+      const live = prev.reservedRecipes ?? [];
+      if (!samePlanWindow || prevReservedSnapshot.length === 0) return live;
+      const merged: ReservedRecipe[] = [...live];
+      const seenIds = new Set(merged.map((r) => r.id));
+      const seenTitles = new Set(merged.map((r) => r.recipe.title.trim().toLowerCase()));
+      for (const snap of prevReservedSnapshot) {
+        const titleKey = snap.recipe.title.trim().toLowerCase();
+        if (seenIds.has(snap.id) || seenTitles.has(titleKey)) continue;
+        seenIds.add(snap.id);
+        seenTitles.add(titleKey);
+        merged.push(snap);
+      }
+      return merged;
+    })();
+
     const nextPlan = generateGuidedMealPlan({
       todayIso,
       startDateIso: effectiveStartDateIso,
@@ -6916,6 +6936,9 @@ export default function App() {
       mustIncludePantryIds: effectiveMustIncludeIds,
       skippedBuyKeys: prev.mealPlan.skippedBuyKeys,
       offerOverrides: prev.mealPlan.offerOverrides,
+      reservedRecipes: effectiveReservedRecipes,
+      ignoreCalendarAwayModes: true,
+      ignoreCalendarDisabledSlots: true,
     });
     const draftPlan: MealPlan = {
       ...nextPlan,

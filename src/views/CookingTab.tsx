@@ -650,7 +650,8 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
     const { ranked, usingRemoteItems, usingCuratedFallback, totalAvailableCount } = useMemo(() => {
       const maxMin = quickFastOnly ? 25 : Number.parseInt(maxMinutes, 10);
 
-      const excludeSweets = hasActiveSweetExclusion(activeExclusions);
+      const excludeSweets =
+        hasActiveSweetExclusion(activeExclusions) && browseCategory !== 'dessert';
 
       const isAllowedByExclusions = (recipe: RecipeCard) => {
         if (activeExclusions.length === 0) return true;

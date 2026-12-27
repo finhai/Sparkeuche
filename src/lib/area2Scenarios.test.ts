@@ -1804,4 +1804,53 @@ test('integrateUrgentPantryItemsIntoPlan never places a shopping-requiring dish 
   );
 });
 
+test('Scenario 22: Brunch & Dinner fills all 7 days ignoring stale calendar away/disabled flags and keeps reserved recipes', () => {
+  const s = buildBudgetTestState('2026-12-27');
+  const startIso = '2026-12-27';
+  const brunchDinnerSlots = buildMealSlotsForRhythm('late_breakfast', s.preferences.mealSlots);
+  const staleCalendarDays = [0, 1, 2, 3, 4, 5, 6].map((offset) => {
+    const dt = new Date(`${startIso}T12:00:00Z`);
+    dt.setUTCDate(dt.getUTCDate() + offset);
+    const iso = dt.toISOString().slice(0, 10);
+    return {
+      dateIso: iso,
+      dayMode: (offset === 0 || offset === 3 || offset === 5 ? 'eating_out' : 'normal') as 'eating_out' | 'normal',
+      skipStorageConsumption: offset === 0 || offset === 3 || offset === 5,
+      servings: 1,
+      servingsMode: 'cook_fresh_for_n' as const,
+      hasShopping: false,
+      disabledSlotIds: ['dinner'],
+    };
+  });
+  const plan = generateGuidedMealPlan({
+    startDateIso: startIso,
+    todayIso: startIso,
+    planDaysCount: 7,
+    planBudgetEur: 10,
+    slotConfigs: brunchDinnerSlots,
+    workSchedule: {
+      preset: 'standard',
+      weekdayTypes: { '1': 'workday', '2': 'workday', '3': 'workday', '4': 'workday', '5': 'workday', '6': 'free', '7': 'free' },
+    },
+    calendarDays: staleCalendarDays,
+    inventory: s.inventory,
+    offers: s.offers,
+    preferences: { ...s.preferences, mealSlots: brunchDinnerSlots },
+    excludedRules: [],
+    cookedComponents: [],
+    stapleRules: [],
+    ignoreCalendarAwayModes: true,
+    ignoreCalendarDisabledSlots: true,
+  });
+  assert.equal(plan.days.length, 7);
+  for (const day of plan.days) {
+    assert.equal(
+      day.slots?.length,
+      2,
+      `Expected both Brunch and Dinner on ${day.dateIso}, got ${day.slots?.length ?? 0} (${day.note ?? ''})`
+    );
+    assert.ok(day.slots?.some((sl) => sl.slotType === 'dinner'), `Dinner missing on ${day.dateIso}`);
+  }
+});
+
 

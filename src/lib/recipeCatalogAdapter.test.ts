@@ -95,3 +95,20 @@ test('separates German compound cakes from Hauptgerichte and savory muffins from
   assert.equal(hasActiveSweetExclusion([{ itemName: 'Süßigkeiten' }]), true);
   assert.equal(hasActiveSweetExclusion([{ itemName: 'Koriander' }]), false);
 });
+
+test('mapBackendCatalogRowToRecipeCard deduplicates repeated ingredient units', () => {
+  const rec = mapBackendCatalogRowToRecipeCard({
+    id: 301,
+    title: 'Einfaches Brot',
+    category: 'bread',
+    ingredients: [
+      { name: 'Mehl', amount: '¼ kg', unit: 'kg' },
+      { name: 'Backpulver', amount: '1 Pkg', unit: 'Pkg' },
+      { name: 'Milch', amount: '250', unit: 'ml' },
+    ],
+    steps: ['Backen'],
+  });
+  assert.equal(rec.ingredients[0]?.amount, '¼ kg');
+  assert.equal(rec.ingredients[1]?.amount, '1 Pkg');
+  assert.equal(rec.ingredients[2]?.amount, '250 ml');
+});
