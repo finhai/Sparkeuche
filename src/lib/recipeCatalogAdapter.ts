@@ -139,55 +139,108 @@ export function matchesCatalogIngredient(recipe: RecipeCard, ingredientQuery: st
   return ingHay.includes(needle);
 }
 
+const SAVORY_BAKED_RE =
+  /(?:herzhaft\w*|pikant\w*|käse[- ]?muffin|gemüse[- ]?muffin|zucchini[- ]?käse|spinat[- ]?feta|kräuterbrot|knoblauchbrötchen|zwiebelkuchen|flammkuchen|kartoffelkuchen|gemüsekuchen)/i;
+
+const SWEET_RECIPE_RE =
+  /(?:kuchen|torte\w*|törtchen|cupcake\w*|brownie\w*|blondie\w*|keks\w*|plätzchen|cookies?|dessert\w*|nachtisch|pudding|mousse|tiramisu|eiscreme|speiseeis|sorbet|parfait|panna\s+cotta|crumble|grießbrei|milchreis|kaiserschmarrn|süß|sweet|schokolade|schoko|bananenbrot|zimtschneck|stollen|lebkuchen|donut|krapfen|berliner|apfelmus|kompott|baiser|meringue|cheesecake)/i;
+
+const SWEET_EXCLUSION_RE =
+  /^(?:süßigkeiten|süßes|süßkram|süßspeisen|sweets?|desserts?|nachtisch|kuchen|gebäck)$/i;
+
+export function isSweetRecipe(recipe: RecipeCard): boolean {
+  const tagsLow = (recipe.tags ?? []).map((t) => t.toLowerCase());
+  const titleAndMeta = [recipe.title, recipe.cuisine, recipe.summary, ...(recipe.tags ?? [])].join(' ');
+  if (SAVORY_BAKED_RE.test(recipe.title)) return false;
+  if (tagsLow.includes('dessert')) return true;
+  if (SWEET_RECIPE_RE.test(titleAndMeta)) return true;
+  return false;
+}
+
+export function hasActiveSweetExclusion(
+  activeExclusions: Array<{ itemName: string; mode?: string }>
+): boolean {
+  return activeExclusions.some((r) => SWEET_EXCLUSION_RE.test(r.itemName.trim()));
+}
+
+const BAKING_OR_SWEET_TITLE_RE =
+  /(?:kuchen|torte\w*|törtchen|muffin\w*|cupcake\w*|brownie\w*|blondie\w*|keks\w*|plätzchen|cookies?|tarte\w*|strudel|hefezopf|zimtschneck\w*|gebäck|biskuit|stollen|lebkuchen|gugelhupf|donut\w*|krapfen|berliner|pudding|mousse|tiramisu|eiscreme|sorbet|parfait|crumble|dessert\w*|nachtisch|milchreis|grießbrei|kaiserschmarrn|bananenbrot|vollkornbrot|dinkelbrot|bauernbrot|sauerteig\w*|brötchen|baguette|ciabatta|focaccia)/i;
+
+const SAVORY_MAIN_OVERRIDE_RE =
+  /(?:zwiebelkuchen|flammkuchen|kartoffelkuchen|gemüsekuchen|fleischkäse|leberkäse|brotsalat|brotsuppe|knoblauchbrot|brotzeit)/i;
+
+export function inferEffectiveCategory(recipe: RecipeCard): Exclude<CatalogBrowseCategory, ''> {
+  const title = recipe.title || '';
+  const tagsLow = (recipe.tags ?? []).map((t) => t.toLowerCase());
+
+  if (SAVORY_MAIN_OVERRIDE_RE.test(title)) return 'cooking';
+  if (SAVORY_BAKED_RE.test(title)) {
+    if (/(?:brot|brötchen|baguette|ciabatta|focaccia)/i.test(title)) return 'baking';
+    if (/(?:muffin|tarte|quiche|gebäck|scone|stange|blätterteig|schnecke)/i.test(title)) return 'baking';
+    return 'cooking';
+  }
+  if (
+    /(?:vollkornbrot|dinkelbrot|bauernbrot|sauerteig\w*|brötchen|baguette|ciabatta|focaccia|brot\b)/i.test(title) &&
+    !/(?:frischkäse[- ]?brot|avocado[- ]?.*brot|tomate[- ]?mozzarella[- ]?brot|rührei.*brot|stulle)/i.test(title)
+  ) {
+    return 'baking';
+  }
+  if (
+    /(?:kuchen|torte\w*|törtchen|muffin\w*|cupcake\w*|brownie\w*|blondie\w*|keks\w*|plätzchen|cookies?|tarte\w*|strudel|hefezopf|zimtschneck\w*|gebäck|biskuit|stollen|lebkuchen|gugelhupf|donut\w*|krapfen|berliner)/i.test(
+      title
+    )
+  ) {
+    return 'baking';
+  }
+  if (
+    /(?:dessert\w*|nachtisch|pudding|mousse|tiramisu|eiscreme|sorbet|parfait|panna\s+cotta|crumble|grießbrei|milchreis|kaiserschmarrn|apfelmus|kompott|rote\s+grütze|cheesecake)/i.test(
+      title
+    )
+  ) {
+    return 'dessert';
+  }
+  if (
+    /(?:frühstück\w*|porridge|müsli|granola|overnight\s+oats|pancake\w*|pfannkuchen|cr[eê]pe\w*|waffel\w*|rührei|spiegelei|omelett\w*|french\s+toast|smoothie\s+bowl|chia[\s-]?pudding|stulle)/i.test(
+      title
+    )
+  ) {
+    return 'breakfast';
+  }
+  if (tagsLow.includes('dessert')) return 'dessert';
+  if (tagsLow.includes('baking') || tagsLow.includes('bread')) return 'baking';
+  if (tagsLow.includes('breakfast')) return 'breakfast';
+  return 'cooking';
+}
+
 export function matchesCatalogCategory(recipe: RecipeCard, category: CatalogBrowseCategory): boolean {
   if (!category) return true;
-  const tagsLow = (recipe.tags ?? []).map((t) => t.toLowerCase());
-  const hay = [
-    recipe.title,
-    recipe.cuisine,
-    recipe.summary,
-    ...(recipe.tags ?? []),
-    ...(recipe.dietTags ?? []),
-  ]
-    .join(' ')
-    .toLowerCase();
-  if (category === 'breakfast') {
-    return (
-      tagsLow.includes('breakfast') ||
-      Boolean(recipe.mealTypes?.includes('breakfast')) ||
-      /frühstück|porridge|müsli|overnight|rührei|spiegelei|pancake|pfannkuchen|stulle|omelette|joghurt|quark|bowl|smoothie|bananenbrot/.test(
-        hay
-      )
-    );
+  const effective = inferEffectiveCategory(recipe);
+  if (category === 'cooking') {
+    if (effective !== 'cooking') return false;
+    if (BAKING_OR_SWEET_TITLE_RE.test(recipe.title) && !SAVORY_MAIN_OVERRIDE_RE.test(recipe.title)) {
+      return false;
+    }
+    return true;
   }
   if (category === 'baking') {
+    return effective === 'baking';
+  }
+  if (category === 'breakfast') {
+    if (effective === 'breakfast') return true;
     return (
-      tagsLow.includes('baking') ||
-      tagsLow.includes('bread') ||
-      /\b(backen|baking|bread|brot|vollkornbrot|dinkelbrot|bananenbrot|brötchen|kuchen|torte|muffin|muffins|keks|kekse|biscuit|sauerteig|hefeteig|hefebrötchen|gebäck|focaccia|pizza|quiche|strudel|crumble|zopf|zimtschnecken|brezel)\b/.test(
-        hay
-      )
+      Boolean(recipe.mealTypes?.includes('breakfast')) &&
+      !/(?:kuchen|torte|cookie|keks|pudding|mousse)/i.test(recipe.title)
     );
   }
-  if (category === 'dessert') {
-    return (
-      tagsLow.includes('dessert') ||
-      /\b(dessert|nachtisch|sweet|süß|pudding|kuchen|torte|muffin|muffins|keks|kekse|eis|creme|mousse|snack|riegel|crumble|bananenbrot|auflauf.*beeren)\b/.test(
-        hay
-      )
-    );
-  }
-  // cooking = main dishes
+  // dessert (Snacks & Desserts)
+  if (SAVORY_BAKED_RE.test(recipe.title)) return false;
+  if (effective === 'dessert') return true;
+  const tagsLow = (recipe.tags ?? []).map((t) => t.toLowerCase());
+  const hay = [recipe.title, recipe.cuisine, recipe.summary, ...(recipe.tags ?? [])].join(' ');
   return (
-    tagsLow.includes('cooking') ||
-    !(
-      (tagsLow.includes('baking') || tagsLow.includes('bread') || tagsLow.includes('dessert')) &&
-      !(recipe.mealTypes?.includes('lunch') || recipe.mealTypes?.includes('dinner'))
-    ) &&
-      !(
-        recipe.mealTypes?.length === 1 &&
-        recipe.mealTypes[0] === 'breakfast' &&
-        !/mittag|abend/.test(hay)
-      )
+    tagsLow.includes('dessert') ||
+    /(?:dessert|nachtisch|sweet|süß|pudding|mousse|tiramisu|crumble|riegel|bananenbrot|auflauf.*beeren|apfel.*crumble|quark.*beeren)/i.test(
+      hay
+    )
   );
 }

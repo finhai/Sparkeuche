@@ -4,7 +4,12 @@ import {
   analyzeReservedBudgetConflict,
   countUnfilledPlanSlots,
 } from './reservedBudgetResolver';
-import { generateGuidedMealPlan, type GuidedPlanInput } from './smartPlanner';
+import {
+  applyMealPlanToCalendarDays,
+  generateGuidedMealPlan,
+  type GuidedPlanInput,
+} from './smartPlanner';
+import { buildMealSlotsForRhythm } from './plannerLogic';
 import { DEFAULT_MEAL_SLOTS, DEFAULT_WORK_SCHEDULE } from './plannerLogic';
 import type { MealPlan, ReservedRecipe, UserPreferences } from './types';
 
@@ -353,5 +358,105 @@ test('reports unassigned_reserved without inflating budget when too few open day
   // Budget is more than enough (50 EUR) — MUST NEVER be bumped up!
   assert.equal(analysis.minRequiredBudgetEur, 50);
   assert.equal(analysis.overrunEur, 0);
+});
+
+test('clearedAwayDates overrides stale calendar eating_out entries, fills Brunch+Dinner on all 7 days, and unlocks calendar sync', () => {
+  const slots = buildMealSlotsForRhythm('late_breakfast', [
+    {
+      id: 'breakfast',
+      slotType: 'breakfast',
+      label: 'Frühstück',
+      time: '07:30',
+      iconKey: 'coffee',
+      enabled: true,
+      workdayRule: 'quick',
+      freeDayRule: 'normal',
+      maxWorkdayMinutes: 15,
+      maxFreeDayMinutes: 25,
+    },
+    {
+      id: 'lunch',
+      slotType: 'lunch',
+      label: 'Mittagessen',
+      time: '12:30',
+      iconKey: 'utensils',
+      enabled: true,
+      workdayRule: 'quick',
+      freeDayRule: 'normal',
+      maxWorkdayMinutes: 20,
+      maxFreeDayMinutes: 35,
+    },
+  ]);
+  // late_breakfast MUST guarantee both Brunch AND Dinner are enabled even when Dinner was missing.
+  assert.equal(slots.filter((s) => s.enabled).length, 2);
+  assert.ok(slots.some((s) => s.enabled && s.slotType === 'lunch'));
+  assert.ok(slots.some((s) => s.enabled && s.slotType === 'dinner'));
+
+  const staleCalendar = [
+    {
+      dateIso: '2026-12-27',
+      dayMode: 'eating_out' as const,
+      servings: 1,
+      servingsMode: 'cook_fresh_for_n' as const,
+      skipStorageConsumption: true,
+      hasShopping: false,
+    },
+    {
+      dateIso: '2026-12-30',
+      dayMode: 'eating_out' as const,
+      servings: 1,
+      servingsMode: 'cook_fresh_for_n' as const,
+      skipStorageConsumption: true,
+      hasShopping: false,
+    },
+    {
+      dateIso: '2027-01-01',
+      dayMode: 'eating_out' as const,
+      servings: 1,
+      servingsMode: 'cook_fresh_for_n' as const,
+      skipStorageConsumption: true,
+      hasShopping: false,
+    },
+  ];
+  const clearedDates = ['2026-12-27', '2026-12-30', '2027-01-01'];
+  const r1 = makeExpensiveReserved('r1', 'Low-Carb Knoblauch-Tofu-Pfanne', 1.49);
+  const r2 = makeExpensiveReserved('r2', 'Cremige Tomatenmark-Frischkäse-Spaghetti', 0.0);
+  const input: GuidedPlanInput = {
+    ...makeBaseInput(40, [r1, r2]),
+    startDateIso: '2026-12-27',
+    planDaysCount: 7,
+    slotConfigs: slots,
+    calendarDays: staleCalendar,
+    clearedAwayDates: clearedDates,
+  };
+  const plan = generateGuidedMealPlan(input);
+  assert.equal(plan.days.length, 7);
+  for (const day of plan.days) {
+    assert.equal(
+      day.slots?.length,
+      2,
+      `Expected both Brunch and Dinner filled on ${day.dateIso}, got ${day.slots?.length ?? 0}`
+    );
+  }
+  const analysis = analyzeReservedBudgetConflict({
+    input,
+    generatedPlan: plan,
+    reservedRecipes: [r1, r2],
+  });
+  assert.equal(analysis.unfilledSlotsCount, 0);
+
+  const syncedCal = applyMealPlanToCalendarDays(
+    plan,
+    staleCalendar,
+    undefined,
+    1,
+    { clearedAwayDates: new Set(clearedDates) }
+  );
+  for (const iso of clearedDates) {
+    const entry = syncedCal.find((c) => c.dateIso === iso);
+    assert.ok(entry, `Calendar entry missing for ${iso}`);
+    assert.equal(entry!.skipStorageConsumption, false);
+    assert.equal(entry!.dayMode, 'normal');
+  }
 });
 

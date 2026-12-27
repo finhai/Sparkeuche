@@ -312,58 +312,67 @@ _CATEGORY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "bread",
         re.compile(
-            r"\b(?:brot|brötchen|bauernbrot|vollkornbrot|weißbrot|graubrot|mischbrot|mischbrote|toastbrot|knäckebrot|"
-            r"baguette|ciabatta|focaccia|sauerteig\w*|vorteig|brezel\w*|laugengebäck|laugenecken|stuten|fladenbrot|"
-            r"pizzateig|hefeteig\s+grundrezept|sourdough|loaf|flatbread|naan|pita|brioche|buns?|bagels?|rolls?)\b",
+            r"(?:bauernbrot|vollkornbrot|weißbrot|graubrot|mischbrot|toastbrot|knäckebrot|dinkelbrot|roggenbrot|fladenbrot|bananenbrot|hefebrot|"
+            r"brot\b|brötchen|baguette|ciabatta|focaccia|sauerteig\w*|vorteig|brezel\w*|laugengebäck|laugenecken|stuten|"
+            r"pizzateig|hefeteig\s+grundrezept|sourdough|loaf|flatbread|naan|pita|brioche|\bbuns?\b|\bbagels?\b|\brolls?\b)",
             re.IGNORECASE,
         ),
     ),
     (
         "baking",
         re.compile(
-            r"\b(?:kuchen|torte\w*|käsekuchen|apfelkuchen|blechkuchen|rührkuchen|napfkuchen|gugelhupf|sandkuchen|"
-            r"muffin\w*|cupcake\w*|brownie\w*|blondie\w*|keks\w*|plätzchen|cookies?|tarte|tart|quiche\s+süß|pie\b|"
-            r"strudel|hefezopf|zopf|zimtschneck\w*|schnecken|croissant\w*|gebäck|biskuit|mürbeteig|rührteig|"
-            r"brandteig|blätterteig|streusel\w*|scones?|shortbread|biscuits?|cake|cakes|pastry|pastries|baking|baked\s+goods|"
-            r"backen|backmischung|lebkuchen|stollen|waffelteig|macaron\w*|meringue|baiser|donut\w*|berliner|krapfen)\b",
+            r"(?:kuchen|torte\w*|törtchen|muffin\w*|cupcake\w*|brownie\w*|blondie\w*|keks\w*|plätzchen|cookies?|"
+            r"tarte\w*|\btart\b|quiche\s+süß|\bpie\b|strudel|hefezopf|\bzopf\b|zimtschneck\w*|schnecken|croissant\w*|gebäck|"
+            r"biskuit|mürbeteig|rührteig|brandteig|blätterteig|streusel\w*|scones?|shortbread|biscuits?|"
+            r"cakes?\b|pastry|pastries|\bbaking\b|baked\s+goods|backmischung|lebkuchen|stollen|gugelhupf|"
+            r"waffelteig|macaron\w*|meringue|baiser|donut\w*|berliner|krapfen|\bbacken\b)",
             re.IGNORECASE,
         ),
     ),
     (
         "dessert",
         re.compile(
-            r"\b(?:dessert\w*|nachtisch|pudding|mousse|tiramisu|eiscreme|speiseeis|sorbet|parfait|panna\s+cotta|"
-            r"creme\s+br[uû]l[eé]e|cr[eè]me|kompott|crumble|pralin\w*|konfekt|trüffel|süßspeise|grießbrei|milchreis|"
-            r"rote\s+grütze|kaiserschmarrn|apfelmus|fudge|trifle|custard|gelato|ice\s+cream|cheesecake)\b",
+            r"(?:dessert\w*|nachtisch|pudding|mousse|tiramisu|eiscreme|speiseeis|sorbet|parfait|panna\s+cotta|"
+            r"creme\s+br[uû]l[eé]e|\bcr[eè]me\b|kompott|crumble|pralin\w*|konfekt|trüffel|süßspeise|grießbrei|milchreis|"
+            r"rote\s+grütze|kaiserschmarrn|apfelmus|fudge|trifle|custard|gelato|ice\s+cream|cheesecake)",
             re.IGNORECASE,
         ),
     ),
     (
         "breakfast",
         re.compile(
-            r"\b(?:frühstück\w*|porridge|müsli|granola|overnight\s+oats|pancake\w*|pfannkuchen|cr[eê]pe\w*|waffel\w*|"
-            r"waffles?|rührei|omelett\w*|french\s+toast|smoothie\s+bowl|chia[\s-]?pudding|breakfast|brunch|oatmeal)\b",
+            r"(?:frühstück\w*|porridge|müsli|granola|overnight\s+oats|pancake\w*|pfannkuchen|cr[eê]pe\w*|waffel\w*|"
+            r"waffles?|rührei|omelett\w*|french\s+toast|smoothie\s+bowl|chia[\s-]?pudding|breakfast|brunch|oatmeal)",
             re.IGNORECASE,
         ),
     ),
     (
         "drink",
         re.compile(
-            r"\b(?:smoothie|milkshake|milchshake|cocktail|mocktail|limonade|eistee|iced\s+tea|punsch|glühwein|"
-            r"bowle|lassi|saft|drink|beverage|getränk|schorle|espresso|cappuccino|latte|matcha|chai|kakao)\b",
+            r"(?:smoothie|milkshake|milchshake|cocktail|mocktail|limonade|eistee|iced\s+tea|punsch|glühwein|"
+            r"bowle|lassi|\bsaft\b|\bdrink\b|beverage|getränk|schorle|espresso|cappuccino|latte|matcha|chai|kakao)",
             re.IGNORECASE,
         ),
     ),
 )
 
 _BAKING_TITLE_EXCLUDES_RE = re.compile(
-    r"\b(?:zwiebelkuchen|flammkuchen|kartoffelkuchen|gemüsekuchen|herzhaft\w*|pikant\w*|fleischkäse|leberkäse|fischbrötchen|hamburgerbrötchen\s+mit\s+patty|brotzeit|brotsalat|brotsuppe|knoblauchbrot)\b",
+    r"(?:zwiebelkuchen|flammkuchen|kartoffelkuchen|gemüsekuchen|lauchkuchen|spinatkuchen|"
+    r"fleischkäse|leberkäse|fischbrötchen|hamburgerbrötchen\s+mit\s+patty|brotzeit|brotsalat|brotsuppe|knoblauchbrot|"
+    r"schinken[- ]?käse[- ]?toast|käse[- ]?toast)",
+    re.IGNORECASE,
+)
+
+_SAVORY_BAKED_RE = re.compile(
+    r"(?:herzhaft\w*|pikant\w*|käse[- ]?muffin|gemüse[- ]?muffin|zucchini[- ]?käse|spinat[- ]?feta|kräuterbrot|knoblauchbrötchen)",
     re.IGNORECASE,
 )
 
 _BAKING_INGREDIENT_HINTS: frozenset[str] = frozenset(
     {"backpulver", "hefe", "trockenhefe", "vanillezucker", "vanillinzucker", "baking powder", "baking soda", "yeast", "puderzucker"}
 )
+
+CATEGORY_CLASSIFIER_VERSION = "2"
 
 _CATALOG_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS recipes (
@@ -450,6 +459,11 @@ CREATE TABLE IF NOT EXISTS import_runs (
     notes TEXT NOT NULL DEFAULT '',
     imported_at TEXT NOT NULL DEFAULT (datetime('now', 'utc'))
 );
+
+CREATE TABLE IF NOT EXISTS catalog_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 
@@ -477,12 +491,24 @@ def get_catalog_connection(db_path: str | Path | None = None) -> Iterator[sqlite
 
 
 def _migrate_recipe_catalog_schema(conn: sqlite3.Connection) -> None:
-    """Ergänzt neue Spalten auf bestehenden Datenbanken verlustfrei (z. B. `category`)."""
+    """Ergänzt neue Spalten auf bestehenden Datenbanken verlustfrei und reklassifiziert bei Regel-Updates."""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS catalog_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+    )
     cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(recipes)").fetchall()}
+    added_category = False
     if "category" not in cols:
         conn.execute("ALTER TABLE recipes ADD COLUMN category TEXT NOT NULL DEFAULT 'cooking'")
+        added_category = True
+
+    meta_row = conn.execute(
+        "SELECT value FROM catalog_meta WHERE key = 'category_classifier_version'"
+    ).fetchone()
+    current_version = str(meta_row["value"]) if meta_row else ""
+
+    if added_category or current_version != CATEGORY_CLASSIFIER_VERSION:
         rows = conn.execute(
-            "SELECT id, title, source_url, core_ingredients_json, meal_types_json, variant_tags_json FROM recipes"
+            "SELECT id, title, source_url, core_ingredients_json, meal_types_json, variant_tags_json, category FROM recipes"
         ).fetchall()
         updates: list[tuple[str, int]] = []
         for r in rows:
@@ -498,15 +524,22 @@ def _migrate_recipe_catalog_schema(conn: sqlite3.Connection) -> None:
                 variant_tags = json.loads(r["variant_tags_json"] or "[]")
             except json.JSONDecodeError:
                 variant_tags = []
+            existing_cat = str(r["category"] or "")
             cat = classify_recipe_category(
                 str(r["title"] or ""),
                 source_url=str(r["source_url"] or ""),
                 core_ingredients=core_ings,
                 tags=meal_types + variant_tags,
+                explicit_category="",
             )
-            updates.append((cat, int(r["id"])))
+            if cat != existing_cat:
+                updates.append((cat, int(r["id"])))
         if updates:
             conn.executemany("UPDATE recipes SET category = ? WHERE id = ?", updates)
+        conn.execute(
+            "INSERT OR REPLACE INTO catalog_meta (key, value) VALUES ('category_classifier_version', ?)",
+            (CATEGORY_CLASSIFIER_VERSION,),
+        )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_recipes_category ON recipes(category)")
 
 
@@ -612,15 +645,23 @@ def classify_recipe_category(
 ) -> str:
     """Klassifiziert ein Rezept in cooking/baking/bread/dessert/breakfast/drink."""
     exp = str(explicit_category or "").strip().lower()
-    if exp in VALID_RECIPE_CATEGORIES:
+    if exp in VALID_RECIPE_CATEGORIES and exp != "cooking":
         return exp
 
     title_str = str(title or "").strip()
     tag_blob = " ".join(str(t or "") for t in (tags or []))
     url_low = str(source_url or "").lower()
 
-    # Herzhafte Ausnahmen wie Zwiebelkuchen/Flammkuchen bleiben Kochen (außer es ist explizit Brot-Backen).
+    # Herzhafte Ausnahmen wie Zwiebelkuchen/Flammkuchen bleiben Kochen (nie Süßspeise/Dessert).
     if _BAKING_TITLE_EXCLUDES_RE.search(title_str):
+        return "cooking"
+
+    # Herzhafte Muffins/Backwaren (z. B. Zucchini-Käse-Muffins) gehören zu Backen, nie zu Dessert.
+    if _SAVORY_BAKED_RE.search(title_str):
+        if re.search(r"(?:brot|brötchen|baguette|ciabatta|focaccia)", title_str, re.IGNORECASE):
+            return "bread"
+        if re.search(r"(?:muffin|tarte|quiche|gebäck|scone|stange|blätterteig|schnecke)", title_str, re.IGNORECASE):
+            return "baking"
         return "cooking"
 
     title_and_tags = f"{title_str} {tag_blob}"

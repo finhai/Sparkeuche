@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   categoryToBackendParam,
+  hasActiveSweetExclusion,
+  isSweetRecipe,
   mapBackendCatalogRowToRecipeCard,
+  matchesCatalogCategory,
   matchesCatalogDiet,
 } from './recipeCatalogAdapter';
 
@@ -43,4 +46,52 @@ test('categoryToBackendParam maps baking to baking,bread', () => {
   assert.equal(categoryToBackendParam('baking'), 'baking,bread');
   assert.equal(categoryToBackendParam('breakfast'), 'breakfast');
   assert.equal(categoryToBackendParam(''), undefined);
+});
+
+test('separates German compound cakes from Hauptgerichte and savory muffins from Snacks & Desserts', () => {
+  const oilCake = mapBackendCatalogRowToRecipeCard({
+    id: 201,
+    title: 'Veganer Ölkuchen',
+    category: 'cooking', // stale DB tag
+    ingredients: [{ name: 'Mehl' }],
+    steps: ['Backen'],
+  });
+  const chocoCake = mapBackendCatalogRowToRecipeCard({
+    id: 202,
+    title: 'Veganer Schokoladenkuchen',
+    category: 'cooking', // stale DB tag
+    ingredients: [{ name: 'Zucker' }],
+    steps: ['Backen'],
+  });
+  const savoryMuffin = mapBackendCatalogRowToRecipeCard({
+    id: 203,
+    title: 'Herzhafte Zucchini-Käse-Muffins',
+    category: 'baking',
+    ingredients: [{ name: 'Zucchini' }],
+    steps: ['Backen'],
+  });
+  const onionTart = mapBackendCatalogRowToRecipeCard({
+    id: 204,
+    title: 'Zwiebelkuchen',
+    category: 'cooking',
+    ingredients: [{ name: 'Zwiebeln' }],
+    steps: ['Backen'],
+  });
+
+  assert.equal(matchesCatalogCategory(oilCake, 'cooking'), false);
+  assert.equal(matchesCatalogCategory(oilCake, 'baking'), true);
+  assert.equal(matchesCatalogCategory(chocoCake, 'cooking'), false);
+  assert.equal(matchesCatalogCategory(chocoCake, 'baking'), true);
+
+  assert.equal(matchesCatalogCategory(savoryMuffin, 'dessert'), false);
+  assert.equal(matchesCatalogCategory(savoryMuffin, 'baking'), true);
+  assert.equal(isSweetRecipe(savoryMuffin), false);
+
+  assert.equal(matchesCatalogCategory(onionTart, 'cooking'), true);
+  assert.equal(isSweetRecipe(onionTart), false);
+
+  assert.equal(isSweetRecipe(oilCake), true);
+  assert.equal(isSweetRecipe(chocoCake), true);
+  assert.equal(hasActiveSweetExclusion([{ itemName: 'Süßigkeiten' }]), true);
+  assert.equal(hasActiveSweetExclusion([{ itemName: 'Koriander' }]), false);
 });

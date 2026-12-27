@@ -28,6 +28,8 @@ import {
   CATALOG_BROWSE_CATEGORIES,
   categoryToBackendParam,
   extractRecipeQualityScore,
+  hasActiveSweetExclusion,
+  isSweetRecipe,
   mapBackendCatalogRowToRecipeCard,
   matchesCatalogCategory,
   matchesCatalogDiet,
@@ -648,8 +650,24 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
     const { ranked, usingRemoteItems, usingCuratedFallback, totalAvailableCount } = useMemo(() => {
       const maxMin = quickFastOnly ? 25 : Number.parseInt(maxMinutes, 10);
 
+      const excludeSweets = hasActiveSweetExclusion(activeExclusions);
+
+      const isAllowedByExclusions = (recipe: RecipeCard) => {
+        if (activeExclusions.length === 0) return true;
+        if (excludeSweets && isSweetRecipe(recipe)) return false;
+        const texts = [
+          recipe.title,
+          ...recipe.ingredients.map((i) => i.name),
+          ...recipe.usedIngredients,
+          ...recipe.missingIngredients,
+          ...(recipe.tags ?? []),
+        ];
+        return findMatchingExclusions(texts, activeExclusions, todayIso).length === 0;
+      };
+
       const matchesClientOnlyFilters = (recipe: RecipeCard) => {
         if (recipe.requiresMultiDayPrep) return false;
+        if (!isAllowedByExclusions(recipe)) return false;
         if (Number.isFinite(maxMin) && maxMin > 0 && recipe.prepMinutes > maxMin) return false;
         if (cuisineFilter !== 'Alle' && recipe.cuisine !== cuisineFilter) return false;
         if (spiceFilter !== 'Alle' && (recipe.spiceLevel ?? 'mild') !== spiceFilter) return false;
@@ -664,16 +682,22 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
       };
 
       const hasClientOnlyFilter =
+        activeExclusions.length > 0 ||
+        Boolean(browseCategory) ||
         cuisineFilter !== 'Alle' ||
         spiceFilter !== 'Alle' ||
         difficultyFilter !== 'Alle' ||
         onlyAvailableEquipment;
 
-      // Backend SQL already filters category, diet (incl. variant_tags), ingredient, search query, and maxMinutes.
-      // Only apply client-only filters to remote results so valid server hits are never silently dropped.
+      // Backend SQL filters category, diet (incl. variant_tags), ingredient, search query, and maxMinutes.
+      // Guard category on the client too (handles stale DB rows before re-indexing) and apply active exclusions.
       if (hasRemoteCatalogDb && remoteCatalog.items.length > 0) {
         const remoteFiltered = remoteCatalog.items
-          .filter((recipe) => matchesClientOnlyFilters(recipe))
+          .filter(
+            (recipe) =>
+              (!browseCategory || matchesCatalogCategory(recipe, browseCategory)) &&
+              matchesClientOnlyFilters(recipe)
+          )
           .map((recipe, idx) => ({
             recipe,
             urgentHits: recipe.usedIngredients.slice(0, 3),
@@ -713,11 +737,13 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
                   }
                   return cmp * factor || a.recipe.title.localeCompare(b.recipe.title, 'de');
                 });
+          const prunedSome = remoteFiltered.length < remoteCatalog.items.length;
           return {
             ranked: sortedRemote,
             usingRemoteItems: true,
             usingCuratedFallback: false,
-            totalAvailableCount: hasClientOnlyFilter ? sortedRemote.length : remoteCatalog.total,
+            totalAvailableCount:
+              hasClientOnlyFilter && prunedSome ? sortedRemote.length : remoteCatalog.total,
           };
         }
       }
@@ -810,6 +836,8 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
       };
     }, [
       baseRanked,
+      activeExclusions,
+      todayIso,
       browseMode,
       browseCategory,
       dietFilter,

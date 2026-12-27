@@ -3338,6 +3338,16 @@ export default function App() {
     }));
   }
 
+  function handleRestoreReservedRecipes(recipes: ReservedRecipe[]) {
+    if (!Array.isArray(recipes) || recipes.length === 0) return;
+    const cloned = recipes.map((r) => ({ ...r }));
+    saveStoredReservedRecipes(cloned);
+    setState((prev) => ({
+      ...prev,
+      reservedRecipes: cloned,
+    }));
+  }
+
   function pushCookingPrefHistory(label: string, snapshot?: Partial<CookingPrefSnapshot>) {
     const cur = stateRef.current;
     const entry: CookingPrefSnapshot = {
@@ -5431,6 +5441,7 @@ export default function App() {
       shoppingSchedule?: ShoppingScheduleConfig;
       convenienceMode?: 'busy_only' | 'always' | 'off';
       diversityFocus?: 'dinner' | 'main' | 'all' | 'relaxed';
+      clearedAwayDates?: string[];
     }
   ) {
     const prevPlan = stateRef.current.mealPlan;
@@ -5454,12 +5465,21 @@ export default function App() {
     );
     const effectiveShoppingSchedule =
       options.shoppingSchedule ?? draftPlan.shoppingSchedule ?? stateRef.current.preferences.shoppingSchedule;
+    const clearedAwaySet = new Set<string>(options.clearedAwayDates ?? []);
+    if (options.applyMode === 'replace') {
+      for (const day of draftPlan.days) {
+        if (day.dateIso && day.slots && day.slots.length > 0 && !options.workSchedule.dateAwayModes?.[day.dateIso]) {
+          clearedAwaySet.add(day.dateIso);
+        }
+      }
+    }
     // Calendar sync is now automatic on plan apply/replace so both views always stay aligned
     const syncedCalendar = applyMealPlanToCalendarDays(
       draftPlan,
       stateRef.current.calendarDays,
       options.workSchedule,
-      effectiveDefaultServings
+      effectiveDefaultServings,
+      clearedAwaySet.size > 0 ? { clearedAwayDates: clearedAwaySet } : undefined
     );
     const firstIncomingIso = taggedIncoming.days[0]?.dateIso;
     if (firstIncomingIso) {
@@ -6195,12 +6215,14 @@ export default function App() {
     const updatedDay = nextPlan.days[dayIndex] ?? targetDay;
     const existingCal = prev.calendarDays.find((c) => c.dateIso === updatedDay.dateIso);
     const shouldSyncCal = Boolean(existingCal) || mode === 'away' || mode === 'eating_out';
+    const isSwitchingToCook = mode !== 'away' && mode !== 'eating_out';
     const nextCalendarDays = shouldSyncCal
       ? applyMealPlanToCalendarDays(
           { ...nextPlan, days: [updatedDay] },
           prev.calendarDays,
           nextSchedule,
-          prev.preferences.servings
+          prev.preferences.servings,
+          isSwitchingToCook ? { clearedAwayDates: new Set([updatedDay.dateIso]) } : undefined
         )
       : prev.calendarDays;
     const updatedCalDay = shouldSyncCal
@@ -7877,6 +7899,7 @@ export default function App() {
       onReserveRecipe={handleReserveRecipe}
       onRemoveReservedRecipe={handleUnreserveRecipe}
       onClearReservedRecipes={handleClearReservedRecipes}
+      onRestoreReservedRecipes={handleRestoreReservedRecipes}
       onToggleIngredientPreference={handleToggleIngredientPreference}
       onSaveCustomRecipe={(recipe) => {
         void handleSaveCustomRecipe(recipe, false);

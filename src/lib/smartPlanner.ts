@@ -4302,6 +4302,10 @@ export interface GuidedPlanInput {
   diversityFocus?: DiversityFocus;
   /** Aus Area 3 vorgemerkte Wunschrezepte, die zuerst eingeplant werden (Reste fließen automatisch in offene Tage). */
   reservedRecipes?: ReservedRecipe[];
+  /** Tage, an denen veraltete Kalender-Abwesenheitsflags („Auswärts essen“ / „Kein Kochen“) explizit aufgehoben wurden. */
+  clearedAwayDates?: string[];
+  /** Wenn true, gelten nur explizite Einträge aus workSchedule.dateAwayModes (nicht ältere calendarDays-Flags). */
+  ignoreCalendarAwayModes?: boolean;
 }
 
 function formatShortGermanTripDate(dateIso: string): string {
@@ -5880,6 +5884,16 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       sourceSlotTitle?: string;
     } | null = null;
     const daySlotAlternates = new Map<string, RecipeCard[]>();
+    const clearedAwaySet = new Set(input.clearedAwayDates ?? []);
+    const isCalAwayEffective = (d: string, calEntry?: CalendarDayEntry) => {
+      if (input.ignoreCalendarAwayModes || clearedAwaySet.has(d)) return false;
+      return Boolean(
+        calEntry &&
+          (calEntry.skipStorageConsumption ||
+            calEntry.dayMode === 'away' ||
+            calEntry.dayMode === 'eating_out')
+      );
+    };
     const reservedBySlotKey = new Map<string, { recipe: RecipeCard; reservedId: string }>();
     const reservedWarnings: string[] = [];
     const unassignedReservedIds: string[] = [];
@@ -5900,9 +5914,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
         );
         const activeSlotsForDate = orderedSlots.filter((s) => !disabledIds.includes(s.id));
         const isAway =
-          Boolean(
-            cal && (cal.skipStorageConsumption || cal.dayMode === 'away' || cal.dayMode === 'eating_out')
-          ) ||
+          isCalAwayEffective(d, cal) ||
           scheduleAway === 'away' ||
           scheduleAway === 'eating_out' ||
           activeSlotsForDate.length === 0;
@@ -5970,9 +5982,8 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       const daySlotConfigs = orderedSlots.filter((s) => !dayDisabledSlotIds.includes(s.id));
       const daySelectionOrder = selectionOrder.filter((s) => !dayDisabledSlotIds.includes(s.id));
 
-      const effectiveAway =
-        Boolean(cal && (cal.skipStorageConsumption || cal.dayMode === 'away' || cal.dayMode === 'eating_out')) ||
-        Boolean(scheduleAwayMode);
+      const calAwayActive = isCalAwayEffective(dateIso, cal);
+      const effectiveAway = calAwayActive || Boolean(scheduleAwayMode);
 
       if (effectiveAway || daySlotConfigs.length === 0) {
         days.push({
@@ -5987,8 +5998,8 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
           usedFromPantry: [],
           buyItems: [],
           note:
-            cal?.note ||
-            (cal?.dayMode === 'eating_out' || scheduleAwayMode === 'eating_out'
+            (calAwayActive ? cal?.note : '') ||
+            ((calAwayActive && cal?.dayMode === 'eating_out') || scheduleAwayMode === 'eating_out'
               ? 'Auswärts geplant'
               : daySlotConfigs.length === 0 && !effectiveAway
                 ? 'Alle Essenszeiten für diesen Tag ausgesetzt'
@@ -9983,9 +9994,11 @@ export function applyMealPlanToCalendarDays(
   mealPlan: MealPlan,
   existingCalendarDays: CalendarDayEntry[],
   workSchedule?: WorkScheduleConfig,
-  defaultServings = 1
+  defaultServings = 1,
+  options?: { clearedAwayDates?: Set<string> }
 ): CalendarDayEntry[] {
   const safeDefaultServings = Math.max(1, Math.min(12, Math.round(defaultServings || 1)));
+  const clearedAwaySet = options?.clearedAwayDates;
   const map = new Map<string, CalendarDayEntry>(
     existingCalendarDays.map((c) => [c.dateIso, { ...c }])
   );
@@ -10017,9 +10030,18 @@ export function applyMealPlanToCalendarDays(
       continue;
     }
 
+    const explicitlyUnlocked =
+      Boolean(clearedAwaySet?.has(day.dateIso)) || Boolean(day.slots && day.slots.length > 0);
     const isLocked =
-      prev && (prev.skipStorageConsumption || prev.dayMode === 'away' || prev.dayMode === 'eating_out');
+      !explicitlyUnlocked &&
+      prev &&
+      (prev.skipStorageConsumption || prev.dayMode === 'away' || prev.dayMode === 'eating_out');
     if (isLocked) continue;
+
+    const normalizedPrevMode =
+      prev && (prev.dayMode === 'away' || prev.dayMode === 'eating_out') && explicitlyUnlocked
+        ? 'normal'
+        : prev?.dayMode;
 
     const mainSlot =
       day.slots?.find((s) => s.slotType === 'dinner') ??
@@ -10039,7 +10061,7 @@ export function applyMealPlanToCalendarDays(
 
     map.set(day.dateIso, {
       dateIso: day.dateIso,
-      dayMode: prev?.dayMode ?? 'normal',
+      dayMode: normalizedPrevMode ?? 'normal',
       dayScheduleType: day.scheduleType ?? prev?.dayScheduleType,
       servings: day.servings || prev?.servings || safeDefaultServings,
       servingsMode: prev?.servingsMode ?? 'cook_fresh_for_n',

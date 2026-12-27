@@ -58,13 +58,16 @@ function roundUpHalfEuro(value: number): number {
 function isDayMarkedAwayOrNoCook(
   day: MealPlan['days'][number],
   dateAwayModes?: Record<string, string | undefined>,
-  calByDate?: Map<string, CalendarDayEntry>
+  calByDate?: Map<string, CalendarDayEntry>,
+  opts?: { clearedAwayDates?: Set<string>; ignoreCalendarAwayModes?: boolean }
 ): boolean {
   const away = dateAwayModes?.[day.dateIso];
   if (away === 'away' || away === 'eating_out') return true;
-  const cal = calByDate?.get(day.dateIso);
-  if (cal && (cal.skipStorageConsumption || cal.dayMode === 'away' || cal.dayMode === 'eating_out')) {
-    return true;
+  if (!opts?.ignoreCalendarAwayModes && !opts?.clearedAwayDates?.has(day.dateIso)) {
+    const cal = calByDate?.get(day.dateIso);
+    if (cal && (cal.skipStorageConsumption || cal.dayMode === 'away' || cal.dayMode === 'eating_out')) {
+      return true;
+    }
   }
   const noteLow = (day.note ?? '').toLowerCase();
   const titleLow = (day.mealTitle ?? '').toLowerCase();
@@ -84,12 +87,19 @@ function isDayMarkedAwayOrNoCook(
 export function countUnfilledPlanSlots(
   plan: MealPlan,
   dateAwayModes?: Record<string, string | undefined>,
-  calendarDays?: CalendarDayEntry[]
+  calendarDays?: CalendarDayEntry[],
+  opts?: { clearedAwayDates?: string[]; ignoreCalendarAwayModes?: boolean }
 ): number {
   const calByDate = calendarDays ? new Map(calendarDays.map((c) => [c.dateIso, c])) : undefined;
+  const normalizedOpts = opts
+    ? {
+        clearedAwayDates: opts.clearedAwayDates ? new Set(opts.clearedAwayDates) : undefined,
+        ignoreCalendarAwayModes: opts.ignoreCalendarAwayModes,
+      }
+    : undefined;
   let count = 0;
   for (const day of plan.days ?? []) {
-    if (isDayMarkedAwayOrNoCook(day, dateAwayModes, calByDate)) continue;
+    if (isDayMarkedAwayOrNoCook(day, dateAwayModes, calByDate, normalizedOpts)) continue;
     const disabled = new Set(day.disabledSlotIds ?? []);
     if (plan.slotConfigs && plan.slotConfigs.length > 0) {
       const enabledSlots = plan.slotConfigs.filter((s) => s.enabled && !disabled.has(s.id));
@@ -179,7 +189,11 @@ export function analyzeReservedBudgetConflict(params: {
   const unfilledSlotsCount = countUnfilledPlanSlots(
     params.generatedPlan,
     params.input.workSchedule?.dateAwayModes,
-    params.input.calendarDays
+    params.input.calendarDays,
+    {
+      clearedAwayDates: params.input.clearedAwayDates,
+      ignoreCalendarAwayModes: params.input.ignoreCalendarAwayModes,
+    }
   );
   const unassignedReservedCount = activeReserved.filter((r) =>
     (params.generatedPlan.unassignedReservedIds ?? []).includes(r.id)

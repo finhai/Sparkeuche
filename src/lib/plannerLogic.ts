@@ -186,7 +186,7 @@ export function buildMealSlotsForRhythm(
   }
 
   if (rhythm === 'late_breakfast') {
-    return base.map((slot) => {
+    const mapped = base.map((slot) => {
       if (slot.id === 'breakfast' || slot.slotType === 'breakfast') {
         return { ...slot, enabled: false };
       }
@@ -196,14 +196,26 @@ export function buildMealSlotsForRhythm(
           enabled: true,
           label: 'Brunch / spätes Frühstück',
           time: '12:00',
-          iconKey: 'coffee',
-          workdayRule: 'simple',
-          freeDayRule: 'normal',
-          allowedMealTypes: ['breakfast'],
+          iconKey: 'coffee' as const,
+          workdayRule: 'simple' as const,
+          freeDayRule: 'normal' as const,
+          allowedMealTypes: ['breakfast' as const],
+        };
+      }
+      if (slot.id === 'dinner' || slot.slotType === 'dinner') {
+        return {
+          ...slot,
+          enabled: true,
+          label: slot.label === 'Hauptmahlzeit' ? 'Abendessen' : slot.label,
         };
       }
       return { ...slot, enabled: true };
     });
+    if (!mapped.some((s) => s.slotType === 'dinner' && s.enabled)) {
+      const fallbackDinner = DEFAULT_MEAL_SLOTS.find((s) => s.slotType === 'dinner');
+      if (fallbackDinner) mapped.push({ ...fallbackDinner, enabled: true });
+    }
+    return mapped;
   }
 
   if (rhythm === 'one_meal_day') {

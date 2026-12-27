@@ -301,6 +301,7 @@ interface PlannerTabProps {
       shoppingSchedule?: ShoppingScheduleConfig;
       convenienceMode?: 'busy_only' | 'always' | 'off';
       diversityFocus?: DiversityFocus;
+      clearedAwayDates?: string[];
     }
   ) => void;
   onUpdateShoppingSchedule?: (next: ShoppingScheduleConfig) => void;
@@ -361,6 +362,7 @@ interface PlannerTabProps {
   reservedRecipes?: ReservedRecipe[];
   onRemoveReservedRecipe?: (id: string) => void;
   onClearReservedRecipes?: () => void;
+  onRestoreReservedRecipes?: (recipes: ReservedRecipe[]) => void;
   onReserveRecipe?: (recipe: RecipeCard, opts?: { preferredDateIso?: string; servings?: number }) => void;
   onToggleIngredientPreference?: (ingredientName: string, target: 'favorite' | 'dislike') => void;
   onSaveCustomRecipe?: (recipe: RecipeCard) => void;
@@ -458,6 +460,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   reservedRecipes = [],
   onRemoveReservedRecipe,
   onClearReservedRecipes,
+  onRestoreReservedRecipes,
   onReserveRecipe,
   onToggleIngredientPreference,
   onSaveCustomRecipe,
@@ -1633,6 +1636,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                 reservedRecipes={reservedRecipes}
                 onRemoveReservedRecipe={onRemoveReservedRecipe}
                 onClearReservedRecipes={onClearReservedRecipes}
+                onRestoreReservedRecipes={onRestoreReservedRecipes}
               />
             </Suspense>
           )}

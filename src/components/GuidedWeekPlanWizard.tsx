@@ -111,6 +111,7 @@ interface GuidedWeekPlanWizardProps {
       shoppingSchedule?: ShoppingScheduleConfig;
       convenienceMode?: 'busy_only' | 'always' | 'off';
       diversityFocus?: DiversityFocus;
+      clearedAwayDates?: string[];
     }
   ) => void;
   onUpdateStorePlace?: (store: string, patch: Partial<StorePlaceMeta>) => void;
@@ -118,6 +119,7 @@ interface GuidedWeekPlanWizardProps {
   reservedRecipes?: ReservedRecipe[];
   onRemoveReservedRecipe?: (id: string) => void;
   onClearReservedRecipes?: () => void;
+  onRestoreReservedRecipes?: (recipes: ReservedRecipe[]) => void;
 }
 
 const WEEKDAY_BUTTONS: Array<{ key: string; label: string }> = [
@@ -156,10 +158,13 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   reservedRecipes = [],
   onRemoveReservedRecipe,
   onClearReservedRecipes,
+  onRestoreReservedRecipes,
 }) => {
   const [expanded, setExpanded] = useState(false);
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [genError, setGenError] = useState<string | null>(null);
+  const [clearedAwayDates, setClearedAwayDates] = useState<string[]>([]);
+  const explicitlyClearedReservedRef = useRef(false);
   const [budgetConflict, setBudgetConflict] = useState<{
     analysis: ReservedBudgetAnalysis;
     input: GuidedPlanInput;
@@ -429,9 +434,18 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
     dirtyStrictBudgetRef.current = false;
     dirtyServingsRef.current = false;
     dirtyShoppingScheduleRef.current = false;
+    if (
+      openEditorSignal.mode === 'replace' &&
+      reservedRecipes.length === 0 &&
+      !explicitlyClearedReservedRef.current &&
+      (currentPlan.reservedRecipesSnapshot?.length ?? 0) > 0 &&
+      onRestoreReservedRecipes
+    ) {
+      onRestoreReservedRecipes(currentPlan.reservedRecipesSnapshot!);
+    }
     setStep(1);
     setExpanded(true);
-  }, [openEditorSignal, currentPlan, hasActivePlan, nextUnplannedIso, preferences.strictBudgetEnforcement, todayIso]);
+  }, [openEditorSignal, currentPlan, hasActivePlan, nextUnplannedIso, preferences.strictBudgetEnforcement, todayIso, reservedRecipes.length, onRestoreReservedRecipes]);
 
   useEffect(() => {
     const nextJson = JSON.stringify(preferences.mealSlots ?? []);
@@ -685,12 +699,34 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
 
   function handleDateModeChange(dateIso: string, value: DayScheduleType | 'away' | 'eating_out') {
     dirtyWorkScheduleRef.current = true;
+    if (value === 'away' || value === 'eating_out') {
+      setClearedAwayDates((prev) => prev.filter((d) => d !== dateIso));
+    } else {
+      setClearedAwayDates((prev) => (prev.includes(dateIso) ? prev : [...prev, dateIso]));
+    }
     setWorkSchedule((prev) => {
       if (value === 'away' || value === 'eating_out') {
         return setDateAwayOverride(prev, dateIso, value);
       }
       const clearedAway = setDateAwayOverride(prev, dateIso, null);
       return setDateScheduleOverride(clearedAway, dateIso, value);
+    });
+  }
+
+  function handleClearAllAwayInWindow() {
+    dirtyWorkScheduleRef.current = true;
+    const windowDates = planDateDescriptors.map((d) => d.dateIso);
+    const windowSet = new Set(windowDates);
+    setClearedAwayDates((prev) => Array.from(new Set([...prev, ...windowDates])));
+    setWorkSchedule((prev) => {
+      const nextAway: Record<string, 'away' | 'eating_out'> = {};
+      for (const [k, v] of Object.entries(prev.dateAwayModes ?? {})) {
+        if (!windowSet.has(k)) nextAway[k] = v;
+      }
+      return {
+        ...prev,
+        dateAwayModes: Object.keys(nextAway).length > 0 ? nextAway : undefined,
+      };
     });
   }
 
@@ -768,7 +804,9 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
       shoppingSchedule,
       convenienceMode,
       diversityFocus,
+      ...(clearedAwayDates.length > 0 ? { clearedAwayDates } : {}),
     });
+    setClearedAwayDates([]);
     setExpanded(false);
   }
 
@@ -850,6 +888,17 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
       }
     );
     const mustIncludePantryIds = schedulableUrgent.slice(0, 20).map((i) => i.id);
+    const snapshotReserved = currentPlan?.reservedRecipesSnapshot ?? [];
+    const samePlanStart = Boolean(currentPlan?.days?.[0]?.dateIso && currentPlan.days[0].dateIso === safeStartIso);
+    const effectiveReservedRecipes =
+      reservedRecipes.length > 0
+        ? reservedRecipes
+        : !explicitlyClearedReservedRef.current &&
+            applyMode === 'replace' &&
+            samePlanStart &&
+            snapshotReserved.length > 0
+          ? snapshotReserved
+          : reservedRecipes;
     try {
       const planInput: GuidedPlanInput = {
         startDateIso: safeStartIso,
@@ -873,14 +922,15 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
         skippedBuyKeys: currentPlan?.skippedBuyKeys,
         offerOverrides: currentPlan?.offerOverrides,
         diversityFocus,
-        reservedRecipes,
+        reservedRecipes: effectiveReservedRecipes,
+        ...(clearedAwayDates.length > 0 ? { clearedAwayDates } : {}),
       };
       const generated = generateGuidedMealPlan(planInput);
-      if (reservedRecipes.length > 0 && !opts?.bypassBudgetConflict) {
+      if (effectiveReservedRecipes.length > 0 && !opts?.bypassBudgetConflict) {
         const analysis = analyzeReservedBudgetConflict({
           input: planInput,
           generatedPlan: generated,
-          reservedRecipes,
+          reservedRecipes: effectiveReservedRecipes,
         });
         if (analysis.hasConflict) {
           setBudgetConflict({
@@ -935,6 +985,20 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
     () => buildPlanDateDescriptors(safeStartDateIso, planDaysCount),
     [safeStartDateIso, planDaysCount]
   );
+  const clearedAwaySet = useMemo(() => new Set(clearedAwayDates), [clearedAwayDates]);
+  const awayDatesInWindow = useMemo(() => {
+    return planDateDescriptors.filter((desc) => {
+      if (workSchedule.dateAwayModes?.[desc.dateIso]) return true;
+      if (clearedAwaySet.has(desc.dateIso)) return false;
+      const calEntry = calendarDays.find((c) => c.dateIso === desc.dateIso);
+      return Boolean(
+        calEntry &&
+          (calEntry.dayMode === 'eating_out' ||
+            calEntry.dayMode === 'away' ||
+            calEntry.skipStorageConsumption)
+      );
+    });
+  }, [planDateDescriptors, workSchedule.dateAwayModes, clearedAwaySet, calendarDays]);
   const hasAnyDateOverride = useMemo(() => {
     const planDates = new Set(planDateDescriptors.map((d) => d.dateIso));
     return (
@@ -1217,6 +1281,53 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
         </div>
       )}
 
+      {awayDatesInWindow.length > 0 && (
+        <div className="px-4 py-2 border-t border-[#E4B45C]/25 bg-[#2A1C16]/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="text-[#E9CE9A]">
+            {awayDatesInWindow.length}{' '}
+            {awayDatesInWindow.length === 1 ? 'Tag ist' : 'Tage sind'} als{' '}
+            <strong className="text-[#F5EFF3]">Auswärts / Kein Kochen</strong> gesperrt (
+            {awayDatesInWindow
+              .slice(0, 4)
+              .map((d) => `${d.weekdayShort} ${d.dateShort}`)
+              .join(', ')}
+            {awayDatesInWindow.length > 4 ? ` +${awayDatesInWindow.length - 4}` : ''}).
+          </span>
+          <button
+            type="button"
+            onClick={handleClearAllAwayInWindow}
+            className="h-7 px-2.5 rounded-md bg-[#241B28] border border-[#E4B45C]/45 hover:border-[#E4B45C] text-[11px] font-semibold text-[#F5EFF3] cursor-pointer whitespace-nowrap"
+          >
+            Alle Tage einplanen (Auswärts aufheben)
+          </button>
+        </div>
+      )}
+
+      {reservedRecipes.length === 0 &&
+        (currentPlan?.reservedRecipesSnapshot?.length ?? 0) > 0 &&
+        onRestoreReservedRecipes && (
+          <div className="px-4 py-2 border-t border-[#F5EFF3]/10 bg-[#18121B] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 text-[#CFC1CB]">
+              <Bookmark className="w-3.5 h-3.5 text-[#DE6B9C]" />
+              Dieser Plan enthält {currentPlan.reservedRecipesSnapshot!.length}{' '}
+              {currentPlan.reservedRecipesSnapshot!.length === 1
+                ? 'vorgemerktes Rezept'
+                : 'vorgemerkte Rezepte'}
+              .
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                explicitlyClearedReservedRef.current = false;
+                onRestoreReservedRecipes(currentPlan.reservedRecipesSnapshot!);
+              }}
+              className="h-7 px-2.5 rounded-md bg-[#241B28] border border-[#DE6B9C]/45 hover:border-[#DE6B9C] text-[11px] font-semibold text-[#F5EFF3] cursor-pointer whitespace-nowrap"
+            >
+              Für Neuplanung übernehmen ({currentPlan.reservedRecipesSnapshot!.length})
+            </button>
+          </div>
+        )}
+
       {reservedRecipes.length > 0 && (
         <div className="px-4 py-2.5 border-t border-[#F5EFF3]/10 bg-[#18121B] space-y-2 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1230,7 +1341,10 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
             {onClearReservedRecipes && reservedRecipes.length > 1 && (
               <button
                 type="button"
-                onClick={onClearReservedRecipes}
+                onClick={() => {
+                  explicitlyClearedReservedRef.current = true;
+                  onClearReservedRecipes();
+                }}
                 className="text-[11px] text-[#A896A3] hover:text-[#E66A6A] cursor-pointer"
               >
                 Alle leeren
@@ -2433,11 +2547,13 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                           const calEntry = calendarDays.find((c) => c.dateIso === desc.dateIso);
                           const awayMode =
                             workSchedule.dateAwayModes?.[desc.dateIso] ??
-                            (calEntry?.dayMode === 'eating_out'
-                              ? 'eating_out'
-                              : calEntry?.skipStorageConsumption || calEntry?.dayMode === 'away'
-                                ? 'away'
-                                : null);
+                            (clearedAwaySet.has(desc.dateIso)
+                              ? null
+                              : calEntry?.dayMode === 'eating_out'
+                                ? 'eating_out'
+                                : calEntry?.skipStorageConsumption || calEntry?.dayMode === 'away'
+                                  ? 'away'
+                                  : null);
                           const resolvedSched = resolveDayScheduleType(
                             desc.dateIso,
                             workSchedule,
