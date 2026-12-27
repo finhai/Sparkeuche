@@ -162,6 +162,12 @@ import {
   resolveDayPlanStatus,
 } from './lib/planLifecycle';
 import {
+  loadStoredReservedRecipes,
+  removeReservedRecipe,
+  saveStoredReservedRecipes,
+  upsertReservedRecipe,
+} from './lib/reservedRecipes';
+import {
   applyMultiServingConsumption,
   computeStockMetrics,
   consumeOnePieceOrUnit,
@@ -815,6 +821,7 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
     excludedRules: Array.isArray(incoming.excludedRules) ? incoming.excludedRules : base.excludedRules,
     cookedRecipes: Array.isArray(incoming.cookedRecipes) ? incoming.cookedRecipes : base.cookedRecipes,
     plannedRecipes: Array.isArray(incoming.plannedRecipes) ? incoming.plannedRecipes : base.plannedRecipes,
+    reservedRecipes: Array.isArray(incoming.reservedRecipes) ? incoming.reservedRecipes : (base.reservedRecipes ?? []),
     checkedCookSteps:
       incoming.checkedCookSteps && typeof incoming.checkedCookSteps === 'object'
         ? incoming.checkedCookSteps
@@ -982,11 +989,20 @@ export default function App() {
     [serverMode]
   );
   const [state, setState] = useState<AppState>(() => {
-    if (!serverMode) return loadState();
-    if (initialServerSnapshot?.state) {
-      return hydrateState(initialServerSnapshot.state, createInitialState());
+    const storedReserved = loadStoredReservedRecipes();
+    if (!serverMode) {
+      const loaded = loadState();
+      return (loaded.reservedRecipes?.length ?? 0) > 0
+        ? loaded
+        : { ...loaded, reservedRecipes: storedReserved };
     }
-    return createInitialState();
+    if (initialServerSnapshot?.state) {
+      const hydrated = hydrateState(initialServerSnapshot.state, createInitialState());
+      return (hydrated.reservedRecipes?.length ?? 0) > 0
+        ? hydrated
+        : { ...hydrated, reservedRecipes: storedReserved };
+    }
+    return { ...createInitialState(), reservedRecipes: storedReserved };
   });
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -1566,6 +1582,10 @@ export default function App() {
             ...hydratedRemote,
             checkedCookSteps: prev.checkedCookSteps,
             replanNotice: prev.replanNotice,
+            reservedRecipes:
+              hydratedRemote.reservedRecipes && hydratedRemote.reservedRecipes.length > 0
+                ? hydratedRemote.reservedRecipes
+                : (prev.reservedRecipes ?? []),
           }));
         } catch (err) {
           if (
@@ -1932,6 +1952,7 @@ export default function App() {
       prevPersist.offers !== state.offers ||
       prevPersist.mealPlan !== state.mealPlan ||
       prevPersist.plannedRecipes !== state.plannedRecipes ||
+      prevPersist.reservedRecipes !== state.reservedRecipes ||
       prevPersist.shoppingList !== state.shoppingList ||
       prevPersist.expenses !== state.expenses ||
       prevPersist.budgetLimits !== state.budgetLimits ||
@@ -1963,6 +1984,7 @@ export default function App() {
       offers: state.offers,
       mealPlan: state.mealPlan,
       plannedRecipes: state.plannedRecipes,
+      reservedRecipes: state.reservedRecipes,
       shoppingList: state.shoppingList,
       expenses: state.expenses,
       budgetLimits: state.budgetLimits,
@@ -2270,6 +2292,7 @@ export default function App() {
       prevSlices.offers !== state.offers ||
       prevSlices.mealPlan !== state.mealPlan ||
       prevSlices.plannedRecipes !== state.plannedRecipes ||
+      prevSlices.reservedRecipes !== state.reservedRecipes ||
       prevSlices.shoppingList !== state.shoppingList ||
       prevSlices.expenses !== state.expenses ||
       prevSlices.budgetLimits !== state.budgetLimits ||
@@ -2300,6 +2323,7 @@ export default function App() {
         offers: latest.offers,
         mealPlan: latest.mealPlan,
         plannedRecipes: latest.plannedRecipes,
+        reservedRecipes: latest.reservedRecipes,
         shoppingList: latest.shoppingList,
         expenses: latest.expenses,
         budgetLimits: latest.budgetLimits,
@@ -3263,6 +3287,39 @@ export default function App() {
       );
       return { ...nextBase, ...learned };
     });
+  }
+
+  function handleReserveRecipe(
+    recipe: RecipeCard,
+    opts?: { preferredDateIso?: string; servings?: number }
+  ) {
+    setState((prev) => {
+      const nextReserved = upsertReservedRecipe(prev.reservedRecipes ?? [], recipe, opts);
+      saveStoredReservedRecipes(nextReserved);
+      return {
+        ...prev,
+        reservedRecipes: nextReserved,
+      };
+    });
+  }
+
+  function handleUnreserveRecipe(idOrRecipeId: string) {
+    setState((prev) => {
+      const nextReserved = removeReservedRecipe(prev.reservedRecipes ?? [], idOrRecipeId);
+      saveStoredReservedRecipes(nextReserved);
+      return {
+        ...prev,
+        reservedRecipes: nextReserved,
+      };
+    });
+  }
+
+  function handleClearReservedRecipes() {
+    saveStoredReservedRecipes([]);
+    setState((prev) => ({
+      ...prev,
+      reservedRecipes: [],
+    }));
   }
 
   function handleMarkCooked(
@@ -7250,6 +7307,7 @@ export default function App() {
       onChangeUnitSystem={(unitSystem) => handleUpdatePreferences({ unitSystem })}
       excludedRules={state.excludedRules}
       plannedRecipes={state.plannedRecipes}
+      reservedRecipes={state.reservedRecipes ?? []}
       cookedRecipes={state.cookedRecipes}
       customRecipes={state.customRecipes ?? []}
       offers={state.offers}
@@ -7258,6 +7316,9 @@ export default function App() {
       activeCookRecipeId={state.activeCookRecipeId}
       checkedSteps={state.checkedCookSteps}
       onPlanRecipe={handlePlanRecipe}
+      onReserveRecipe={handleReserveRecipe}
+      onUnreserveRecipe={handleUnreserveRecipe}
+      onOpenPlannerTab={() => handleSelectTab('wochenplan')}
       initialSubTab={cookingFocusRequest}
       onSaveCustomRecipe={handleSaveCustomRecipe}
       onDeleteCustomRecipe={handleDeleteCustomRecipe}
@@ -7595,6 +7656,9 @@ export default function App() {
       onAutoResolveExpiryConflicts={handleAutoResolveExpiryConflicts}
       onFreezeExpiringItem={handleFreezeExpiringItem}
       customRecipes={state.customRecipes ?? []}
+      reservedRecipes={state.reservedRecipes ?? []}
+      onRemoveReservedRecipe={handleUnreserveRecipe}
+      onClearReservedRecipes={handleClearReservedRecipes}
       onSaveCustomRecipe={(recipe) => {
         void handleSaveCustomRecipe(recipe, false);
       }}
@@ -8539,6 +8603,11 @@ export default function App() {
             offerExclusions={state.preferences.offerExclusions}
             onUpdateOfferExclusions={handleUpdateOfferExclusions}
             plannedRecipes={state.plannedRecipes}
+            reservedRecipes={state.reservedRecipes ?? []}
+            cookedRecipes={state.cookedRecipes}
+            customRecipes={state.customRecipes ?? []}
+            onReserveRecipe={handleReserveRecipe}
+            onUnreserveRecipe={handleUnreserveRecipe}
             activePlanned={activePlanned}
             onSelectActiveCook={(activeCookRecipeId) =>
               setState((prev) => ({ ...prev, activeCookRecipeId }))

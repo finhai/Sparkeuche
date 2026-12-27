@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bookmark,
   CalendarCheck2,
   Check,
   ChevronRight,
@@ -14,7 +15,9 @@ import {
   Star,
   Trash2,
   Wand2,
+  X,
 } from 'lucide-react';
+import { formatReservedDayLabel } from '../lib/reservedRecipes';
 import { MealSlotIconBadge } from './MealSlotIcon';
 import { PLAN_SCENARIO_META } from '../lib/catalogs';
 import { formatEur } from '../lib/domain';
@@ -66,6 +69,7 @@ import type {
   MealSlotIconKey,
   MealSlotType,
   PlanScenarioKey,
+  ReservedRecipe,
   ShiftPreset,
   ShoppingCadenceMode,
   ShoppingScheduleConfig,
@@ -105,6 +109,9 @@ interface GuidedWeekPlanWizardProps {
   ) => void;
   onUpdateStorePlace?: (store: string, patch: Partial<StorePlaceMeta>) => void;
   openEditorSignal?: { nonce: number; mode: 'replace' | 'append' } | null;
+  reservedRecipes?: ReservedRecipe[];
+  onRemoveReservedRecipe?: (id: string) => void;
+  onClearReservedRecipes?: () => void;
 }
 
 const WEEKDAY_BUTTONS: Array<{ key: string; label: string }> = [
@@ -140,6 +147,9 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   onGenerateAndApply,
   onUpdateStorePlace,
   openEditorSignal,
+  reservedRecipes = [],
+  onRemoveReservedRecipe,
+  onClearReservedRecipes,
 }) => {
   const [expanded, setExpanded] = useState(false);
   const [step, setStep] = useState<1 | 2 | 3>(1);
@@ -816,6 +826,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
         skippedBuyKeys: currentPlan?.skippedBuyKeys,
         offerOverrides: currentPlan?.offerOverrides,
         diversityFocus,
+        reservedRecipes,
       });
       dirtyMealSlotsRef.current = false;
       dirtyWorkScheduleRef.current = false;
@@ -984,6 +995,52 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
           >
             Schließen
           </button>
+        </div>
+      )}
+
+      {reservedRecipes.length > 0 && (
+        <div className="px-4 py-2.5 border-t border-[#F5EFF3]/10 bg-[#18121B] space-y-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-[#F5EFF3] tabular-nums">
+              <Bookmark className="w-3.5 h-3.5 text-[#DE6B9C]" />
+              Vorgemerkt ({reservedRecipes.length})
+              <span className="font-normal text-[11px] text-[#A896A3] hidden sm:inline">
+                · Werden zuerst eingeplant; offene Tage nutzen Reste &amp; Vorrat automatisch.
+              </span>
+            </span>
+            {onClearReservedRecipes && reservedRecipes.length > 1 && (
+              <button
+                type="button"
+                onClick={onClearReservedRecipes}
+                className="text-[11px] text-[#A896A3] hover:text-[#E66A6A] cursor-pointer"
+              >
+                Alle leeren
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {reservedRecipes.map((entry) => (
+              <span
+                key={entry.id}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#241B28] border border-[#DE6B9C]/35 px-2.5 py-1 text-[11px] text-[#F5EFF3]"
+              >
+                <span className="font-medium truncate max-w-[260px] sm:max-w-[420px]">{entry.recipe.title}</span>
+                <span className="text-[#DE6B9C] shrink-0">
+                  {formatReservedDayLabel(entry.preferredDateIso, todayIso)}
+                </span>
+                {onRemoveReservedRecipe && (
+                  <button
+                    type="button"
+                    onClick={() => onRemoveReservedRecipe(entry.id)}
+                    aria-label={`${entry.recipe.title} aus Vormerkliste entfernen`}
+                    className="text-[#A896A3] hover:text-[#F5EFF3] cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </span>
+            ))}
+          </div>
         </div>
       )}
 

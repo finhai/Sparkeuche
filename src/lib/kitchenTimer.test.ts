@@ -1,10 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  addOrRestartTimer,
+  adjustKitchenTimer,
+  createKitchenTimer,
   extractStepDurations,
+  formatCookingStatusLine,
   formatTimerClock,
+  getNextFinishingTimer,
+  getRunningTimers,
+  getTimerRemainingSec,
+  markTimerFinished,
   parseStoredTimerState,
+  parseStoredTimers,
+  pauseKitchenTimer,
+  removeKitchenTimer,
   serializeStoredTimerState,
+  serializeStoredTimers,
+  startKitchenTimer,
 } from './kitchenTimer';
 
 test('formatTimerClock formats seconds, minutes, and hours', () => {
@@ -69,4 +82,85 @@ test('parseStoredTimerState and serializeStoredTimerState round-trip safely', ()
   assert.equal(expired.endAtMs, null);
 
   assert.deepEqual(parseStoredTimerState('not json'), { durationSec: 600, endAtMs: null });
+});
+
+test('multi-timer supports concurrent pasta + sauce timers, pause, resume, adjust, and finish', () => {
+  const t0 = 1_700_000_000_000;
+  const pasta = createKitchenTimer({ id: 'p', label: 'Nudeln', durationSec: 600, nowMs: t0 });
+  const sauce = createKitchenTimer({ id: 's', label: 'Soße', durationSec: 300, nowMs: t0 });
+  let list = addOrRestartTimer([], pasta);
+  list = addOrRestartTimer(list, sauce);
+
+  assert.equal(list.length, 2);
+  assert.equal(getRunningTimers(list, t0).length, 2);
+  assert.equal(getNextFinishingTimer(list, t0)?.id, 's');
+
+  const tLater = t0 + 60_000;
+  assert.equal(getTimerRemainingSec(pasta, tLater), 540);
+  assert.equal(getTimerRemainingSec(sauce, tLater), 240);
+
+  const pausedPasta = pauseKitchenTimer(pasta, tLater);
+  assert.equal(pausedPasta.endAtMs, null);
+  assert.equal(pausedPasta.remainingSecWhenPaused, 540);
+
+  const adjusted = adjustKitchenTimer(pausedPasta, 60, tLater);
+  assert.equal(adjusted.remainingSecWhenPaused, 600);
+
+  const resumed = startKitchenTimer(adjusted, tLater + 10_000);
+  assert.equal(resumed.endAtMs, tLater + 10_000 + 600_000);
+
+  const finished = markTimerFinished(sauce);
+  assert.equal(finished.finished, true);
+  assert.equal(getTimerRemainingSec(finished, tLater), 0);
+
+  assert.equal(removeKitchenTimer(list, 'p').length, 1);
+});
+
+test('parseStoredTimers round-trips v2, marks expired-while-away timers finished, and migrates v1', () => {
+  const now = 1_700_000_000_000;
+  const active = createKitchenTimer({ id: 'a', label: 'Ofen', durationSec: 900, nowMs: now });
+  const expired = createKitchenTimer({ id: 'b', label: 'Tee', durationSec: 120, nowMs: now - 200_000 });
+  const serialized = serializeStoredTimers([active, expired]);
+  const parsed = parseStoredTimers(serialized, null, now);
+
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].endAtMs, now + 900_000);
+  assert.equal(parsed[0].finished, false);
+  assert.equal(parsed[1].endAtMs, null);
+  assert.equal(parsed[1].finished, true);
+
+  const migrated = parseStoredTimers(
+    null,
+    JSON.stringify({ durationSec: 420, endAtMs: now + 420_000, label: 'Reis' }),
+    now
+  );
+  assert.equal(migrated.length, 1);
+  assert.equal(migrated[0].label, 'Reis');
+  assert.equal(migrated[0].endAtMs, now + 420_000);
+});
+
+test('formatCookingStatusLine produces calm single-line PiP-safe status summary', () => {
+  const now = 1_700_000_000_000;
+  const t1 = createKitchenTimer({ id: '1', label: 'Soße', durationSec: 252, nowMs: now });
+  const line = formatCookingStatusLine({
+    currentStep: 2,
+    totalSteps: 5,
+    timers: [t1],
+    wakeLockActive: true,
+    nowMs: now,
+  });
+  assert.equal(line, 'Schritt 2/5 · 1 Timer läuft (04:12) · Bildschirm bleibt an');
+
+  const multi = formatCookingStatusLine({
+    currentStep: 3,
+    totalSteps: 4,
+    timers: [
+      t1,
+      createKitchenTimer({ id: '2', label: 'Pasta', durationSec: 600, nowMs: now }),
+    ],
+    wakeLockActive: false,
+    wakeLockUnsupported: true,
+    nowMs: now,
+  });
+  assert.equal(multi, 'Schritt 3/4 · 2 Timer laufen (04:12) · Display-Sperre manuell aus');
 });

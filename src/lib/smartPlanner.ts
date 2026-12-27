@@ -21,6 +21,7 @@ import {
   resolveSlotPaceMode,
   scaleAmountText,
 } from './plannerLogic';
+import { buildReservedSlotAssignments } from './reservedRecipes';
 import { QUICK_SNACK_PRESETS, RECIPE_CATALOG, type QuickSnackPreset } from './seedData';
 import {
   computeStockMetrics,
@@ -58,6 +59,7 @@ import type {
   PlannedShoppingUsage,
   PlanScenarioKey,
   PlanStapleAdvisory,
+  ReservedRecipe,
   RecipeCard,
   ShoppingItem,
   ShoppingScheduleConfig,
@@ -4306,6 +4308,8 @@ export interface GuidedPlanInput {
   shoppingSchedule?: ShoppingScheduleConfig;
   /** Fokus für Rezept-Abwechslung: nur Abendessen, Hauptgerichte, alle Mahlzeiten oder entspannt. */
   diversityFocus?: DiversityFocus;
+  /** Aus Area 3 vorgemerkte Wunschrezepte, die zuerst eingeplant werden (Reste fließen automatisch in offene Tage). */
+  reservedRecipes?: ReservedRecipe[];
 }
 
 function formatShortGermanTripDate(dateIso: string): string {
@@ -5878,6 +5882,28 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       sourceSlotTitle?: string;
     } | null = null;
     const daySlotAlternates = new Map<string, RecipeCard[]>();
+    const reservedBySlotKey = new Map<string, RecipeCard>();
+    if (input.reservedRecipes && input.reservedRecipes.length > 0) {
+      const planDateIsos = Array.from({ length: daysCount }, (_, idx) =>
+        addDaysIso(input.startDateIso, idx)
+      );
+      const unavailableDates = new Set(
+        planDateIsos.filter((d) => {
+          const away = workSchedule.dateAwayModes?.[d];
+          return away === 'away' || away === 'eating_out';
+        })
+      );
+      const { assignments } = buildReservedSlotAssignments({
+        reservedRecipes: input.reservedRecipes,
+        dateIsos: planDateIsos,
+        slotConfigs: orderedSlots,
+        unavailableDates,
+        closedShopDates,
+      });
+      for (const a of assignments) {
+        reservedBySlotKey.set(`${a.dateIso}::${a.slotId}`, a.recipe);
+      }
+    }
 
     for (let i = 0; i < daysCount; i += 1) {
       const dateIso = addDaysIso(input.startDateIso, i);
@@ -6529,7 +6555,30 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
                     b.score - a.score
                 )
               : scored;
-        const winner = effectiveScored[0];
+        const pinnedReserved = reservedBySlotKey.get(`${dateIso}::${slot.id}`);
+        const winner = pinnedReserved
+          ? {
+              rec: pinnedReserved,
+              analysis: analyzeRecipeIngredients(
+                pinnedReserved,
+                input.inventory,
+                input.offers,
+                input.preferences,
+                input.todayIso,
+                {
+                  remainingUses,
+                  purchasedPackages,
+                  consumeLedger: false,
+                  lookupCache,
+                  offerOverrides,
+                  skippedBuyKeys: skippedBuyKeySet,
+                  targetServings: slotServings,
+                  cookDateIso: dateIso,
+                }
+              ),
+              score: 9999,
+            }
+          : effectiveScored[0];
         const slotKey = `${dateIso}::${slot.id}`;
         // Retain already-sorted candidates for global marginal-cost optimization without O(N^2) re-sorting
         daySlotAlternates.set(
@@ -6541,7 +6590,8 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
         const isBreakfastAtLunchSlot =
           slot.allowedMealTypes?.[0] === 'breakfast' && slot.allowedMealTypes.length === 1;
         const useSavedComponent = Boolean(
-          !isBreakfastAtLunchSlot &&
+          !pinnedReserved &&
+            !isBreakfastAtLunchSlot &&
             usableComponent &&
             slot.slotType === 'lunch' &&
             (scheduleType === 'workday' ||

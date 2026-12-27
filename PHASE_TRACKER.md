@@ -8,8 +8,8 @@
 
 ## Current Position
 
-- **Active Phase:** **Area 3 — `Kochen & Rezepte` (Guided Cooking, Kitchen Timer, Step-Duration Pills, Cooking Undo & Rich Custom Recipe Metadata)**
-- **Status:** `IN_PROGRESS`
+- **Active Phase:** **Area 3 — `Kochen & Rezepte` (Desktop Recipe View, Mobile PiP-safe Cook Mode, Multi-Timer, `Für Plan merken` → `Wochenplan` Bridge)**
+- **Status:** `WAITING_FOR_USER_SERVER_VERIFICATION`
 - **Next Blocked Phase:** **Area 4 — `Budget & Verlauf`** (do not start until Area 3 is marked `CONFIRMED`)
 - **Last Updated:** 2026-12-27
 - **Test User (`create_test_account.py`):** `testkonto` — expanded to **57 realistic everyday German household items** (and **44** in the in-browser preview `budgetTestAccount.ts`) across dairy, fresh produce, head salad, herbs, garlic, bread, dry goods, oils, condiments, drinks, freezer, and household/drugstore (plus 2 deliberate flagged receipt rows on the staged `Lidl Test-Bon` to test `Menge prüfen`).
@@ -25,7 +25,7 @@
 | 0 | Dead-code cleanup, 5-pillar nav, Undo/Redo | 5-tab bottom bar, mobile Undo/Redo | `DONE` | Verified locally |
 | 1 | `Vorrat` (units, garlic, freshness, images, phone-only scan) | Tap-to-view storage tips (lightbox + editor), mobile strict-unit fix chips, garlic hint, `Bild ändern`, safe-area nav, `Vorrat` PWA shortcut | `CONFIRMED` | Confirmed complete by user (2026-12-26) |
 | 2 | `Einkauf & Wochenplan` (diversity-first planner, grouped offers, unit toggle & aisles) | Grouped cross-market offer accordion, metric/imperial cook toggle, one-handed `Abteilung` aisle checklist, thumb-zone store/trip filter bar, swipe-right checkoff / swipe-left delete, Planner Undo/Redo & History | `CONFIRMED` | Confirmed complete by user (2026-12-27) |
-| **3** | **`Kochen & Rezepte` (scaling, timers, step cards, cooking deductions, undo, custom metadata)** | **Wake Lock, shared persistent kitchen timer + step-duration pills, large touch step-cards with progress bar, quick cooking undo, guided custom recipe metadata** | **`IN_PROGRESS`** | **Active phase** |
+| **3** | **`Kochen & Rezepte` (3-tab Desktop recipe view, 4-tab Mobile PiP cook mode, multi-timer, `Für Plan merken` bridge)** | **Wake Lock + status line, PiP-safe `Mitte`/`Oben` toggle, mise-en-place hint, step-only ingredients, default-muted multi-timer + `+ Eigener Timer`, `Für Plan merken` → `Vorgemerkt (N)` in `Wochenplan`, quick cooking undo** | **`WAITING_FOR_USER_SERVER_VERIFICATION`** | **Waiting for user check on `https://sparkueche.local`** |
 | 4 | `Budget & Verlauf` (month isolation, savings log, receipts, undo) | Compact phone charts, quick receipt upload/review from phone camera/PDF | `BLOCKED` | Waiting for Area 3 sign-off |
 | 5 | `Einstellungen & Admin` (invites, 2FA, backups, German stores) | Mobile 2FA/invite usability, discreet mode, 1-tap cache reset | `BLOCKED` | Waiting for Area 4 sign-off |
 | 6 | Cross-device Sync, PWA & Maintainability | SSE sync, offline queue recovery, PWA `share_target`, split 12k-line `MobileView.tsx`, **then Phase 6 Native App-Shell (`Capacitor`) + built-in multi-photo receipt camera + signed local OTA updates (see `ROADMAP.md`)** | `BLOCKED` | Waiting for Area 5 sign-off |
@@ -148,27 +148,24 @@ Sign in as **`testkonto`** (or your test household account) and verify every box
 
 ## Area 3 (`Kochen & Rezepte`) — Manual Test & Confirmation Checklist
 
-**Status:** `IN_PROGRESS`
+**Status:** `WAITING_FOR_USER_SERVER_VERIFICATION`
 
-### A. Shared Persistent Kitchen Timer & Step-Duration Pills (Desktop + Mobile)
-- [ ] **Desktop timer:** In **`Kochen` → `Aktiver Koch-Modus`**, a persistent **`Küchen-Timer`** card appears with presets (`5 / 10 / 15 / 25 Min.`), `−1 / +1 Min.`, Start/Pause, and Reset.
-- [ ] **Mobile timer parity:** On Smartphone PWA **`Kochen`**, the same shared timer runs with touch-friendly (`≥ 44 px`) targets and survives tab switches and page reloads.
-- [ ] **Clickable step-duration pills:** Recipe steps containing times (e.g. `12 Min.`, `4–5 Min.`, `45 Sek.`) display clickable **`⏱`** pills that immediately load and start the timer with the step label.
+### A. Multi-Timer & Custom Timer (Desktop + Mobile)
+- [ ] **Simultaneous & custom timers:** Click **`+ Eigener Timer`** (in Desktop `Kochen` or Mobile `Kochen`) to start parallel named timers (e.g. `Pasta` + `Sauce`), use quick presets (`1/3/5/10/15/30 Min.`), `−1 / +1 Min.`, pause/resume, and remove. Timers persist via real end timestamps across tab switches and reloads.
+- [ ] **Post-task timer prompt & silent default:** Checking off a step containing a duration highlights a one-tap timer chip (`Aufgabe fertig → Timer starten`). Mobile timers default to **`Stumm`** (banner + optional vibration) so video/podcasts are never interrupted.
 
-### B. Interactive Step-Cards, Progress & Verified Links (Desktop + Mobile)
-- [ ] **Step progress bar:** Both Desktop and Mobile show **`X / Y Schritte erledigt`** and large interactive step-cards that toggle cleanly on click/tap.
-- [ ] **Wake Lock:** Screen-awake toggle stays active cleanly while cooking and releases when leaving the cook view.
-- [ ] **Units & Scaling:** Portion scaler (`− / +`) and **`g / ml / °C | oz / cup / °F`** toggle scale/convert ingredients and embedded step text accurately.
-- [ ] **Verified external links only:** `Originalrezept` appears **only** when a verified single-recipe URL exists (never search results).
+### B. Desktop 3-Tab Recipe View vs. Mobile 4-Tab PiP-Safe Cooking Mode
+- [ ] **Desktop (`Katalog`, `Eigene Rezepte`, `Kochhistorie`):** No fullscreen cook mode and no `Einkauf planen` tab. `Rezept ansehen` opens the in-app detail modal with baking parameters (only for real baking/oven recipes), mise-en-place hints, inline substitute tips, and persistent check-offs.
+- [ ] **Mobile (`Entdecken`, `Eigene`, `Kochen`, `Historie`):** Active cooking mode never forces fullscreen, shows a calm top status line (`Schritt X/Y · Timer · Bildschirm bleibt an`), `Mitte` / `Oben` layout toggle, mise-en-place prompt before Step 1, ONLY current step's scaled ingredients directly below the text, and centered `Zurück` / `Weiter` controls away from bottom PiP corners.
+- [ ] **Verified external links only:** **`Original-Rezept`** appears **only** for verified direct single-recipe URLs (`isDirectRecipeUrl`); otherwise **`Rezept ansehen`** opens in-app.
 
-### C. Quick Cooking Undo (`Rückgängig`) & No Duplication
-- [ ] **Cooking Undo:** Clicking **`Gekocht & aus Vorrat abziehen`** shows **one** clean **`Rückgängig`** control that restores the recipe to `Aktiver Koch-Modus`, reverses pantry deductions, and removes the created history/savings entry.
-- [ ] **No duplicate buttons:** On Desktop `Eigene Rezepte`, no duplicate `Link importieren` / `Neues Rezept` buttons appear beneath the header. On Mobile `Kochen`, no duplicate `Mehr Optionen` button appears next to `Vollansicht`.
-- [ ] **Auto-clearing feedback:** Inline status/feedback messages auto-clear after `4 s` and can be dismissed cleanly.
+### C. Area 3 → Area 2 Bridge (`Für Plan merken` → `Vorgemerkt (N)`)
+- [ ] **Reserve with preferred day or flexible:** Clicking **`Für Plan merken`** lets you pick `Flexibel` or a concrete day and shows **`Vorgemerkt · <Tag>`** on the recipe plus a compact bridge bar linking to `Wochenplan`.
+- [ ] **Planner integration:** `Einkauf` → `Wochenplan` displays **`Vorgemerkt (N)`** right under Plan-Assistent; generating a plan pins reserved recipes first and fills open slots using their leftovers and pantry. Standalone one-off recipes keep **`Zutaten auf Liste`**.
 
-### D. Guided Custom Recipe Metadata & Multi-Day Prep Guard
-- [ ] **Guided optional drawer:** In **`Eigenes Rezept`**, the collapsible **`Erweiterte Angaben (optional)`** section captures diet tags, allergens, required equipment, meal types, image URL, and optional multi-day prep settings (`Vorlaufzeit in Tagen`).
-- [ ] **Single-session default:** Normal/quick filters and `Reste-Retter` never auto-suggest multi-day resting recipes.
+### D. Cooking Undo & No-Duplication Audit
+- [ ] **Cooking Undo & clean labels:** Desktop `Kochen` uses distinct **`Speichern`** / **`In Eigene speichern`** (vs. **`Für Plan merken`**) and **`Suchen`** (vs. **`Filter`**); no duplicate `Einkauf planen`, `Vollansicht`, or `Neues Rezept` controls on Desktop or Mobile.
+- [ ] **Guided custom metadata & multi-day prep guard:** Custom recipe creation keeps optional metadata collapsible and single-session filters exclude multi-day resting dishes by default.
 
 ---
 

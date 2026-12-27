@@ -153,6 +153,7 @@ import type {
   PlannedShoppingRowAction,
   PreferenceSuggestion,
   RecipeCard,
+  ReservedRecipe,
   ScopeMode,
   ShoppingAction,
   ShoppingCadenceMode,
@@ -350,6 +351,9 @@ interface PlannerTabProps {
   } | void;
   onFreezeExpiringItem?: (itemId: string) => void;
   customRecipes?: RecipeCard[];
+  reservedRecipes?: ReservedRecipe[];
+  onRemoveReservedRecipe?: (id: string) => void;
+  onClearReservedRecipes?: () => void;
   onSaveCustomRecipe?: (recipe: RecipeCard) => void;
   onUpdateFavoriteDishes?: (nextFavorites: FavoriteDishEntry[]) => void;
   onGeneratePlanFromFavorites?: (daysCount: number) => void;
@@ -441,6 +445,9 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   onAutoResolveExpiryConflicts,
   onFreezeExpiringItem,
   customRecipes = [],
+  reservedRecipes = [],
+  onRemoveReservedRecipe,
+  onClearReservedRecipes,
   onSaveCustomRecipe,
   onUpdateFavoriteDishes,
   onGeneratePlanFromFavorites,
@@ -1615,6 +1622,9 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                 onGenerateAndApply={onApplyGuidedPlan}
                 onUpdateStorePlace={onUpdateStorePlace}
                 openEditorSignal={wizardEditorSignal}
+                reservedRecipes={reservedRecipes}
+                onRemoveReservedRecipe={onRemoveReservedRecipe}
+                onClearReservedRecipes={onClearReservedRecipes}
               />
             </Suspense>
           )}

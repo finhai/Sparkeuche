@@ -541,6 +541,15 @@ export interface PlannedRecipe {
   recipe: RecipeCard;
 }
 
+export interface ReservedRecipe {
+  id: string;
+  recipe: RecipeCard;
+  preferredDateIso?: string;
+  preferredSlotType?: MealSlotType;
+  servings?: number;
+  addedAt: string;
+}
+
 export interface CookedRecipeLog {
   id: string;
   cookedAt: string;
@@ -1290,6 +1299,7 @@ export interface AppState {
   customStores?: CustomStoreSource[];
   lastOfferFetchReport?: OfferFetchReport | null;
   plannedRecipes: PlannedRecipe[];
+  reservedRecipes?: ReservedRecipe[];
   cookedRecipes: CookedRecipeLog[];
   customRecipes?: RecipeCard[];
   activeCookRecipeId: string | null;

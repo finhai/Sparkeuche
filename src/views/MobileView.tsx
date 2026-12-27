@@ -275,7 +275,7 @@ import {
   validateItemUnit,
 } from '../lib/unitStandards';
 import { extractSafeHttpUrl, isDirectRecipeUrl } from '../lib/tasteLearning';
-import { KitchenTimer, StepDurationChips } from '../components/KitchenTimer';
+import { MobileCookingSection } from '../components/MobileCookingSection';
 import type {
   AppState,
   ApplianceIdentifyResult,
@@ -287,6 +287,7 @@ import type {
   CalendarDayMode,
   CatalogEntry,
   CookedComponent,
+  CookedRecipeLog,
   CustomDishIngredient,
   CustomStoreSource,
   DayScheduleType,
@@ -321,6 +322,7 @@ import type {
   QuarterTurn,
   RecipeCard,
   RecipeVerifyHit,
+  ReservedRecipe,
   ScanUploadResult,
   ScanUploadType,
   ScopeMode,
@@ -603,6 +605,14 @@ interface MobileViewProps {
   } | void;
   onFreezeExpiringItem?: (itemId: string) => void;
   onSaveCustomRecipe?: (recipe: RecipeCard) => void;
+  customRecipes?: RecipeCard[];
+  cookedRecipes?: CookedRecipeLog[];
+  reservedRecipes?: ReservedRecipe[];
+  onReserveRecipe?: (
+    recipe: RecipeCard,
+    opts?: { preferredDateIso?: string; servings?: number }
+  ) => void;
+  onUnreserveRecipe?: (idOrRecipeId: string) => void;
   onUpdateFavoriteDishes?: (nextFavorites: FavoriteDishEntry[]) => void;
   onGeneratePlanFromFavorites?: (daysCount: number) => void;
   onReconcilePlannedShoppingList?: () => void;
@@ -916,6 +926,11 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   onAutoResolveExpiryConflicts,
   onFreezeExpiringItem,
   onSaveCustomRecipe,
+  customRecipes = [],
+  cookedRecipes = [],
+  reservedRecipes = [],
+  onReserveRecipe,
+  onUnreserveRecipe,
   onUpdateFavoriteDishes,
   onGeneratePlanFromFavorites,
   onReconcilePlannedShoppingList,
@@ -10440,905 +10455,56 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
         )}
 
         {tab === 'cook' && (
-          <section className="space-y-4" aria-label="Kochmodus">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex-1 min-w-0 inline-flex items-center gap-1 rounded-xl bg-[#1D1620] p-1 border border-[#F5EFF3]/10">
-                <button
-                  type="button"
-                  onClick={() => setCookSubTab('guide')}
-                  className={`flex-1 min-h-[44px] px-2.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
-                    cookSubTab === 'guide'
-                      ? 'bg-[#6D214F] text-[#F5EFF3]'
-                      : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
-                  }`}
-                >
-                  Kochmodus
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCookSubTab('recipes')}
-                  className={`flex-1 min-h-[44px] px-2.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
-                    cookSubTab === 'recipes'
-                      ? 'bg-[#6D214F] text-[#F5EFF3]'
-                      : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
-                  }`}
-                >
-                  Reste-Retter
-                </button>
-              </div>
-              {renderParitySection && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTab('more');
-                    setActiveMoreSection('cooking_full');
-                  }}
-                  className="min-h-[44px] px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] whitespace-nowrap shrink-0"
-                >
-                  Vollansicht
-                </button>
-              )}
-            </div>
-
-            {lastCookUndoLabel && onUndoLastCook && (
-              <div
-                role="status"
-                className="rounded-xl bg-[#2A1B29] border border-[#C94B82]/45 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-[#F5EFF3]"
-              >
-                <span className="min-w-0 truncate">
-                  „<strong className="font-semibold">{lastCookUndoLabel}</strong>“ gekocht
-                </span>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onUndoLastCook();
-                      setCookFeedback(`„${lastCookUndoLabel}“ wiederhergestellt.`);
-                    }}
-                    className="min-h-[38px] px-3 rounded-lg bg-[#DE6B9C] text-[#1A131D] font-semibold inline-flex items-center gap-1"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    Rückgängig
-                  </button>
-                  {onDismissCookUndo && (
-                    <button
-                      type="button"
-                      onClick={onDismissCookUndo}
-                      aria-label="Hinweis schließen"
-                      className="min-w-[34px] min-h-[38px] inline-flex items-center justify-center text-[#A896A3]"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {renderParitySection && onOpenCookingFocus && (
-              <div className="grid grid-cols-3 gap-1.5" aria-label="Schnellzugriff Kochen">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onOpenCookingFocus({ tab: 'custom', openCustomModal: true, focusUrl: false });
-                    setTab('more');
-                    setActiveMoreSection('cooking_full');
-                  }}
-                  className="min-h-[40px] px-2 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-[11px] font-medium text-[#F5EFF3] inline-flex items-center justify-center gap-1 whitespace-nowrap"
-                >
-                  <Plus className="w-3.5 h-3.5 text-[#DE6B9C] shrink-0" />
-                  <span className="truncate">Eigenes</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onOpenCookingFocus({ tab: 'custom', openCustomModal: true, focusUrl: true });
-                    setTab('more');
-                    setActiveMoreSection('cooking_full');
-                  }}
-                  className="min-h-[40px] px-2 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-[11px] font-medium text-[#F5EFF3] inline-flex items-center justify-center gap-1 whitespace-nowrap"
-                >
-                  <Link2 className="w-3.5 h-3.5 text-[#DE6B9C] shrink-0" />
-                  <span className="truncate">Aus Link</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onOpenCookingFocus({ tab: 'shop_plan' });
-                    setTab('more');
-                    setActiveMoreSection('cooking_full');
-                  }}
-                  className="min-h-[40px] px-2 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/10 hover:border-[#C94B82]/50 text-[11px] font-medium text-[#F5EFF3] inline-flex items-center justify-center gap-1 whitespace-nowrap"
-                >
-                  <ShoppingBasket className="w-3.5 h-3.5 text-[#DE6B9C] shrink-0" />
-                  <span className="truncate">Einkauf planen</span>
-                </button>
-              </div>
-            )}
-
-            {cookSubTab === 'recipes' ? (
-              <div className="space-y-3">
-                <div className="flex items-start justify-between gap-2 flex-wrap">
-                  <div className="min-w-0">
-                    <h1 className="font-serif text-2xl font-medium text-[#F5EFF3]">Reste-Retter</h1>
-                    <p className="text-xs text-[#A896A3]">
-                      Passend zu deinem Vorrat — dringende &amp; angebrochene Zutaten zuerst.
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5 w-full max-w-full min-w-0">
-                    {onGenerateRescueLive && (
-                      <button
-                        type="button"
-                        disabled={liveRescueBusy}
-                        onClick={async () => {
-                          setLiveRescueBusy(true);
-                          setCookFeedback('');
-                          try {
-                            const generated = await onGenerateRescueLive(recipeWish.trim());
-                            setLiveRescueRecipes(generated);
-                            setCookFeedback(
-                              generated.length > 0
-                                ? `${generated.length} frische Rezeptideen geladen.`
-                                : 'Keine zusätzlichen Live-Ideen gefunden.'
-                            );
-                          } catch (err) {
-                            setCookFeedback(
-                              err instanceof Error ? err.message : 'Live-Ideen konnten nicht geladen werden.'
-                            );
-                          } finally {
-                            setLiveRescueBusy(false);
-                          }
-                        }}
-                        className="min-h-[44px] px-3.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 disabled:opacity-50"
-                      >
-                        {liveRescueBusy ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Sparkles className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                        )}
-                        Ideen generieren
-                      </button>
-                    )}
-                    {liveRescueRecipes && liveRescueRecipes.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setLiveRescueRecipes(null)}
-                        className="min-h-[44px] px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 text-xs text-[#CFC1CB]"
-                      >
-                        Standard
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {cookFeedback && (
-                  <p role="status" className="text-xs text-[#6EC494] bg-[#1D1620] border border-[#6EC494]/35 rounded-lg px-3 py-2">
-                    {cookFeedback}
-                  </p>
-                )}
-
-                <input
-                  type="search"
-                  value={recipeWish}
-                  onChange={(e) => setRecipeWish(e.target.value)}
-                  placeholder="Worauf hast du Lust? (z. B. Pasta, schnell, Curry)"
-                  aria-label="Rezeptideen filtern"
-                  className="w-full min-h-[44px] rounded-xl bg-[#1D1620] border border-[#F5EFF3]/12 px-3.5 text-sm text-[#F5EFF3] placeholder:text-[#A896A3]"
-                />
-
-                <div className="space-y-2.5">
-                  {(liveRescueRecipes && liveRescueRecipes.length > 0
-                    ? liveRescueRecipes.map((recipe) => ({
-                        recipe,
-                        urgentHits: recipe.usedIngredients ?? [],
-                        openHits: [] as string[],
-                      }))
-                    : rescueRanking.slice(0, 12)
-                  ).map(({ recipe, urgentHits, openHits }) => {
-                    const baseSrv = Math.max(1, recipe.servings || 2);
-                    const curSrv = recipeServingsById[recipe.id] ?? baseSrv;
-                    const verifyState = recipeVerifyById[recipe.id];
-                    const qDraft = recipeQById[recipe.id] ?? '';
-                    const qAns = recipeAnswerById[recipe.id] ?? '';
-                    const extrasOpen = Boolean(
-                      expandedRecipeExtrasId === recipe.id ||
-                        verifyState?.busy ||
-                        (verifyState && (verifyState.hits.length > 0 || verifyState.error)) ||
-                        qAns
-                    );
-                    return (
-                      <article
-                        key={recipe.id}
-                        className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3.5 space-y-2.5"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <h2 className="text-sm font-semibold text-[#F5EFF3]">{recipe.title}</h2>
-                            <p className="text-[11px] text-[#A896A3] tabular-nums">
-                              {recipe.prepTime} · {recipe.cuisine} · Extra ca.{' '}
-                              <span className="whitespace-nowrap">{formatEur(recipe.estimatedExtraCostEur)}</span>
-                            </p>
-                          </div>
-                          <div className="inline-flex items-center gap-0.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 p-0.5 shrink-0 tabular-nums text-xs">
-                            <button
-                              type="button"
-                              aria-label="Weniger Portionen"
-                              onClick={() =>
-                                setRecipeServingsById((p) => ({
-                                  ...p,
-                                  [recipe.id]: Math.max(1, curSrv - 1),
-                                }))
-                              }
-                              className="min-w-[44px] min-h-[44px] rounded text-[#CFC1CB] inline-flex items-center justify-center"
-                            >
-                              <Minus className="w-3.5 h-3.5" />
-                            </button>
-                            <span className="px-1.5 font-semibold text-[#F5EFF3]">{curSrv}P</span>
-                            <button
-                              type="button"
-                              aria-label="Mehr Portionen"
-                              onClick={() =>
-                                setRecipeServingsById((p) => ({
-                                  ...p,
-                                  [recipe.id]: Math.min(8, curSrv + 1),
-                                }))
-                              }
-                              className="min-w-[44px] min-h-[44px] rounded text-[#CFC1CB] inline-flex items-center justify-center"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                        {(urgentHits.length > 0 || openHits.length > 0) && (
-                          <p className="text-[11px] text-[#6EC494]">
-                            Rettet: {Array.from(new Set([...urgentHits, ...openHits])).join(', ')}
-                          </p>
-                        )}
-                        {recipe.missingIngredients.length > 0 && (
-                          <p className="text-[11px] text-[#E4B45C]">
-                            Fehlt: {recipe.missingIngredients.join(', ')}
-                          </p>
-                        )}
-                        {curSrv !== baseSrv && recipe.ingredients.length > 0 && (
-                          <p className="text-[11px] text-[#CFC1CB]">
-                            Für {curSrv} Portionen:{' '}
-                            {recipe.ingredients
-                              .slice(0, 5)
-                              .map((ing) => `${scaleIngredientAmount(ing.amount, curSrv / baseSrv)} ${ing.name}`)
-                              .join(', ')}
-                          </p>
-                        )}
-                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                          {onPlanRecipe && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onPlanRecipe({ ...recipe, servings: curSrv });
-                                setCookSubTab('guide');
-                              }}
-                              className="min-h-[44px] px-3.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5"
-                            >
-                              <ChefHat className="w-3.5 h-3.5" />
-                              Jetzt kochen
-                            </button>
-                          )}
-                          {onAddShoppingItem && recipe.missingIngredients.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                for (const ing of recipe.missingIngredients) {
-                                  onAddShoppingItem(ing);
-                                }
-                                setCookFeedback(`${recipe.missingIngredients.length} fehlende Zutat(en) auf Liste.`);
-                              }}
-                              className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#6EC494] inline-flex items-center gap-1.5"
-                            >
-                              <ShoppingCart className="w-3.5 h-3.5" />
-                              Fehlende ({recipe.missingIngredients.length})
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            aria-expanded={extrasOpen}
-                            aria-label={`Weitere Aktionen und Rückfrage für ${recipe.title}`}
-                            onClick={() =>
-                              setExpandedRecipeExtrasId((prev) => (prev === recipe.id ? null : recipe.id))
-                            }
-                            className={`min-h-[44px] px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 ml-auto ${
-                              extrasOpen
-                                ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
-                                : 'bg-[#241B28] border-[#F5EFF3]/10 text-[#CFC1CB]'
-                            }`}
-                          >
-                            <HelpCircle className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                            <span>Frage &amp; mehr</span>
-                          </button>
-                        </div>
-
-                        {extrasOpen && (
-                          <div className="space-y-2 border-t border-[#F5EFF3]/[0.07] pt-2.5">
-                            {(onVerifyRecipe || onAddExclusion) && (
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                {onVerifyRecipe && (
-                                  <button
-                                    type="button"
-                                    disabled={verifyState?.busy}
-                                    onClick={async () => {
-                                      setRecipeVerifyById((p) => ({
-                                        ...p,
-                                        [recipe.id]: { busy: true, hits: p[recipe.id]?.hits ?? [] },
-                                      }));
-                                      try {
-                                        const hits = await onVerifyRecipe(recipe.title);
-                                        setRecipeVerifyById((p) => ({
-                                          ...p,
-                                          [recipe.id]: { busy: false, hits },
-                                        }));
-                                      } catch (err) {
-                                        setRecipeVerifyById((p) => ({
-                                          ...p,
-                                          [recipe.id]: {
-                                            busy: false,
-                                            hits: [],
-                                            error: err instanceof Error ? err.message : 'Suche fehlgeschlagen.',
-                                          },
-                                        }));
-                                      }
-                                    }}
-                                    className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#CFC1CB] inline-flex items-center gap-1.5"
-                                  >
-                                    <ExternalLink className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                                    {verifyState?.busy ? 'Prüfe …' : 'Prüfen'}
-                                  </button>
-                                )}
-                                {onAddExclusion && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      onAddExclusion({ itemName: recipe.title, mode: 'never' });
-                                      setCookFeedback(`„${recipe.title}“ künftig ausgeschlossen.`);
-                                    }}
-                                    className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs text-[#A896A3] hover:text-[#F5B5B5] inline-flex items-center gap-1.5"
-                                  >
-                                    <EyeOff className="w-3.5 h-3.5" />
-                                    Nie wieder
-                                  </button>
-                                )}
-                              </div>
-                            )}
-
-                            {verifyState && !verifyState.busy && (verifyState.hits.length > 0 || verifyState.error) && (
-                              <div className="border-t border-[#F5EFF3]/[0.07] pt-2 space-y-1 text-[11px]">
-                                {verifyState.error ? (
-                                  <p className="text-[#F5B5B5]">{verifyState.error}</p>
-                                ) : (
-                                  verifyState.hits.slice(0, 3).map((hit, i) => {
-                                    const safeUrl = extractSafeHttpUrl(hit.url);
-                                    return (
-                                      <div key={`${hit.title}-${i}`} className="flex items-start justify-between gap-2">
-                                        {safeUrl ? (
-                                          <a
-                                            href={safeUrl}
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            className="text-[#DE6B9C] hover:underline truncate"
-                                          >
-                                            {hit.title} ({hit.domain})
-                                          </a>
-                                        ) : (
-                                          <span className="text-[#CFC1CB] truncate">{hit.title}</span>
-                                        )}
-                                      </div>
-                                    );
-                                  })
-                                )}
-                              </div>
-                            )}
-
-                            <form
-                              onSubmit={async (e) => {
-                                e.preventDefault();
-                                const q = qDraft.trim();
-                                if (!q) return;
-                                if (onAskFollowupLive) {
-                                  try {
-                                    const ans = await onAskFollowupLive(recipe, q);
-                                    setRecipeAnswerById((p) => ({ ...p, [recipe.id]: ans }));
-                                    return;
-                                  } catch {
-                                    // Fallback to deterministic answer below
-                                  }
-                                }
-                                const ans = answerCookingQuestion(recipe, q, Boolean(equipment['Küchenwaage']));
-                                setRecipeAnswerById((p) => ({ ...p, [recipe.id]: ans }));
-                              }}
-                              className="flex gap-1.5 pt-0.5"
-                            >
-                              <input
-                                type="text"
-                                value={qDraft}
-                                onChange={(e) => setRecipeQById((p) => ({ ...p, [recipe.id]: e.target.value }))}
-                                placeholder="Frage (z. B. Ersatz, Haltbarkeit) …"
-                                aria-label={`Frage zu ${recipe.title}`}
-                                className="flex-1 min-w-0 min-h-[44px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 px-3 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
-                              />
-                              <button
-                                type="submit"
-                                aria-label="Frage absenden"
-                                className="min-w-[44px] min-h-[44px] rounded-lg bg-[#6D214F] text-[#F5EFF3] inline-flex items-center justify-center shrink-0"
-                              >
-                                <Send className="w-4 h-4" />
-                              </button>
-                            </form>
-                            {qAns && (
-                              <p className="border-l-2 border-[#C94B82]/60 pl-2.5 py-0.5 text-xs text-[#CFC1CB] leading-relaxed">
-                                {qAns}
-                              </p>
-                            )}
-                          </div>
-                        )}
-                      </article>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : !activePlanned ? (
-              <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-6 text-center space-y-3">
-                <p className="font-serif text-lg text-[#F5EFF3]">Kein Gericht geplant</p>
-                <p className="text-xs text-[#A896A3]">
-                  Wähle ein Rezept unter „Reste-Retter“ oder plane im Wochenplan — es erscheint hier sofort Schritt für Schritt.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setCookSubTab('recipes')}
-                  className="min-h-[44px] px-4 rounded-xl bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5"
-                >
-                  <ChefHat className="w-4 h-4" />
-                  Reste-Retter öffnen
-                </button>
-              </div>
-            ) : (() => {
-              const baseServings = Math.max(1, activePlanned.recipe.servings || 2);
-              const cookServings = cookServingsById[activePlanned.id] ?? baseServings;
-              const scaleRatio = cookServings / baseServings;
-              const totalSteps = activePlanned.recipe.steps.length;
-              const doneSteps = activePlanned.recipe.steps.reduce(
-                (acc, _s, idx) => acc + (checkedSteps[`${activePlanned.id}-${idx}`] ? 1 : 0),
-                0
-              );
-              const stepProgressPct = totalSteps > 0 ? Math.round((doneSteps / totalSteps) * 100) : 0;
-              const safeMobileUrl = extractSafeHttpUrl(activePlanned.recipe.sourceUrl);
-              const hasVerifiedMobileLink = Boolean(
-                safeMobileUrl && (activePlanned.recipe.isDirectSource || isDirectRecipeUrl(safeMobileUrl))
-              );
-              return (
-              <>
-                {plannedRecipes.length > 1 && onSelectActiveCook && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {plannedRecipes.map((plan) => {
-                      const active = plan.id === activePlanned.id;
-                      return (
-                        <button
-                          key={plan.id}
-                          type="button"
-                          onClick={() => onSelectActiveCook(plan.id)}
-                          className={`min-h-[44px] px-3 rounded-lg border text-xs font-medium max-w-[200px] truncate ${
-                            active
-                              ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
-                              : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
-                          }`}
-                        >
-                          {plan.recipe.title}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <h1 className="font-serif text-2xl font-medium text-[#F5EFF3]">
-                      {activePlanned.recipe.title}
-                    </h1>
-                    <p className="mt-1 text-xs text-[#A896A3] tabular-nums">
-                      {activePlanned.recipe.prepTime} · {cookServings} Portionen
-                    </p>
-                    {hasVerifiedMobileLink && safeMobileUrl && (
-                      <a
-                        href={safeMobileUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-[#DE6B9C]"
-                      >
-                        Originalrezept
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void toggleMobileWakeLock()}
-                    aria-pressed={wakeLockActive}
-                    className={`min-h-[44px] px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 shrink-0 ${
-                      wakeLockActive
-                        ? 'bg-[#6D214F]/45 border-[#C94B82] text-[#F5EFF3]'
-                        : 'bg-[#1D1620] border-[#F5EFF3]/15 text-[#CFC1CB]'
-                    }`}
-                  >
-                    <Sun className={`w-3.5 h-3.5 ${wakeLockActive ? 'text-[#E4B45C]' : 'text-[#A896A3]'}`} />
-                    {wakeLockActive ? 'Wach' : 'Display an'}
-                  </button>
-                </div>
-
-                {/* Shared Persistent Kitchen Timer */}
-                <KitchenTimer
-                  durationSec={timerDurationSec}
-                  endAtMs={timerEndAtMs}
-                  activeLabel={timerActiveLabel}
-                  onSyncState={handleSyncTimerState}
-                  compact
-                />
-
-                <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="inline-flex items-center gap-1 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 p-0.5 tabular-nums">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCookServingsById((prev) => ({
-                          ...prev,
-                          [activePlanned.id]: Math.max(1, cookServings - 1),
-                        }))
-                      }
-                      aria-label="Eine Portion weniger"
-                      className="min-w-[44px] min-h-[44px] rounded-md text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center"
-                    >
-                      <Minus className="w-4 h-4" />
-                    </button>
-                    <span className="px-2 font-semibold text-[#F5EFF3] min-w-[54px] text-center">
-                      {cookServings} Port.
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCookServingsById((prev) => ({
-                          ...prev,
-                          [activePlanned.id]: Math.min(8, cookServings + 1),
-                        }))
-                      }
-                      aria-label="Eine Portion mehr"
-                      className="min-w-[44px] min-h-[44px] rounded-md text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center"
-                    >
-                      <Plus className="w-4 h-4" />
-                    </button>
-                  </div>
-                  <div
-                    role="group"
-                    aria-label="Einheitensystem"
-                    className="inline-flex items-center rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 p-0.5 text-[11px]"
-                  >
-                    <button
-                      type="button"
-                      aria-pressed={activeUnitSystem === 'metric'}
-                      onClick={() => handleSetUnitSystem('metric')}
-                      className={`min-h-[36px] px-2.5 rounded-md font-medium ${
-                        activeUnitSystem === 'metric' ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#A896A3]'
-                      }`}
-                    >
-                      g / ml / °C
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={activeUnitSystem === 'imperial'}
-                      onClick={() => handleSetUnitSystem('imperial')}
-                      className={`min-h-[36px] px-2.5 rounded-md font-medium ${
-                        activeUnitSystem === 'imperial' ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#A896A3]'
-                      }`}
-                    >
-                      oz / cup / °F
-                    </button>
-                  </div>
-                </div>
-
-                <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <h2 className="text-xs font-semibold text-[#CFC1CB]">Zutaten (antippen zum Abhaken)</h2>
-                    {onAddShoppingItem &&
-                      activePlanned.recipe.ingredients.some((i) => i.status === 'fehlt') && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const missing = activePlanned.recipe.ingredients.filter(
-                              (i) => i.status === 'fehlt'
-                            );
-                            for (const ing of missing) {
-                              onAddShoppingItem(ing.name);
-                            }
-                            setCookFeedback(`${missing.length} fehlende Zutat(en) auf die Einkaufsliste gesetzt.`);
-                          }}
-                          className="min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#6EC494]/60 text-xs font-medium text-[#6EC494] inline-flex items-center gap-1.5"
-                        >
-                          <ShoppingCart className="w-3.5 h-3.5" />
-                          Fehlende ({activePlanned.recipe.ingredients.filter((i) => i.status === 'fehlt').length})
-                        </button>
-                      )}
-                  </div>
-                  {cookFeedback && (
-                    <p role="status" className="text-xs text-[#6EC494]">
-                      {cookFeedback}
-                    </p>
-                  )}
-                  <ul className="space-y-1 text-sm">
-                    {activePlanned.recipe.ingredients.map((ing, idx) => {
-                      const ingKey = `${activePlanned.id}-${idx}`;
-                      const checkedIng = Boolean(checkedCookIngredients[ingKey]);
-                      return (
-                      <li key={`${ing.name}-${idx}`} className="flex items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setCheckedCookIngredients((prev) => ({
-                              ...prev,
-                              [ingKey]: !prev[ingKey],
-                            }))
-                          }
-                          className="inline-flex items-center gap-2.5 min-w-0 min-h-[44px] flex-1 text-left py-1"
-                        >
-                          <span
-                            className={`w-4 h-4 rounded border inline-flex items-center justify-center shrink-0 ${
-                              checkedIng
-                                ? 'bg-[#6EC494]/20 border-[#6EC494]/60 text-[#6EC494]'
-                                : ing.status === 'vorrat'
-                                  ? 'border-[#6EC494]/60'
-                                  : ing.status === 'fehlt'
-                                    ? 'border-[#E4B45C]/70'
-                                    : 'border-[#F5EFF3]/25'
-                            }`}
-                          >
-                            {checkedIng && <Check className="w-3 h-3" />}
-                          </span>
-                          <span
-                            className={`truncate ${
-                              checkedIng ? 'line-through text-[#A896A3]' : 'text-[#F5EFF3]'
-                            }`}
-                          >
-                            {ing.name}
-                          </span>
-                        </button>
-                        <span className="inline-flex items-center gap-2 shrink-0">
-                          <span className="text-xs text-[#A896A3] tabular-nums">
-                            {formatIngredientForUnitSystem(scaleIngredientAmount(ing.amount, scaleRatio), activeUnitSystem)}
-                          </span>
-                          {onAddShoppingItem && ing.status === 'fehlt' && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onAddShoppingItem(ing.name);
-                                setCookFeedback(`${ing.name} auf die Einkaufsliste gesetzt.`);
-                              }}
-                              aria-label={`${ing.name} auf Einkaufsliste setzen`}
-                              className="min-w-[44px] min-h-[44px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-[#6EC494] inline-flex items-center justify-center"
-                            >
-                              <ShoppingCart className="w-4 h-4" />
-                            </button>
-                          )}
-                        </span>
-                      </li>
-                      );
-                    })}
-                  </ul>
-                </div>
-
-                <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 overflow-hidden">
-                  <div className="px-4 py-3 border-b border-[#F5EFF3]/[0.07] space-y-2">
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="font-semibold text-[#CFC1CB]">
-                        Zubereitung ({doneSteps} / {totalSteps} Schritte)
-                      </span>
-                      <span className="tabular-nums text-[#A896A3]">{stepProgressPct} %</span>
-                    </div>
-                    <div
-                      className="h-1.5 w-full rounded-full bg-[#241B28] overflow-hidden"
-                      role="progressbar"
-                      aria-valuenow={stepProgressPct}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-label="Kochfortschritt"
-                    >
-                      <div
-                        className="h-full bg-[#6EC494] transition-all duration-300"
-                        style={{ width: `${stepProgressPct}%` }}
-                      />
-                    </div>
-                  </div>
-                  <ol className="divide-y divide-[#F5EFF3]/[0.07]">
-                    {activePlanned.recipe.steps.map((step, idx) => {
-                      const key = `${activePlanned.id}-${idx}`;
-                      const done = Boolean(checkedSteps[key]);
-                      return (
-                        <li key={key} className={done ? 'bg-[#172821]/35' : ''}>
-                          <button
-                            type="button"
-                            onClick={() => onToggleStep(key)}
-                            aria-pressed={done}
-                            className="w-full min-h-[54px] px-4 py-3 flex items-start gap-3 text-left"
-                          >
-                            <span
-                              className={`mt-0.5 w-6 h-6 rounded-md border inline-flex items-center justify-center shrink-0 text-xs font-semibold tabular-nums ${
-                                done
-                                  ? 'bg-[#6EC494]/25 border-[#6EC494]/70 text-[#6EC494]'
-                                  : 'border-[#F5EFF3]/25 text-[#CFC1CB]'
-                              }`}
-                            >
-                              {done ? <Check className="w-3.5 h-3.5" /> : idx + 1}
-                            </span>
-                            <span className={`text-sm leading-relaxed ${done ? 'line-through text-[#A896A3]' : 'text-[#F5EFF3]'}`}>
-                              {convertRecipeStepUnits(step, activeUnitSystem)}
-                            </span>
-                          </button>
-                          <StepDurationChips
-                            stepText={step}
-                            stepNumber={idx + 1}
-                            compact
-                            className="px-4 pb-3 pl-[52px]"
-                            onStartTimer={(sec, label) => {
-                              handleSyncTimerState(sec, Date.now() + sec * 1000, label);
-                            }}
-                          />
-                        </li>
-                      );
-                    })}
-                  </ol>
-                </div>
-
-                <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3.5 space-y-2 text-xs">
-                  <p className="font-semibold text-[#CFC1CB] inline-flex items-center gap-1.5">
-                    <HelpCircle className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                    Frag den Koch (Ersatz, Timing, Reste)
-                  </p>
-                  <form
-                    onSubmit={async (e) => {
-                      e.preventDefault();
-                      const q = cookQInput.trim();
-                      if (!q) return;
-                      setCookQBusy(true);
-                      try {
-                        if (onAskFollowupLive) {
-                          try {
-                            const ans = await onAskFollowupLive(activePlanned.recipe, q);
-                            setCookQAnswer(ans);
-                            return;
-                          } catch {
-                            // Fallback below
-                          }
-                        }
-                        setCookQAnswer(
-                          answerCookingQuestion(activePlanned.recipe, q, Boolean(equipment['Küchenwaage']))
-                        );
-                      } finally {
-                        setCookQBusy(false);
-                      }
-                    }}
-                    className="flex gap-1.5"
-                  >
-                    <input
-                      type="text"
-                      value={cookQInput}
-                      onChange={(e) => setCookQInput(e.target.value)}
-                      placeholder="z. B. Womit ersetze ich …?"
-                      aria-label="Kochfrage eingeben"
-                      className="flex-1 min-w-0 min-h-[44px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-3 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
-                    />
-                    <button
-                      type="submit"
-                      disabled={cookQBusy}
-                      className="min-h-[44px] px-3.5 rounded-lg bg-[#6D214F] text-xs font-semibold text-[#F5EFF3] shrink-0 disabled:opacity-50"
-                    >
-                      {cookQBusy ? '…' : 'Fragen'}
-                    </button>
-                  </form>
-                  {cookQAnswer && (
-                    <p className="border-l-2 border-[#C94B82]/60 pl-2.5 py-0.5 text-xs text-[#CFC1CB] leading-relaxed">
-                      {cookQAnswer}
-                    </p>
-                  )}
-                </div>
-
-                <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3.5 space-y-2.5 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[#CFC1CB] font-medium">Übrige Portionen als Rest</span>
-                    <div className="inline-flex items-center gap-1 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 p-0.5 tabular-nums">
-                      <button
-                        type="button"
-                        onClick={() => setLeftoverPortions((p) => Math.max(0, p - 1))}
-                        aria-label="Rest-Portionen verringern"
-                        className="min-w-[44px] min-h-[44px] rounded-md text-[#CFC1CB] inline-flex items-center justify-center"
-                      >
-                        <Minus className="w-4 h-4" />
-                      </button>
-                      <span className="px-2 font-semibold text-[#F5EFF3] min-w-[28px] text-center">
-                        {leftoverPortions}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setLeftoverPortions((p) => Math.min(6, p + 1))}
-                        aria-label="Rest-Portionen erhöhen"
-                        className="min-w-[44px] min-h-[44px] rounded-md text-[#CFC1CB] inline-flex items-center justify-center"
-                      >
-                        <Plus className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                  {leftoverPortions > 0 && (
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setLeftoverStorage('fridge')}
-                        aria-pressed={leftoverStorage === 'fridge'}
-                        className={`min-h-[44px] rounded-lg border text-xs font-medium ${
-                          leftoverStorage === 'fridge'
-                            ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
-                            : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
-                        }`}
-                      >
-                        Kühlschrank (3 T.)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setLeftoverStorage('freezer')}
-                        aria-pressed={leftoverStorage === 'freezer'}
-                        className={`min-h-[44px] rounded-lg border text-xs font-medium ${
-                          leftoverStorage === 'freezer'
-                            ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
-                            : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
-                        }`}
-                      >
-                        Gefrierfach (60 T.)
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                {activePlanned.recipe.usedIngredients.length > 0 && (
-                  <p className="text-[11px] text-[#CFC1CB] bg-[#1D1620] border border-[#F5EFF3]/[0.08] rounded-xl px-3 py-2 tabular-nums">
-                    <span className="font-semibold text-[#6EC494]">
-                      Sammel-Verbrauch ({cookServings} P.):
-                    </span>{' '}
-                    {activePlanned.recipe.usedIngredients.join(', ')}
-                  </p>
-                )}
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onMarkCooked(activePlanned, {
-                        servingsScale: scaleRatio,
-                        leftoverPortions,
-                        leftoverStorage,
-                      });
-                      setLeftoverPortions(0);
-                    }}
-                    className="flex-1 min-h-[48px] rounded-xl bg-[#C94B82] hover:bg-[#d65a90] text-sm font-semibold text-[#F5EFF3]"
-                  >
-                    Als gekocht abhaken
-                  </button>
-                  {onAddExclusion && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onAddExclusion({ itemName: activePlanned.recipe.title, mode: 'never' });
-                        setCookFeedback(`„${activePlanned.recipe.title}“ künftig ausgeschlossen.`);
-                      }}
-                      aria-label="Gericht künftig ausschließen"
-                      className="min-h-[48px] px-3 rounded-xl bg-[#1D1620] border border-[#F5EFF3]/12 text-xs text-[#A896A3] hover:text-[#F5B5B5] inline-flex items-center gap-1 shrink-0"
-                    >
-                      <EyeOff className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
-              </>
-              );
-            })()}
-          </section>
+          <MobileCookingSection
+            initialTab={cookSubTab}
+            inventory={inventory}
+            rescueRanking={rescueRanking}
+            customRecipes={customRecipes}
+            plannedRecipes={plannedRecipes}
+            reservedRecipes={reservedRecipes}
+            cookedRecipes={cookedRecipes}
+            activePlanned={activePlanned}
+            checkedSteps={checkedSteps}
+            checkedCookIngredients={checkedCookIngredients}
+            todayIso={todayIso}
+            unitSystem={activeUnitSystem}
+            lastCookUndoLabel={lastCookUndoLabel}
+            onUndoLastCook={onUndoLastCook}
+            onDismissCookUndo={onDismissCookUndo}
+            onSetUnitSystem={handleSetUnitSystem}
+            onSelectActiveCook={onSelectActiveCook}
+            onToggleStep={onToggleStep}
+            onToggleIngredient={(key) =>
+              setCheckedCookIngredients((prev) => ({
+                ...prev,
+                [key]: !prev[key],
+              }))
+            }
+            onPlanRecipe={onPlanRecipe}
+            onReserveRecipe={onReserveRecipe}
+            onUnreserveRecipe={onUnreserveRecipe}
+            onSaveCustomRecipe={onSaveCustomRecipe}
+            onAddShoppingItem={
+              onAddShoppingItem
+                ? (itemName) =>
+                    onAddShoppingItem(itemName, storeOptions[0] ?? DEFAULT_STORES[0], {
+                      note: 'Rezept-Zutat',
+                    })
+                : undefined
+            }
+            onMarkCooked={onMarkCooked}
+            onGenerateRescueLive={onGenerateRescueLive}
+            onOpenNewCustom={
+              onOpenCookingFocus
+                ? (focusUrl) =>
+                    onOpenCookingFocus({
+                      tab: 'custom',
+                      openCustomModal: true,
+                      focusUrl,
+                    })
+                : undefined
+            }
+          />
         )}
 
         {tab === 'more' && (
