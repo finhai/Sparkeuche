@@ -16,6 +16,7 @@ import {
   Heart,
   Lock,
   MapPin,
+  Maximize2,
   Minus,
   MoreHorizontal,
   Plus,
@@ -27,6 +28,7 @@ import {
   Sparkles,
   Star,
   Tag,
+  Trash2,
   Unlock,
   Utensils,
   X,
@@ -119,8 +121,10 @@ import {
 } from '../lib/actionFeedback';
 import {
   computeNextUnplannedDateIso,
+  findUncheckedPlanShoppingItems,
   getDayLockState,
   hasActiveConfirmedPlan,
+  isPlanDayPopulated,
   partitionPlanCycles,
   resolveDayPlanStatus,
 } from '../lib/planLifecycle';
@@ -302,6 +306,7 @@ interface PlannerTabProps {
   onUpdateShoppingSchedule?: (next: ShoppingScheduleConfig) => void;
   onConfirmWeekPlan?: (options: { addMissingToShopping: boolean; syncToCalendar: boolean }) => void;
   onRemovePlanShoppingItems?: () => void;
+  onDeleteMealPlan?: (opts?: { removeUncheckedShoppingItems?: boolean }) => void;
   onSyncPlanToCalendar?: () => void;
   onAddQuickMealToDay?: (
     dayIndex: number,
@@ -433,6 +438,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   onUpdateShoppingSchedule,
   onConfirmWeekPlan,
   onRemovePlanShoppingItems,
+  onDeleteMealPlan,
   onSyncPlanToCalendar,
   onAddQuickMealToDay,
   onRemoveSlotFromDay,
@@ -792,6 +798,8 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   const [highlightedDayIso, setHighlightedDayIso] = useState<string | null>(null);
   const [slotPickerTarget, setSlotPickerTarget] = useState<{ dayIndex: number; slotId: string } | null>(null);
   const [reviewModalOpen, setReviewModalOpen] = useState(false);
+  const [showHeaderDeleteConfirm, setShowHeaderDeleteConfirm] = useState(false);
+  const [headerDeleteRemoveUnchecked, setHeaderDeleteRemoveUnchecked] = useState(true);
   const [slotPickerQuery, setSlotPickerQuery] = useState('');
   const [slotPickerFilterMode, setSlotPickerFilterMode] = useState<'all' | 'quick_frozen'>('all');
   const [regeneratedHistory, setRegeneratedHistory] = useState<Record<string, string[]>>({});
@@ -2072,17 +2080,34 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                 })()}
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {hasActivePlan && (
+                {displayMealPlan.days.some(isPlanDayPopulated) && (
                   <button
                     type="button"
                     onClick={() => {
-                      setUnlockActivePlan(true);
+                      if (hasActivePlan) {
+                        setUnlockActivePlan(true);
+                      }
                       setReviewModalOpen(true);
                     }}
-                    className="h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg border bg-[#18121B] border-[#F5EFF3]/15 hover:border-[#C94B82]/55 text-xs font-medium text-[#F5EFF3] cursor-pointer whitespace-nowrap transition-colors"
+                    className="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg border bg-[#241B28] border-[#C94B82]/50 hover:border-[#C94B82] text-xs font-semibold text-[#F5EFF3] cursor-pointer whitespace-nowrap transition-colors"
                   >
-                    <Unlock className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                    Plan bearbeiten
+                    <Maximize2 className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                    {hasActivePlan ? 'Plan im Fenster bearbeiten' : 'Plan im Fenster öffnen'}
+                  </button>
+                )}
+                {displayMealPlan.days.some(isPlanDayPopulated) && onDeleteMealPlan && (
+                  <button
+                    type="button"
+                    onClick={() => setShowHeaderDeleteConfirm((v) => !v)}
+                    aria-expanded={showHeaderDeleteConfirm}
+                    className={`h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap transition-colors ${
+                      showHeaderDeleteConfirm
+                        ? 'bg-[#E66A6A]/20 border-[#E66A6A]/65 text-[#FAD1D1]'
+                        : 'bg-[#18121B] border-[#E66A6A]/35 hover:border-[#E66A6A]/65 text-[#F2A1A1] hover:text-[#FAD1D1]'
+                    }`}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Plan löschen
                   </button>
                 )}
                 {preferences &&
@@ -2162,6 +2187,65 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                   )}
               </div>
             </div>
+
+            {showHeaderDeleteConfirm && displayMealPlan.days.length > 0 && onDeleteMealPlan && (() => {
+              const openPlanCount = findUncheckedPlanShoppingItems(shoppingList).length;
+              return (
+                <div
+                  role="alert"
+                  className="rounded-xl bg-[#3A1620]/65 border border-[#E66A6A]/55 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs"
+                >
+                  <div className="space-y-1 min-w-0">
+                    <p className="font-semibold text-[#F5EFF3]">
+                      {hasActivePlan
+                        ? 'Aktiven, gesperrten Wochenplan wirklich löschen?'
+                        : 'Plan-Entwurf wirklich löschen?'}
+                    </p>
+                    {openPlanCount > 0 ? (
+                      <label className="inline-flex items-center gap-2 text-[#F3CFD6] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={headerDeleteRemoveUnchecked}
+                          onChange={(e) => setHeaderDeleteRemoveUnchecked(e.target.checked)}
+                          className="rounded border-[#E66A6A]/50 bg-[#1B1420] accent-[#C94B82]"
+                        />
+                        <span>
+                          {openPlanCount} offene Plan-Artikel von der Einkaufsliste entfernen (abgehakte bleiben)
+                        </span>
+                      </label>
+                    ) : (
+                      <p className="text-[#F3CFD6]">
+                        Über „Rückgängig“ kannst du den gelöschten Plan wiederherstellen.
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 ml-auto shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setShowHeaderDeleteConfirm(false)}
+                      className="h-8 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                    >
+                      Abbrechen
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDeleteMealPlan({
+                          removeUncheckedShoppingItems:
+                            openPlanCount > 0 && headerDeleteRemoveUnchecked,
+                        });
+                        setShowHeaderDeleteConfirm(false);
+                        setUnlockActivePlan(false);
+                      }}
+                      className="h-8 px-3 rounded-lg bg-[#A82A3B] hover:bg-[#BE3346] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Endgültig löschen
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
 
             {(displayMealPlan.days.some((d) => Boolean(d.mealTitle?.trim() || d.slots?.length)) ||
               Boolean(displayMealPlan.planBudgetEur)) && (() => {
@@ -6527,6 +6611,10 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
             displayMealPlan.days[0]?.dateIso ?? todayIso,
             displayMealPlan.days.length
           )}
+          offers={offers}
+          preferences={livePlanningPrefs}
+          excludedRules={excludedRules}
+          equipment={equipment}
           canUndo={(mealPlanHistory?.past.length ?? 0) > 0}
           canRedo={(mealPlanHistory?.future.length ?? 0) > 0}
           onUndo={onUndoMealPlan}
@@ -6539,7 +6627,18 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
             setReviewModalOpen(false);
           }}
           onRegenerateSlot={onRegenerateSlotRecipe}
+          onReplaceSlotRecipe={onReplaceSlotRecipe}
+          onUpdateDaySchedule={onUpdateDaySchedule}
+          onUpdateDayServings={onUpdateDayServings}
+          onSwapMealSlots={onSwapMealSlots}
+          onAutoResolveExpiryConflicts={onAutoResolveExpiryConflicts}
           onDeleteSlot={onRemoveSlotFromDay}
+          onDeleteMealPlan={(opts) => {
+            onDeleteMealPlan?.(opts);
+            setUnlockActivePlan(false);
+            setShowHeaderDeleteConfirm(false);
+            setReviewModalOpen(false);
+          }}
           onReserveRecipe={onReserveRecipe}
           onUnreserveRecipe={onRemoveReservedRecipe}
           reservedRecipes={reservedRecipes}

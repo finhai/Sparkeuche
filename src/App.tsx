@@ -158,6 +158,8 @@ import {
 import {
   appendDraftMealPlan,
   confirmAllPlanDays,
+  createEmptyMealPlan,
+  findUncheckedPlanShoppingItems,
   hasActiveConfirmedPlan,
   resolveDayPlanStatus,
 } from './lib/planLifecycle';
@@ -5714,6 +5716,42 @@ export default function App() {
     }
   }
 
+  function handleDeleteMealPlan(opts?: { removeUncheckedShoppingItems?: boolean }) {
+    const prev = stateRef.current;
+    const clearedPlan = createEmptyMealPlan(todayIso);
+    const removableItems = opts?.removeUncheckedShoppingItems
+      ? findUncheckedPlanShoppingItems(prev.shoppingList)
+      : [];
+    const removeIds = new Set(removableItems.map((s) => s.id));
+    setState((cur) => ({
+      ...cur,
+      mealPlan: clearedPlan,
+      shoppingList:
+        removeIds.size > 0
+          ? cur.shoppingList.filter((s) => !removeIds.has(s.id))
+          : cur.shoppingList,
+      replanNotice:
+        removeIds.size > 0
+          ? `Wochenplan gelöscht (${removeIds.size} offene Plan-Artikel entfernt, abgehakte bleiben erhalten). Über „Rückgängig“ wiederherstellbar.`
+          : 'Wochenplan gelöscht. Deine Einkaufsliste blieb unverändert — über „Rückgängig“ wiederherstellbar.',
+    }));
+    if (serverMode) {
+      void runServerMutation(
+        async () => {
+          await api.saveMealPlan(clearedPlan);
+          if (removableItems.length > 0) {
+            const payload: Record<string, { action: ShoppingAction; item: string; category: string }> = {};
+            for (const s of removableItems) {
+              payload[s.id] = { action: 'remove', item: s.item, category: s.category };
+            }
+            await api.applyShoppingActions(payload);
+          }
+        },
+        { refresh: removableItems.length > 0 }
+      ).catch(() => {});
+    }
+  }
+
   function handleSyncPlanToCalendar() {
     const synced = applyMealPlanToCalendarDays(
       stateRef.current.mealPlan,
@@ -7818,6 +7856,7 @@ export default function App() {
       onUpdateShoppingSchedule={handleUpdateMealPlanShoppingSchedule}
       onConfirmWeekPlan={handleConfirmWeekPlan}
       onRemovePlanShoppingItems={handleRemovePlanShoppingItems}
+      onDeleteMealPlan={handleDeleteMealPlan}
       onSyncPlanToCalendar={handleSyncPlanToCalendar}
       onAddQuickMealToDay={handleAddQuickMealToDay}
       onRemoveSlotFromDay={handleRemoveSlotFromDay}
@@ -8969,6 +9008,8 @@ export default function App() {
             onSwapMealSlots={handleSwapMealSlots}
             onAutoResolveExpiryConflicts={handleAutoResolveExpiryConflicts}
             onFreezeExpiringItem={handleFreezeExpiringItem}
+            onConfirmWeekPlan={handleConfirmWeekPlan}
+            onDeleteMealPlan={handleDeleteMealPlan}
             onSaveCustomRecipe={(recipe) => {
               void handleSaveCustomRecipe(recipe, false);
             }}

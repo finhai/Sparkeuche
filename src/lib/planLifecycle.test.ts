@@ -6,6 +6,8 @@ import {
   computeNextUnplannedDateIso,
   computeShoppingListDiff,
   confirmAllPlanDays,
+  createEmptyMealPlan,
+  findUncheckedPlanShoppingItems,
   getDayLockState,
   hasActiveConfirmedPlan,
   hasActivePlanStarted,
@@ -259,3 +261,63 @@ test('computeShoppingListDiff never marks checked-off grocery items for removal'
   assert.equal(diff.removedItems[0]?.item, 'Zucchini');
   assert.equal(diff.checkedPreservedCount, 1);
 });
+
+test('createEmptyMealPlan clears all active/draft plan fields cleanly', () => {
+  const empty = createEmptyMealPlan('2026-12-27');
+  assert.equal(empty.weekKey, '2026-12-27');
+  assert.deepEqual(empty.days, []);
+  assert.deepEqual(empty.plannedShoppingList, []);
+  assert.deepEqual(empty.shoppingTrips, []);
+  assert.equal(empty.estimatedTotalEur, 0);
+  assert.equal(empty.reviewStatus, undefined);
+  assert.equal(empty.confirmedAt, undefined);
+  assert.equal(empty.hasUnappliedShoppingDiff, false);
+  assert.equal(hasActiveConfirmedPlan(empty), false);
+});
+
+test('findUncheckedPlanShoppingItems only targets open plan-generated entries and keeps bought or manual items', () => {
+  const shoppingList: ShoppingItem[] = [
+    {
+      id: 'bought-plan',
+      item: 'Brokkoli',
+      baseItem: 'brokkoli',
+      store: 'Lidl',
+      category: 'Frisch & Gemüse',
+      note: 'Wochenplan · Sa 26.12.',
+      checked: true,
+    },
+    {
+      id: 'open-plan-1',
+      item: 'Zucchini',
+      baseItem: 'zucchini',
+      store: 'Lidl',
+      category: 'Frisch & Gemüse',
+      note: 'Wochenplan · So 27.12.',
+      checked: false,
+    },
+    {
+      id: 'open-plan-2',
+      item: 'Tofu',
+      baseItem: 'tofu',
+      store: 'Penny',
+      category: 'Kühlung (Milch/Fleisch/Tofu)',
+      note: 'Mo: Curry',
+      checked: false,
+    },
+    {
+      id: 'manual',
+      item: 'Kaffeebohnen',
+      baseItem: 'kaffeebohnen',
+      store: 'Aldi Süd',
+      category: 'Getränke',
+      note: 'Manuell hinzugefügt',
+      checked: false,
+    },
+  ];
+  const removable = findUncheckedPlanShoppingItems(shoppingList);
+  assert.deepEqual(
+    removable.map((i) => i.id),
+    ['open-plan-1', 'open-plan-2']
+  );
+});
+

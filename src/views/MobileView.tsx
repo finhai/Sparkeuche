@@ -37,6 +37,7 @@ import {
   Link2,
   Loader2,
   LogOut,
+  Maximize2,
   Menu,
   Minus,
   Monitor,
@@ -82,6 +83,7 @@ import {
 } from '../components/InventoryHistoryControls';
 import { InventoryStockEditor } from '../components/InventoryStockEditor';
 import { MealSlotIconBadge } from '../components/MealSlotIcon';
+import { PlanReviewModal } from '../components/PlanReviewModal';
 import { QuickActionSheet, type QuickActionContext } from '../components/QuickActionSheet';
 import { RecipeDetailModal } from '../components/RecipeDetailModal';
 import { PWAInstallButton } from '../components/PWAInstallButton';
@@ -210,6 +212,11 @@ import {
   resolveDayDisabledSlotIds,
   resolveDayScheduleType,
 } from '../lib/plannerLogic';
+import {
+  findUncheckedPlanShoppingItems,
+  isPlanDayPopulated,
+} from '../lib/planLifecycle';
+import { countOffersCoveringDateRange } from '../lib/reservedRecipes';
 import {
   buildStagedEntryFromParsedReceipt,
   hasReceiptTextCues,
@@ -604,6 +611,8 @@ interface MobileViewProps {
     message: string;
   } | void;
   onFreezeExpiringItem?: (itemId: string) => void;
+  onConfirmWeekPlan?: (options: { addMissingToShopping: boolean; syncToCalendar: boolean }) => void;
+  onDeleteMealPlan?: (opts?: { removeUncheckedShoppingItems?: boolean }) => void;
   onSaveCustomRecipe?: (recipe: RecipeCard) => void;
   customRecipes?: RecipeCard[];
   cookedRecipes?: CookedRecipeLog[];
@@ -929,6 +938,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   onSwapMealSlots,
   onAutoResolveExpiryConflicts,
   onFreezeExpiringItem,
+  onConfirmWeekPlan,
+  onDeleteMealPlan,
   onSaveCustomRecipe,
   customRecipes = [],
   cookedRecipes = [],
@@ -1212,6 +1223,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   const [showPlannerBasketCompare, setShowPlannerBasketCompare] = useState(false);
   const [showPlannerMoreActions, setShowPlannerMoreActions] = useState(false);
   const [showMobileWizard, setShowMobileWizard] = useState(false);
+  const [mobileReviewModalOpen, setMobileReviewModalOpen] = useState(false);
+  const [showMobileDeleteConfirm, setShowMobileDeleteConfirm] = useState(false);
+  const [mobileDeleteRemoveUnchecked, setMobileDeleteRemoveUnchecked] = useState(true);
   const [mobileDismissedUrgentIds, setMobileDismissedUrgentIds] = useState<Record<string, boolean>>({});
   const [mobileDeselectedUrgentIds, setMobileDeselectedUrgentIds] = useState<Record<string, boolean>>({});
   const [mobileStagedPlanActions, setMobileStagedPlanActions] = useState<
@@ -5327,6 +5341,21 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               align="right"
                             />
                           )}
+                          {mealPlan.days.some(isPlanDayPopulated) && onDeleteMealPlan && (
+                            <button
+                              type="button"
+                              onClick={() => setShowMobileDeleteConfirm((v) => !v)}
+                              aria-expanded={showMobileDeleteConfirm}
+                              aria-label="Plan löschen"
+                              className={`min-w-[44px] min-h-[44px] px-2.5 rounded-xl border inline-flex items-center justify-center shrink-0 ${
+                                showMobileDeleteConfirm
+                                  ? 'bg-[#E66A6A]/20 border-[#E66A6A]/65 text-[#FAD1D1]'
+                                  : 'bg-[#1D1620] border-[#E66A6A]/35 text-[#F2A1A1]'
+                              }`}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => setShowPlannerMoreActions((v) => !v)}
@@ -5342,7 +5371,72 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                           </button>
                         </div>
                       </div>
-                      <div className="flex items-center gap-1.5 w-full max-w-full min-w-0">
+                      {showMobileDeleteConfirm && mealPlan.days.length > 0 && onDeleteMealPlan && (() => {
+                        const openPlanCount = findUncheckedPlanShoppingItems(shoppingList).length;
+                        return (
+                          <div
+                            role="alert"
+                            className="w-full rounded-xl bg-[#3A1620]/70 border border-[#E66A6A]/55 p-3 space-y-2 text-xs"
+                          >
+                            <p className="font-semibold text-[#F5EFF3]">
+                              {mealPlan.reviewStatus === 'confirmed'
+                                ? 'Aktiven, gesperrten Wochenplan wirklich löschen?'
+                                : 'Plan-Entwurf wirklich löschen?'}
+                            </p>
+                            {openPlanCount > 0 && (
+                              <label className="flex items-start gap-2 text-[#F3CFD6]">
+                                <input
+                                  type="checkbox"
+                                  checked={mobileDeleteRemoveUnchecked}
+                                  onChange={(e) => setMobileDeleteRemoveUnchecked(e.target.checked)}
+                                  className="mt-0.5 rounded border-[#E66A6A]/50 bg-[#1B1420] accent-[#C94B82]"
+                                />
+                                <span>
+                                  {openPlanCount} offene Plan-Artikel von Einkaufsliste entfernen (abgehakte bleiben)
+                                </span>
+                              </label>
+                            )}
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setShowMobileDeleteConfirm(false)}
+                                className="flex-1 min-h-[44px] px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 text-xs font-medium text-[#CFC1CB]"
+                              >
+                                Abbrechen
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onDeleteMealPlan({
+                                    removeUncheckedShoppingItems:
+                                      openPlanCount > 0 && mobileDeleteRemoveUnchecked,
+                                  });
+                                  setShowMobileDeleteConfirm(false);
+                                  setFeedback({
+                                    tone: 'ok',
+                                    text: 'Wochenplan gelöscht. Über „Rückgängig“ wiederherstellbar.',
+                                  });
+                                }}
+                                className="flex-1 min-h-[44px] px-3 rounded-lg bg-[#A82A3B] text-xs font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-1.5"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                Endgültig löschen
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })()}
+                      <div className="flex flex-wrap items-center gap-1.5 w-full max-w-full min-w-0">
+                        {mealPlan.days.some(isPlanDayPopulated) && (
+                          <button
+                            type="button"
+                            onClick={() => setMobileReviewModalOpen(true)}
+                            className="flex-1 min-h-[44px] px-3 rounded-xl bg-[#241B28] border border-[#C94B82]/50 text-xs font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                          >
+                            <Maximize2 className="w-3.5 h-3.5 text-[#DE6B9C] shrink-0" />
+                            Plan öffnen
+                          </button>
+                        )}
                         {onApplyGuidedPlan && preferences && (
                           <button
                             type="button"
@@ -5936,6 +6030,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                           onGenerateAndApply={(nextPlan, opts) => {
                             onApplyGuidedPlan(nextPlan, opts);
                             setShowMobileWizard(false);
+                            setMobileReviewModalOpen(true);
                             setFeedback({
                               tone: 'ok',
                               text: `${nextPlan.days.length}-Tage-Plan erstellt${opts.syncToCalendar ? ' & im Kalender gespeichert' : ''}.`,
@@ -12375,6 +12470,63 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
           recipe={mobileDetailModalTarget.recipe}
           initialServings={mobileDetailModalTarget.servings}
           onSaveToCustomRecipes={onSaveCustomRecipe}
+        />
+      )}
+      {mobileReviewModalOpen && mealPlan && mealPlan.days.length > 0 && (
+        <PlanReviewModal
+          open={mobileReviewModalOpen}
+          onClose={() => setMobileReviewModalOpen(false)}
+          mealPlan={mealPlan}
+          inventory={inventory}
+          shoppingList={shoppingList}
+          todayIso={todayIso}
+          unitSystem={preferences?.unitSystem ?? 'metric'}
+          isEditingActivePlan={mealPlan.reviewStatus === 'confirmed'}
+          offersMatchedWindowCount={countOffersCoveringDateRange(
+            offers,
+            mealPlan.days[0]?.dateIso ?? todayIso,
+            mealPlan.days.length
+          )}
+          offers={offers}
+          preferences={preferences}
+          excludedRules={excludedRules}
+          equipment={equipment}
+          canUndo={(mealPlanHistory?.past.length ?? 0) > 0}
+          canRedo={(mealPlanHistory?.future.length ?? 0) > 0}
+          onUndo={onUndoMealPlan}
+          onRedo={onRedoMealPlan}
+          onConfirm={(opts) => {
+            onConfirmWeekPlan?.(opts);
+            setMobileReviewModalOpen(false);
+            setFeedback({
+              tone: 'ok',
+              text: opts.addMissingToShopping
+                ? 'Plan bestätigt & fehlende Artikel auf die Einkaufsliste gesetzt.'
+                : 'Plan bestätigt.',
+            });
+          }}
+          onRegenerateSlot={onRegenerateSlotRecipe}
+          onReplaceSlotRecipe={onReplaceSlotRecipe}
+          onUpdateDaySchedule={onUpdateDaySchedule}
+          onUpdateDayServings={onUpdateDayServings}
+          onSwapMealSlots={onSwapMealSlots}
+          onAutoResolveExpiryConflicts={onAutoResolveExpiryConflicts}
+          onDeleteSlot={onRemoveSlotFromDay}
+          onDeleteMealPlan={(opts) => {
+            onDeleteMealPlan?.(opts);
+            setShowMobileDeleteConfirm(false);
+            setMobileReviewModalOpen(false);
+            setFeedback({
+              tone: 'ok',
+              text: 'Wochenplan gelöscht. Über „Rückgängig“ wiederherstellbar.',
+            });
+          }}
+          onReserveRecipe={onReserveRecipe}
+          onUnreserveRecipe={onUnreserveRecipe}
+          reservedRecipes={reservedRecipes}
+          preferredFoods={preferredFoods}
+          dislikes={dislikes}
+          onToggleIngredientPreference={onToggleIngredientPreference}
         />
       )}
     </div>

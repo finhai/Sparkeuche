@@ -872,19 +872,11 @@ export function partitionUnscheduledUrgentPantryItems(
   const unmatchable: InventoryItem[] = [];
   for (const item of items) {
     const lowItem = item.name.trim().toLowerCase();
-    const matchedSubRule = SUBSTITUTION_RULES.find(
-      (rule) =>
-        rule.target.test(lowItem) ||
-        rule.substitutes.some((sub) => lowItem.includes(sub) || matchesWithSynonyms(item.name, sub))
-    );
+    const matchedSubRule = SUBSTITUTION_RULES.find((rule) => rule.target.test(lowItem));
     const hasMatch = pool.some((rec) =>
       rec.ingredients.some((ing) => {
         if (matchesWithSynonyms(item.name, ing.name)) return true;
-        if (
-          matchedSubRule &&
-          (matchedSubRule.target.test(ing.name) ||
-            matchedSubRule.substitutes.some((sub) => matchesWithSynonyms(sub, ing.name)))
-        ) {
+        if (matchedSubRule && matchedSubRule.target.test(ing.name)) {
           return true;
         }
         return false;
