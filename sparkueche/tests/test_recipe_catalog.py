@@ -293,3 +293,27 @@ def test_openrecipes_enwikibooks_jsonld_and_sitemap(tmp_path: Path) -> None:
     subs2, pages2 = fetch_recipe_sources.parse_sitemap_xml(url_xml)
     assert subs2 == []
     assert pages2 == ["https://www.einfachbacken.de/rezepte/apfelkuchen"]
+
+
+def test_classify_category_avoids_substring_false_positives() -> None:
+    cases = [
+        ("Klassische Bratkartoffeln mit Spiegelei", "cooking"),
+        ("Käseplatte mit Trauben", "cooking"),
+        ("Saftiges Ofengemüse", "cooking"),
+        ("Gestartete Tomatensuppe", "cooking"),
+        ("Buddha Bowl mit Tofu", "cooking"),
+        ("Zwiebelkuchen", "cooking"),
+        ("Herzhafte Zucchini-Käse-Muffins", "baking"),
+        ("Veganer Ölkuchen", "baking"),
+        ("Veganer Schokoladenkuchen", "baking"),
+        ("Apfeltarte", "baking"),
+        ("Apfeltorte", "baking"),
+        ("Klassisches Tiramisu", "dessert"),
+        ("Mango Lassi", "drink"),
+        ("Matcha Latte", "drink"),
+        ("Erdbeerbowle", "drink"),
+        ("Apfelschorle", "drink"),
+    ]
+    for title, expected in cases:
+        assert recipe_catalog_repo.classify_recipe_category(title) == expected, title
+

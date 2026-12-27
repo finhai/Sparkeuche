@@ -313,18 +313,18 @@ _CATEGORY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "bread",
         re.compile(
             r"(?:bauernbrot|vollkornbrot|weißbrot|graubrot|mischbrot|toastbrot|knäckebrot|dinkelbrot|roggenbrot|fladenbrot|bananenbrot|hefebrot|"
-            r"brot\b|brötchen|baguette|ciabatta|focaccia|sauerteig\w*|vorteig|brezel\w*|laugengebäck|laugenecken|stuten|"
-            r"pizzateig|hefeteig\s+grundrezept|sourdough|loaf|flatbread|naan|pita|brioche|\bbuns?\b|\bbagels?\b|\brolls?\b)",
+            r"\bbrot\b|brötchen|baguette|ciabatta|focaccia|sauerteig\w*|vorteig|brezel\w*|laugengebäck|laugenecken|stuten|"
+            r"pizzateig|hefeteig\s+grundrezept|sourdough|\bloaf\b|flatbread|\bnaan\b|\bpita\b|brioche|\bbuns?\b|\bbagels?\b|\brolls?\b)",
             re.IGNORECASE,
         ),
     ),
     (
         "baking",
         re.compile(
-            r"(?:kuchen|torte\w*|törtchen|muffin\w*|cupcake\w*|brownie\w*|blondie\w*|keks\w*|plätzchen|cookies?|"
-            r"tarte\w*|\btart\b|quiche\s+süß|\bpie\b|strudel|hefezopf|\bzopf\b|zimtschneck\w*|schnecken|croissant\w*|gebäck|"
-            r"biskuit|mürbeteig|rührteig|brandteig|blätterteig|streusel\w*|scones?|shortbread|biscuits?|"
-            r"cakes?\b|pastry|pastries|\bbaking\b|baked\s+goods|backmischung|lebkuchen|stollen|gugelhupf|"
+            r"(?:kuchen|torte(?:n|s)?\b|törtchen|muffin\w*|cupcake\w*|brownie\w*|blondie\w*|keks\w*|plätzchen|cookies?|"
+            r"(?<!s)tarte(?:n|s|lette\w*)?\b|\btart\b|quiche\s+süß|\bpie\b|strudel|hefezopf|\bzopf\b|zimtschneck\w*|\bschnecken\b|croissant\w*|gebäck|"
+            r"biskuit|mürbeteig|rührteig|brandteig|blätterteig|streusel\w*|\bscones?\b|shortbread|biscuits?|"
+            r"\bcakes?\b|pastry|pastries|\bbaking\b|baked\s+goods|backmischung|lebkuchen|stollen|gugelhupf|"
             r"waffelteig|macaron\w*|meringue|baiser|donut\w*|berliner|krapfen|\bbacken\b)",
             re.IGNORECASE,
         ),
@@ -334,7 +334,7 @@ _CATEGORY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(
             r"(?:dessert\w*|nachtisch|pudding|mousse|tiramisu|eiscreme|speiseeis|sorbet|parfait|panna\s+cotta|"
             r"creme\s+br[uû]l[eé]e|\bcr[eè]me\b|kompott|crumble|pralin\w*|konfekt|trüffel|süßspeise|grießbrei|milchreis|"
-            r"rote\s+grütze|kaiserschmarrn|apfelmus|fudge|trifle|custard|gelato|ice\s+cream|cheesecake)",
+            r"rote\s+grütze|kaiserschmarrn|apfelmus|\bfudge\b|\btrifle\b|custard|gelato|ice\s+cream|cheesecake)",
             re.IGNORECASE,
         ),
     ),
@@ -342,15 +342,15 @@ _CATEGORY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "breakfast",
         re.compile(
             r"(?:frühstück\w*|porridge|müsli|granola|overnight\s+oats|pancake\w*|pfannkuchen|cr[eê]pe\w*|waffel\w*|"
-            r"waffles?|rührei|omelett\w*|french\s+toast|smoothie\s+bowl|chia[\s-]?pudding|breakfast|brunch|oatmeal)",
+            r"\bwaffles?\b|rührei|omelett\w*|french\s+toast|smoothie\s+bowl|chia[\s-]?pudding|\bbreakfast\b|\bbrunch\b|\boatmeal\b)",
             re.IGNORECASE,
         ),
     ),
     (
         "drink",
         re.compile(
-            r"(?:smoothie|milkshake|milchshake|cocktail|mocktail|limonade|eistee|iced\s+tea|punsch|glühwein|"
-            r"bowle|lassi|\bsaft\b|\bdrink\b|beverage|getränk|schorle|espresso|cappuccino|latte|matcha|chai|kakao)",
+            r"(?:smoothie\w*|milkshake\w*|milchshake\w*|cocktail\w*|mocktail\w*|limonade\w*|eistee\w*|iced\s+tea|punsch\b|glühwein|"
+            r"bowle\b|\blassi\b|\bsaft\b|\bdrink\b|\bbeverage\b|\bgetränk\w*\b|schorle\b|\bespresso\b|\bcappuccino\b|\blatte\b|\bmatcha\b|\bchai\b|\bkakao\b)",
             re.IGNORECASE,
         ),
     ),
@@ -372,7 +372,7 @@ _BAKING_INGREDIENT_HINTS: frozenset[str] = frozenset(
     {"backpulver", "hefe", "trockenhefe", "vanillezucker", "vanillinzucker", "baking powder", "baking soda", "yeast", "puderzucker"}
 )
 
-CATEGORY_CLASSIFIER_VERSION = "3"
+CATEGORY_CLASSIFIER_VERSION = "4"
 
 _CATALOG_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS recipes (
