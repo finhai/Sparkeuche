@@ -4,14 +4,19 @@ import {
   ArrowRightLeft,
   Bookmark,
   CalendarOff,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Lock,
   Minus,
+  PackageCheck,
   Plus,
   RefreshCw,
   Redo2,
   Search,
+  ShoppingCart,
   Sparkles,
   Trash2,
   Undo2,
@@ -27,9 +32,14 @@ import {
   getSlotRecipeAlternatives,
 } from '../lib/smartPlanner';
 import { findUncheckedPlanShoppingItems } from '../lib/planLifecycle';
-import { resolveDayScheduleType } from '../lib/plannerLogic';
+import {
+  DAY_SCHEDULE_LABELS,
+  normalizeDayScheduleType,
+  resolveDayScheduleType,
+} from '../lib/plannerLogic';
 import { formatEur } from '../lib/domain';
-import type { UnitSystem } from '../lib/cookingUnits';
+import { formatIngredientForUnitSystem, type UnitSystem } from '../lib/cookingUnits';
+import { SEMANTIC_CATEGORIES } from '../lib/semanticColors';
 import type {
   DayScheduleType,
   ExcludedRule,
@@ -110,11 +120,63 @@ function resolveCurrentDaySelectValue(
       return 'away';
     }
   }
-  if (day.scheduleType) return day.scheduleType;
+  const normalizedDaySchedule = normalizeDayScheduleType(day.scheduleType);
+  if (normalizedDaySchedule) return normalizedDaySchedule;
   if (preferences?.workSchedule) {
     return resolveDayScheduleType(day.dateIso, preferences.workSchedule);
   }
   return 'free';
+}
+
+const SCHEDULE_SELECT_ORDER: DayScheduleType[] = [
+  'workday',
+  'homeoffice',
+  'flexible_focus',
+  'shift_busy',
+  'free',
+];
+
+function describeBuyItemShort(slot: PlannedMealSlot, rawItem: string): string {
+  const low = rawItem.toLowerCase();
+  const detail = slot.ingredientDetails?.find(
+    (d) =>
+      (d.status === 'fehlt' || d.alreadyInWeekShopping) &&
+      (low.includes(d.name.toLowerCase()) || d.name.toLowerCase().includes(low))
+  );
+  if (!detail?.offerMatch) return rawItem;
+  const star = detail.offerMatch.isFavoriteStore ? ' ★' : '';
+  return `${detail.name} (${detail.offerMatch.store}${star} ${formatEur(detail.offerMatch.price)})`;
+}
+
+function summarizePantryItemsForSlot(slot: PlannedMealSlot): string[] {
+  if (slot.ingredientDetails && slot.ingredientDetails.length > 0) {
+    const matched = slot.ingredientDetails
+      .filter((d) => d.status === 'vorrat' || d.status === 'ersetzt')
+      .map((d) => {
+        if (d.status === 'ersetzt' && d.substituteWith) {
+          return `${d.substituteWith} (statt ${d.name})`;
+        }
+        return d.pantryMatchName || d.name;
+      });
+    if (matched.length > 0) return Array.from(new Set(matched));
+  }
+  return slot.usedFromPantry ?? [];
+}
+
+function summarizeBuyItemsForSlot(slot: PlannedMealSlot): string[] {
+  if (slot.ingredientDetails && slot.ingredientDetails.length > 0) {
+    const missing = slot.ingredientDetails
+      .filter((d) => d.status === 'fehlt' || d.alreadyInWeekShopping)
+      .map((d) => {
+        if (d.offerMatch) {
+          const star = d.offerMatch.isFavoriteStore ? ' ★' : '';
+          return `${d.name} (${d.offerMatch.store}${star} ${formatEur(d.offerMatch.price)})`;
+        }
+        return d.name;
+      });
+    if (missing.length > 0) return missing;
+  }
+  return (slot.buyItems ?? []).map((raw) => describeBuyItemShort(slot, raw));
 }
 
 export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
@@ -158,6 +220,30 @@ export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [removeUncheckedShopping, setRemoveUncheckedShopping] = useState(true);
   const [fefoFeedback, setFefoFeedback] = useState<string | null>(null);
+  const [expandedSlotIds, setExpandedSlotIds] = useState<Record<string, boolean>>({});
+  const [showAllDetails, setShowAllDetails] = useState(false);
+  const [showPlanSummary, setShowPlanSummary] = useState(false);
+  const [actionFeedback, setActionFeedback] = useState<string | null>(null);
+
+  const flashFeedback = (msg: string) => {
+    setActionFeedback(msg);
+    window.setTimeout(() => {
+      setActionFeedback((cur) => (cur === msg ? null : cur));
+    }, 3200);
+  };
+
+  const toggleSlotExpanded = (slotId: string) => {
+    setExpandedSlotIds((prev) => ({
+      ...prev,
+      [slotId]: !(prev[slotId] ?? showAllDetails),
+    }));
+  };
+
+  const handleToggleAllDetails = () => {
+    const next = !showAllDetails;
+    setShowAllDetails(next);
+    setExpandedSlotIds({});
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -258,6 +344,30 @@ export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
     if (ids.size === 0) return [];
     return reservedSnapshot.filter((r) => ids.has(r.id)).map((r) => r.recipe.title);
   }, [mealPlan.unassignedReservedIds, reservedSnapshot]);
+
+  const planAggregate = useMemo(() => {
+    const pantryCounts = new Map<string, number>();
+    let slotCount = 0;
+    let totalBuyCount = 0;
+    for (const d of mealPlan.days) {
+      for (const s of d.slots ?? []) {
+        slotCount += 1;
+        totalBuyCount += s.buyItems?.length ?? 0;
+        for (const p of summarizePantryItemsForSlot(s)) {
+          const clean = p.trim();
+          if (!clean) continue;
+          pantryCounts.set(clean, (pantryCounts.get(clean) ?? 0) + 1);
+        }
+      }
+    }
+    const pantryList = Array.from(pantryCounts.entries()).sort((a, b) => b[1] - a[1]);
+    return {
+      slotCount,
+      totalBuyCount,
+      pantryList,
+      plannedShopping: mealPlan.plannedShoppingList ?? [],
+    };
+  }, [mealPlan.days, mealPlan.plannedShoppingList]);
 
   if (!open) return null;
 
@@ -534,8 +644,133 @@ export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
             </div>
           )}
 
+          {/* Preview Controls Toolbar (legend, summary toggle, density toggle, instant feedback) */}
+          <div className="rounded-xl bg-[#1B1420] border border-[#F5EFF3]/10 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px]">
+              <span className="inline-flex items-center gap-1.5 text-[var(--sk-cat-pantry)]">
+                <span className="w-2 h-2 rounded-full bg-[var(--sk-cat-pantry)]" aria-hidden="true" />
+                {SEMANTIC_CATEGORIES.pantry.label}
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-[var(--sk-cat-shopping)]">
+                <span className="w-2 h-2 rounded-full bg-[var(--sk-cat-shopping)]" aria-hidden="true" />
+                {SEMANTIC_CATEGORIES.shopping.label}
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-[var(--sk-cat-recipe)]">
+                <span className="w-2 h-2 rounded-full bg-[var(--sk-cat-recipe)]" aria-hidden="true" />
+                Vorgemerkt / Rezept
+              </span>
+              {actionFeedback && (
+                <span
+                  role="status"
+                  aria-live="polite"
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 bg-[var(--sk-cat-pantry-soft)] border border-[var(--sk-cat-pantry-border)] text-[var(--sk-cat-pantry)] font-medium"
+                >
+                  <Check className="w-3 h-3 shrink-0" />
+                  {actionFeedback}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                aria-expanded={showPlanSummary}
+                onClick={() => setShowPlanSummary((v) => !v)}
+                className={`h-8 px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  showPlanSummary
+                    ? 'bg-[var(--sk-cat-shopping-soft)] border-[var(--sk-cat-shopping-border)] text-[var(--sk-cat-shopping)]'
+                    : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                }`}
+              >
+                <ShoppingCart className="w-3.5 h-3.5 text-[var(--sk-cat-shopping)] shrink-0" />
+                Einkauf &amp; Vorrat ({planAggregate.plannedShopping.length || planAggregate.totalBuyCount} / {planAggregate.pantryList.length})
+                {showPlanSummary ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+              </button>
+              <button
+                type="button"
+                aria-pressed={showAllDetails}
+                onClick={handleToggleAllDetails}
+                className={`h-8 px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  showAllDetails
+                    ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                    : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                }`}
+              >
+                {showAllDetails ? (
+                  <>
+                    <ChevronUp className="w-3.5 h-3.5" />
+                    Kompaktansicht
+                  </>
+                ) : (
+                  <>
+                    <ChevronDown className="w-3.5 h-3.5" />
+                    Alle Details aufklappen
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* Collapsible Plan-Wide Pantry & Shopping Summary */}
+          {showPlanSummary && (
+            <section
+              aria-label="Gesamtübersicht Einkauf und Vorrat"
+              className="grid grid-cols-1 md:grid-cols-2 gap-3 rounded-xl bg-[#19121E] border border-[#F5EFF3]/12 p-3.5"
+            >
+              <div className="space-y-2">
+                <h3 className="text-xs font-semibold text-[var(--sk-cat-pantry)] flex items-center gap-1.5">
+                  <PackageCheck className="w-3.5 h-3.5 shrink-0" />
+                  Geplante Vorratsartikel ({planAggregate.pantryList.length})
+                </h3>
+                {planAggregate.pantryList.length === 0 ? (
+                  <p className="text-[11px] text-[#A896A3]">Keine Vorratsartikel verplant.</p>
+                ) : (
+                  <ul className="flex flex-wrap gap-1.5">
+                    {planAggregate.pantryList.map(([name, count]) => (
+                      <li
+                        key={name}
+                        className="rounded-md px-2 py-0.5 text-[11px] bg-[var(--sk-cat-pantry-soft)] border border-[var(--sk-cat-pantry-border)] text-[var(--sk-cat-pantry)]"
+                      >
+                        {name}
+                        {count > 1 ? ` · ${count}×` : ''}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <h3 className="text-xs font-semibold text-[var(--sk-cat-shopping)] flex items-center gap-1.5">
+                  <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
+                  Geplanter Einkauf ({planAggregate.plannedShopping.length || planAggregate.totalBuyCount})
+                </h3>
+                {planAggregate.plannedShopping.length === 0 ? (
+                  <p className="text-[11px] text-[var(--sk-cat-pantry)]">
+                    Alles aus dem Vorrat abgedeckt — kein Einkauf nötig.
+                  </p>
+                ) : (
+                  <ul className="divide-y divide-[#F5EFF3]/[0.07] max-h-48 overflow-y-auto pr-1 text-[11px]">
+                    {planAggregate.plannedShopping.map((item) => (
+                      <li key={item.key} className="py-1 flex items-center justify-between gap-2">
+                        <span className="text-[#F5EFF3] truncate">{item.name}</span>
+                        <span className="text-[var(--sk-cat-shopping)] tabular-nums whitespace-nowrap shrink-0">
+                          {item.store || 'Supermarkt'} · {formatEur(item.priceEur)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </section>
+          )}
+
           {/* Day Cards Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 items-start">
+          <div
+            className={`grid gap-3.5 items-start ${
+              showAllDetails
+                ? 'grid-cols-1 lg:grid-cols-2'
+                : 'grid-cols-1 md:grid-cols-2 lg:grid-cols-3'
+            }`}
+          >
             {mealPlan.days.map((day, dayIdx) => {
               const slots = day.slots ?? [];
               const daySelectValue = resolveCurrentDaySelectValue(day, preferences);
@@ -582,20 +817,24 @@ export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
                           <select
                             aria-label={`Tagesprofil für ${formatDayShort(day.dateIso, day.day)}`}
                             value={daySelectValue}
-                            onChange={(e) =>
-                              onUpdateDaySchedule(
-                                dayIdx,
-                                e.target.value as DayScheduleType | 'away' | 'eating_out',
-                                true
-                              )
-                            }
+                            onChange={(e) => {
+                              const nextMode = e.target.value as DayScheduleType | 'away' | 'eating_out';
+                              onUpdateDaySchedule(dayIdx, nextMode, true);
+                              const modeLabel =
+                                nextMode === 'eating_out'
+                                  ? 'Auswärts essen'
+                                  : nextMode === 'away'
+                                    ? 'Abwesend / kein Kochen'
+                                    : DAY_SCHEDULE_LABELS[nextMode]?.label ?? nextMode;
+                              flashFeedback(`${formatDayShort(day.dateIso, day.day)}: ${modeLabel}`);
+                            }}
                             className="h-8 flex-1 min-w-[130px] rounded-lg bg-[#151018] border border-[#F5EFF3]/12 px-2 text-[11px] text-[#F5EFF3] [color-scheme:dark] focus:outline-none focus:border-[#C94B82]/60"
                           >
-                            <option value="work">Arbeitstag</option>
-                            <option value="home_office">Homeoffice</option>
-                            <option value="free">Frei / Wochenende</option>
-                            <option value="late_shift">Spätschicht</option>
-                            <option value="night_shift">Nachtschicht</option>
+                            {SCHEDULE_SELECT_ORDER.map((modeKey) => (
+                              <option key={modeKey} value={modeKey}>
+                                {DAY_SCHEDULE_LABELS[modeKey].label}
+                              </option>
+                            ))}
                             <option value="eating_out">Auswärts essen</option>
                             <option value="away">Abwesend / kein Kochen</option>
                           </select>
@@ -647,6 +886,15 @@ export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
                         const isPickerOpen =
                           pickerTarget?.dayIndex === dayIdx && pickerTarget?.slotId === slot.id;
                         const isZeroCostPantry = slot.estimatedCostEur <= 0.01 && slot.buyItems.length === 0;
+                        const isExpanded = expandedSlotIds[slot.id] ?? showAllDetails;
+                        const pantrySummary = summarizePantryItemsForSlot(slot);
+                        const buySummary = summarizeBuyItemsForSlot(slot);
+                        const hasDetails =
+                          Boolean(slot.whyGoodForSlot) ||
+                          (slot.ingredientDetails?.length ?? 0) > 0 ||
+                          (slot.steps?.length ?? 0) > 0 ||
+                          pantrySummary.length > 0 ||
+                          buySummary.length > 0;
                         return (
                           <li
                             key={slot.id}
@@ -659,7 +907,7 @@ export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
                             }`}
                           >
                             <div className="flex items-start justify-between gap-2">
-                              <div className="min-w-0 space-y-0.5">
+                              <div className="min-w-0 space-y-0.5 flex-1">
                                 <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                                   <span className="text-[#A896A3] font-medium">
                                     {slot.label}
@@ -686,22 +934,177 @@ export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
                                   <span>· {slot.servings} P.</span>
                                   <span>· {formatEur(slot.estimatedCostEur)}</span>
                                   {slot.buyItems.length > 0 ? (
-                                    <span className="text-[#7DD3FC]">
+                                    <span className="text-[var(--sk-cat-shopping)]">
                                       · {slot.buyItems.length} kaufen
                                     </span>
                                   ) : (
-                                    <span className="text-[#6EC494]">· aus Vorrat</span>
+                                    <span className="text-[var(--sk-cat-pantry)]">· aus Vorrat</span>
                                   )}
                                 </p>
                               </div>
+                              {onDeleteSlot && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onDeleteSlot(dayIdx, slot.id);
+                                    flashFeedback(`„${slot.title}“ entfernt`);
+                                  }}
+                                  aria-label={`${slot.title} entfernen`}
+                                  title="Entfernen"
+                                  className="h-7 w-7 rounded-md bg-transparent hover:bg-[#E66A6A]/15 border border-transparent hover:border-[#E66A6A]/45 text-[#A896A3] hover:text-[#E66A6A] inline-flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                             </div>
 
-                            <div className="flex flex-wrap items-center gap-1.5">
+                            {/* Always-visible compact Pantry & Shopping preview */}
+                            {!isExpanded && (pantrySummary.length > 0 || buySummary.length > 0) && (
+                              <div className="space-y-1 pt-1 border-t border-[#F5EFF3]/[0.06] text-[11px] leading-snug">
+                                {pantrySummary.length > 0 && (
+                                  <p className="flex items-start gap-1.5 text-[var(--sk-cat-pantry)]">
+                                    <PackageCheck className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                    <span className="line-clamp-2">
+                                      <span className="font-medium">Vorrat:</span>{' '}
+                                      {pantrySummary.join(', ')}
+                                    </span>
+                                  </p>
+                                )}
+                                {buySummary.length > 0 && (
+                                  <p className="flex items-start gap-1.5 text-[var(--sk-cat-shopping)]">
+                                    <ShoppingCart className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                    <span className="line-clamp-2">
+                                      <span className="font-medium">Kaufen:</span>{' '}
+                                      {buySummary.join(', ')}
+                                    </span>
+                                  </p>
+                                )}
+                              </div>
+                            )}
+
+                            {/* Expandable Full Inline Details (whyGoodForSlot, full ingredients w/ status & offers, steps) */}
+                            {isExpanded && hasDetails && (
+                              <div className="space-y-2.5 pt-2 border-t border-[#F5EFF3]/[0.08] text-[11px]">
+                                {slot.whyGoodForSlot && (
+                                  <p className="text-[#CFC1CB] leading-relaxed">
+                                    {slot.whyGoodForSlot}
+                                  </p>
+                                )}
+
+                                {slot.ingredientDetails && slot.ingredientDetails.length > 0 ? (
+                                  <div className="space-y-1">
+                                    <p className="text-[10px] font-semibold uppercase tracking-wide text-[#A896A3]">
+                                      Zutaten &amp; Herkunft ({slot.ingredientDetails.length})
+                                    </p>
+                                    <ul className="divide-y divide-[#F5EFF3]/[0.06] rounded-md bg-[#120D16]/75 border border-[#F5EFF3]/[0.07] px-2">
+                                      {slot.ingredientDetails.map((ing, iIdx) => {
+                                        const formattedAmt = ing.amount
+                                          ? formatIngredientForUnitSystem(ing.amount, unitSystem)
+                                          : '';
+                                        const isPantry = ing.status === 'vorrat';
+                                        const isSub = ing.status === 'ersetzt';
+                                        const isBuy = ing.status === 'fehlt' || ing.alreadyInWeekShopping;
+                                        return (
+                                          <li
+                                            key={`${slot.id}-ing-${iIdx}`}
+                                            className="py-1.5 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5"
+                                          >
+                                            <span className="text-[#F5EFF3] min-w-0">
+                                              <span className="font-medium">{ing.name}</span>
+                                              {formattedAmt && (
+                                                <span className="text-[#A896A3] ml-1.5 tabular-nums">
+                                                  {formattedAmt}
+                                                </span>
+                                              )}
+                                            </span>
+                                            <span
+                                              className={`text-[10px] text-right shrink-0 ${
+                                                isPantry || isSub
+                                                  ? 'text-[var(--sk-cat-pantry)]'
+                                                  : isBuy
+                                                    ? 'text-[var(--sk-cat-shopping)]'
+                                                    : 'text-[#A896A3]'
+                                              }`}
+                                            >
+                                              {isPantry && (
+                                                <>
+                                                  ✓ Vorrat
+                                                  {ing.pantryMatchName ? `: ${ing.pantryMatchName}` : ''}
+                                                  {ing.pantryAvailableAmount ? ` (${ing.pantryAvailableAmount})` : ''}
+                                                </>
+                                              )}
+                                              {isSub && (
+                                                <>
+                                                  ↔ Ersatz: {ing.substituteWith || 'Vorrat'}
+                                                </>
+                                              )}
+                                              {isBuy && (
+                                                <>
+                                                  {ing.alreadyInWeekShopping ? 'Auf Wochenliste' : 'Kaufen'}
+                                                  {ing.offerMatch
+                                                    ? ` · ${ing.offerMatch.store}${ing.offerMatch.isFavoriteStore ? ' ★' : ''} ${formatEur(ing.offerMatch.price)}`
+                                                    : ''}
+                                                </>
+                                              )}
+                                              {!isPantry && !isSub && !isBuy && 'Optional'}
+                                            </span>
+                                          </li>
+                                        );
+                                      })}
+                                    </ul>
+                                  </div>
+                                ) : (
+                                  <div className="space-y-1">
+                                    {pantrySummary.length > 0 && (
+                                      <p className="text-[var(--sk-cat-pantry)]">
+                                        <span className="font-semibold">Vorrat:</span> {pantrySummary.join(', ')}
+                                      </p>
+                                    )}
+                                    {buySummary.length > 0 && (
+                                      <p className="text-[var(--sk-cat-shopping)]">
+                                        <span className="font-semibold">Kaufen:</span> {buySummary.join(', ')}
+                                      </p>
+                                    )}
+                                  </div>
+                                )}
+
+                                {slot.steps && slot.steps.length > 0 && (
+                                  <div className="space-y-1">
+                                    <p className="text-[10px] font-semibold uppercase tracking-wide text-[#A896A3]">
+                                      Zubereitung
+                                    </p>
+                                    <ol className="list-decimal list-inside space-y-1 text-[#E6DAE2] leading-relaxed">
+                                      {slot.steps.map((stepText, sIdx) => (
+                                        <li key={`${slot.id}-step-${sIdx}`}>{stepText}</li>
+                                      ))}
+                                    </ol>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                              {hasDetails && (
+                                <button
+                                  type="button"
+                                  aria-expanded={isExpanded}
+                                  aria-label={`Details für ${slot.title} ${isExpanded ? 'einklappen' : 'aufklappen'}`}
+                                  onClick={() => toggleSlotExpanded(slot.id)}
+                                  className={`h-7 px-1.5 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                                    isExpanded
+                                      ? 'bg-[var(--sk-cat-recipe-soft)] border-[var(--sk-cat-recipe-border)] text-[var(--sk-cat-recipe)]'
+                                      : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3]'
+                                  }`}
+                                >
+                                  {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                                  Details
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => setInspectSlot(slot)}
                                 aria-label={`Rezept für ${slot.title} ansehen`}
-                                className="h-7 px-2 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[11px] font-medium text-[#F5EFF3] cursor-pointer whitespace-nowrap"
+                                className="h-7 px-1.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[11px] font-medium text-[#F5EFF3] cursor-pointer whitespace-nowrap"
                               >
                                 Rezept
                               </button>
@@ -719,7 +1122,7 @@ export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
                                   }}
                                   aria-expanded={isPickerOpen}
                                   aria-label={`Alternative für ${slot.title} wählen`}
-                                  className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                                  className={`h-7 px-1.5 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
                                     isPickerOpen
                                       ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
                                       : 'bg-[#241B28] border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#CFC1CB] hover:text-[#F5EFF3]'
@@ -737,16 +1140,17 @@ export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
                                     const nextAvoid = Array.from(new Set([...prevAvoid, slot.title]));
                                     setSwappedTitlesBySlot((p) => ({ ...p, [slot.id]: nextAvoid }));
                                     onRegenerateSlot(dayIdx, slot.id, { avoidTitles: nextAvoid });
+                                    flashFeedback(`Neue Alternative für „${slot.label}“ (${formatDayShort(day.dateIso, day.day)})`);
                                   }}
                                   aria-label={`Zufällige Alternative für ${slot.title}`}
-                                  className="h-7 px-2 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#6EC494]/50 text-[11px] text-[#CFC1CB] hover:text-[#6EC494] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                  className="h-7 px-1.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#6EC494]/50 text-[11px] text-[#CFC1CB] hover:text-[#6EC494] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                                 >
                                   <RefreshCw className="w-3 h-3 shrink-0" />
                                   Zufall
                                 </button>
                               )}
                               {onSwapMealSlots && mealPlan.days.length > 1 && (
-                                <label className="inline-flex items-center gap-1 h-7 px-1.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 text-[11px] text-[#CFC1CB]">
+                                <label className="inline-flex items-center gap-0.5 h-7 px-1 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 text-[11px] text-[#CFC1CB]">
                                   <ArrowRightLeft className="w-3 h-3 text-[#7DD3FC] shrink-0" />
                                   <select
                                     aria-label={`${slot.title} auf anderen Tag verschieben`}
@@ -755,9 +1159,13 @@ export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
                                       const targetIdx = Number(e.target.value);
                                       if (!Number.isNaN(targetIdx) && targetIdx !== dayIdx) {
                                         onSwapMealSlots(dayIdx, slot.id, targetIdx);
+                                        const targetDay = mealPlan.days[targetIdx];
+                                        if (targetDay) {
+                                          flashFeedback(`Mit ${formatDayShort(targetDay.dateIso, targetDay.day)} getauscht`);
+                                        }
                                       }
                                     }}
-                                    className="bg-transparent text-[11px] text-[#CFC1CB] [color-scheme:dark] focus:outline-none cursor-pointer max-w-[74px]"
+                                    className="bg-transparent text-[11px] text-[#CFC1CB] [color-scheme:dark] focus:outline-none cursor-pointer max-w-[54px]"
                                   >
                                     <option value="">Tag...</option>
                                     {mealPlan.days.map((targetDay, tIdx) =>
@@ -769,16 +1177,6 @@ export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
                                     )}
                                   </select>
                                 </label>
-                              )}
-                              {onDeleteSlot && (
-                                <button
-                                  type="button"
-                                  onClick={() => onDeleteSlot(dayIdx, slot.id)}
-                                  aria-label={`${slot.title} entfernen`}
-                                  className="h-7 w-7 ml-auto rounded-md bg-[#241B28] border border-[#F5EFF3]/10 hover:border-[#E66A6A]/50 text-[#A896A3] hover:text-[#E66A6A] inline-flex items-center justify-center cursor-pointer shrink-0"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                </button>
                               )}
                             </div>
 
@@ -819,6 +1217,7 @@ export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
                                             onReplaceSlotRecipe?.(dayIdx, slot.id, alt.recipe);
                                             setPickerTarget(null);
                                             setPickerQuery('');
+                                            flashFeedback(`Ersetzt durch „${alt.recipe.title}“`);
                                           }}
                                           className="w-full text-left rounded-md bg-[#151018] hover:bg-[#2A1C2B] border border-[#F5EFF3]/[0.08] hover:border-[#C94B82]/50 px-2.5 py-2 transition-colors cursor-pointer"
                                         >

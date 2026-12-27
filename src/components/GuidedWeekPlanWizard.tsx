@@ -964,6 +964,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
         reservedRecipes: effectiveReservedRecipes,
         ignoreCalendarAwayModes: true,
         ignoreCalendarDisabledSlots: true,
+        ignoreCalendarScheduleTypes: true,
         ...(clearedAwayDates.length > 0 ? { clearedAwayDates } : {}),
       };
       const generated = generateGuidedMealPlan(planInput);
@@ -2647,8 +2648,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                           const awayMode = workSchedule.dateAwayModes?.[desc.dateIso] ?? null;
                           const resolvedSched = resolveDayScheduleType(
                             desc.dateIso,
-                            workSchedule,
-                            calEntry?.dayScheduleType
+                            workSchedule
                           );
                           const effectiveMode: DayScheduleType | 'away' | 'eating_out' =
                             awayMode ?? resolvedSched;

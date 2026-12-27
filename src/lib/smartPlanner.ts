@@ -4410,6 +4410,8 @@ export interface GuidedPlanInput {
   ignoreCalendarAwayModes?: boolean;
   /** Wenn true, überschreiben ältere calendarDays.disabledSlotIds nicht die aktuell gewählten Essenszeiten. */
   ignoreCalendarDisabledSlots?: boolean;
+  /** Wenn true, überschreiben ältere calendarDays.dayScheduleType nicht das aktuelle Wochenmuster (workSchedule). */
+  ignoreCalendarScheduleTypes?: boolean;
 }
 
 function formatShortGermanTripDate(dateIso: string): string {
@@ -6057,7 +6059,11 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       const dayName = GERMAN_WEEKDAYS[dt.getUTCDay()] || 'Tag';
       const cal = calByDate.get(dateIso);
       const scheduleAwayMode = workSchedule.dateAwayModes?.[dateIso];
-      const scheduleType = resolveDayScheduleType(dateIso, workSchedule, cal?.dayScheduleType);
+      const scheduleType = resolveDayScheduleType(
+        dateIso,
+        workSchedule,
+        input.ignoreCalendarScheduleTypes ? undefined : cal?.dayScheduleType
+      );
       const isGuestDay = cal?.dayMode === 'guests' || (scenario === 'guests_weekend' && scheduleType === 'free');
       const isEmptyFridgeDay = cal?.dayMode === 'empty_fridge' || scenario === 'empty_fridge';
       const isBatchDay =

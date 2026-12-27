@@ -8,6 +8,8 @@ import {
   getShopClosedReason,
   getShopSpecialHoursNote,
   isShopClosedDay,
+  normalizeDayScheduleType,
+  resolveDayScheduleType,
   resolveGermanFederalState,
   setDateAwayOverride,
   setDateServingsOverride,
@@ -1938,5 +1940,71 @@ test('Scenario 23: Bell pepper variants share canonicalBuyKey and finalizePlanne
   assert.equal(merged[0]!.lastUseDateIso, '2026-12-31');
 });
 
+test('Scenario 24: normalizeDayScheduleType heals legacy invalid values and ignoreCalendarScheduleTypes prevents stale workday calendar stamps from overwriting flexible_focus Wochenmuster', () => {
+  assert.equal(normalizeDayScheduleType('work'), 'workday');
+  assert.equal(normalizeDayScheduleType('home_office'), 'homeoffice');
+  assert.equal(normalizeDayScheduleType('late_shift'), 'shift_busy');
+  assert.equal(normalizeDayScheduleType('night_shift'), 'shift_busy');
+  assert.equal(normalizeDayScheduleType('flexible_focus'), 'flexible_focus');
+  assert.equal(normalizeDayScheduleType('free'), 'free');
+  assert.equal(normalizeDayScheduleType('unknown_legacy'), undefined);
 
+  const flexSchedule = buildWorkScheduleForPreset('flexible_focus');
+  assert.equal(resolveDayScheduleType('2026-12-28', flexSchedule, 'work'), 'workday');
+  assert.equal(resolveDayScheduleType('2026-12-28', flexSchedule), 'flexible_focus');
+  assert.equal(
+    resolveDayScheduleType('2026-12-28', {
+      preset: 'custom',
+      weekdayTypes: { '1': 'flexible_focus', '2': 'flexible_focus', '3': 'flexible_focus', '4': 'flexible_focus', '5': 'flexible_focus', '6': 'free', '7': 'free' },
+      dateScheduleTypes: { '2026-12-28': 'home_office' as never },
+    }),
+    'homeoffice'
+  );
 
+  const s = buildBudgetTestState('2026-12-27');
+  const startIso = '2026-12-28'; // Monday
+  const staleWorkdayCalendar = Array.from({ length: 7 }, (_, offset) => {
+    const dt = new Date(`${startIso}T12:00:00Z`);
+    dt.setUTCDate(dt.getUTCDate() + offset);
+    const iso = dt.toISOString().slice(0, 10);
+    return {
+      dateIso: iso,
+      dayMode: 'normal' as const,
+      dayScheduleType: 'workday' as const,
+      skipStorageConsumption: false,
+      servings: 1,
+      servingsMode: 'cook_fresh_for_n' as const,
+      hasShopping: false,
+    };
+  });
+
+  const plan = generateGuidedMealPlan({
+    startDateIso: startIso,
+    todayIso: '2026-12-27',
+    planDaysCount: 7,
+    planBudgetEur: 15,
+    slotConfigs: buildMealSlotsForRhythm('late_breakfast'),
+    workSchedule: flexSchedule,
+    calendarDays: staleWorkdayCalendar,
+    inventory: s.inventory,
+    offers: s.offers,
+    preferences: { ...s.preferences, workSchedule: flexSchedule },
+    excludedRules: [],
+    cookedComponents: [],
+    stapleRules: [],
+    ignoreCalendarAwayModes: true,
+    ignoreCalendarDisabledSlots: true,
+    ignoreCalendarScheduleTypes: true,
+  });
+
+  assert.equal(plan.days.length, 7);
+  for (let i = 0; i < 5; i += 1) {
+    assert.equal(
+      plan.days[i]!.scheduleType,
+      'flexible_focus',
+      `Weekday ${plan.days[i]!.dateIso} must stay flexible_focus instead of stale calendar workday`
+    );
+  }
+  assert.equal(plan.days[5]!.scheduleType, 'free');
+  assert.equal(plan.days[6]!.scheduleType, 'free');
+});

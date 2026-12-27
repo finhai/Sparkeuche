@@ -232,6 +232,7 @@ import {
   DEFAULT_STOCK_UP_STRATEGY,
   DEFAULT_STORAGE_PROFILE,
   DEFAULT_WORK_SCHEDULE,
+  normalizeDayScheduleType,
   previewIdentifyAppliance,
   resolveDayDisabledSlotIds,
   resolveDayScheduleType,
@@ -701,8 +702,13 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
           )
         : undefined;
       const rawDateTypes = incomingWs?.dateScheduleTypes ?? baseWs?.dateScheduleTypes;
+      const clonedDateTypesEntries = rawDateTypes
+        ? Object.entries(rawDateTypes)
+            .map(([d, v]) => [d, normalizeDayScheduleType(v as string)] as const)
+            .filter((entry): entry is readonly [string, DayScheduleType] => Boolean(entry[1]))
+        : [];
       const clonedDateTypes =
-        rawDateTypes && Object.keys(rawDateTypes).length > 0 ? { ...rawDateTypes } : undefined;
+        clonedDateTypesEntries.length > 0 ? Object.fromEntries(clonedDateTypesEntries) : undefined;
       const rawDateDisabled = incomingWs?.dateDisabledSlots ?? baseWs?.dateDisabledSlots;
       const clonedDateDisabled = rawDateDisabled
         ? Object.fromEntries(
@@ -727,13 +733,16 @@ function hydrateState(incoming: Partial<AppState>, base: AppState): AppState {
       const clonedDateSlotServings = cloneNestedMap(incomingWs?.dateSlotServings ?? baseWs?.dateSlotServings);
       const clonedDateSlotAway = cloneNestedMap(incomingWs?.dateSlotAwayModes ?? baseWs?.dateSlotAwayModes);
       const clonedDateSlotPace = cloneNestedMap(incomingWs?.dateSlotPaceModes ?? baseWs?.dateSlotPaceModes);
+      const normalizedWeekdayTypes: Record<string, DayScheduleType> = {
+        ...DEFAULT_WORK_SCHEDULE.weekdayTypes,
+      };
+      for (const [k, v] of Object.entries({ ...(baseWs?.weekdayTypes ?? {}), ...(incomingWs?.weekdayTypes ?? {}) })) {
+        const norm = normalizeDayScheduleType(v as string);
+        if (norm) normalizedWeekdayTypes[k] = norm;
+      }
       return {
         preset: incomingWs?.preset ?? baseWs?.preset ?? DEFAULT_WORK_SCHEDULE.preset,
-        weekdayTypes: {
-          ...DEFAULT_WORK_SCHEDULE.weekdayTypes,
-          ...(baseWs?.weekdayTypes ?? {}),
-          ...(incomingWs?.weekdayTypes ?? {}),
-        },
+        weekdayTypes: normalizedWeekdayTypes,
         ...(clonedDisabled && Object.keys(clonedDisabled).length > 0
           ? { weekdayDisabledSlots: clonedDisabled }
           : {}),
@@ -6940,6 +6949,7 @@ export default function App() {
       reservedRecipes: effectiveReservedRecipes,
       ignoreCalendarAwayModes: true,
       ignoreCalendarDisabledSlots: true,
+      ignoreCalendarScheduleTypes: true,
     });
     const draftPlan: MealPlan = {
       ...nextPlan,

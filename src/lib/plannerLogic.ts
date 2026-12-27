@@ -430,16 +430,34 @@ export function getIsoWeekdayKey(dateIso: string): string {
   return String(jsDay === 0 ? 7 : jsDay);
 }
 
+export function normalizeDayScheduleType(raw?: string | null): DayScheduleType | undefined {
+  if (!raw) return undefined;
+  if (
+    raw === 'workday' ||
+    raw === 'free' ||
+    raw === 'homeoffice' ||
+    raw === 'flexible_focus' ||
+    raw === 'shift_busy'
+  ) {
+    return raw;
+  }
+  if (raw === 'work') return 'workday';
+  if (raw === 'home_office') return 'homeoffice';
+  if (raw === 'late_shift' || raw === 'night_shift') return 'shift_busy';
+  return undefined;
+}
+
 export function resolveDayScheduleType(
   dateIso: string,
   schedule?: WorkScheduleConfig,
-  calendarOverride?: DayScheduleType
+  calendarOverride?: DayScheduleType | string
 ): DayScheduleType {
-  if (calendarOverride) return calendarOverride;
-  const fromDate = schedule?.dateScheduleTypes?.[dateIso];
+  const normalizedCal = normalizeDayScheduleType(calendarOverride);
+  if (normalizedCal) return normalizedCal;
+  const fromDate = normalizeDayScheduleType(schedule?.dateScheduleTypes?.[dateIso]);
   if (fromDate) return fromDate;
   const key = getIsoWeekdayKey(dateIso);
-  const fromSchedule = schedule?.weekdayTypes?.[key];
+  const fromSchedule = normalizeDayScheduleType(schedule?.weekdayTypes?.[key]);
   if (fromSchedule) return fromSchedule;
   return key === '6' || key === '7' ? 'free' : 'workday';
 }
