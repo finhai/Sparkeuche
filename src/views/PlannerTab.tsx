@@ -35,6 +35,7 @@ import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
 import { MealPlanHistoryControls } from '../components/InventoryHistoryControls';
 import { MealSlotIconBadge } from '../components/MealSlotIcon';
 import { ProductGlyph } from '../components/ProductGlyph';
+import { RecipeDetailModal } from '../components/RecipeDetailModal';
 import { SortControl, type SortOption } from '../components/SortControl';
 import { SubTabBar } from '../components/SubTabBar';
 
@@ -91,7 +92,9 @@ import {
 } from '../lib/seedData';
 import {
   auditMealPlanVariety,
+  autoResolveExpiryConflictsOnPlan,
   canonicalBuyKey,
+  computeClosedShopDatesForPlan,
   countPlannedItemsPendingForShopping,
   dedupeExpiryScheduleConflicts,
   evaluatePlanStapleAdvisories,
@@ -340,8 +343,14 @@ interface PlannerTabProps {
     targetDayIndex: number,
     targetSlotId?: string
   ) => void;
-  onAutoResolveExpiryConflicts?: () => void;
+  onAutoResolveExpiryConflicts?: () => {
+    movedItems: number;
+    remainingItems: number;
+    message: string;
+  } | void;
   onFreezeExpiringItem?: (itemId: string) => void;
+  customRecipes?: RecipeCard[];
+  onSaveCustomRecipe?: (recipe: RecipeCard) => void;
   onUpdateFavoriteDishes?: (nextFavorites: FavoriteDishEntry[]) => void;
   onGeneratePlanFromFavorites?: (daysCount: number) => void;
   onReconcilePlannedShoppingList?: () => void;
@@ -431,6 +440,8 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   onSwapMealSlots,
   onAutoResolveExpiryConflicts,
   onFreezeExpiringItem,
+  customRecipes = [],
+  onSaveCustomRecipe,
   onUpdateFavoriteDishes,
   onGeneratePlanFromFavorites,
   onReconcilePlannedShoppingList,
@@ -496,7 +507,33 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   const [deselectedUrgentIds, setDeselectedUrgentIds] = useState<Record<string, boolean>>({});
   const [showExpiryDetails, setShowExpiryDetails] = useState(false);
   const [showUrgentSelect, setShowUrgentSelect] = useState(false);
-  const [dismissedExpiryAlert, setDismissedExpiryAlert] = useState(false);
+  const [dismissedExpiryKeys, setDismissedExpiryKeys] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('sparkueche_dismissed_expiry_conflicts_v1');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+  const [detailModalTarget, setDetailModalTarget] = useState<{
+    slot: PlannedMealSlot;
+    recipe: RecipeCard | null;
+    servings: number;
+    isCustom: boolean;
+  } | null>(null);
+  const dismissExpiryConflictKeys = (keys: string[]) => {
+    if (keys.length === 0) return;
+    setDismissedExpiryKeys((prev) => {
+      const next = Array.from(new Set([...prev, ...keys])).slice(-120);
+      try {
+        window.localStorage.setItem('sparkueche_dismissed_expiry_conflicts_v1', JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  };
   const [planReportExpanded, setPlanReportExpanded] = useState(false);
   const planImpactReport = useMemo(
     () => buildPlanImpactReport(displayMealPlan, inventory, todayIso),
@@ -545,10 +582,53 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
     equipment,
     todayIso,
   ]);
-  const expiryConflicts = useMemo(
-    () => dedupeExpiryScheduleConflicts(findExpiryScheduleConflicts(inventory, displayMealPlan.days, todayIso)),
-    [inventory, displayMealPlan.days, todayIso]
+  const closedShopDates = useMemo(
+    () =>
+      computeClosedShopDatesForPlan(
+        displayMealPlan.days,
+        todayIso,
+        preferences,
+        calendarDays,
+        displayMealPlan.shoppingSchedule
+      ),
+    [displayMealPlan.days, displayMealPlan.shoppingSchedule, todayIso, preferences, calendarDays]
   );
+  const expiryConflictOpts = useMemo(
+    () => ({ closedShopDates, federalState: preferences?.federalState }),
+    [closedShopDates, preferences?.federalState]
+  );
+  const allExpiryConflicts = useMemo(
+    () =>
+      dedupeExpiryScheduleConflicts(
+        findExpiryScheduleConflicts(inventory, displayMealPlan.days, todayIso, expiryConflictOpts)
+      ),
+    [inventory, displayMealPlan.days, todayIso, expiryConflictOpts]
+  );
+  const dismissedExpiryKeySet = useMemo(() => new Set(dismissedExpiryKeys), [dismissedExpiryKeys]);
+  const expiryConflicts = useMemo(
+    () => allExpiryConflicts.filter((c) => !dismissedExpiryKeySet.has(`${c.itemId}::${c.expiresAt}`)),
+    [allExpiryConflicts, dismissedExpiryKeySet]
+  );
+  const canActuallyAutoResolveExpiry = useMemo(() => {
+    if (expiryConflicts.length === 0) return false;
+    const beforeSet = new Set(
+      findExpiryScheduleConflicts(inventory, displayMealPlan.days, todayIso, expiryConflictOpts).map(
+        (c) => c.itemId
+      )
+    );
+    const resolvedDays = autoResolveExpiryConflictsOnPlan(
+      displayMealPlan.days,
+      inventory,
+      todayIso,
+      expiryConflictOpts
+    );
+    const afterSet = new Set(
+      findExpiryScheduleConflicts(inventory, resolvedDays, todayIso, expiryConflictOpts).map(
+        (c) => c.itemId
+      )
+    );
+    return afterSet.size < beforeSet.size;
+  }, [expiryConflicts.length, inventory, displayMealPlan.days, todayIso, expiryConflictOpts]);
   const deduplicatedInfoOnlyUrgentNames = useMemo(() => {
     const seen = new Set<string>();
     const names: string[] = [];
@@ -1539,16 +1619,14 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
             </Suspense>
           )}
 
-          {((!dismissedExpiryAlert && expiryConflicts.length > 0) || schedulableUrgentItems.length > 0) && (() => {
+          {(expiryConflicts.length > 0 || schedulableUrgentItems.length > 0) && (() => {
             const selectedUrgentIds = schedulableUrgentItems
               .filter((item) => !deselectedUrgentIds[item.id])
               .map((item) => item.id);
             const allUrgentSelected =
               schedulableUrgentItems.length > 0 && selectedUrgentIds.length === schedulableUrgentItems.length;
-            const visibleExpiry = !dismissedExpiryAlert && expiryConflicts.length > 0;
-            const fixableExpiryCount = expiryConflicts.filter(
-              (c) => Boolean(c.suggestedEarlierSlotId) && (!c.suggestedEarlierDateIso || c.suggestedEarlierDateIso >= todayIso)
-            ).length;
+            const visibleExpiry = expiryConflicts.length > 0;
+            const singleExpiry = expiryConflicts.length === 1 ? expiryConflicts[0]! : null;
             const formatShortIso = (iso?: string) => {
               if (!iso || iso.length < 10) return iso ?? '';
               return `${iso.slice(8, 10)}.${iso.slice(5, 7)}.`;
@@ -1575,19 +1653,35 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                           )}
                         </p>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {fixableExpiryCount > 0 && onAutoResolveExpiryConflicts && (
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {canActuallyAutoResolveExpiry && onAutoResolveExpiryConflicts && (
                           <button
                             type="button"
                             onClick={() => {
-                              onAutoResolveExpiryConflicts();
-                              setExpiryActionFeedback(
-                                `Vorzieh-Prüfung ausgeführt (${fixableExpiryCount} ${fixableExpiryCount === 1 ? 'Tausch möglich' : 'Tausche möglich'}). Verbleibende Artikel kannst du direkt einfrieren (+90 T.).`
-                              );
+                              const res = onAutoResolveExpiryConflicts();
+                              if (res && typeof res === 'object' && 'message' in res) {
+                                setExpiryActionFeedback(res.message);
+                              }
                             }}
                             className={`h-7 px-2.5 rounded-md ${SEMANTIC_CATEGORIES.warning.badgeClass} hover:brightness-110 text-[11px] font-medium cursor-pointer whitespace-nowrap`}
                           >
                             Alle vorziehen
+                          </button>
+                        )}
+                        {singleExpiry && onFreezeExpiringItem && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onFreezeExpiringItem(singleExpiry.itemId);
+                              setExpiryActionFeedback(
+                                `„${singleExpiry.itemName}“ wurde ins Gefrierfach verschoben (+90 Tage haltbar).`
+                              );
+                            }}
+                            title={`${singleExpiry.itemName} ins Gefrierfach verschieben (+90 Tage)`}
+                            className={`h-7 px-2.5 rounded-md ${SEMANTIC_CATEGORIES.shopping.badgeClass} hover:brightness-110 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap`}
+                          >
+                            <Snowflake className="w-3 h-3" />
+                            Einfrieren (+90 T.)
                           </button>
                         )}
                         <button
@@ -1601,14 +1695,27 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                         </button>
                         <button
                           type="button"
-                          onClick={() => setDismissedExpiryAlert(true)}
+                          onClick={() => {
+                            dismissExpiryConflictKeys(
+                              expiryConflicts.map((c) => `${c.itemId}::${c.expiresAt}`)
+                            );
+                            setExpiryActionFeedback(null);
+                          }}
+                          title="Hinweis für diese Artikel dauerhaft ausblenden"
                           aria-label="Ablauf-Hinweis ausblenden"
-                          className="h-7 w-7 rounded-md text-[#A896A3] hover:text-[#F5EFF3] inline-flex items-center justify-center cursor-pointer"
+                          className="h-7 px-2 rounded-md border border-[#F5EFF3]/10 text-[11px] text-[#A896A3] hover:text-[#F5EFF3] inline-flex items-center gap-1 cursor-pointer"
                         >
-                          <X className="w-3.5 h-3.5" />
+                          <X className="w-3 h-3" />
+                          <span className="hidden sm:inline">Erledigt</span>
                         </button>
                       </div>
                     </div>
+
+                    {!canActuallyAutoResolveExpiry && !expiryActionFeedback && (
+                      <p className="text-[11px] text-[#A896A3] pl-5">
+                        Kein früherer Tausch nötig oder ohne geschlossenen Einkaufstag möglich — einfrieren (+90 T.) oder mit „Erledigt“ ausblenden.
+                      </p>
+                    )}
 
                     {expiryActionFeedback && (
                       <p className={`text-[11px] rounded-md px-2.5 py-1.5 ${SEMANTIC_CATEGORIES.warning.softBgClass} ${SEMANTIC_CATEGORIES.warning.textClass}`}>
@@ -4844,7 +4951,12 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                           necessaryDetails.length > 0 && readyFromPantryCount === necessaryDetails.length;
                         const allCoveredWithActiveList =
                           !allReadyInPantry && necessaryDetails.length > 0 && stillNeedToAddCount === 0;
-                        const matchedRecipe = findCatalogRecipeByTitle(slot.title);
+                        const matchedCustomRecipe =
+                          customRecipes.find(
+                            (r) =>
+                              r.title.trim().toLowerCase() === slot.title.trim().toLowerCase()
+                          ) ?? null;
+                        const matchedRecipe = matchedCustomRecipe ?? findCatalogRecipeByTitle(slot.title);
                         const missingEquip =
                           matchedRecipe && equipment && Object.keys(equipment).length > 0
                             ? matchedRecipe.requiredEquipment.filter((eq) => equipment[eq] === false)
@@ -4870,7 +4982,6 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                             (onCopyDayOrSlot && displayMealPlan.days.length > 1) ||
                             onSetSlotConsumptionStatus ||
                             onUpdateSlotIngredients ||
-                            hasDirectRecipeLink ||
                             onToggleSlotForDay ||
                             onRemoveSlotFromDay
                         );
@@ -5022,6 +5133,41 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                   <BookOpen className={`w-3 h-3 ${SEMANTIC_CATEGORIES.recipe.textClass}`} />
                                   {isSlotExpanded ? 'Einklappen' : 'Zubereitung'}
                                 </button>
+                                {hasDirectRecipeLink && safeSlotUrl ? (
+                                  <a
+                                    href={safeSlotUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title={slot.sourceTitle || 'Original-Rezept öffnen'}
+                                    className="h-7 px-2.5 inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[11px] font-medium text-[#CFC1CB] hover:text-[#F5EFF3] whitespace-nowrap shrink-0"
+                                  >
+                                    <ExternalLink className="w-3 h-3 text-[#DE6B9C]" />
+                                    Original-Rezept
+                                  </a>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setDetailModalTarget({
+                                        slot,
+                                        recipe: matchedRecipe ?? null,
+                                        servings: targetServings,
+                                        isCustom: Boolean(matchedCustomRecipe),
+                                      })
+                                    }
+                                    title={
+                                      matchedCustomRecipe
+                                        ? 'Eigenes Original-Rezept öffnen'
+                                        : matchedRecipe
+                                          ? 'Rezept aus lokalem Katalog öffnen'
+                                          : 'Vollständiges Rezept öffnen'
+                                    }
+                                    className="h-7 px-2.5 inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[11px] font-medium text-[#CFC1CB] hover:text-[#F5EFF3] whitespace-nowrap shrink-0 cursor-pointer"
+                                  >
+                                    <ExternalLink className="w-3 h-3 text-[#DE6B9C]" />
+                                    Original-Rezept
+                                  </button>
+                                )}
                                 {!dayLock.locked && onRegenerateSlotRecipe && (
                                   <button
                                     type="button"
@@ -5209,18 +5355,6 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                   >
                                     {slotIngEditing ? 'Zutaten-Bearbeitung fertig' : '+ Zutat ergänzen'}
                                   </button>
-                                )}
-                                {hasDirectRecipeLink && safeSlotUrl && (
-                                  <a
-                                    href={safeSlotUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    title={slot.sourceTitle || 'Original-Rezept öffnen'}
-                                    className="h-7 px-2 inline-flex items-center gap-1 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3]"
-                                  >
-                                    <ExternalLink className="w-3 h-3 text-[#DE6B9C]" />
-                                    Original-Rezept
-                                  </a>
                                 )}
                                 {!dayLock.locked && (onToggleSlotForDay || onRemoveSlotFromDay) && (
                                   <button
@@ -6323,6 +6457,18 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
           )}
           </section>
         </div>
+      )}
+
+      {detailModalTarget && (
+        <RecipeDetailModal
+          open
+          onClose={() => setDetailModalTarget(null)}
+          slot={detailModalTarget.slot}
+          recipe={detailModalTarget.recipe}
+          initialServings={detailModalTarget.servings}
+          isAlreadyCustom={detailModalTarget.isCustom}
+          onSaveToCustomRecipes={onSaveCustomRecipe}
+        />
       )}
     </div>
   );

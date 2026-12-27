@@ -73,3 +73,35 @@ test('matchCustomRecipeAgainstInventory splits used vs missing ingredients', () 
   assert.equal(matched.missingCount, 1);
   assert.deepEqual(matched.recipe.missingIngredients, ['Parmesan']);
 });
+
+test('draftToRecipeCard preserves guided metadata and multi-day prep settings', () => {
+  const draft = {
+    ...buildCustomRecipeDraft({ title: 'Sauerteigbrot' }),
+    ingredientsText: '500 g Weizenmehl',
+    stepsText: 'Teig falten und ruhen lassen',
+    dietTags: ['Vegan'],
+    mealTypes: ['breakfast' as const],
+    requiredEquipment: ['Backofen'],
+    allergensText: 'Gluten, Weizen',
+    dishesCount: 'one_pot' as const,
+    isGuestFriendly: true,
+    requiresMultiDayPrep: true,
+    prepLeadDays: 2,
+    imageUrl: 'javascript:alert(1)',
+  };
+  assert.ok(validateCustomRecipeDraft(draft));
+
+  const validDraft = { ...draft, imageUrl: 'https://example.com/brot.jpg' };
+  assert.equal(validateCustomRecipeDraft(validDraft), null);
+  const card = draftToRecipeCard(validDraft);
+  assert.deepEqual(card.dietTags, ['Vegan']);
+  assert.deepEqual(card.mealTypes, ['breakfast']);
+  assert.deepEqual(card.requiredEquipment, ['Backofen']);
+  assert.deepEqual(card.allergens, ['Gluten', 'Weizen']);
+  assert.equal(card.dishesCount, 'one_pot');
+  assert.equal(card.isGuestFriendly, true);
+  assert.equal(card.requiresMultiDayPrep, true);
+  assert.equal(card.prepLeadDays, 2);
+  assert.equal(card.imageUrl, 'https://example.com/brot.jpg');
+});
+

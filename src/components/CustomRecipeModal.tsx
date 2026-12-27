@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Link2, Loader2, Sparkles, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Link2, Loader2, Sparkles, X } from 'lucide-react';
 import {
   buildCustomRecipeDraft,
   draftToRecipeCard,
@@ -7,7 +7,33 @@ import {
   type CustomRecipeDraft,
 } from '../lib/customRecipes';
 import { SPICE_LEVEL_OPTIONS } from '../lib/catalogs';
-import type { RecipeCard, RecipeImportResponse, SpiceLevel } from '../lib/types';
+import type { MealSlotType, RecipeCard, RecipeImportResponse, SpiceLevel } from '../lib/types';
+
+const DIET_TAG_OPTIONS = [
+  'Vegetarisch',
+  'Vegan',
+  'Glutenfrei',
+  'Laktosefrei',
+  'High-Protein',
+  'Low-Carb',
+];
+
+const MEAL_TYPE_OPTIONS: Array<{ value: MealSlotType; label: string }> = [
+  { value: 'breakfast', label: 'Frühstück' },
+  { value: 'lunch', label: 'Mittagessen' },
+  { value: 'dinner', label: 'Abendessen' },
+  { value: 'snack', label: 'Snack' },
+];
+
+const EQUIPMENT_OPTIONS = [
+  'Pfanne',
+  'Topf',
+  'Backofen',
+  'Auflaufform',
+  'Wok',
+  'Pürierstab',
+  'Heißluftfritteuse',
+];
 
 interface CustomRecipeModalProps {
   open: boolean;
@@ -33,13 +59,27 @@ export const CustomRecipeModal: React.FC<CustomRecipeModalProps> = ({
   const [importNote, setImportNote] = useState<{ kind: 'ok' | 'warn' | 'err'; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [metadataOpen, setMetadataOpen] = useState(false);
 
   useEffect(() => {
     if (!open) return;
-    setDraft(buildCustomRecipeDraft(initialRecipe));
+    const nextDraft = buildCustomRecipeDraft(initialRecipe);
+    setDraft(nextDraft);
     setImportUrl(initialRecipe?.sourceUrl ?? '');
     setImportNote(null);
     setFormError(null);
+    setMetadataOpen(
+      Boolean(
+        nextDraft.dietTags.length ||
+          nextDraft.mealTypes.length ||
+          nextDraft.requiredEquipment.length ||
+          nextDraft.allergensText ||
+          nextDraft.imageUrl ||
+          nextDraft.requiresMultiDayPrep ||
+          nextDraft.isGuestFriendly ||
+          nextDraft.dishesCount !== 'normal'
+      )
+    );
   }, [open, initialRecipe]);
 
   useEffect(() => {
@@ -371,6 +411,233 @@ export const CustomRecipeModal: React.FC<CustomRecipeModalProps> = ({
                 className="w-full h-10 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 px-3 text-sm text-[#F5EFF3] placeholder:text-[#A896A3]"
               />
             </div>
+          </div>
+
+          {/* Collapsible guided metadata */}
+          <div className="rounded-xl bg-[#241B28]/70 border border-[#F5EFF3]/10 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setMetadataOpen((prev) => !prev)}
+              aria-expanded={metadataOpen}
+              className="w-full px-4 py-2.5 flex items-center justify-between gap-2 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+            >
+              <span>
+                Erweiterte Angaben <span className="text-[#A896A3] font-normal">(optional: Ernährung, Geräte, Allergene, Ruhezeit)</span>
+              </span>
+              {metadataOpen ? (
+                <ChevronUp className="w-4 h-4 text-[#A896A3] shrink-0" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-[#A896A3] shrink-0" />
+              )}
+            </button>
+            {metadataOpen && (
+              <div className="px-4 pb-4 pt-2 border-t border-[#F5EFF3]/[0.08] space-y-3.5 text-xs">
+                <div className="space-y-1.5">
+                  <span className="block text-[#CFC1CB] font-medium">Ernährungsform</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {DIET_TAG_OPTIONS.map((tag) => {
+                      const active = draft.dietTags.includes(tag);
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              dietTags: active
+                                ? prev.dietTags.filter((t) => t !== tag)
+                                : [...prev.dietTags, tag],
+                            }))
+                          }
+                          className={`px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer ${
+                            active
+                              ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                              : 'bg-[#1A131D] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                          }`}
+                        >
+                          {tag}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="block text-[#CFC1CB] font-medium">Geeignet für</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {MEAL_TYPE_OPTIONS.map((opt) => {
+                      const active = draft.mealTypes.includes(opt.value);
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              mealTypes: active
+                                ? prev.mealTypes.filter((m) => m !== opt.value)
+                                : [...prev.mealTypes, opt.value],
+                            }))
+                          }
+                          className={`px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer ${
+                            active
+                              ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                              : 'bg-[#1A131D] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="block text-[#CFC1CB] font-medium">Benötigte Geräte</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {EQUIPMENT_OPTIONS.map((eq) => {
+                      const active = draft.requiredEquipment.includes(eq);
+                      return (
+                        <button
+                          key={eq}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              requiredEquipment: active
+                                ? prev.requiredEquipment.filter((e) => e !== eq)
+                                : [...prev.requiredEquipment, eq],
+                            }))
+                          }
+                          className={`px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer ${
+                            active
+                              ? 'bg-[#172821] border-[#6EC494]/50 text-[#B6E8CA]'
+                              : 'bg-[#1A131D] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                          }`}
+                        >
+                          {eq}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="custom-recipe-allergens" className="block text-[#CFC1CB] font-medium mb-1">
+                      Allergene <span className="text-[#A896A3] font-normal">(kommagetrennt)</span>
+                    </label>
+                    <input
+                      id="custom-recipe-allergens"
+                      type="text"
+                      value={draft.allergensText}
+                      onChange={(e) => setDraft((prev) => ({ ...prev, allergensText: e.target.value }))}
+                      placeholder="z. B. Gluten, Milch, Nüsse"
+                      className="w-full h-9 rounded-lg bg-[#1A131D] border border-[#F5EFF3]/15 px-3 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="custom-recipe-dishes" className="block text-[#CFC1CB] font-medium mb-1">
+                      Abwasch-Aufwand
+                    </label>
+                    <select
+                      id="custom-recipe-dishes"
+                      value={draft.dishesCount}
+                      onChange={(e) =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          dishesCount: e.target.value as CustomRecipeDraft['dishesCount'],
+                        }))
+                      }
+                      className="w-full h-9 rounded-lg bg-[#1A131D] border border-[#F5EFF3]/15 px-2.5 text-xs text-[#F5EFF3]"
+                    >
+                      <option value="one_pot">One-Pot (wenig Abwasch)</option>
+                      <option value="normal">Normal</option>
+                      <option value="multi">Mehrere Töpfe / Pfannen</option>
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label htmlFor="custom-recipe-equipment-notes" className="block text-[#CFC1CB] font-medium mb-1">
+                      Geräte- / Zubereitungshinweis
+                    </label>
+                    <input
+                      id="custom-recipe-equipment-notes"
+                      type="text"
+                      value={draft.equipmentNotes}
+                      onChange={(e) => setDraft((prev) => ({ ...prev, equipmentNotes: e.target.value }))}
+                      placeholder="z. B. 28 cm Pfanne mit Deckel"
+                      className="w-full h-9 rounded-lg bg-[#1A131D] border border-[#F5EFF3]/15 px-3 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label htmlFor="custom-recipe-image-url" className="block text-[#CFC1CB] font-medium mb-1">
+                      Bild-URL <span className="text-[#A896A3] font-normal">(optional)</span>
+                    </label>
+                    <input
+                      id="custom-recipe-image-url"
+                      type="url"
+                      value={draft.imageUrl}
+                      onChange={(e) => setDraft((prev) => ({ ...prev, imageUrl: e.target.value }))}
+                      placeholder="https://..."
+                      className="w-full h-9 rounded-lg bg-[#1A131D] border border-[#F5EFF3]/15 px-3 text-xs text-[#F5EFF3] placeholder:text-[#A896A3]"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4 pt-1">
+                  <label className="inline-flex items-center gap-2 text-[#CFC1CB] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={draft.isGuestFriendly}
+                      onChange={(e) =>
+                        setDraft((prev) => ({ ...prev, isGuestFriendly: e.target.checked }))
+                      }
+                      className="accent-[#DE6B9C]"
+                    />
+                    Gäste-tauglich
+                  </label>
+                  <label className="inline-flex items-center gap-2 text-[#CFC1CB] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={draft.requiresMultiDayPrep}
+                      onChange={(e) =>
+                        setDraft((prev) => ({ ...prev, requiresMultiDayPrep: e.target.checked }))
+                      }
+                      className="accent-[#DE6B9C]"
+                    />
+                    Mehrtagige Vorbereitung (z. B. Vorteig, Marinade)
+                  </label>
+                </div>
+
+                {draft.requiresMultiDayPrep && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-lg bg-[#1A131D] border border-[#E4B45C]/30 px-3 py-2">
+                    <label htmlFor="custom-recipe-lead-days" className="text-[#E4B45C]">
+                      Vorlaufzeit (Tage):
+                    </label>
+                    <input
+                      id="custom-recipe-lead-days"
+                      type="number"
+                      min={1}
+                      max={7}
+                      value={draft.prepLeadDays}
+                      onChange={(e) =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          prepLeadDays: Math.max(1, Math.min(7, Number(e.target.value) || 1)),
+                        }))
+                      }
+                      className="w-16 h-8 rounded-md bg-[#241B28] border border-[#F5EFF3]/15 px-2 text-xs text-[#F5EFF3] tabular-nums"
+                    />
+                    <span className="text-[11px] text-[#A896A3]">
+                      Wird in Reste-Retter &amp; Schnell-Filtern automatisch ausgeblendet.
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#F5EFF3]/10">

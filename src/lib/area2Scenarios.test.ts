@@ -17,6 +17,7 @@ import {
 } from './plannerLogic';
 import {
   autoResolveExpiryConflictsOnPlan,
+  computeClosedShopDatesForPlan,
   dedupeExpiryScheduleConflicts,
   findExpiryScheduleConflicts,
   findScheduledUrgentPantryItems,
@@ -27,6 +28,7 @@ import {
   mergeProtectedUrgentPantryIds,
   partitionUnscheduledUrgentPantryItems,
   scheduleShoppingTripsForPlan,
+  slotRequiresShopping,
 } from './smartPlanner';
 import {
   applyPwaUpdate,
@@ -46,7 +48,7 @@ import {
 import { convertRecipeStepUnits, formatIngredientForUnitSystem } from './cookingUnits';
 import { analyzeRecipeShoppingPlan } from './recipeShoppingOptimizer';
 import { createInitialState, RECIPE_CATALOG, REFERENCE_TODAY_ISO } from './seedData';
-import type { InventoryItem, MealPlanDay, RecipeCard, WeeklyOffer } from './types';
+import type { InventoryItem, MealPlanDay, PlannedMealSlot, RecipeCard, WeeklyOffer } from './types';
 
 const START_MONDAY = '2026-12-28'; // Monday for predictable weekday checks
 
@@ -865,8 +867,33 @@ test('Scenario 16: buildBudgetTestState guided plan schedules compatible urgent 
     todayIso: today,
   });
 
-  const conflicts = findExpiryScheduleConflicts(state.inventory, plan.days, today);
-  assert.equal(conflicts.length, 0, 'New plan should schedule expiring perishables before expiry');
+  const closedShopDates = computeClosedShopDatesForPlan(
+    plan.days,
+    today,
+    state.preferences,
+    state.calendarDays,
+    plan.shoppingSchedule
+  );
+  for (const closedIso of closedShopDates) {
+    const d = plan.days.find((day) => day.dateIso === closedIso);
+    for (const sl of d?.slots ?? []) {
+      assert.equal(
+        slotRequiresShopping(sl),
+        false,
+        `Closed day ${closedIso} slot "${sl.title}" must stay pantry-only after FEFO auto-resolve`
+      );
+    }
+  }
+  const conflicts = findExpiryScheduleConflicts(state.inventory, plan.days, today, {
+    closedShopDates,
+    federalState: state.preferences.federalState,
+  });
+  const actionable = conflicts.filter((c) => Boolean(c.suggestedEarlierSlotId));
+  assert.equal(
+    actionable.length,
+    0,
+    `No auto-swappable expiry conflicts should remain: ${actionable.map((c) => c.itemName).join(', ')}`
+  );
 
   const remainingUrgent = findUnscheduledUrgentPantryItems(state.inventory, plan.days, {}, 20, today);
   const afterPartition = partitionUnscheduledUrgentPantryItems(remainingUrgent, {
@@ -1519,3 +1546,262 @@ test('generateGuidedMealPlan strictly picks pantry-only meals on closed holiday 
     );
   }
 });
+
+test('Expiry conflict checks never suggest or swap shopping-requiring meals onto a closed Sunday', () => {
+  const today = '2026-12-27'; // Sunday
+  const yogurt: InventoryItem = {
+    id: 'inv-yoghurt',
+    name: 'Naturjoghurt 3,5 %',
+    amount: '1 Becher',
+    quantity: 1,
+    category: 'Kühlung (Milch/Fleisch/Tofu)',
+    status: 'Bald (diese Woche)',
+    shelfLifeDays: 2,
+    expiresAt: '2026-12-28',
+    iconKey: 'dairy',
+    photoVerified: false,
+    addedAt: '2026-12-25',
+  };
+
+  const sundayPantrySlot: PlannedMealSlot = {
+    id: 's-sun',
+    slotId: 'dinner',
+    slotType: 'dinner',
+    label: 'Abendessen',
+    time: '18:30',
+    iconKey: 'utensils',
+    title: 'Vorrats-Omelette',
+    prepTime: '12 Min.',
+    prepMinutes: 12,
+    servings: 1,
+    estimatedCostEur: 0,
+    storeHint: 'Vorrat',
+    whyGoodForSlot: '',
+    usedFromPantry: ['Eier'],
+    buyItems: [],
+  };
+
+  const tuesdayShoppingSlot: PlannedMealSlot = {
+    id: 's-tue',
+    slotId: 'dinner',
+    slotType: 'dinner',
+    label: 'Abendessen',
+    time: '18:30',
+    iconKey: 'utensils',
+    title: 'Joghurt-Bowl mit frischen Beeren',
+    prepTime: '10 Min.',
+    prepMinutes: 10,
+    servings: 1,
+    estimatedCostEur: 2.49,
+    storeHint: 'Aldi Süd',
+    whyGoodForSlot: '',
+    usedFromPantry: ['Naturjoghurt 3,5 %'],
+    buyItems: ['Frische Beeren'],
+  };
+
+  const days: MealPlanDay[] = [
+    {
+      day: 'Sonntag, 27.12.',
+      dateIso: '2026-12-27',
+      mealTitle: sundayPantrySlot.title,
+      prepTime: sundayPantrySlot.prepTime,
+      usedFromPantry: sundayPantrySlot.usedFromPantry,
+      buyItems: [],
+      estimatedCostEur: 0,
+      storeHint: 'Vorrat',
+      servings: 1,
+      slots: [sundayPantrySlot],
+    },
+    {
+      day: 'Dienstag, 29.12.',
+      dateIso: '2026-12-29',
+      mealTitle: tuesdayShoppingSlot.title,
+      prepTime: tuesdayShoppingSlot.prepTime,
+      usedFromPantry: tuesdayShoppingSlot.usedFromPantry,
+      buyItems: tuesdayShoppingSlot.buyItems,
+      estimatedCostEur: tuesdayShoppingSlot.estimatedCostEur,
+      storeHint: tuesdayShoppingSlot.storeHint,
+      servings: 1,
+      slots: [tuesdayShoppingSlot],
+    },
+  ];
+
+  assert.equal(slotRequiresShopping(sundayPantrySlot), false);
+  assert.equal(slotRequiresShopping(tuesdayShoppingSlot), true);
+
+  const closedShopDates = computeClosedShopDatesForPlan(days, today, { federalState: 'BY' });
+  assert.equal(closedShopDates.has('2026-12-27'), true);
+  assert.equal(closedShopDates.has('2026-12-29'), false);
+
+  const conflicts = findExpiryScheduleConflicts([yogurt], days, today, {
+    closedShopDates,
+    federalState: 'BY',
+  });
+  assert.equal(conflicts.length, 1);
+  assert.equal(
+    conflicts[0]!.suggestedEarlierSlotId,
+    undefined,
+    'Must not suggest swapping a shopping-requiring Tuesday slot onto closed Sunday'
+  );
+
+  const resolved = autoResolveExpiryConflictsOnPlan(days, [yogurt], today, {
+    closedShopDates,
+    federalState: 'BY',
+  });
+  assert.equal(
+    resolved[0]!.slots![0]!.title,
+    'Vorrats-Omelette',
+    'Closed Sunday must keep its pantry-only meal after FEFO auto-resolve'
+  );
+  assert.equal(
+    slotRequiresShopping(resolved[0]!.slots![0]!),
+    false,
+    'Closed Sunday must never receive a shopping-requiring meal'
+  );
+
+  // Confirm a 0-buy pantry meal IS allowed to move earlier onto closed Sunday
+  const tuesdayPantrySlot: PlannedMealSlot = {
+    ...tuesdayShoppingSlot,
+    buyItems: [],
+    estimatedCostEur: 0,
+    storeHint: 'Vorrat',
+    title: 'Joghurt-Haferflocken aus Vorrat',
+  };
+  const pantryDays: MealPlanDay[] = [
+    days[0]!,
+    {
+      ...days[1]!,
+      mealTitle: tuesdayPantrySlot.title,
+      buyItems: [],
+      estimatedCostEur: 0,
+      storeHint: 'Vorrat',
+      slots: [tuesdayPantrySlot],
+    },
+  ];
+  const resolvedPantry = autoResolveExpiryConflictsOnPlan(pantryDays, [yogurt], today, {
+    closedShopDates,
+    federalState: 'BY',
+  });
+  assert.equal(
+    resolvedPantry[0]!.slots![0]!.title,
+    'Joghurt-Haferflocken aus Vorrat',
+    'Pantry-only meal should still be allowed to swap onto closed Sunday'
+  );
+});
+
+test('Basic-Plan on closed Sunday prioritizes 0-buy pantry meals across lunch/dinner and explains gaps honestly', () => {
+  const s = createInitialState();
+  const today = '2026-12-27'; // Sunday (shops closed)
+  const plan = generateGuidedMealPlan({
+    scenario: 'simple_basic',
+    planDaysCount: 7,
+    startDateIso: today,
+    todayIso: today,
+    planBudgetEur: 25,
+    inventory: s.inventory,
+    offers: s.offers,
+    preferences: { ...s.preferences, strictBudgetEnforcement: true },
+    calendarDays: s.calendarDays,
+    shoppingSchedule: s.preferences.shoppingSchedule,
+    excludedRules: [],
+    cookedComponents: [],
+    slotConfigs: [
+      { id: 'bf', slotType: 'breakfast', label: 'Frühstück', time: '08:00', iconKey: 'coffee', enabled: true, workdayRule: 'normal', freeDayRule: 'normal', maxWorkdayMinutes: 20, maxFreeDayMinutes: 30 },
+      { id: 'lu', slotType: 'lunch', label: 'Mittagessen', time: '12:30', iconKey: 'utensils', enabled: true, workdayRule: 'normal', freeDayRule: 'normal', maxWorkdayMinutes: 30, maxFreeDayMinutes: 45 },
+      { id: 'di', slotType: 'dinner', label: 'Abendessen', time: '18:30', iconKey: 'utensils', enabled: true, workdayRule: 'normal', freeDayRule: 'normal', maxWorkdayMinutes: 35, maxFreeDayMinutes: 60 },
+    ],
+  });
+  const sunday = plan.days[0];
+  assert.ok(sunday && sunday.dateIso === today);
+  for (const sl of sunday.slots ?? []) {
+    if (sl.slotType === 'lunch' || sl.slotType === 'dinner') {
+      assert.equal(
+        slotRequiresShopping(sl),
+        false,
+        `Closed Sunday ${sl.slotType} "${sl.title}" must use a 0-buy pantry meal (buyItems: ${sl.buyItems.join(', ')})`
+      );
+    } else if (slotRequiresShopping(sl)) {
+      assert.ok(
+        sl.whyGoodForSlot.includes('Vorrat reicht heute nicht ganz ohne Einkauf'),
+        'Unfillable closed-day breakfast must calmly explain the pantry gap'
+      );
+    }
+  }
+});
+
+test('integrateUrgentPantryItemsIntoPlan never places a shopping-requiring dish onto closed Sunday', () => {
+  const s = createInitialState();
+  const today = '2026-12-27'; // Sunday (shops closed)
+  const urgentItem: InventoryItem = {
+    id: 'urgent-tofu',
+    name: 'Räuchertofu',
+    quantity: 1,
+    amount: '200 g',
+    category: 'Kühlung (Milch/Fleisch/Tofu)',
+    storageLocation: 'Kühlschrank',
+    shelfLifeDays: 1,
+    expiresAt: '2026-12-27',
+    status: 'Kritisch (1-2 Tage)',
+    iconKey: 'dairy',
+    photoVerified: false,
+    addedAt: '2026-12-20',
+  };
+  const sundaySlot: PlannedMealSlot = {
+    id: 'pslot-2026-12-27-dinner',
+    slotId: 'dinner',
+    slotType: 'dinner',
+    label: 'Abendessen',
+    time: '18:30',
+    iconKey: 'utensils',
+    title: 'Schnelle Erdnussbutter-Chili-Nudeln',
+    prepTime: '14 Min.',
+    prepMinutes: 14,
+    servings: 1,
+    estimatedCostEur: 0,
+    storeHint: 'Vorrat',
+    whyGoodForSlot: 'Kochbereit aus Vorrat (Sonntag)',
+    usedFromPantry: ['Spaghetti', 'Alnatura Erdnussbutter', 'Kikkoman Sojasauce'],
+    buyItems: [],
+  };
+  const plan = {
+    weekKey: '2026-W52',
+    weekLabel: 'Testwoche',
+    weekSummary: 'Test',
+    detourRecommendation: '',
+    estimatedTotalEur: 0,
+    planBudgetEur: 30,
+    days: [
+      {
+        day: 'So',
+        dateIso: today,
+        mealTitle: sundaySlot.title,
+        prepTime: sundaySlot.prepTime,
+        servings: 1,
+        estimatedCostEur: 0,
+        storeHint: 'Vorrat',
+        usedFromPantry: [...sundaySlot.usedFromPantry],
+        buyItems: [],
+        slots: [sundaySlot],
+      },
+    ],
+  };
+
+  const result = integrateUrgentPantryItemsIntoPlan({
+    mealPlan: plan,
+    targetItemIds: [urgentItem.id],
+    inventory: [...s.inventory.filter((i) => i.name !== 'Räuchertofu'), urgentItem],
+    offers: s.offers,
+    preferences: s.preferences,
+    excludedRules: [],
+    todayIso: today,
+  });
+
+  const afterSundaySlot = result.mealPlan.days[0]!.slots![0]!;
+  assert.equal(
+    slotRequiresShopping(afterSundaySlot),
+    false,
+    `Urgent integration must never introduce shopping items on closed Sunday (got "${afterSundaySlot.title}" needing: ${afterSundaySlot.buyItems.join(', ')})`
+  );
+});
+
+

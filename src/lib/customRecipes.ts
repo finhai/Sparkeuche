@@ -1,5 +1,5 @@
 import { extractSafeHttpUrl } from './tasteLearning';
-import type { InventoryItem, RecipeCard, RecipeIngredient, SpiceLevel } from './types';
+import type { InventoryItem, MealSlotType, RecipeCard, RecipeIngredient, SpiceLevel } from './types';
 
 export interface CustomRecipeDraft {
   id?: string;
@@ -18,6 +18,14 @@ export interface CustomRecipeDraft {
   sourceUrl: string;
   imageUrl: string;
   isDirectSource: boolean;
+  dietTags: string[];
+  allergensText: string;
+  requiredEquipment: string[];
+  mealTypes: MealSlotType[];
+  dishesCount: 'one_pot' | 'normal' | 'multi';
+  isGuestFriendly: boolean;
+  requiresMultiDayPrep: boolean;
+  prepLeadDays: number;
 }
 
 const UNIT_PATTERN =
@@ -108,6 +116,17 @@ export function buildCustomRecipeDraft(recipe?: Partial<RecipeCard> | null): Cus
     sourceUrl: recipe?.sourceUrl ?? '',
     imageUrl: recipe?.imageUrl ?? '',
     isDirectSource: Boolean(recipe?.isDirectSource),
+    dietTags: Array.isArray(recipe?.dietTags) ? [...recipe.dietTags] : [],
+    allergensText: (recipe?.allergens ?? []).join(', '),
+    requiredEquipment: Array.isArray(recipe?.requiredEquipment) ? [...recipe.requiredEquipment] : [],
+    mealTypes: Array.isArray(recipe?.mealTypes) ? [...recipe.mealTypes] : [],
+    dishesCount:
+      recipe?.dishesCount === 'one_pot' || recipe?.dishesCount === 'multi'
+        ? recipe.dishesCount
+        : 'normal',
+    isGuestFriendly: Boolean(recipe?.isGuestFriendly),
+    requiresMultiDayPrep: Boolean(recipe?.requiresMultiDayPrep),
+    prepLeadDays: Math.max(1, Math.min(7, Number(recipe?.prepLeadDays) || 1)),
   };
 }
 
@@ -123,6 +142,9 @@ export function validateCustomRecipeDraft(draft: CustomRecipeDraft): string | nu
   if (draft.sourceUrl.trim() && !extractSafeHttpUrl(draft.sourceUrl.trim())) {
     return 'Bitte eine gültige HTTP- oder HTTPS-Quelle eingeben.';
   }
+  if (draft.imageUrl.trim() && !extractSafeHttpUrl(draft.imageUrl.trim())) {
+    return 'Bitte eine gültige HTTP- oder HTTPS-Bild-URL eingeben.';
+  }
   return null;
 }
 
@@ -134,18 +156,28 @@ export function draftToRecipeCard(draft: CustomRecipeDraft, fallbackId?: string)
   const ingredients = parseIngredientTextLines(draft.ingredientsText);
   const steps = parseStepsTextLines(draft.stepsText);
   const tags = parseTagsText(draft.tagsText);
+  const allergens = parseTagsText(draft.allergensText);
+  const leadDays = draft.requiresMultiDayPrep
+    ? Math.max(1, Math.min(7, Math.round(Number(draft.prepLeadDays) || 1)))
+    : undefined;
   return {
     id: draft.id || fallbackId || `custom-local-${Date.now()}`,
     title: draft.title.trim().slice(0, 120),
     prepTime: `${prepMinutes} Min.`,
     prepMinutes,
     servings,
-    dietTags: [],
+    dietTags: draft.dietTags.slice(0, 12),
     cuisine: draft.cuisine.trim().slice(0, 48) || 'Eigene Küche',
     difficulty: draft.difficulty,
     spiceLevel: draft.spiceLevel,
     tags,
-    requiredEquipment: [],
+    mealTypes: draft.mealTypes.length > 0 ? draft.mealTypes : undefined,
+    requiredEquipment: draft.requiredEquipment.slice(0, 12),
+    allergens: allergens.length > 0 ? allergens : undefined,
+    dishesCount: draft.dishesCount,
+    isGuestFriendly: draft.isGuestFriendly || undefined,
+    requiresMultiDayPrep: draft.requiresMultiDayPrep || undefined,
+    prepLeadDays: leadDays,
     estimatedExtraCostEur: 0,
     summary: draft.summary.trim().slice(0, 500),
     ingredients,

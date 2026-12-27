@@ -83,6 +83,7 @@ import {
 import { InventoryStockEditor } from '../components/InventoryStockEditor';
 import { MealSlotIconBadge } from '../components/MealSlotIcon';
 import { QuickActionSheet, type QuickActionContext } from '../components/QuickActionSheet';
+import { RecipeDetailModal } from '../components/RecipeDetailModal';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { ProductGlyph } from '../components/ProductGlyph';
 import { QuickOpenDeductBar } from '../components/QuickOpenDeductBar';
@@ -242,6 +243,8 @@ import {
 } from '../lib/seedData';
 import {
   canonicalBuyKey,
+  autoResolveExpiryConflictsOnPlan,
+  computeClosedShopDatesForPlan,
   countPlannedItemsPendingForShopping,
   dedupeExpiryScheduleConflicts,
   evaluatePlanStapleAdvisories,
@@ -272,6 +275,7 @@ import {
   validateItemUnit,
 } from '../lib/unitStandards';
 import { extractSafeHttpUrl, isDirectRecipeUrl } from '../lib/tasteLearning';
+import { KitchenTimer, StepDurationChips } from '../components/KitchenTimer';
 import type {
   AppState,
   ApplianceIdentifyResult,
@@ -479,6 +483,9 @@ interface MobileViewProps {
       leftoverStorage?: 'fridge' | 'freezer';
     }
   ) => void;
+  lastCookUndoLabel?: string | null;
+  onUndoLastCook?: () => void;
+  onDismissCookUndo?: () => void;
   onSwitchToDesktop: (targetTab?: TabKey) => void;
   onUpdateExpiryNotifications?: (patch: Partial<ExpiryNotificationPreferences>) => void;
   onLookupBarcode?: (ean: string) => Promise<BarcodeLookupResult>;
@@ -589,8 +596,13 @@ interface MobileViewProps {
     targetDayIndex: number,
     targetSlotId?: string
   ) => void;
-  onAutoResolveExpiryConflicts?: () => void;
+  onAutoResolveExpiryConflicts?: () => {
+    movedItems: number;
+    remainingItems: number;
+    message: string;
+  } | void;
   onFreezeExpiringItem?: (itemId: string) => void;
+  onSaveCustomRecipe?: (recipe: RecipeCard) => void;
   onUpdateFavoriteDishes?: (nextFavorites: FavoriteDishEntry[]) => void;
   onGeneratePlanFromFavorites?: (daysCount: number) => void;
   onReconcilePlannedShoppingList?: () => void;
@@ -653,13 +665,6 @@ function loadMobileSession(): Partial<MobileSessionSnapshot> {
   } catch {
     return {};
   }
-}
-
-function formatTimerClock(totalSeconds: number): string {
-  const s = Math.max(0, Math.floor(totalSeconds));
-  const mins = Math.floor(s / 60);
-  const secs = s % 60;
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
 const PREVIEW_CYCLE: DetectedScanType[] = ['receipt', 'product', 'flyer'];
@@ -792,130 +797,6 @@ const SwipeRow: React.FC<{
   );
 };
 
-interface MobileKitchenTimerProps {
-  durationSec: number;
-  endAtMs: number | null;
-  onSyncState: (durationSec: number, endAtMs: number | null) => void;
-}
-
-const MobileKitchenTimer: React.FC<MobileKitchenTimerProps> = React.memo(
-  ({ durationSec, endAtMs, onSyncState }) => {
-    const [nowMs, setNowMs] = useState(() => Date.now());
-    const [doneAlert, setDoneAlert] = useState(false);
-
-    useEffect(() => {
-      if (endAtMs === null) return;
-      setNowMs(Date.now());
-      const id = window.setInterval(() => {
-        const now = Date.now();
-        setNowMs(now);
-        if (now >= endAtMs) {
-          setDoneAlert(true);
-          onSyncState(0, null);
-          if (isNotificationSupported() && getNotificationPermission() === 'granted') {
-            sendBrowserNotification('SparKüche Timer abgelaufen', 'Dein Küchen-Timer ist fertig.', `timer-${now}`);
-          }
-        }
-      }, 500);
-      return () => window.clearInterval(id);
-    }, [endAtMs, onSyncState]);
-
-    const remainingSec =
-      endAtMs !== null ? Math.max(0, Math.ceil((endAtMs - nowMs) / 1000)) : durationSec;
-
-    return (
-      <div
-        className={`rounded-xl border px-3.5 py-2.5 space-y-2 text-xs ${
-          doneAlert
-            ? 'bg-[#6EC494]/18 border-[#6EC494]/50'
-            : 'bg-[#1D1620] border-[#F5EFF3]/10'
-        }`}
-      >
-        <div className="flex items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5 font-medium text-[#CFC1CB]">
-            <Clock className={`w-3.5 h-3.5 ${doneAlert ? 'text-[#6EC494]' : 'text-[#DE6B9C]'}`} />
-            {doneAlert ? 'Timer abgelaufen!' : 'Küchen-Timer'}
-          </span>
-          <div className="flex items-center gap-1.5 tabular-nums">
-            <button
-              type="button"
-              onClick={() => {
-                setDoneAlert(false);
-                const next = Math.max(60, remainingSec - 60);
-                onSyncState(next, endAtMs !== null ? Date.now() + next * 1000 : null);
-              }}
-              aria-label="1 Minute weniger"
-              className="min-w-[32px] min-h-[32px] rounded-md bg-[#241B28] border border-[#F5EFF3]/10 text-[#CFC1CB] inline-flex items-center justify-center"
-            >
-              <Minus className="w-3 h-3" />
-            </button>
-            <span className="font-semibold text-base text-[#F5EFF3] min-w-[54px] text-center">
-              {formatTimerClock(remainingSec)}
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                setDoneAlert(false);
-                const next = Math.min(7200, remainingSec + 60);
-                onSyncState(next, endAtMs !== null ? Date.now() + next * 1000 : null);
-              }}
-              aria-label="1 Minute mehr"
-              className="min-w-[32px] min-h-[32px] rounded-md bg-[#241B28] border border-[#F5EFF3]/10 text-[#CFC1CB] inline-flex items-center justify-center"
-            >
-              <Plus className="w-3 h-3" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setDoneAlert(false);
-                if (endAtMs !== null) {
-                  onSyncState(remainingSec, null);
-                } else {
-                  const startSec = remainingSec > 0 ? remainingSec : 600;
-                  setNowMs(Date.now());
-                  onSyncState(startSec, Date.now() + startSec * 1000);
-                }
-              }}
-              aria-label={endAtMs !== null ? 'Timer pausieren' : 'Timer starten'}
-              className="min-w-[34px] min-h-[32px] rounded-md bg-[#6D214F] text-[#F5EFF3] inline-flex items-center justify-center"
-            >
-              {endAtMs !== null ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setDoneAlert(false);
-                onSyncState(600, null);
-              }}
-              aria-label="Timer zurücksetzen"
-              className="min-w-[32px] min-h-[32px] rounded-md bg-[#241B28] border border-[#F5EFF3]/10 text-[#A896A3] inline-flex items-center justify-center"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-        <div className="flex items-center gap-1.5">
-          {[5, 10, 15, 25].map((mins) => (
-            <button
-              key={mins}
-              type="button"
-              onClick={() => {
-                const sec = mins * 60;
-                setDoneAlert(false);
-                setNowMs(Date.now());
-                onSyncState(sec, Date.now() + sec * 1000);
-              }}
-              className="flex-1 py-1 rounded-md bg-[#241B28] border border-[#F5EFF3]/10 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] tabular-nums"
-            >
-              {mins} Min
-            </button>
-          ))}
-        </div>
-      </div>
-    );
-  }
-);
-
 export const MobileView: React.FC<MobileViewProps> = memo(({
   initialTab = 'shopping',
   explicitInitialTab = false,
@@ -976,6 +857,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   onClearCheckedShopping,
   onToggleStep,
   onMarkCooked,
+  lastCookUndoLabel = null,
+  onUndoLastCook,
+  onDismissCookUndo,
   onSwitchToDesktop,
   onUpdateExpiryNotifications,
   onLookupBarcode,
@@ -1031,6 +915,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   onSwapMealSlots,
   onAutoResolveExpiryConflicts,
   onFreezeExpiringItem,
+  onSaveCustomRecipe,
   onUpdateFavoriteDishes,
   onGeneratePlanFromFavorites,
   onReconcilePlannedShoppingList,
@@ -1411,6 +1296,11 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   const [expNote, setExpNote] = useState('');
 
   const [cookFeedback, setCookFeedback] = useState('');
+  useEffect(() => {
+    if (!cookFeedback) return;
+    const t = window.setTimeout(() => setCookFeedback(''), 4000);
+    return () => window.clearTimeout(t);
+  }, [cookFeedback]);
   const [cookServingsById, setCookServingsById] = useState<Record<string, number>>(
     () => initialSession.cookServingsById ?? {}
   );
@@ -1426,6 +1316,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     const end = initialSession.timerEndAtMs;
     return typeof end === 'number' && end > Date.now() ? end : null;
   });
+  const [timerActiveLabel, setTimerActiveLabel] = useState<string | undefined>(undefined);
 
   const [leftoverPortions, setLeftoverPortions] = useState(0);
   const [leftoverStorage, setLeftoverStorage] = useState<'fridge' | 'freezer'>('fridge');
@@ -1481,9 +1372,10 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     };
   }, []);
 
-  const handleSyncTimerState = useCallback((durationSec: number, endAtMs: number | null) => {
+  const handleSyncTimerState = useCallback((durationSec: number, endAtMs: number | null, label?: string) => {
     setTimerDurationSec(durationSec);
     setTimerEndAtMs(endAtMs);
+    setTimerActiveLabel(label);
   }, []);
 
   useEffect(() => {
@@ -1670,8 +1562,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
 
   const rescueRanking = useMemo(() => {
     if (tab !== 'cook') return [];
+    const singleSessionCatalog = RECIPE_CATALOG.filter((r) => !r.requiresMultiDayPrep);
     return rankRescueRecipes(
-      RECIPE_CATALOG,
+      singleSessionCatalog,
       inventory,
       preferences?.diet ?? 'Alles (ausgewogen & günstig)',
       excludedRules,
@@ -1781,16 +1674,85 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
 
   const [mobileShowExpiryDetails, setMobileShowExpiryDetails] = useState(false);
   const [mobileShowUrgentSelect, setMobileShowUrgentSelect] = useState(false);
-  const [mobileDismissedExpiryAlert, setMobileDismissedExpiryAlert] = useState(false);
+  const [mobileDismissedExpiryKeys, setMobileDismissedExpiryKeys] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('sparkueche_dismissed_expiry_conflicts_v1');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+  const [mobileDetailModalTarget, setMobileDetailModalTarget] = useState<{
+    slot: import('../lib/types').PlannedMealSlot;
+    recipe: RecipeCard | null;
+    servings: number;
+  } | null>(null);
+  const dismissMobileExpiryKeys = (keys: string[]) => {
+    if (keys.length === 0) return;
+    setMobileDismissedExpiryKeys((prev) => {
+      const next = Array.from(new Set([...prev, ...keys])).slice(-120);
+      try {
+        window.localStorage.setItem('sparkueche_dismissed_expiry_conflicts_v1', JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
   const [mobilePlanReportExpanded, setMobilePlanReportExpanded] = useState(false);
   const mobilePlanImpactReport = useMemo(() => {
     if (!mealPlan) return null;
     return buildPlanImpactReport(mealPlan, inventory, todayIso);
   }, [mealPlan, inventory, todayIso]);
-  const mobileExpiryConflicts = useMemo(() => {
+  const mobileClosedShopDates = useMemo(() => {
+    if (!mealPlan) return new Set<string>();
+    return computeClosedShopDatesForPlan(
+      mealPlan.days,
+      todayIso,
+      preferences,
+      calendarDays,
+      mealPlan.shoppingSchedule
+    );
+  }, [mealPlan, todayIso, preferences, calendarDays]);
+  const mobileConflictOpts = useMemo(
+    () => ({ closedShopDates: mobileClosedShopDates, federalState: preferences?.federalState }),
+    [mobileClosedShopDates, preferences?.federalState]
+  );
+  const mobileAllExpiryConflicts = useMemo(() => {
     if (tab !== 'shopping' || shoppingSubTab !== 'planner' || !mealPlan) return [];
-    return dedupeExpiryScheduleConflicts(findExpiryScheduleConflicts(inventory, mealPlan.days, todayIso));
-  }, [tab, shoppingSubTab, inventory, mealPlan, todayIso]);
+    return dedupeExpiryScheduleConflicts(
+      findExpiryScheduleConflicts(inventory, mealPlan.days, todayIso, mobileConflictOpts)
+    );
+  }, [tab, shoppingSubTab, inventory, mealPlan, todayIso, mobileConflictOpts]);
+  const mobileDismissedKeySet = useMemo(
+    () => new Set(mobileDismissedExpiryKeys),
+    [mobileDismissedExpiryKeys]
+  );
+  const mobileExpiryConflicts = useMemo(
+    () => mobileAllExpiryConflicts.filter((c) => !mobileDismissedKeySet.has(`${c.itemId}::${c.expiresAt}`)),
+    [mobileAllExpiryConflicts, mobileDismissedKeySet]
+  );
+  const mobileCanAutoResolveExpiry = useMemo(() => {
+    if (!mealPlan || mobileExpiryConflicts.length === 0) return false;
+    const beforeSet = new Set(
+      findExpiryScheduleConflicts(inventory, mealPlan.days, todayIso, mobileConflictOpts).map(
+        (c) => c.itemId
+      )
+    );
+    const resolvedDays = autoResolveExpiryConflictsOnPlan(
+      mealPlan.days,
+      inventory,
+      todayIso,
+      mobileConflictOpts
+    );
+    const afterSet = new Set(
+      findExpiryScheduleConflicts(inventory, resolvedDays, todayIso, mobileConflictOpts).map(
+        (c) => c.itemId
+      )
+    );
+    return afterSet.size < beforeSet.size;
+  }, [mealPlan, mobileExpiryConflicts.length, inventory, todayIso, mobileConflictOpts]);
 
   const mobileDeduplicatedInfoOnlyNames = useMemo(() => {
     const seen = new Set<string>();
@@ -5638,17 +5600,16 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       </div>
                     )}
 
-                    {((!mobileDismissedExpiryAlert && mobileExpiryConflicts.length > 0) || mobileUrgentSchedulable.length > 0) && (() => {
+                    {(mobileExpiryConflicts.length > 0 || mobileUrgentSchedulable.length > 0) && (() => {
                       const selectedUrgentIds = mobileUrgentSchedulable
                         .filter((item) => !mobileDeselectedUrgentIds[item.id])
                         .map((item) => item.id);
                       const allUrgentSelected =
                         mobileUrgentSchedulable.length > 0 &&
                         selectedUrgentIds.length === mobileUrgentSchedulable.length;
-                      const visibleExpiry = !mobileDismissedExpiryAlert && mobileExpiryConflicts.length > 0;
-                      const fixableCount = mobileExpiryConflicts.filter(
-                        (c) => Boolean(c.suggestedEarlierSlotId) && (!c.suggestedEarlierDateIso || c.suggestedEarlierDateIso >= todayIso)
-                      ).length;
+                      const visibleExpiry = mobileExpiryConflicts.length > 0;
+                      const singleMobileExpiry =
+                        mobileExpiryConflicts.length === 1 ? mobileExpiryConflicts[0]! : null;
                       const formatShortIso = (iso?: string) => {
                         if (!iso || iso.length < 10) return iso ?? '';
                         return `${iso.slice(8, 10)}.${iso.slice(5, 7)}.`;
@@ -5660,34 +5621,60 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               <div className="flex items-start justify-between gap-2">
                                 <div className="flex items-start gap-2 min-w-0">
                                   <AlertTriangle className={`w-3.5 h-3.5 ${SEMANTIC_CATEGORIES.warning.textClass} shrink-0 mt-0.5`} />
-                                  <p className="text-[#F5EFF3] font-medium leading-snug">
-                                    {mobileExpiryConflicts.length}{' '}
-                                    {mobileExpiryConflicts.length === 1 ? 'Artikel läuft' : 'Artikel laufen'} vor Kochtag ab
-                                  </p>
+                                  <div className="min-w-0">
+                                    <p className="text-[#F5EFF3] font-medium leading-snug">
+                                      {mobileExpiryConflicts.length}{' '}
+                                      {mobileExpiryConflicts.length === 1 ? 'Artikel läuft' : 'Artikel laufen'} vor Kochtag ab
+                                    </p>
+                                    {!mobileCanAutoResolveExpiry && (
+                                      <p className="text-[11px] text-[#A896A3] mt-0.5">
+                                        Kein Tausch ohne geschlossenen Einkaufstag frei — einfrieren oder ausblenden.
+                                      </p>
+                                    )}
+                                  </div>
                                 </div>
                                 <button
                                   type="button"
                                   aria-label="Ablauf-Hinweis ausblenden"
-                                  onClick={() => setMobileDismissedExpiryAlert(true)}
+                                  onClick={() =>
+                                    dismissMobileExpiryKeys(
+                                      mobileExpiryConflicts.map((c) => `${c.itemId}::${c.expiresAt}`)
+                                    )
+                                  }
                                   className="min-w-[32px] min-h-[32px] rounded-md text-[#A896A3] inline-flex items-center justify-center shrink-0"
                                 >
                                   <X className="w-3.5 h-3.5" />
                                 </button>
                               </div>
-                              <div className="flex items-center gap-2">
-                                {fixableCount > 0 && onAutoResolveExpiryConflicts && (
+                              <div className="flex flex-wrap items-center gap-2">
+                                {mobileCanAutoResolveExpiry && onAutoResolveExpiryConflicts && (
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      onAutoResolveExpiryConflicts();
-                                      setFeedback({
-                                        tone: 'ok',
-                                        text: `Vorzieh-Prüfung ausgeführt (${fixableCount} ${fixableCount === 1 ? 'Tausch möglich' : 'Tausche möglich'}). Restliche Artikel kannst du einfrieren (+90 T.).`,
-                                      });
+                                      const res = onAutoResolveExpiryConflicts();
+                                      if (res && typeof res === 'object' && 'message' in res) {
+                                        setFeedback({ tone: 'ok', text: res.message });
+                                      }
                                     }}
                                     className={`flex-1 min-h-[38px] px-3 rounded-lg ${SEMANTIC_CATEGORIES.warning.badgeClass} text-[11px] font-medium`}
                                   >
                                     Alle vorziehen
+                                  </button>
+                                )}
+                                {singleMobileExpiry && onFreezeExpiringItem && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onFreezeExpiringItem(singleMobileExpiry.itemId);
+                                      setFeedback({
+                                        tone: 'ok',
+                                        text: `„${singleMobileExpiry.itemName}“ wurde ins Gefrierfach verschoben (+90 T.).`,
+                                      });
+                                    }}
+                                    className={`flex-1 min-h-[38px] px-3 rounded-lg ${SEMANTIC_CATEGORIES.shopping.badgeClass} text-[11px] font-medium inline-flex items-center justify-center gap-1`}
+                                  >
+                                    <Snowflake className="w-3.5 h-3.5" />
+                                    Einfrieren (+90 T.)
                                   </button>
                                 )}
                                 <button
@@ -8370,17 +8357,34 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                             )}
                                             {(() => {
                                               const safeSlotUrl = extractSafeHttpUrl(slot.sourceUrl);
-                                              if (!safeSlotUrl || !isDirectRecipeUrl(safeSlotUrl)) return null;
+                                              if (safeSlotUrl && isDirectRecipeUrl(safeSlotUrl)) {
+                                                return (
+                                                  <a
+                                                    href={safeSlotUrl}
+                                                    target="_blank"
+                                                    rel="noopener noreferrer"
+                                                    className="min-h-[30px] px-2 rounded-md border border-[#F5EFF3]/12 bg-[#1D1620] inline-flex items-center gap-1 text-[10px] font-medium text-[#DE6B9C] whitespace-nowrap"
+                                                  >
+                                                    <ExternalLink className="w-3 h-3" />
+                                                    Original-Rezept
+                                                  </a>
+                                                );
+                                              }
                                               return (
-                                                <a
-                                                  href={safeSlotUrl}
-                                                  target="_blank"
-                                                  rel="noopener noreferrer"
-                                                  className="inline-flex items-center gap-1 text-[10px] text-[#DE6B9C] hover:underline"
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    setMobileDetailModalTarget({
+                                                      slot,
+                                                      recipe: findCatalogRecipeByTitle(slot.title) ?? null,
+                                                      servings: targetSrv,
+                                                    })
+                                                  }
+                                                  className="min-h-[30px] px-2 rounded-md border border-[#F5EFF3]/12 bg-[#1D1620] inline-flex items-center gap-1 text-[10px] font-medium text-[#DE6B9C] whitespace-nowrap"
                                                 >
                                                   <ExternalLink className="w-3 h-3" />
-                                                  {slot.sourceTitle || 'Originalrezept'}
-                                                </a>
+                                                  Original-Rezept
+                                                </button>
                                               );
                                             })()}
                                             {onMarkSlotCooked &&
@@ -10476,6 +10480,40 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               )}
             </div>
 
+            {lastCookUndoLabel && onUndoLastCook && (
+              <div
+                role="status"
+                className="rounded-xl bg-[#2A1B29] border border-[#C94B82]/45 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-[#F5EFF3]"
+              >
+                <span className="min-w-0 truncate">
+                  „<strong className="font-semibold">{lastCookUndoLabel}</strong>“ gekocht
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUndoLastCook();
+                      setCookFeedback(`„${lastCookUndoLabel}“ wiederhergestellt.`);
+                    }}
+                    className="min-h-[38px] px-3 rounded-lg bg-[#DE6B9C] text-[#1A131D] font-semibold inline-flex items-center gap-1"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Rückgängig
+                  </button>
+                  {onDismissCookUndo && (
+                    <button
+                      type="button"
+                      onClick={onDismissCookUndo}
+                      aria-label="Hinweis schließen"
+                      className="min-w-[34px] min-h-[38px] inline-flex items-center justify-center text-[#A896A3]"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             {renderParitySection && onOpenCookingFocus && (
               <div className="grid grid-cols-3 gap-1.5" aria-label="Schnellzugriff Kochen">
                 <button
@@ -10567,18 +10605,6 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         className="min-h-[44px] px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 text-xs text-[#CFC1CB]"
                       >
                         Standard
-                      </button>
-                    )}
-                    {renderParitySection && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setTab('more');
-                          setActiveMoreSection('cooking_full');
-                        }}
-                        className="min-h-[44px] px-3 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 text-xs text-[#CFC1CB]"
-                      >
-                        Mehr Optionen
                       </button>
                     )}
                   </div>
@@ -10874,6 +10900,16 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               const baseServings = Math.max(1, activePlanned.recipe.servings || 2);
               const cookServings = cookServingsById[activePlanned.id] ?? baseServings;
               const scaleRatio = cookServings / baseServings;
+              const totalSteps = activePlanned.recipe.steps.length;
+              const doneSteps = activePlanned.recipe.steps.reduce(
+                (acc, _s, idx) => acc + (checkedSteps[`${activePlanned.id}-${idx}`] ? 1 : 0),
+                0
+              );
+              const stepProgressPct = totalSteps > 0 ? Math.round((doneSteps / totalSteps) * 100) : 0;
+              const safeMobileUrl = extractSafeHttpUrl(activePlanned.recipe.sourceUrl);
+              const hasVerifiedMobileLink = Boolean(
+                safeMobileUrl && (activePlanned.recipe.isDirectSource || isDirectRecipeUrl(safeMobileUrl))
+              );
               return (
               <>
                 {plannedRecipes.length > 1 && onSelectActiveCook && (
@@ -10906,6 +10942,17 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     <p className="mt-1 text-xs text-[#A896A3] tabular-nums">
                       {activePlanned.recipe.prepTime} · {cookServings} Portionen
                     </p>
+                    {hasVerifiedMobileLink && safeMobileUrl && (
+                      <a
+                        href={safeMobileUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-[#DE6B9C]"
+                      >
+                        Originalrezept
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -10922,11 +10969,13 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   </button>
                 </div>
 
-                {/* Compact Kitchen Timer */}
-                <MobileKitchenTimer
+                {/* Shared Persistent Kitchen Timer */}
+                <KitchenTimer
                   durationSec={timerDurationSec}
                   endAtMs={timerEndAtMs}
+                  activeLabel={timerActiveLabel}
                   onSyncState={handleSyncTimerState}
+                  compact
                 />
 
                 <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -11078,34 +11127,67 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   </ul>
                 </div>
 
-                <ol className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07] overflow-hidden">
-                  {activePlanned.recipe.steps.map((step, idx) => {
-                    const key = `${activePlanned.id}-${idx}`;
-                    const done = Boolean(checkedSteps[key]);
-                    return (
-                      <li key={key}>
-                        <button
-                          type="button"
-                          onClick={() => onToggleStep(key)}
-                          className="w-full min-h-[54px] px-4 py-3 flex items-start gap-3 text-left"
-                        >
-                          <span
-                            className={`mt-0.5 w-5 h-5 rounded-md border inline-flex items-center justify-center shrink-0 text-[11px] font-semibold tabular-nums ${
-                              done
-                                ? 'bg-[#6EC494]/20 border-[#6EC494]/60 text-[#6EC494]'
-                                : 'border-[#F5EFF3]/25 text-[#CFC1CB]'
-                            }`}
+                <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 overflow-hidden">
+                  <div className="px-4 py-3 border-b border-[#F5EFF3]/[0.07] space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-[#CFC1CB]">
+                        Zubereitung ({doneSteps} / {totalSteps} Schritte)
+                      </span>
+                      <span className="tabular-nums text-[#A896A3]">{stepProgressPct} %</span>
+                    </div>
+                    <div
+                      className="h-1.5 w-full rounded-full bg-[#241B28] overflow-hidden"
+                      role="progressbar"
+                      aria-valuenow={stepProgressPct}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-label="Kochfortschritt"
+                    >
+                      <div
+                        className="h-full bg-[#6EC494] transition-all duration-300"
+                        style={{ width: `${stepProgressPct}%` }}
+                      />
+                    </div>
+                  </div>
+                  <ol className="divide-y divide-[#F5EFF3]/[0.07]">
+                    {activePlanned.recipe.steps.map((step, idx) => {
+                      const key = `${activePlanned.id}-${idx}`;
+                      const done = Boolean(checkedSteps[key]);
+                      return (
+                        <li key={key} className={done ? 'bg-[#172821]/35' : ''}>
+                          <button
+                            type="button"
+                            onClick={() => onToggleStep(key)}
+                            aria-pressed={done}
+                            className="w-full min-h-[54px] px-4 py-3 flex items-start gap-3 text-left"
                           >
-                            {done ? <Check className="w-3.5 h-3.5" /> : idx + 1}
-                          </span>
-                          <span className={`text-sm leading-relaxed ${done ? 'line-through text-[#A896A3]' : 'text-[#F5EFF3]'}`}>
-                            {convertRecipeStepUnits(step, activeUnitSystem)}
-                          </span>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ol>
+                            <span
+                              className={`mt-0.5 w-6 h-6 rounded-md border inline-flex items-center justify-center shrink-0 text-xs font-semibold tabular-nums ${
+                                done
+                                  ? 'bg-[#6EC494]/25 border-[#6EC494]/70 text-[#6EC494]'
+                                  : 'border-[#F5EFF3]/25 text-[#CFC1CB]'
+                              }`}
+                            >
+                              {done ? <Check className="w-3.5 h-3.5" /> : idx + 1}
+                            </span>
+                            <span className={`text-sm leading-relaxed ${done ? 'line-through text-[#A896A3]' : 'text-[#F5EFF3]'}`}>
+                              {convertRecipeStepUnits(step, activeUnitSystem)}
+                            </span>
+                          </button>
+                          <StepDurationChips
+                            stepText={step}
+                            stepNumber={idx + 1}
+                            compact
+                            className="px-4 pb-3 pl-[52px]"
+                            onStartTimer={(sec, label) => {
+                              handleSyncTimerState(sec, Date.now() + sec * 1000, label);
+                            }}
+                          />
+                        </li>
+                      );
+                    })}
+                  </ol>
+                </div>
 
                 <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3.5 space-y-2 text-xs">
                   <p className="font-semibold text-[#CFC1CB] inline-flex items-center gap-1.5">
@@ -13106,6 +13188,16 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
             }}
           />
         </Suspense>
+      )}
+      {mobileDetailModalTarget && (
+        <RecipeDetailModal
+          open
+          onClose={() => setMobileDetailModalTarget(null)}
+          slot={mobileDetailModalTarget.slot}
+          recipe={mobileDetailModalTarget.recipe}
+          initialServings={mobileDetailModalTarget.servings}
+          onSaveToCustomRecipes={onSaveCustomRecipe}
+        />
       )}
     </div>
   );

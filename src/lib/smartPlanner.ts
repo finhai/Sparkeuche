@@ -952,6 +952,82 @@ function slotUsesInventoryItem(slot: PlannedMealSlot, item: InventoryItem): bool
   return false;
 }
 
+export interface ExpiryConflictOptions {
+  closedShopDates?: Set<string>;
+  federalState?: string | null;
+}
+
+export function slotRequiresShopping(slot: PlannedMealSlot): boolean {
+  if (Array.isArray(slot.buyItems) && slot.buyItems.length > 0) return true;
+  if (
+    Array.isArray(slot.ingredientDetails) &&
+    slot.ingredientDetails.some((d) => d.necessary && (d.status === 'fehlt' || d.alreadyInWeekShopping))
+  ) {
+    return true;
+  }
+  return (Number(slot.estimatedCostEur) || 0) > 0.01;
+}
+
+export function computeClosedShopDatesForPlan(
+  days: MealPlanDay[],
+  todayIso: string,
+  preferences?: Pick<UserPreferences, 'federalState' | 'shoppingSchedule'>,
+  calendarDays?: CalendarDayEntry[],
+  shoppingSchedule?: ShoppingScheduleConfig
+): Set<string> {
+  const closedShopDates = new Set<string>();
+  if (days.length === 0) return closedShopDates;
+  const safeToday = todayIso ? normalizeIsoDate(todayIso) : '';
+  const startDateIso = days[0]?.dateIso ? normalizeIsoDate(days[0].dateIso) : safeToday;
+  if (!startDateIso) return closedShopDates;
+
+  const calByDate = new Map((calendarDays ?? []).map((c) => [c.dateIso.slice(0, 10), c]));
+  const effectiveShopSchedule = shoppingSchedule ?? preferences?.shoppingSchedule;
+  const federalState = preferences?.federalState;
+  const earliestShopSearchIso =
+    safeToday && startDateIso < safeToday ? safeToday : startDateIso;
+
+  let firstOpenShopDateIso = earliestShopSearchIso;
+  for (let offset = 0; offset < Math.max(14, days.length + 7); offset += 1) {
+    const candIso = addDaysIso(earliestShopSearchIso, offset);
+    if (getShopClosedReason(candIso, federalState)) continue;
+    const calCand = calByDate.get(candIso);
+    if (calCand && (calCand.dayMode === 'away' || calCand.skipStorageConsumption)) continue;
+    if (
+      effectiveShopSchedule?.mode === 'custom_days' &&
+      (effectiveShopSchedule.customTripDates?.length ?? 0) > 0
+    ) {
+      const validCustom = effectiveShopSchedule.customTripDates!
+        .filter((d) => d >= earliestShopSearchIso && !getShopClosedReason(d, federalState))
+        .sort();
+      if (validCustom[0]) {
+        firstOpenShopDateIso = validCustom[0];
+        break;
+      }
+    }
+    firstOpenShopDateIso = candIso;
+    break;
+  }
+
+  for (const d of days) {
+    const dIso = d.dateIso ? normalizeIsoDate(d.dateIso) : '';
+    if (!dIso) continue;
+    if (dIso < firstOpenShopDateIso) {
+      closedShopDates.add(dIso);
+    }
+  }
+  return closedShopDates;
+}
+
+function isDateClosedForShopping(dateIso: string, options?: ExpiryConflictOptions): boolean {
+  if (!options) return false;
+  if (options.closedShopDates?.has(dateIso)) return true;
+  if (options.federalState !== undefined && getShopClosedReason(dateIso, options.federalState)) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Detects planned meal slots scheduled on a date AFTER a perishable/opened pantry item's
  * effective expiry date (FEFO conflict check). Suggests an earlier day index when available.
@@ -959,7 +1035,8 @@ function slotUsesInventoryItem(slot: PlannedMealSlot, item: InventoryItem): bool
 export function findExpiryScheduleConflicts(
   inventory: InventoryItem[],
   mealPlanDays: MealPlanDay[],
-  todayIso?: string
+  todayIso?: string,
+  options?: ExpiryConflictOptions
 ): ExpiryScheduleConflict[] {
   const perishableItems = inventory.filter((item) => {
     if (item.quantity <= 0) return false;
@@ -1021,11 +1098,13 @@ export function findExpiryScheduleConflicts(
         let suggestedEarlierDateIso: string | undefined;
         let suggestedEarlierSlotId: string | undefined;
         if (!hasDependentLeftover) {
+          const needsShopping = slotRequiresShopping(slot);
           for (let earlierIdx = 0; earlierIdx < dayIdx; earlierIdx += 1) {
             const earlierDay = mealPlanDays[earlierIdx];
             const earlierIso = earlierDay.dateIso.slice(0, 10);
             if (safeToday && earlierIso < safeToday) continue;
             if (earlierIso > effExpiry) break;
+            if (needsShopping && isDateClosedForShopping(earlierIso, options)) continue;
             if (!earlierDay.slots || earlierDay.slots.length === 0) continue;
             const earlierNextDay = mealPlanDays[earlierIdx + 1];
             const compatSlot = earlierDay.slots.find((s) => {
@@ -1103,7 +1182,8 @@ export function dedupeExpiryScheduleConflicts(
 export function autoResolveExpiryConflictsOnPlan(
   days: MealPlanDay[],
   inventory: InventoryItem[],
-  todayIso: string
+  todayIso: string,
+  options?: ExpiryConflictOptions
 ): MealPlanDay[] {
   let nextDays: MealPlanDay[] = days.map((d) => ({
     ...d,
@@ -1118,7 +1198,7 @@ export function autoResolveExpiryConflictsOnPlan(
     list.reduce((sum, c) => sum + c.daysAfterExpiry, 0);
 
   const tryPass = (allowAdjacentRepeat: boolean, allowCrossWeek: boolean): boolean => {
-    const conflicts = findExpiryScheduleConflicts(inventory, nextDays, todayIso);
+    const conflicts = findExpiryScheduleConflicts(inventory, nextDays, todayIso, options);
     const beforeScore = scoreConflicts(conflicts);
     const candidates = conflicts.filter(
       (c) =>
@@ -1138,6 +1218,7 @@ export function autoResolveExpiryConflictsOnPlan(
       if (srcSlotOrig.consumptionStatus === 'eaten' || srcSlotOrig.consumptionStatus === 'skipped') {
         continue;
       }
+      const srcNeedsShopping = slotRequiresShopping(srcSlotOrig);
 
       // Try all compatible earlier non-past slots <= expiresAt
       for (let dstDayIdx = 0; dstDayIdx < srcDayIdx; dstDayIdx += 1) {
@@ -1146,6 +1227,7 @@ export function autoResolveExpiryConflictsOnPlan(
         const dstIso = dstDay.dateIso.slice(0, 10);
         if (safeToday && dstIso < safeToday) continue;
         if (dstIso > fixable.expiresAt) break;
+        if (srcNeedsShopping && isDateClosedForShopping(dstIso, options)) continue;
         if (!allowCrossWeek && Math.floor(srcDayIdx / 7) !== Math.floor(dstDayIdx / 7)) continue;
         const dstNextDay = nextDays[dstDayIdx + 1];
 
@@ -1215,7 +1297,7 @@ export function autoResolveExpiryConflictsOnPlan(
           candidateDays[srcDayIdx] = recomputeDayFromSlots(candSrcDay);
           candidateDays[dstDayIdx] = recomputeDayFromSlots(candDstDay);
 
-          const nextConflicts = findExpiryScheduleConflicts(inventory, candidateDays, todayIso);
+          const nextConflicts = findExpiryScheduleConflicts(inventory, candidateDays, todayIso, options);
           const nextScore = scoreConflicts(nextConflicts);
           if (nextConflicts.length < conflicts.length || (nextConflicts.length === conflicts.length && nextScore < beforeScore)) {
             nextDays = candidateDays;
@@ -6384,14 +6466,69 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
         scored.sort((a, b) => b.score - a.score);
         // Hard-enforce pantry-only cookable recipes on closed/pre-first-shopping dates whenever any exist
         const mustCookPantryForSlot = closedShopDates.has(dateIso);
-        const pantryOnlyScored = mustCookPantryForSlot
-          ? scored.filter((s) =>
-              s.analysis.details.every(
-                (d) => !d.necessary || (d.status !== 'fehlt' && !d.alreadyInWeekShopping)
-              )
-            )
+        const isAnalysisPantryOnly = (a: ReturnType<typeof analyzeRecipeIngredients>): boolean =>
+          a.details.every(
+            (d) => !d.necessary || (d.status !== 'fehlt' && !d.alreadyInWeekShopping)
+          );
+        const countAnalysisMissing = (a: ReturnType<typeof analyzeRecipeIngredients>): number =>
+          a.details.filter(
+            (d) => d.necessary && (d.status === 'fehlt' || d.alreadyInWeekShopping)
+          ).length;
+
+        let pantryOnlyScored = mustCookPantryForSlot
+          ? scored.filter((s) => isAnalysisPantryOnly(s.analysis))
           : [];
-        const effectiveScored = pantryOnlyScored.length > 0 ? pantryOnlyScored : scored;
+        if (mustCookPantryForSlot && pantryOnlyScored.length === 0) {
+          // Relax repeat/weekly caps within the same slot pool before ever falling back to shopping items
+          const fallbackPool =
+            slot.slotType === 'breakfast'
+              ? baseCandidates
+              : Array.from(new Map([...baseCandidates, ...poolBase].map((r) => [r.id, r])).values());
+          const checkedIds = new Set(candidates.map((r) => r.id));
+          const extraPantryOnly: typeof scored = [];
+          for (const rec of fallbackPool) {
+            if (checkedIds.has(rec.id)) continue;
+            const analysis = analyzeRecipeIngredients(
+              rec,
+              input.inventory,
+              input.offers,
+              input.preferences,
+              input.todayIso,
+              {
+                remainingUses,
+                purchasedPackages,
+                consumeLedger: false,
+                lookupCache,
+                offerOverrides,
+                skippedBuyKeys: skippedBuyKeySet,
+                targetServings: slotServings,
+                cookDateIso: dateIso,
+              }
+            );
+            if (!isAnalysisPantryOnly(analysis)) continue;
+            const alreadyUsedTodayPenalty = dayUsedRecipeIds.has(rec.id) ? 500 : 0;
+            const sameSlotBonus = baseCandidates.some((b) => b.id === rec.id) ? 250 : 0;
+            extraPantryOnly.push({
+              rec,
+              analysis,
+              score: 1800 + sameSlotBonus - alreadyUsedTodayPenalty + analysis.usedFromPantry.length * 10 - rec.prepMinutes * 0.5,
+            });
+          }
+          if (extraPantryOnly.length > 0) {
+            extraPantryOnly.sort((a, b) => b.score - a.score);
+            pantryOnlyScored = extraPantryOnly;
+          }
+        }
+        const effectiveScored =
+          pantryOnlyScored.length > 0
+            ? pantryOnlyScored
+            : mustCookPantryForSlot
+              ? [...scored].sort(
+                  (a, b) =>
+                    countAnalysisMissing(a.analysis) - countAnalysisMissing(b.analysis) ||
+                    b.score - a.score
+                )
+              : scored;
         const winner = effectiveScored[0];
         const slotKey = `${dateIso}::${slot.id}`;
         // Retain already-sorted candidates for global marginal-cost optimization without O(N^2) re-sorting
@@ -6598,7 +6735,9 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
         const whyGood =
           closedShopDates.has(dateIso) && committedUnbuyableCount === 0
             ? `${baseWhyGood} · Kochbereit aus Vorrat (${closedReasonForSlot ?? 'vor erstem Einkauf'})`
-            : baseWhyGood;
+            : closedShopDates.has(dateIso) && committedUnbuyableCount > 0
+              ? `${baseWhyGood} · Vorrat reicht heute nicht ganz ohne Einkauf (${committedUnbuyableCount} fehlt)`
+              : baseWhyGood;
 
         // Refrigerated next-day carryover works as long as fridge is not 'tiny', ONLY for warm/reheatable dishes
         const canCarryInFridge = String(input.preferences.storageProfile?.fridge ?? 'medium') !== 'tiny';
@@ -7056,9 +7195,11 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
                   !sameDayOtherTitles.has(rec.title.trim().toLowerCase()) &&
                   isPantryOnlyOnClosedDay(rec)
               ) ??
-              poolAlts.find(
-                (rec) => !sameDayOtherTitles.has(rec.title.trim().toLowerCase())
-              );
+              (closedShopDates.has(day.dateIso)
+                ? undefined
+                : poolAlts.find(
+                    (rec) => !sameDayOtherTitles.has(rec.title.trim().toLowerCase())
+                  ));
             if (altCand) {
               day.slots[slotIdx] = buildSwappedSlot(curSlot, altCand);
             }
@@ -8180,7 +8321,10 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     notes: constraintNotes,
   };
 
-  const fefoDays = autoResolveExpiryConflictsOnPlan(days, input.inventory, input.todayIso);
+  const fefoDays = autoResolveExpiryConflictsOnPlan(days, input.inventory, input.todayIso, {
+    closedShopDates,
+    federalState: input.preferences.federalState,
+  });
   days.splice(0, days.length, ...fefoDays);
 
   const scheduledTrips = scheduleShoppingTripsForPlan({
@@ -8784,10 +8928,20 @@ export function integrateUrgentPantryItemsIntoPlan(params: {
       extraCovered: InventoryItem[];
     };
 
+    const closedShopDatesForUrgent = computeClosedShopDatesForPlan(
+      workingDays,
+      todayIso,
+      preferences,
+      undefined,
+      workingPlan.shoppingSchedule
+    );
     let bestMove: CandidateMove | null = null;
 
     for (let dayIdx = 0; dayIdx < workingDays.length; dayIdx++) {
       const day = workingDays[dayIdx]!;
+      const isDayClosedForShopping =
+        closedShopDatesForUrgent.has(day.dateIso) ||
+        Boolean(getShopClosedReason(day.dateIso, preferences.federalState));
       const slots = day.slots ?? [];
       if (slots.length === 0) continue;
       const scheduleType =
@@ -8842,6 +8996,12 @@ export function integrateUrgentPantryItemsIntoPlan(params: {
             cookDateIso: day.dateIso,
           });
           if (!itemUsesFromPantry(targetItem, analysis.usedFromPantry, analysis.details)) continue;
+          if (
+            isDayClosedForShopping &&
+            analysis.details.some((d) => d.necessary && (d.status === 'fehlt' || d.alreadyInWeekShopping))
+          ) {
+            continue;
+          }
 
           // Monotonic guarantee: never evict an already-scheduled urgent pantry item!
           const trialSlot: PlannedMealSlot = {
@@ -9093,6 +9253,7 @@ export function replanSingleDay(params: {
       slotConfigs: mealPlan.slotConfigs ?? preferences.mealSlots,
       workSchedule: effectiveWorkScheduleForDay,
       calendarDays,
+      shoppingSchedule: mealPlan.shoppingSchedule ?? preferences.shoppingSchedule,
       inventory,
       offers,
       preferences: effectivePrefs,
@@ -10169,8 +10330,12 @@ export function getSlotRecipeAlternatives(params: {
     score += scorePreferenceFit(rec, slotCfg, preferences, nutritionFocus, dishwashing, morningHabit);
     score += analysis.usedFromPantry.length * 8;
     score += analysis.matchedOffers.length * 8;
-    if (analysis.estimatedExtraCostEur === 0) score += 22;
-    else score -= analysis.estimatedExtraCostEur * 4;
+    const targetDateIso = targetDay.dateIso ? normalizeIsoDate(targetDay.dateIso) : todayIso;
+    const isClosedTargetDay = Boolean(
+      targetDateIso && getShopClosedReason(targetDateIso, preferences.federalState)
+    );
+    if (analysis.estimatedExtraCostEur === 0) score += isClosedTargetDay ? 90 : 22;
+    else score -= analysis.estimatedExtraCostEur * (isClosedTargetDay ? 20 : 4);
 
     if (sameDayOtherTitles.has(lowTitle)) score -= 80;
     const usedElsewhere = weekUseCount.get(lowTitle) ?? 0;

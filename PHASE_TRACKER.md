@@ -8,10 +8,10 @@
 
 ## Current Position
 
-- **Active Phase:** **Area 2 — `Einkauf & Wochenplan` (Diversity-First Planner, Cross-Market Grouped Offers, Unit Toggle & Aisle Checklist)**
-- **Status:** `WAITING_FOR_USER_SERVER_VERIFICATION` *(Implemented & verified locally via unit tests, typecheck, build & headless desktop/mobile browser checks)*
-- **Next Blocked Phase:** **Area 3 — `Kochen & Rezepte`** (do not start until Area 2 is marked `CONFIRMED`)
-- **Last Updated:** 2026-12-26
+- **Active Phase:** **Area 3 — `Kochen & Rezepte` (Guided Cooking, Kitchen Timer, Step-Duration Pills, Cooking Undo & Rich Custom Recipe Metadata)**
+- **Status:** `IN_PROGRESS`
+- **Next Blocked Phase:** **Area 4 — `Budget & Verlauf`** (do not start until Area 3 is marked `CONFIRMED`)
+- **Last Updated:** 2026-12-27
 - **Test User (`create_test_account.py`):** `testkonto` — expanded to **57 realistic everyday German household items** (and **44** in the in-browser preview `budgetTestAccount.ts`) across dairy, fresh produce, head salad, herbs, garlic, bread, dry goods, oils, condiments, drinks, freezer, and household/drugstore (plus 2 deliberate flagged receipt rows on the staged `Lidl Test-Bon` to test `Menge prüfen`).
 
 ---
@@ -24,8 +24,8 @@
 | :--- | :--- | :--- | :--- | :--- |
 | 0 | Dead-code cleanup, 5-pillar nav, Undo/Redo | 5-tab bottom bar, mobile Undo/Redo | `DONE` | Verified locally |
 | 1 | `Vorrat` (units, garlic, freshness, images, phone-only scan) | Tap-to-view storage tips (lightbox + editor), mobile strict-unit fix chips, garlic hint, `Bild ändern`, safe-area nav, `Vorrat` PWA shortcut | `CONFIRMED` | Confirmed complete by user (2026-12-26) |
-| **2** | **`Einkauf & Wochenplan` (diversity-first planner, grouped offers, unit toggle & aisles)** | **Grouped cross-market offer accordion, metric/imperial cook toggle, one-handed `Abteilung` aisle checklist, thumb-zone store/trip filter bar, swipe-right checkoff / swipe-left delete** | **`WAITING_FOR_USER_SERVER_VERIFICATION`** | **Awaiting live server sign-off** |
-| 3 | `Kochen & Rezepte` (scaling, timers, cooking deductions, undo) | Wake Lock, persistent kitchen timer, large touch step-cards, quick cooking undo | `BLOCKED` | Waiting for Area 2 sign-off |
+| 2 | `Einkauf & Wochenplan` (diversity-first planner, grouped offers, unit toggle & aisles) | Grouped cross-market offer accordion, metric/imperial cook toggle, one-handed `Abteilung` aisle checklist, thumb-zone store/trip filter bar, swipe-right checkoff / swipe-left delete, Planner Undo/Redo & History | `CONFIRMED` | Confirmed complete by user (2026-12-27) |
+| **3** | **`Kochen & Rezepte` (scaling, timers, step cards, cooking deductions, undo, custom metadata)** | **Wake Lock, shared persistent kitchen timer + step-duration pills, large touch step-cards with progress bar, quick cooking undo, guided custom recipe metadata** | **`IN_PROGRESS`** | **Active phase** |
 | 4 | `Budget & Verlauf` (month isolation, savings log, receipts, undo) | Compact phone charts, quick receipt upload/review from phone camera/PDF | `BLOCKED` | Waiting for Area 3 sign-off |
 | 5 | `Einstellungen & Admin` (invites, 2FA, backups, German stores) | Mobile 2FA/invite usability, discreet mode, 1-tap cache reset | `BLOCKED` | Waiting for Area 4 sign-off |
 | 6 | Cross-device Sync, PWA & Maintainability | SSE sync, offline queue recovery, PWA `share_target`, split 12k-line `MobileView.tsx`, **then Phase 6 Native App-Shell (`Capacitor`) + built-in multi-photo receipt camera + signed local OTA updates (see `ROADMAP.md`)** | `BLOCKED` | Waiting for Area 5 sign-off |
@@ -115,33 +115,60 @@ Sign in as **`testkonto`** (or your test household account) and verify every box
 
 ## Area 2 (`Einkauf & Wochenplan`) — Manual Test & Confirmation Checklist
 
-**Status:** `WAITING_FOR_USER_SERVER_VERIFICATION` — Implemented with **Two-Tier Schedule Editor** (template + date exceptions), **4 eating rhythms** (incl. `Brunch / 16:8` & `1 Hauptmahlzeit (OMAD)`), `Ohne Job / Flexibel` without forced frugal bias, automated scenario suite ([`src/lib/area2Scenarios.test.ts`](./src/lib/area2Scenarios.test.ts)), and full manual QA & iteration matrix ([`docs/AREA2_TEST_FRAMEWORK.md`](./docs/AREA2_TEST_FRAMEWORK.md)).
+**Status:** `CONFIRMED` — Confirmed complete by user (2026-12-27).
 
-### A. Two-Tier Schedule Editor & Real-World Lifestyles (Desktop + Mobile)
-- [ ] **Zero duplicate 7-row lists (`Plan anpassen` Step 2):** Base template (`Essens-Rhythmus`, `Lebenssituation`, compact `Mo–So` chips) + collapsed optional weekday/all-dates drawers + Tier 2 `Ausnahmen für bestimmte Tage`.
-- [ ] **`Ohne Job / Flexibel` + `Kein Frühstück (2 Mahlzeiten)`:** Generates 2 varied meals/day without forcing frugal pantry-reuse mode when budget is sufficient.
-- [ ] **`Frühstück mittags (Brunch / 16:8)` & `1 Hauptmahlzeit (OMAD)`:** Brunch sets midday to `12:00` with breakfast-friendly dishes; OMAD schedules exactly 1 meal/day (`Hauptmahlzeit`) and restores labels cleanly when switched back.
-- [ ] **Date exceptions (`+ Ausnahme`):** `Auswärts essen` clears meals on that date; `Besuch (+2 Portionen)` scales servings on that date only.
+### A. Two-Tier Schedule Editor & Real-World Lifestyles (Desktop + Mobile) — ✅ PASSED
+- [x] **Zero duplicate 7-row lists (`Plan anpassen` Step 2):** Base template (`Essens-Rhythmus`, `Lebenssituation`, compact `Mo–So` chips) + collapsed optional weekday/all-dates drawers + Tier 2 `Ausnahmen für bestimmte Tage`.
+- [x] **`Ohne Job / Flexibel` + `Kein Frühstück (2 Mahlzeiten)`:** Generates 2 varied meals/day without forcing frugal pantry-reuse mode when budget is sufficient.
+- [x] **`Frühstück mittags (Brunch / 16:8)` & `1 Hauptmahlzeit (OMAD)`:** Brunch sets midday to `12:00` with breakfast-friendly dishes; OMAD schedules exactly 1 meal/day (`Hauptmahlzeit`) and restores labels cleanly when switched back.
+- [x] **Date exceptions (`+ Ausnahme`):** `Auswärts essen` clears meals on that date; `Besuch (+2 Portionen)` scales servings on that date only.
 
-### B. Diversity-First Recipe Planner (Desktop + Mobile)
-- [ ] **Generous budget → diverse week:** Create a 7-day plan with normal/generous budget → header shows **`Abwechslung zuerst`** and meals span varied cuisines/bases across the week instead of repeating pantry dishes.
-- [ ] **Tight budget → automatic pantry reuse:** Lower the budget sharply (e.g., 12 € for 7 days) and replan → switches automatically to **`Vorrat zuerst (Budget)`** and reuses stocked items to stay closer to budget.
+### B. Diversity-First Recipe Planner (Desktop + Mobile) — ✅ PASSED
+- [x] **Generous budget → diverse week:** Create a 7-day plan with normal/generous budget → header shows **`Abwechslung zuerst`** and meals span varied cuisines/bases across the week instead of repeating pantry dishes.
+- [x] **Tight budget → automatic pantry reuse:** Lower the budget sharply (e.g., 12 € for 7 days) and replan → switches automatically to **`Vorrat zuerst (Budget)`** and reuses stocked items to stay closer to budget.
 
-### C. Cross-Market Grouped Offers (Desktop + Mobile)
-- [ ] **Grouped by default:** Open **`Angebote`** → shows **`Nach Produkt (N) | Alle einzeln (M)`** toggle (`Nach Produkt` active by default).
-- [ ] **Cheapest-first & accordion:** Same product offered in multiple stores appears once with the cheapest store(s) (including ties like `Aldi Süd & Lidl`), and expanding **`+N weitere Märkte`** lists competing stores sorted by price delta with per-market **`+ Liste`**.
+### C. Cross-Market Grouped Offers (Desktop + Mobile) — ✅ PASSED
+- [x] **Grouped by default:** Open **`Angebote`** → shows **`Nach Produkt (N) | Alle einzeln (M)`** toggle (`Nach Produkt` active by default).
+- [x] **Cheapest-first & accordion:** Same product offered in multiple stores appears once with the cheapest store(s) (including ties like `Aldi Süd & Lidl`), and expanding **`+N weitere Märkte`** lists competing stores sorted by price delta with per-market **`+ Liste`**.
 
-### D. Cooking Units Toggle (Metric ↔ Imperial, Desktop + Mobile)
-- [ ] **Toggle in cook mode:** Open **`Kochen` → `Aktiver Koch-Modus`** (and Mobile **`Kochen`**) → **`g / ml / °C | oz / cup / °F`** toggle converts both ingredient amounts and embedded recipe step units (e.g., `1 EL` → `1 tbsp`, `°C` → `°F`).
-- [ ] **Preference persists:** Switching to imperial and reloading keeps `oz / cup / °F` selected via saved preferences.
+### D. Cooking Units Toggle (Metric ↔ Imperial, Desktop + Mobile) — ✅ PASSED
+- [x] **Toggle in cook mode:** Open **`Kochen` → `Aktiver Koch-Modus`** (and Mobile **`Kochen`**) → **`g / ml / °C | oz / cup / °F`** toggle converts both ingredient amounts and embedded recipe step units (e.g., `1 EL` → `1 tbsp`, `°C` → `°F`).
+- [x] **Preference persists:** Switching to imperial and reloading keeps `oz / cup / °F` selected via saved preferences.
 
-### E. German Aisle Walking Order & Mobile Shopping UX
-- [ ] **`Abteilung` walking order:** In **`Einkaufsliste`**, switch to **`Abteilung`** → produce (`Bio Äpfel`), dairy/chilled (`Vollmilch`), meat/fish (`Hähnchenbrustfilet`), and pantry (`Spaghetti`) sort accurately into German supermarket walking aisles.
-- [ ] **Per-store custom reorder (Desktop):** Use the compact up/down arrows on aisle headers to reorder aisles; order persists across reloads.
-- [ ] **Mobile thumb-zone & swipe actions:** On the smartphone PWA, verify **`Abteilung ✓`**, the bottom thumb-zone store/trip filter bar (appears whenever 2+ stores or trips are active), swipe-right checkoff, and swipe-left delete.
-- [ ] **No duplicate controls:** In `PlannerTab` preview, only **one** `Änderungen übernehmen` button appears (in the header), and trip filtering uses the trip cards directly with a compact reset link when filtered.
-- [ ] **Clear `Abwechslung gilt für:` control & no `Planer-Chat`:** In `Plan anpassen`, verify `Abwechslung gilt für:` explains dynamically which meals must vary vs. may repeat across `Abends`, `Hauptgerichte`, `Alle Mahlzeiten`, `Entspannt`. Verify **no** `Planer-Chat` button/panel appears on Desktop or Mobile.
-- [ ] **No fake search-page `Originalrezept` links:** Planned slots must **never** open `chefkoch.de/rs/s0/...` search results labeled `Originalrezept` / `Original-Rezept`. External links appear only for verified single-recipe URLs (`isDirectRecipeUrl`). In-app `Zubereitung` steps open directly inside Desktop & Mobile slot cards (starting with technique-rich core dishes such as `Bratkartoffeln mit Spiegelei`).
+### E. German Aisle Walking Order & Mobile Shopping UX — ✅ PASSED
+- [x] **`Abteilung` walking order:** In **`Einkaufsliste`**, switch to **`Abteilung`** → produce (`Bio Äpfel`), dairy/chilled (`Vollmilch`), meat/fish (`Hähnchenbrustfilet`), and pantry (`Spaghetti`) sort accurately into German supermarket walking aisles.
+- [x] **Per-store custom reorder (Desktop):** Use the compact up/down arrows on aisle headers to reorder aisles; order persists across reloads.
+- [x] **Mobile thumb-zone & swipe actions:** On the smartphone PWA, verify **`Abteilung ✓`**, the bottom thumb-zone store/trip filter bar (appears whenever 2+ stores or trips are active), swipe-right checkoff, and swipe-left delete.
+- [x] **No duplicate controls:** In `PlannerTab` preview, only **one** `Änderungen übernehmen` button appears (in the header), and trip filtering uses the trip cards directly with a compact reset link when filtered.
+- [x] **Clear `Abwechslung gilt für:` control & no `Planer-Chat`:** In `Plan anpassen`, verify `Abwechslung gilt für:` explains dynamically which meals must vary vs. may repeat across `Abends`, `Hauptgerichte`, `Alle Mahlzeiten`, `Entspannt`. Verify **no** `Planer-Chat` button/panel appears on Desktop or Mobile.
+- [x] **No fake search-page `Originalrezept` links:** Planned slots must **never** open `chefkoch.de/rs/s0/...` search results labeled `Originalrezept` / `Original-Rezept`. External links appear only for verified single-recipe URLs (`isDirectRecipeUrl`). In-app `Zubereitung` steps open directly inside Desktop & Mobile slot cards (starting with technique-rich core dishes such as `Bratkartoffeln mit Spiegelei`).
+- [x] **Planner Undo / Redo / History:** Fixed top Undo/Redo & `Wochenplan-Verlauf` bar (`Ctrl+Z` / `Ctrl+Y`) with selective toast suppression inside Wochenplan.
+
+---
+
+## Area 3 (`Kochen & Rezepte`) — Manual Test & Confirmation Checklist
+
+**Status:** `IN_PROGRESS`
+
+### A. Shared Persistent Kitchen Timer & Step-Duration Pills (Desktop + Mobile)
+- [ ] **Desktop timer:** In **`Kochen` → `Aktiver Koch-Modus`**, a persistent **`Küchen-Timer`** card appears with presets (`5 / 10 / 15 / 25 Min.`), `−1 / +1 Min.`, Start/Pause, and Reset.
+- [ ] **Mobile timer parity:** On Smartphone PWA **`Kochen`**, the same shared timer runs with touch-friendly (`≥ 44 px`) targets and survives tab switches and page reloads.
+- [ ] **Clickable step-duration pills:** Recipe steps containing times (e.g. `12 Min.`, `4–5 Min.`, `45 Sek.`) display clickable **`⏱`** pills that immediately load and start the timer with the step label.
+
+### B. Interactive Step-Cards, Progress & Verified Links (Desktop + Mobile)
+- [ ] **Step progress bar:** Both Desktop and Mobile show **`X / Y Schritte erledigt`** and large interactive step-cards that toggle cleanly on click/tap.
+- [ ] **Wake Lock:** Screen-awake toggle stays active cleanly while cooking and releases when leaving the cook view.
+- [ ] **Units & Scaling:** Portion scaler (`− / +`) and **`g / ml / °C | oz / cup / °F`** toggle scale/convert ingredients and embedded step text accurately.
+- [ ] **Verified external links only:** `Originalrezept` appears **only** when a verified single-recipe URL exists (never search results).
+
+### C. Quick Cooking Undo (`Rückgängig`) & No Duplication
+- [ ] **Cooking Undo:** Clicking **`Gekocht & aus Vorrat abziehen`** shows **one** clean **`Rückgängig`** control that restores the recipe to `Aktiver Koch-Modus`, reverses pantry deductions, and removes the created history/savings entry.
+- [ ] **No duplicate buttons:** On Desktop `Eigene Rezepte`, no duplicate `Link importieren` / `Neues Rezept` buttons appear beneath the header. On Mobile `Kochen`, no duplicate `Mehr Optionen` button appears next to `Vollansicht`.
+- [ ] **Auto-clearing feedback:** Inline status/feedback messages auto-clear after `4 s` and can be dismissed cleanly.
+
+### D. Guided Custom Recipe Metadata & Multi-Day Prep Guard
+- [ ] **Guided optional drawer:** In **`Eigenes Rezept`**, the collapsible **`Erweiterte Angaben (optional)`** section captures diet tags, allergens, required equipment, meal types, image URL, and optional multi-day prep settings (`Vorlaufzeit in Tagen`).
+- [ ] **Single-session default:** Normal/quick filters and `Reste-Retter` never auto-suggest multi-day resting recipes.
 
 ---
 

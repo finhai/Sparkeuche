@@ -401,7 +401,7 @@ details > summary::-webkit-details-marker {
   display: none;
 }
 
-details > summary::before {
+details > summary:not(.sk-custom-summary)::before {
   content: "▸";
   display: inline-block;
   margin-right: 0.45rem;
@@ -409,7 +409,7 @@ details > summary::before {
   transition: transform 140ms ease;
 }
 
-details[open] > summary::before {
+details[open] > summary:not(.sk-custom-summary)::before {
   content: "▾";
 }
 

@@ -3,7 +3,9 @@ import {
   Ban,
   BookOpen,
   CalendarPlus,
+  Check,
   CheckCircle2,
+  ChevronDown,
   ExternalLink,
   Filter,
   Flame,
@@ -25,6 +27,11 @@ import {
 } from 'lucide-react';
 import { CustomRecipeModal } from '../components/CustomRecipeModal';
 import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
+import {
+  KitchenTimer,
+  StepDurationChips,
+  useKitchenTimerState,
+} from '../components/KitchenTimer';
 import { RecipeShoppingOptimizer } from '../components/RecipeShoppingOptimizer';
 import {
   convertRecipeStepUnits,
@@ -164,6 +171,9 @@ interface CookingTabProps {
   initialSubTab?: CookingFocusRequest | null;
   unitSystem?: UnitSystem;
   onChangeUnitSystem?: (next: UnitSystem) => void;
+  lastCookUndoLabel?: string | null;
+  onUndoLastCook?: () => void;
+  onDismissCookUndo?: () => void;
 }
 
 export const CookingTab: React.FC<CookingTabProps> = memo(({
@@ -208,8 +218,12 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
   initialSubTab = null,
   unitSystem: unitSystemProp,
   onChangeUnitSystem,
+  lastCookUndoLabel = null,
+  onUndoLastCook,
+  onDismissCookUndo,
 }) => {
   const vis = display.cooking;
+  const kitchenTimer = useKitchenTimerState();
   const [localUnitSystem, setLocalUnitSystem] = useState<UnitSystem>('metric');
   const unitSystem: UnitSystem = unitSystemProp ?? localUnitSystem;
   const setUnitSystem = (next: UnitSystem) => {
@@ -244,6 +258,11 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
   const [likedIds, setLikedIds] = useState<Record<string, boolean>>({});
   const [addedShopKeys, setAddedShopKeys] = useState<Record<string, boolean>>({});
   const [statusMsg, setStatusMsg] = useState('');
+  React.useEffect(() => {
+    if (!statusMsg) return;
+    const t = window.setTimeout(() => setStatusMsg(''), 4000);
+    return () => window.clearTimeout(t);
+  }, [statusMsg]);
   const markShopKey = (key: string) => {
     setAddedShopKeys((prev) => ({ ...prev, [key]: true }));
     window.setTimeout(() => {
@@ -414,6 +433,7 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
   const ranked = useMemo(() => {
     const maxMin = Number.parseInt(maxMinutes, 10);
     const filtered = baseRanked.filter(({ recipe }) => {
+      if (recipe.requiresMultiDayPrep) return false;
       if (Number.isFinite(maxMin) && maxMin > 0 && recipe.prepMinutes > maxMin) return false;
       if (cuisineFilter !== 'Alle' && recipe.cuisine !== cuisineFilter) return false;
       if (spiceFilter !== 'Alle' && (recipe.spiceLevel ?? 'mild') !== spiceFilter) return false;
@@ -567,10 +587,55 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
         </div>
       </div>
 
-      {statusMsg && (
-        <p role="status" className="text-xs text-[#6EC494]">
-          {statusMsg}
-        </p>
+      {lastCookUndoLabel && onUndoLastCook && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#2A1B29] border border-[#C94B82]/45 px-4 py-2.5 text-xs text-[#F5EFF3]"
+        >
+          <span>
+            „<strong className="font-semibold">{lastCookUndoLabel}</strong>“ als gekocht gespeichert &amp; aus dem Vorrat abgezogen.
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                onUndoLastCook();
+                setStatusMsg(`„${lastCookUndoLabel}“ wiederhergestellt.`);
+              }}
+              className="h-8 px-3 rounded-lg bg-[#DE6B9C] hover:bg-[#E77FAA] text-xs font-semibold text-[#1A131D] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Rückgängig
+            </button>
+            {onDismissCookUndo && (
+              <button
+                type="button"
+                onClick={onDismissCookUndo}
+                aria-label="Hinweis schließen"
+                className="p-1.5 rounded-md text-[#A896A3] hover:text-[#F5EFF3] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {statusMsg && !lastCookUndoLabel && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-2 rounded-lg bg-[#172821] border border-[#6EC494]/35 px-3 py-2 text-xs text-[#B6E8CA]"
+        >
+          <span>{statusMsg}</span>
+          <button
+            type="button"
+            onClick={() => setStatusMsg('')}
+            aria-label="Statusmeldung schließen"
+            className="text-[#6EC494] hover:text-[#F5EFF3] cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
       )}
 
       {(activeExclusions.length > 0 || hiddenByExclusions > 0) && (
@@ -1281,16 +1346,37 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
             const activeKey = `active:${activePlanned.id}`;
             const activeServings = servingsByKey[activeKey] ?? baseServings;
             const activeScale = activeServings / baseServings;
+            const totalSteps = activePlanned.recipe.steps.length;
+            const completedSteps = activePlanned.recipe.steps.reduce(
+              (count, _s, idx) => count + (checkedSteps[`${activePlanned.id}-${idx}`] ? 1 : 0),
+              0
+            );
+            const progressPct = totalSteps > 0 ? Math.round((completedSteps / totalSteps) * 100) : 0;
+            const safeActiveUrl = extractSafeHttpUrl(activePlanned.recipe.sourceUrl);
+            const verifiedActiveLink = Boolean(
+              safeActiveUrl && (activePlanned.recipe.isDirectSource || isDirectRecipeUrl(safeActiveUrl))
+            );
             return (
             <div className="space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
+                <div className="min-w-0">
                   <h3 className="font-serif text-xl text-[#F5EFF3]">{activePlanned.recipe.title}</h3>
                   <p className="text-xs text-[#A896A3] mt-0.5 tabular-nums">
                     Geplant für {activePlanned.cookDate} · {activePlanned.recipe.prepTime} · {activeServings} Portionen
-                    {activePlanned.priority === 'hoch' ? ' · Priorität hoch' : ''} ·{' '}
-                    {activePlanned.recipe.equipmentNotes}
+                    {activePlanned.priority === 'hoch' ? ' · Priorität hoch' : ''}
+                    {activePlanned.recipe.equipmentNotes ? ` · ${activePlanned.recipe.equipmentNotes}` : ''}
                   </p>
+                  {verifiedActiveLink && safeActiveUrl && (
+                    <a
+                      href={safeActiveUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-[#DE6B9C] hover:text-[#F5EFF3]"
+                    >
+                      Originalrezept ({formatRecipeDomain(safeActiveUrl)})
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
                 </div>
                 <div
                   className="inline-flex items-center gap-1 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 p-0.5 shrink-0 tabular-nums"
@@ -1353,10 +1439,21 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
                   </button>
                 </div>
               </div>
+
+              <KitchenTimer
+                durationSec={kitchenTimer.durationSec}
+                endAtMs={kitchenTimer.endAtMs}
+                activeLabel={kitchenTimer.activeLabel}
+                onSyncState={kitchenTimer.syncTimer}
+              />
+
               {activePlanned.recipe.ingredients.length > 0 && (
-                <details className="border-t border-[#F5EFF3]/10 pt-3 text-xs">
-                  <summary className="cursor-pointer font-semibold text-[#CFC1CB] flex items-center justify-between">
-                    <span>Zutaten-Check ({activePlanned.recipe.ingredients.length})</span>
+                <details className="group border-t border-[#F5EFF3]/10 pt-3 text-xs">
+                  <summary className="sk-custom-summary cursor-pointer font-semibold text-[#CFC1CB] hover:text-[#F5EFF3] transition-colors flex items-center justify-between gap-2 list-none [&::-webkit-details-marker]:hidden select-none">
+                    <span className="inline-flex items-center gap-1.5">
+                      <ChevronDown className="w-3.5 h-3.5 text-[#A896A3] transition-transform duration-150 group-open:rotate-180" />
+                      Zutaten-Check ({activePlanned.recipe.ingredients.length})
+                    </span>
                     {onAddToShopping &&
                       activePlanned.recipe.ingredients.some((i) => i.status === 'fehlt') && (
                         <span className="text-[#E4B45C] font-normal">
@@ -1401,27 +1498,75 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
                   </ul>
                 </details>
               )}
-              <ol className="space-y-2.5 border-t border-[#F5EFF3]/10 pt-3">
-                {activePlanned.recipe.steps.map((step, idx) => {
-                  const key = `${activePlanned.id}-${idx}`;
-                  const done = Boolean(checkedSteps[key]);
-                  return (
-                    <li key={key}>
-                      <label className="flex items-start gap-3 text-sm cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={done}
-                          onChange={() => onToggleStep(key)}
-                          className="mt-1 accent-[#C94B82]"
-                        />
-                        <span className={done ? 'line-through text-[#A896A3]' : 'text-[#F5EFF3]'}>
-                          {idx + 1}. {convertRecipeStepUnits(step, unitSystem)}
-                        </span>
-                      </label>
-                    </li>
-                  );
-                })}
-              </ol>
+              <div className="border-t border-[#F5EFF3]/10 pt-3 space-y-3">
+                <div className="flex items-center justify-between gap-3 text-xs">
+                  <span className="font-semibold text-[#CFC1CB]">
+                    Zubereitung ({completedSteps} / {totalSteps} Schritte erledigt)
+                  </span>
+                  <span className="tabular-nums text-[#A896A3]">{progressPct} %</span>
+                </div>
+                <div
+                  className="h-1.5 w-full rounded-full bg-[#241B28] overflow-hidden"
+                  role="progressbar"
+                  aria-valuenow={progressPct}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-label="Kochfortschritt"
+                >
+                  <div
+                    className="h-full bg-[#6EC494] transition-all duration-300"
+                    style={{ width: `${progressPct}%` }}
+                  />
+                </div>
+                <ol className="space-y-2">
+                  {activePlanned.recipe.steps.map((step, idx) => {
+                    const key = `${activePlanned.id}-${idx}`;
+                    const done = Boolean(checkedSteps[key]);
+                    const convertedStep = convertRecipeStepUnits(step, unitSystem);
+                    return (
+                      <li key={key}>
+                        <div
+                          className={`rounded-xl border transition-colors ${
+                            done
+                              ? 'bg-[#172821]/45 border-[#6EC494]/30'
+                              : 'bg-[#241B28]/80 border-[#F5EFF3]/10 hover:border-[#C94B82]/45'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onToggleStep(key)}
+                            aria-pressed={done}
+                            className="w-full px-4 py-3 flex items-start gap-3 text-left cursor-pointer"
+                          >
+                            <span
+                              className={`mt-0.5 w-6 h-6 rounded-md border inline-flex items-center justify-center shrink-0 text-xs font-semibold tabular-nums ${
+                                done
+                                  ? 'bg-[#6EC494]/25 border-[#6EC494]/70 text-[#6EC494]'
+                                  : 'bg-[#1D1620] border-[#F5EFF3]/20 text-[#CFC1CB]'
+                              }`}
+                            >
+                              {done ? <Check className="w-3.5 h-3.5" /> : idx + 1}
+                            </span>
+                            <span
+                              className={`text-sm leading-relaxed flex-1 ${
+                                done ? 'line-through text-[#A896A3]' : 'text-[#F5EFF3]'
+                              }`}
+                            >
+                              {convertedStep}
+                            </span>
+                          </button>
+                          <StepDurationChips
+                            stepText={step}
+                            stepNumber={idx + 1}
+                            onStartTimer={kitchenTimer.startPreset}
+                            className="px-4 pb-3 pl-[52px]"
+                          />
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ol>
+              </div>
               <div className="border-t border-[#F5EFF3]/10 pt-3 flex flex-wrap items-center justify-between gap-3 text-xs">
                 <div className="flex flex-wrap items-center gap-2.5">
                   <span className="text-[#CFC1CB] font-medium">Übrige Portionen als Batch-Rest speichern:</span>
@@ -1494,7 +1639,9 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
                         ? ` und ${leftoverPortions} Rest-Portion(en) in Vorrat/Kalender gesichert.`
                         : ` — Vorrat für ${activeServings} ${activeServings === 1 ? 'Person' : 'Personen'} gesammelt abgebucht.`;
                     setLeftoverPortions(0);
-                    setStatusMsg(`„${activePlanned.recipe.title}“ als gekocht gespeichert${restMsg}`);
+                    if (!onUndoLastCook) {
+                      setStatusMsg(`„${activePlanned.recipe.title}“ als gekocht gespeichert${restMsg}`);
+                    }
                   }}
                   className="h-10 px-4 inline-flex items-center gap-1.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-sm font-semibold text-[#F5EFF3]"
                 >
@@ -1590,39 +1737,9 @@ export const CookingTab: React.FC<CookingTabProps> = memo(({
       {/* Eigene Rezepte & Importierte Rezepte */}
       {activeSubTab === 'custom' && (
         <section className="space-y-4" aria-label="Eigene Rezepte">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-sm text-[#CFC1CB]">
-              Deine gespeicherten &amp; aus Links importierten Rezepte — direkt abgleichbar mit deinem Vorrat.
-            </p>
-            {onSaveCustomRecipe && (
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingCustomRecipe(null);
-                    setCustomModalFocusUrl(true);
-                    setCustomModalOpen(true);
-                  }}
-                  className="h-9 px-3 rounded-lg bg-[#241B28] border border-[#DE6B9C]/35 hover:border-[#DE6B9C]/70 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Link2 className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                  Link importieren
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingCustomRecipe(null);
-                    setCustomModalFocusUrl(false);
-                    setCustomModalOpen(true);
-                  }}
-                  className="h-9 px-3 rounded-lg bg-[#DE6B9C] hover:bg-[#E77FAA] text-xs font-medium text-[#1A131D] inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  Neues Rezept
-                </button>
-              </div>
-            )}
-          </div>
+          <p className="text-sm text-[#CFC1CB]">
+            Deine gespeicherten &amp; aus Links importierten Rezepte — direkt abgleichbar mit deinem Vorrat.
+          </p>
 
           {customRecipes.length === 0 ? (
             <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-6 text-center space-y-2">

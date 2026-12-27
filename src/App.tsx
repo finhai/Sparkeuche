@@ -125,6 +125,7 @@ import {
 import {
   applyMealPlanToCalendarDays,
   autoResolveExpiryConflictsOnPlan,
+  computeClosedShopDatesForPlan,
   copyDayOrSlotToTargetDate,
   createQuickMealSlot,
   findExpiryScheduleConflicts,
@@ -1210,6 +1211,22 @@ export default function App() {
   const mealPlanHistoryBootstrappedRef = useRef(false);
   const lastTrackedMealPlanRef = useRef<MealPlan>(state.mealPlan);
   const skipMealPlanHistoryRef = useRef(false);
+  const [lastCookUndo, setLastCookUndo] = useState<{
+    recipeTitle: string;
+    inventory: InventoryItem[];
+    mealPlan: MealPlan;
+    plannedRecipes: PlannedRecipe[];
+    activeCookRecipeId: string | null;
+    cookedComponents: CookedComponent[];
+    savingsLog: SavingsEntry[];
+    cookedRecipes: AppState['cookedRecipes'];
+    checkedCookSteps: Record<string, boolean>;
+  } | null>(null);
+  useEffect(() => {
+    if (!lastCookUndo) return;
+    const t = window.setTimeout(() => setLastCookUndo(null), 15000);
+    return () => window.clearTimeout(t);
+  }, [lastCookUndo]);
   const pendingPairCodeRef = useRef(persistedPairCode);
   const syncVersionRef = useRef(1);
   const applyingRemoteRef = useRef(false);
@@ -3265,6 +3282,18 @@ export default function App() {
       : 1;
     const leftoverCount = Math.max(0, Math.min(16, Math.round(opts?.leftoverPortions ?? 0)));
     const leftoverStorage = opts?.leftoverStorage === 'freezer' ? 'freezer' : 'fridge';
+    const preSnapshot = stateRef.current;
+    setLastCookUndo({
+      recipeTitle: planned.recipe.title,
+      inventory: preSnapshot.inventory,
+      mealPlan: preSnapshot.mealPlan,
+      plannedRecipes: preSnapshot.plannedRecipes,
+      activeCookRecipeId: preSnapshot.activeCookRecipeId,
+      cookedComponents: preSnapshot.cookedComponents,
+      savingsLog: preSnapshot.savingsLog ?? [],
+      cookedRecipes: preSnapshot.cookedRecipes,
+      checkedCookSteps: preSnapshot.checkedCookSteps,
+    });
     setState((prev) => {
       const consumed = applyMultiServingConsumption(prev.inventory, {
         ingredients: planned.recipe.ingredients,
@@ -3362,6 +3391,24 @@ export default function App() {
       );
       return { ...nextBase, ...learned };
     });
+  }
+
+  function handleUndoLastCook() {
+    if (!lastCookUndo) return;
+    const snap = lastCookUndo;
+    setLastCookUndo(null);
+    skipMealPlanHistoryRef.current = true;
+    setState((prev) => ({
+      ...prev,
+      inventory: snap.inventory,
+      mealPlan: snap.mealPlan,
+      plannedRecipes: snap.plannedRecipes,
+      activeCookRecipeId: snap.activeCookRecipeId,
+      cookedComponents: snap.cookedComponents,
+      savingsLog: snap.savingsLog,
+      cookedRecipes: snap.cookedRecipes,
+      checkedCookSteps: snap.checkedCookSteps,
+    }));
   }
 
   function handleMarkPlannedSlotCooked(slot: PlannedMealSlot, targetServings: number) {
@@ -6196,11 +6243,38 @@ export default function App() {
     }
   }
 
-  function handleAutoResolveExpiryConflicts() {
+  function handleAutoResolveExpiryConflicts(): {
+    movedItems: number;
+    remainingItems: number;
+    message: string;
+  } {
     const prev = stateRef.current;
-    const beforeConflicts = findExpiryScheduleConflicts(prev.inventory, prev.mealPlan.days, todayIso);
-    if (beforeConflicts.length === 0) return;
-    const resolvedDays = autoResolveExpiryConflictsOnPlan(prev.mealPlan.days, prev.inventory, todayIso);
+    const closedShopDates = computeClosedShopDatesForPlan(
+      prev.mealPlan.days,
+      todayIso,
+      prev.preferences,
+      prev.calendarDays,
+      prev.mealPlan.shoppingSchedule
+    );
+    const conflictOpts = {
+      closedShopDates,
+      federalState: prev.preferences.federalState,
+    };
+    const beforeConflicts = findExpiryScheduleConflicts(
+      prev.inventory,
+      prev.mealPlan.days,
+      todayIso,
+      conflictOpts
+    );
+    if (beforeConflicts.length === 0) {
+      return { movedItems: 0, remainingItems: 0, message: 'Keine Ablauf-Konflikte offen.' };
+    }
+    const resolvedDays = autoResolveExpiryConflictsOnPlan(
+      prev.mealPlan.days,
+      prev.inventory,
+      todayIso,
+      conflictOpts
+    );
     const nextPlan = refreshMealPlanWithLiveData(
       { ...prev.mealPlan, days: resolvedDays },
       {
@@ -6216,14 +6290,21 @@ export default function App() {
       prev.preferences.workSchedule,
       prev.preferences.servings
     );
-    const afterConflicts = findExpiryScheduleConflicts(prev.inventory, nextPlan.days, todayIso);
-    const fixedItemsCount = Math.max(0, new Set(beforeConflicts.map((c) => c.itemId)).size - new Set(afterConflicts.map((c) => c.itemId)).size);
+    const afterConflicts = findExpiryScheduleConflicts(
+      prev.inventory,
+      nextPlan.days,
+      todayIso,
+      conflictOpts
+    );
+    const beforeItemCount = new Set(beforeConflicts.map((c) => c.itemId)).size;
+    const afterItemCount = new Set(afterConflicts.map((c) => c.itemId)).size;
+    const fixedItemsCount = Math.max(0, beforeItemCount - afterItemCount);
     const notice =
       afterConflicts.length === 0
         ? 'Alle frischen Artikel wurden erfolgreich vor ihr Ablaufdatum vorgezogen.'
         : fixedItemsCount > 0
-          ? `${fixedItemsCount} Artikel vorgezogen — übrige Artikel kannst du direkt einfrieren (+90 T.) oder heute kochen.`
-          : 'Kein freier Tausch-Slot ab heute vor dem Ablaufdatum frei — nutze „Einfrieren (+90 T.)“ oder koche den Artikel heute.';
+          ? `${fixedItemsCount} Artikel vorgezogen — übrige Artikel kannst du einfrieren (+90 T.) oder ausblenden.`
+          : 'Kein passender Tausch ohne geschlossenen Einkaufstag frei — einfrieren (+90 T.) oder ausblenden.';
     setState((cur) => ({
       ...cur,
       mealPlan: nextPlan,
@@ -6233,6 +6314,7 @@ export default function App() {
     if (serverMode) {
       void runServerMutation(() => api.saveMealPlan(nextPlan), { refresh: false }).catch(() => {});
     }
+    return { movedItems: fixedItemsCount, remainingItems: afterItemCount, message: notice };
   }
 
   function handleFreezeExpiringItem(itemId: string) {
@@ -7205,6 +7287,9 @@ export default function App() {
         }))
       }
       onMarkCooked={handleMarkCooked}
+      lastCookUndoLabel={lastCookUndo?.recipeTitle ?? null}
+      onUndoLastCook={lastCookUndo ? handleUndoLastCook : undefined}
+      onDismissCookUndo={() => setLastCookUndo(null)}
       onRunRescueNotice={() =>
         pushQueueNotice('Reste-Retter Rezepte', 'Lokale KI', 900)
       }
@@ -7509,6 +7594,10 @@ export default function App() {
       onSwapMealSlots={handleSwapMealSlots}
       onAutoResolveExpiryConflicts={handleAutoResolveExpiryConflicts}
       onFreezeExpiringItem={handleFreezeExpiringItem}
+      customRecipes={state.customRecipes ?? []}
+      onSaveCustomRecipe={(recipe) => {
+        void handleSaveCustomRecipe(recipe, false);
+      }}
       onUpdateFavoriteDishes={handleUpdateFavoriteDishes}
       onGeneratePlanFromFavorites={handleGeneratePlanFromFavorites}
       onReconcilePlannedShoppingList={handleReconcilePlannedShoppingList}
@@ -8544,6 +8633,9 @@ export default function App() {
               }))
             }
             onMarkCooked={handleMarkCooked}
+            lastCookUndoLabel={lastCookUndo?.recipeTitle ?? null}
+            onUndoLastCook={lastCookUndo ? handleUndoLastCook : undefined}
+            onDismissCookUndo={() => setLastCookUndo(null)}
             onSwitchToDesktop={(targetTab) => {
               if (targetTab) handleSelectTab(targetTab);
               setViewMode('desktop');
@@ -8624,6 +8716,9 @@ export default function App() {
             onSwapMealSlots={handleSwapMealSlots}
             onAutoResolveExpiryConflicts={handleAutoResolveExpiryConflicts}
             onFreezeExpiringItem={handleFreezeExpiringItem}
+            onSaveCustomRecipe={(recipe) => {
+              void handleSaveCustomRecipe(recipe, false);
+            }}
             onUpdateFavoriteDishes={handleUpdateFavoriteDishes}
             onGeneratePlanFromFavorites={handleGeneratePlanFromFavorites}
             onReconcilePlannedShoppingList={handleReconcilePlannedShoppingList}

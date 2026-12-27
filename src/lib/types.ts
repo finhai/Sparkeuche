@@ -512,6 +512,10 @@ export interface RecipeCard {
   isCustom?: boolean;
   imageUrl?: string;
   updatedAt?: string;
+  requiresMultiDayPrep?: boolean;
+  prepLeadDays?: number;
+  targetReadyDate?: string;
+  prepSteps?: Array<{ dayOffset: number; label: string; activeMinutes: number; restNote?: string }>;
 }
 
 export interface RecipeImportResponse {
