@@ -5887,18 +5887,42 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       const planDateIsos = Array.from({ length: daysCount }, (_, idx) =>
         addDaysIso(input.startDateIso, idx)
       );
-      const unavailableDates = new Set(
-        planDateIsos.filter((d) => {
-          const away = workSchedule.dateAwayModes?.[d];
-          return away === 'away' || away === 'eating_out';
-        })
-      );
+      const unavailableDates = new Set<string>();
+      const unavailableSlotKeys = new Set<string>();
+      for (const d of planDateIsos) {
+        const cal = calByDate.get(d);
+        const scheduleAway = workSchedule.dateAwayModes?.[d];
+        const disabledIds = resolveDayDisabledSlotIds(
+          d,
+          workSchedule,
+          cal,
+          input.perDateDisabledSlotIds?.[d]
+        );
+        const activeSlotsForDate = orderedSlots.filter((s) => !disabledIds.includes(s.id));
+        const isAway =
+          Boolean(
+            cal && (cal.skipStorageConsumption || cal.dayMode === 'away' || cal.dayMode === 'eating_out')
+          ) ||
+          scheduleAway === 'away' ||
+          scheduleAway === 'eating_out' ||
+          activeSlotsForDate.length === 0;
+        if (isAway) {
+          unavailableDates.add(d);
+          continue;
+        }
+        for (const s of orderedSlots) {
+          if (disabledIds.includes(s.id) || resolveSlotAwayMode(d, s.id, workSchedule)) {
+            unavailableSlotKeys.add(`${d}::${s.id}`);
+          }
+        }
+      }
       const { assignments, unassignedIds, warnings } = buildReservedSlotAssignments({
         reservedRecipes: input.reservedRecipes,
         dateIsos: planDateIsos,
         slotConfigs: orderedSlots,
         unavailableDates,
         closedShopDates,
+        unavailableSlotKeys,
       });
       reservedWarnings.push(...warnings);
       unassignedReservedIds.push(...unassignedIds);
@@ -6895,6 +6919,26 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       prevDayMainBases = dayMainBases;
       prevDayMainCuisines = dayMainCuisines;
       prevDayMainFormats = dayMainFormats;
+    }
+
+    // Post-pass invariant: guarantee no reserved recipe is ever silently dropped.
+    if (input.reservedRecipes && input.reservedRecipes.length > 0) {
+      const placedIds = new Set<string>();
+      for (const d of days) {
+        for (const s of d.slots ?? []) {
+          if (s.isReserved && s.reservedRecipeId) {
+            placedIds.add(s.reservedRecipeId);
+          }
+        }
+      }
+      for (const res of input.reservedRecipes) {
+        if (!placedIds.has(res.id) && !unassignedReservedIds.includes(res.id)) {
+          unassignedReservedIds.push(res.id);
+          reservedWarnings.push(
+            `„${res.recipe.title}“ konnte wegen zu wenig freien Essenszeiten nicht platziert werden.`
+          );
+        }
+      }
     }
 
     const reconciled = buildReconciledWeek(days, strictBudgetEnforced || goals.tightBudgetMode);

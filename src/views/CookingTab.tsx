@@ -645,20 +645,88 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
     const hasRemoteCatalogDb =
       browseMode === 'all' && serverMode && remoteCatalog.dbExists && !remoteCatalog.failed;
 
-    const usingRemoteItems = hasRemoteCatalogDb && remoteCatalog.items.length > 0;
-    const usingCuratedFallback =
-      hasRemoteCatalogDb && !remoteCatalog.loading && remoteCatalog.items.length === 0;
-
-    const ranked = useMemo(() => {
+    const { ranked, usingRemoteItems, usingCuratedFallback, totalAvailableCount } = useMemo(() => {
       const maxMin = quickFastOnly ? 25 : Number.parseInt(maxMinutes, 10);
-      const sourceEntries = usingRemoteItems
-        ? remoteCatalog.items.map((recipe, idx) => ({
+
+      const matchesClientOnlyFilters = (recipe: RecipeCard) => {
+        if (recipe.requiresMultiDayPrep) return false;
+        if (Number.isFinite(maxMin) && maxMin > 0 && recipe.prepMinutes > maxMin) return false;
+        if (cuisineFilter !== 'Alle' && recipe.cuisine !== cuisineFilter) return false;
+        if (spiceFilter !== 'Alle' && (recipe.spiceLevel ?? 'mild') !== spiceFilter) return false;
+        if (difficultyFilter !== 'Alle' && (recipe.difficulty ?? 'einfach') !== difficultyFilter) {
+          return false;
+        }
+        if (onlyAvailableEquipment && equipment) {
+          const missingEq = recipe.requiredEquipment.some((eq) => !equipment[eq]);
+          if (missingEq) return false;
+        }
+        return true;
+      };
+
+      const hasClientOnlyFilter =
+        cuisineFilter !== 'Alle' ||
+        spiceFilter !== 'Alle' ||
+        difficultyFilter !== 'Alle' ||
+        onlyAvailableEquipment;
+
+      // Backend SQL already filters category, diet (incl. variant_tags), ingredient, search query, and maxMinutes.
+      // Only apply client-only filters to remote results so valid server hits are never silently dropped.
+      if (hasRemoteCatalogDb && remoteCatalog.items.length > 0) {
+        const remoteFiltered = remoteCatalog.items
+          .filter((recipe) => matchesClientOnlyFilters(recipe))
+          .map((recipe, idx) => ({
             recipe,
             urgentHits: recipe.usedIngredients.slice(0, 3),
             openHits: [] as string[],
             score: Math.max(0, remoteCatalog.items.length - idx),
-          }))
-        : browseMode === 'all'
+          }));
+
+        if (remoteFiltered.length > 0) {
+          const sortedRemote =
+            recipeSort === 'title' ||
+            recipeSort === 'prep_time' ||
+            recipeSort === 'ingredients' ||
+            recipeSort === 'quality' ||
+            recipeSort === 'score'
+              ? remoteFiltered
+              : [...remoteFiltered].sort((a, b) => {
+                  const factor = recipeSortDir === 'asc' ? 1 : -1;
+                  let cmp = 0;
+                  switch (recipeSort) {
+                    case 'missing':
+                      cmp = a.recipe.missingIngredients.length - b.recipe.missingIngredients.length;
+                      break;
+                    case 'cost':
+                      cmp = a.recipe.estimatedExtraCostEur - b.recipe.estimatedExtraCostEur;
+                      break;
+                    case 'servings':
+                      cmp = a.recipe.servings - b.recipe.servings;
+                      break;
+                    case 'spice':
+                      cmp =
+                        SPICE_RANK[a.recipe.spiceLevel ?? 'mild'] -
+                        SPICE_RANK[b.recipe.spiceLevel ?? 'mild'];
+                      break;
+                    default:
+                      cmp = a.score - b.score;
+                      break;
+                  }
+                  return cmp * factor || a.recipe.title.localeCompare(b.recipe.title, 'de');
+                });
+          return {
+            ranked: sortedRemote,
+            usingRemoteItems: true,
+            usingCuratedFallback: false,
+            totalAvailableCount: hasClientOnlyFilter ? sortedRemote.length : remoteCatalog.total,
+          };
+        }
+      }
+
+      const fallbackFromEmptyRemote =
+        hasRemoteCatalogDb && !remoteCatalog.loading && browseMode === 'all';
+
+      const sourceEntries =
+        browseMode === 'all'
           ? RECIPE_CATALOG.filter((recipe) => {
               if (appliedWish.trim()) {
                 const q = appliedWish.trim().toLowerCase();
@@ -688,39 +756,16 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
           : baseRanked;
 
       const filtered = sourceEntries.filter(({ recipe }) => {
-        if (recipe.requiresMultiDayPrep) return false;
         if (!matchesCatalogCategory(recipe, browseCategory)) return false;
         if (!matchesCatalogDiet(recipe, dietFilter)) return false;
         if (appliedIngredient.trim() && !matchesCatalogIngredient(recipe, appliedIngredient)) {
           return false;
         }
-        if (Number.isFinite(maxMin) && maxMin > 0 && recipe.prepMinutes > maxMin) return false;
-        if (cuisineFilter !== 'Alle' && recipe.cuisine !== cuisineFilter) return false;
-        if (spiceFilter !== 'Alle' && (recipe.spiceLevel ?? 'mild') !== spiceFilter) return false;
-        if (difficultyFilter !== 'Alle' && (recipe.difficulty ?? 'einfach') !== difficultyFilter) {
-          return false;
-        }
-        if (onlyAvailableEquipment && equipment) {
-          const missingEq = recipe.requiredEquipment.some((eq) => !equipment[eq]);
-          if (missingEq) return false;
-        }
-        return true;
+        return matchesClientOnlyFilters(recipe);
       });
 
-      // Bei aktiver Remote-Sortierung die Seiten-Reihenfolge vom Server stabil beibehalten.
-      if (
-        usingRemoteItems &&
-        (recipeSort === 'title' ||
-          recipeSort === 'prep_time' ||
-          recipeSort === 'ingredients' ||
-          recipeSort === 'quality' ||
-          recipeSort === 'score')
-      ) {
-        return filtered;
-      }
-
       const factor = recipeSortDir === 'asc' ? 1 : -1;
-      return [...filtered].sort((a, b) => {
+      const sorted = [...filtered].sort((a, b) => {
         let cmp = 0;
         switch (recipeSort) {
           case 'ingredients':
@@ -756,6 +801,13 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
         }
         return cmp * factor || a.recipe.title.localeCompare(b.recipe.title, 'de');
       });
+
+      return {
+        ranked: sorted,
+        usingRemoteItems: false,
+        usingCuratedFallback: fallbackFromEmptyRemote,
+        totalAvailableCount: sorted.length,
+      };
     }, [
       baseRanked,
       browseMode,
@@ -764,8 +816,10 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
       quickFastOnly,
       appliedWish,
       appliedIngredient,
-      usingRemoteItems,
+      hasRemoteCatalogDb,
       remoteCatalog.items,
+      remoteCatalog.total,
+      remoteCatalog.loading,
       maxMinutes,
       cuisineFilter,
       spiceFilter,
@@ -784,7 +838,6 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
     const hasMoreToLoad = usingRemoteItems
       ? remoteCatalog.items.length < remoteCatalog.total
       : visibleRanked.length < ranked.length;
-    const totalAvailableCount = usingRemoteItems ? remoteCatalog.total : ranked.length;
 
     // Lazy Loading beim Scrollen über IntersectionObserver (Button bleibt als Fallback).
     useEffect(() => {

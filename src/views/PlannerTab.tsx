@@ -1380,16 +1380,6 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
               Meine Gerichte ({preferences?.favoriteDishes?.length ?? 0})
             </button>
           )}
-          {onOpenCalendar && (
-            <button
-              type="button"
-              onClick={onOpenCalendar}
-              className="h-9 px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] cursor-pointer"
-            >
-              <CalendarDays className="w-3.5 h-3.5 text-[#DE6B9C]" />
-              Kalender
-            </button>
-          )}
           {onChangeDisplay && (
             <DisplayOptionsMenu section="planner" display={display} onChangeDisplay={onChangeDisplay} />
           )}
@@ -2034,10 +2024,12 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                   ) : null}
                 </div>
                 {(() => {
-                  const rawSum = formatCleanSummary(
-                    displayMealPlan.weekSummary,
-                    `${displayMealPlan.days.filter((d) => Boolean(d.mealTitle) || (d.slots && d.slots.length > 0)).length} von ${displayMealPlan.days.length} Tagen geplant.`
-                  );
+                  const activeDaysCnt = displayMealPlan.days.filter(isPlanDayPopulated).length;
+                  const fallbackSum = `${activeDaysCnt} von ${displayMealPlan.days.length} Tagen geplant.`;
+                  const rawSum =
+                    activeDaysCnt > 0 && /noch kein wochenplan/i.test(displayMealPlan.weekSummary ?? '')
+                      ? fallbackSum
+                      : formatCleanSummary(displayMealPlan.weekSummary, fallbackSum);
                   const compactSum = rawSum
                     .replace(/^\d+-Tage-Plan(?:\s*\([^)]+\))?\s*/i, '')
                     .replace(/^\(([^)]+)\)\s*/, '$1 ')

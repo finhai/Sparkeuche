@@ -165,6 +165,7 @@ export function buildReservedSlotAssignments(params: {
   slotConfigs: MealSlotConfig[];
   unavailableDates?: Set<string>;
   closedShopDates?: Set<string>;
+  unavailableSlotKeys?: Set<string>;
 }): {
   assignments: ReservedSlotAssignment[];
   unassignedIds: string[];
@@ -176,21 +177,23 @@ export function buildReservedSlotAssignments(params: {
     slotConfigs,
     unavailableDates = new Set<string>(),
     closedShopDates = new Set<string>(),
+    unavailableSlotKeys = new Set<string>(),
   } = params;
 
   if (reservedRecipes.length === 0 || dateIsos.length === 0 || slotConfigs.length === 0) {
     return { assignments: [], unassignedIds: reservedRecipes.map((r) => r.id), warnings: [] };
   }
 
-  const pickBestSlot = (preferred?: MealSlotType): MealSlotConfig | undefined => {
+  const pickBestSlot = (dateIso: string, preferred?: MealSlotType): MealSlotConfig | undefined => {
+    const isOpen = (s: MealSlotConfig) => !unavailableSlotKeys.has(`${dateIso}::${s.id}`);
     if (preferred) {
-      const exact = slotConfigs.find((s) => s.slotType === preferred);
+      const exact = slotConfigs.find((s) => s.slotType === preferred && isOpen(s));
       if (exact) return exact;
     }
     return (
-      slotConfigs.find((s) => s.slotType === 'dinner') ??
-      slotConfigs.find((s) => s.slotType === 'lunch') ??
-      slotConfigs[0]
+      slotConfigs.find((s) => s.slotType === 'dinner' && isOpen(s)) ??
+      slotConfigs.find((s) => s.slotType === 'lunch' && isOpen(s)) ??
+      slotConfigs.find(isOpen)
     );
   };
 
@@ -211,13 +214,16 @@ export function buildReservedSlotAssignments(params: {
         flexible.push(res);
         continue;
       }
-      const preferredSlot = pickBestSlot(res.preferredSlotType);
+      const preferredSlot = pickBestSlot(res.preferredDateIso, res.preferredSlotType);
       if (!preferredSlot) {
-        unassignedIds.push(res.id);
+        warnings.push(
+          `„${res.recipe.title}“ war für ${res.preferredDateIso} vorgemerkt, dort sind aber keine Essenszeiten aktiv — Planer wählt Ersatztag.`
+        );
+        flexible.push(res);
         continue;
       }
       const key = `${res.preferredDateIso}::${preferredSlot.id}`;
-      if (!occupied.has(key)) {
+      if (!occupied.has(key) && !unavailableSlotKeys.has(key)) {
         occupied.add(key);
         assignments.push({
           reservedId: res.id,
@@ -234,7 +240,8 @@ export function buildReservedSlotAssignments(params: {
       const altSlot = slotConfigs.find(
         (s) =>
           (s.slotType === 'lunch' || s.slotType === 'dinner') &&
-          !occupied.has(`${res.preferredDateIso}::${s.id}`)
+          !occupied.has(`${res.preferredDateIso}::${s.id}`) &&
+          !unavailableSlotKeys.has(`${res.preferredDateIso}::${s.id}`)
       );
       if (altSlot) {
         occupied.add(`${res.preferredDateIso}::${altSlot.id}`);
@@ -261,16 +268,17 @@ export function buildReservedSlotAssignments(params: {
 
   for (const res of flexible) {
     let placed = false;
-    const preferredOrder = [
-      pickBestSlot(res.preferredSlotType),
-      ...slotConfigs.filter((s) => s.slotType === 'dinner' || s.slotType === 'lunch'),
-      ...slotConfigs,
-    ].filter((s, idx, arr): s is MealSlotConfig => Boolean(s) && arr.indexOf(s) === idx);
 
     for (const dateIso of candidateDates) {
+      const preferredOrder = [
+        pickBestSlot(dateIso, res.preferredSlotType),
+        ...slotConfigs.filter((s) => s.slotType === 'dinner' || s.slotType === 'lunch'),
+        ...slotConfigs,
+      ].filter((s, idx, arr): s is MealSlotConfig => Boolean(s) && arr.indexOf(s) === idx);
+
       for (const slot of preferredOrder) {
         const key = `${dateIso}::${slot.id}`;
-        if (!occupied.has(key)) {
+        if (!occupied.has(key) && !unavailableSlotKeys.has(key)) {
           occupied.add(key);
           assignments.push({
             reservedId: res.id,

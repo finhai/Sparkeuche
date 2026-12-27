@@ -25,11 +25,15 @@ export function mapBackendCatalogRowToRecipeCard(raw: Record<string, unknown>): 
   const prepTime =
     totalMin > 0 ? `${Math.round(totalMin)} Min.` : typeof raw.prepTime === 'string' ? raw.prepTime : '25 Min.';
   const servings = Math.max(1, Number(raw.servings ?? 2) || 2);
-  const rawDietTags = Array.isArray(raw.dietTags)
-    ? raw.dietTags
-    : Array.isArray(raw.diet_tags)
-      ? raw.diet_tags
-      : [];
+  const toStringList = (val: unknown): string[] => {
+    if (Array.isArray(val)) return val.map((x) => String(x).trim()).filter(Boolean);
+    if (typeof val === 'string' && val.trim()) {
+      return val.split(/[,;]+/).map((s) => s.trim()).filter(Boolean);
+    }
+    return [];
+  };
+  const rawDietTags = toStringList(raw.dietTags ?? raw.diet_tags);
+  const rawVariantTags = toStringList(raw.variantTags ?? raw.variant_tags);
   const rawIngredients = Array.isArray(raw.ingredients) ? raw.ingredients : [];
   const rawSteps = Array.isArray(raw.steps) ? raw.steps : [];
   const matchedPantry = Array.isArray(raw.matchedPantry)
@@ -65,12 +69,15 @@ export function mapBackendCatalogRowToRecipeCard(raw: Record<string, unknown>): 
     raw.isDirectSource ?? raw.is_direct_source ?? (sourceUrl && /^https?:\/\//i.test(sourceUrl))
   );
   const category = String(raw.category ?? 'cooking').trim().toLowerCase();
-  const dietTags = rawDietTags.map((x) => String(x)).filter(Boolean);
+  const dietTags = rawDietTags;
   const qualityRaw = Number(raw.qualityScore ?? raw.quality_score ?? 0);
-  const extraTags = [
-    ...(category ? [category] : []),
-    ...(Number.isFinite(qualityRaw) && qualityRaw > 0 ? [`quality:${Math.round(qualityRaw)}`] : []),
-  ];
+  const extraTags = Array.from(
+    new Set([
+      ...(category ? [category] : []),
+      ...rawVariantTags.map((t) => t.toLowerCase()),
+      ...(Number.isFinite(qualityRaw) && qualityRaw > 0 ? [`quality:${Math.round(qualityRaw)}`] : []),
+    ])
+  );
 
   return {
     id: `catdb-${idNum || Math.random().toString(36).slice(2, 8)}`,
@@ -113,10 +120,10 @@ export function extractRecipeQualityScore(recipe: RecipeCard): number {
 export function matchesCatalogDiet(recipe: RecipeCard, dietFilter: CatalogDietFilter): boolean {
   if (dietFilter === 'all') return true;
   const hay = [...(recipe.dietTags ?? []), ...(recipe.tags ?? [])].join(' ').toLowerCase();
-  const isVegan = /\bvegan\b/.test(hay);
+  const isVegan = /\b(vegan|pflanzlich|plant[- ]?based)\b/.test(hay);
   if (dietFilter === 'vegan') return isVegan;
   // Vegetarisch schließt vegane Rezepte automatisch ein.
-  return isVegan || /vegetar/.test(hay);
+  return isVegan || /vegetar|\bveggie\b/.test(hay);
 }
 
 export function matchesCatalogIngredient(recipe: RecipeCard, ingredientQuery: string): boolean {

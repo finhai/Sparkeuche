@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRightLeft,
   Bookmark,
+  CalendarOff,
   CheckCircle2,
   Clock,
   Lock,
@@ -14,6 +15,7 @@ import {
   Sparkles,
   Trash2,
   Undo2,
+  UtensilsCrossed,
   X,
 } from 'lucide-react';
 import { RecipeDetailModal } from './RecipeDetailModal';
@@ -224,7 +226,31 @@ export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
   const reservedSnapshot = mealPlan.reservedRecipesSnapshot ?? [];
   const placedReservedCount = useMemo(() => {
     const allSlots = mealPlan.days.flatMap((d) => d.slots ?? []);
-    return allSlots.filter((s) => s.isReserved).length;
+    const uniqueIds = new Set<string>();
+    for (const s of allSlots) {
+      if (s.isReserved) {
+        uniqueIds.add(s.reservedRecipeId || s.title);
+      }
+    }
+    return uniqueIds.size;
+  }, [mealPlan.days]);
+
+  const { activeDayCount, awayDayCount, pantryZeroSlotCount } = useMemo(() => {
+    let active = 0;
+    let away = 0;
+    let zeroSlots = 0;
+    for (const d of mealPlan.days) {
+      const slots = d.slots ?? [];
+      if (slots.length === 0) {
+        away += 1;
+      } else {
+        active += 1;
+        for (const s of slots) {
+          if (s.estimatedCostEur <= 0.01 && s.buyItems.length === 0) zeroSlots += 1;
+        }
+      }
+    }
+    return { activeDayCount: active, awayDayCount: away, pantryZeroSlotCount: zeroSlots };
   }, [mealPlan.days]);
 
   const unassignedReservedTitles = useMemo(() => {
@@ -237,6 +263,9 @@ export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
 
   const isDraft = mealPlan.reviewStatus === 'draft';
   const hasBudgetTarget = Boolean(mealPlan.planBudgetEur && mealPlan.planBudgetEur > 0);
+  const budgetRatioPct = hasBudgetTarget
+    ? Math.min(100, Math.round((mealPlan.estimatedTotalEur / Math.max(0.01, mealPlan.planBudgetEur ?? 1)) * 100))
+    : 0;
   const overBudget =
     hasBudgetTarget && mealPlan.estimatedTotalEur > (mealPlan.planBudgetEur ?? 0) + 0.05;
   const canPickAlternative = Boolean(onReplaceSlotRecipe && preferences);
@@ -251,7 +280,7 @@ export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
       {/* Isolated Top Header */}
       <header className="shrink-0 border-b border-[#F5EFF3]/12 bg-[#1B1420] px-4 sm:px-6 py-3">
         <div className="max-w-[1280px] mx-auto flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0 space-y-0.5">
+          <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <span
                 className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium border ${
@@ -276,20 +305,42 @@ export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
                 {mealPlan.days.length}-Tage-Wochenplan
               </h1>
             </div>
-            <p className="text-xs text-[#CFC1CB] tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
-              <span className={overBudget ? 'text-[#E4B45C] font-medium' : 'text-[#6EC494] font-medium'}>
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[#CFC1CB] tabular-nums">
+              <span className={overBudget ? 'text-[#E4B45C] font-semibold' : 'text-[#6EC494] font-semibold'}>
                 {formatEur(mealPlan.estimatedTotalEur)}
                 {hasBudgetTarget ? ` / ${formatEur(mealPlan.planBudgetEur ?? 0)}` : ''} Einkauf
               </span>
+              <span className="text-[#A896A3]">
+                · {activeDayCount} aktiv{awayDayCount > 0 ? `, ${awayDayCount} frei/auswärts` : ''}
+              </span>
+              {pantryZeroSlotCount > 0 && (
+                <span className="text-[#6EC494]">· {pantryZeroSlotCount}× Vorrat (0 €)</span>
+              )}
               {varietyAudit && varietyAudit.totalMainSlots >= 2 && (
                 <span className="text-[#A896A3]">· {varietyAudit.summary}</span>
               )}
               {reservedSnapshot.length > 0 && (
-                <span className="text-[#DE6B9C]">
-                  · Vorgemerkt: {placedReservedCount}/{reservedSnapshot.length} eingeplant
+                <span
+                  className={
+                    placedReservedCount < reservedSnapshot.length
+                      ? 'text-[#E4B45C] font-medium'
+                      : 'text-[#DE6B9C] font-medium'
+                  }
+                >
+                  · Vorgemerkt: {placedReservedCount}/{reservedSnapshot.length}
                 </span>
               )}
-            </p>
+            </div>
+            {hasBudgetTarget && (
+              <div className="h-1.5 w-full max-w-sm rounded-full bg-[#120D16] overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    overBudget ? 'bg-[#E4B45C]' : 'bg-[#6EC494]'
+                  }`}
+                  style={{ width: `${Math.max(mealPlan.estimatedTotalEur > 0 ? 4 : 0, budgetRatioPct)}%` }}
+                />
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -484,15 +535,21 @@ export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
           )}
 
           {/* Day Cards Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 items-start">
             {mealPlan.days.map((day, dayIdx) => {
               const slots = day.slots ?? [];
               const daySelectValue = resolveCurrentDaySelectValue(day, preferences);
+              const isAwayOrEmpty = slots.length === 0;
+              const isEatingOut = daySelectValue === 'eating_out';
               const dayServings = Math.max(1, day.servings || preferences?.servings || 1);
               return (
                 <article
                   key={`${day.dateIso}-${dayIdx}`}
-                  className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-3.5 flex flex-col gap-2.5"
+                  className={`rounded-xl border p-3.5 flex flex-col gap-2.5 transition-colors ${
+                    isAwayOrEmpty
+                      ? 'bg-[#161119]/75 border-dashed border-[#F5EFF3]/12'
+                      : 'bg-[#1D1620] border-[#F5EFF3]/12'
+                  }`}
                 >
                   <div className="space-y-2 border-b border-[#F5EFF3]/[0.08] pb-2.5">
                     <div className="flex items-baseline justify-between gap-2">
@@ -502,8 +559,20 @@ export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
                           <span className="ml-2 text-[11px] font-medium text-[#DE6B9C]">Heute</span>
                         )}
                       </h2>
-                      <span className="text-[11px] text-[#A896A3] tabular-nums">
-                        {formatEur(day.estimatedCostEur)}
+                      <span
+                        className={`text-[11px] tabular-nums font-medium ${
+                          isAwayOrEmpty
+                            ? 'text-[#A896A3]/75'
+                            : day.estimatedCostEur <= 0.01
+                              ? 'text-[#6EC494]'
+                              : 'text-[#CFC1CB]'
+                        }`}
+                      >
+                        {isAwayOrEmpty
+                          ? 'kein Einkauf'
+                          : day.estimatedCostEur <= 0.01
+                            ? '0,00 € · Vorrat'
+                            : formatEur(day.estimatedCostEur)}
                       </span>
                     </div>
 
@@ -531,7 +600,7 @@ export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
                             <option value="away">Abwesend / kein Kochen</option>
                           </select>
                         )}
-                        {onUpdateDayServings && (
+                        {onUpdateDayServings && !isAwayOrEmpty && (
                           <div className="inline-flex items-center rounded-lg bg-[#151018] border border-[#F5EFF3]/12 h-8 px-1 gap-1 shrink-0">
                             <button
                               type="button"
@@ -560,22 +629,33 @@ export const PlanReviewModal: React.FC<PlanReviewModalProps> = ({
                     )}
                   </div>
 
-                  {slots.length === 0 ? (
-                    <p className="text-xs text-[#A896A3] py-3 text-center">
-                      {day.mealTitle || 'Kein Gericht eingeplant'}
-                    </p>
+                  {isAwayOrEmpty ? (
+                    <div className="flex items-center justify-center gap-2 py-2.5 text-xs text-[#A896A3]">
+                      {isEatingOut ? (
+                        <UtensilsCrossed className="w-3.5 h-3.5 text-[#A896A3]/80 shrink-0" />
+                      ) : (
+                        <CalendarOff className="w-3.5 h-3.5 text-[#A896A3]/80 shrink-0" />
+                      )}
+                      <span>
+                        {day.mealTitle ||
+                          (isEatingOut ? 'Auswärts essen — nichts geplant' : 'Kein Gericht eingeplant')}
+                      </span>
+                    </div>
                   ) : (
                     <ul className="space-y-2">
                       {slots.map((slot) => {
                         const isPickerOpen =
                           pickerTarget?.dayIndex === dayIdx && pickerTarget?.slotId === slot.id;
+                        const isZeroCostPantry = slot.estimatedCostEur <= 0.01 && slot.buyItems.length === 0;
                         return (
                           <li
                             key={slot.id}
-                            className={`rounded-lg border p-2.5 space-y-2 ${
+                            className={`rounded-lg border border-l-2 p-2.5 space-y-2 ${
                               slot.isReserved
-                                ? 'bg-[#2A1B29]/75 border-[#DE6B9C]/45'
-                                : 'bg-[#151018] border-[#F5EFF3]/[0.08]'
+                                ? 'bg-[#2A1B29]/75 border-[#DE6B9C]/35 border-l-[#DE6B9C]'
+                                : isZeroCostPantry
+                                  ? 'bg-[#151018] border-[#F5EFF3]/[0.08] border-l-[#6EC494]/70'
+                                  : 'bg-[#151018] border-[#F5EFF3]/[0.08] border-l-[#7DD3FC]/60'
                             }`}
                           >
                             <div className="flex items-start justify-between gap-2">

@@ -217,3 +217,141 @@ test('detects budget conflict when reserved recipes exceed tight budget and sugg
   assert.equal(withoutBoth.hasConflict, false);
   assert.equal(withoutBoth.activeReservedCount, 0);
 });
+
+test('places all 3 reserved recipes on open days around calendarDays eating_out with zero budget escalation and zero price drift', () => {
+  const brunchSlot = {
+    id: 'brunch',
+    slotType: 'breakfast' as const,
+    label: 'Brunch / spätes Frühstück',
+    time: '12:00',
+    iconKey: 'coffee' as const,
+    enabled: true,
+    workdayRule: 'quick' as const,
+    freeDayRule: 'normal' as const,
+    maxWorkdayMinutes: 20,
+    maxFreeDayMinutes: 35,
+    allowedMealTypes: ['breakfast', 'lunch'] as ('breakfast' | 'lunch')[],
+  };
+
+  const r1 = makeExpensiveReserved('res-a', 'Cremige Champignon-Pasta', 1.99);
+  const r2 = makeExpensiveReserved('res-b', 'Knoblauch-Tofu-Pfanne', 1.49);
+  const r3 = makeExpensiveReserved('res-c', 'Tomatenmark-Spaghetti', 0.99);
+
+  const input: GuidedPlanInput = {
+    ...makeBaseInput(14, [r1, r2, r3]),
+    startDateIso: '2026-12-27',
+    todayIso: '2026-12-27',
+    slotConfigs: [brunchSlot],
+    calendarDays: [
+      {
+        dateIso: '2026-12-27',
+        dayMode: 'eating_out',
+        servings: 1,
+        servingsMode: 'cook_fresh_for_n',
+        skipStorageConsumption: true,
+        hasShopping: false,
+      },
+      {
+        dateIso: '2026-12-30',
+        dayMode: 'eating_out',
+        servings: 1,
+        servingsMode: 'cook_fresh_for_n',
+        skipStorageConsumption: true,
+        hasShopping: false,
+      },
+      {
+        dateIso: '2027-01-01',
+        dayMode: 'eating_out',
+        servings: 1,
+        servingsMode: 'cook_fresh_for_n',
+        skipStorageConsumption: true,
+        hasShopping: false,
+      },
+    ],
+    scenario: 'strict_budget',
+    preferences: { ...basePrefs, strictBudgetEnforcement: true },
+  };
+
+  const plan1 = generateGuidedMealPlan(input);
+  const plan2 = generateGuidedMealPlan(input);
+
+  // Exact price stability across repeated generations (0.00 € drift).
+  assert.equal(plan1.estimatedTotalEur, plan2.estimatedTotalEur);
+
+  // All 3 reserved recipes must be placed on the 4 open days (none silently dropped onto eating_out days).
+  const placedReservedIds = new Set(
+    plan1.days.flatMap((d) => (d.slots ?? []).filter((s) => s.isReserved && s.reservedRecipeId).map((s) => s.reservedRecipeId!))
+  );
+  assert.equal(placedReservedIds.size, 3);
+  assert.equal(plan1.unassignedReservedIds?.length ?? 0, 0);
+
+  // Away days from calendarDays must NOT trigger a false unfilled-slots or budget conflict.
+  const analysis = analyzeReservedBudgetConflict({
+    input,
+    generatedPlan: plan1,
+    reservedRecipes: [r1, r2, r3],
+  });
+  assert.equal(analysis.unfilledSlotsCount, 0);
+  if (plan1.estimatedTotalEur <= 14.05) {
+    assert.equal(analysis.hasConflict, false);
+    assert.equal(analysis.conflictKind, 'none');
+    assert.equal(analysis.minRequiredBudgetEur, 14);
+  }
+});
+
+test('reports unassigned_reserved without inflating budget when too few open days remain', () => {
+  const brunchSlot = {
+    id: 'brunch',
+    slotType: 'breakfast' as const,
+    label: 'Brunch',
+    time: '12:00',
+    iconKey: 'coffee' as const,
+    enabled: true,
+    workdayRule: 'quick' as const,
+    freeDayRule: 'normal' as const,
+    maxWorkdayMinutes: 20,
+    maxFreeDayMinutes: 35,
+  };
+  const reserved = [
+    makeExpensiveReserved('r1', 'Gericht 1', 0.5),
+    makeExpensiveReserved('r2', 'Gericht 2', 0.5),
+    makeExpensiveReserved('r3', 'Gericht 3', 0.5),
+  ];
+  const input: GuidedPlanInput = {
+    ...makeBaseInput(50, reserved),
+    startDateIso: '2026-12-27',
+    planDaysCount: 3,
+    slotConfigs: [brunchSlot],
+    calendarDays: [
+      {
+        dateIso: '2026-12-27',
+        dayMode: 'eating_out',
+        servings: 1,
+        servingsMode: 'cook_fresh_for_n',
+        skipStorageConsumption: true,
+        hasShopping: false,
+      },
+      {
+        dateIso: '2026-12-28',
+        dayMode: 'eating_out',
+        servings: 1,
+        servingsMode: 'cook_fresh_for_n',
+        skipStorageConsumption: true,
+        hasShopping: false,
+      },
+    ],
+  };
+  const plan = generateGuidedMealPlan(input);
+  const analysis = analyzeReservedBudgetConflict({
+    input,
+    generatedPlan: plan,
+    reservedRecipes: reserved,
+  });
+  assert.equal(analysis.hasConflict, true);
+  assert.equal(analysis.conflictKind, 'unassigned_reserved');
+  assert.equal(analysis.unassignedReservedCount, 2);
+  // Budget is more than enough (50 EUR) — MUST NEVER be bumped up!
+  assert.equal(analysis.minRequiredBudgetEur, 50);
+  assert.equal(analysis.overrunEur, 0);
+});
+

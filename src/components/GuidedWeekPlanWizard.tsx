@@ -330,7 +330,8 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
     if (nextBudget && nextBudget > 0 && nextBudget !== lastPropPlanBudgetRef.current) {
       lastPropPlanBudgetRef.current = nextBudget;
       if (!dirtyBudgetRef.current) {
-        setPlanBudgetEur(Math.round(nextBudget));
+        // Keep exact cents/half-euros — never round 14.50 up to 15.00!
+        setPlanBudgetEur(Math.round(nextBudget * 100) / 100);
       }
     }
   }, [currentPlan.planBudgetEur]);
@@ -1077,9 +1078,13 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
             <div className="space-y-1">
               <p className="font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5">
                 <AlertTriangle className="w-4 h-4 text-[#E4B45C] shrink-0" />
-                {budgetConflict.analysis.hasConflict
-                  ? 'Vorgemerkte Rezepte überschreiten dein Budget'
-                  : 'Passt jetzt in dein Budget!'}
+                {!budgetConflict.analysis.hasConflict
+                  ? 'Passt jetzt in dein Budget!'
+                  : budgetConflict.analysis.conflictKind === 'budget_overrun'
+                    ? 'Vorgemerkte Rezepte überschreiten dein Budget'
+                    : budgetConflict.analysis.conflictKind === 'unassigned_reserved'
+                      ? 'Nicht alle vorgemerkten Rezepte passen in die freien Tage'
+                      : 'Einige aktive Essenszeiten blieben ohne Rezept'}
               </p>
               <p className="text-[#E6D6CE] leading-relaxed">
                 {budgetConflict.analysis.hasConflict
@@ -1139,24 +1144,28 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 pt-1">
-            {budgetConflict.analysis.hasConflict && (
-              <button
-                type="button"
-                onClick={() => {
-                  const targetBudget = budgetConflict.analysis.minRequiredBudgetEur;
-                  dirtyBudgetRef.current = true;
-                  setPlanBudgetEur(targetBudget);
-                  applyGeneratedPlanNow(
-                    { ...budgetConflict.analysis.cheapestPlan, planBudgetEur: targetBudget },
-                    budgetConflict.committedPlaces
-                  );
-                }}
-                className="h-9 px-3.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] cursor-pointer tabular-nums"
-              >
-                Budget auf {formatEur(budgetConflict.analysis.minRequiredBudgetEur)} erhöhen &amp;
-                Plan erstellen
-              </button>
-            )}
+            {budgetConflict.analysis.hasConflict &&
+              budgetConflict.analysis.conflictKind === 'budget_overrun' &&
+              budgetConflict.analysis.minRequiredBudgetEur >
+                budgetConflict.analysis.currentBudgetEur + 0.01 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetBudget = budgetConflict.analysis.minRequiredBudgetEur;
+                    dirtyBudgetRef.current = true;
+                    lastPropPlanBudgetRef.current = targetBudget;
+                    setPlanBudgetEur(targetBudget);
+                    applyGeneratedPlanNow(
+                      { ...budgetConflict.analysis.cheapestPlan, planBudgetEur: targetBudget },
+                      budgetConflict.committedPlaces
+                    );
+                  }}
+                  className="h-9 px-3.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] cursor-pointer tabular-nums"
+                >
+                  Budget auf {formatEur(budgetConflict.analysis.minRequiredBudgetEur)} erhöhen &amp;
+                  Plan erstellen
+                </button>
+              )}
             {(budgetConflict.excludedIds.length > 0 || !budgetConflict.analysis.hasConflict) && (
               <button
                 type="button"
