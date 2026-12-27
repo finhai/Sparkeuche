@@ -7990,6 +7990,8 @@ export default function App() {
       calendarDays={state.calendarDays}
       cookedComponents={state.cookedComponents}
       mealPlan={state.mealPlan}
+      inventory={state.inventory}
+      unitSystem={state.preferences.unitSystem ?? 'metric'}
       offers={state.offers}
       preferences={state.preferences}
       monthlyCookingRemaining={cookingPacing.monthRemaining}
