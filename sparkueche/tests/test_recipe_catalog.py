@@ -317,3 +317,81 @@ def test_classify_category_avoids_substring_false_positives() -> None:
     for title, expected in cases:
         assert recipe_catalog_repo.classify_recipe_category(title) == expected, title
 
+
+def test_infer_diet_tags_and_legacy_backfill_pagination(tmp_path: Path) -> None:
+    import sqlite3
+
+    # 1) Direkte Regelprüfung (inkl. pflanzlicher Begriffe & Fleisch-/Fisch-Abgrenzung)
+    vegan_cases = [
+        ("Spaghetti Napoli", ["400 g Spaghetti", "400 g passierte Tomaten", "1 Zwiebel", "2 EL Olivenöl"]),
+        ("Gemüsecurry mit Kokosmilch", ["400 ml Kokosmilch", "200 g Brokkoli", "1 EL Currypaste", "200 ml Gemüsebrühe"]),
+        ("Räuchertofu-Pfanne", ["200 g Räuchertofu", "2 EL Sojasauce", "1 Paprika", "1 EL Margarine"]),
+        ("Erdnuss-Nudeln", ["200 g Nudeln", "3 EL Erdnussbutter", "100 ml Hafermilch"]),
+    ]
+    for title, ings in vegan_cases:
+        parsed = [recipe_catalog_repo.parse_ingredient_line(x) for x in ings]
+        tags = recipe_catalog_repo.infer_diet_tags(title, parsed)
+        assert "Vegetarisch" in tags and "Vegan" in tags, (title, tags)
+
+    veg_only_cases = [
+        ("Käsespätzle", ["400 g Spätzle", "150 g Bergkäse", "1 Zwiebel", "20 g Butter"]),
+        ("Rührei mit Schnittlauch", ["3 Eier", "2 EL Milch", "1 Bund Schnittlauch"]),
+        ("Kartoffelsalat klassisch", ["500 g Kartoffeln", "100 g Mayonnaise", "1 Zwiebel"]),
+    ]
+    for title, ings in veg_only_cases:
+        parsed = [recipe_catalog_repo.parse_ingredient_line(x) for x in ings]
+        tags = recipe_catalog_repo.infer_diet_tags(title, parsed)
+        assert "Vegetarisch" in tags and "Vegan" not in tags, (title, tags)
+
+    non_veg_cases = [
+        ("Spargel-Kartoffel-Gemüse mit Lamm", ["500 g Spargel", "400 g Kartoffeln", "300 g Lammfilet"]),
+        ("Bratkartoffeln mit Speck", ["400 g Kartoffeln", "100 g Speck", "1 Zwiebel"]),
+        ("Lachsfilet mit Brokkoli", ["300 g Lachsfilet", "300 g Brokkoli"]),
+        ("Hähnchen-Curry", ["300 g Hähnchenbrust", "400 ml Kokosmilch"]),
+        ("Tofu und Hähnchen", ["200 g Tofu", "200 g Hähnchen"]),
+        ("Asia-Pfanne", ["200 g Nudeln", "2 EL Sojasauce oder Fischsauce"]),
+        ("Thunfischsalat", ["1 Dose Thunfisch", "1 Salatkopf"]),
+    ]
+    for title, ings in non_veg_cases:
+        parsed = [recipe_catalog_repo.parse_ingredient_line(x) for x in ings]
+        tags = recipe_catalog_repo.infer_diet_tags(title, parsed)
+        assert "Vegetarisch" not in tags and "Vegan" not in tags, (title, tags)
+
+    # 2) Legacy-DB ohne diet_tags_json wird beim Init automatisch nachgetaggt & paginiert sauber
+    db_path = tmp_path / "legacy_diet_catalog.db"
+    recipe_catalog_repo.init_recipe_catalog_db(db_path)
+    with sqlite3.connect(str(db_path)) as conn:
+        for i in range(6):
+            conn.execute(
+                """
+                INSERT INTO recipes (content_hash, title, cluster_key, category, ingredients_json, core_ingredients_json, steps_json, diet_tags_json, variant_tags_json, is_canonical)
+                VALUES (?, ?, ?, 'cooking', ?, ?, '["Kochen"]', '[]', '[]', 1)
+                """,
+                (
+                    f"veg-{i}",
+                    f"Tomatennudeln Variante {i}",
+                    f"tomatennudeln-{i}",
+                    json.dumps([{"name": "Spaghetti", "normalizedName": "spaghetti", "raw": "200 g Spaghetti"}, {"name": "Tomaten", "normalizedName": "tomaten", "raw": "300 g Tomaten"}]),
+                    json.dumps(["spaghetti", "tomaten"]),
+                ),
+            )
+        conn.execute(
+            """
+            INSERT INTO recipes (content_hash, title, cluster_key, category, ingredients_json, core_ingredients_json, steps_json, diet_tags_json, variant_tags_json, is_canonical)
+            VALUES ('meat-1', 'Rindergulasch', 'rindergulasch', 'cooking', ?, '["rindfleisch"]', '["Schmoren"]', '[]', '[]', 1)
+            """,
+            (json.dumps([{"name": "Rindfleisch", "normalizedName": "rindfleisch", "raw": "500 g Rindfleisch"}]),),
+        )
+        # Erzwinge erneute Migration
+        conn.execute("DELETE FROM catalog_meta WHERE key = 'diet_classifier_version'")
+        conn.commit()
+
+    recipe_catalog_repo.init_recipe_catalog_db(db_path)
+    page1 = recipe_catalog_repo.search_catalog(diet="vegetarisch", limit=4, offset=0, db_path=db_path)
+    page2 = recipe_catalog_repo.search_catalog(diet="vegetarisch", limit=4, offset=4, db_path=db_path)
+    assert page1["total"] == 6
+    assert len(page1["items"]) == 4
+    assert len(page2["items"]) == 2
+    assert all("Rindergulasch" != item["title"] for item in page1["items"] + page2["items"])
+
+

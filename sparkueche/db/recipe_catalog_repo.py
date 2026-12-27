@@ -373,6 +373,61 @@ _BAKING_INGREDIENT_HINTS: frozenset[str] = frozenset(
 )
 
 CATEGORY_CLASSIFIER_VERSION = "4"
+DIET_CLASSIFIER_VERSION = "1"
+
+# Tierische Zutatenmuster für verlässliche Vegetarisch-/Vegan-Erkennung aus Zutatenlisten.
+_PLANT_SUBSTITUTE_PREFIX_RE = re.compile(
+    r"\b(?:vegan\w*|vegetarisch\w*|veggi\w*|pflanzlich\w*|plant[\s-]?based|meatless|faux|"
+    r"soja|tofu|seitan|tempeh|hafer|mandel|kokos|reis|lupin\w*|erbsen|kichererbsen|jackfruit|cashew|walnuss|sonnenblumen|dinkel|walnüsse)\b",
+    re.IGNORECASE,
+)
+_PLANT_SAFE_TERM_RE = re.compile(
+    r"\b(?:kokosmilch|kokosnussmilch|kokossahne|kokoscreme|kokosjoghurt|kokosöl|kokosfett|kokosbutter|"
+    r"hafermilch|haferdrink|hafersahne|hafercuisine|hafer[\s-]?cuisine|"
+    r"sojamilch|sojadrink|sojasahne|sojacuisine|soja[\s-]?cuisine|sojajoghurt|sojasauce|sojasoße|sojagranulat|sojahack|sojaschnitzel|"
+    r"mandelmilch|mandeldrink|mandelsahne|mandelsplitter|mandelmus|"
+    r"reismilch|reisdrink|cashewmilch|cashewsahne|dinkeldrink|erbsenmilch|"
+    r"erdnussbutter|erdnussmus|kakaobutter|sheabutter|mandelbutter|haselnussbutter|apfelbutter|"
+    r"margarine|fruchtfleisch|gemüsebrühe|gemüsefond|pilzbrühe|kräuterbrühe|vegetable\s+broth|vegetable\s+stock|"
+    r"tofu|räuchertofu|seidentofu|naturtofu|seitan|tempeh|jackfruit|"
+    r"coconut\s+milk|coconut\s+cream|oat\s+milk|soy\s+milk|almond\s+milk|rice\s+milk|peanut\s+butter|cocoa\s+butter|almond\s+butter|"
+    r"vegan\w*\s+(?:butter|käse|sahne|milch|joghurt|frischkäse|quark|schmand|hack\w*|schnitzel|wurst|würstchen|speck|schinken|burger|fisch|hähnchen|gyros|döner|mayo\w*|ei)|"
+    r"veggi\w*\s+(?:hack\w*|schnitzel|wurst|würstchen|speck|schinken|burger|fisch|hähnchen|gyros)|"
+    r"vegetarisch\w*\s+(?:hack\w*|schnitzel|wurst|würstchen|speck|schinken|burger|fisch|hähnchen|gyros)|"
+    r"hefeflocken|nutritional\s+yeast|kürbisfleisch|tomatenfleisch|melonenfleisch|paprikafleisch|avocadofleisch|orangenfleisch|muskatnuss)\b",
+    re.IGNORECASE,
+)
+_MEAT_FISH_INGREDIENT_RE = re.compile(
+    r"\b(?:fleisch|rind\w*|kalb\w*|schwein\w*|lamm\w*|hammel|ziegenfleisch|pferdefleisch|kaninchen|hase|reh\w*|hirsch\w*|wildschwein|wild\b|"
+    r"hackfleisch|rinderhack|schweinehack|gemischtes\s+hack|tatar|mett\w*|filetsteak|rumpsteak|entrec[ôo]te|ribeye|steak|schnitzel|kotelett|gulasch|"
+    r"braten|roulade\w*|geschnetzeltes|suppenfleisch|beinfleisch|tafelspitz|ochsenschwanz|markknochen|rinderfond|rinderbrühe|kalbsfond|kalbsbrühe|"
+    r"schmalz|schweineschmalz|gänseschmalz|butterschmalz|speck|bauchspeck|pancetta|guanciale|bacon|schinken|kochschinken|rohschinken|parmaschinken|serrano|prosciutto|kasseler|eisbein|"
+    r"wurst|würstchen|bratwurst|bockwurst|currywurst|wiener|frankfurter|mettwurst|salami|chorizo|sucuk|mortadella|leberwurst|blutwurst|weißwurst|fleischwurst|lyoner|leberkäse|fleischkäse|cabano\w*|bündnerfleisch|"
+    r"leber|niere|herz|zunge|magen|kutteln|gelatine|aspik|schwarte|"
+    r"hähnchen\w*|huhn|hühner\w*|geflügel|pute\w*|truthahn|ente\w*|gans|gänse\w*|wachtel|fasan|maishähnchen|brathähnchen|chicken|turkey|duck|goose|poultry|"
+    r"beef|veal|pork|lamb|mutton|venison|rabbit|ham|pastrami|pepperoni|sausage\w*|hot\s+dog|mince|ground\s+beef|ground\s+pork|ground\s+turkey|beef\s+broth|beef\s+stock|chicken\s+broth|chicken\s+stock|bone\s+broth|lard|tallow|suet|gelatin|"
+    r"fisch\w*|lachs\w*|forelle|thunfisch|kabeljau|dorsch|seelachs|pollack|zander|hecht|barsch|dorade|scholle|pangasius|tilapia|wels|hering|matjes|sardine\w*|sardelle\w*|anchovi\w*|makrele|heilbutt|karpfen|aal|saibling|rotbarsch|wolfsbarsch|schwertfisch|thunfischfilet|fischsauce|fischsoße|fischfond|worcestershiresauce|austernsoße|austernsauce|"
+    r"garnele\w*|shrimp\w*|scampi|krebs\w*|krabbe\w*|hummer|languste|muschel\w*|miesmuschel\w*|vongole|jakobsmuschel\w*|auster\w*|tintenfisch|calamari|oktopus|pulpo|sepia|surimi|kaviar|fischstäbchen|"
+    r"fish|salmon|trout|tuna|cod|haddock|halibut|mackerel|herring|sardine\w*|anchov\w*|sea\s+bass|snapper|prawns?|lobsters?|crabs?|mussels?|clams?|oysters?|scallops?|squid|octopus|seafood|fish\s+sauce|oyster\s+sauce)\b",
+    re.IGNORECASE,
+)
+_DAIRY_EGG_HONEY_RE = re.compile(
+    r"\b(?:milch|vollmilch|fettarme\s+milch|buttermilch|kondensmilch|milchpulver|molke|kefir|"
+    r"sahne|schlagsahne|kochsahne|sauerrahm|schmand|cr[eè]me\s+fra[iî]che|cr[eè]me\s+l[eé]g[eè]re|mascarpone|ricotta|joghurt|naturjoghurt|skyr|quark|speisequark|frischkäse|doppelrahmfrischkäse|"
+    r"butter|kräuterbutter|ghee|butterschmalz|"
+    r"käse|parmesan|parmigiano|pecorino|grana\s+padano|mozzarella|burrata|feta|schafskäse|ziegenkäse|camembert|brie|gouda|emmetaler|emmentaler|bergkäse|gruy[eè]re|cheddar|edamer|tilsiter|raclette|fondue|gorgonzola|roquefort|blausschimmelkäse|halloumi|paneer|hüttenkäse|körniger\s+frischkäse|schmelzkäse|reibekäse|streukäse|cheesecake|"
+    r"ei|eier|eigelb|eiweiß|eiklar|vollei|hühnerei\w*|wachtelei\w*|spiegelei|rührei|mayonnaise|aioli|remoulade|hollandaise|"
+    r"honig|bienenwachs|propolis|"
+    r"milk|cream|heavy\s+cream|sour\s+cream|whipping\s+cream|half\s+and\s+half|yogurt|yoghurt|buttermilk|whey|cheese|parmesan|mozzarella|feta|cheddar|ricotta|mascarpone|cream\s+cheese|cottage\s+cheese|eggs?|egg\s+yolks?|egg\s+whites?|mayo|mayonnaise|honey)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_NON_VEG_TITLE_RE = re.compile(
+    r"\b(?:lachs\w*|thunfisch|forelle|kabeljau|seelachs|garnele\w*|shrimp\w*|scampi|muschel\w*|fisch\w*|hering|sardelle\w*|"
+    r"hähnchen\w*|hühner\w*|huhn|pute\w*|ente\w*|gans|schwein\w*|rind\w*|kalb\w*|lamm\w*|hackfleisch|bolognese|speck|bacon|schinken|salami|wurst|würstchen|bratwurst|currywurst|kasseler|schnitzel|gulasch|steak|roulade\w*|leberkäse|fleischkäse|fleisch)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_VEGAN_TITLE_RE = re.compile(r"\bvegan\w*\b", re.IGNORECASE)
+_EXPLICIT_VEGETARIAN_TITLE_RE = re.compile(r"\b(?:vegetarisch\w*|veggie|vegetarian)\b", re.IGNORECASE)
 
 _CATALOG_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS recipes (
@@ -542,6 +597,57 @@ def _migrate_recipe_catalog_schema(conn: sqlite3.Connection) -> None:
         )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_recipes_category ON recipes(category)")
 
+    diet_meta_row = conn.execute(
+        "SELECT value FROM catalog_meta WHERE key = 'diet_classifier_version'"
+    ).fetchone()
+    current_diet_version = str(diet_meta_row["value"]) if diet_meta_row else ""
+    if current_diet_version != DIET_CLASSIFIER_VERSION:
+        diet_rows = conn.execute(
+            "SELECT id, title, ingredients_json, diet_tags_json, variant_tags_json FROM recipes"
+        ).fetchall()
+        diet_updates: list[tuple[str, str, int]] = []
+        for r in diet_rows:
+            try:
+                ings = json.loads(r["ingredients_json"] or "[]")
+            except json.JSONDecodeError:
+                ings = []
+            try:
+                existing_diet = json.loads(r["diet_tags_json"] or "[]")
+            except json.JSONDecodeError:
+                existing_diet = []
+            try:
+                existing_variant = json.loads(r["variant_tags_json"] or "[]")
+            except json.JSONDecodeError:
+                existing_variant = []
+            inferred_diet = infer_diet_tags(
+                str(r["title"] or ""),
+                ings if isinstance(ings, list) else [],
+                existing_diet if isinstance(existing_diet, list) else [],
+            )
+            new_variant = list(existing_variant) if isinstance(existing_variant, list) else []
+            if any(t.lower() == "vegan" for t in inferred_diet):
+                if "vegan" not in new_variant:
+                    new_variant.append("vegan")
+                if "vegetarisch" in new_variant:
+                    new_variant.remove("vegetarisch")
+            elif any(t.lower().startswith("vegetar") for t in inferred_diet):
+                if "vegetarisch" not in new_variant and "vegan" not in new_variant:
+                    new_variant.append("vegetarisch")
+            new_variant_sorted = sorted(set(str(v) for v in new_variant if str(v).strip()))
+            new_diet_json = json.dumps(inferred_diet, ensure_ascii=False)
+            new_variant_json = json.dumps(new_variant_sorted, ensure_ascii=False)
+            if new_diet_json != (r["diet_tags_json"] or "[]") or new_variant_json != (r["variant_tags_json"] or "[]"):
+                diet_updates.append((new_diet_json, new_variant_json, int(r["id"])))
+        if diet_updates:
+            conn.executemany(
+                "UPDATE recipes SET diet_tags_json = ?, variant_tags_json = ? WHERE id = ?",
+                diet_updates,
+            )
+        conn.execute(
+            "INSERT OR REPLACE INTO catalog_meta (key, value) VALUES ('diet_classifier_version', ?)",
+            (DIET_CLASSIFIER_VERSION,),
+        )
+
 
 def init_recipe_catalog_db(db_path: str | Path | None = None) -> Path:
     path = _resolve_db_path(db_path)
@@ -619,6 +725,87 @@ def extract_core_ingredients(structured_ingredients: list[dict[str, Any]]) -> li
             seen.add(norm)
             out.append(norm)
     return sorted(out)
+
+
+def _strip_plant_safe_terms(text: str) -> str:
+    return _PLANT_SAFE_TERM_RE.sub(" ", str(text or ""))
+
+
+def infer_diet_tags(
+    title: str,
+    structured_ingredients: list[dict[str, Any]] | None = None,
+    explicit_diet_tags: list[str] | None = None,
+) -> list[str]:
+    """Leitet Vegetarisch/Vegan aus Zutaten & Titel ab und bewahrt explizite Hersteller-/Quell-Tags."""
+    base_tags = [str(t).strip() for t in (explicit_diet_tags or []) if str(t).strip()]
+    low_set = {t.lower() for t in base_tags}
+    title_str = str(title or "").strip()
+
+    has_explicit_vegan = any("vegan" in t for t in low_set) or bool(_EXPLICIT_VEGAN_TITLE_RE.search(title_str))
+    has_explicit_veg = any(t.startswith("vegetar") or t == "veggie" or t == "vegetarian" for t in low_set) or bool(
+        _EXPLICIT_VEGETARIAN_TITLE_RE.search(title_str)
+    )
+
+    if has_explicit_vegan:
+        if not any("vegan" in t for t in low_set):
+            base_tags.append("Vegan")
+        if not any(t.startswith("vegetar") for t in low_set):
+            base_tags.append("Vegetarisch")
+        return base_tags
+
+    if has_explicit_veg:
+        if not any(t.startswith("vegetar") for t in low_set):
+            base_tags.append("Vegetarisch")
+        return base_tags
+
+    # Titel-Guard: wenn explizit Fleisch/Fisch im Titel steht, nie fälschlich als vegetarisch einstufen
+    # (außer bei pflanzlichen Varianten wie oben schon abgefangen).
+    stripped_title = _strip_plant_safe_terms(title_str)
+    if _EXPLICIT_NON_VEG_TITLE_RE.search(stripped_title) and not _PLANT_SUBSTITUTE_PREFIX_RE.search(title_str):
+        return base_tags
+
+    ings = structured_ingredients or []
+    if not ings:
+        return base_tags
+
+    has_meat_or_fish = False
+    has_dairy_egg_honey = False
+    checked_count = 0
+
+    for ing in ings:
+        if isinstance(ing, dict):
+            raw_text = " ".join(
+                str(ing.get(k) or "") for k in ("name", "normalizedName", "raw")
+            ).strip()
+        else:
+            raw_text = str(ing or "").strip()
+        if not raw_text:
+            continue
+        checked_count += 1
+        cleaned = _strip_plant_safe_terms(raw_text)
+        # Nur echte zusammengesetzte Ersatz-Bezeichnungen wie "Veggie-Hack" oder "Soja-Sahne" entfernen,
+        # nicht aber gemischte Zeilen wie "Tofu und Hähnchen" oder "Sojasauce oder Fischsauce".
+        cleaned = re.sub(
+            r"\b(?:vegan\w*|vegetarisch\w*|veggi\w*|pflanzlich\w*|plant[\s-]?based|meatless|soja|tofu|seitan|tempeh|hafer|mandel|kokos|lupin\w*|erbsen|jackfruit|cashew)[\s-]+(?:hack\w*|schnitzel|wurst|würstchen|speck|schinken|burger|fisch|hähnchen|gyros|döner|käse|sahne|milch|joghurt|butter|frischkäse|creme|cuisine|drink)\b",
+            " ",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        if _MEAT_FISH_INGREDIENT_RE.search(cleaned):
+            has_meat_or_fish = True
+            break
+        if _DAIRY_EGG_HONEY_RE.search(cleaned):
+            has_dairy_egg_honey = True
+
+    if checked_count == 0 or has_meat_or_fish:
+        return base_tags
+
+    if not any(t.startswith("vegetar") for t in low_set):
+        base_tags.append("Vegetarisch")
+    if not has_dairy_egg_honey and not _DAIRY_EGG_HONEY_RE.search(stripped_title):
+        if not any("vegan" in t for t in low_set):
+            base_tags.append("Vegan")
+    return base_tags
 
 
 def extract_variant_tags(title: str, diet_tags: list[str] | None = None, tags: list[str] | None = None) -> list[str]:
@@ -833,7 +1020,8 @@ def normalize_recipe_record(raw: dict[str, Any], *, default_source: str = "manua
     source_domain = extract_domain(source_url) if source_url else ""
     language = str(raw.get("language") or "de").strip().lower()[:5] or "de"
     core_ings = extract_core_ingredients(structured_ings)
-    diet_tags = [str(x).strip() for x in (raw.get("diet_tags") or raw.get("dietTags") or []) if str(x).strip()]
+    raw_diet_tags = [str(x).strip() for x in (raw.get("diet_tags") or raw.get("dietTags") or []) if str(x).strip()]
+    diet_tags = infer_diet_tags(title, structured_ings, raw_diet_tags)
     extra_tags = [str(x).strip() for x in (raw.get("tags") or []) if str(x).strip()]
     variant_tags = extract_variant_tags(title, diet_tags=diet_tags, tags=extra_tags)
     technique_tags = detect_techniques(steps)

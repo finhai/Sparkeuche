@@ -460,3 +460,112 @@ test('clearedAwayDates overrides stale calendar eating_out entries, fills Brunch
   }
 });
 
+test('bestFitWithinBudget keeps affordable saved recipes and scraps unaffordable ones', () => {
+  const cheap: ReservedRecipe = {
+    id: 'res-cheap',
+    addedAt: '2026-12-27T08:00:00Z',
+    servings: 1,
+    recipe: {
+      id: 'res-cheap',
+      title: 'Letscho',
+      prepTime: '20 Min.',
+      prepMinutes: 20,
+      servings: 1,
+      dietTags: ['Vegetarisch'],
+      cuisine: 'Deutsch / Hausmannskost',
+      requiredEquipment: ['Herdplatte'],
+      estimatedExtraCostEur: 1.5,
+      summary: 'Günstige Paprika-Tomaten-Pfanne.',
+      ingredients: [
+        { name: 'Paprika', amount: '200 g', amountNoScale: '1 Stück', status: 'fehlt' },
+        { name: 'Tomatenmark', amount: '50 g', amountNoScale: '2 EL', status: 'fehlt' },
+      ],
+      steps: ['Gemüse dünsten.'],
+      usedIngredients: [],
+      missingIngredients: ['Paprika', 'Tomatenmark'],
+      equipmentNotes: '',
+      sourceTitle: 'Test',
+      sourceUrl: '',
+    },
+  };
+  const expensive = makeExpensiveReserved('res-exp', 'Spargel-Kartoffel-Gemüse mit Lamm', 22.0);
+  const tightWithCheap = generateGuidedMealPlan({
+    ...makeBaseInput(5, [cheap]),
+    goals: {
+      prioritizePantry: true,
+      includeBatchLeftovers: true,
+      tightBudgetMode: true,
+      strictCheapOffersOnly: false,
+      prioritizeOffersAndFavorites: true,
+      balanceDailyNutrients: true,
+    },
+  });
+  const tightWithBoth = generateGuidedMealPlan({
+    ...makeBaseInput(5, [cheap, expensive]),
+    goals: {
+      prioritizePantry: true,
+      includeBatchLeftovers: true,
+      tightBudgetMode: true,
+      strictCheapOffersOnly: false,
+      prioritizeOffersAndFavorites: true,
+      balanceDailyNutrients: true,
+    },
+  });
+  // Choose a budget right above cheap-only (or below both when expensive genuinely exceeds it).
+  const budget = Math.ceil((tightWithCheap.estimatedTotalEur + 0.5) * 2) / 2;
+  const input = makeBaseInput(budget, [cheap, expensive]);
+  const generatedPlan = generateGuidedMealPlan(input);
+  const analysis = analyzeReservedBudgetConflict({
+    input,
+    generatedPlan,
+    reservedRecipes: [cheap, expensive],
+  });
+
+  if (tightWithBoth.estimatedTotalEur > budget + 0.05) {
+    assert.equal(analysis.hasConflict, true);
+    assert.equal(analysis.conflictKind, 'budget_overrun');
+    assert.ok(analysis.bestFitWithinBudget, 'Expected bestFitWithinBudget result on budget overrun');
+    const bestFit = analysis.bestFitWithinBudget!;
+    assert.equal(bestFit.fitsBudget, true);
+    assert.deepEqual(bestFit.keptIds, ['res-cheap']);
+    assert.deepEqual(bestFit.droppedIds, ['res-exp']);
+    assert.ok(bestFit.totalEur <= budget + 0.05);
+    assert.ok(
+      (bestFit.plan.reservedWarnings ?? []).some((w) => w.includes('Spargel-Kartoffel-Gemüse mit Lamm')),
+      'Expected dropped recipe to be disclosed in reservedWarnings'
+    );
+  } else {
+    // Fallback deterministic check directly on resolveBestFitReservedForBudget when planner treats both recipes cheap.
+    const forcedInput = makeBaseInput(10, [cheap, expensive]);
+    const forcedAnalysis = analyzeReservedBudgetConflict({
+      input: forcedInput,
+      generatedPlan: generateGuidedMealPlan(forcedInput),
+      reservedRecipes: [cheap, expensive],
+    });
+    assert.equal(forcedAnalysis.hasConflict, true);
+    assert.ok(forcedAnalysis.bestFitWithinBudget);
+    assert.ok(forcedAnalysis.bestFitWithinBudget!.droppedIds.includes('res-exp'));
+  }
+});
+
+test('bestFitWithinBudget drops all saved recipes cleanly when even the cheapest one exceeds tight budget', () => {
+  const r1 = makeExpensiveReserved('res-1', 'Rinderfilet', 18.0);
+  const r2 = makeExpensiveReserved('res-2', 'Trüffelpasta', 16.0);
+  const input = makeBaseInput(10, [r1, r2]);
+  const generatedPlan = generateGuidedMealPlan(input);
+  const analysis = analyzeReservedBudgetConflict({
+    input,
+    generatedPlan,
+    reservedRecipes: [r1, r2],
+  });
+
+  assert.equal(analysis.hasConflict, true);
+  assert.ok(analysis.bestFitWithinBudget);
+  const bestFit = analysis.bestFitWithinBudget!;
+  assert.deepEqual(bestFit.keptIds, []);
+  assert.equal(bestFit.droppedIds.length, 2);
+  assert.equal(bestFit.plan.days.length, 7);
+  assert.ok(bestFit.plan.reservedWarnings && bestFit.plan.reservedWarnings.length > 0);
+});
+
+

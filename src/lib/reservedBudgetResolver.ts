@@ -20,6 +20,16 @@ export type ReservedConflictKind =
   | 'unassigned_reserved'
   | 'unfilled_slots';
 
+export interface BestFitReservedResult {
+  /** Plan-Entwurf, der mit den behaltenen Wunschrezepten im Budget liegt (oder der günstigste ohne alle). */
+  plan: MealPlan;
+  keptIds: string[];
+  droppedIds: string[];
+  droppedTitles: string[];
+  fitsBudget: boolean;
+  totalEur: number;
+}
+
 export interface ReservedBudgetAnalysis {
   hasConflict: boolean;
   conflictKind: ReservedConflictKind;
@@ -39,6 +49,11 @@ export interface ReservedBudgetAnalysis {
   generatedPlan: MealPlan;
   /** Plan-Entwurf mit günstigstem realistischen Budget (ohne Kürzung der Wunschrezepte). */
   cheapestPlan: MealPlan;
+  /**
+   * Automatischer Best-Fit-Vorschlag bei Budget-Überschreitung:
+   * behält so viele vorgemerkte Wunschrezepte wie im Budget sinnvoll möglich und pausiert zu teure.
+   */
+  bestFitWithinBudget?: BestFitReservedResult;
   /** Zusatzkosten-Aufschlüsselung je vorgemerktem Rezept (teuerste zuerst). */
   perRecipeCosts: ReservedRecipeCostBreakdown[];
   /** Kurze, ehrliche Erklärung für die UI. */
@@ -170,6 +185,90 @@ function buildPerRecipeCosts(activeReserved: ReservedRecipe[]): ReservedRecipeCo
     .sort((a, b) => b.estimatedExtraCostEur - a.estimatedExtraCostEur || a.title.localeCompare(b.title, 'de'));
 }
 
+function attachDroppedReservedWarnings(
+  plan: MealPlan,
+  droppedTitles: string[],
+  budgetEur: number
+): MealPlan {
+  if (droppedTitles.length === 0) return plan;
+  const formattedBudget = budgetEur.toFixed(2).replace('.', ',');
+  const warning =
+    droppedTitles.length === 1
+      ? `Wegen des Budgets (${formattedBudget} €) verworfen: ${droppedTitles[0]}.`
+      : `Wegen des Budgets (${formattedBudget} €) verworfen (${droppedTitles.length}): ${droppedTitles.join(', ')}.`;
+  const existing = plan.reservedWarnings ?? [];
+  if (existing.includes(warning)) return plan;
+  return {
+    ...plan,
+    reservedWarnings: [...existing, warning],
+  };
+}
+
+/**
+ * Sucht deterministisch und schnell (max. 3 zusätzliche Planer-Läufe) die größte sinnvolle
+ * Teilmenge vorgemerkter Rezepte, die im Budget bleibt (teuerste werden zuerst pausiert).
+ */
+export function resolveBestFitReservedForBudget(params: {
+  input: GuidedPlanInput;
+  activeReserved: ReservedRecipe[];
+  currentBudgetEur: number;
+  perRecipeCosts?: ReservedRecipeCostBreakdown[];
+}): BestFitReservedResult {
+  const { input, activeReserved, currentBudgetEur } = params;
+  const budgetTolerance = currentBudgetEur + 0.05;
+  const ordered = params.perRecipeCosts ?? buildPerRecipeCosts(activeReserved);
+  const titleById = new Map(activeReserved.map((r) => [r.id, r.recipe.title]));
+
+  // Greedy-Abbau: teuerste vorgemerkte Rezepte schrittweise entfernen.
+  // Deckel auf max. 3 Planer-Läufe, damit die UI auch auf Smartphones sofort reagiert.
+  const dropOrder = ordered.map((c) => c.reservedId);
+  const maxDropPasses = Math.min(3, Math.max(0, activeReserved.length - 1));
+  let remaining = [...activeReserved];
+
+  for (let pass = 0; pass < maxDropPasses; pass += 1) {
+    const dropId = dropOrder[pass];
+    remaining = remaining.filter((r) => r.id !== dropId);
+    if (remaining.length === 0) break;
+    const candidatePlan = computeCheapestPlanWithReserved(input, remaining);
+    const totalEur = roundMoney(Math.max(0, candidatePlan.estimatedTotalEur || 0));
+    if (totalEur <= budgetTolerance) {
+      const keepSet = new Set(remaining.map((r) => r.id));
+      const droppedIds = activeReserved.filter((r) => !keepSet.has(r.id)).map((r) => r.id);
+      const droppedTitles = droppedIds.map((id) => titleById.get(id) ?? id);
+      return {
+        plan: attachDroppedReservedWarnings(
+          { ...candidatePlan, planBudgetEur: currentBudgetEur },
+          droppedTitles,
+          currentBudgetEur
+        ),
+        keptIds: remaining.map((r) => r.id),
+        droppedIds,
+        droppedTitles,
+        fitsBudget: true,
+        totalEur,
+      };
+    }
+  }
+
+  // Fallback: alle vorgemerkten Rezepte verwerfen und den günstigsten vollständigen Plan erzeugen.
+  const withoutAllPlan = computeCheapestPlanWithReserved(input, []);
+  const withoutAllTotal = roundMoney(Math.max(0, withoutAllPlan.estimatedTotalEur || 0));
+  const droppedIds = activeReserved.map((r) => r.id);
+  const droppedTitles = activeReserved.map((r) => r.recipe.title);
+  return {
+    plan: attachDroppedReservedWarnings(
+      { ...withoutAllPlan, planBudgetEur: currentBudgetEur },
+      droppedTitles,
+      currentBudgetEur
+    ),
+    keptIds: [],
+    droppedIds,
+    droppedTitles,
+    fitsBudget: withoutAllTotal <= budgetTolerance,
+    totalEur: withoutAllTotal,
+  };
+}
+
 /**
  * Prüft vor dem Anwenden eines Plans ehrlich, ob:
  * 1) ein echter Budget-Überzug vorliegt (cheapestTotal > currentBudgetEur + 0.05),
@@ -238,6 +337,14 @@ export function analyzeReservedBudgetConflict(params: {
     : currentBudgetEur;
 
   const perRecipeCosts = buildPerRecipeCosts(activeReserved);
+  const bestFitWithinBudget = reallyOverBudget
+    ? resolveBestFitReservedForBudget({
+        input: params.input,
+        activeReserved,
+        currentBudgetEur,
+        perRecipeCosts,
+      })
+    : undefined;
   const conflictKind: ReservedConflictKind = reallyOverBudget
     ? 'budget_overrun'
     : unassignedReservedCount > 0
@@ -270,6 +377,7 @@ export function analyzeReservedBudgetConflict(params: {
     activeReservedCount: activeReserved.length,
     generatedPlan: params.generatedPlan,
     cheapestPlan: bestPlan,
+    bestFitWithinBudget,
     perRecipeCosts,
     reasonText,
   };

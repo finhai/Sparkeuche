@@ -168,6 +168,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   const [budgetConflict, setBudgetConflict] = useState<{
     analysis: ReservedBudgetAnalysis;
     input: GuidedPlanInput;
+    originalReserved: ReservedRecipe[];
     committedPlaces: Record<string, StorePlaceMeta>;
     excludedIds: string[];
   } | null>(null);
@@ -976,6 +977,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
           setBudgetConflict({
             analysis,
             input: planInput,
+            originalReserved: effectiveReservedRecipes,
             committedPlaces,
             excludedIds: [],
           });
@@ -995,8 +997,8 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   function toggleExcludedReservedInConflict(reservedId: string) {
     if (!budgetConflict) return;
     const baseReserved =
-      budgetConflict.input.reservedRecipes && budgetConflict.input.reservedRecipes.length > 0
-        ? budgetConflict.input.reservedRecipes
+      budgetConflict.originalReserved.length > 0
+        ? budgetConflict.originalReserved
         : reservedRecipes;
     const nextExcluded = budgetConflict.excludedIds.includes(reservedId)
       ? budgetConflict.excludedIds.filter((id) => id !== reservedId)
@@ -1205,7 +1207,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
               sich sofort):
             </p>
             <div className="space-y-1.5">
-              {reservedRecipes.map((r) => {
+              {budgetConflict.originalReserved.map((r) => {
                 const isExcluded = budgetConflict.excludedIds.includes(r.id);
                 const costInfo = budgetConflict.analysis.perRecipeCosts.find(
                   (c) => c.reservedId === r.id
@@ -1240,7 +1242,52 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
             </div>
           </div>
 
+          {budgetConflict.analysis.hasConflict &&
+            budgetConflict.analysis.bestFitWithinBudget &&
+            budgetConflict.analysis.bestFitWithinBudget.droppedIds.length > 0 && (
+              <p className="text-[11px] text-[#8DD8AE] bg-[#6EC494]/10 border border-[#6EC494]/30 rounded-lg px-3 py-2">
+                {budgetConflict.analysis.bestFitWithinBudget.keptIds.length > 0 ? (
+                  <>
+                    <strong>Vorschlag im Budget:</strong>{' '}
+                    {budgetConflict.analysis.bestFitWithinBudget.keptIds.length} von{' '}
+                    {budgetConflict.analysis.activeReservedCount} vorgemerkten behalten (ca.{' '}
+                    {formatEur(budgetConflict.analysis.bestFitWithinBudget.totalEur)}). Verworfen:{' '}
+                    {budgetConflict.analysis.bestFitWithinBudget.droppedTitles.join(', ')}.
+                  </>
+                ) : (
+                  <>
+                    <strong>Budget-Vorschlag:</strong> Ohne die zu teuren Vormerkungen (
+                    {budgetConflict.analysis.bestFitWithinBudget.droppedTitles.join(', ')}) kostet
+                    die günstigste Woche ca.{' '}
+                    {formatEur(budgetConflict.analysis.bestFitWithinBudget.totalEur)}.
+                  </>
+                )}
+              </p>
+            )}
+
           <div className="flex flex-wrap items-center gap-2 pt-1">
+            {budgetConflict.analysis.hasConflict &&
+              budgetConflict.analysis.bestFitWithinBudget &&
+              budgetConflict.analysis.bestFitWithinBudget.droppedIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const bf = budgetConflict.analysis.bestFitWithinBudget!;
+                    applyGeneratedPlanNow(
+                      {
+                        ...bf.plan,
+                        planBudgetEur: budgetConflict.analysis.currentBudgetEur,
+                      },
+                      budgetConflict.committedPlaces
+                    );
+                  }}
+                  className="h-9 px-3.5 rounded-lg bg-[#6EC494] hover:bg-[#8DD8AE] text-xs font-semibold text-[#141016] cursor-pointer tabular-nums"
+                >
+                  {budgetConflict.analysis.bestFitWithinBudget.keptIds.length > 0
+                    ? `${budgetConflict.analysis.bestFitWithinBudget.fitsBudget ? 'Im Budget bleiben' : 'Günstigste Auswahl'} (${budgetConflict.analysis.bestFitWithinBudget.keptIds.length}/${budgetConflict.analysis.activeReservedCount} behalten · ca. ${formatEur(budgetConflict.analysis.bestFitWithinBudget.totalEur)})`
+                    : `Ohne Vormerkungen erstellen (ca. ${formatEur(budgetConflict.analysis.bestFitWithinBudget.totalEur)})`}
+                </button>
+              )}
             {budgetConflict.analysis.hasConflict &&
               budgetConflict.analysis.conflictKind === 'budget_overrun' &&
               budgetConflict.analysis.minRequiredBudgetEur >
@@ -1260,7 +1307,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                   className="h-9 px-3.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] cursor-pointer tabular-nums"
                 >
                   Budget auf {formatEur(budgetConflict.analysis.minRequiredBudgetEur)} erhöhen &amp;
-                  Plan erstellen
+                  alle behalten
                 </button>
               )}
             {(budgetConflict.excludedIds.length > 0 || !budgetConflict.analysis.hasConflict) && (
@@ -1305,7 +1352,13 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
                 }}
                 className="h-9 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#E4B45C]/60 text-xs text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer tabular-nums"
               >
-                Trotzdem mit {formatEur(budgetConflict.analysis.currentBudgetEur)} erstellen
+                Trotzdem alle behalten (ca.{' '}
+                {formatEur(
+                  (budgetConflict.analysis.cheapestPlan?.estimatedTotalEur ??
+                    budgetConflict.analysis.generatedPlan?.estimatedTotalEur) ||
+                    0
+                )}
+                )
               </button>
             )}
           </div>
