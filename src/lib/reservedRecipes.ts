@@ -295,3 +295,109 @@ export function buildReservedSlotAssignments(params: {
 
   return { assignments, unassignedIds, warnings };
 }
+
+/**
+ * Counts how many discount offers are valid during at least part of the planned window.
+ * If offers lack explicit validFrom/validUntil metadata, counts them as generally available.
+ */
+export function countOffersCoveringDateRange(
+  offers: Array<{ validFrom?: string; validUntil?: string; price?: number; fetchedAt?: string }>,
+  startDateIso: string,
+  daysCount: number
+): number {
+  if (!offers || offers.length === 0) return 0;
+  const start = startDateIso.slice(0, 10);
+  const startDt = new Date(`${start}T12:00:00Z`);
+  if (Number.isNaN(startDt.getTime())) return offers.length;
+  const end = addDaysIso(Math.max(0, daysCount - 1), startDt);
+  return offers.filter((offer) => {
+    const from = (offer.validFrom ?? '').slice(0, 10);
+    const until = (offer.validUntil ?? '').slice(0, 10);
+    if (!from && !until) return true;
+    if (from && until) return from <= end && until >= start;
+    if (from) return from <= end;
+    return until >= start;
+  }).length;
+}
+
+export function parseDislikesList(dislikes: string | undefined): string[] {
+  if (!dislikes) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of dislikes.split(/[,;\n]+/)) {
+    const clean = raw.trim();
+    if (!clean) continue;
+    const low = clean.toLowerCase();
+    if (seen.has(low)) continue;
+    seen.add(low);
+    out.push(clean);
+  }
+  return out;
+}
+
+export function serializeDislikesList(items: string[]): string {
+  return items.map((s) => s.trim()).filter(Boolean).join(', ');
+}
+
+export function isIngredientInList(list: string[] | undefined, ingredientName: string): boolean {
+  const needle = ingredientName.trim().toLowerCase();
+  if (!needle || !list || list.length === 0) return false;
+  return list.some((entry) => entry.trim().toLowerCase() === needle);
+}
+
+/**
+ * Toggles an ingredient as either a favorite (`preferredFoods`) or disliked (`dislikes`).
+ * Keeps both lists mutually exclusive so a food is never simultaneously liked and disliked.
+ */
+export function toggleIngredientFoodPreference(params: {
+  ingredientName: string;
+  target: 'favorite' | 'dislike';
+  preferredFoods?: string[];
+  dislikes?: string;
+}): {
+  preferredFoods: string[];
+  dislikes: string;
+  action: 'added' | 'removed';
+} {
+  const clean = params.ingredientName.trim();
+  const low = clean.toLowerCase();
+  const curFavs = [...(params.preferredFoods ?? [])];
+  const curDislikes = parseDislikesList(params.dislikes);
+
+  if (!clean) {
+    return {
+      preferredFoods: curFavs,
+      dislikes: serializeDislikesList(curDislikes),
+      action: 'removed',
+    };
+  }
+
+  if (params.target === 'favorite') {
+    const exists = curFavs.some((x) => x.trim().toLowerCase() === low);
+    const nextFavs = exists
+      ? curFavs.filter((x) => x.trim().toLowerCase() !== low)
+      : [...curFavs, clean];
+    const nextDislikes = exists
+      ? curDislikes
+      : curDislikes.filter((x) => x.trim().toLowerCase() !== low);
+    return {
+      preferredFoods: nextFavs,
+      dislikes: serializeDislikesList(nextDislikes),
+      action: exists ? 'removed' : 'added',
+    };
+  }
+
+  const exists = curDislikes.some((x) => x.trim().toLowerCase() === low);
+  const nextDislikes = exists
+    ? curDislikes.filter((x) => x.trim().toLowerCase() !== low)
+    : [...curDislikes, clean];
+  const nextFavs = exists
+    ? curFavs
+    : curFavs.filter((x) => x.trim().toLowerCase() !== low);
+  return {
+    preferredFoods: nextFavs,
+    dislikes: serializeDislikesList(nextDislikes),
+    action: exists ? 'removed' : 'added',
+  };
+}
+

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignCenterVertical,
+  AlignEndVertical,
   AlignStartVertical,
   Bookmark,
   Check,
@@ -17,8 +18,10 @@ import {
   Plus,
   RotateCcw,
   ShoppingCart,
+  SlidersHorizontal,
   Sparkles,
   Sun,
+  Timer,
   X,
 } from 'lucide-react';
 import {
@@ -46,6 +49,7 @@ import { formatEur, scaleIngredientAmount } from '../lib/domain';
 import type {
   CookedRecipeLog,
   InventoryItem,
+  PlannedMealSlot,
   PlannedRecipe,
   RecipeCard,
   ReservedRecipe,
@@ -101,6 +105,11 @@ interface MobileCookingSectionProps {
   ) => void;
   onGenerateRescueLive?: (wish: string) => Promise<RecipeCard[]>;
   onOpenNewCustom?: (focusUrl: boolean) => void;
+  /** Heutige Mahlzeiten aus dem Wochenplan für 1-Tap-Start in der Kochansicht */
+  todayPlanSlots?: PlannedMealSlot[];
+  preferredFoods?: string[];
+  dislikes?: string;
+  onToggleIngredientPreference?: (ingredientName: string, target: 'favorite' | 'dislike') => void;
 }
 
 export const MobileCookingSection: React.FC<MobileCookingSectionProps> = ({
@@ -131,6 +140,10 @@ export const MobileCookingSection: React.FC<MobileCookingSectionProps> = ({
   onMarkCooked,
   onGenerateRescueLive,
   onOpenNewCustom,
+  todayPlanSlots = [],
+  preferredFoods = [],
+  dislikes = '',
+  onToggleIngredientPreference,
 }) => {
   const [subTab, setSubTab] = useState<MobileCookTab>(
     initialTab === 'guide' && activePlanned ? 'cook' : 'discover'
@@ -138,12 +151,71 @@ export const MobileCookingSection: React.FC<MobileCookingSectionProps> = ({
   // Default muted=true on mobile cooking mode so podcasts / YouTube PiP are never interrupted
   const multiTimer = useMultiKitchenTimers(true);
 
-  const [pipLayout, setPipLayout] = useState<'center' | 'top'>(() => {
+  const [pipLayout, setPipLayout] = useState<'top' | 'center' | 'bottom'>(() => {
     try {
-      return window.localStorage.getItem(PIP_LAYOUT_STORAGE_KEY) === 'top' ? 'top' : 'center';
+      const saved = window.localStorage.getItem(PIP_LAYOUT_STORAGE_KEY);
+      if (saved === 'top' || saved === 'bottom') return saved;
+      return 'center';
     } catch {
       return 'center';
     }
+  });
+  const [showTimerSheet, setShowTimerSheet] = useState(false);
+  const [showCookMenu, setShowCookMenu] = useState(false);
+  const [compactViewport, setCompactViewport] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.visualViewport) return;
+    const vv = window.visualViewport;
+    const check = () => {
+      // Split-screen or floating video overlay shrinks visible viewport height noticeably
+      setCompactViewport(vv.height > 0 && vv.height < 640);
+    };
+    check();
+    vv.addEventListener('resize', check);
+    return () => vv.removeEventListener('resize', check);
+  }, []);
+
+  const cyclePipLayout = () => {
+    setPipLayout((prev) => {
+      const next = prev === 'center' ? 'top' : prev === 'top' ? 'bottom' : 'center';
+      try {
+        window.localStorage.setItem(PIP_LAYOUT_STORAGE_KEY, next);
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const slotToRecipeCard = (slot: PlannedMealSlot): RecipeCard => ({
+    id: `today-slot-${slot.id}`,
+    title: slot.title,
+    prepTime: slot.prepTime || '25 Min.',
+    prepMinutes: slot.prepMinutes || 25,
+    servings: Math.max(1, slot.servings || 2),
+    dietTags: [],
+    cuisine: 'Wochenplan',
+    requiredEquipment: [],
+    estimatedExtraCostEur: slot.estimatedCostEur || 0,
+    summary: slot.whyGoodForSlot || '',
+    ingredients: (slot.ingredientDetails ?? []).map((d) => ({
+      name: d.name,
+      amount: d.amount,
+      amountNoScale: d.amount,
+      status:
+        d.status === 'fehlt' || d.alreadyInWeekShopping
+          ? ('fehlt' as const)
+          : d.status === 'ersetzt'
+            ? ('ersetzt' as const)
+            : ('vorrat' as const),
+    })),
+    steps: slot.steps ?? [],
+    usedIngredients: slot.usedFromPantry ?? [],
+    missingIngredients: slot.buyItems ?? [],
+    equipmentNotes: '',
+    sourceTitle: slot.sourceTitle || 'Aus Wochenplan',
+    sourceUrl: slot.sourceUrl || '',
   });
 
   const [stepIdx, setStepIdx] = useState<number>(() => {
@@ -427,6 +499,50 @@ export const MobileCookingSection: React.FC<MobileCookingSectionProps> = ({
       {/* TAB 1: Entdecken / Reste */}
       {subTab === 'discover' && (
         <div className="space-y-3">
+          {/* Today's planned meals — 1-tap launch straight into cook mode */}
+          {todayPlanSlots.length > 0 && (
+            <div className="rounded-xl bg-[#211622] border border-[#DE6B9C]/35 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold text-[#F5A8CA]">Heute geplant</h2>
+                <span className="text-[11px] text-[#A896A3] tabular-nums">
+                  {todayPlanSlots.length} {todayPlanSlots.length === 1 ? 'Gericht' : 'Gerichte'}
+                </span>
+              </div>
+              <div className="flex gap-2 overflow-x-auto pb-0.5">
+                {todayPlanSlots.map((slot) => (
+                  <button
+                    key={slot.id}
+                    type="button"
+                    onClick={() => {
+                      const rec = slotToRecipeCard(slot);
+                      if (onPlanRecipe) {
+                        onPlanRecipe(rec);
+                        setShowMiseEnPlace(true);
+                        setStepIdx(0);
+                        setSubTab('cook');
+                      } else {
+                        setDetailRecipe(rec);
+                      }
+                    }}
+                    className="min-w-[190px] max-w-[230px] shrink-0 text-left rounded-lg bg-[#16101A] border border-[#F5EFF3]/12 hover:border-[#DE6B9C]/60 p-2.5 space-y-1 cursor-pointer"
+                  >
+                    <p className="text-[10px] font-medium text-[#DE6B9C] uppercase tracking-wide">
+                      {slot.label}
+                      {slot.time ? ` · ${slot.time}` : ''}
+                    </p>
+                    <p className="text-xs font-semibold text-[#F5EFF3] leading-snug line-clamp-2">
+                      {slot.title}
+                    </p>
+                    <p className="text-[11px] text-[#6EC494] inline-flex items-center gap-1 pt-0.5">
+                      <ChefHat className="w-3 h-3" />
+                      Jetzt kochen
+                    </p>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="flex items-center gap-2">
             <input
               type="search"
@@ -684,182 +800,241 @@ export const MobileCookingSection: React.FC<MobileCookingSectionProps> = ({
         </div>
       )}
 
-      {/* TAB 3: Kochen (PiP-Safe Active Cooking Mode — NEVER forces fullscreen!) */}
+      {/* TAB 3: Kochen (Uncluttered PiP-Safe Active Cooking Mode — NEVER forces fullscreen!) */}
       {subTab === 'cook' && (
-        <div className="space-y-3">
+        <div className="space-y-2.5">
           {!activePlanned || !activeRecipe ? (
-            <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-6 text-center space-y-3">
+            <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 text-center space-y-3">
               <p className="font-serif text-lg text-[#F5EFF3]">Gerade kein aktives Gericht</p>
-              <p className="text-xs text-[#A896A3]">
-                Starte ein Rezept unter „Entdecken“ oder „Eigene“ für den PiP-sicheren Kochmodus.
-              </p>
-              <button
-                type="button"
-                onClick={() => setSubTab('discover')}
-                className="min-h-[44px] px-4 rounded-xl bg-[#6D214F] text-xs font-semibold text-[#F5EFF3]"
-              >
-                Zu Entdecken
-              </button>
+              {todayPlanSlots.length > 0 ? (
+                <div className="space-y-2 text-left">
+                  <p className="text-xs text-[#A896A3] text-center">
+                    Wähle direkt eines deiner heutigen Gerichte:
+                  </p>
+                  {todayPlanSlots.map((slot) => (
+                    <button
+                      key={slot.id}
+                      type="button"
+                      onClick={() => {
+                        const rec = slotToRecipeCard(slot);
+                        if (onPlanRecipe) {
+                          onPlanRecipe(rec);
+                          setShowMiseEnPlace(true);
+                          setStepIdx(0);
+                        } else {
+                          setDetailRecipe(rec);
+                        }
+                      }}
+                      className="w-full min-h-[48px] rounded-xl bg-[#241B28] border border-[#DE6B9C]/35 px-3.5 py-2 flex items-center justify-between gap-2 text-left cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-[10px] text-[#DE6B9C] font-medium">
+                          {slot.label}
+                          {slot.time ? ` · ${slot.time}` : ''}
+                        </p>
+                        <p className="text-xs font-semibold text-[#F5EFF3] truncate">
+                          {slot.title}
+                        </p>
+                      </div>
+                      <ChefHat className="w-4 h-4 text-[#6EC494] shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <>
+                  <p className="text-xs text-[#A896A3]">
+                    Starte ein Rezept unter „Entdecken“ oder „Eigene“ für den PiP-sicheren Kochmodus.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setSubTab('discover')}
+                    className="min-h-[44px] px-4 rounded-xl bg-[#6D214F] text-xs font-semibold text-[#F5EFF3]"
+                  >
+                    Zu Entdecken
+                  </button>
+                </>
+              )}
             </div>
           ) : (
-            <div className="space-y-3">
-              {/* Calm single-line PiP-safe status header */}
-              <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
-                <span className="text-[#CFC1CB] font-medium truncate tabular-nums">
-                  {statusLine || activeRecipe.title}
-                </span>
+            <div className="space-y-2.5">
+              {/* Ultra-slim single-row top bar — maximizes screen space for step canvas */}
+              <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 px-2.5 py-1.5 flex items-center justify-between gap-1.5">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[#F5EFF3] truncate">
+                    {activeRecipe.title}
+                  </p>
+                  <p className="text-[10px] text-[#A896A3] truncate tabular-nums">
+                    {statusLine || `Schritt ${safeStepIdx + 1}/${totalSteps}`}
+                  </p>
+                </div>
                 <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
-                    onClick={() => setPipLayout((p) => (p === 'center' ? 'top' : 'center'))}
-                    aria-label={
-                      pipLayout === 'center'
-                        ? 'Schritt nach oben verschieben (für Video-Popup)'
-                        : 'Schritt in die Mitte zentrieren'
-                    }
-                    title={pipLayout === 'center' ? 'Mitte' : 'Oben'}
-                    className="min-h-[34px] px-2 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 text-[#F5EFF3] inline-flex items-center gap-1"
+                    onClick={() => {
+                      setShowTimerSheet((v) => !v);
+                      setShowCookMenu(false);
+                    }}
+                    aria-expanded={showTimerSheet}
+                    aria-label="Timer ein- oder ausblenden"
+                    className={`min-h-[36px] px-2 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                      showTimerSheet || multiTimer.timers.length > 0
+                        ? 'bg-[#6D214F]/45 border-[#DE6B9C] text-[#F5EFF3]'
+                        : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                    }`}
                   >
-                    {pipLayout === 'center' ? (
-                      <>
-                        <AlignCenterVertical className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                        Mitte
-                      </>
-                    ) : (
-                      <>
-                        <AlignStartVertical className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                        Oben
-                      </>
+                    <Timer className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                    {multiTimer.timers.length > 0 && (
+                      <span className="tabular-nums">{multiTimer.timers.length}</span>
                     )}
                   </button>
                   <button
                     type="button"
-                    onClick={() => void toggleWakeLock()}
-                    aria-pressed={wakeLockActive}
-                    aria-label="Bildschirm wach halten"
-                    className={`min-w-[34px] min-h-[34px] rounded-md border inline-flex items-center justify-center ${
-                      wakeLockActive
-                        ? 'bg-[#6D214F]/50 border-[#C94B82] text-[#E4B45C]'
-                        : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#A896A3]'
-                    }`}
+                    onClick={cyclePipLayout}
+                    aria-label="Schrittposition umschalten (Oben, Mitte, Unten)"
+                    title={`Position: ${pipLayout === 'top' ? 'Oben' : pipLayout === 'bottom' ? 'Unten' : 'Mitte'}`}
+                    className="min-w-[36px] min-h-[36px] rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-[#F5EFF3] inline-flex items-center justify-center cursor-pointer"
                   >
-                    <Sun className="w-3.5 h-3.5" />
+                    {pipLayout === 'top' ? (
+                      <AlignStartVertical className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                    ) : pipLayout === 'bottom' ? (
+                      <AlignEndVertical className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                    ) : (
+                      <AlignCenterVertical className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                    )}
                   </button>
-                </div>
-              </div>
-
-              {showWakeHintOnce && wakeLockUnsupported && (
-                <div className="rounded-lg bg-[#241B28] border border-[#E4B45C]/30 px-3 py-2 flex items-start justify-between gap-2 text-[11px] text-[#CFC1CB]">
-                  <span>
-                    Hinweis: Dieser Browser kann den Bildschirm nicht automatisch wach halten — ggf.
-                    Bildschirm-Timeout kurz verlängern.
-                  </span>
                   <button
                     type="button"
                     onClick={() => {
-                      setShowWakeHintOnce(false);
-                      try {
-                        window.localStorage.setItem(WAKE_LOCK_HINT_KEY, '1');
-                      } catch {
-                        // ignore
-                      }
+                      setShowCookMenu((v) => !v);
+                      setShowTimerSheet(false);
                     }}
-                    aria-label="Hinweis schließen"
-                    className="text-[#A896A3] shrink-0"
+                    aria-expanded={showCookMenu}
+                    aria-label="Koch-Optionen öffnen"
+                    className={`min-w-[36px] min-h-[36px] rounded-lg border inline-flex items-center justify-center cursor-pointer ${
+                      showCookMenu
+                        ? 'bg-[#6D214F]/45 border-[#DE6B9C] text-[#F5EFF3]'
+                        : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                    }`}
                   >
-                    <X className="w-3.5 h-3.5" />
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
                   </button>
-                </div>
-              )}
-
-              {/* Switch between multiple planned recipes if needed */}
-              {plannedRecipes.length > 1 && onSelectActiveCook && (
-                <div className="flex gap-1.5 overflow-x-auto pb-0.5">
-                  {plannedRecipes.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => {
-                        onSelectActiveCook(p.id);
-                        setShowMiseEnPlace(true);
-                        setStepIdx(0);
-                      }}
-                      className={`min-h-[38px] px-3 rounded-lg border text-xs whitespace-nowrap shrink-0 ${
-                        p.id === activePlanned.id
-                          ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
-                          : 'bg-[#1D1620] border-[#F5EFF3]/10 text-[#CFC1CB]'
-                      }`}
-                    >
-                      {p.recipe.title}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {/* Multi-Timer Bar (compact, silent/PiP-safe by default + Eigener Timer!) */}
-              <MultiKitchenTimerBar
-                timers={multiTimer.timers}
-                nowMs={multiTimer.nowMs}
-                muted={multiTimer.muted}
-                onToggleMute={multiTimer.toggleMute}
-                onStartTimer={multiTimer.startTimer}
-                onTogglePlayPause={multiTimer.togglePlayPause}
-                onAdjust={multiTimer.adjust}
-                onRemove={multiTimer.remove}
-                onClearFinished={multiTimer.clearFinished}
-                compact
-              />
-
-              {/* Recipe title + servings/units strip */}
-              <div className="space-y-1.5 text-xs">
-                <h1 className="font-serif text-lg font-medium text-[#F5EFF3] leading-snug line-clamp-2">
-                  {activeRecipe.title}
-                </h1>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onSetUnitSystem(unitSystem === 'metric' ? 'imperial' : 'metric')
-                    }
-                    className="min-h-[34px] px-2 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 text-[11px] text-[#CFC1CB]"
-                  >
-                    {unitSystem === 'metric' ? 'g/ml' : 'oz/cup'}
-                  </button>
-                  <div className="inline-flex items-center rounded-md bg-[#241B28] border border-[#F5EFF3]/12 tabular-nums">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setServingsById((p) => ({
-                          ...p,
-                          [activePlanned.id]: Math.max(1, cookServings - 1),
-                        }))
-                      }
-                      aria-label="Portion weniger"
-                      className="min-w-[30px] min-h-[34px] inline-flex items-center justify-center text-[#CFC1CB]"
-                    >
-                      <Minus className="w-3 h-3" />
-                    </button>
-                    <span className="px-1 text-[11px] text-[#F5EFF3] font-medium">
-                      {cookServings}P
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setServingsById((p) => ({
-                          ...p,
-                          [activePlanned.id]: Math.min(8, cookServings + 1),
-                        }))
-                      }
-                      aria-label="Portion mehr"
-                      className="min-w-[30px] min-h-[34px] inline-flex items-center justify-center text-[#CFC1CB]"
-                    >
-                      <Plus className="w-3 h-3" />
-                    </button>
-                  </div>
                 </div>
               </div>
 
-              {/* Baking meta badges if applicable */}
+              {/* Collapsible Timer Sheet (closed by default so step stays clean) */}
+              {showTimerSheet && (
+                <MultiKitchenTimerBar
+                  timers={multiTimer.timers}
+                  nowMs={multiTimer.nowMs}
+                  muted={multiTimer.muted}
+                  onToggleMute={multiTimer.toggleMute}
+                  onStartTimer={multiTimer.startTimer}
+                  onTogglePlayPause={multiTimer.togglePlayPause}
+                  onAdjust={multiTimer.adjust}
+                  onRemove={multiTimer.remove}
+                  onClearFinished={multiTimer.clearFinished}
+                  compact
+                />
+              )}
+
+              {/* Collapsible Options / Switcher / Scale Sheet (closed by default) */}
+              {showCookMenu && (
+                <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/12 p-3 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onSetUnitSystem(unitSystem === 'metric' ? 'imperial' : 'metric')
+                      }
+                      className="min-h-[36px] px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-[#F5EFF3] cursor-pointer"
+                    >
+                      Einheiten: {unitSystem === 'metric' ? 'g / ml' : 'oz / cup'}
+                    </button>
+                    <div className="inline-flex items-center rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 tabular-nums">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setServingsById((p) => ({
+                            ...p,
+                            [activePlanned.id]: Math.max(1, cookServings - 1),
+                          }))
+                        }
+                        aria-label="Portion weniger"
+                        className="min-w-[34px] min-h-[36px] inline-flex items-center justify-center text-[#CFC1CB]"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="px-2 text-xs text-[#F5EFF3] font-medium">
+                        {cookServings} P.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setServingsById((p) => ({
+                            ...p,
+                            [activePlanned.id]: Math.min(8, cookServings + 1),
+                          }))
+                        }
+                        aria-label="Portion mehr"
+                        className="min-w-[34px] min-h-[36px] inline-flex items-center justify-center text-[#CFC1CB]"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void toggleWakeLock()}
+                      aria-pressed={wakeLockActive}
+                      className={`min-h-[36px] px-2.5 rounded-lg border inline-flex items-center gap-1.5 cursor-pointer ${
+                        wakeLockActive
+                          ? 'bg-[#6D214F]/50 border-[#C94B82] text-[#E4B45C]'
+                          : 'bg-[#241B28] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                      }`}
+                    >
+                      <Sun className="w-3.5 h-3.5" />
+                      {wakeLockActive ? 'Wach aktiv' : 'Bildschirm wach'}
+                    </button>
+                  </div>
+
+                  {plannedRecipes.length > 1 && onSelectActiveCook && (
+                    <div className="space-y-1">
+                      <p className="text-[10px] uppercase tracking-wide text-[#A896A3]">
+                        Aktives Gericht wechseln
+                      </p>
+                      <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+                        {plannedRecipes.map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => {
+                              onSelectActiveCook(p.id);
+                              setShowMiseEnPlace(true);
+                              setStepIdx(0);
+                              setShowCookMenu(false);
+                            }}
+                            className={`min-h-[36px] px-3 rounded-lg border text-xs whitespace-nowrap shrink-0 cursor-pointer ${
+                              p.id === activePlanned.id
+                                ? 'bg-[#6D214F] border-[#C94B82] text-[#F5EFF3]'
+                                : 'bg-[#151018] border-[#F5EFF3]/10 text-[#CFC1CB]'
+                            }`}
+                          >
+                            {p.recipe.title}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {showWakeHintOnce && wakeLockUnsupported && (
+                    <p className="text-[11px] text-[#E4B45C]">
+                      Hinweis: Dieser Browser hält den Bildschirm nicht automatisch wach — ggf.
+                      Timeout kurz verlängern.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* Compact baking meta strip only for actual baking recipes */}
               {bakingMeta.isBaking &&
                 Boolean(
                   bakingMeta.ovenTempC ||
@@ -889,10 +1064,16 @@ export const MobileCookingSection: React.FC<MobileCookingSectionProps> = ({
                 </div>
               )}
 
-              {/* Focused Step Stage (center or top layout toggle for PiP video avoidance) */}
+              {/* Focused Step Stage — maximizes screen area & auto-adapts to visualViewport / split-screen */}
               <div
                 className={`flex flex-col ${
-                  pipLayout === 'center' ? 'min-h-[300px] justify-center' : 'justify-start'
+                  compactViewport
+                    ? 'min-h-[240px] justify-start'
+                    : pipLayout === 'top'
+                      ? 'min-h-[56vh] justify-start'
+                      : pipLayout === 'bottom'
+                        ? 'min-h-[56vh] justify-end'
+                        : 'min-h-[56vh] justify-center'
                 }`}
               >
                 {showMiseEnPlace && miseEnPlace.length > 0 && safeStepIdx === 0 ? (
@@ -1284,6 +1465,9 @@ export const MobileCookingSection: React.FC<MobileCookingSectionProps> = ({
           multiTimer.startTimer(sec, label, opts);
           setFeedback(`Timer gestartet: ${label}`);
         }}
+        preferredFoods={preferredFoods}
+        dislikes={dislikes}
+        onToggleIngredientPreference={onToggleIngredientPreference}
       />
     </section>
   );

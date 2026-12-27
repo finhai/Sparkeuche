@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Ban,
   BookmarkPlus,
   Check,
   Clock,
   ExternalLink,
   Flame,
+  Heart,
   Lightbulb,
   Minus,
   Plus,
@@ -14,6 +16,7 @@ import {
 } from 'lucide-react';
 import { StepDurationChips } from './KitchenTimer';
 import { ReserveRecipeButton } from './ReserveRecipeButton';
+import { isIngredientInList, parseDislikesList } from '../lib/reservedRecipes';
 import {
   extractBakingMeta,
   extractMiseEnPlaceHints,
@@ -73,6 +76,9 @@ interface RecipeDetailModalProps {
   onAddIngredientsToShopping?: (ingredientNames: string[], recipeTitle: string) => void;
   onSaveToCustomRecipes?: (recipe: RecipeCard) => void;
   onStartStepTimer?: (seconds: number, label: string, opts?: { sourceStepNumber?: number }) => void;
+  preferredFoods?: string[];
+  dislikes?: string;
+  onToggleIngredientPreference?: (ingredientName: string, target: 'favorite' | 'dislike') => void;
 }
 
 export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
@@ -91,6 +97,9 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
   onAddIngredientsToShopping,
   onSaveToCustomRecipes,
   onStartStepTimer,
+  preferredFoods = [],
+  dislikes = '',
+  onToggleIngredientPreference,
 }) => {
   const baseServings = Math.max(1, recipe?.servings || slot?.servings || 1);
   const [servings, setServings] = useState<number>(() =>
@@ -515,7 +524,7 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
                             <span className="text-[11px] text-[#A896A3] truncate">· {ing.note}</span>
                           )}
                         </button>
-                        <div className="flex items-center gap-2 shrink-0 tabular-nums">
+                        <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
                           {ing.amount && <span className="text-[#CFC1CB]">{ing.amount}</span>}
                           <span
                             className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${
@@ -528,6 +537,50 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
                           >
                             {isMissing ? 'Einkauf' : isReplaced ? 'Ersatz' : 'Vorrat'}
                           </span>
+                          {onToggleIngredientPreference && (() => {
+                            const isFav = isIngredientInList(preferredFoods, ing.name);
+                            const isDisliked = isIngredientInList(parseDislikesList(dislikes), ing.name);
+                            return (
+                              <div className="inline-flex items-center gap-0.5 pl-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => onToggleIngredientPreference(ing.name, 'favorite')}
+                                  aria-pressed={isFav}
+                                  aria-label={
+                                    isFav
+                                      ? `${ing.name} aus Lieblingszutaten entfernen`
+                                      : `${ing.name} als Lieblingszutat merken`
+                                  }
+                                  title={isFav ? 'Lieblingszutat (klicken zum Entfernen)' : 'Als Lieblingszutat merken'}
+                                  className={`w-6 h-6 rounded inline-flex items-center justify-center transition-colors cursor-pointer ${
+                                    isFav
+                                      ? 'bg-[#C94B82]/25 text-[#F092BA]'
+                                      : 'text-[#A896A3] hover:text-[#F092BA] hover:bg-[#241B28]'
+                                  }`}
+                                >
+                                  <Heart className={`w-3 h-3 ${isFav ? 'fill-current' : ''}`} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onToggleIngredientPreference(ing.name, 'dislike')}
+                                  aria-pressed={isDisliked}
+                                  aria-label={
+                                    isDisliked
+                                      ? `${ing.name} aus „Mag ich nicht“ entfernen`
+                                      : `${ing.name} als „Mag ich nicht“ markieren`
+                                  }
+                                  title={isDisliked ? 'Auf „Mag ich nicht“ (klicken zum Entfernen)' : 'Mag ich nicht'}
+                                  className={`w-6 h-6 rounded inline-flex items-center justify-center transition-colors cursor-pointer ${
+                                    isDisliked
+                                      ? 'bg-[#E66A6A]/20 text-[#E66A6A]'
+                                      : 'text-[#A896A3] hover:text-[#E66A6A] hover:bg-[#241B28]'
+                                  }`}
+                                >
+                                  <Ban className="w-3 h-3" />
+                                </button>
+                              </div>
+                            );
+                          })()}
                         </div>
                       </div>
                       {substitute && (

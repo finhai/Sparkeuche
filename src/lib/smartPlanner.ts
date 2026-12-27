@@ -21,7 +21,7 @@ import {
   resolveSlotPaceMode,
   scaleAmountText,
 } from './plannerLogic';
-import { buildReservedSlotAssignments } from './reservedRecipes';
+import { buildReservedSlotAssignments, countOffersCoveringDateRange } from './reservedRecipes';
 import { QUICK_SNACK_PRESETS, RECIPE_CATALOG, type QuickSnackPreset } from './seedData';
 import {
   computeStockMetrics,
@@ -1070,7 +1070,7 @@ export function findExpiryScheduleConflicts(
     const day = mealPlanDays[dayIdx];
     const dayIso = day.dateIso.slice(0, 10);
     for (const slot of day.slots ?? []) {
-      if (slot.isBatchLeftover) continue;
+      if (slot.isBatchLeftover || slot.isReserved) continue;
       for (const item of perishableItems) {
         if (itemUsedInTime.has(item.id)) continue;
         const effExpiry = getEffectiveItemExpiryIso(item);
@@ -5121,6 +5121,12 @@ export function sanitizeMealPlan(
     reviewStatus: plan.reviewStatus === 'draft' || plan.reviewStatus === 'confirmed' ? plan.reviewStatus : undefined,
     confirmedAt: typeof plan.confirmedAt === 'string' ? plan.confirmedAt : undefined,
     ...(plan.hasUnappliedShoppingDiff ? { hasUnappliedShoppingDiff: true } : {}),
+    ...(Array.isArray(plan.reservedRecipesSnapshot) ? { reservedRecipesSnapshot: plan.reservedRecipesSnapshot } : {}),
+    ...(Array.isArray(plan.reservedWarnings) ? { reservedWarnings: plan.reservedWarnings } : {}),
+    ...(Array.isArray(plan.unassignedReservedIds) ? { unassignedReservedIds: plan.unassignedReservedIds } : {}),
+    ...(typeof plan.offersMatchedWindowCount === 'number'
+      ? { offersMatchedWindowCount: plan.offersMatchedWindowCount }
+      : {}),
   };
 }
 
@@ -5882,7 +5888,9 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
       sourceSlotTitle?: string;
     } | null = null;
     const daySlotAlternates = new Map<string, RecipeCard[]>();
-    const reservedBySlotKey = new Map<string, RecipeCard>();
+    const reservedBySlotKey = new Map<string, { recipe: RecipeCard; reservedId: string }>();
+    const reservedWarnings: string[] = [];
+    const unassignedReservedIds: string[] = [];
     if (input.reservedRecipes && input.reservedRecipes.length > 0) {
       const planDateIsos = Array.from({ length: daysCount }, (_, idx) =>
         addDaysIso(input.startDateIso, idx)
@@ -5893,15 +5901,20 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
           return away === 'away' || away === 'eating_out';
         })
       );
-      const { assignments } = buildReservedSlotAssignments({
+      const { assignments, unassignedIds, warnings } = buildReservedSlotAssignments({
         reservedRecipes: input.reservedRecipes,
         dateIsos: planDateIsos,
         slotConfigs: orderedSlots,
         unavailableDates,
         closedShopDates,
       });
+      reservedWarnings.push(...warnings);
+      unassignedReservedIds.push(...unassignedIds);
       for (const a of assignments) {
-        reservedBySlotKey.set(`${a.dateIso}::${a.slotId}`, a.recipe);
+        reservedBySlotKey.set(`${a.dateIso}::${a.slotId}`, {
+          recipe: a.recipe,
+          reservedId: a.reservedId,
+        });
       }
     }
 
@@ -6555,7 +6568,8 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
                     b.score - a.score
                 )
               : scored;
-        const pinnedReserved = reservedBySlotKey.get(`${dateIso}::${slot.id}`);
+        const pinnedReservedEntry = reservedBySlotKey.get(`${dateIso}::${slot.id}`);
+        const pinnedReserved = pinnedReservedEntry?.recipe;
         const winner = pinnedReserved
           ? {
               rec: pinnedReserved,
@@ -6607,7 +6621,8 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
         const deferBatchToOptimizer =
           strictBudgetEnforced && daysCount >= 10 && !goals.focusBatchMode;
         const useCarriedBatch = Boolean(
-          !deferBatchToOptimizer &&
+          !pinnedReserved &&
+            !deferBatchToOptimizer &&
             !isBreakfastAtLunchSlot &&
             !useSavedComponent &&
             carriedBatchMeal &&
@@ -6840,6 +6855,9 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
           sourceUrl: rec.sourceUrl,
           nutrients: rec.nutrients,
           isQuickAdd: rec.isQuickSnack,
+          ...(pinnedReservedEntry
+            ? { isReserved: true, reservedRecipeId: pinnedReservedEntry.reservedId }
+            : {}),
         });
       }
 
@@ -6888,18 +6906,28 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     }
 
     const reconciled = buildReconciledWeek(days, strictBudgetEnforced || goals.tightBudgetMode);
-    return { ...reconciled, daySlotAlternates };
+    return { ...reconciled, daySlotAlternates, reservedWarnings, unassignedReservedIds };
   }
 
   function optimizeDownToBudget(
     passResult: ReturnType<typeof runSchedulePass>
-  ): { reconciled: ReturnType<typeof buildReconciledWeek>; adjustedCount: number } {
+  ): {
+    reconciled: ReturnType<typeof buildReconciledWeek>;
+    adjustedCount: number;
+    reservedWarnings: string[];
+    unassignedReservedIds: string[];
+  } {
     let workingDays = passResult.days;
     let bestRec: ReturnType<typeof buildReconciledWeek> = passResult;
     let adjustedCount = 0;
 
     if (!(strictBudgetEnforced || goals.tightBudgetMode) || bestRec.totalCost <= planBudgetEur) {
-      return { reconciled: buildReconciledWeek(bestRec.days, false), adjustedCount };
+      return {
+        reconciled: buildReconciledWeek(bestRec.days, false),
+        adjustedCount,
+        reservedWarnings: passResult.reservedWarnings,
+        unassignedReservedIds: passResult.unassignedReservedIds,
+      };
     }
 
     const swapDeadlineMs = Date.now() + (strictBudgetEnforced ? 2400 : 600);
@@ -7465,7 +7493,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
           workingDays.forEach((d, dayIdx) => {
             if (buyItem.batchDateSet && !buyItem.batchDateSet.has(d.dateIso)) return;
             (d.slots ?? []).forEach((sl, slotIdx) => {
-              if (sl.storeHint === 'Vorrat (Meal-Prep)' || sl.storeHint === 'Vorrat (Batch-Rest)') return;
+              if (sl.isReserved || sl.storeHint === 'Vorrat (Meal-Prep)' || sl.storeHint === 'Vorrat (Batch-Rest)') return;
               if (buyItem.batchTitleSet && !buyItem.batchTitleSet.has(sl.title.trim().toLowerCase())) return;
               const usesBuy =
                 sl.buyItems.some((bi) => matchesWithSynonyms(bi, buyItem.name)) ||
@@ -7577,6 +7605,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
         workingDays.forEach((d, dayIdx) => {
           (d.slots ?? []).forEach((sl, slotIdx) => {
             if (
+              !sl.isReserved &&
               sl.estimatedCostEur > 0 &&
               sl.storeHint !== 'Vorrat (Meal-Prep)' &&
               sl.storeHint !== 'Vorrat (Batch-Rest)'
@@ -7735,6 +7764,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             (s) =>
               s.slotType === targetSlotType &&
               s.estimatedCostEur > 0 &&
+              !s.isReserved &&
               !isBatchLeftoverSlot(s) &&
               s.storeHint !== 'Vorrat (Meal-Prep)'
           );
@@ -7765,7 +7795,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
             const refs: Array<{ dayIdx: number; slotIdx: number }> = [];
             workingDays.forEach((d, dayIdx) => {
               (d.slots ?? []).forEach((sl, slotIdx) => {
-                if (isBatchLeftoverSlot(sl) || sl.storeHint === 'Vorrat (Meal-Prep)') {
+                if (sl.isReserved || isBatchLeftoverSlot(sl) || sl.storeHint === 'Vorrat (Meal-Prep)') {
                   return;
                 }
                 const usesBuy =
@@ -7933,7 +7963,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
           const rawTrialDays = workingDays.map((d, dIdx) => ({
             ...d,
             slots: d.slots?.map((sl) => {
-              if (sl.slotType !== 'breakfast') return sl;
+              if (sl.slotType !== 'breakfast' || sl.isReserved) return sl;
               const picked = pickBreakfast(dIdx, sl);
               if (!picked) return sl;
               if (closedShopDates.has(d.dateIso)) {
@@ -8057,7 +8087,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
                 const refs: Array<{ dayIdx: number; slotIdx: number }> = [];
                 workingDays.forEach((d, dayIdx) => {
                   (d.slots ?? []).forEach((sl, slotIdx) => {
-                    if (isBatchLeftoverSlot(sl) || sl.storeHint === 'Vorrat (Meal-Prep)') return;
+                    if (sl.isReserved || isBatchLeftoverSlot(sl) || sl.storeHint === 'Vorrat (Meal-Prep)') return;
                     const usesEither =
                       sl.buyItems.some((bi) => matchesWithSynonyms(bi, a.name) || matchesWithSynonyms(bi, b.name)) ||
                       (sl.ingredientDetails ?? []).some(
@@ -8172,7 +8202,7 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
         const paidRefs: Array<{ dayIdx: number; slotIdx: number; cost: number }> = [];
         workingDays.forEach((d, dayIdx) => {
           (d.slots ?? []).forEach((sl, slotIdx) => {
-            if (sl.estimatedCostEur > 0.01 && !isBatchLeftoverSlot(sl) && sl.storeHint !== 'Vorrat (Meal-Prep)') {
+            if (!sl.isReserved && sl.estimatedCostEur > 0.01 && !isBatchLeftoverSlot(sl) && sl.storeHint !== 'Vorrat (Meal-Prep)') {
               paidRefs.push({ dayIdx, slotIdx, cost: sl.estimatedCostEur });
             }
           });
@@ -8252,7 +8282,12 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     const finalSyncedDays = adjustedCount > 0 ? reconcileBatchLeftovers(bestRec.days) : bestRec.days;
     bestRec = buildReconciledWeek(finalSyncedDays, false);
 
-    return { reconciled: bestRec, adjustedCount };
+    return {
+      reconciled: bestRec,
+      adjustedCount,
+      reservedWarnings: passResult.reservedWarnings,
+      unassignedReservedIds: passResult.unassignedReservedIds,
+    };
   }
 
   const constraintNotes: string[] = [];
@@ -8438,6 +8473,20 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
     planningStrategy: usedBudgetPantryFallback ? 'budget_pantry' : 'diversity',
     diversityFocus,
     reviewStatus: 'draft',
+    ...(input.reservedRecipes && input.reservedRecipes.length > 0
+      ? { reservedRecipesSnapshot: input.reservedRecipes.map((r) => ({ ...r })) }
+      : {}),
+    ...(chosen.reservedWarnings.length > 0
+      ? { reservedWarnings: chosen.reservedWarnings }
+      : {}),
+    ...(chosen.unassignedReservedIds.length > 0
+      ? { unassignedReservedIds: chosen.unassignedReservedIds }
+      : {}),
+    offersMatchedWindowCount: countOffersCoveringDateRange(
+      input.offers,
+      input.startDateIso,
+      daysCount
+    ),
   };
 }
 
@@ -8783,6 +8832,14 @@ export function refreshMealPlanWithLiveData(
     ...(updatedConstraintReport ? { constraintReport: updatedConstraintReport } : {}),
     ...(mealPlan.reviewStatus ? { reviewStatus: mealPlan.reviewStatus } : {}),
     ...(mealPlan.confirmedAt ? { confirmedAt: mealPlan.confirmedAt } : {}),
+    ...(mealPlan.reservedRecipesSnapshot ? { reservedRecipesSnapshot: mealPlan.reservedRecipesSnapshot } : {}),
+    ...(mealPlan.reservedWarnings ? { reservedWarnings: mealPlan.reservedWarnings } : {}),
+    ...(mealPlan.unassignedReservedIds ? { unassignedReservedIds: mealPlan.unassignedReservedIds } : {}),
+    offersMatchedWindowCount: countOffersCoveringDateRange(
+      offers,
+      mealPlan.days[0]?.dateIso ?? todayIso,
+      mealPlan.days.length
+    ),
   };
 }
 

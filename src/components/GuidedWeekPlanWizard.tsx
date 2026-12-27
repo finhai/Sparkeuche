@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Bookmark,
   CalendarCheck2,
   Check,
@@ -17,7 +18,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { formatReservedDayLabel } from '../lib/reservedRecipes';
+import { countOffersCoveringDateRange, formatReservedDayLabel } from '../lib/reservedRecipes';
 import { MealSlotIconBadge } from './MealSlotIcon';
 import { PLAN_SCENARIO_META } from '../lib/catalogs';
 import { formatEur } from '../lib/domain';
@@ -909,6 +910,11 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
   const waitingStapleCount = staplePreview.filter((a) => a.status === 'waiting_for_offer').length;
   const compactMode = hasExistingPlan && !expanded;
 
+  const windowOffersCount = useMemo(
+    () => countOffersCoveringDateRange(offers, startDateIso || todayIso, planDaysCount),
+    [offers, planDaysCount, startDateIso, todayIso]
+  );
+
   const nextUnplannedShort = `${nextUnplannedIso.slice(8, 10)}.${nextUnplannedIso.slice(5, 7)}.`;
   const primaryActionLabel = hasActivePlan
     ? applyMode === 'append'
@@ -995,6 +1001,19 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
           >
             Schließen
           </button>
+        </div>
+      )}
+
+      {windowOffersCount === 0 && (
+        <div
+          role="status"
+          className="px-4 py-2 border-t border-[#E4B45C]/30 bg-[#E4B45C]/10 text-xs text-[#F3D393] flex items-start gap-2"
+        >
+          <AlertTriangle className="w-3.5 h-3.5 text-[#E4B45C] shrink-0 mt-0.5" />
+          <span>
+            Für diesen Zeitraum liegen noch keine Angebote vor — beim Erzeugen werden keine
+            Angebotsrabatte berücksichtigt (reguläre Richtpreise &amp; Vorrat).
+          </span>
         </div>
       )}
 

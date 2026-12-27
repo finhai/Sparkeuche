@@ -613,6 +613,10 @@ interface MobileViewProps {
     opts?: { preferredDateIso?: string; servings?: number }
   ) => void;
   onUnreserveRecipe?: (idOrRecipeId: string) => void;
+  todayPlanSlots?: PlannedMealSlot[];
+  preferredFoods?: string[];
+  dislikes?: string;
+  onToggleIngredientPreference?: (ingredientName: string, target: 'favorite' | 'dislike') => void;
   onUpdateFavoriteDishes?: (nextFavorites: FavoriteDishEntry[]) => void;
   onGeneratePlanFromFavorites?: (daysCount: number) => void;
   onReconcilePlannedShoppingList?: () => void;
@@ -931,6 +935,10 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   reservedRecipes = [],
   onReserveRecipe,
   onUnreserveRecipe,
+  todayPlanSlots = [],
+  preferredFoods = [],
+  dislikes = '',
+  onToggleIngredientPreference,
   onUpdateFavoriteDishes,
   onGeneratePlanFromFavorites,
   onReconcilePlannedShoppingList,
@@ -10483,6 +10491,10 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
             onPlanRecipe={onPlanRecipe}
             onReserveRecipe={onReserveRecipe}
             onUnreserveRecipe={onUnreserveRecipe}
+            todayPlanSlots={todayPlanSlots}
+            preferredFoods={preferredFoods}
+            dislikes={dislikes}
+            onToggleIngredientPreference={onToggleIngredientPreference}
             onSaveCustomRecipe={onSaveCustomRecipe}
             onAddShoppingItem={
               onAddShoppingItem

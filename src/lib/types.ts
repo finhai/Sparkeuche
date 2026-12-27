@@ -474,6 +474,9 @@ export interface PlannedMealSlot {
   nutrients?: NutrientProfile;
   isQuickAdd?: boolean;
   isBatchLeftover?: boolean;
+  /** Fest eingeplantes Wunschrezept aus „Vorgemerkt“ (darf vom Optimizer nicht überschrieben werden). */
+  isReserved?: boolean;
+  reservedRecipeId?: string;
 }
 
 export interface RecipeCard {
@@ -768,6 +771,14 @@ export interface MealPlan {
   confirmedAt?: string;
   /** True wenn ein bereits bestätigter Plan entsperrt und bearbeitet wurde, ohne die Einkaufsliste neu abzugleichen. */
   hasUnappliedShoppingDiff?: boolean;
+  /** Schnappschuss der vorgemerkten Wunschrezepte dieses Plans (bleibt beim Bearbeiten erhalten). */
+  reservedRecipesSnapshot?: ReservedRecipe[];
+  /** Hinweise, falls vorgemerkte Rezepte verschoben oder nicht eingeplant werden konnten. */
+  reservedWarnings?: string[];
+  /** IDs von vorgemerkten Rezepten, die mangels freier Slots nicht eingeplant werden konnten. */
+  unassignedReservedIds?: string[];
+  /** Anzahl der Angebots-Datensätze, die für den geplanten Zeitraum vorlagen. */
+  offersMatchedWindowCount?: number;
 }
 
 export interface MealPlanChatMessage {

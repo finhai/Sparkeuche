@@ -1313,4 +1313,46 @@ export const api = {
     }),
   deleteAppliance: (id: string) =>
     requestJson<{ ok: boolean }>(`/api/appliances/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  // Offline FTS5 Recipe Catalog Browser (separate read-only catalog DB)
+  getRecipeCatalogStats: () =>
+    requestJson<{
+      dbExists: boolean;
+      totalRecipes: number;
+      canonicalCount: number;
+      variantCount: number;
+      categories: Record<string, number>;
+      sources: Record<string, number>;
+    }>('/api/recipes/catalog/stats'),
+  searchRecipeCatalog: (params: {
+    q?: string;
+    pantry?: string[];
+    maxMinutes?: number;
+    diet?: string;
+    category?: string;
+    onlyCanonical?: boolean;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params.q) qs.set('q', params.q);
+    if (params.pantry && params.pantry.length > 0) qs.set('pantry', params.pantry.slice(0, 60).join(','));
+    if (params.maxMinutes && params.maxMinutes > 0) qs.set('max_minutes', String(Math.round(params.maxMinutes)));
+    if (params.diet) qs.set('diet', params.diet);
+    if (params.category) qs.set('category', params.category);
+    if (params.onlyCanonical !== undefined) qs.set('only_canonical', params.onlyCanonical ? 'true' : 'false');
+    qs.set('limit', String(params.limit ?? 24));
+    qs.set('offset', String(params.offset ?? 0));
+    return requestJson<{
+      items: Array<Record<string, unknown>>;
+      total: number;
+      dbExists: boolean;
+    }>(`/api/recipes/catalog/search?${qs.toString()}`);
+  },
+  getRecipeCatalogVariants: (recipeId: number) =>
+    requestJson<{
+      recipe: Record<string, unknown>;
+      variants: Array<Record<string, unknown>>;
+      clusterKey: string;
+    }>(`/api/recipes/catalog/${encodeURIComponent(String(recipeId))}/variants`),
 };

@@ -35,7 +35,9 @@ import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
 import { MealPlanHistoryControls } from '../components/InventoryHistoryControls';
 import { MealSlotIconBadge } from '../components/MealSlotIcon';
 import { ProductGlyph } from '../components/ProductGlyph';
+import { PlanReviewModal } from '../components/PlanReviewModal';
 import { RecipeDetailModal } from '../components/RecipeDetailModal';
+import { countOffersCoveringDateRange } from '../lib/reservedRecipes';
 import { SortControl, type SortOption } from '../components/SortControl';
 import { SubTabBar } from '../components/SubTabBar';
 
@@ -354,6 +356,8 @@ interface PlannerTabProps {
   reservedRecipes?: ReservedRecipe[];
   onRemoveReservedRecipe?: (id: string) => void;
   onClearReservedRecipes?: () => void;
+  onReserveRecipe?: (recipe: RecipeCard, opts?: { preferredDateIso?: string; servings?: number }) => void;
+  onToggleIngredientPreference?: (ingredientName: string, target: 'favorite' | 'dislike') => void;
   onSaveCustomRecipe?: (recipe: RecipeCard) => void;
   onUpdateFavoriteDishes?: (nextFavorites: FavoriteDishEntry[]) => void;
   onGeneratePlanFromFavorites?: (daysCount: number) => void;
@@ -448,6 +452,8 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   reservedRecipes = [],
   onRemoveReservedRecipe,
   onClearReservedRecipes,
+  onReserveRecipe,
+  onToggleIngredientPreference,
   onSaveCustomRecipe,
   onUpdateFavoriteDishes,
   onGeneratePlanFromFavorites,
@@ -785,6 +791,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   const [weekFilter, setWeekFilter] = useState<'all' | 'w1' | 'w2' | 'w3' | 'w4'>('all');
   const [highlightedDayIso, setHighlightedDayIso] = useState<string | null>(null);
   const [slotPickerTarget, setSlotPickerTarget] = useState<{ dayIndex: number; slotId: string } | null>(null);
+  const [reviewModalOpen, setReviewModalOpen] = useState(false);
   const [slotPickerQuery, setSlotPickerQuery] = useState('');
   const [slotPickerFilterMode, setSlotPickerFilterMode] = useState<'all' | 'quick_frozen'>('all');
   const [regeneratedHistory, setRegeneratedHistory] = useState<Record<string, string[]>>({});
@@ -1619,7 +1626,10 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                 cookedComponents={cookedComponents}
                 stapleRules={stapleRules}
                 equipment={equipment}
-                onGenerateAndApply={onApplyGuidedPlan}
+                onGenerateAndApply={(plan, opts) => {
+                  onApplyGuidedPlan(plan, opts);
+                  setReviewModalOpen(true);
+                }}
                 onUpdateStorePlace={onUpdateStorePlace}
                 openEditorSignal={wizardEditorSignal}
                 reservedRecipes={reservedRecipes}
@@ -1628,6 +1638,28 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
               />
             </Suspense>
           )}
+
+          {displayMealPlan.reviewStatus === 'draft' &&
+            displayMealPlan.days.length > 0 &&
+            !reviewModalOpen && (
+              <div className="rounded-xl bg-[#E4B45C]/12 border border-[#E4B45C]/40 px-4 py-3 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                <div className="min-w-0">
+                  <p className="font-semibold text-[#F5EFF3]">
+                    Plan-Entwurf bereit — noch nicht bestätigt
+                  </p>
+                  <p className="text-[#E9CE9A] mt-0.5">
+                    Prüfe deinen neuen Plan in Ruhe im isolierten Fenster, tausche Gerichte oder bestätige ihn später.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReviewModalOpen(true)}
+                  className="h-9 px-3.5 rounded-lg bg-[#6D214F] hover:bg-[#82285F] text-xs font-semibold text-[#F5EFF3] cursor-pointer whitespace-nowrap"
+                >
+                  Plan prüfen &amp; bearbeiten
+                </button>
+              </div>
+            )}
 
           {(expiryConflicts.length > 0 || schedulableUrgentItems.length > 0) && (() => {
             const selectedUrgentIds = schedulableUrgentItems
@@ -2043,24 +2075,14 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                 {hasActivePlan && (
                   <button
                     type="button"
-                    onClick={() => setUnlockActivePlan((v) => !v)}
-                    className={`h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap transition-colors ${
-                      unlockActivePlan
-                        ? 'bg-[#E4B45C]/15 border-[#E4B45C]/55 text-[#E4B45C]'
-                        : 'bg-[#18121B] border-[#F5EFF3]/15 hover:border-[#C94B82]/55 text-[#F5EFF3]'
-                    }`}
+                    onClick={() => {
+                      setUnlockActivePlan(true);
+                      setReviewModalOpen(true);
+                    }}
+                    className="h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg border bg-[#18121B] border-[#F5EFF3]/15 hover:border-[#C94B82]/55 text-xs font-medium text-[#F5EFF3] cursor-pointer whitespace-nowrap transition-colors"
                   >
-                    {unlockActivePlan ? (
-                      <>
-                        <Lock className="w-3.5 h-3.5" />
-                        Sperren
-                      </>
-                    ) : (
-                      <>
-                        <Unlock className="w-3.5 h-3.5 text-[#DE6B9C]" />
-                        Plan bearbeiten
-                      </>
-                    )}
+                    <Unlock className="w-3.5 h-3.5 text-[#DE6B9C]" />
+                    Plan bearbeiten
                   </button>
                 )}
                 {preferences &&
@@ -6475,9 +6497,55 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
           onClose={() => setDetailModalTarget(null)}
           slot={detailModalTarget.slot}
           recipe={detailModalTarget.recipe}
+          inventory={inventory}
           initialServings={detailModalTarget.servings}
           isAlreadyCustom={detailModalTarget.isCustom}
           onSaveToCustomRecipes={onSaveCustomRecipe}
+          preferredFoods={preferences?.preferredFoods}
+          dislikes={preferences?.dislikes}
+          onToggleIngredientPreference={onToggleIngredientPreference}
+        />
+      )}
+
+      {reviewModalOpen && displayMealPlan.days.length > 0 && (
+        <PlanReviewModal
+          open={reviewModalOpen}
+          onClose={() => {
+            setReviewModalOpen(false);
+            if (displayMealPlan.reviewStatus === 'confirmed') {
+              setUnlockActivePlan(false);
+            }
+          }}
+          mealPlan={displayMealPlan}
+          inventory={inventory}
+          shoppingList={shoppingList}
+          todayIso={todayIso}
+          unitSystem={preferences?.unitSystem ?? 'metric'}
+          isEditingActivePlan={displayMealPlan.reviewStatus === 'confirmed'}
+          offersMatchedWindowCount={countOffersCoveringDateRange(
+            offers,
+            displayMealPlan.days[0]?.dateIso ?? todayIso,
+            displayMealPlan.days.length
+          )}
+          canUndo={(mealPlanHistory?.past.length ?? 0) > 0}
+          canRedo={(mealPlanHistory?.future.length ?? 0) > 0}
+          onUndo={onUndoMealPlan}
+          onRedo={onRedoMealPlan}
+          onConfirm={(opts) => {
+            if (onConfirmWeekPlan) {
+              onConfirmWeekPlan(opts);
+            }
+            setUnlockActivePlan(false);
+            setReviewModalOpen(false);
+          }}
+          onRegenerateSlot={onRegenerateSlotRecipe}
+          onDeleteSlot={onRemoveSlotFromDay}
+          onReserveRecipe={onReserveRecipe}
+          onUnreserveRecipe={onRemoveReservedRecipe}
+          reservedRecipes={reservedRecipes}
+          preferredFoods={preferences?.preferredFoods}
+          dislikes={preferences?.dislikes}
+          onToggleIngredientPreference={onToggleIngredientPreference}
         />
       )}
     </div>

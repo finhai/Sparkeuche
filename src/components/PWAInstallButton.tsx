@@ -44,14 +44,17 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           type="button"
           onClick={() => setShowGuide(true)}
           title="App auf Startbildschirm installieren"
+          aria-label={isIOS ? 'Zum Home-Bildschirm hinzufügen' : 'App installieren'}
           className={
             compact
-              ? 'h-9 px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0'
+              ? 'min-w-[40px] min-h-[40px] sm:min-w-0 sm:h-9 sm:px-2.5 rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0'
               : 'h-10 px-3.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-2 whitespace-nowrap shrink-0'
           }
         >
-          <Smartphone className="w-3.5 h-3.5 text-[#DE6B9C]" />
-          <span>{isIOS ? 'Zum Home-Bildschirm' : 'PWA installieren'}</span>
+          <Smartphone className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[#DE6B9C]" />
+          <span className={compact ? 'hidden sm:inline' : undefined}>
+            {isIOS ? 'Zum Home-Bildschirm' : 'PWA installieren'}
+          </span>
         </button>
 
         {showGuide && (

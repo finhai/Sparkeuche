@@ -3,12 +3,18 @@ import assert from 'node:assert/strict';
 import {
   RESERVED_RECIPES_STORAGE_KEY,
   buildReservedSlotAssignments,
+  countOffersCoveringDateRange,
   formatReservedDayLabel,
+  isIngredientInList,
   loadStoredReservedRecipes,
+  parseDislikesList,
   removeReservedRecipe,
   saveStoredReservedRecipes,
+  toggleIngredientFoodPreference,
   upsertReservedRecipe,
 } from './reservedRecipes';
+import { generateGuidedMealPlan } from './smartPlanner';
+import { createInitialState } from './seedData';
 import type { MealSlotConfig, RecipeCard } from './types';
 
 function makeRecipe(id: string, title: string): RecipeCard {
@@ -165,4 +171,94 @@ test('loadStoredReservedRecipes and saveStoredReservedRecipes persist safely in 
       (globalThis as { window?: unknown }).window = prevWindow;
     }
   }
+});
+
+test('countOffersCoveringDateRange accurately detects empty and non-overlapping offer weeks', () => {
+  assert.equal(countOffersCoveringDateRange([], '2026-12-28', 7), 0);
+  const offers = [
+    { validFrom: '2026-12-21', validUntil: '2026-12-26' },
+    { validFrom: '2026-12-28', validUntil: '2027-01-02' },
+    { price: 1.99 }, // undated offer counts as generally available
+  ];
+  assert.equal(countOffersCoveringDateRange(offers, '2026-12-28', 7), 2);
+  assert.equal(countOffersCoveringDateRange(offers.slice(0, 1), '2026-12-28', 7), 0);
+});
+
+test('toggleIngredientFoodPreference keeps preferredFoods and dislikes mutually exclusive', () => {
+  const step1 = toggleIngredientFoodPreference({
+    ingredientName: 'Koriander',
+    target: 'dislike',
+    preferredFoods: ['Knoblauch', 'Koriander'],
+    dislikes: 'Oliven',
+  });
+  assert.equal(step1.action, 'added');
+  assert.deepEqual(step1.preferredFoods, ['Knoblauch']);
+  assert.deepEqual(parseDislikesList(step1.dislikes), ['Oliven', 'Koriander']);
+
+  const step2 = toggleIngredientFoodPreference({
+    ingredientName: 'Koriander',
+    target: 'favorite',
+    preferredFoods: step1.preferredFoods,
+    dislikes: step1.dislikes,
+  });
+  assert.equal(step2.action, 'added');
+  assert.equal(isIngredientInList(step2.preferredFoods, 'Koriander'), true);
+  assert.deepEqual(parseDislikesList(step2.dislikes), ['Oliven']);
+
+  const step3 = toggleIngredientFoodPreference({
+    ingredientName: 'Koriander',
+    target: 'favorite',
+    preferredFoods: step2.preferredFoods,
+    dislikes: step2.dislikes,
+  });
+  assert.equal(step3.action, 'removed');
+  assert.equal(isIngredientInList(step3.preferredFoods, 'Koriander'), false);
+});
+
+test('generateGuidedMealPlan hard-locks all reserved recipes even under tight budget optimization', () => {
+  const r1 = {
+    ...makeRecipe('res-special-1', 'Saffran-Risotto Wunsch'),
+    estimatedExtraCostEur: 14,
+    ingredients: [
+      { name: 'Risottoreis', amount: '250 g', amountNoScale: '250 g', status: 'fehlt' as const },
+      { name: 'Safran', amount: '1 Prise', amountNoScale: '1 Prise', status: 'fehlt' as const },
+    ],
+  };
+  const r2 = {
+    ...makeRecipe('res-special-2', 'Trüffel-Pasta Wunsch'),
+    estimatedExtraCostEur: 12,
+    ingredients: [
+      { name: 'Tagliatelle', amount: '250 g', amountNoScale: '250 g', status: 'fehlt' as const },
+      { name: 'Trüffelöl', amount: '2 EL', amountNoScale: '2 EL', status: 'fehlt' as const },
+    ],
+  };
+  let reserved = upsertReservedRecipe([], r1, { preferredDateIso: '2026-12-28' });
+  reserved = upsertReservedRecipe(reserved, r2, { preferredDateIso: '2026-12-29' });
+
+  const baseState = createInitialState();
+  const plan = generateGuidedMealPlan({
+    startDateIso: '2026-12-28',
+    planDaysCount: 5,
+    planBudgetEur: 5, // deliberately ultra-tight budget to stress optimizer
+    slotConfigs: SLOTS,
+    workSchedule: baseState.preferences.workSchedule,
+    calendarDays: [],
+    inventory: [],
+    offers: [],
+    preferences: { ...baseState.preferences, strictBudgetEnforcement: true },
+    excludedRules: [],
+    cookedComponents: [],
+    stapleRules: [],
+    equipment: {},
+    todayIso: '2026-12-27',
+    reservedRecipes: reserved,
+  });
+
+  const allSlots = plan.days.flatMap((d) => d.slots ?? []);
+  const titles = new Set(allSlots.map((s) => s.title));
+  assert.equal(titles.has('Saffran-Risotto Wunsch'), true);
+  assert.equal(titles.has('Trüffel-Pasta Wunsch'), true);
+  assert.equal(allSlots.filter((s) => s.isReserved).length, 2);
+  assert.equal(plan.offersMatchedWindowCount, 0);
+  assert.equal(plan.reservedRecipesSnapshot?.length, 2);
 });

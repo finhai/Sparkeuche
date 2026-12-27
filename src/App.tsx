@@ -165,6 +165,7 @@ import {
   loadStoredReservedRecipes,
   removeReservedRecipe,
   saveStoredReservedRecipes,
+  toggleIngredientFoodPreference,
   upsertReservedRecipe,
 } from './lib/reservedRecipes';
 import {
@@ -294,6 +295,7 @@ import type {
   QuarterTurn,
   QueueJobNotice,
   RecipeCard,
+  ReservedRecipe,
   SavingsEntry,
   ScanUploadResult,
   ScanUploadType,
@@ -1227,6 +1229,18 @@ export default function App() {
   const mealPlanHistoryBootstrappedRef = useRef(false);
   const lastTrackedMealPlanRef = useRef<MealPlan>(state.mealPlan);
   const skipMealPlanHistoryRef = useRef(false);
+  type CookingPrefSnapshot = {
+    label: string;
+    preferredFoods: string[];
+    dislikes: string;
+    reservedRecipes: ReservedRecipe[];
+  };
+  const [cookingPrefHistory, setCookingPrefHistory] = useState<{
+    past: CookingPrefSnapshot[];
+    future: CookingPrefSnapshot[];
+  }>({ past: [], future: [] });
+  const cookingPrefHistoryRef = useRef(cookingPrefHistory);
+  cookingPrefHistoryRef.current = cookingPrefHistory;
   const [lastCookUndo, setLastCookUndo] = useState<{
     recipeTitle: string;
     inventory: InventoryItem[];
@@ -3320,6 +3334,141 @@ export default function App() {
       ...prev,
       reservedRecipes: [],
     }));
+  }
+
+  function pushCookingPrefHistory(label: string, snapshot?: Partial<CookingPrefSnapshot>) {
+    const cur = stateRef.current;
+    const entry: CookingPrefSnapshot = {
+      label,
+      preferredFoods: snapshot?.preferredFoods ?? [...(cur.preferences.preferredFoods ?? [])],
+      dislikes: snapshot?.dislikes ?? (cur.preferences.dislikes ?? ''),
+      reservedRecipes: snapshot?.reservedRecipes ?? [...(cur.reservedRecipes ?? [])],
+    };
+    setCookingPrefHistory((prev) => ({
+      past: [entry, ...prev.past].slice(0, 30),
+      future: [],
+    }));
+  }
+
+  function handleToggleIngredientPreference(
+    ingredientName: string,
+    target: 'favorite' | 'dislike'
+  ) {
+    const cur = stateRef.current;
+    const clean = ingredientName.trim();
+    if (!clean) return;
+    const prevPreferred = cur.preferences.preferredFoods ?? [];
+    const prevDislikes = cur.preferences.dislikes ?? '';
+    const next = toggleIngredientFoodPreference({
+      ingredientName: clean,
+      target,
+      preferredFoods: prevPreferred,
+      dislikes: prevDislikes,
+    });
+    const label =
+      target === 'favorite'
+        ? next.action === 'added'
+          ? `♥ ${clean} favorisiert`
+          : `${clean} aus Favoriten entfernt`
+        : next.action === 'added'
+          ? `⊘ ${clean} ausgeschlossen`
+          : `${clean} wieder erlaubt`;
+    pushCookingPrefHistory(label, {
+      preferredFoods: [...prevPreferred],
+      dislikes: prevDislikes,
+    });
+    setState((prev) => ({
+      ...prev,
+      preferences: {
+        ...prev.preferences,
+        preferredFoods: next.preferredFoods,
+        dislikes: next.dislikes,
+      },
+    }));
+    if (serverMode) {
+      void runServerMutation(
+        () =>
+          api.patchPreferences({
+            preferredFoods: next.preferredFoods,
+            dislikes: next.dislikes,
+          }),
+        { refresh: false }
+      ).catch(() => {});
+    }
+  }
+
+  function handleUndoCookingPref() {
+    const hist = cookingPrefHistoryRef.current;
+    if (hist.past.length === 0) return;
+    const [prevSnap, ...restPast] = hist.past;
+    const cur = stateRef.current;
+    const currentSnap: CookingPrefSnapshot = {
+      label: prevSnap.label,
+      preferredFoods: [...(cur.preferences.preferredFoods ?? [])],
+      dislikes: cur.preferences.dislikes ?? '',
+      reservedRecipes: [...(cur.reservedRecipes ?? [])],
+    };
+    setCookingPrefHistory({
+      past: restPast,
+      future: [currentSnap, ...hist.future].slice(0, 30),
+    });
+    saveStoredReservedRecipes(prevSnap.reservedRecipes);
+    setState((prev) => ({
+      ...prev,
+      reservedRecipes: prevSnap.reservedRecipes,
+      preferences: {
+        ...prev.preferences,
+        preferredFoods: prevSnap.preferredFoods,
+        dislikes: prevSnap.dislikes,
+      },
+    }));
+    if (serverMode) {
+      void runServerMutation(
+        () =>
+          api.patchPreferences({
+            preferredFoods: prevSnap.preferredFoods,
+            dislikes: prevSnap.dislikes,
+          }),
+        { refresh: false }
+      ).catch(() => {});
+    }
+  }
+
+  function handleRedoCookingPref() {
+    const hist = cookingPrefHistoryRef.current;
+    if (hist.future.length === 0) return;
+    const [nextSnap, ...restFuture] = hist.future;
+    const cur = stateRef.current;
+    const currentSnap: CookingPrefSnapshot = {
+      label: nextSnap.label,
+      preferredFoods: [...(cur.preferences.preferredFoods ?? [])],
+      dislikes: cur.preferences.dislikes ?? '',
+      reservedRecipes: [...(cur.reservedRecipes ?? [])],
+    };
+    setCookingPrefHistory({
+      past: [currentSnap, ...hist.past].slice(0, 30),
+      future: restFuture,
+    });
+    saveStoredReservedRecipes(nextSnap.reservedRecipes);
+    setState((prev) => ({
+      ...prev,
+      reservedRecipes: nextSnap.reservedRecipes,
+      preferences: {
+        ...prev.preferences,
+        preferredFoods: nextSnap.preferredFoods,
+        dislikes: nextSnap.dislikes,
+      },
+    }));
+    if (serverMode) {
+      void runServerMutation(
+        () =>
+          api.patchPreferences({
+            preferredFoods: nextSnap.preferredFoods,
+            dislikes: nextSnap.dislikes,
+          }),
+        { refresh: false }
+      ).catch(() => {});
+    }
   }
 
   function handleMarkCooked(
@@ -5489,9 +5638,30 @@ export default function App() {
       }
     }
 
+    const wasDraft = prev.mealPlan.reviewStatus !== 'confirmed';
+    const currentReserved = prev.reservedRecipes ?? [];
+    const shouldClearReserved = wasDraft && currentReserved.length > 0;
+    const confirmedPlanWithSnapshot: MealPlan = {
+      ...confirmedPlan,
+      reservedRecipesSnapshot:
+        confirmedPlan.reservedRecipesSnapshot && confirmedPlan.reservedRecipesSnapshot.length > 0
+          ? confirmedPlan.reservedRecipesSnapshot
+          : currentReserved.length > 0
+            ? currentReserved
+            : undefined,
+    };
+    if (shouldClearReserved) {
+      pushCookingPrefHistory(
+        `${currentReserved.length} vorgemerkte(s) Rezept(e) nach Plan-Bestätigung geleert`,
+        { reservedRecipes: [...currentReserved] }
+      );
+      saveStoredReservedRecipes([]);
+    }
+
     setState((cur) => ({
       ...cur,
-      mealPlan: confirmedPlan,
+      mealPlan: confirmedPlanWithSnapshot,
+      reservedRecipes: shouldClearReserved ? [] : (cur.reservedRecipes ?? []),
       calendarDays: syncedCalendar,
       shoppingList: toAdd.length > 0 ? mergeShoppingItems(cur.shoppingList, toAdd, []) : cur.shoppingList,
       replanNotice: options.addMissingToShopping
@@ -5508,7 +5678,7 @@ export default function App() {
         : [];
       void runServerMutation(
         async () => {
-          await api.saveMealPlan(confirmedPlan);
+          await api.saveMealPlan(confirmedPlanWithSnapshot);
           for (const buy of toAdd) {
             await api.createShoppingItem(buy);
           }
@@ -7318,6 +7488,14 @@ export default function App() {
       onPlanRecipe={handlePlanRecipe}
       onReserveRecipe={handleReserveRecipe}
       onUnreserveRecipe={handleUnreserveRecipe}
+      serverMode={serverMode}
+      dislikes={state.preferences.dislikes}
+      onToggleIngredientPreference={handleToggleIngredientPreference}
+      canUndoPref={cookingPrefHistory.past.length > 0}
+      canRedoPref={cookingPrefHistory.future.length > 0}
+      onUndoPref={handleUndoCookingPref}
+      onRedoPref={handleRedoCookingPref}
+      prefHistoryLabels={cookingPrefHistory.past.map((entry) => entry.label)}
       onOpenPlannerTab={() => handleSelectTab('wochenplan')}
       initialSubTab={cookingFocusRequest}
       onSaveCustomRecipe={handleSaveCustomRecipe}
@@ -7657,8 +7835,10 @@ export default function App() {
       onFreezeExpiringItem={handleFreezeExpiringItem}
       customRecipes={state.customRecipes ?? []}
       reservedRecipes={state.reservedRecipes ?? []}
+      onReserveRecipe={handleReserveRecipe}
       onRemoveReservedRecipe={handleUnreserveRecipe}
       onClearReservedRecipes={handleClearReservedRecipes}
+      onToggleIngredientPreference={handleToggleIngredientPreference}
       onSaveCustomRecipe={(recipe) => {
         void handleSaveCustomRecipe(recipe, false);
       }}
@@ -8608,6 +8788,10 @@ export default function App() {
             customRecipes={state.customRecipes ?? []}
             onReserveRecipe={handleReserveRecipe}
             onUnreserveRecipe={handleUnreserveRecipe}
+            todayPlanSlots={state.mealPlan.days.find((d) => d.dateIso === todayIso)?.slots ?? []}
+            preferredFoods={state.preferences.preferredFoods}
+            dislikes={state.preferences.dislikes}
+            onToggleIngredientPreference={handleToggleIngredientPreference}
             activePlanned={activePlanned}
             onSelectActiveCook={(activeCookRecipeId) =>
               setState((prev) => ({ ...prev, activeCookRecipeId }))
