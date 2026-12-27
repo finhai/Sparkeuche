@@ -17,8 +17,10 @@ import {
 } from './plannerLogic';
 import {
   autoResolveExpiryConflictsOnPlan,
+  canonicalBuyKey,
   computeClosedShopDatesForPlan,
   dedupeExpiryScheduleConflicts,
+  finalizePlannedShoppingLedger,
   findExpiryScheduleConflicts,
   findScheduledUrgentPantryItems,
   findUnscheduledUrgentPantryItems,
@@ -1852,5 +1854,89 @@ test('Scenario 22: Brunch & Dinner fills all 7 days ignoring stale calendar away
     assert.ok(day.slots?.some((sl) => sl.slotType === 'dinner'), `Dinner missing on ${day.dateIso}`);
   }
 });
+
+test('Scenario 23: Bell pepper variants share canonicalBuyKey and finalizePlannedShoppingLedger merges identical offer products without double charging', () => {
+  assert.equal(canonicalBuyKey('Spitzpaprika rot'), 'paprika');
+  assert.equal(canonicalBuyKey('Paprika rot/grün/gelb'), 'paprika');
+  assert.equal(canonicalBuyKey('Gemüsepaprika gelb'), 'paprika');
+  assert.equal(canonicalBuyKey('Kirschpaprika'), 'paprika');
+  assert.notEqual(canonicalBuyKey('Paprikapulver edelsüß'), 'paprika');
+  assert.notEqual(canonicalBuyKey('Geräucherte Paprika Gewürz'), 'paprika');
+
+  const ledger = new Map([
+    [
+      'spitzpaprika',
+      {
+        key: 'spitzpaprika',
+        baseKey: 'spitzpaprika',
+        name: 'Spitzpaprika rot',
+        productLabel: 'Wonnemeyer Kirschpaprika',
+        store: 'Aldi Süd',
+        priceEur: 1.39,
+        quantity: 1,
+        isOffer: true,
+        usedInMeals: ['Mo 28.12. · Abendessen', 'Do 31.12. · Abendessen'],
+        usages: [
+          {
+            dateIso: '2026-12-28',
+            dayLabel: 'Mo 28.12.',
+            slotLabel: 'Abendessen',
+            recipeTitle: 'Letscho',
+            amount: '1 Stk.',
+            servings: 1,
+            reusedPack: false,
+          },
+          {
+            dateIso: '2026-12-31',
+            dayLabel: 'Do 31.12.',
+            slotLabel: 'Abendessen',
+            recipeTitle: 'Paprika-Pfanne',
+            amount: '0,5 Stk.',
+            servings: 1,
+            reusedPack: true,
+          },
+        ],
+        firstUseDateIso: '2026-12-28',
+        lastUseDateIso: '2026-12-31',
+      },
+    ],
+    [
+      'paprika',
+      {
+        key: 'paprika',
+        baseKey: 'paprika',
+        name: 'Paprika rot/grün/gelb',
+        productLabel: 'Wonnemeyer Kirschpaprika',
+        store: 'Aldi Süd',
+        priceEur: 1.39,
+        quantity: 1,
+        isOffer: true,
+        usedInMeals: ['Di 29.12. · Abendessen'],
+        usages: [
+          {
+            dateIso: '2026-12-29',
+            dayLabel: 'Di 29.12.',
+            slotLabel: 'Abendessen',
+            recipeTitle: 'Gulasch-Topf',
+            amount: '1 Stk.',
+            servings: 1,
+            reusedPack: false,
+          },
+        ],
+        firstUseDateIso: '2026-12-29',
+        lastUseDateIso: '2026-12-29',
+      },
+    ],
+  ]);
+
+  const merged = finalizePlannedShoppingLedger(ledger);
+  assert.equal(merged.length, 1, 'Identical offer products at same store must merge into one row');
+  assert.equal(merged[0]!.priceEur, 1.39, 'Must not double-charge 1.39 EUR for the same pack');
+  assert.equal(merged[0]!.usedInMeals.length, 3, 'All 3 meals must stay preserved on the single row');
+  assert.equal(merged[0]!.usages?.length, 3, 'All 3 usages must stay preserved');
+  assert.equal(merged[0]!.firstUseDateIso, '2026-12-28');
+  assert.equal(merged[0]!.lastUseDateIso, '2026-12-31');
+});
+
 
 

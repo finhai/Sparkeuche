@@ -1564,7 +1564,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
               key: 'preview',
               label: 'Einkaufstermine',
               icon: <CalendarDays className="w-3.5 h-3.5" />,
-              badge: (displayMealPlan.plannedShoppingList?.length ?? 0) > 0 ? displayMealPlan.plannedShoppingList?.length : undefined,
+              badge: (displayMealPlan.shoppingTrips?.length ?? 0) > 0 ? displayMealPlan.shoppingTrips?.length : undefined,
             },
             {
               key: 'shopping',
@@ -6239,7 +6239,7 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
                                 {(() => {
                                   const origin = classifyShoppingOrigin(row);
                                   const originText =
-                                    row.note ||
+                                    (row.note ? row.note.replace(/\bEinkauf\s+Einkauf\b/gi, 'Einkauf') : '') ||
                                     (origin === 'plan'
                                       ? 'Wochenplan'
                                       : origin === 'offer_staple'

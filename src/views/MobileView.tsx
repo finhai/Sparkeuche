@@ -10382,7 +10382,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                             ? `Kaufen ${buyMeta.label}`
                                             : ''}
                                         {item.note
-                                          ? `${shopGroupMode === 'buy_date' || buyMeta.label ? ' · ' : ''}${item.note}`
+                                          ? `${shopGroupMode === 'buy_date' || buyMeta.label ? ' · ' : ''}${item.note.replace(/\bEinkauf\s+Einkauf\b/gi, 'Einkauf')}`
                                           : ''}
                                       </p>
                                     )}

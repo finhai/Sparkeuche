@@ -2141,6 +2141,12 @@ function computeCanonicalBuyKey(ingredientName: string): string {
   if (/\b(rucola|feldsalat|eisberg|eisbergsalat|blattsalat)\b/.test(clean)) return 'blattsalat';
   if (/\b(pak choi|chinakohl)\b/.test(clean)) return 'pakchoi';
   if (/\b(karotte|karotten|möhre|möhren)\b/.test(clean)) return 'karotten';
+  if (
+    /\b(spitzpaprika|gemüsepaprika|blockpaprika|kirschpaprika|minipaprika|peperoni|paprika)\b/.test(clean) &&
+    !/(pulver|edelsüß|edelsuess|rosenscharf|geräuchert|geraeuchert|gewürz|gewuerz|paste|mark|chips|flocken|öl|oel|sauce|soße)/.test(clean)
+  ) {
+    return 'paprika';
+  }
 
   return (
     clean
@@ -3200,16 +3206,112 @@ function summarizeUsagesNeededAndCoverage(entry: PlannedShoppingItem): {
   return { totalNeededLabel, packCoverageNote };
 }
 
-function finalizePlannedShoppingLedger(shoppingLedger: Map<string, PlannedShoppingItem>): PlannedShoppingItem[] {
-  const result: PlannedShoppingItem[] = [];
+export function finalizePlannedShoppingLedger(shoppingLedger: Map<string, PlannedShoppingItem>): PlannedShoppingItem[] {
+  const mergedByOffer = new Map<string, PlannedShoppingItem>();
+  const orderedKeys: string[] = [];
+
   for (const rawEntry of shoppingLedger.values()) {
-    const { totalNeededLabel, packCoverageNote } = summarizeUsagesNeededAndCoverage(rawEntry);
-    result.push({
-      ...rawEntry,
-      ...(rawEntry.productLabel ? { productLabel: cleanOfferDisplayName(rawEntry.productLabel) } : {}),
-      ...(totalNeededLabel ? { totalNeededLabel } : {}),
-      ...(packCoverageNote ? { packCoverageNote } : {}),
-    });
+    const cleanedProd = rawEntry.productLabel ? cleanOfferDisplayName(rawEntry.productLabel) : undefined;
+    const normalizedProd = cleanedProd
+      ? cleanedProd.toLowerCase().replace(/\s+/g, ' ').trim()
+      : '';
+    const normalizedStore = (rawEntry.store || '').toLowerCase().trim();
+    const batchSuffix = rawEntry.key.match(/__b\d+$/)?.[0] ?? '';
+    const dedupKey =
+      normalizedProd && normalizedStore
+        ? `offer::${normalizedStore}::${normalizedProd}${batchSuffix}`
+        : `key::${rawEntry.key}`;
+
+    const existing = mergedByOffer.get(dedupKey);
+    if (!existing) {
+      mergedByOffer.set(dedupKey, {
+        ...rawEntry,
+        ...(cleanedProd ? { productLabel: cleanedProd } : {}),
+        usedInMeals: [...rawEntry.usedInMeals],
+        ...(rawEntry.usages ? { usages: [...rawEntry.usages] } : {}),
+      });
+      orderedKeys.push(dedupKey);
+      continue;
+    }
+
+    // Gleiches Angebotsprodukt im selben Markt & Frische-Fenster zusammenführen (z. B. Spitzpaprika + Paprika -> Wonnemeyer Kirschpaprika).
+    for (const meal of rawEntry.usedInMeals) {
+      if (!existing.usedInMeals.includes(meal)) {
+        existing.usedInMeals.push(meal);
+      }
+    }
+    const existingUsages = existing.usages ? [...existing.usages] : [];
+    for (const u of rawEntry.usages ?? []) {
+      const dupUsage = existingUsages.some(
+        (eu) =>
+          eu.dateIso === u.dateIso &&
+          eu.slotLabel === u.slotLabel &&
+          eu.recipeTitle === u.recipeTitle &&
+          eu.amount === u.amount
+      );
+      if (!dupUsage) existingUsages.push(u);
+    }
+    if (existingUsages.length > 0) existing.usages = existingUsages;
+
+    if (rawEntry.firstUseDateIso && (!existing.firstUseDateIso || rawEntry.firstUseDateIso < existing.firstUseDateIso)) {
+      existing.firstUseDateIso = rawEntry.firstUseDateIso;
+    }
+    if (rawEntry.lastUseDateIso && (!existing.lastUseDateIso || rawEntry.lastUseDateIso > existing.lastUseDateIso)) {
+      existing.lastUseDateIso = rawEntry.lastUseDateIso;
+    }
+    if (!existing.offerUnit && rawEntry.offerUnit) existing.offerUnit = rawEntry.offerUnit;
+    if (!existing.estimatedPackUses && rawEntry.estimatedPackUses) {
+      existing.estimatedPackUses = rawEntry.estimatedPackUses;
+    }
+    existing.isOffer = existing.isOffer || rawEntry.isOffer;
+
+    const unitPriceExisting =
+      existing.quantity && existing.quantity > 0 ? existing.priceEur / existing.quantity : existing.priceEur;
+    const unitPriceNew =
+      rawEntry.quantity && rawEntry.quantity > 0 ? rawEntry.priceEur / rawEntry.quantity : rawEntry.priceEur;
+    const unitPrice = unitPriceExisting > 0 ? unitPriceExisting : unitPriceNew;
+
+    // Packungsanzahl nur erhöhen, wenn die kombinierte Menge nach Packungsgröße wirklich nicht in 1 Packung passt.
+    const baseQty = Math.max(1, existing.quantity ?? 1, rawEntry.quantity ?? 1);
+    const packCap = parseOfferPackCapacity(existing.offerUnit || '', cleanedProd || existing.name);
+    let requiredQty = baseQty;
+    if (packCap && existing.usages && existing.usages.length > 0) {
+      let totalNeededInPack = 0;
+      let allConvertible = true;
+      for (const u of existing.usages) {
+        const parsed = parseRecipeNeededMeasure(u.amount);
+        const conv = parsed ? convertMeasureToCapacityKind(parsed, packCap.kind, existing.key) : null;
+        if (conv !== null && conv > 0) {
+          totalNeededInPack += conv;
+        } else {
+          allConvertible = false;
+          break;
+        }
+      }
+      if (allConvertible && totalNeededInPack > 0) {
+        requiredQty = Math.max(1, Math.ceil(totalNeededInPack / packCap.size));
+      }
+    }
+    existing.quantity = requiredQty;
+    existing.priceEur = Math.round(unitPrice * requiredQty * 100) / 100;
+  }
+
+  const result: PlannedShoppingItem[] = [];
+  for (const key of orderedKeys) {
+    const entry = mergedByOffer.get(key)!;
+    const { totalNeededLabel, packCoverageNote } = summarizeUsagesNeededAndCoverage(entry);
+    const cleanedEntry: PlannedShoppingItem = { ...entry };
+    if (totalNeededLabel) {
+      cleanedEntry.totalNeededLabel = totalNeededLabel;
+    } else {
+      delete cleanedEntry.totalNeededLabel;
+    }
+    if (packCoverageNote) {
+      cleanedEntry.packCoverageNote = packCoverageNote;
+    } else {
+      delete cleanedEntry.packCoverageNote;
+    }
+    result.push(cleanedEntry);
   }
   return result;
 }
@@ -5815,10 +5917,11 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
 
     const syncedDays = syncBatchRestSlotsInDays(nextDays, { allowFallbackToPrevMain: false });
 
-    const totalCost = Math.round(syncedDays.reduce((s, d) => s + d.estimatedCostEur, 0) * 100) / 100;
+    const finalizedPlannedList = finalizePlannedShoppingLedger(shoppingLedger);
+    const totalCost = Math.round(finalizedPlannedList.reduce((s, item) => s + (item.priceEur || 0), 0) * 100) / 100;
     return {
       days: syncedDays,
-      plannedShoppingList: finalizePlannedShoppingLedger(shoppingLedger),
+      plannedShoppingList: finalizedPlannedList,
       totalCost,
       totalUsedOffers,
       hasStaleDistances,
@@ -8311,7 +8414,10 @@ export function generateGuidedMealPlan(rawInput: GuidedPlanInput): MealPlan {
               nextSlots[ref.slotIdx] = buildSwappedSlot(curSlot, rec);
               return { ...d, slots: nextSlots };
             });
-            const trialRec = buildReconciledWeek(reconcileBatchLeftovers(trialDays), true);
+            const syncedTrial = reconcileBatchLeftovers(trialDays);
+            if (getCoveredMustIds(syncedTrial, false).size < baselineMustCount) continue;
+            const trialRec = buildReconciledWeek(syncedTrial, true);
+            if (getCoveredMustIds(trialRec.days, true).size < baselineMustCount) continue;
             if (trialRec.totalCost + 0.005 < (bestTrial ? bestTrial.totalCost : bestRec.totalCost)) {
               bestTrial = trialRec;
             }
@@ -8806,7 +8912,8 @@ export function refreshMealPlanWithLiveData(
   });
 
   const syncedDays = syncBatchRestSlotsInDays(updatedDays, { allowFallbackToPrevMain: true });
-  const finalEstimatedTotalEur = Math.round(syncedDays.reduce((s, d) => s + d.estimatedCostEur, 0) * 100) / 100;
+  const rawPlannedList = finalizePlannedShoppingLedger(shoppingLedger);
+  const finalEstimatedTotalEur = Math.round(rawPlannedList.reduce((s, item) => s + (item.priceEur || 0), 0) * 100) / 100;
   const finalZeroCostDays = syncedDays.filter(
     (d) => Boolean(d.mealTitle || (d.slots && d.slots.length > 0)) && d.estimatedCostEur <= 0.01
   ).length;
@@ -8834,7 +8941,6 @@ export function refreshMealPlanWithLiveData(
       }
     : undefined;
 
-  const rawPlannedList = finalizePlannedShoppingLedger(shoppingLedger);
   const scheduled = scheduleShoppingTripsForPlan({
     days: syncedDays,
     plannedShoppingList: rawPlannedList,

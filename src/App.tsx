@@ -5635,8 +5635,9 @@ export default function App() {
         const qty = entry.quantity ?? 1;
         const qtyPrefix = qty > 1 ? `${qty}× · ` : '';
         const needPrefix = entry.totalNeededLabel ? `Bedarf ${entry.totalNeededLabel} · ` : '';
-        const mealsNote = entry.usedInMeals.slice(0, 2).join(', ');
-        const buyTag = entry.plannedBuyLabel ? `Einkauf ${entry.plannedBuyLabel}` : '';
+        const mealsNote = entry.usedInMeals.slice(0, 3).join(', ');
+        const cleanBuy = entry.plannedBuyLabel ? entry.plannedBuyLabel.replace(/^Einkauf\s+/i, '').trim() : '';
+        const buyTag = cleanBuy ? `Einkauf ${cleanBuy}` : '';
         const noteBody = `${qtyPrefix}${needPrefix}${mealsNote}`.trim();
         const formattedNote =
           buyTag && noteBody
@@ -7111,7 +7112,8 @@ export default function App() {
         const qtyPrefix = qty > 1 ? `${qty}× · ` : '';
         const needPrefix = entry.totalNeededLabel ? `Bedarf ${entry.totalNeededLabel} · ` : '';
         const mealsNote = entry.usedInMeals.slice(0, 3).join(', ');
-        const buyTag = entry.plannedBuyLabel ? `Einkauf ${entry.plannedBuyLabel}` : '';
+        const cleanBuy = entry.plannedBuyLabel ? entry.plannedBuyLabel.replace(/^Einkauf\s+/i, '').trim() : '';
+        const buyTag = cleanBuy ? `Einkauf ${cleanBuy}` : '';
         const noteBody = `${qtyPrefix}${needPrefix}${mealsNote}`.trim();
         const formattedNote =
           buyTag && noteBody
