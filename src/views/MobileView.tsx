@@ -76,7 +76,10 @@ import {
 import type { BarcodeConfirmPayload } from '../components/BarcodeScannerModal';
 import { AppErrorBoundary } from '../components/AppErrorBoundary';
 import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
-import { InventoryHistoryControls } from '../components/InventoryHistoryControls';
+import {
+  InventoryHistoryControls,
+  MealPlanHistoryControls,
+} from '../components/InventoryHistoryControls';
 import { InventoryStockEditor } from '../components/InventoryStockEditor';
 import { MealSlotIconBadge } from '../components/MealSlotIcon';
 import { QuickActionSheet, type QuickActionContext } from '../components/QuickActionSheet';
@@ -262,6 +265,7 @@ import {
   suggestShelfLifeProfile,
 } from '../lib/stock';
 import type { InventoryHistoryState } from '../lib/inventoryHistory';
+import type { MealPlanHistoryState } from '../lib/mealPlanHistory';
 import {
   classifyUnitStandard,
   formatGarlicHint,
@@ -422,6 +426,12 @@ interface MobileViewProps {
   onJumpInventoryPast?: (pastIndex: number) => void;
   onJumpInventoryFuture?: (futureIndex: number) => void;
   onClearInventoryHistory?: () => void;
+  mealPlanHistory?: MealPlanHistoryState;
+  onUndoMealPlan?: () => void;
+  onRedoMealPlan?: () => void;
+  onJumpMealPlanPast?: (pastIndex: number) => void;
+  onJumpMealPlanFuture?: (futureIndex: number) => void;
+  onClearMealPlanHistory?: () => void;
   onToggleShopping: (id: string) => void;
   onAddShoppingItem?: (
     itemName: string,
@@ -944,6 +954,12 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   onJumpInventoryPast,
   onJumpInventoryFuture,
   onClearInventoryHistory,
+  mealPlanHistory,
+  onUndoMealPlan,
+  onRedoMealPlan,
+  onJumpMealPlanPast,
+  onJumpMealPlanFuture,
+  onClearMealPlanHistory,
   onToggleShopping,
   onAddShoppingItem,
   onRemoveShoppingItem,
@@ -5313,19 +5329,33 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                             {excludedRules.length > 0 ? ` · ${excludedRules.length} Ausschlüsse` : ''}
                           </p>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => setShowPlannerMoreActions((v) => !v)}
-                          aria-expanded={showPlannerMoreActions}
-                          aria-label="Weitere Plan-Aktionen"
-                          className={`min-w-[44px] min-h-[44px] px-2.5 rounded-xl border text-xs font-medium inline-flex items-center justify-center whitespace-nowrap shrink-0 ${
-                            showPlannerMoreActions
-                              ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
-                              : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
-                          }`}
-                        >
-                          <MoreHorizontal className="w-4 h-4" />
-                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {mealPlanHistory && onUndoMealPlan && onRedoMealPlan && (
+                            <MealPlanHistoryControls
+                              history={mealPlanHistory}
+                              onUndo={onUndoMealPlan}
+                              onRedo={onRedoMealPlan}
+                              onJumpToPast={onJumpMealPlanPast}
+                              onJumpToFuture={onJumpMealPlanFuture}
+                              onClearHistory={onClearMealPlanHistory}
+                              compact
+                              align="right"
+                            />
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setShowPlannerMoreActions((v) => !v)}
+                            aria-expanded={showPlannerMoreActions}
+                            aria-label="Weitere Plan-Aktionen"
+                            className={`min-w-[44px] min-h-[44px] px-2.5 rounded-xl border text-xs font-medium inline-flex items-center justify-center whitespace-nowrap shrink-0 ${
+                              showPlannerMoreActions
+                                ? 'bg-[#6D214F]/35 border-[#C94B82] text-[#F5EFF3]'
+                                : 'bg-[#1D1620] border-[#F5EFF3]/12 text-[#CFC1CB]'
+                            }`}
+                          >
+                            <MoreHorizontal className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
                       <div className="flex items-center gap-1.5 w-full max-w-full min-w-0">
                         {onApplyGuidedPlan && preferences && (

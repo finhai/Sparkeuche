@@ -2,13 +2,25 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Check, History, Redo2, RotateCcw, Trash2, Undo2, X } from 'lucide-react';
 import {
   formatHistoryRelativeTime,
-  type InventoryHistoryEntry,
   type InventoryHistoryKind,
   type InventoryHistoryState,
 } from '../lib/inventoryHistory';
+import type { MealPlanHistoryKind, MealPlanHistoryState } from '../lib/mealPlanHistory';
 
-interface InventoryHistoryControlsProps {
-  history: InventoryHistoryState;
+export interface HistoryEntryView {
+  id: string;
+  label: string;
+  timestamp: number;
+  kind: string;
+}
+
+export interface HistoryStateView {
+  past: HistoryEntryView[];
+  future: HistoryEntryView[];
+}
+
+export interface HistoryControlsProps {
+  history: HistoryStateView;
   onUndo: () => void;
   onRedo: () => void;
   onJumpToPast?: (pastIndex: number) => void;
@@ -16,10 +28,16 @@ interface InventoryHistoryControlsProps {
   onClearHistory?: () => void;
   compact?: boolean;
   align?: 'left' | 'right';
+  title?: string;
+  groupAriaLabel?: string;
+  triggerTitle?: string;
+  emptyMessage?: string;
+  dotColorForKind?: (kind: string) => string;
+  labelForKind?: (kind: string) => string;
 }
 
-function kindDotClass(kind: InventoryHistoryKind): string {
-  switch (kind) {
+function defaultInventoryKindDotClass(kind: string): string {
+  switch (kind as InventoryHistoryKind) {
     case 'delete':
       return 'bg-[#E66A6A]';
     case 'add':
@@ -34,8 +52,8 @@ function kindDotClass(kind: InventoryHistoryKind): string {
   }
 }
 
-function kindLabel(kind: InventoryHistoryKind): string {
-  switch (kind) {
+function defaultInventoryKindLabel(kind: string): string {
+  switch (kind as InventoryHistoryKind) {
     case 'delete':
       return 'Gelöscht';
     case 'add':
@@ -51,7 +69,46 @@ function kindLabel(kind: InventoryHistoryKind): string {
   }
 }
 
-export const InventoryHistoryControls: React.FC<InventoryHistoryControlsProps> = ({
+function mealPlanKindDotClass(kind: string): string {
+  switch (kind as MealPlanHistoryKind) {
+    case 'remove':
+      return 'bg-[#E66A6A]';
+    case 'confirm':
+    case 'add':
+      return 'bg-[#6EC494]';
+    case 'generate':
+      return 'bg-[#C94B82]';
+    case 'replan_day':
+      return 'bg-[#E4B45C]';
+    case 'swap':
+      return 'bg-[#DE6B9C]';
+    default:
+      return 'bg-[#DE6B9C]';
+  }
+}
+
+function mealPlanKindLabel(kind: string): string {
+  switch (kind as MealPlanHistoryKind) {
+    case 'generate':
+      return 'Plan';
+    case 'replan_day':
+      return 'Tag neu';
+    case 'swap':
+      return 'Tausch';
+    case 'add':
+      return 'Neu';
+    case 'remove':
+      return 'Entfernt';
+    case 'confirm':
+      return 'Bestätigt';
+    case 'bulk':
+      return 'Mehrere Tage';
+    default:
+      return 'Geändert';
+  }
+}
+
+export const HistoryControls: React.FC<HistoryControlsProps> = ({
   history,
   onUndo,
   onRedo,
@@ -60,6 +117,12 @@ export const InventoryHistoryControls: React.FC<InventoryHistoryControlsProps> =
   onClearHistory,
   compact = false,
   align = 'right',
+  title = 'Verlauf',
+  groupAriaLabel = 'Verlauf steuern',
+  triggerTitle = 'Verlauf anzeigen & zu jedem Schritt springen',
+  emptyMessage = 'Noch keine Änderungen im Verlauf. Änderungen lassen sich hier jederzeit rückgängig machen oder wiederholen.',
+  dotColorForKind = defaultInventoryKindDotClass,
+  labelForKind = defaultInventoryKindLabel,
 }) => {
   const [open, setOpen] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -68,8 +131,8 @@ export const InventoryHistoryControls: React.FC<InventoryHistoryControlsProps> =
   const canUndo = history.past.length > 0;
   const canRedo = history.future.length > 0;
   const totalCount = history.past.length + history.future.length;
-  const nextUndoEntry: InventoryHistoryEntry | null = canUndo ? history.past[history.past.length - 1] : null;
-  const nextRedoEntry: InventoryHistoryEntry | null = canRedo ? history.future[0] : null;
+  const nextUndoEntry: HistoryEntryView | null = canUndo ? history.past[history.past.length - 1]! : null;
+  const nextRedoEntry: HistoryEntryView | null = canRedo ? history.future[0]! : null;
 
   useEffect(() => {
     if (!open) {
@@ -107,7 +170,7 @@ export const InventoryHistoryControls: React.FC<InventoryHistoryControlsProps> =
       <div
         className="inline-flex items-center rounded-lg bg-[#1D1620] border border-[#F5EFF3]/12 overflow-hidden"
         role="group"
-        aria-label="Vorrats-Verlauf steuern"
+        aria-label={groupAriaLabel}
       >
         <button
           type="button"
@@ -125,7 +188,7 @@ export const InventoryHistoryControls: React.FC<InventoryHistoryControlsProps> =
           }
           className={`${btnSizeClass} inline-flex items-center gap-1.5 font-medium transition-colors ${
             canUndo
-              ? 'text-[#F5EFF3] hover:bg-[#241B28]'
+              ? 'text-[#F5EFF3] hover:bg-[#241B28] cursor-pointer'
               : 'text-[#7F6E7B] opacity-55 cursor-not-allowed'
           }`}
         >
@@ -156,7 +219,7 @@ export const InventoryHistoryControls: React.FC<InventoryHistoryControlsProps> =
           }
           className={`${btnSizeClass} inline-flex items-center gap-1.5 font-medium transition-colors ${
             canRedo
-              ? 'text-[#F5EFF3] hover:bg-[#241B28]'
+              ? 'text-[#F5EFF3] hover:bg-[#241B28] cursor-pointer'
               : 'text-[#7F6E7B] opacity-55 cursor-not-allowed'
           }`}
         >
@@ -176,9 +239,9 @@ export const InventoryHistoryControls: React.FC<InventoryHistoryControlsProps> =
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
           aria-haspopup="dialog"
-          aria-label={`Änderungsverlauf öffnen (${totalCount} Einträge)`}
-          title="Vorrats-Verlauf anzeigen & zu jedem Schritt springen"
-          className={`h-9 ${compact ? 'px-2' : 'px-2.5'} inline-flex items-center gap-1 text-xs font-medium transition-colors ${
+          aria-label={`${title} öffnen (${totalCount} Einträge)`}
+          title={triggerTitle}
+          className={`h-9 ${compact ? 'px-2' : 'px-2.5'} inline-flex items-center gap-1 text-xs font-medium transition-colors cursor-pointer ${
             open
               ? 'bg-[#6D214F]/55 text-[#F5EFF3]'
               : totalCount > 0
@@ -193,14 +256,14 @@ export const InventoryHistoryControls: React.FC<InventoryHistoryControlsProps> =
       {open && (
         <div
           role="dialog"
-          aria-label="Vorrats-Verlauf"
+          aria-label={title}
           className={`absolute top-full mt-2 z-50 w-[min(92vw,360px)] rounded-xl bg-[#1D1620] border border-[#C94B82]/40 shadow-2xl overflow-hidden ${
             align === 'right' ? 'right-0' : 'left-0'
           }`}
         >
           <div className="px-3.5 py-2.5 bg-[#161119] border-b border-[#F5EFF3]/10 flex items-center justify-between gap-2">
             <div className="min-w-0">
-              <p className="text-xs font-semibold text-[#F5EFF3]">Vorrats-Verlauf</p>
+              <p className="text-xs font-semibold text-[#F5EFF3]">{title}</p>
               <p className="text-[11px] text-[#A896A3] tabular-nums">
                 {history.past.length} rückgängig · {history.future.length} wiederholbar
               </p>
@@ -209,7 +272,7 @@ export const InventoryHistoryControls: React.FC<InventoryHistoryControlsProps> =
               type="button"
               onClick={() => setOpen(false)}
               aria-label="Verlauf schließen"
-              className="w-7 h-7 rounded-md hover:bg-[#241B28] inline-flex items-center justify-center text-[#A896A3] hover:text-[#F5EFF3]"
+              className="w-7 h-7 rounded-md hover:bg-[#241B28] inline-flex items-center justify-center text-[#A896A3] hover:text-[#F5EFF3] cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -218,7 +281,7 @@ export const InventoryHistoryControls: React.FC<InventoryHistoryControlsProps> =
           <div className="max-h-72 overflow-y-auto divide-y divide-[#F5EFF3]/[0.06]">
             {totalCount === 0 ? (
               <div className="px-4 py-6 text-center text-xs text-[#A896A3]">
-                Noch keine Änderungen im Verlauf. Löschen, Entnehmen oder Bearbeiten von Artikeln lässt sich hier jederzeit rückgängig machen oder wiederholen.
+                {emptyMessage}
               </div>
             ) : (
               <>
@@ -242,7 +305,7 @@ export const InventoryHistoryControls: React.FC<InventoryHistoryControlsProps> =
                             }
                             setOpen(false);
                           }}
-                          className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-[#241B28] flex items-start gap-2 transition-colors"
+                          className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-[#241B28] flex items-start gap-2 transition-colors cursor-pointer"
                         >
                           <Redo2 className="w-3.5 h-3.5 text-[#6EC494] shrink-0 mt-0.5" />
                           <div className="min-w-0 flex-1">
@@ -281,16 +344,16 @@ export const InventoryHistoryControls: React.FC<InventoryHistoryControlsProps> =
                             }
                             setOpen(false);
                           }}
-                          className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-[#241B28] flex items-start gap-2 transition-colors"
+                          className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-[#241B28] flex items-start gap-2 transition-colors cursor-pointer"
                         >
                           <span
-                            className={`w-2 h-2 rounded-full shrink-0 mt-1.5 ${kindDotClass(entry.kind)}`}
+                            className={`w-2 h-2 rounded-full shrink-0 mt-1.5 ${dotColorForKind(entry.kind)}`}
                             aria-hidden="true"
                           />
                           <div className="min-w-0 flex-1">
                             <p className="text-xs text-[#F5EFF3] truncate">{entry.label}</p>
                             <p className="text-[10px] text-[#A896A3] tabular-nums">
-                              {kindLabel(entry.kind)} · {formatHistoryRelativeTime(entry.timestamp)} ·{' '}
+                              {labelForKind(entry.kind)} · {formatHistoryRelativeTime(entry.timestamp)} ·{' '}
                               {stepsBack === 1 ? '1 Schritt zurück' : `${stepsBack} Schritte zurück`}
                             </p>
                           </div>
@@ -316,14 +379,14 @@ export const InventoryHistoryControls: React.FC<InventoryHistoryControlsProps> =
                       setConfirmClear(false);
                       setOpen(false);
                     }}
-                    className="px-2 py-0.5 rounded bg-[#E66A6A]/20 border border-[#E66A6A]/45 text-[#F5B5B5] font-medium"
+                    className="px-2 py-0.5 rounded bg-[#E66A6A]/20 border border-[#E66A6A]/45 text-[#F5B5B5] font-medium cursor-pointer"
                   >
                     Wirklich leeren
                   </button>
                   <button
                     type="button"
                     onClick={() => setConfirmClear(false)}
-                    className="px-1.5 py-0.5 text-[#A896A3] hover:text-[#F5EFF3]"
+                    className="px-1.5 py-0.5 text-[#A896A3] hover:text-[#F5EFF3] cursor-pointer"
                   >
                     Abbruch
                   </button>
@@ -332,7 +395,7 @@ export const InventoryHistoryControls: React.FC<InventoryHistoryControlsProps> =
                 <button
                   type="button"
                   onClick={() => setConfirmClear(true)}
-                  className="inline-flex items-center gap-1 text-[#A896A3] hover:text-[#E66A6A] shrink-0"
+                  className="inline-flex items-center gap-1 text-[#A896A3] hover:text-[#E66A6A] shrink-0 cursor-pointer"
                 >
                   <Trash2 className="w-3 h-3" />
                   <span>Leeren</span>
@@ -345,3 +408,49 @@ export const InventoryHistoryControls: React.FC<InventoryHistoryControlsProps> =
     </div>
   );
 };
+
+interface InventoryHistoryControlsProps {
+  history: InventoryHistoryState;
+  onUndo: () => void;
+  onRedo: () => void;
+  onJumpToPast?: (pastIndex: number) => void;
+  onJumpToFuture?: (futureIndex: number) => void;
+  onClearHistory?: () => void;
+  compact?: boolean;
+  align?: 'left' | 'right';
+}
+
+export const InventoryHistoryControls: React.FC<InventoryHistoryControlsProps> = (props) => (
+  <HistoryControls
+    {...props}
+    title="Vorrats-Verlauf"
+    groupAriaLabel="Vorrats-Verlauf steuern"
+    triggerTitle="Vorrats-Verlauf anzeigen & zu jedem Schritt springen"
+    emptyMessage="Noch keine Änderungen im Verlauf. Löschen, Entnehmen oder Bearbeiten von Artikeln lässt sich hier jederzeit rückgängig machen oder wiederholen."
+    dotColorForKind={defaultInventoryKindDotClass}
+    labelForKind={defaultInventoryKindLabel}
+  />
+);
+
+interface MealPlanHistoryControlsProps {
+  history: MealPlanHistoryState;
+  onUndo: () => void;
+  onRedo: () => void;
+  onJumpToPast?: (pastIndex: number) => void;
+  onJumpToFuture?: (futureIndex: number) => void;
+  onClearHistory?: () => void;
+  compact?: boolean;
+  align?: 'left' | 'right';
+}
+
+export const MealPlanHistoryControls: React.FC<MealPlanHistoryControlsProps> = (props) => (
+  <HistoryControls
+    {...props}
+    title="Wochenplan-Verlauf"
+    groupAriaLabel="Wochenplan-Verlauf steuern"
+    triggerTitle="Wochenplan-Verlauf anzeigen & zu jedem Schritt springen"
+    emptyMessage="Noch keine Änderungen im Verlauf. Tageswechsel, Rezepttausch, Portionen oder neue Pläne lassen sich hier jederzeit rückgängig machen oder wiederholen."
+    dotColorForKind={mealPlanKindDotClass}
+    labelForKind={mealPlanKindLabel}
+  />
+);

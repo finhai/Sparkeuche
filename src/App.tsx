@@ -186,6 +186,18 @@ import {
   type InventoryHistoryState,
 } from './lib/inventoryHistory';
 import {
+  EMPTY_MEAL_PLAN_HISTORY,
+  MEAL_PLAN_HISTORY_STORAGE_KEY,
+  jumpMealPlanHistoryToFuture,
+  jumpMealPlanHistoryToPast,
+  parseMealPlanHistoryFromStorage,
+  pushMealPlanHistory,
+  redoMealPlanHistory,
+  serializeMealPlanHistoryForStorage,
+  undoMealPlanHistory,
+  type MealPlanHistoryState,
+} from './lib/mealPlanHistory';
+import {
   backupRealStateBeforeTestMode,
   buildBudgetTestState,
   clearRealStateBackup,
@@ -1176,6 +1188,28 @@ export default function App() {
   } | null>(null);
   const inventoryToastPausedRef = useRef(false);
   const inventoryToastTimerRef = useRef<number | null>(null);
+  const [mealPlanHistory, setMealPlanHistory] = useState<MealPlanHistoryState>(() => {
+    if (typeof window === 'undefined') return EMPTY_MEAL_PLAN_HISTORY;
+    try {
+      return parseMealPlanHistoryFromStorage(
+        window.localStorage.getItem(MEAL_PLAN_HISTORY_STORAGE_KEY)
+      );
+    } catch {
+      return EMPTY_MEAL_PLAN_HISTORY;
+    }
+  });
+  const mealPlanHistoryRef = useRef<MealPlanHistoryState>(mealPlanHistory);
+  mealPlanHistoryRef.current = mealPlanHistory;
+  const [mealPlanToast, setMealPlanToast] = useState<{
+    id: number;
+    message: string;
+    tone: 'change' | 'undo' | 'redo';
+  } | null>(null);
+  const mealPlanToastPausedRef = useRef(false);
+  const mealPlanToastTimerRef = useRef<number | null>(null);
+  const mealPlanHistoryBootstrappedRef = useRef(false);
+  const lastTrackedMealPlanRef = useRef<MealPlan>(state.mealPlan);
+  const skipMealPlanHistoryRef = useRef(false);
   const pendingPairCodeRef = useRef(persistedPairCode);
   const syncVersionRef = useRef(1);
   const applyingRemoteRef = useRef(false);
@@ -1195,9 +1229,24 @@ export default function App() {
     }
   }, [inventoryHistory]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      writeLocalStorageWithQuotaRecovery(
+        MEAL_PLAN_HISTORY_STORAGE_KEY,
+        serializeMealPlanHistoryForStorage(mealPlanHistory),
+        { storage: window.localStorage }
+      );
+    } catch {
+      // Ignore quota or storage restriction failures; in-memory undo/redo still works.
+    }
+  }, [mealPlanHistory]);
+
   const [mobileActiveTab, setMobileActiveTab] = useState<string>('home');
   const isViewingPantry =
     viewMode === 'mobile' ? mobileActiveTab === 'vorrat' : activeTab === 'vorrat';
+  const isViewingPlanner =
+    viewMode === 'mobile' ? mobileActiveTab === 'shopping' : activeTab === 'wochenplan';
 
   const showInventoryToast = useCallback(
     (message: string, tone: 'change' | 'undo' | 'redo' = 'change') => {
@@ -1207,9 +1256,24 @@ export default function App() {
         window.clearTimeout(inventoryToastTimerRef.current);
         inventoryToastTimerRef.current = null;
       }
+      setMealPlanToast(null);
       setInventoryToast({ id: Date.now(), message, tone });
     },
     [isViewingPantry]
+  );
+
+  const showMealPlanToast = useCallback(
+    (message: string, tone: 'change' | 'undo' | 'redo' = 'change') => {
+      if (isViewingPlanner) return;
+      mealPlanToastPausedRef.current = false;
+      if (mealPlanToastTimerRef.current !== null) {
+        window.clearTimeout(mealPlanToastTimerRef.current);
+        mealPlanToastTimerRef.current = null;
+      }
+      setInventoryToast(null);
+      setMealPlanToast({ id: Date.now(), message, tone });
+    },
+    [isViewingPlanner]
   );
 
   useEffect(() => {
@@ -1217,6 +1281,41 @@ export default function App() {
       setInventoryToast(null);
     }
   }, [isViewingPantry, inventoryToast]);
+
+  useEffect(() => {
+    if (isViewingPlanner && mealPlanToast) {
+      setMealPlanToast(null);
+    }
+  }, [isViewingPlanner, mealPlanToast]);
+
+  // Automatically record structural meal-plan edits into Undo/Redo history while
+  // ignoring live pantry/offer metadata refreshes and remote sync loads.
+  useEffect(() => {
+    if (!mealPlanHistoryBootstrappedRef.current) {
+      mealPlanHistoryBootstrappedRef.current = true;
+      lastTrackedMealPlanRef.current = state.mealPlan;
+      return;
+    }
+    const prevPlan = lastTrackedMealPlanRef.current;
+    const nextPlan = state.mealPlan;
+    if (prevPlan === nextPlan) return;
+    lastTrackedMealPlanRef.current = nextPlan;
+    if (applyingRemoteRef.current) return;
+    if (skipMealPlanHistoryRef.current) {
+      skipMealPlanHistoryRef.current = false;
+      return;
+    }
+    const { history: nextHistory, entry } = pushMealPlanHistory(
+      mealPlanHistoryRef.current,
+      prevPlan,
+      nextPlan
+    );
+    if (entry) {
+      mealPlanHistoryRef.current = nextHistory;
+      setMealPlanHistory(nextHistory);
+      showMealPlanToast(entry.label, 'change');
+    }
+  }, [state.mealPlan, showMealPlanToast]);
 
   const [actionToast, setActionToast] = useState<ActionToastPayload | null>(null);
   const actionToastPausedRef = useRef(false);
@@ -1260,6 +1359,7 @@ export default function App() {
       }
       // Keep one single authoritative floating toast visible at a time.
       setInventoryToast(null);
+      setMealPlanToast(null);
       setActionToast({
         id: Date.now() + Math.floor(Math.random() * 1000),
         message: cleanMsg,
@@ -1292,8 +1392,8 @@ export default function App() {
     };
   }, [actionToast]);
 
-  // Surface every planner replanNotice via the single always-visible floating toast
-  // so users never miss confirmations when scrolled down or on another sub-tab.
+  // Only pop floating toasts inside Wochenplan when truly necessary (warnings/errors
+  // or cross-tab shopping-list jumps); routine confirmations live in the fixed top Undo/Redo bar.
   useEffect(() => {
     if (!replanNoticeBootstrappedRef.current) {
       replanNoticeBootstrappedRef.current = true;
@@ -1307,20 +1407,25 @@ export default function App() {
     }
     if (nextNotice === lastToastedReplanNoticeRef.current) return;
     lastToastedReplanNoticeRef.current = nextNotice;
+    const tone = inferNoticeTone(nextNotice);
     const suggestsShoppingJump =
       /(?:auf die einkaufsliste übernommen|liste abgeglichen:\s*\+)/i.test(nextNotice) &&
       (viewMode === 'mobile'
         ? mobileActiveTab !== 'shopping'
         : activeTab !== 'wochenplan' || plannerSubTabRef.current !== 'shopping');
-    showActionToast(nextNotice, {
-      tone: inferNoticeTone(nextNotice),
-      ...(suggestsShoppingJump
-        ? { action: { label: 'Zur Liste', kind: 'open_shopping_list' as const } }
-        : {}),
-    });
+    const shouldShowToast =
+      !isViewingPlanner || suggestsShoppingJump || tone === 'warning' || tone === 'error';
+    if (shouldShowToast) {
+      showActionToast(nextNotice, {
+        tone,
+        ...(suggestsShoppingJump
+          ? { action: { label: 'Zur Liste', kind: 'open_shopping_list' as const } }
+          : {}),
+      });
+    }
     // Clear stored notice so it never re-fires on unrelated state merges.
     setState((cur) => (cur.replanNotice === state.replanNotice ? { ...cur, replanNotice: null } : cur));
-  }, [state.replanNotice, showActionToast, viewMode, mobileActiveTab, activeTab]);
+  }, [state.replanNotice, showActionToast, viewMode, mobileActiveTab, activeTab, isViewingPlanner]);
 
   const handleActionToastButton = useCallback(
     (action: ActionToastAction) => {
@@ -1367,6 +1472,28 @@ export default function App() {
       }
     };
   }, [inventoryToast]);
+
+  useEffect(() => {
+    if (!mealPlanToast) {
+      mealPlanToastPausedRef.current = false;
+      return;
+    }
+    if (mealPlanToastPausedRef.current) return;
+    if (mealPlanToastTimerRef.current !== null) {
+      window.clearTimeout(mealPlanToastTimerRef.current);
+    }
+    mealPlanToastTimerRef.current = window.setTimeout(() => {
+      mealPlanToastPausedRef.current = false;
+      setMealPlanToast(null);
+      mealPlanToastTimerRef.current = null;
+    }, 3500);
+    return () => {
+      if (mealPlanToastTimerRef.current !== null) {
+        window.clearTimeout(mealPlanToastTimerRef.current);
+        mealPlanToastTimerRef.current = null;
+      }
+    };
+  }, [mealPlanToast]);
 
   const handleApiFailure = useCallback((err: unknown, fallback = 'Aktion fehlgeschlagen.') => {
     if (err instanceof ApiError && err.status === 401) {
@@ -2520,6 +2647,78 @@ export default function App() {
     }
   }, []);
 
+  const applyRestoredMealPlanSnapshot = useCallback(
+    (nextPlan: MealPlan, feedbackLabel?: string, feedbackTone: 'undo' | 'redo' = 'undo') => {
+      skipMealPlanHistoryRef.current = true;
+      lastTrackedMealPlanRef.current = nextPlan;
+      stateRef.current = { ...stateRef.current, mealPlan: nextPlan };
+      setState((prev) => ({
+        ...prev,
+        mealPlan: nextPlan,
+      }));
+      if (feedbackLabel) {
+        showMealPlanToast(feedbackLabel, feedbackTone);
+      }
+      if (serverMode) {
+        void runServerMutation(
+          async () => {
+            await api.saveMealPlan(nextPlan);
+          },
+          { refresh: false }
+        ).catch(() => {});
+      }
+    },
+    [serverMode, showMealPlanToast]
+  );
+
+  const handleUndoMealPlan = useCallback(() => {
+    const res = undoMealPlanHistory(mealPlanHistoryRef.current);
+    if (!res) return;
+    mealPlanHistoryRef.current = res.history;
+    setMealPlanHistory(res.history);
+    applyRestoredMealPlanSnapshot(res.nextPlan, `Rückgängig: ${res.entry.label}`, 'undo');
+  }, [applyRestoredMealPlanSnapshot]);
+
+  const handleRedoMealPlan = useCallback(() => {
+    const res = redoMealPlanHistory(mealPlanHistoryRef.current);
+    if (!res) return;
+    mealPlanHistoryRef.current = res.history;
+    setMealPlanHistory(res.history);
+    applyRestoredMealPlanSnapshot(res.nextPlan, `Wiederholt: ${res.entry.label}`, 'redo');
+  }, [applyRestoredMealPlanSnapshot]);
+
+  const handleJumpMealPlanPast = useCallback(
+    (pastIndex: number) => {
+      const res = jumpMealPlanHistoryToPast(mealPlanHistoryRef.current, pastIndex);
+      if (!res) return;
+      mealPlanHistoryRef.current = res.history;
+      setMealPlanHistory(res.history);
+      applyRestoredMealPlanSnapshot(res.nextPlan, `Zurück zu: ${res.entry.label}`, 'undo');
+    },
+    [applyRestoredMealPlanSnapshot]
+  );
+
+  const handleJumpMealPlanFuture = useCallback(
+    (futureIndex: number) => {
+      const res = jumpMealPlanHistoryToFuture(mealPlanHistoryRef.current, futureIndex);
+      if (!res) return;
+      mealPlanHistoryRef.current = res.history;
+      setMealPlanHistory(res.history);
+      applyRestoredMealPlanSnapshot(res.nextPlan, `Wiederhergestellt: ${res.entry.label}`, 'redo');
+    },
+    [applyRestoredMealPlanSnapshot]
+  );
+
+  const handleClearMealPlanHistory = useCallback(() => {
+    mealPlanHistoryRef.current = EMPTY_MEAL_PLAN_HISTORY;
+    setMealPlanHistory(EMPTY_MEAL_PLAN_HISTORY);
+    try {
+      window.localStorage.removeItem(MEAL_PLAN_HISTORY_STORAGE_KEY);
+    } catch {
+      // Ignore storage failures.
+    }
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
@@ -2535,21 +2734,43 @@ export default function App() {
       ) {
         return;
       }
-      const inPantryContext = activeTab === 'vorrat' || Boolean(inventoryToast);
-      if (!inPantryContext) return;
+      const inPantryContext = isViewingPantry || Boolean(inventoryToast);
+      const inPlannerContext = !inPantryContext && (isViewingPlanner || Boolean(mealPlanToast));
+      if (!inPantryContext && !inPlannerContext) return;
       if (key === 'z' && !e.shiftKey) {
-        if (inventoryHistoryRef.current.past.length === 0) return;
-        e.preventDefault();
-        handleUndoInventory();
+        if (inPlannerContext) {
+          if (mealPlanHistoryRef.current.past.length === 0) return;
+          e.preventDefault();
+          handleUndoMealPlan();
+        } else {
+          if (inventoryHistoryRef.current.past.length === 0) return;
+          e.preventDefault();
+          handleUndoInventory();
+        }
       } else if ((key === 'z' && e.shiftKey) || key === 'y') {
-        if (inventoryHistoryRef.current.future.length === 0) return;
-        e.preventDefault();
-        handleRedoInventory();
+        if (inPlannerContext) {
+          if (mealPlanHistoryRef.current.future.length === 0) return;
+          e.preventDefault();
+          handleRedoMealPlan();
+        } else {
+          if (inventoryHistoryRef.current.future.length === 0) return;
+          e.preventDefault();
+          handleRedoInventory();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, inventoryToast, handleUndoInventory, handleRedoInventory]);
+  }, [
+    isViewingPantry,
+    isViewingPlanner,
+    inventoryToast,
+    mealPlanToast,
+    handleUndoInventory,
+    handleRedoInventory,
+    handleUndoMealPlan,
+    handleRedoMealPlan,
+  ]);
 
   function applyPendingShoppingActions(fromTabLeave = false) {
     const entries = Object.entries(pendingShopping).filter(([, act]) => act !== 'keep');
@@ -7261,6 +7482,12 @@ export default function App() {
       replanNotice={state.replanNotice}
       onSwapShoppingOffer={handleSwapShoppingOffer}
       onDismissReplanNotice={() => setState((prev) => ({ ...prev, replanNotice: null }))}
+      mealPlanHistory={mealPlanHistory}
+      onUndoMealPlan={handleUndoMealPlan}
+      onRedoMealPlan={handleRedoMealPlan}
+      onJumpMealPlanPast={handleJumpMealPlanPast}
+      onJumpMealPlanFuture={handleJumpMealPlanFuture}
+      onClearMealPlanHistory={handleClearMealPlanHistory}
       onReplanWeek={handleReplanWeek}
       onApplyPlannedShoppingUpdates={handleApplyPlannedShoppingUpdates}
       onApplyGuidedPlan={handleApplyGuidedPlan}
@@ -8250,6 +8477,12 @@ export default function App() {
             onJumpInventoryPast={handleJumpInventoryPast}
             onJumpInventoryFuture={handleJumpInventoryFuture}
             onClearInventoryHistory={handleClearInventoryHistory}
+            mealPlanHistory={mealPlanHistory}
+            onUndoMealPlan={handleUndoMealPlan}
+            onRedoMealPlan={handleRedoMealPlan}
+            onJumpMealPlanPast={handleJumpMealPlanPast}
+            onJumpMealPlanFuture={handleJumpMealPlanFuture}
+            onClearMealPlanHistory={handleClearMealPlanHistory}
             onToggleShopping={handleToggleShopping}
             onAddShoppingItem={(itemName, store, extra) => {
               handleQuickAddShopping({
@@ -8636,6 +8869,75 @@ export default function App() {
             <button
               type="button"
               onClick={() => setInventoryToast(null)}
+              aria-label="Meldung schließen"
+              className="w-7 h-7 rounded-lg hover:bg-[#241B28] inline-flex items-center justify-center text-[#A896A3] hover:text-[#F5EFF3]"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!actionToast && !inventoryToast && mealPlanToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          onMouseEnter={() => {
+            if (typeof window !== 'undefined' && window.matchMedia?.('(hover: hover) and (pointer: fine)').matches) {
+              mealPlanToastPausedRef.current = true;
+              if (mealPlanToastTimerRef.current !== null) {
+                window.clearTimeout(mealPlanToastTimerRef.current);
+                mealPlanToastTimerRef.current = null;
+              }
+            }
+          }}
+          onMouseLeave={() => {
+            if (mealPlanToastPausedRef.current) {
+              mealPlanToastPausedRef.current = false;
+              if (mealPlanToastTimerRef.current !== null) {
+                window.clearTimeout(mealPlanToastTimerRef.current);
+              }
+              mealPlanToastTimerRef.current = window.setTimeout(() => {
+                setMealPlanToast(null);
+                mealPlanToastTimerRef.current = null;
+              }, 1500);
+            }
+          }}
+          className={`fixed ${
+            handoffNotice ? 'bottom-28 sm:bottom-16' : 'bottom-20 sm:bottom-5'
+          } left-3 right-3 sm:left-auto sm:right-5 sm:max-w-md z-50 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 rounded-xl border bg-[#1D1620] px-3.5 py-2.5 text-xs text-[#FAF5F8] shadow-2xl ${
+            mealPlanToast.tone === 'undo'
+              ? 'border-[#DE6B9C]/55'
+              : mealPlanToast.tone === 'redo'
+                ? 'border-[#6EC494]/55'
+                : 'border-[#C94B82]/45'
+          }`}
+        >
+          <span className="min-w-0 flex-1 truncate font-medium">{mealPlanToast.message}</span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {mealPlanHistory.past.length > 0 && (
+              <button
+                type="button"
+                onClick={handleUndoMealPlan}
+                className="h-7 px-2.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-[#F5EFF3] font-semibold inline-flex items-center gap-1 transition-colors"
+              >
+                <Undo2 className="w-3 h-3" />
+                <span>Rückgängig</span>
+              </button>
+            )}
+            {mealPlanHistory.future.length > 0 && (
+              <button
+                type="button"
+                onClick={handleRedoMealPlan}
+                className="h-7 px-2.5 rounded-lg bg-[#241B28] border border-[#6EC494]/40 hover:border-[#6EC494] text-[#6EC494] font-semibold inline-flex items-center gap-1 transition-colors"
+              >
+                <Redo2 className="w-3 h-3" />
+                <span>Wiederholen</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setMealPlanToast(null)}
               aria-label="Meldung schließen"
               className="w-7 h-7 rounded-lg hover:bg-[#241B28] inline-flex items-center justify-center text-[#A896A3] hover:text-[#F5EFF3]"
             >

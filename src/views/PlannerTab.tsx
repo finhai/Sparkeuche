@@ -32,6 +32,7 @@ import {
   X,
 } from 'lucide-react';
 import { DisplayOptionsMenu } from '../components/DisplayOptionsMenu';
+import { MealPlanHistoryControls } from '../components/InventoryHistoryControls';
 import { MealSlotIconBadge } from '../components/MealSlotIcon';
 import { ProductGlyph } from '../components/ProductGlyph';
 import { SortControl, type SortOption } from '../components/SortControl';
@@ -118,6 +119,7 @@ import {
   partitionPlanCycles,
   resolveDayPlanStatus,
 } from '../lib/planLifecycle';
+import type { MealPlanHistoryState } from '../lib/mealPlanHistory';
 import { isItemCriticalFood, isShelfStableNonCriticalItem } from '../lib/stock';
 import {
   addDaysIso,
@@ -260,6 +262,12 @@ interface PlannerTabProps {
   pendingActions: Record<string, ShoppingAction>;
   replanNotice: string | null;
   onDismissReplanNotice: () => void;
+  mealPlanHistory?: MealPlanHistoryState;
+  onUndoMealPlan?: () => void;
+  onRedoMealPlan?: () => void;
+  onJumpMealPlanPast?: (pastIndex: number) => void;
+  onJumpMealPlanFuture?: (futureIndex: number) => void;
+  onClearMealPlanHistory?: () => void;
   onReplanWeek: (opts?: { mustIncludePantryIds?: string[] }) => void;
   onReplanDay: (dayIndex: number, extraAvoidTitle?: string) => void;
   onApplyPlannedShoppingUpdates?: (payload: {
@@ -395,6 +403,12 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
   pendingActions,
   replanNotice,
   onDismissReplanNotice,
+  mealPlanHistory,
+  onUndoMealPlan,
+  onRedoMealPlan,
+  onJumpMealPlanPast,
+  onJumpMealPlanFuture,
+  onClearMealPlanHistory,
   onReplanWeek,
   onReplanDay,
   onApplyPlannedShoppingUpdates,
@@ -1238,6 +1252,17 @@ export const PlannerTab: React.FC<PlannerTabProps> = memo(({
           })()}
         </div>
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          {mealPlanHistory && onUndoMealPlan && onRedoMealPlan && (
+            <MealPlanHistoryControls
+              history={mealPlanHistory}
+              onUndo={onUndoMealPlan}
+              onRedo={onRedoMealPlan}
+              onJumpToPast={onJumpMealPlanPast}
+              onJumpToFuture={onJumpMealPlanFuture}
+              onClearHistory={onClearMealPlanHistory}
+              align="left"
+            />
+          )}
           {(onUpdateFavoriteDishes || onGeneratePlanFromFavorites) && (
             <button
               type="button"
