@@ -1352,6 +1352,13 @@ class MealPlanSaveBody(BaseModel):
     unschedulablePantryIds: list[str] | None = None
     planningStrategy: str | None = None
     offerOverrides: dict[str, Any] | None = None
+    defaultServings: int | None = None
+    appliedStores: list[str] | None = None
+    diversityFocus: str | None = None
+    reservedRecipesSnapshot: list[dict[str, Any]] | None = None
+    reservedWarnings: list[str] | None = None
+    unassignedReservedIds: list[str] | None = None
+    offersMatchedWindowCount: int | None = None
 
 
 class ShoppingCreateBody(BaseModel):

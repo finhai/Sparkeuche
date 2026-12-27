@@ -692,6 +692,7 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
 
       // Backend SQL filters category, diet (incl. variant_tags), ingredient, search query, and maxMinutes.
       // Guard category on the client too (handles stale DB rows before re-indexing) and apply active exclusions.
+      const hasMoreServerRows = remoteCatalog.items.length < remoteCatalog.total;
       if (hasRemoteCatalogDb && remoteCatalog.items.length > 0) {
         const remoteFiltered = remoteCatalog.items
           .filter(
@@ -706,7 +707,7 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
             score: Math.max(0, remoteCatalog.items.length - idx),
           }));
 
-        if (remoteFiltered.length > 0) {
+        if (remoteFiltered.length > 0 || hasMoreServerRows) {
           const sortedRemote =
             recipeSort === 'title' ||
             recipeSort === 'prep_time' ||
@@ -744,7 +745,11 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
             usingRemoteItems: true,
             usingCuratedFallback: false,
             totalAvailableCount:
-              hasClientOnlyFilter && prunedSome ? sortedRemote.length : remoteCatalog.total,
+              hasMoreServerRows
+                ? remoteCatalog.total
+                : hasClientOnlyFilter && prunedSome
+                  ? sortedRemote.length
+                  : remoteCatalog.total,
           };
         }
       }
@@ -868,6 +873,49 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
       ? remoteCatalog.items.length < remoteCatalog.total
       : visibleRanked.length < ranked.length;
 
+    const autoFillPagesRef = useRef<{ sig: string; count: number }>({ sig: '', count: 0 });
+    const remoteFilterSig = [
+      browseMode,
+      browseCategory,
+      dietFilter,
+      quickFastOnly ? '1' : '0',
+      appliedWish,
+      appliedIngredient,
+      maxMinutes,
+      cuisineFilter,
+      spiceFilter,
+      difficultyFilter,
+      onlyAvailableEquipment ? '1' : '0',
+      activeExclusions.map((e) => e.id).join(','),
+      recipeSort,
+      recipeSortDir,
+    ].join('|');
+
+    // Wenn Client-Filter (z. B. Süßigkeiten/Koriander) eine Server-Seite stark ausdünnen,
+    // automatisch bis zu 5 Folgeseiten nachladen, damit Tag-Ansichten voll befüllt werden.
+    useEffect(() => {
+      if (autoFillPagesRef.current.sig !== remoteFilterSig) {
+        autoFillPagesRef.current = { sig: remoteFilterSig, count: 0 };
+      }
+      if (activeSubTab !== 'catalog' || !usingRemoteItems || !hasMoreToLoad) return;
+      if (remoteCatalog.loading || remoteCatalog.failed || remoteCatalog.items.length === 0) return;
+      if (remoteCatalog.items.length < remoteOffset + CATALOG_PAGE_SIZE) return;
+      if (visibleRanked.length >= CATALOG_PAGE_SIZE) return;
+      if (autoFillPagesRef.current.count >= 5) return;
+      autoFillPagesRef.current.count += 1;
+      setRemoteOffset((o) => o + CATALOG_PAGE_SIZE);
+    }, [
+      activeSubTab,
+      usingRemoteItems,
+      hasMoreToLoad,
+      remoteCatalog.loading,
+      remoteCatalog.failed,
+      remoteCatalog.items.length,
+      remoteOffset,
+      visibleRanked.length,
+      remoteFilterSig,
+    ]);
+
     // Lazy Loading beim Scrollen über IntersectionObserver (Button bleibt als Fallback).
     useEffect(() => {
       if (activeSubTab !== 'catalog' || !hasMoreToLoad) return;
@@ -888,7 +936,7 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
       );
       observer.observe(node);
       return () => observer.disconnect();
-    }, [activeSubTab, hasMoreToLoad, usingRemoteItems, remoteCatalog.loading, visibleRanked.length]);
+    }, [activeSubTab, hasMoreToLoad, usingRemoteItems, remoteCatalog.loading, visibleRanked.length, remoteCatalog.items.length]);
 
     const resetAllCatalogFilters = () => {
       setWish('');
@@ -2167,10 +2215,12 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
                 })}
               </div>
             )}
-            {ranked.length > 0 && (
+            {(ranked.length > 0 || (usingRemoteItems && hasMoreToLoad)) && (
               <div className="flex flex-col items-center gap-2 pt-2">
                 <p className="text-[11px] text-[#A896A3] tabular-nums">
-                  {visibleRanked.length} von {totalAvailableCount} Rezepten geladen
+                  {usingRemoteItems && hasMoreToLoad && visibleRanked.length < remoteCatalog.items.length
+                    ? `${visibleRanked.length} angezeigt · ${remoteCatalog.items.length} von ${remoteCatalog.total} geprüft`
+                    : `${visibleRanked.length} von ${totalAvailableCount} Rezepten geladen`}
                 </p>
                 {hasMoreToLoad && (
                   <>
@@ -2193,7 +2243,7 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
                           Lade weitere Rezepte …
                         </>
                       ) : (
-                        `Mehr laden (${visibleRanked.length} von ${totalAvailableCount})`
+                        `Mehr laden (${usingRemoteItems ? `${remoteCatalog.items.length} von ${remoteCatalog.total}` : `${visibleRanked.length} von ${totalAvailableCount}`})`
                       )}
                     </button>
                   </>

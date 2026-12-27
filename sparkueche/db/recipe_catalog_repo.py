@@ -1270,12 +1270,15 @@ def search_catalog(
             # Vegan ist eine Teilmenge von Vegetarisch (verhindert 0-Treffer bei fehlendem Doppel-Tag).
             where.append(
                 "(LOWER(r.diet_tags_json) LIKE ? OR LOWER(r.diet_tags_json) LIKE ? "
-                "OR LOWER(r.variant_tags_json) LIKE ? OR LOWER(r.variant_tags_json) LIKE ?)"
+                "OR LOWER(r.variant_tags_json) LIKE ? OR LOWER(r.variant_tags_json) LIKE ? "
+                "OR LOWER(r.title) LIKE ? OR LOWER(r.title) LIKE ?)"
             )
-            params.extend(["%vegetar%", "%vegan%", "%vegetar%", "%vegan%"])
+            params.extend(["%vegetar%", "%vegan%", "%vegetar%", "%vegan%", "%vegetar%", "%vegan%"])
         elif diet_clean.startswith("vegan"):
-            where.append("(LOWER(r.diet_tags_json) LIKE ? OR LOWER(r.variant_tags_json) LIKE ?)")
-            params.extend(["%vegan%", "%vegan%"])
+            where.append(
+                "(LOWER(r.diet_tags_json) LIKE ? OR LOWER(r.variant_tags_json) LIKE ? OR LOWER(r.title) LIKE ?)"
+            )
+            params.extend(["%vegan%", "%vegan%", "%vegan%"])
         else:
             where.append("(LOWER(r.diet_tags_json) LIKE ? OR LOWER(r.variant_tags_json) LIKE ?)")
             dpat = f"%{diet_clean}%"

@@ -791,33 +791,45 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
     nextPlan: MealPlan,
     committedPlaces: Record<string, StorePlaceMeta>
   ) {
-    dirtyMealSlotsRef.current = false;
-    dirtyWorkScheduleRef.current = false;
-    dirtyStrictBudgetRef.current = false;
-    dirtyBudgetRef.current = false;
-    dirtyDaysRef.current = false;
-    dirtyScenarioRef.current = false;
-    dirtyServingsRef.current = false;
-    dirtyShoppingScheduleRef.current = false;
-    dirtyConvenienceModeRef.current = false;
-    dirtyDiversityFocusRef.current = false;
-    dirtyApplyModeRef.current = false;
-    setBudgetConflict(null);
-    onGenerateAndApply(nextPlan, {
-      syncToCalendar: true,
-      applyMode: hasActivePlan ? applyMode : 'replace',
-      mealSlots,
-      workSchedule,
-      defaultPlanDays: planDaysCount,
-      storePlaces: committedPlaces,
-      servings: defaultServings,
-      shoppingSchedule,
-      convenienceMode,
-      diversityFocus,
-      ...(clearedAwayDates.length > 0 ? { clearedAwayDates } : {}),
-    });
-    setClearedAwayDates([]);
-    setExpanded(false);
+    if (!nextPlan || !Array.isArray(nextPlan.days) || nextPlan.days.length === 0) {
+      setGenError('Der erzeugte Plan enthielt keine Tage. Bitte erneut versuchen.');
+      return;
+    }
+    try {
+      onGenerateAndApply(nextPlan, {
+        syncToCalendar: true,
+        applyMode: hasActivePlan ? applyMode : 'replace',
+        mealSlots,
+        workSchedule,
+        defaultPlanDays: planDaysCount,
+        storePlaces: committedPlaces,
+        servings: defaultServings,
+        shoppingSchedule,
+        convenienceMode,
+        diversityFocus,
+        ...(clearedAwayDates.length > 0 ? { clearedAwayDates } : {}),
+      });
+      dirtyMealSlotsRef.current = false;
+      dirtyWorkScheduleRef.current = false;
+      dirtyStrictBudgetRef.current = false;
+      dirtyBudgetRef.current = false;
+      dirtyDaysRef.current = false;
+      dirtyScenarioRef.current = false;
+      dirtyServingsRef.current = false;
+      dirtyShoppingScheduleRef.current = false;
+      dirtyConvenienceModeRef.current = false;
+      dirtyDiversityFocusRef.current = false;
+      dirtyApplyModeRef.current = false;
+      setBudgetConflict(null);
+      setClearedAwayDates([]);
+      setExpanded(false);
+    } catch (err) {
+      setGenError(
+        err instanceof Error && err.message
+          ? `Plan konnte nicht übernommen werden: ${err.message}`
+          : 'Plan konnte nicht übernommen werden. Bitte erneut versuchen.'
+      );
+    }
   }
 
   function runGuidedGeneration(opts?: {
@@ -982,10 +994,14 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
 
   function toggleExcludedReservedInConflict(reservedId: string) {
     if (!budgetConflict) return;
+    const baseReserved =
+      budgetConflict.input.reservedRecipes && budgetConflict.input.reservedRecipes.length > 0
+        ? budgetConflict.input.reservedRecipes
+        : reservedRecipes;
     const nextExcluded = budgetConflict.excludedIds.includes(reservedId)
       ? budgetConflict.excludedIds.filter((id) => id !== reservedId)
       : [...budgetConflict.excludedIds, reservedId];
-    const remainingReserved = reservedRecipes.filter((r) => !nextExcluded.includes(r.id));
+    const remainingReserved = baseReserved.filter((r) => !nextExcluded.includes(r.id));
     const nextInput: GuidedPlanInput = {
       ...budgetConflict.input,
       reservedRecipes: remainingReserved,
@@ -994,7 +1010,7 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
     const nextAnalysis = analyzeReservedBudgetConflict({
       input: nextInput,
       generatedPlan: nextPlan,
-      reservedRecipes,
+      reservedRecipes: baseReserved,
       excludedReservedIds: nextExcluded,
     });
     setBudgetConflict({
@@ -1270,12 +1286,23 @@ export const GuidedWeekPlanWizard: React.FC<GuidedWeekPlanWizardProps> = ({
             {budgetConflict.analysis.hasConflict && (
               <button
                 type="button"
-                onClick={() =>
-                  applyGeneratedPlanNow(
-                    budgetConflict.analysis.generatedPlan,
-                    budgetConflict.committedPlaces
-                  )
-                }
+                onClick={() => {
+                  const basePlan =
+                    budgetConflict.analysis.cheapestPlan?.days?.length > 0
+                      ? budgetConflict.analysis.cheapestPlan
+                      : budgetConflict.analysis.generatedPlan;
+                  const keptPlan: MealPlan = {
+                    ...basePlan,
+                    planBudgetEur: budgetConflict.analysis.currentBudgetEur,
+                    constraintReport: basePlan.constraintReport
+                      ? { ...basePlan.constraintReport, strictBudgetEnforced: false }
+                      : undefined,
+                  };
+                  setStrictBudgetEnforcement(false);
+                  dirtyStrictBudgetRef.current = true;
+                  lastPropStrictBudgetRef.current = false;
+                  applyGeneratedPlanNow(keptPlan, budgetConflict.committedPlaces);
+                }}
                 className="h-9 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/15 hover:border-[#E4B45C]/60 text-xs text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer tabular-nums"
               >
                 Trotzdem mit {formatEur(budgetConflict.analysis.currentBudgetEur)} erstellen
