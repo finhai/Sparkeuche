@@ -427,6 +427,7 @@ def _public_user_dto(user: dict[str, Any]) -> dict[str, Any]:
         "username": str(user["username"]) if is_self else "",
         "displayName": str(user.get("display_name") or "") if is_self else "",
         "displayLabel": str(user.get("display_label") or (user.get("display_name") or user["username"] if is_self else f"Konto #{uid}")),
+        "avatarColor": str(user.get("avatar_color") or "rose") if is_self else "slate",
         "email": str(user.get("email") or "") if is_self else "",
         "emailHint": str(user.get("email_hint") or ""),
         "isSelf": is_self,
@@ -1065,15 +1066,17 @@ class LoginBody(BaseModel):
 
 
 class ChangePasswordBody(BaseModel):
-    currentPassword: str
+    currentPassword: str = ""
     newPassword: str
     newUsername: str | None = None
     displayName: str | None = None
+    avatarColor: str | None = None
 
 
 class OwnProfilePatchBody(BaseModel):
     username: str | None = None
     displayName: str | None = None
+    avatarColor: str | None = None
 
 
 class CreateUserBody(BaseModel):
@@ -1775,6 +1778,20 @@ def api_auth_logout(request: Request, response: Response) -> dict[str, bool]:
     return {"ok": True}
 
 
+@app.get("/api/auth/username-available")
+def api_username_available(
+    username: str,
+    request: Request,
+    user: dict[str, Any] = Depends(require_session_user),
+) -> dict[str, Any]:
+    _enforce_auth_rate_limit(request)
+    available, reason = auth_repo.is_username_available(
+        username,
+        exclude_user_id=int(user["id"]),
+    )
+    return {"available": available, "reason": reason}
+
+
 @app.post("/api/auth/change-password")
 def api_change_password(
     body: ChangePasswordBody,
@@ -1790,6 +1807,7 @@ def api_change_password(
             body.newPassword,
             new_username=body.newUsername,
             display_name=body.displayName,
+            avatar_color=body.avatarColor,
             keep_token=token,
         )
     except ValueError as exc:
@@ -1816,6 +1834,7 @@ def api_update_own_profile(
             uid,
             username=body.username,
             display_name=body.displayName,
+            avatar_color=body.avatarColor,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

@@ -114,7 +114,7 @@ def build_invite_email(
             f"Gültig bis:   {expiry_label}",
             "",
             "WICHTIG & DATENSCHUTZ:",
-            "Bei der ersten Anmeldung wählst du selbst deinen eigenen Benutzernamen (optional deinen Anzeigenamen) und ersetzt das Startpasswort durch dein eigenes Passwort.",
+            "Bei der ersten Anmeldung wählst du selbst deinen eigenen Benutzernamen und ersetzt das Startpasswort direkt durch dein eigenes Passwort.",
             "Diese Angaben bleiben privat – auch die Verwaltung sieht sie nicht.",
             "Danach führt dich eine kurze Ersteinrichtung in etwa einer Minute durch die App.",
             "",
@@ -178,7 +178,7 @@ def build_invite_email(
         <div style="margin:4px 0;"><strong>Einmal-Startpasswort:</strong> <code style="padding:2px 6px;border-radius:6px;background:#241B28;color:#F5EFF3;font-size:14px;letter-spacing:0.04em;">{esc_pw}</code></div>
         <div style="margin:4px 0;"><strong>Rolle:</strong> {esc_role}</div>
         <div style="margin:4px 0;"><strong>Gültig bis:</strong> {esc_expiry}</div>
-        <p style="margin:10px 0 14px;font-size:12px;color:#E4B45C;">Wichtig: Bei der ersten Anmeldung wählst du deinen eigenen Benutzernamen (optional deinen Anzeigenamen) und dein persönliches Passwort. Diese Angaben bleiben privat.</p>
+        <p style="margin:10px 0 14px;font-size:12px;color:#E4B45C;">Wichtig: Bei der ersten Anmeldung wählst du deinen eigenen Benutzernamen und dein persönliches Passwort. Diese Angaben bleiben privat.</p>
         <a href="{esc_login}" style="display:inline-block;padding:11px 18px;border-radius:8px;background:#C94B82;color:#F5EFF3;text-decoration:none;font-weight:600;font-size:14px;">Jetzt anmelden &amp; starten</a>
       </div>
       <h2 style="margin:20px 0 8px;font-size:15px;color:#F5EFF3;">Kurz erklärt: Was ist SparKüche?</h2>

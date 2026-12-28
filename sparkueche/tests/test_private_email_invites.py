@@ -156,3 +156,63 @@ def test_invite_email_escapes_html_and_mentions_private_username() -> None:
     assert "bleiben privat" in built["text"]
     assert "\r" not in built["subject"]
     assert "\n" not in built["subject"]
+
+
+def test_first_login_skip_start_password_and_profile_avatar_color(tmp_path: Path) -> None:
+    db_path = _setup_temp_db(tmp_path)
+    admin = auth_repo.create_initial_admin("chef", "AdminPasswort123!", db_path=db_path)
+    admin_id = int(admin["id"])
+
+    invite = auth_repo.create_email_invite_user(
+        admin_id,
+        email="max@example.de",
+        role="member",
+        db_path=db_path,
+    )
+    temp_pw = str(invite["temporaryPassword"])
+    uid = int(invite["user"]["id"])
+
+    # Live availability check reports existing admin taken and fresh username free
+    avail_taken, reason_taken = auth_repo.is_username_available("chef", exclude_user_id=uid, db_path=db_path)
+    assert avail_taken is False and "vergeben" in reason_taken
+    avail_ok, _ = auth_repo.is_username_available("kochmax", exclude_user_id=uid, db_path=db_path)
+    assert avail_ok is True
+
+    # Reusing the start password is blocked even when current_password is omitted
+    with pytest.raises(ValueError, match="Startpasswort"):
+        auth_repo.change_own_password(
+            uid,
+            "",
+            temp_pw,
+            new_username="kochmax",
+            db_path=db_path,
+        )
+
+    # First-login setup succeeds with empty current_password + chosen username + avatar_color
+    completed = auth_repo.change_own_password(
+        uid,
+        "",
+        "MeinNeuesStarkesPW42!",
+        new_username="kochmax",
+        avatar_color="emerald",
+        db_path=db_path,
+    )
+    assert completed["username"] == "kochmax"
+    assert completed["avatar_color"] == "emerald"
+    assert completed["must_change_password"] is False
+    assert completed["profile_completed"] is True
+
+    # After onboarding, normal password change MUST still require current_password
+    with pytest.raises(ValueError, match="Aktuelles Passwort"):
+        auth_repo.change_own_password(uid, "", "NochEinPasswort99!", db_path=db_path)
+
+    # Own profile update changes username + avatar_color; invalid color normalizes safely
+    updated = auth_repo.update_own_profile(
+        uid,
+        username="kuechenmax",
+        avatar_color="not-a-color",
+        db_path=db_path,
+    )
+    assert updated["username"] == "kuechenmax"
+    assert updated["avatar_color"] == "rose"
+

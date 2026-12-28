@@ -42,11 +42,17 @@ https://sparkueche.local, https://192.168.2.38 {
 
     handle /sw.js {
         root * /var/www/sparkueche-pwa
-        header Cache-Control "no-cache"
+        header Cache-Control "no-cache, no-store, must-revalidate"
         file_server
     }
 
-    @pwa_assets path /pwa-192x192.png /pwa-512x512.png /pwa-maskable-512x512.png /apple-touch-icon.png /icon.svg
+    handle /registerSW.js {
+        root * /var/www/sparkueche-pwa
+        header Cache-Control "no-cache, no-store, must-revalidate"
+        file_server
+    }
+
+    @pwa_assets path /pwa-192x192.png /pwa-512x512.png /pwa-maskable-512x512.png /apple-touch-icon.png /icon.svg /workbox-*.js
     handle @pwa_assets {
         root * /var/www/sparkueche-pwa
         file_server
@@ -85,11 +91,17 @@ https://sparkueche.local, https://192.168.2.38 {
 #
 #     handle /sw.js {
 #         root * /var/www/sparkueche-pwa
-#         header Cache-Control "no-cache"
+#         header Cache-Control "no-cache, no-store, must-revalidate"
 #         file_server
 #     }
 #
-#     @pwa_assets path /pwa-192x192.png /pwa-512x512.png /pwa-maskable-512x512.png /apple-touch-icon.png /icon.svg
+#     handle /registerSW.js {
+#         root * /var/www/sparkueche-pwa
+#         header Cache-Control "no-cache, no-store, must-revalidate"
+#         file_server
+#     }
+#
+#     @pwa_assets path /pwa-192x192.png /pwa-512x512.png /pwa-maskable-512x512.png /apple-touch-icon.png /icon.svg /workbox-*.js
 #     handle @pwa_assets {
 #         root * /var/www/sparkueche-pwa
 #         file_server

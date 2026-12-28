@@ -37,10 +37,13 @@ fi
 
 echo "[3/7] PWA-Dateien nach /var/www/sparkueche-pwa synchronisieren …"
 sudo install -d -m 0755 /var/www/sparkueche-pwa
-sudo cp -f "${ROOT}/deploy_configs/pwa/"* /var/www/sparkueche-pwa/
+# Remove stale hashed Workbox runtimes so sw.js and its runtime never mismatch
+sudo rm -f /var/www/sparkueche-pwa/workbox-*.js
 for pwa_file in manifest.webmanifest sw.js registerSW.js pwa-192x192.png pwa-512x512.png pwa-maskable-512x512.png apple-touch-icon.png icon.svg; do
   if [[ -f "${ROOT}/frontend_dist/${pwa_file}" ]]; then
     sudo cp -f "${ROOT}/frontend_dist/${pwa_file}" /var/www/sparkueche-pwa/
+  elif [[ -f "${ROOT}/deploy_configs/pwa/${pwa_file}" ]]; then
+    sudo cp -f "${ROOT}/deploy_configs/pwa/${pwa_file}" /var/www/sparkueche-pwa/
   fi
 done
 for wb_file in "${ROOT}/frontend_dist/"workbox-*.js; do

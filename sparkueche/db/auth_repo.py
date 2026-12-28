@@ -178,13 +178,52 @@ def hash_session_token(token: str) -> str:
     return hashlib.sha256((token or "").encode("utf-8")).hexdigest()
 
 
+_VALID_AVATAR_COLORS = ("rose", "emerald", "sky", "amber", "violet", "slate")
+
+
+def normalize_avatar_color(color: str | None) -> str:
+    cleaned = (color or "").strip().lower()
+    if cleaned in _VALID_AVATAR_COLORS:
+        return cleaned
+    return "rose"
+
+
+def is_username_available(
+    username: str,
+    *,
+    exclude_user_id: int | None = None,
+    db_path: str | Path | None = None,
+) -> tuple[bool, str]:
+    """Prüft Format & Verfügbarkeit eines Benutzernamens (gibt Grund bei Ablehnung zurück)."""
+    try:
+        clean = normalize_username(username)
+    except ValueError as exc:
+        return False, str(exc)
+    with get_connection(db_path) as conn:
+        if exclude_user_id is not None:
+            row = conn.execute(
+                "SELECT 1 FROM users WHERE username = ? AND id != ?",
+                (clean, int(exclude_user_id)),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT 1 FROM users WHERE username = ?",
+                (clean,),
+            ).fetchone()
+    if row:
+        return False, "Dieser Benutzername ist bereits vergeben."
+    return True, ""
+
+
 def _public_user(row: sqlite3.Row, *, active_session_count: int | None = None) -> dict[str, Any]:
     keys = set(row.keys())
     profile_completed = bool(row["profile_completed"]) if "profile_completed" in keys else True
+    avatar_color = normalize_avatar_color(str(row["avatar_color"] or "rose")) if "avatar_color" in keys else "rose"
     result: dict[str, Any] = {
         "id": int(row["id"]),
         "username": str(row["username"]),
         "display_name": str(row["display_name"] or ("" if not profile_completed else row["username"])),
+        "avatar_color": avatar_color,
         "email": str(row["email"] or "") if "email" in keys else "",
         "email_hint": str(row["email_hint"] or "") if "email_hint" in keys else "",
         "role": str(row["role"]),
@@ -411,22 +450,26 @@ def update_own_profile(
     *,
     username: str | None = None,
     display_name: str | None = None,
+    avatar_color: str | None = None,
     db_path: str | Path | None = None,
 ) -> dict[str, Any]:
     with get_connection(db_path) as conn:
         row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
         if not row or not row["is_active"]:
             raise ValueError("Benutzerkonto wurde nicht gefunden.")
+        keys = set(row.keys())
         next_username = normalize_username(username) if username is not None and username.strip() else str(row["username"])
         next_name = (
             (display_name or "").strip()[:60]
             if display_name is not None
             else str(row["display_name"] or "")
         )
+        current_color = str(row["avatar_color"] or "rose") if "avatar_color" in keys else "rose"
+        next_color = normalize_avatar_color(avatar_color) if avatar_color is not None else normalize_avatar_color(current_color)
         try:
             conn.execute(
-                "UPDATE users SET username = ?, display_name = ?, profile_completed = 1 WHERE id = ?",
-                (next_username, next_name, int(user_id)),
+                "UPDATE users SET username = ?, display_name = ?, avatar_color = ?, profile_completed = 1 WHERE id = ?",
+                (next_username, next_name, next_color, int(user_id)),
             )
         except sqlite3.IntegrityError as exc:
             raise ValueError("Dieser Benutzername ist bereits vergeben. Bitte wähle einen anderen.") from exc
@@ -714,20 +757,31 @@ def change_own_password(
     *,
     new_username: str | None = None,
     display_name: str | None = None,
+    avatar_color: str | None = None,
     keep_token: str | None = None,
     db_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    if current_password == new_password:
+    if current_password and current_password == new_password:
         raise ValueError("Das neue Passwort muss sich vom bisherigen Passwort unterscheiden.")
     pw_hash = hash_password(new_password)
     with get_connection(db_path) as conn:
         row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
-        if not row or not row["is_active"] or not verify_password(current_password, str(row["password_hash"])):
-            raise ValueError("Aktuelles Passwort stimmt nicht.")
+        if not row or not row["is_active"]:
+            raise ValueError("Benutzerkonto wurde nicht gefunden.")
         keys = set(row.keys())
+        must_change = bool(row["must_change_password"]) if "must_change_password" in keys else False
+        # Require current password verification for normal changes; allow skipping re-entry during
+        # first-login onboarding because the user just authenticated with the one-time start password.
+        if not must_change or current_password:
+            if not verify_password(current_password, str(row["password_hash"])):
+                raise ValueError("Aktuelles Passwort stimmt nicht.")
+        if verify_password(new_password, str(row["password_hash"])):
+            raise ValueError("Das neue Passwort muss sich vom Startpasswort unterscheiden.")
         profile_completed = bool(row["profile_completed"]) if "profile_completed" in keys else True
         next_username = str(row["username"])
         next_display_name = str(row["display_name"] or "")
+        current_color = str(row["avatar_color"] or "rose") if "avatar_color" in keys else "rose"
+        next_color = normalize_avatar_color(avatar_color) if avatar_color is not None else normalize_avatar_color(current_color)
         if new_username is not None and new_username.strip():
             next_username = normalize_username(new_username)
         elif not profile_completed:
@@ -740,6 +794,7 @@ def change_own_password(
                 UPDATE users
                 SET username = ?,
                     display_name = ?,
+                    avatar_color = ?,
                     email_hint = '',
                     password_hash = ?,
                     must_change_password = 0,
@@ -749,7 +804,7 @@ def change_own_password(
                     locked_until = ''
                 WHERE id = ?
                 """,
-                (next_username, next_display_name, pw_hash, int(user_id)),
+                (next_username, next_display_name, next_color, pw_hash, int(user_id)),
             )
         except sqlite3.IntegrityError as exc:
             raise ValueError("Dieser Benutzername ist bereits vergeben. Bitte wähle einen anderen.") from exc

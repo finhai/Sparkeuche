@@ -8,9 +8,9 @@
 
 ## Current Position
 
-- **Active Phase:** **Area 4 — `Budget & Verlauf` (Accuracy Audit, Transparent KPIs, Pacing & Visual Charts, Receipt Reconciliation)**
+- **Active Phase:** **Area 5 — `Einstellungen & Admin` (Implemented — Waiting for User Server Verification)**
 - **Status:** `WAITING_FOR_USER_SERVER_VERIFICATION`
-- **Next Blocked Phase:** **Area 5 — `Einstellungen & Admin`** (do not start until Area 4 is marked `CONFIRMED`)
+- **Next Blocked Phase:** **Area 6 — `Heute` / Cross-device Sync, PWA & Maintainability** (do not start until Area 5 is marked `CONFIRMED`)
 - **Last Updated:** 2026-12-28
 - **Test User (`create_test_account.py`):** `testkonto` — expanded to **57 realistic everyday German household items** (and **44** in the in-browser preview `budgetTestAccount.ts`) across dairy, fresh produce, head salad, herbs, garlic, bread, dry goods, oils, condiments, drinks, freezer, and household/drugstore (plus 2 deliberate flagged receipt rows on the staged `Lidl Test-Bon` to test `Menge prüfen`).
 
@@ -26,8 +26,8 @@
 | 1 | `Vorrat` (units, garlic, freshness, images, phone-only scan) | Tap-to-view storage tips (lightbox + editor), mobile strict-unit fix chips, garlic hint, `Bild ändern`, safe-area nav, `Vorrat` PWA shortcut | `CONFIRMED` | Confirmed complete by user (2026-12-26) |
 | 2 | `Einkauf & Wochenplan` (diversity-first planner, grouped offers, unit toggle & aisles) | Grouped cross-market offer accordion, metric/imperial cook toggle, one-handed `Abteilung` aisle checklist, thumb-zone store/trip filter bar, swipe-right checkoff / swipe-left delete, Planner Undo/Redo & History | `CONFIRMED` | Confirmed complete by user (2026-12-27) |
 | 3 | `Kochen & Rezepte` (3-tab Desktop recipe view, 4-tab Mobile PiP cook mode, multi-timer, `Für Plan merken` bridge) | Wake Lock + status line, PiP-safe `Mitte`/`Oben` toggle, mise-en-place hint, step-only ingredients, default-muted multi-timer + `+ Eigener Timer`, `Für Plan merken` → `Vorgemerkt (N)` in `Wochenplan`, quick cooking undo | `CONFIRMED` | Confirmed complete by user (2026-12-28) |
-| **4** | **`Budget & Verlauf` (100% KPI accuracy audit, semantic charts, receipt reconciliation, month isolation)** | **Compact charts, honest empty states, discreet mode in SVG charts, receipt reconciliation & quick review** | **`WAITING_FOR_USER_SERVER_VERIFICATION`** | **Waiting for user check on `https://sparkueche.local`** |
-| 5 | `Einstellungen & Admin` (invites, 2FA, backups, German stores) | Mobile 2FA/invite usability, discreet mode, 1-tap cache reset | `BLOCKED` | Waiting for Area 4 sign-off |
+| 4 | `Budget & Verlauf` (100% KPI accuracy audit, semantic charts, receipt reconciliation, archived receipt inspector) | Compact charts, honest empty states, discreet mode in SVG charts, `ArchivedReceiptModal` on Desktop & Mobile, `App aktualisieren` autoUpdate fix | `CONFIRMED` | Confirmed complete by user (2026-12-28) |
+| **5** | **`Einstellungen & Admin` (username-only profiles, onboarding flow, unified Area 1–4 settings, consolidated Admin dashboard)** | **Compact `ProfileEditorCard` in Mobile `Mehr` hub & Settings, password show/hide toggle, live username check, clean Admin separation** | **`WAITING_FOR_USER_SERVER_VERIFICATION`** | **Awaiting user checklist pass on `sparkueche.local`** |
 | 6 | Cross-device Sync, PWA & Maintainability | SSE sync, offline queue recovery, PWA `share_target`, split 12k-line `MobileView.tsx`, **then Phase 6 Native App-Shell (`Capacitor`) + built-in multi-photo receipt camera + signed local OTA updates (see `ROADMAP.md`)** | `BLOCKED` | Waiting for Area 5 sign-off |
 
 *(For the broader architectural release roadmap `v1.0–v3.0`, see [`ROADMAP.md`](./ROADMAP.md).)*
@@ -171,12 +171,25 @@ Sign in as **`testkonto`** (or your test household account) and verify every box
 
 ## Area 4 (`Budget & Verlauf`) — Manual Test & Confirmation Checklist
 
-**Status:** `WAITING_FOR_USER_SERVER_VERIFICATION`
+**Status:** `CONFIRMED` — Confirmed complete by user (2026-12-28), with clickable `ArchivedReceiptModal` inspector (Desktop & Mobile) and PWA `autoUpdate` fix added.
 
-- [ ] **Accurate KPIs & Store Deduplication:** Check `Monat & Pacing` hero strip, category `Heute`-pace markers, Day-1 projection stability (min. 5-day divisor), and deduplicated store names (`lidl` / `Lidl · Bon` → `Lidl`) with `Ø/Einkauf`.
-- [ ] **Visual Charts & Discreet Mode:** Verify `Ausgabenverlauf vs. Ideallinie`, `Monatsvergleich` grouped bars (red when over limit, dashed green when projected), `Woher kommt die Ersparnis?` donut, and `Diskret` masking inside charts.
-- [ ] **Transparent Inventory & Cooking Stats:** Verify `Statistiken & Vorratswert` splits priced vs. estimated value (`1,50 €/Art.`), skips empty items, shows `Noch keine Kochdaten` instead of `Ø 18 Min.` when 0 meals cooked, shows `—` / `Noch keine Daten` for empty Rescue Score, and renders `Top-Küchen`.
-- [ ] **Receipt Reconciliation & Action Feedback:** Check `Ausgaben & Bons` reconciliation strip (`Verbuchte Ausgaben` vs. `Bon-Archiv` vs. `Differenz`, noting household-wide archive when scope filter is active) and inline status confirmations when adding/deleting entries.
+- [x] **Accurate KPIs & Store Deduplication:** Check `Monat & Pacing` hero strip, category `Heute`-pace markers, Day-1 projection stability (min. 5-day divisor), and deduplicated store names (`lidl` / `Lidl · Bon` → `Lidl`) with `Ø/Einkauf`.
+- [x] **Visual Charts & Discreet Mode:** Verify `Ausgabenverlauf vs. Ideallinie`, `Monatsvergleich` grouped bars (red when over limit, dashed green when projected), `Woher kommt die Ersparnis?` donut, and `Diskret` masking inside charts.
+- [x] **Transparent Inventory & Cooking Stats:** Verify `Statistiken & Vorratswert` splits priced vs. estimated value (`1,50 €/Art.`), skips empty items, shows `Noch keine Kochdaten` instead of `Ø 18 Min.` when 0 meals cooked, shows `—` / `Noch keine Daten` for empty Rescue Score, and renders `Top-Küchen`.
+- [x] **Receipt Reconciliation, Inspector & Action Feedback:** Check `Ausgaben & Bons` reconciliation strip, interactive `ArchivedReceiptModal` (`Ansehen` on Desktop & Mobile with category bar, matching expense check, sortable items, clipboard copy, 2-step delete, discreet masking), and quiet PWA `autoUpdate` (no sticky `App aktualisieren` loop).
+
+---
+
+## Area 5 (`Einstellungen & Admin`) — Manual Test & Confirmation Checklist
+
+**Status:** `WAITING_FOR_USER_SERVER_VERIFICATION` — Implemented across Backend, Desktop, and Mobile (2026-12-28). Verify on `https://sparkueche.local` before moving to **`Heute`**.
+
+- [ ] **Invite → First Login Onboarding (Username-Only):** Send an email invite from **Verwaltung** → open the link → sign in with the one-time `SK-...` start password → verify **`ForcePasswordChangeModal`** does **not** ask you to re-type the start password, requires only **`@username`** (no `displayName`), shows live **`Frei` / `Vergeben`** availability check, lets you pick one of 6 avatar colors with live preview, and includes a password Show/Hide toggle.
+- [ ] **Own Profile Card (Desktop & Mobile):** Verify **`ProfileEditorCard`** sits at the top of **`Einstellungen → Profil & Konto`** (Desktop) and Mobile **`Mehr`** hub + **`Mehr → Einstellungen`**, shows `@username`, initials avatar, role badge, `2FA` badge, joined/last login dates, and lets you update `@username` and avatar color with instant inline feedback.
+- [ ] **Normal Password Change Still Protected:** Verify changing your password later inside **`Profil & Konto`** still requires your **current password** and includes a Show/Hide toggle.
+- [ ] **Clean 6 Sub-Tabs & Single Admin Home:** Verify **`Einstellungen`** shows the 6 calm sub-tabs (`Profil & Konto`, `Darstellung & Diskret`, `Vorrat & Einheiten`, `Planer & Märkte`, `Kochen & Timer`, `Budget & Datenschutz`) with zero duplicate inline Admin blocks, and **`Verwaltung`** (`ServerAdminDashboard`) hosts all 5 admin tabs including **`Diagnose & Backups`** (Ollama, RAM, disk, WAL backups, `Scan-Diagnose`).
+- [ ] **Dead Code Removed:** Confirm old `/api/invite-auth/*` client code and duplicate Admin sections are gone (no dead login modals or duplicate invite panels).
+- [ ] **Server Migration Tests Pass:** Confirm `bash ./scripts/migrate_to_local_server.sh --pull` passes `ruff` and `pytest` (including `test_first_login_skip_start_password_and_profile_avatar_color`).
 
 ---
 

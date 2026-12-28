@@ -27,6 +27,7 @@ import {
   Utensils,
   Wallet,
 } from 'lucide-react';
+import { ArchivedReceiptModal } from '../components/ArchivedReceiptModal';
 import {
   CumulativeSpendChart,
   QuarterComparisonChart,
@@ -81,7 +82,6 @@ import type {
 type BudgetSubTab = 'pacing' | 'reviews' | 'stats' | 'ledger';
 type ExpenseSortKey = 'spentAt' | 'amountEur' | 'source' | 'category' | 'note';
 type ReceiptSortKey = 'scannedAt' | 'sourceLabel' | 'total' | 'cookingTotalEur' | 'items_count';
-type ReceiptItemSortKey = 'name' | 'priceEur' | 'quantity';
 
 const EXPENSE_SORT_OPTIONS: Array<SortOption<ExpenseSortKey>> = [
   { value: 'spentAt', label: 'Datum' },
@@ -97,12 +97,6 @@ const RECEIPT_SORT_OPTIONS: Array<SortOption<ReceiptSortKey>> = [
   { value: 'total', label: 'Gesamtbetrag' },
   { value: 'cookingTotalEur', label: 'Anteil Kochen' },
   { value: 'items_count', label: 'Positionen' },
-];
-
-const RECEIPT_ITEM_SORT_OPTIONS: Array<SortOption<ReceiptItemSortKey>> = [
-  { value: 'name', label: 'Name' },
-  { value: 'priceEur', label: 'Preis' },
-  { value: 'quantity', label: 'Menge' },
 ];
 
 const BUDGET_CAT_DOT_COLOR: Record<BudgetCategory, string> = {
@@ -221,8 +215,7 @@ export const BudgetTab: React.FC<BudgetTabProps> = memo(({
 
   const [rcptSort, setRcptSort] = useState<ReceiptSortKey>('scannedAt');
   const [rcptSortDir, setRcptSortDir] = useState<SortDirection>('desc');
-  const [rcptItemSort, setRcptItemSort] = useState<ReceiptItemSortKey>('name');
-  const [rcptItemSortDir, setRcptItemSortDir] = useState<SortDirection>('asc');
+  const [inspectedReceipt, setInspectedReceipt] = useState<ArchivedReceipt | null>(null);
 
   const [actionNote, setActionNote] = useState('');
   const noteTimerRef = useRef<number | null>(null);
@@ -378,16 +371,22 @@ export const BudgetTab: React.FC<BudgetTabProps> = memo(({
     [pantryStats.byCategory]
   );
 
-  function sortReceiptItems(items: ArchivedReceipt['items']) {
-    const factor = rcptItemSortDir === 'asc' ? 1 : -1;
-    return [...items].sort((a, b) => {
-      let cmp = 0;
-      if (rcptItemSort === 'priceEur') cmp = a.priceEur - b.priceEur;
-      else if (rcptItemSort === 'quantity') cmp = a.quantity - b.quantity;
-      else cmp = a.name.localeCompare(b.name, 'de');
-      return cmp * factor || a.name.localeCompare(b.name, 'de');
-    });
-  }
+  const findMatchingExpense = useCallback(
+    (rcpt: ArchivedReceipt | null): ExpenseEntry | null => {
+      if (!rcpt) return null;
+      const total = receiptTotal(rcpt);
+      const rcptDate = rcpt.scannedAt.slice(0, 10);
+      return (
+        expenses.find(
+          (e) =>
+            e.spentAt.slice(0, 10) === rcptDate &&
+            (Math.abs(e.amountEur - total) < 0.05 ||
+              Math.abs(e.amountEur - rcpt.cookingTotalEur) < 0.05)
+        ) ?? null
+      );
+    },
+    [expenses]
+  );
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -2118,68 +2117,58 @@ export const BudgetTab: React.FC<BudgetTabProps> = memo(({
                     ].filter(Boolean);
 
                     return (
-                      <div key={rcpt.id} className="px-4 py-3 flex items-start gap-2">
-                        <details className="flex-1 min-w-0">
-                          <summary className="text-sm font-medium text-[#F5EFF3] tabular-nums cursor-pointer">
-                            <span>
-                              {rcpt.scannedAt} · {cleanLabel} — {fmtMoney(total)} ({rcpt.items.length})
+                      <div
+                        key={rcpt.id}
+                        className="px-4 py-3 flex items-center justify-between gap-2 hover:bg-[#241B28]/55 transition-colors"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setInspectedReceipt(rcpt)}
+                          className="flex-1 min-w-0 text-left cursor-pointer"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-sm font-medium text-[#F5EFF3] truncate">
+                              {cleanLabel}
                             </span>
-                            {breakdownParts.length > 0 && (
-                              <span className="block text-[11px] font-normal text-[#A896A3] mt-0.5 pl-3">
-                                {breakdownParts.join(' · ')}
-                              </span>
-                            )}
-                          </summary>
+                            <span className="text-sm font-semibold text-[#F5EFF3] tabular-nums shrink-0">
+                              {fmtMoney(total)}
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#A896A3] tabular-nums mt-0.5 truncate">
+                            {rcpt.scannedAt} · {rcpt.items.length} Pos.
+                            {breakdownParts.length > 0 ? ` · ${breakdownParts.join(' · ')}` : ''}
+                          </p>
                           {isBrokenEmpty && (
-                            <p className="mt-2 text-[11px] text-[#F5B5B5]">
-                              Leerer Beleg (vermutlich EC-Kundenbeleg oder verblasstes Blaupapier) — kann gelöscht werden.
+                            <p className="mt-1 text-[11px] text-[#F5B5B5]">
+                              Leerer Beleg — zum Prüfen oder Löschen öffnen
                             </p>
                           )}
-                          {rcpt.items.length > 1 && (
-                            <div className="mt-2.5 flex justify-end">
-                              <SortControl
-                                id={`rcpt-items-sort-${rcpt.id}`}
-                                label={`Positionen von ${cleanLabel} sortieren`}
-                                options={RECEIPT_ITEM_SORT_OPTIONS}
-                                value={rcptItemSort}
-                                direction={rcptItemSortDir}
-                                onChangeValue={(next) => {
-                                  setRcptItemSort(next);
-                                  setRcptItemSortDir(next === 'name' ? 'asc' : 'desc');
-                                }}
-                                onToggleDirection={() => setRcptItemSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
-                              />
-                            </div>
-                          )}
-                          {rcpt.items.length > 0 && (
-                            <ul className="mt-2 space-y-1 text-xs text-[#CFC1CB]">
-                              {sortReceiptItems(rcpt.items).map((it, idx) => (
-                                <li key={idx} className="flex justify-between gap-2 tabular-nums">
-                                  <span>
-                                    {it.quantity} × {it.name} {it.amount ? `(${it.amount})` : ''}
-                                  </span>
-                                  <span className="text-[#A896A3]">{fmtMoney(it.priceEur)}</span>
-                                </li>
-                              ))}
-                            </ul>
-                          )}
                           {cleanNote && (
-                            <p className="mt-2 text-[11px] text-[#E4B45C]">{cleanNote}</p>
+                            <p className="mt-1 text-[11px] text-[#E4B45C] truncate">{cleanNote}</p>
                           )}
-                        </details>
-                        {onDeleteReceipt && (
+                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
                           <button
                             type="button"
-                            onClick={() => {
-                              onDeleteReceipt(rcpt.id);
-                              flashNote(`Kassenbon „${cleanLabel}“ aus dem Archiv entfernt.`);
-                            }}
-                            aria-label={`Kassenbon ${cleanLabel} vom ${rcpt.scannedAt} löschen`}
-                            className="w-8 h-8 rounded-lg text-[#A896A3] hover:text-[#E66A6A] hover:bg-[#241B28] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                            onClick={() => setInspectedReceipt(rcpt)}
+                            className="h-8 px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 hover:border-[#90C2F0]/55 text-xs font-medium text-[#90C2F0] cursor-pointer"
                           >
-                            <Trash2 className="w-4 h-4" />
+                            Ansehen
                           </button>
-                        )}
+                          {onDeleteReceipt && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onDeleteReceipt(rcpt.id);
+                                flashNote(`Kassenbon „${cleanLabel}“ aus dem Archiv entfernt.`);
+                              }}
+                              aria-label={`Kassenbon ${cleanLabel} vom ${rcpt.scannedAt} löschen`}
+                              className="w-8 h-8 rounded-lg text-[#A896A3] hover:text-[#E66A6A] hover:bg-[#241B28] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
                       </div>
                     );
                   })}
@@ -2188,6 +2177,23 @@ export const BudgetTab: React.FC<BudgetTabProps> = memo(({
             </section>
           </div>
         </div>
+      )}
+
+      {inspectedReceipt && (
+        <ArchivedReceiptModal
+          receipt={inspectedReceipt}
+          matchingExpense={findMatchingExpense(inspectedReceipt)}
+          maskAmounts={maskAmounts}
+          onClose={() => setInspectedReceipt(null)}
+          onDelete={
+            onDeleteReceipt
+              ? (id) => {
+                  onDeleteReceipt(id);
+                  flashNote('Kassenbon aus dem Archiv entfernt.');
+                }
+              : undefined
+          }
+        />
       )}
     </div>
   );

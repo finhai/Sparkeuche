@@ -33,11 +33,9 @@ import {
 import { AppErrorBoundary } from './components/AppErrorBoundary';
 import { ForcePasswordChangeModal } from './components/ForcePasswordChangeModal';
 import type { IntroSetupSavePayload } from './components/IntroSetupModal';
-import { InviteEmailLoginModal } from './components/InviteEmailLoginModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { QuickActionSheet } from './components/QuickActionSheet';
 import { ApiError, api, getLocalTodayIso, isServerMode, type AuthUser, type QueueResponse } from './lib/api';
-import { inviteClient, type InviteAuthUser } from './lib/inviteClient';
 import { lazyWithRetry, writeLocalStorageWithQuotaRecovery } from './lib/crashRecovery';
 import { applyPwaUpdate, dismissPwaUpdate, subscribePwaUpdate } from './lib/pwaUpdates';
 import {
@@ -1054,13 +1052,6 @@ export default function App() {
   const [needsSetup, setNeedsSetup] = useState(false);
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [offlineFallbackMode, setOfflineFallbackMode] = useState(false);
-
-  // Email-invite session held strictly in memory (never localStorage/sessionStorage)
-  const [inviteAuthToken, setInviteAuthToken] = useState<string | null>(null);
-  const [inviteUser, setInviteUser] = useState<InviteAuthUser | null>(null);
-  const [inviteLoginModalOpen, setInviteLoginModalOpen] = useState<boolean>(
-    () => !serverMode && Boolean(initialQuery.inviteEmail)
-  );
   const [forcePwBusy, setForcePwBusy] = useState(false);
   const [forcePwError, setForcePwError] = useState('');
   const [settingsSubTab, setSettingsSubTab] = useState<'display' | 'system' | undefined>(undefined);
@@ -1111,60 +1102,8 @@ export default function App() {
     setActiveTab('home');
   }, [serverMode, todayIso]);
   const isAnyAdmin = Boolean(
-    (serverMode && currentUser?.role === 'admin' && !currentUser.mustChangePassword) ||
-      (!serverMode && inviteUser?.role === 'admin' && !inviteUser.mustChangePassword)
+    serverMode && currentUser?.role === 'admin' && !currentUser.mustChangePassword
   );
-
-  const handleInviteAuthChange = useCallback((token: string | null, user: InviteAuthUser | null) => {
-    setInviteAuthToken(token);
-    setInviteUser(user);
-    setForcePwError('');
-  }, []);
-
-  const handleForceChangePasswordSubmit = useCallback(
-    async (
-      currentPassword: string,
-      newPassword: string,
-      profile?: { newUsername?: string; displayName?: string }
-    ) => {
-      if (!inviteAuthToken) return;
-      setForcePwBusy(true);
-      setForcePwError('');
-      try {
-        const res = await inviteClient.changePassword(inviteAuthToken, {
-          currentPassword,
-          newPassword,
-        });
-        setInviteAuthToken(res.token);
-        setInviteUser(res.user);
-        try {
-          const params = new URLSearchParams(window.location.search);
-          if (params.has('invite_email')) {
-            params.delete('invite_email');
-            const qs = params.toString();
-            window.history.replaceState(null, '', qs ? `${window.location.pathname}?${qs}` : window.location.pathname);
-          }
-        } catch {
-          // Ignore URL cleanup errors
-        }
-        // Directly launch the short German introduction & first-time setup after password change
-        setSetupModalNonce((n) => n + 1);
-        setSetupModalOpen(true);
-      } catch (err) {
-        setForcePwError(err instanceof Error ? err.message : 'Passwortänderung fehlgeschlagen.');
-      } finally {
-        setForcePwBusy(false);
-      }
-    },
-    [inviteAuthToken]
-  );
-
-  const handleForceLogout = useCallback(() => {
-    void inviteClient.logout(inviteAuthToken).catch(() => {});
-    setInviteAuthToken(null);
-    setInviteUser(null);
-    setForcePwError('');
-  }, [inviteAuthToken]);
   const [lastSnapshotAt, setLastSnapshotAt] = useState<string>(
     () => initialServerSnapshot?.savedAt ?? ''
   );
@@ -8206,10 +8145,7 @@ export default function App() {
       linkedDeviceCount={linkedDevices.length}
       onOpenLinkedDevices={() => setDevicesModalOpen(true)}
       onOpenIntroSetup={handleOpenIntroSetup}
-      inviteAuthToken={inviteAuthToken}
-      inviteUser={inviteUser}
-      inviteInitialEmail={initialQuery.inviteEmail}
-      onInviteAuthChange={handleInviteAuthChange}
+      onUserUpdated={(updated) => setCurrentUser(updated)}
       onOpenAdminTab={() => handleSelectTab('admin')}
       initialSubTab={settingsSubTab}
       onAccountDeleted={() => {
@@ -8274,19 +8210,10 @@ export default function App() {
       <AdminTab
         serverMode={serverMode}
         serverUser={currentUser}
-        authToken={inviteAuthToken}
-        currentUser={inviteUser}
-        initialEmail={initialQuery.inviteEmail}
-        onAuthChange={handleInviteAuthChange}
-        onOpenIntroSetup={handleOpenIntroSetup}
         onOpenSettingsSystem={() => {
           setSettingsSubTab('system');
           handleSelectTab('einstellungen');
         }}
-        budgetTestMode={budgetTestMode}
-        onEnterBudgetTestMode={handleEnterBudgetTestMode}
-        onResetBudgetTestMode={handleResetBudgetTestMode}
-        onExitBudgetTestMode={handleExitBudgetTestMode}
       />
     );
   };
@@ -9012,11 +8939,15 @@ export default function App() {
             linkedDeviceCount={linkedDevices.length}
             syncConnected={Boolean((serverMode && currentUser) || (firebaseUser && syncGroupId))}
             onOpenLinkedDevices={() => setDevicesModalOpen(true)}
+            currentUser={currentUser}
+            onUserUpdated={(updated) => setCurrentUser(updated)}
+            onOpenAdminTab={() => {
+              setViewMode('desktop');
+              handleSelectTab('admin');
+            }}
             currentUsername={serverMode && currentUser ? currentUser.username : undefined}
             currentDisplayName={
-              serverMode && currentUser
-                ? currentUser.displayName || currentUser.username
-                : undefined
+              serverMode && currentUser ? currentUser.username : undefined
             }
             onLogout={
               serverMode && currentUser
@@ -9558,24 +9489,13 @@ export default function App() {
         </AppErrorBoundary>
       )}
 
-      {inviteLoginModalOpen && !inviteUser && (
-        <InviteEmailLoginModal
-          open={inviteLoginModalOpen}
-          initialEmail={initialQuery.inviteEmail}
-          onClose={() => setInviteLoginModalOpen(false)}
-          onAuthenticated={(token, user) => {
-            setInviteLoginModalOpen(false);
-            handleInviteAuthChange(token, user);
-          }}
-        />
-      )}
-
       {serverMode && currentUser?.mustChangePassword && (
         <ForcePasswordChangeModal
           open={true}
           userEmail={currentUser.emailHint || ''}
-          userDisplayName={currentUser.displayName || ''}
           requireUsernameSetup={currentUser.profileCompleted === false}
+          skipCurrentPassword={true}
+          initialAvatarColor={currentUser.avatarColor}
           busy={forcePwBusy}
           error={forcePwError}
           onSubmit={async (currentPassword, newPassword, profile) => {
@@ -9603,18 +9523,6 @@ export default function App() {
             setCurrentUser(null);
             setForcePwError('');
           }}
-        />
-      )}
-
-      {!serverMode && inviteUser?.mustChangePassword && (
-        <ForcePasswordChangeModal
-          open={true}
-          userEmail={inviteUser.email}
-          userDisplayName={inviteUser.displayName}
-          busy={forcePwBusy}
-          error={forcePwError}
-          onSubmit={handleForceChangePasswordSubmit}
-          onLogout={handleForceLogout}
         />
       )}
 

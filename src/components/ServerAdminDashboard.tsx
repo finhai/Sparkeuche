@@ -16,6 +16,7 @@ import {
   Save,
   Search,
   Send,
+  Server,
   ShieldCheck,
   SlidersHorizontal,
   Trash2,
@@ -33,10 +34,11 @@ import {
   type PasswordResetLinkResponse,
   type ServerEmailInviteResponse,
   type ServerInviteSettings,
+  type SystemStatusResponse,
 } from '../lib/api';
 import { extractSafeHttpUrl } from '../lib/tasteLearning';
 
-type ServerAdminSubTab = 'users' | 'invite' | 'settings' | 'audit';
+type ServerAdminSubTab = 'users' | 'invite' | 'settings' | 'audit' | 'diagnostics';
 type UserStatusKey = 'active' | 'pending' | 'expired' | 'revoked';
 type UserFilter = 'all' | UserStatusKey;
 
@@ -140,6 +142,7 @@ export const ServerAdminDashboard: React.FC<ServerAdminDashboardProps> = ({
   const [users, setUsers] = useState<AuthUser[]>([]);
   const [invitations, setInvitations] = useState<InvitationRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [sysStatus, setSysStatus] = useState<SystemStatusResponse | null>(null);
   const [settings, setSettings] = useState<ServerInviteSettings>(DEFAULT_SETTINGS);
   const [settingsDraft, setSettingsDraft] = useState<ServerInviteSettings>(DEFAULT_SETTINGS);
   const [smtpConfigured, setSmtpConfigured] = useState(false);
@@ -184,11 +187,12 @@ export const ServerAdminDashboard: React.FC<ServerAdminDashboardProps> = ({
   const loadAll = useCallback(async (applyDefaults = false) => {
     setLoading(true);
     try {
-      const [usersRes, invRes, settingsRes, auditRes] = await Promise.all([
+      const [usersRes, invRes, settingsRes, auditRes, statusRes] = await Promise.all([
         api.listUsers(),
         api.listInvitations(),
         api.getInviteSettings(),
         api.getAuditLogs(100),
+        api.getSystemStatus().catch(() => null),
       ]);
       setUsers(usersRes.users ?? []);
       setInvitations(invRes.invitations ?? []);
@@ -197,6 +201,7 @@ export const ServerAdminDashboard: React.FC<ServerAdminDashboardProps> = ({
       setSmtpConfigured(settingsRes.smtpConfigured);
       setPublicAppUrl(settingsRes.publicAppUrl);
       setAuditLogs(auditRes.logs ?? []);
+      setSysStatus(statusRes);
       if (applyDefaults) {
         setInviteRole(settingsRes.settings.defaultRole);
         setInviteHours(settingsRes.settings.defaultExpiryHours);
@@ -240,7 +245,7 @@ export const ServerAdminDashboard: React.FC<ServerAdminDashboardProps> = ({
       if (!q) return true;
       const label = (u.displayLabel || `konto #${u.id}`).toLowerCase();
       const hint = (u.emailHint || '').toLowerCase();
-      const selfName = u.isSelf ? `${u.username} ${u.displayName}`.toLowerCase() : '';
+      const selfName = u.isSelf ? u.username.toLowerCase() : '';
       return label.includes(q) || hint.includes(q) || selfName.includes(q) || `#${u.id}`.includes(q);
     });
   }, [users, searchQuery, statusFilter]);
@@ -464,7 +469,8 @@ export const ServerAdminDashboard: React.FC<ServerAdminDashboardProps> = ({
     { key: 'users', label: 'Konten & Rollen', badge: kpis.total || undefined, icon: <Users className="w-3.5 h-3.5" /> },
     { key: 'invite', label: 'Einladen & E-Mail', badge: kpis.pending || undefined, icon: <UserPlus className="w-3.5 h-3.5" /> },
     { key: 'settings', label: 'Einladungs-Regeln', icon: <SlidersHorizontal className="w-3.5 h-3.5" /> },
-    { key: 'audit', label: 'Aktivitätsprotokoll', badge: auditLogs.length || undefined, icon: <History className="w-3.5 h-3.5" /> },
+    { key: 'audit', label: 'Protokoll', badge: auditLogs.length || undefined, icon: <History className="w-3.5 h-3.5" /> },
+    { key: 'diagnostics', label: 'Diagnose & Backups', icon: <Server className="w-3.5 h-3.5" /> },
   ];
 
   return (
@@ -611,7 +617,7 @@ export const ServerAdminDashboard: React.FC<ServerAdminDashboardProps> = ({
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-sm font-semibold text-[#F5EFF3]">
                             {isSelf
-                              ? `${u.displayName || u.username} (Dein Konto)`
+                              ? `@${u.username} (Dein Konto)`
                               : u.displayLabel || `Konto #${u.id}`}
                           </span>
                           <span className={`text-[11px] font-medium ${meta.className}`}>{meta.label}</span>
@@ -1162,6 +1168,128 @@ export const ServerAdminDashboard: React.FC<ServerAdminDashboardProps> = ({
                 </div>
               ))}
             </div>
+          )}
+        </section>
+      )}
+
+      {/* Sub-Tab 5: Heimserver-Diagnose & Backups */}
+      {subTab === 'diagnostics' && (
+        <section className="space-y-4">
+          {!sysStatus ? (
+            <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-6 text-xs text-[#A896A3]">
+              Server-Diagnose konnte nicht geladen werden. Prüfe, ob der lokale SparKüche-Server erreichbar ist.
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4">
+                  <p className="text-[11px] uppercase tracking-wider text-[#A896A3]">Ollama KI</p>
+                  <p className={`mt-1 text-base font-semibold ${sysStatus.ollamaReachable ? 'text-[#6EC494]' : 'text-[#E66A6A]'}`}>
+                    {sysStatus.ollamaReachable ? 'Erreichbar' : 'Offline'}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4">
+                  <p className="text-[11px] uppercase tracking-wider text-[#A896A3]">Freier RAM</p>
+                  <p className="mt-1 text-base font-semibold text-[#F5EFF3] tabular-nums">
+                    {sysStatus.ramAvailableMb !== null
+                      ? `${(sysStatus.ramAvailableMb / 1024).toFixed(1)} GB`
+                      : '—'}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4">
+                  <p className="text-[11px] uppercase tracking-wider text-[#A896A3]">Speicher frei</p>
+                  <p className="mt-1 text-base font-semibold text-[#F5EFF3] tabular-nums">
+                    {sysStatus.diskFreeGb.toFixed(1)} GB
+                  </p>
+                </div>
+                <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4">
+                  <p className="text-[11px] uppercase tracking-wider text-[#A896A3]">Queue</p>
+                  <p className="mt-1 text-base font-semibold text-[#6EC494]">
+                    {sysStatus.fairQueuing !== false ? 'Fair-Queuing' : 'FIFO'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-3 text-xs text-[#CFC1CB]">
+                <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
+                  <Server className="w-4 h-4 text-[#DE6B9C]" />
+                  Modelle, Backups &amp; Speicher
+                </h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 tabular-nums">
+                  <div className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.07] p-3">
+                    <p className="text-[11px] text-[#A896A3]">Geladene Modelle</p>
+                    <p className="mt-0.5 font-medium text-[#F5EFF3]">
+                      {sysStatus.runningModels.length > 0 ? sysStatus.runningModels.join(', ') : 'Im Ruhezustand'}
+                    </p>
+                  </div>
+                  {sysStatus.dualLlm && (
+                    <div className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.07] p-3">
+                      <p className="text-[11px] text-[#A896A3]">Dual-LLM RAM-Offload</p>
+                      <p className={`mt-0.5 font-medium ${sysStatus.dualLlm.canOffloadNow ? 'text-[#6EC494]' : 'text-[#A896A3]'}`}>
+                        {sysStatus.dualLlm.enabled
+                          ? sysStatus.dualLlm.canOffloadNow
+                            ? `Bereit (≥ ${(sysStatus.dualLlm.ramMinFreeMb / 1024).toFixed(0)} GB frei)`
+                            : 'Pausiert (RAM-Reserve aktiv)'
+                          : 'Ausgeschaltet'}
+                      </p>
+                    </div>
+                  )}
+                  {sysStatus.storage && (
+                    <div className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.07] p-3">
+                      <p className="text-[11px] text-[#A896A3]">Medien-Budget</p>
+                      <p className="mt-0.5 font-medium text-[#F5EFF3]">
+                        {sysStatus.storage.usedMb.toFixed(1)} / {sysStatus.storage.limitMb} MB
+                      </p>
+                    </div>
+                  )}
+                  {sysStatus.backup && (
+                    <div className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.07] p-3">
+                      <p className="text-[11px] text-[#A896A3]">Letztes WAL-Backup</p>
+                      <p className="mt-0.5 font-medium text-[#F5EFF3] break-all">
+                        {sysStatus.backup.latestFile
+                          ? `${sysStatus.backup.latestFile} (${sysStatus.backup.archiveCount} gesamt${
+                              sysStatus.backup.latestMtime
+                                ? ` · ${sysStatus.backup.latestMtime.slice(0, 16).replace('T', ' ')} UTC`
+                                : ''
+                            })`
+                          : 'Noch kein Server-Archiv'}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {(sysStatus.scanDiagnostics?.length ?? 0) > 0 && (
+                <details className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-4">
+                  <summary className="text-xs font-semibold text-[#F5EFF3] cursor-pointer">
+                    Scan-Diagnose (letzte {sysStatus.scanDiagnostics?.length} Server-Scans)
+                  </summary>
+                  <ul className="mt-3 space-y-2 text-[11px]">
+                    {sysStatus.scanDiagnostics?.map((diag, idx) => (
+                      <li
+                        key={`${diag.ts}-${idx}`}
+                        className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.07] px-3 py-2 space-y-0.5 tabular-nums"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-medium text-[#F5EFF3]">
+                            {diag.status}
+                            {diag.store ? ` · ${diag.store}` : ''}
+                          </span>
+                          <span className="text-[#A896A3]">
+                            OCR {diag.ocrItems}→{diag.finalItems} Art. ({diag.ocrChars} Z.) ·{' '}
+                            {(diag.durationMs / 1000).toFixed(1)}s · {diag.ts.slice(11, 19)} UTC
+                          </span>
+                        </div>
+                        {diag.error && (
+                          <p className="text-[#E66A6A] font-mono break-all">Fehler: {diag.error}</p>
+                        )}
+                        {diag.sample && <p className="text-[#A896A3] truncate">Auszug: {diag.sample}</p>}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </>
           )}
         </section>
       )}

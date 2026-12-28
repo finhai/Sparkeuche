@@ -35,6 +35,7 @@ export interface AuthUser {
   username: string;
   displayName: string;
   displayLabel?: string;
+  avatarColor?: string;
   email?: string;
   emailHint?: string;
   isSelf?: boolean;
@@ -432,10 +433,14 @@ export const api = {
       body: JSON.stringify({ resetToken: resetToken.trim(), newPassword }),
     }),
   logout: () => requestJson<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  checkUsernameAvailable: (username: string) =>
+    requestJson<{ available: boolean; reason: string }>(
+      `/api/auth/username-available?username=${encodeURIComponent(username.trim().toLowerCase())}`
+    ),
   changePassword: (
     currentPassword: string,
     newPassword: string,
-    profile?: { newUsername?: string; displayName?: string }
+    profile?: { newUsername?: string; displayName?: string; avatarColor?: string }
   ) =>
     requestJson<{ ok: boolean; user?: AuthUser }>('/api/auth/change-password', {
       method: 'POST',
@@ -444,9 +449,10 @@ export const api = {
         newPassword,
         ...(profile?.newUsername !== undefined ? { newUsername: profile.newUsername } : {}),
         ...(profile?.displayName !== undefined ? { displayName: profile.displayName } : {}),
+        ...(profile?.avatarColor !== undefined ? { avatarColor: profile.avatarColor } : {}),
       }),
     }),
-  updateOwnProfile: (payload: { username?: string; displayName?: string }) =>
+  updateOwnProfile: (payload: { username?: string; displayName?: string; avatarColor?: string }) =>
     requestJson<{ ok: boolean; user: AuthUser }>('/api/account/profile', {
       method: 'PATCH',
       body: JSON.stringify(payload),

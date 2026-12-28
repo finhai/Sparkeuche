@@ -8,6 +8,7 @@ import {
   Database,
   Download,
   Eye,
+  EyeOff,
   Heart,
   KeyRound,
   Link2,
@@ -33,21 +34,16 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { EmailInvitePanel } from '../components/EmailInvitePanel';
 import { PWAInstallButton } from '../components/PWAInstallButton';
+import { ProfileEditorCard } from '../components/ProfileEditorCard';
 import { QrCodeBox } from '../components/QrCodeBox';
 import { SortControl, type SortOption } from '../components/SortControl';
 import { SubTabBar, type SubTabItem } from '../components/SubTabBar';
-import type { InviteAuthUser } from '../lib/inviteClient';
 import {
   api,
   type AccountSummaryResponse,
-  type AuditLogEntry,
   type AuthUser,
-  type InvitationRecord,
-  type PasswordResetLinkResponse,
   type ReweMarketOption,
-  type SystemStatusResponse,
   type TotpSetupResponse,
   type TotpStatus,
 } from '../lib/api';
@@ -147,7 +143,6 @@ import type {
 type SettingsSubTab = 'display' | 'cooking' | 'storage' | 'stores' | 'privacy' | 'system';
 type DisplaySectionKey = Exclude<keyof DisplayPreferences, 'density'>;
 type RuleSortKey = 'name' | 'mode' | 'param';
-type UserSortKey = 'displayName' | 'username' | 'role' | 'isActive';
 
 const DISPLAY_SECTION_TITLES: Record<DisplaySectionKey, string> = {
   inventory: 'Vorrat',
@@ -168,13 +163,6 @@ const RULE_SORT_OPTIONS: Array<SortOption<RuleSortKey>> = [
   { value: 'name', label: 'Begriff' },
   { value: 'mode', label: 'Modus' },
   { value: 'param', label: 'Wert / Datum' },
-];
-
-const USER_SORT_OPTIONS: Array<SortOption<UserSortKey>> = [
-  { value: 'displayName', label: 'Name' },
-  { value: 'username', label: 'Benutzername' },
-  { value: 'role', label: 'Rolle' },
-  { value: 'isActive', label: 'Status' },
 ];
 
 interface SettingsTabProps {
@@ -210,10 +198,7 @@ interface SettingsTabProps {
   onOpenLinkedDevices?: () => void;
   onOpenIntroSetup?: () => void;
   onAccountDeleted?: () => void;
-  inviteAuthToken?: string | null;
-  inviteUser?: InviteAuthUser | null;
-  inviteInitialEmail?: string;
-  onInviteAuthChange?: (token: string | null, user: InviteAuthUser | null) => void;
+  onUserUpdated?: (user: AuthUser) => void;
   onOpenAdminTab?: () => void;
   initialSubTab?: SettingsSubTab;
 }
@@ -251,14 +236,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
   onOpenLinkedDevices,
   onOpenIntroSetup,
   onAccountDeleted,
-  inviteAuthToken = null,
-  inviteUser = null,
-  inviteInitialEmail = '',
-  onInviteAuthChange,
+  onUserUpdated,
   onOpenAdminTab,
   initialSubTab,
 }) => {
-  const [activeSubTab, setActiveSubTab] = useState<SettingsSubTab>(initialSubTab ?? 'display');
+  const [activeSubTab, setActiveSubTab] = useState<SettingsSubTab>(
+    initialSubTab ?? (serverMode ? 'system' : 'display')
+  );
   useEffect(() => {
     if (initialSubTab) {
       setActiveSubTab(initialSubTab);
@@ -337,33 +321,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
   // Sorting for rules and admin user list
   const [ruleSort, setRuleSort] = useState<RuleSortKey>('name');
   const [ruleSortDir, setRuleSortDir] = useState<SortDirection>('asc');
-  const [userSort, setUserSort] = useState<UserSortKey>('displayName');
-  const [userSortDir, setUserSortDir] = useState<SortDirection>('asc');
 
   // Password change (server mode)
   const [curPw, setCurPw] = useState('');
   const [newPw, setNewPw] = useState('');
+  const [showPw, setShowPw] = useState(false);
   const [pwMsg, setPwMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [pwBusy, setPwBusy] = useState(false);
-
-  // Admin account management (server mode + admin role only)
-  const [users, setUsers] = useState<AuthUser[]>([]);
-  const [newUsername, setNewUsername] = useState('');
-  const [newDisplay, setNewDisplay] = useState('');
-  const [newUserPw, setNewUserPw] = useState('');
-  const [newUserRole, setNewUserRole] = useState<'member' | 'admin'>('member');
-  const [resetDrafts, setResetDrafts] = useState<Record<number, string>>({});
-  const [adminMsg, setAdminMsg] = useState<{ ok: boolean; text: string } | null>(null);
-
-  // Admin invitation management (server mode + admin role only)
-  const [invitations, setInvitations] = useState<InvitationRecord[]>([]);
-  const [inviteLabel, setInviteLabel] = useState('');
-  const [inviteRole, setInviteRole] = useState<'member' | 'admin'>('member');
-  const [inviteExpiresHours, setInviteExpiresHours] = useState(72);
-  const [inviteMaxUses, setInviteMaxUses] = useState(1);
-  const [createdInvite, setCreatedInvite] = useState<{ url: string; token: string; label: string } | null>(null);
-  const [inviteCopied, setInviteCopied] = useState(false);
-  const [inviteMsg, setInviteMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Two-Factor Auth (2FA / TOTP)
   const [totpStatus, setTotpStatus] = useState<TotpStatus | null>(null);
@@ -376,21 +340,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
   const [totpBusy, setTotpBusy] = useState(false);
   const [totpMsg, setTotpMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // Admin password reset link & GDPR account deletion
-  const [createdResetLink, setCreatedResetLink] = useState<{ url: string; username: string; expiresAt: string } | null>(null);
-  const [resetLinkCopied, setResetLinkCopied] = useState(false);
+  // GDPR account export/deletion & member account summary
   const [accountExportBusy, setAccountExportBusy] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleteAccountPw, setDeleteAccountPw] = useState('');
   const [deleteAccountBusy, setDeleteAccountBusy] = useState(false);
   const [deleteAccountMsg, setDeleteAccountMsg] = useState<{ ok: boolean; text: string } | null>(null);
-
-  // Local server status (admin only), member account summary & local device storage summary
-  const [sysStatus, setSysStatus] = useState<SystemStatusResponse | null>(null);
   const [accountSummary, setAccountSummary] = useState<AccountSummaryResponse | null>(null);
-  const [sysRefreshing, setSysRefreshing] = useState(false);
-  const [extendedAuditLogs, setExtendedAuditLogs] = useState<AuditLogEntry[] | null>(null);
-  const [auditBusy, setAuditBusy] = useState(false);
   const [storageSummary, setStorageSummary] = useState(() => measureDeviceStorageKb());
 
   // Location & store selection
@@ -466,55 +422,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
     });
   }, [excludedRules, ruleSort, ruleSortDir]);
 
-  const sortedUsers = useMemo(() => {
-    const factor = userSortDir === 'asc' ? 1 : -1;
-    return [...users].sort((a, b) => {
-      let cmp = 0;
-      if (userSort === 'username') cmp = a.username.localeCompare(b.username, 'de');
-      else if (userSort === 'role') cmp = a.role.localeCompare(b.role, 'de');
-      else if (userSort === 'isActive') cmp = Number(b.isActive) - Number(a.isActive);
-      else cmp = (a.displayName || a.username).localeCompare(b.displayName || b.username, 'de');
-      return cmp * factor || a.username.localeCompare(b.username, 'de');
-    });
-  }, [users, userSort, userSortDir]);
-
-  const isAdmin = serverMode && currentUser?.role === 'admin';
-
-  useEffect(() => {
-    if (!serverMode || !currentUser || currentUser.role !== 'admin') {
-      setSysStatus(null);
-      return;
-    }
-    let cancelled = false;
-    api
-      .getSystemStatus()
-      .then((s) => {
-        if (!cancelled) setSysStatus(s);
-      })
-      .catch(() => {
-        // Silent fallback if temporarily unavailable
-      });
-    api
-      .listUsers()
-      .then((res) => {
-        if (!cancelled) setUsers(res.users);
-      })
-      .catch(() => {
-        // Ignore
-      });
-    api
-      .listInvitations()
-      .then((res) => {
-        if (!cancelled) setInvitations(res.invitations);
-      })
-      .catch(() => {
-        // Ignore
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [serverMode, currentUser]);
-
   useEffect(() => {
     if (!serverMode || !currentUser) {
       setTotpStatus(null);
@@ -531,7 +438,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
         }
       })
       .catch(() => {
-        // Fallback to direct TOTP status endpoint if summary is unavailable
         api
           .getTotpStatus()
           .then((st) => {
@@ -546,87 +452,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
     };
   }, [serverMode, currentUser]);
 
-  async function refreshUsers() {
-    const res = await api.listUsers();
-    setUsers(res.users);
-  }
-
-  async function refreshSystemStatus() {
-    setSysRefreshing(true);
-    try {
-      const s = await api.getSystemStatus();
-      setSysStatus(s);
-      if (extendedAuditLogs !== null) {
-        const logsRes = await api.getAuditLogs(100);
-        setExtendedAuditLogs(logsRes.logs);
-      }
-    } catch {
-      // Keep previous diagnosis snapshot if refresh fails temporarily
-    } finally {
-      setSysRefreshing(false);
-    }
-  }
-
-  async function handleLoadExtendedAuditLogs() {
-    setAuditBusy(true);
-    try {
-      const res = await api.getAuditLogs(100);
-      setExtendedAuditLogs(res.logs);
-    } catch {
-      // Keep compact auditRecent fallback
-    } finally {
-      setAuditBusy(false);
-    }
-  }
-
-  async function refreshInvitations() {
-    const res = await api.listInvitations();
-    setInvitations(res.invitations);
-  }
-
-  async function handleCreateInvitation(e: React.FormEvent) {
-    e.preventDefault();
-    setInviteMsg(null);
-    setInviteCopied(false);
-    try {
-      const res = await api.createInvitation({
-        invitedLabel: inviteLabel.trim(),
-        role: inviteRole,
-        expiresHours: inviteExpiresHours,
-        maxUses: inviteMaxUses,
-      });
-      const origin = typeof window !== 'undefined' ? window.location.origin : '';
-      setCreatedInvite({
-        url: `${origin}${res.invitePath}`,
-        token: res.token,
-        label: res.invitation.invitedLabel,
-      });
-      setInviteLabel('');
-      setInviteRole('member');
-      await refreshInvitations();
-      setInviteMsg({ ok: true, text: 'Einladungslink erstellt (nur einmal sichtbar — bitte jetzt kopieren).' });
-    } catch (err) {
-      setInviteMsg({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Einladung konnte nicht erstellt werden.',
-      });
-    }
-  }
-
-  async function handleRevokeInvitation(inv: InvitationRecord) {
-    setInviteMsg(null);
-    try {
-      await api.revokeInvitation(inv.id);
-      await refreshInvitations();
-      setInviteMsg({ ok: true, text: `Einladung (${inv.codeHint}) widerrufen.` });
-    } catch (err) {
-      setInviteMsg({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Widerruf fehlgeschlagen.',
-      });
-    }
-  }
-
   async function handleChangePassword(e: React.FormEvent) {
     e.preventDefault();
     setPwMsg(null);
@@ -636,7 +461,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
     }
     setPwBusy(true);
     try {
-      await api.changePassword(curPw, newPw);
+      const res = await api.changePassword(curPw, newPw);
+      if (res.user) onUserUpdated?.(res.user);
       setCurPw('');
       setNewPw('');
       setPwMsg({ ok: true, text: 'Passwort aktualisiert. Andere Sitzungen wurden abgemeldet.' });
@@ -644,69 +470,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
       setPwMsg({ ok: false, text: err instanceof Error ? err.message : 'Passwortänderung fehlgeschlagen.' });
     } finally {
       setPwBusy(false);
-    }
-  }
-
-  async function handleCreateUser(e: React.FormEvent) {
-    e.preventDefault();
-    setAdminMsg(null);
-    try {
-      const res = await api.createUser(newUsername.trim().toLowerCase(), newUserPw, newDisplay.trim(), newUserRole);
-      setNewUsername('');
-      setNewDisplay('');
-      setNewUserPw('');
-      setNewUserRole('member');
-      await refreshUsers();
-      setAdminMsg({ ok: true, text: `Konto @${res.user.username} wurde angelegt.` });
-    } catch (err) {
-      setAdminMsg({ ok: false, text: err instanceof Error ? err.message : 'Konto konnte nicht angelegt werden.' });
-    }
-  }
-
-  async function handleToggleUser(u: AuthUser) {
-    setAdminMsg(null);
-    try {
-      await api.setUserActive(u.id, !u.isActive);
-      await refreshUsers();
-      setAdminMsg({ ok: true, text: `@${u.username} wurde ${u.isActive ? 'deaktiviert' : 'aktiviert'}.` });
-    } catch (err) {
-      setAdminMsg({ ok: false, text: err instanceof Error ? err.message : 'Statusänderung fehlgeschlagen.' });
-    }
-  }
-
-  async function handleResetUserPw(u: AuthUser) {
-    const pw = resetDrafts[u.id] || '';
-    if (pw.length < 10) {
-      setAdminMsg({ ok: false, text: 'Neues Passwort muss mindestens 10 Zeichen lang sein.' });
-      return;
-    }
-    setAdminMsg(null);
-    try {
-      await api.resetUserPassword(u.id, pw);
-      setResetDrafts((prev) => ({ ...prev, [u.id]: '' }));
-      setAdminMsg({ ok: true, text: `Passwort für @${u.username} zurückgesetzt (Sitzungen abgemeldet).` });
-    } catch (err) {
-      setAdminMsg({ ok: false, text: err instanceof Error ? err.message : 'Zurücksetzen fehlgeschlagen.' });
-    }
-  }
-
-  async function handleCreateResetLink(u: AuthUser) {
-    setAdminMsg(null);
-    setResetLinkCopied(false);
-    try {
-      const res: PasswordResetLinkResponse = await api.createUserResetLink(u.id);
-      const origin = typeof window !== 'undefined' ? window.location.origin : '';
-      setCreatedResetLink({
-        url: `${origin}${res.resetPath}`,
-        username: res.username,
-        expiresAt: res.expiresAt,
-      });
-      setAdminMsg({
-        ok: true,
-        text: `Einmaliger Reset-Link für @${res.username} erstellt (24 h gültig, bitte jetzt kopieren).`,
-      });
-    } catch (err) {
-      setAdminMsg({ ok: false, text: err instanceof Error ? err.message : 'Reset-Link konnte nicht erstellt werden.' });
     }
   }
 
@@ -1120,22 +883,22 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
   }
 
   const subTabs: Array<SubTabItem<SettingsSubTab>> = [
-    { key: 'display', label: 'Oberfläche & Ansicht', icon: <Eye className="w-3.5 h-3.5" /> },
-    { key: 'cooking', label: 'Küche & Vorlieben', icon: <Utensils className="w-3.5 h-3.5" /> },
-    { key: 'storage', label: 'Vorrat, Dosen & Regeln', badge: stapleRules.length || undefined, icon: <Box className="w-3.5 h-3.5" /> },
-    { key: 'stores', label: 'Standort & Märkte', badge: preferences.selectedStores.length, icon: <MapPin className="w-3.5 h-3.5" /> },
-    { key: 'privacy', label: 'Datenschutz & Daten', icon: <Lock className="w-3.5 h-3.5" /> },
-    { key: 'system', label: 'System & Konto', icon: <Server className="w-3.5 h-3.5" /> },
+    { key: 'system', label: 'Profil & Konto', icon: <ShieldCheck className="w-3.5 h-3.5" /> },
+    { key: 'display', label: 'Darstellung & Diskret', icon: <Eye className="w-3.5 h-3.5" /> },
+    { key: 'storage', label: 'Vorrat & Einheiten', badge: stapleRules.length || undefined, icon: <Box className="w-3.5 h-3.5" /> },
+    { key: 'stores', label: 'Planer & Märkte', badge: preferences.selectedStores.length, icon: <MapPin className="w-3.5 h-3.5" /> },
+    { key: 'cooking', label: 'Kochen & Timer', icon: <Utensils className="w-3.5 h-3.5" /> },
+    { key: 'privacy', label: 'Budget & Datenschutz', icon: <Lock className="w-3.5 h-3.5" /> },
   ];
 
   return (
     <div className="space-y-6">
       <div>
         <h1 className="font-serif text-2xl sm:text-3xl font-medium tracking-tight text-[#F5EFF3]">
-          Einstellungen &amp; Kontrolle
+          Einstellungen
         </h1>
         <p className="mt-1 text-sm text-[#CFC1CB]">
-          Klar unterteilt nach Oberfläche, Küche, Vorrats-Regeln, Märkten, Datenschutz &amp; System.
+          Profil, Darstellung, Vorrat, Märkte, Kochen &amp; Datenschutz — klar geordnet und sofort gespeichert.
         </p>
       </div>
 
@@ -1399,56 +1162,51 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
         </section>
       )}
 
-      {/* SUB-TAB 6: System & Konto (Teil 1) */}
+      {/* SUB-TAB 1: Profil & Konto (lokale Vorschau) */}
       {activeSubTab === 'system' && !serverMode && (
-        <>
-          {onInviteAuthChange && (
-            <EmailInvitePanel
-              authToken={inviteAuthToken}
-              currentUser={inviteUser}
-              initialEmail={inviteInitialEmail}
-              onAuthChange={onInviteAuthChange}
-              onOpenIntroSetup={onOpenIntroSetup}
-              onOpenAdminTab={onOpenAdminTab}
-            />
-          )}
-          <section className="rounded-xl bg-[#1D1620] border border-[#C94B82]/35 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <h2 className="text-sm font-semibold text-[#F5EFF3]">
-                Self-Hosted Server v3.0 — FastAPI + SQLite + Ollama (sparkueche.local)
-              </h2>
-              <p className="text-xs text-[#CFC1CB] max-w-2xl">
-                Enthält den FastAPI-Server (<code className="text-[#F5EFF3]">server_app.py</code>) mit Invite-Only-Zugang,
-                TOTP-2FA, Reset-Links, DSGVO-Export/-Löschung, Fair-Queuing-LLM-Warteschlange, Tages-Kontingenten und
-                automatischer Update-Migration per <code className="text-[#F5EFF3]">./scripts/migrate_to_local_server.sh --pull</code>.
-              </p>
-            </div>
-            <div className="flex flex-col items-stretch sm:items-end gap-1.5 shrink-0">
-              <button
-                type="button"
-                disabled={downloading}
-                onClick={handleDownloadBundle}
-                className="h-10 px-4 inline-flex items-center justify-center gap-2 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-60 text-xs font-semibold text-[#F5EFF3] cursor-pointer"
-              >
-                <Download className="w-4 h-4" />
-                {downloading ? 'Lade Paket …' : 'Server-Paket v3.0 laden (.tar.gz)'}
-              </button>
-              {downloadError && <span className="text-[11px] text-[#E66A6A]">{downloadError}</span>}
-            </div>
-          </section>
-        </>
+        <section className="rounded-xl bg-[#1D1620] border border-[#C94B82]/35 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h2 className="text-sm font-semibold text-[#F5EFF3]">
+              Lokaler Browser-Modus (kein Server-Konto aktiv)
+            </h2>
+            <p className="text-xs text-[#CFC1CB] max-w-2xl">
+              Benutzerprofile, E-Mail-Einladungen, Passwortwechsel, Zwei-Faktor-Schutz (TOTP) und der Admin-Bereich laufen auf deinem selbst gehosteten SparKüche-Server (<code className="text-[#F5EFF3]">sparkueche.local</code>).
+            </p>
+          </div>
+          <div className="flex flex-col items-stretch sm:items-end gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={downloading}
+              onClick={handleDownloadBundle}
+              className="h-10 px-4 inline-flex items-center justify-center gap-2 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] disabled:opacity-60 text-xs font-semibold text-[#F5EFF3] cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              {downloading ? 'Lade Paket …' : 'Server-Paket laden (.tar.gz)'}
+            </button>
+            {downloadError && <span className="text-[11px] text-[#E66A6A]">{downloadError}</span>}
+          </div>
+        </section>
       )}
 
-      {/* Server Mode: Account & Change Password */}
+      {/* Server Mode: Profile Hero Card */}
       {activeSubTab === 'system' && serverMode && currentUser && (
-        <section className="rounded-xl bg-[#1D1620] border border-[#C94B82]/30 p-5 space-y-4">
+        <ProfileEditorCard
+          currentUser={currentUser}
+          onUserUpdated={onUserUpdated}
+          onOpenAdminTab={currentUser.role === 'admin' ? onOpenAdminTab : undefined}
+        />
+      )}
+
+      {/* Server Mode: Password & 2FA Security */}
+      {activeSubTab === 'system' && serverMode && currentUser && (
+        <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
               <KeyRound className="w-4 h-4 text-[#DE6B9C]" />
-              Konto &amp; Sicherheit
+              Sicherheit &amp; Anmeldung
             </h2>
-            <span className="text-xs text-[#CFC1CB]">
-              Angemeldet als <span className="text-[#F5EFF3] font-medium">{currentUser.displayName}</span> (@{currentUser.username} · {currentUser.role === 'admin' ? 'Admin' : 'Mitglied'})
+            <span className="text-xs text-[#A896A3]">
+              Passwort &amp; Zwei-Faktor-Schutz für <span className="text-[#F5EFF3]">@{currentUser.username}</span>
             </span>
           </div>
           <form onSubmit={handleChangePassword} className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
@@ -1460,7 +1218,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
               <input
                 id="pw-current"
                 name="current_password"
-                type="password"
+                type={showPw ? 'text' : 'password'}
                 required
                 autoComplete="current-password"
                 value={curPw}
@@ -1472,22 +1230,32 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
               <label htmlFor="pw-new" className="block text-xs text-[#CFC1CB] mb-1">
                 Neues Passwort (mind. 10 Zeichen)
               </label>
-              <input
-                id="pw-new"
-                name="new_password"
-                type="password"
-                required
-                minLength={10}
-                autoComplete="new-password"
-                value={newPw}
-                onChange={(e) => setNewPw(e.target.value)}
-                className="w-full h-10 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-3 text-sm text-[#F5EFF3]"
-              />
+              <div className="relative">
+                <input
+                  id="pw-new"
+                  name="new_password"
+                  type={showPw ? 'text' : 'password'}
+                  required
+                  minLength={10}
+                  autoComplete="new-password"
+                  value={newPw}
+                  onChange={(e) => setNewPw(e.target.value)}
+                  className="w-full h-10 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 pl-3 pr-10 text-sm text-[#F5EFF3]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPw((v) => !v)}
+                  aria-label={showPw ? 'Passwort verbergen' : 'Passwort anzeigen'}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-md text-[#A896A3] hover:text-[#F5EFF3] inline-flex items-center justify-center cursor-pointer"
+                >
+                  {showPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
             <button
               type="submit"
               disabled={pwBusy}
-              className="sm:col-span-3 h-10 rounded-lg bg-[#6D214F] hover:bg-[#82285f] disabled:opacity-60 text-xs font-semibold text-[#F5EFF3]"
+              className="sm:col-span-3 h-10 rounded-lg bg-[#6D214F] hover:bg-[#82285f] disabled:opacity-60 text-xs font-semibold text-[#F5EFF3] cursor-pointer"
             >
               {pwBusy ? 'Speichere …' : 'Passwort ändern'}
             </button>
@@ -1687,529 +1455,6 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
                 })}
               </div>
             </div>
-          )}
-        </section>
-      )}
-
-      {/* Server Mode: Admin User Management */}
-      {activeSubTab === 'system' && isAdmin && (
-        <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
-              <Shield className="w-4 h-4 text-[#DE6B9C]" />
-              Haushaltskonten verwalten ({users.length})
-            </h2>
-            {users.length > 1 && (
-              <SortControl
-                id="users-sort"
-                label="Konten sortieren"
-                options={USER_SORT_OPTIONS}
-                value={userSort}
-                direction={userSortDir}
-                onChangeValue={setUserSort}
-                onToggleDirection={() => setUserSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
-              />
-            )}
-          </div>
-
-          <form onSubmit={handleCreateUser} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-            <div className="sm:col-span-3">
-              <label htmlFor="new-u-name" className="block text-xs text-[#CFC1CB] mb-1">
-                Benutzername
-              </label>
-              <input
-                id="new-u-name"
-                type="text"
-                required
-                autoComplete="off"
-                value={newUsername}
-                onChange={(e) => setNewUsername(e.target.value)}
-                placeholder="z. B. anna"
-                className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <label htmlFor="new-u-display" className="block text-xs text-[#CFC1CB] mb-1">
-                Name
-              </label>
-              <input
-                id="new-u-display"
-                type="text"
-                autoComplete="off"
-                value={newDisplay}
-                onChange={(e) => setNewDisplay(e.target.value)}
-                placeholder="Anna"
-                className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
-              />
-            </div>
-            <div className="sm:col-span-3">
-              <label htmlFor="new-u-pw" className="block text-xs text-[#CFC1CB] mb-1">
-                Startpasswort (≥ 10)
-              </label>
-              <input
-                id="new-u-pw"
-                type="password"
-                required
-                minLength={10}
-                autoComplete="new-password"
-                value={newUserPw}
-                onChange={(e) => setNewUserPw(e.target.value)}
-                className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <label htmlFor="new-u-role" className="block text-xs text-[#CFC1CB] mb-1">
-                Rolle
-              </label>
-              <select
-                id="new-u-role"
-                value={newUserRole}
-                onChange={(e) => setNewUserRole(e.target.value === 'admin' ? 'admin' : 'member')}
-                className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
-              >
-                <option value="member">Mitglied</option>
-                <option value="admin">Admin</option>
-              </select>
-            </div>
-            <button
-              type="submit"
-              className="sm:col-span-2 h-9 inline-flex items-center justify-center gap-1 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3]"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              Anlegen
-            </button>
-          </form>
-
-          {adminMsg && (
-            <p role="status" className={`text-xs ${adminMsg.ok ? 'text-[#6EC494]' : 'text-[#E66A6A]'}`}>
-              {adminMsg.text}
-            </p>
-          )}
-
-          {createdResetLink && (
-            <div className="rounded-lg bg-[#161119] border border-[#6EC494]/40 p-3.5 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[#8CE0B0]">
-                  Einmal-Reset-Link für @{createdResetLink.username} (gültig bis{' '}
-                  {createdResetLink.expiresAt.slice(0, 16).replace('T', ' ')} UTC)
-                </span>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (navigator.clipboard?.writeText) {
-                      await navigator.clipboard.writeText(createdResetLink.url).catch(() => {});
-                      setResetLinkCopied(true);
-                      window.setTimeout(() => setResetLinkCopied(false), 2200);
-                    }
-                  }}
-                  className="h-8 px-3 rounded-lg bg-[#241B28] border border-[#6EC494]/45 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  {resetLinkCopied ? <Check className="w-3.5 h-3.5 text-[#6EC494]" /> : <Copy className="w-3.5 h-3.5" />}
-                  {resetLinkCopied ? 'Kopiert' : 'Link kopieren'}
-                </button>
-              </div>
-              <input
-                type="text"
-                readOnly
-                value={createdResetLink.url}
-                onFocus={(e) => e.currentTarget.select()}
-                className="w-full h-9 rounded bg-[#120F14] border border-[#F5EFF3]/12 px-2.5 text-[11px] font-mono text-[#CFC1CB]"
-              />
-            </div>
-          )}
-
-          <ul className="divide-y divide-[#F5EFF3]/[0.07] text-xs">
-            {sortedUsers.map((u) => (
-              <li key={u.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <span className="text-[#F5EFF3] font-medium">{u.displayName}</span>{' '}
-                  <span className="text-[#A896A3]">
-                    @{u.username} · {u.role === 'admin' ? 'Admin' : 'Mitglied'} · {u.isActive ? 'aktiv' : 'deaktiviert'} ·{' '}
-                    <span className={u.totpEnabled ? 'text-[#6EC494]' : 'text-[#A896A3]'}>
-                      {u.totpEnabled ? '2FA aktiv' : '2FA aus'}
-                    </span>
-                  </span>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="password"
-                    autoComplete="new-password"
-                    aria-label={`Neues Passwort für ${u.username}`}
-                    placeholder="Neues Passwort (≥ 10)"
-                    value={resetDrafts[u.id] || ''}
-                    onChange={(e) => setResetDrafts((prev) => ({ ...prev, [u.id]: e.target.value }))}
-                    className="h-8 w-40 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void handleResetUserPw(u)}
-                    className="h-8 px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[#F5EFF3]"
-                  >
-                    Passwort setzen
-                  </button>
-                  {u.isActive && (
-                    <button
-                      type="button"
-                      onClick={() => void handleCreateResetLink(u)}
-                      className="h-8 px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#6EC494]/50 text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
-                    >
-                      Reset-Link
-                    </button>
-                  )}
-                  {u.id !== currentUser?.id && (
-                    <button
-                      type="button"
-                      onClick={() => void handleToggleUser(u)}
-                      className="h-8 px-2.5 rounded-lg border border-[#F5EFF3]/12 hover:border-[#E66A6A]/50 text-[#CFC1CB] hover:text-[#F5EFF3]"
-                    >
-                      {u.isActive ? 'Deaktivieren' : 'Aktivieren'}
-                    </button>
-                  )}
-                </div>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {/* Server Mode: Admin Invite-Only Access Management */}
-      {activeSubTab === 'system' && isAdmin && (
-        <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
-                <Ticket className="w-4 h-4 text-[#DE6B9C]" />
-                Einladungen (Registrierung nur auf Einladung)
-              </h2>
-              <p className="text-xs text-[#A896A3] mt-0.5">
-                Erstelle persönliche Einladungslinks mit Ablaufdatum — ohne gültige Einladung ist keine Registrierung möglich.
-              </p>
-            </div>
-            <span className="text-xs text-[#CFC1CB] tabular-nums">
-              {invitations.filter((i) => i.status === 'active').length} aktiv
-            </span>
-          </div>
-
-          <form onSubmit={handleCreateInvitation} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-            <div className="sm:col-span-4">
-              <label htmlFor="inv-label" className="block text-xs text-[#CFC1CB] mb-1">
-                Hinweis / Eingeladene Person
-              </label>
-              <input
-                id="inv-label"
-                type="text"
-                maxLength={80}
-                value={inviteLabel}
-                onChange={(e) => setInviteLabel(e.target.value)}
-                placeholder="z. B. Lisa, Mitbewohner"
-                className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <label htmlFor="inv-role" className="block text-xs text-[#CFC1CB] mb-1">
-                Rolle
-              </label>
-              <select
-                id="inv-role"
-                value={inviteRole}
-                onChange={(e) => setInviteRole(e.target.value === 'admin' ? 'admin' : 'member')}
-                className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
-              >
-                <option value="member">Mitglied</option>
-                <option value="admin">Admin</option>
-              </select>
-            </div>
-            <div className="sm:col-span-2">
-              <label htmlFor="inv-ttl" className="block text-xs text-[#CFC1CB] mb-1">
-                Gültigkeit
-              </label>
-              <select
-                id="inv-ttl"
-                value={String(inviteExpiresHours)}
-                onChange={(e) => setInviteExpiresHours(Number(e.target.value) || 72)}
-                className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
-              >
-                <option value="24">24 Stunden</option>
-                <option value="72">3 Tage</option>
-                <option value="168">7 Tage</option>
-                <option value="720">30 Tage</option>
-              </select>
-            </div>
-            <div className="sm:col-span-2">
-              <label htmlFor="inv-uses" className="block text-xs text-[#CFC1CB] mb-1">
-                Nutzungen
-              </label>
-              <select
-                id="inv-uses"
-                value={String(inviteMaxUses)}
-                onChange={(e) => setInviteMaxUses(Number(e.target.value) || 1)}
-                className="w-full h-9 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
-              >
-                <option value="1">1× (Einmalig)</option>
-                <option value="3">3×</option>
-                <option value="5">5×</option>
-              </select>
-            </div>
-            <button
-              type="submit"
-              className="sm:col-span-2 h-9 inline-flex items-center justify-center gap-1 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] cursor-pointer"
-            >
-              <Ticket className="w-3.5 h-3.5" />
-              Einladung
-            </button>
-          </form>
-
-          {inviteMsg && (
-            <p role="status" className={`text-xs ${inviteMsg.ok ? 'text-[#6EC494]' : 'text-[#E66A6A]'}`}>
-              {inviteMsg.text}
-            </p>
-          )}
-
-          {createdInvite && (
-            <div className="rounded-lg bg-[#161119] border border-[#6EC494]/40 p-3.5 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[#8CE0B0]">
-                  Einladungslink{createdInvite.label ? ` für „${createdInvite.label}“` : ''}
-                </span>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (navigator.clipboard?.writeText) {
-                      await navigator.clipboard.writeText(createdInvite.url).catch(() => {});
-                      setInviteCopied(true);
-                      window.setTimeout(() => setInviteCopied(false), 2200);
-                    }
-                  }}
-                  className="h-8 px-3 rounded-lg bg-[#241B28] border border-[#6EC494]/45 text-xs font-medium text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  {inviteCopied ? <Check className="w-3.5 h-3.5 text-[#6EC494]" /> : <Copy className="w-3.5 h-3.5" />}
-                  {inviteCopied ? 'Kopiert' : 'Link kopieren'}
-                </button>
-              </div>
-              <input
-                type="text"
-                readOnly
-                value={createdInvite.url}
-                onFocus={(e) => e.currentTarget.select()}
-                className="w-full h-9 rounded bg-[#120F14] border border-[#F5EFF3]/12 px-2.5 text-[11px] font-mono text-[#CFC1CB]"
-              />
-            </div>
-          )}
-
-          {invitations.length > 0 && (
-            <ul className="divide-y divide-[#F5EFF3]/[0.07] text-xs">
-              {invitations.map((inv) => {
-                const statusLabel =
-                  inv.status === 'active'
-                    ? 'Offen'
-                    : inv.status === 'used'
-                      ? 'Eingelöst'
-                      : inv.status === 'expired'
-                        ? 'Abgelaufen'
-                        : 'Widerrufen';
-                const statusColor =
-                  inv.status === 'active'
-                    ? 'text-[#6EC494]'
-                    : inv.status === 'used'
-                      ? 'text-[#CFC1CB]'
-                      : 'text-[#E66A6A]';
-                return (
-                  <li key={inv.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
-                    <div className="space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-[#F5EFF3]">{inv.codeHint}</span>
-                        {inv.invitedLabel && (
-                          <span className="text-[#F5EFF3] font-medium">· {inv.invitedLabel}</span>
-                        )}
-                        <span className={`font-medium ${statusColor}`}>· {statusLabel}</span>
-                      </div>
-                      <p className="text-[11px] text-[#A896A3] tabular-nums">
-                        Rolle: {inv.role === 'admin' ? 'Admin' : 'Mitglied'} · {inv.usesCount}/{inv.maxUses} genutzt · gültig bis{' '}
-                        {inv.expiresAt.slice(0, 16).replace('T', ' ')} UTC
-                        {inv.usedBy ? ` · zuletzt von @${inv.usedBy}` : ''}
-                      </p>
-                    </div>
-                    {inv.status === 'active' && (
-                      <button
-                        type="button"
-                        onClick={() => void handleRevokeInvitation(inv)}
-                        className="h-8 px-2.5 rounded-lg border border-[#F5EFF3]/12 hover:border-[#E66A6A]/50 text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
-                      >
-                        Widerrufen
-                      </button>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
-      )}
-
-      {/* Server Mode (Admin only): Local Ollama, Quotas, Backup & Security Audit */}
-      {activeSubTab === 'system' && isAdmin && sysStatus && (
-        <section className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
-              <Server className="w-4 h-4 text-[#DE6B9C]" />
-              Lokaler Heimserver (Admin-Diagnose)
-            </h2>
-            <button
-              type="button"
-              disabled={sysRefreshing}
-              onClick={() => void refreshSystemStatus()}
-              className="h-8 px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${sysRefreshing ? 'animate-spin' : ''}`} />
-              {sysRefreshing ? 'Aktualisiere …' : 'Aktualisieren'}
-            </button>
-          </div>
-          <div className="flex flex-wrap gap-x-6 gap-y-1.5 text-xs text-[#CFC1CB] tabular-nums">
-            <span>
-              Ollama:{' '}
-              <span className={sysStatus.ollamaReachable ? 'text-[#6EC494]' : 'text-[#E66A6A]'}>
-                {sysStatus.ollamaReachable ? 'erreichbar' : 'nicht erreichbar'}
-              </span>
-            </span>
-            {sysStatus.ramAvailableMb !== null && (
-              <span>
-                Freier RAM: {(sysStatus.ramAvailableMb / 1024).toFixed(1)} GB
-                {sysStatus.ramTotalMb ? ` / ${(sysStatus.ramTotalMb / 1024).toFixed(0)} GB` : ''}
-              </span>
-            )}
-            <span>Freier Speicher: {sysStatus.diskFreeGb.toFixed(1)} GB</span>
-            <span>
-              Geladene Modelle: {sysStatus.runningModels.length > 0 ? sysStatus.runningModels.join(', ') : 'im Ruhezustand'}
-            </span>
-            {sysStatus.dualLlm && (
-              <span>
-                RAM-Offload:{' '}
-                <span className={sysStatus.dualLlm.canOffloadNow ? 'text-[#6EC494]' : 'text-[#A896A3]'}>
-                  {sysStatus.dualLlm.enabled
-                    ? sysStatus.dualLlm.canOffloadNow
-                      ? `bereit (≥ ${(sysStatus.dualLlm.ramMinFreeMb / 1024).toFixed(0)} GB frei)`
-                      : 'pausiert (RAM-Reserve aktiv)'
-                    : 'aus'}
-                </span>
-              </span>
-            )}
-            <span>
-              Queue-Steuerung:{' '}
-              <span className="text-[#6EC494]">
-                {sysStatus.fairQueuing !== false ? 'Fair-Queuing aktiv' : 'FIFO'}
-              </span>
-            </span>
-            {sysStatus.storage && (
-              <span>
-                Medien-Budget: {sysStatus.storage.usedMb.toFixed(1)} / {sysStatus.storage.limitMb} MB
-              </span>
-            )}
-            {sysStatus.backup && (
-              <span>
-                Backup-Archiv:{' '}
-                {sysStatus.backup.latestFile
-                  ? `${sysStatus.backup.latestFile} (${
-                      sysStatus.backup.latestSizeBytes > 0
-                        ? `${Math.max(1, Math.round(sysStatus.backup.latestSizeBytes / 1024))} KB, `
-                        : ''
-                    }${sysStatus.backup.archiveCount} gesamt${
-                      sysStatus.backup.latestMtime
-                        ? `, ${sysStatus.backup.latestMtime.slice(0, 16).replace('T', ' ')} UTC`
-                        : ''
-                    })`
-                  : 'noch kein Server-Archiv'}
-              </span>
-            )}
-          </div>
-
-          {sysStatus.quotas && Object.keys(sysStatus.quotas).length > 0 && (
-            <div className="pt-2 border-t border-[#F5EFF3]/[0.07] space-y-1.5">
-              <p className="text-[11px] font-medium text-[#CFC1CB]">
-                {Object.values(sysStatus.quotas).some((q) => q.limit > 0)
-                  ? 'Heutige KI-Kontingente (Admin-Konto):'
-                  : 'Heutige Nutzung (Admin-Konto, ohne Tageslimit):'}
-              </p>
-              <div className="flex flex-wrap gap-2 text-[11px] text-[#A896A3] tabular-nums">
-                {Object.entries(sysStatus.quotas).map(([k, q]) => (
-                  <span
-                    key={k}
-                    className="rounded-md bg-[#161119] border border-[#F5EFF3]/[0.08] px-2.5 py-1 text-[#CFC1CB]"
-                  >
-                    {k}: {q.limit > 0 ? `${q.used} / ${q.limit}` : `${q.used} heute · unbegrenzt`}
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {(() => {
-            const visibleAudit = extendedAuditLogs ?? sysStatus.auditRecent ?? [];
-            if (visibleAudit.length === 0) return null;
-            return (
-              <details className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.08] px-3.5 py-2.5">
-                <summary className="text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer">
-                  Sicherheits-Audit-Log (letzte {visibleAudit.length} Ereignisse)
-                </summary>
-                <div className="mt-2 flex justify-end">
-                  <button
-                    type="button"
-                    disabled={auditBusy}
-                    onClick={() => void handleLoadExtendedAuditLogs()}
-                    className="h-7 px-2.5 rounded-md bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] disabled:opacity-60 cursor-pointer"
-                  >
-                    {auditBusy
-                      ? 'Lade Verlauf …'
-                      : extendedAuditLogs !== null
-                        ? 'Bis 100 Ereignisse aktualisieren'
-                        : 'Mehr laden (bis 100)'}
-                  </button>
-                </div>
-                <ul className="mt-2 divide-y divide-[#F5EFF3]/[0.06] text-[11px] tabular-nums">
-                  {visibleAudit.map((entry) => (
-                    <li key={entry.id} className="py-1.5 flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[#F5EFF3] font-mono">
-                        {entry.eventType}
-                        {entry.actorLabel ? ` · @${entry.actorLabel}` : ''}
-                        {entry.detail ? ` (${entry.detail})` : ''}
-                      </span>
-                      <span className="text-[#A896A3]">
-                        {entry.clientIp ? `${entry.clientIp} · ` : ''}
-                        {entry.createdAt.slice(0, 19).replace('T', ' ')} UTC
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            );
-          })()}
-
-          {(sysStatus.scanDiagnostics?.length ?? 0) > 0 && (
-            <details className="rounded-lg bg-[#161119] border border-[#F5EFF3]/[0.08] px-3.5 py-2.5">
-              <summary className="text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer">
-                Scan-Diagnose (letzte {sysStatus.scanDiagnostics?.length} Server-Scans)
-              </summary>
-              <ul className="mt-2 divide-y divide-[#F5EFF3]/[0.06] text-[11px] tabular-nums">
-                {sysStatus.scanDiagnostics?.map((diag, idx) => (
-                  <li key={`${diag.ts}-${idx}`} className="py-1.5 space-y-0.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[#F5EFF3] font-mono">
-                        <span className={diag.status === 'ok' ? 'text-[#6EC494]' : 'text-[#E66A6A]'}>
-                          {diag.status.toUpperCase()}
-                        </span>{' '}
-                        · {diag.scanType}/{diag.stage} · {diag.engine || diag.model || 'lokal'}
-                        {diag.store ? ` · ${diag.store}` : ''}
-                      </span>
-                      <span className="text-[#A896A3]">
-                        OCR {diag.ocrItems}→{diag.finalItems} Art. ({diag.ocrChars} Z.) ·{' '}
-                        {(diag.durationMs / 1000).toFixed(1)}s · {diag.ts.slice(11, 19)} UTC
-                      </span>
-                    </div>
-                    {diag.error && <p className="text-[#E66A6A] font-mono break-all">Fehler: {diag.error}</p>}
-                    {diag.sample && <p className="text-[#A896A3] truncate">Auszug: {diag.sample}</p>}
-                  </li>
-                ))}
-              </ul>
-            </details>
           )}
         </section>
       )}
@@ -4396,21 +3641,24 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
                 />
               </label>
 
-              <div className="px-3.5 py-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="flex items-center justify-between gap-2">
+              <div className="px-3.5 py-3 grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-0 sm:divide-x sm:divide-[#F5EFF3]/[0.07]">
+                <div className="flex items-center justify-between gap-3 sm:pr-5">
                   <span className="font-semibold text-[#F5EFF3]">Standard-Bereich</span>
                   <select
                     aria-label="Standard-Bereich"
                     value={privacy.defaultScope}
                     onChange={(e) => updatePrivacy({ defaultScope: e.target.value as ScopeMode })}
-                    className="h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3]"
+                    className="h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2.5 text-xs text-[#F5EFF3]"
                   >
                     <option value="household">Haushalt</option>
                     <option value="private">Privat</option>
                   </select>
                 </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[#CFC1CB]">Kassenbons älter als (Tage, 0 = behalten)</span>
+                <div className="flex items-center justify-between gap-3 sm:pl-5">
+                  <div className="min-w-0">
+                    <span className="font-semibold text-[#F5EFF3] block">Aufbewahrung Bons (Tage)</span>
+                    <span className="text-[11px] text-[#A896A3]">0 = dauerhaft behalten</span>
+                  </div>
                   <input
                     type="number"
                     min={0}
@@ -4421,7 +3669,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = memo(({
                     onChange={(e) =>
                       updatePrivacy({ autoPurgeReceiptsDays: Math.max(0, Number(e.target.value) || 0) })
                     }
-                    className="w-20 h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3] tabular-nums"
+                    className="w-20 shrink-0 h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 px-2 text-xs text-[#F5EFF3] tabular-nums"
                   />
                 </div>
               </div>

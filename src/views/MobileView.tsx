@@ -89,8 +89,14 @@ import { RecipeDetailModal } from '../components/RecipeDetailModal';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { ProductGlyph } from '../components/ProductGlyph';
 import { QuickOpenDeductBar } from '../components/QuickOpenDeductBar';
+import {
+  ArchivedReceiptModal,
+  getArchivedReceiptTotal,
+} from '../components/ArchivedReceiptModal';
 import { ReceiptReviewModal } from '../components/ReceiptReviewModal';
 import { SEMANTIC_CATEGORIES } from '../lib/semanticColors';
+import { ProfileEditorCard } from '../components/ProfileEditorCard';
+import type { AuthUser } from '../lib/api';
 
 const ApplianceIdentifyModal = lazy(() =>
   import('../components/ApplianceIdentifyModal').then((m) => ({ default: m.ApplianceIdentifyModal }))
@@ -657,6 +663,9 @@ interface MobileViewProps {
   onOpenIntroSetup?: () => void;
   currentUsername?: string;
   currentDisplayName?: string;
+  currentUser?: AuthUser | null;
+  onUserUpdated?: (user: AuthUser) => void;
+  onOpenAdminTab?: () => void;
   onLogout?: () => void;
 }
 
@@ -978,6 +987,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   onOpenIntroSetup,
   currentUsername,
   currentDisplayName,
+  currentUser = null,
+  onUserUpdated,
+  onOpenAdminTab,
   onLogout,
 }) => {
   const storeOptions = useMemo(() => {
@@ -1122,6 +1134,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   const [previewIdx, setPreviewIdx] = useState(0);
   const [barcodeOpen, setBarcodeOpen] = useState(false);
   const [applianceOpen, setApplianceOpen] = useState(false);
+  const [inspectedArchivedReceipt, setInspectedArchivedReceipt] = useState<ArchivedReceipt | null>(
+    null
+  );
   const [wakeLockActive, setWakeLockActive] = useState(false);
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
 
@@ -10892,27 +10907,40 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         <p className="text-xs text-[#A896A3]">Noch keine Bons archiviert.</p>
                       ) : (
                         <ul className="divide-y divide-[#F5EFF3]/[0.07]">
-                          {receipts.slice(0, 12).map((r) => (
-                            <li key={r.id} className="py-2 flex items-center justify-between gap-2 text-xs">
-                              <div className="min-w-0">
-                                <p className="font-medium text-[#F5EFF3] truncate">{r.sourceLabel}</p>
-                                <p className="text-[11px] text-[#A896A3] tabular-nums">
-                                  {r.scannedAt} · {r.items.length} Art. ·{' '}
-                                  {formatEur(r.cookingTotalEur + r.snacksTotalEur + r.otherFoodTotalEur)}
-                                </p>
-                              </div>
-                              {onDeleteReceipt && (
+                          {receipts.slice(0, 20).map((r) => {
+                            const rcptTotal = getArchivedReceiptTotal(r);
+                            const mask = Boolean(preferences?.privacy?.maskAmountsOnHome);
+                            return (
+                              <li key={r.id} className="py-1.5 flex items-center justify-between gap-2 text-xs">
                                 <button
                                   type="button"
-                                  onClick={() => onDeleteReceipt(r.id)}
-                                  aria-label={`${r.sourceLabel} löschen`}
-                                  className="min-w-[36px] min-h-[36px] rounded-lg text-[#A896A3] hover:text-[#F5B5B5] inline-flex items-center justify-center"
+                                  onClick={() => setInspectedArchivedReceipt(r)}
+                                  className="min-w-0 flex-1 text-left rounded-lg px-1.5 py-1.5 -mx-1.5 hover:bg-[#241B28] active:bg-[#2B2130] transition-colors flex items-center justify-between gap-2 cursor-pointer"
                                 >
-                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <div className="min-w-0">
+                                    <p className="font-medium text-[#F5EFF3] truncate">{r.sourceLabel}</p>
+                                    <p className="text-[11px] text-[#A896A3] tabular-nums">
+                                      {r.scannedAt} · {r.items.length} Art. ·{' '}
+                                      {mask ? '••• €' : formatEur(rcptTotal)}
+                                    </p>
+                                  </div>
+                                  <span className="shrink-0 text-[11px] font-medium text-[#DE6B9C]">
+                                    Ansehen
+                                  </span>
                                 </button>
-                              )}
-                            </li>
-                          ))}
+                                {onDeleteReceipt && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onDeleteReceipt(r.id)}
+                                    aria-label={`${r.sourceLabel} löschen`}
+                                    className="min-w-[36px] min-h-[36px] rounded-lg text-[#A896A3] hover:text-[#F5B5B5] inline-flex items-center justify-center shrink-0"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </li>
+                            );
+                          })}
                         </ul>
                       )}
                     </div>
@@ -11105,6 +11133,14 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       <p role="status" className="text-xs text-[#6EC494] bg-[#1D1620] border border-[#6EC494]/35 rounded-lg px-3 py-2">
                         {mobileSettingsHint}
                       </p>
+                    )}
+                    {serverMode && currentUser && (
+                      <ProfileEditorCard
+                        compact
+                        currentUser={currentUser}
+                        onUserUpdated={onUserUpdated}
+                        onOpenAdminTab={currentUser.role === 'admin' ? onOpenAdminTab : undefined}
+                      />
                     )}
                     {preferences && onUpdatePreferences && (
                       <>
@@ -11688,6 +11724,15 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
               <>
                 <h1 className="font-serif text-2xl font-medium text-[#F5EFF3]">Alle Bereiche &amp; Sync</h1>
 
+                {serverMode && currentUser && (
+                  <ProfileEditorCard
+                    compact
+                    currentUser={currentUser}
+                    onUserUpdated={onUserUpdated}
+                    onOpenAdminTab={currentUser.role === 'admin' ? onOpenAdminTab : undefined}
+                  />
+                )}
+
                 <div className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 overflow-hidden">
                   <p className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-[#A896A3] border-b border-[#F5EFF3]/[0.07]">
                     Weitere Bereiche
@@ -11860,11 +11905,11 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <p className="text-sm font-semibold text-[#F5EFF3] truncate">
-                          {currentDisplayName || currentUsername || 'Konto'}
+                          {currentUsername ? `@${currentUsername}` : currentDisplayName || 'Konto'}
                         </p>
                         {currentUsername && (
                           <p className="text-xs text-[#A896A3] truncate">
-                            Angemeldet als @{currentUsername}
+                            Aktives Haushaltskonto
                           </p>
                         )}
                       </div>
@@ -12527,6 +12572,27 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
           preferredFoods={preferredFoods}
           dislikes={dislikes}
           onToggleIngredientPreference={onToggleIngredientPreference}
+        />
+      )}
+
+      {inspectedArchivedReceipt && (
+        <ArchivedReceiptModal
+          receipt={inspectedArchivedReceipt}
+          matchingExpense={(() => {
+            const total = getArchivedReceiptTotal(inspectedArchivedReceipt);
+            const rcptDate = inspectedArchivedReceipt.scannedAt.slice(0, 10);
+            return (
+              expenses.find(
+                (e) =>
+                  e.spentAt.slice(0, 10) === rcptDate &&
+                  (Math.abs(e.amountEur - total) < 0.05 ||
+                    Math.abs(e.amountEur - inspectedArchivedReceipt.cookingTotalEur) < 0.05)
+              ) ?? null
+            );
+          })()}
+          maskAmounts={Boolean(preferences?.privacy?.maskAmountsOnHome)}
+          onClose={() => setInspectedArchivedReceipt(null)}
+          onDelete={onDeleteReceipt}
         />
       )}
     </div>
