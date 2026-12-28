@@ -4,6 +4,8 @@ import {
   computeDiscountPercent,
   formatEur,
   isNonFoodOfferCategory,
+  isReceiptNoiseLabel,
+  sanitizeReceiptStoreLabel,
 } from './domain';
 import { computeStockMetrics, isShelfStableNonCriticalItem } from './stock';
 import { matchesWithSynonyms } from './smartPlanner';
@@ -135,10 +137,25 @@ function matchesScope(itemScope: ScopeMode | undefined, filter: 'all' | ScopeMod
 
 function normalizeStoreLabel(raw: string): string {
   const cleaned = raw
-    .replace(/\s*·\s*(Kassenbon|Bon vom.*|Manuell)$/i, '')
+    .replace(/\s*·\s*(?:Kassenbon|Bon vom.*|Manuell|Vorratseinkauf|Frische.*|Vormonat.*).*$/i, '')
+    .replace(/\s+(?:Filiale|Markt|Nr\.?)\s*#?\d+.*$/i, '')
     .trim();
   if (!cleaned) return 'Sonstige';
+  if (isReceiptNoiseLabel(cleaned)) {
+    const sanitized = sanitizeReceiptStoreLabel(cleaned);
+    return sanitized === 'Unbekannter Markt' ? 'Sonstige' : sanitized;
+  }
   return cleaned;
+}
+
+function storeGroupingKey(label: string): string {
+  return label
+    .toLowerCase()
+    .replace(/ä/g, 'ae')
+    .replace(/ö/g, 'oe')
+    .replace(/ü/g, 'ue')
+    .replace(/ß/g, 'ss')
+    .replace(/[^a-z0-9]+/g, '');
 }
 
 export interface CategoryBreakdownItem {
@@ -147,13 +164,27 @@ export interface CategoryBreakdownItem {
   spent: number;
   remaining: number;
   sharePct: number;
+  usedPct: number;
+  daysRemaining: number;
+  weeklyTarget: number;
+  dailyTarget: number;
+  isOver: boolean;
 }
 
 export interface StoreSpendItem {
   store: string;
   spent: number;
   txCount: number;
+  avgBasketEur: number;
   sharePct: number;
+}
+
+export interface DailySpendPoint {
+  day: number;
+  dateIso: string;
+  daySpent: number;
+  cumulativeSpent: number;
+  idealPaceEur: number;
 }
 
 export interface MonthlyAnalyticsResult {
@@ -164,9 +195,14 @@ export interface MonthlyAnalyticsResult {
   hasData: boolean;
   hasExpenseData: boolean;
   isEstimated: boolean;
+  elapsedDays: number;
+  daysInMonth: number;
+  daysRemaining: number;
+  elapsedPct: number;
   totalLimit: number;
   totalSpent: number;
   monthRemaining: number;
+  budgetUsedPct: number;
   budgetSavedEur: number;
   realizedBudgetSavedEur: number;
   projectedBudgetSavedEur: number;
@@ -174,19 +210,26 @@ export interface MonthlyAnalyticsResult {
   trackedSavingsEur: number;
   realizedCombinedSavedEur: number;
   totalCombinedSavedEur: number;
+  dealSavingsRatePct: number;
   savingsGoalEur: number;
   goalProgressPct: number;
   savingsByKind: Record<SavingsKind, number>;
   savingsEntries: SavingsEntry[];
   categoryBreakdown: CategoryBreakdownItem[];
   storeLeaderboard: StoreSpendItem[];
+  dailySpendCurve: DailySpendPoint[];
   txCount: number;
   receiptCount: number;
+  receiptsTotalEur: number;
+  receiptDeltaEur: number;
   mealsCookedCount: number;
   avgExpenseEur: number;
   dailyAvgSpentEur: number;
+  dailyTargetRemainingEur: number;
+  weeklyTargetRemainingEur: number;
   momDeltaEur: number | null;
   momDeltaPct: number | null;
+  momIsPartialComparison: boolean;
 }
 
 export function computeMonthlyAnalytics(
@@ -217,24 +260,46 @@ export function computeMonthlyAnalytics(
   const totalSpent = round2(monthExpenses.reduce((sum, e) => sum + e.amountEur, 0));
   const monthRemaining = round2(totalLimit - totalSpent);
 
-  // Elapsed days for projection
+  // Elapsed days for projection (stabilize early-month pacing with min 5-day divisor so Day 1 doesn't explode)
   const [y, m] = yearMonth.split('-').map(Number);
   const daysInMonth = new Date(Date.UTC(y || 2026, m || 12, 0)).getUTCDate();
   const elapsedDays = isCurrentMonth
-    ? Math.max(1, Number(todayIso.slice(8, 10)) || 1)
+    ? Math.max(1, Math.min(daysInMonth, Number(todayIso.slice(8, 10)) || 1))
     : isFutureMonth
       ? 0
       : daysInMonth;
+  const daysRemaining = isFutureMonth
+    ? daysInMonth
+    : isCurrentMonth
+      ? Math.max(1, daysInMonth - elapsedDays + 1)
+      : 0;
+  const elapsedPct = daysInMonth > 0 ? Math.round((elapsedDays / daysInMonth) * 100) : 0;
 
   const dailyAvgSpentEur = elapsedDays > 0 ? round2(totalSpent / elapsedDays) : 0;
+  const projectionDivisor = isCurrentMonth ? Math.max(5, elapsedDays) : Math.max(1, elapsedDays);
   const projectedMonthEndSpentEur = isCurrentMonth
-    ? round2(dailyAvgSpentEur * daysInMonth)
+    ? round2((totalSpent / projectionDivisor) * daysInMonth)
     : totalSpent;
+  const budgetUsedPct = totalLimit > 0 ? Math.round((totalSpent / totalLimit) * 100) : 0;
+  const dailyTargetRemainingEur =
+    daysRemaining > 0 ? round2(Math.max(0, monthRemaining) / daysRemaining) : 0;
+  const weeklyTargetRemainingEur =
+    daysRemaining > 0
+      ? round2(Math.max(0, monthRemaining) / Math.max(1, daysRemaining / 7))
+      : 0;
 
   const savingsEntries = (state.savingsLog ?? []).filter(
     (s) => s.dateIso.startsWith(yearMonth) && matchesScope(s.scope, scopeFilter)
   );
-  const receiptCount = state.receipts.filter((r) => r.scannedAt.startsWith(yearMonth)).length;
+  const monthReceipts = state.receipts.filter((r) => r.scannedAt.startsWith(yearMonth));
+  const receiptCount = monthReceipts.length;
+  const receiptsTotalEur = round2(
+    monthReceipts.reduce(
+      (sum, r) => sum + (r.cookingTotalEur || 0) + (r.snacksTotalEur || 0) + (r.otherFoodTotalEur || 0),
+      0
+    )
+  );
+  const receiptDeltaEur = round2(totalSpent - receiptsTotalEur);
   const mealsCookedCount = state.cookedRecipes.filter((c) => c.cookedAt.startsWith(yearMonth)).length;
 
   const hasExpenseData = monthExpenses.length > 0;
@@ -244,7 +309,7 @@ export function computeMonthlyAnalytics(
   // Budget underspend:
   // - Future months: 0
   // - Closed past months: actual remaining ONLY if expenses were recorded in that month (no ghost budget savings on empty months)
-  // - Current unfinished month: realized budget underspend is 0 until month-end; projected underspend is an approximation
+  // - Current unfinished month: realized budget underspend is 0 until month-end; projected underspend uses stabilized divisor
   const realizedBudgetSavedEur =
     !isCurrentMonth && !isFutureMonth && hasExpenseData
       ? round2(Math.max(0, monthRemaining))
@@ -272,6 +337,9 @@ export function computeMonthlyAnalytics(
   const trackedSavingsEur = round2(savingsEntries.reduce((sum, s) => sum + s.amountEur, 0));
   const realizedCombinedSavedEur = round2(trackedSavingsEur + realizedBudgetSavedEur);
   const totalCombinedSavedEur = round2(trackedSavingsEur + budgetSavedEur);
+  const dealBaseline = totalSpent + trackedSavingsEur;
+  const dealSavingsRatePct =
+    dealBaseline > 0 ? Math.min(100, Math.round((trackedSavingsEur / dealBaseline) * 100)) : 0;
 
   const savingsGoalEur = Math.max(1, state.preferences.monthlySavingsGoalEur ?? 65);
   const goalProgressPct = Math.min(100, Math.round((totalCombinedSavedEur / savingsGoalEur) * 100));
@@ -284,35 +352,78 @@ export function computeMonthlyAnalytics(
     );
     const limit = state.budgetLimits[cat] ?? 0;
     const pacing = calculateBudgetPacing(limit, spent, yearMonth, todayIso);
+    const dailyTarget =
+      pacing.daysRemaining > 0 ? round2(Math.max(0, pacing.monthRemaining) / pacing.daysRemaining) : 0;
     return {
       category: cat,
       limit,
       spent,
       remaining: pacing.monthRemaining,
       sharePct: totalSpent > 0 ? Math.round((spent / totalSpent) * 100) : 0,
+      usedPct: limit > 0 ? Math.round((spent / limit) * 100) : spent > 0 ? 100 : 0,
+      daysRemaining: pacing.daysRemaining,
+      weeklyTarget: pacing.weeklyTarget,
+      dailyTarget,
+      isOver: pacing.monthRemaining < 0,
     };
   });
 
-  const storeMap = new Map<string, { spent: number; txCount: number }>();
+  // Case-insensitive canonical store grouping so 'lidl' and 'Lidl · Bon' never split into duplicates
+  const storeMap = new Map<string, { display: string; spent: number; txCount: number }>();
   for (const exp of monthExpenses) {
     const store = normalizeStoreLabel(exp.source);
-    const cur = storeMap.get(store) ?? { spent: 0, txCount: 0 };
-    storeMap.set(store, { spent: round2(cur.spent + exp.amountEur), txCount: cur.txCount + 1 });
+    const key = storeGroupingKey(store) || 'sonstige';
+    const cur = storeMap.get(key) ?? { display: store, spent: 0, txCount: 0 };
+    const preferNew =
+      cur.display === 'Sonstige' ||
+      store.length < cur.display.length ||
+      (store.length === cur.display.length &&
+        /^[a-zäöü]/.test(cur.display) &&
+        /^[A-ZÄÖÜ]/.test(store));
+    storeMap.set(key, {
+      display: preferNew ? store : cur.display,
+      spent: round2(cur.spent + exp.amountEur),
+      txCount: cur.txCount + 1,
+    });
   }
-  const storeLeaderboard: StoreSpendItem[] = Array.from(storeMap.entries())
-    .map(([store, info]) => ({
-      store,
+  const storeLeaderboard: StoreSpendItem[] = Array.from(storeMap.values())
+    .map((info) => ({
+      store: info.display,
       spent: info.spent,
       txCount: info.txCount,
+      avgBasketEur: info.txCount > 0 ? round2(info.spent / info.txCount) : 0,
       sharePct: totalSpent > 0 ? Math.round((info.spent / totalSpent) * 100) : 0,
     }))
     .sort((a, b) => b.spent - a.spent);
+
+  // Build cumulative daily spending curve vs. linear ideal pace
+  const spendByDay = new Map<number, number>();
+  for (const exp of monthExpenses) {
+    const dayNum = Number(exp.spentAt.slice(8, 10));
+    if (Number.isFinite(dayNum) && dayNum >= 1 && dayNum <= daysInMonth) {
+      spendByDay.set(dayNum, round2((spendByDay.get(dayNum) ?? 0) + exp.amountEur));
+    }
+  }
+  const dailySpendCurve: DailySpendPoint[] = [];
+  let running = 0;
+  for (let d = 1; d <= daysInMonth; d++) {
+    const daySpent = spendByDay.get(d) ?? 0;
+    running = round2(running + daySpent);
+    dailySpendCurve.push({
+      day: d,
+      dateIso: `${yearMonth}-${String(d).padStart(2, '0')}`,
+      daySpent,
+      cumulativeSpent: running,
+      idealPaceEur: daysInMonth > 0 ? round2((totalLimit * d) / daysInMonth) : 0,
+    });
+  }
 
   const momDeltaEur = prevExpenses.length > 0 ? round2(totalSpent - prevSpent) : null;
   const momDeltaPct =
     prevExpenses.length > 0 && prevSpent > 0
       ? Math.round(((totalSpent - prevSpent) / prevSpent) * 100)
       : null;
+  const momIsPartialComparison = isCurrentMonth && elapsedDays < daysInMonth;
 
   return {
     yearMonth,
@@ -322,9 +433,14 @@ export function computeMonthlyAnalytics(
     hasData,
     hasExpenseData,
     isEstimated,
+    elapsedDays,
+    daysInMonth,
+    daysRemaining,
+    elapsedPct,
     totalLimit,
     totalSpent,
     monthRemaining,
+    budgetUsedPct,
     budgetSavedEur,
     realizedBudgetSavedEur,
     projectedBudgetSavedEur,
@@ -332,19 +448,26 @@ export function computeMonthlyAnalytics(
     trackedSavingsEur,
     realizedCombinedSavedEur,
     totalCombinedSavedEur,
+    dealSavingsRatePct,
     savingsGoalEur,
     goalProgressPct,
     savingsByKind,
     savingsEntries,
     categoryBreakdown,
     storeLeaderboard,
+    dailySpendCurve,
     txCount: monthExpenses.length,
     receiptCount,
+    receiptsTotalEur,
+    receiptDeltaEur,
     mealsCookedCount,
     avgExpenseEur: monthExpenses.length > 0 ? round2(totalSpent / monthExpenses.length) : 0,
     dailyAvgSpentEur,
+    dailyTargetRemainingEur,
+    weeklyTargetRemainingEur,
     momDeltaEur,
     momDeltaPct,
+    momIsPartialComparison,
   };
 }
 
@@ -375,13 +498,16 @@ export interface QuarterlyAnalyticsResult {
   monthsWithDataCount: number;
   isEstimate: boolean;
   totalLimit: number;
+  activeMonthsLimit: number;
   totalSpent: number;
+  budgetUsedPct: number;
   budgetSavedEur: number;
   trackedSavingsEur: number;
   realizedSavedEur: number;
   estimatedQuarterSavedEur: number;
   totalCombinedSavedEur: number;
   savingsRatePct: number;
+  dealSavingsRatePct: number;
   avgMonthlySpentEur: number;
   totalTxCount: number;
   totalReceiptsCount: number;
@@ -444,15 +570,8 @@ export function computeQuarterlyAnalytics(
       if (m.isFutureMonth) continue;
       if (m.isCurrentMonth) {
         if (m.hasData) {
-          const [y, mon] = m.yearMonth.split('-').map(Number);
-          const daysInMonth = new Date(Date.UTC(y || 2026, mon || 12, 0)).getUTCDate();
-          const elapsedDays = Math.max(1, Number(todayIso.slice(8, 10)) || 1);
-          const paceDivisor = Math.max(5, elapsedDays);
-          const projectedTracked =
-            m.trackedSavingsEur > 0
-              ? Math.max(m.trackedSavingsEur, round2((m.trackedSavingsEur / paceDivisor) * daysInMonth))
-              : 0;
-          currentMonthApprox = round2(projectedTracked + m.projectedBudgetSavedEur);
+          // Match the current month's displayed totalCombinedSavedEur exactly so month rows always sum to the KPI card
+          currentMonthApprox = m.totalCombinedSavedEur;
           observedCount += 1;
         }
       } else if (m.hasData) {
@@ -494,30 +613,45 @@ export function computeQuarterlyAnalytics(
       )
     );
     const limit = round2((state.budgetLimits[cat] ?? 0) * 3);
+    const activeCatLimit = round2((state.budgetLimits[cat] ?? 0) * Math.max(1, monthsWithDataCount));
     return {
       category: cat,
       limit,
       spent,
       remaining: round2(limit - spent),
       sharePct: totalSpent > 0 ? Math.round((spent / totalSpent) * 100) : 0,
+      usedPct: activeCatLimit > 0 ? Math.round((spent / activeCatLimit) * 100) : 0,
+      daysRemaining: 0,
+      weeklyTarget: 0,
+      dailyTarget: 0,
+      isOver: spent > limit,
     };
   });
 
-  const storeMap = new Map<string, { spent: number; txCount: number }>();
+  const storeMap = new Map<string, { display: string; spent: number; txCount: number }>();
   for (const m of monthlyResults) {
     for (const st of m.storeLeaderboard) {
-      const cur = storeMap.get(st.store) ?? { spent: 0, txCount: 0 };
-      storeMap.set(st.store, {
+      const key = storeGroupingKey(st.store) || 'sonstige';
+      const cur = storeMap.get(key) ?? { display: st.store, spent: 0, txCount: 0 };
+      const preferNew =
+        cur.display === 'Sonstige' ||
+        st.store.length < cur.display.length ||
+        (st.store.length === cur.display.length &&
+          /^[a-zäöü]/.test(cur.display) &&
+          /^[A-ZÄÖÜ]/.test(st.store));
+      storeMap.set(key, {
+        display: preferNew ? st.store : cur.display,
         spent: round2(cur.spent + st.spent),
         txCount: cur.txCount + st.txCount,
       });
     }
   }
-  const storeLeaderboard: StoreSpendItem[] = Array.from(storeMap.entries())
-    .map(([store, info]) => ({
-      store,
+  const storeLeaderboard: StoreSpendItem[] = Array.from(storeMap.values())
+    .map((info) => ({
+      store: info.display,
       spent: info.spent,
       txCount: info.txCount,
+      avgBasketEur: info.txCount > 0 ? round2(info.spent / info.txCount) : 0,
       sharePct: totalSpent > 0 ? Math.round((info.spent / totalSpent) * 100) : 0,
     }))
     .sort((a, b) => b.spent - a.spent);
@@ -526,15 +660,26 @@ export function computeQuarterlyAnalytics(
   const totalReceiptsCount = monthlyResults.reduce((sum, m) => sum + m.receiptCount, 0);
   const totalMealsCooked = monthlyResults.reduce((sum, m) => sum + m.mealsCookedCount, 0);
 
+  const activeMonthsLimit = round2(monthsWithData.reduce((sum, m) => sum + m.totalLimit, 0));
+  const budgetUsedPct = activeMonthsLimit > 0 ? Math.round((totalSpent / activeMonthsLimit) * 100) : 0;
+
   const avgDivisor = Math.max(
     1,
     activeMonths.filter((m) => m.hasData).length || activeMonths.length
   );
   const avgMonthlySpentEur = round2(totalSpent / avgDivisor);
 
-  const grossBaseline = totalSpent + trackedSavingsEur;
+  // Deal efficiency on real spending (always 0–100%)
+  const dealBaseline = totalSpent + trackedSavingsEur;
+  const dealSavingsRatePct =
+    dealBaseline > 0 && hasData ? Math.min(100, Math.round((trackedSavingsEur / dealBaseline) * 100)) : 0;
+
+  // Combined savings rate against active-months budget + tracked deals (never explodes past 100%)
+  const savingsBaseline = Math.max(activeMonthsLimit + trackedSavingsEur, dealBaseline);
   const savingsRatePct =
-    grossBaseline > 0 && hasData ? Math.round((totalCombinedSavedEur / grossBaseline) * 100) : 0;
+    savingsBaseline > 0 && hasData
+      ? Math.max(0, Math.min(100, Math.round((totalCombinedSavedEur / savingsBaseline) * 100)))
+      : 0;
 
   // Previous quarter delta
   const prevMeta = parseQuarterKey(prevQuarterKey);
@@ -570,13 +715,16 @@ export function computeQuarterlyAnalytics(
     monthsWithDataCount,
     isEstimate,
     totalLimit,
+    activeMonthsLimit,
     totalSpent,
+    budgetUsedPct,
     budgetSavedEur,
     trackedSavingsEur,
     realizedSavedEur,
     estimatedQuarterSavedEur,
     totalCombinedSavedEur,
     savingsRatePct,
+    dealSavingsRatePct,
     avgMonthlySpentEur,
     totalTxCount,
     totalReceiptsCount,
@@ -595,8 +743,14 @@ export function computeQuarterlyAnalytics(
 
 export interface PantryStatsResult {
   totalItems: number;
+  activeItemsCount: number;
+  emptyItemsCount: number;
   totalUnits: number;
+  pricedItemsCount: number;
+  missingPriceCount: number;
+  pricedValueSharePct: number;
   knownValueEur: number;
+  estimatedPlaceholderValueEur: number;
   estimatedTotalValueEur: number;
   atRiskValueEur: number;
   criticalCount: number;
@@ -604,8 +758,8 @@ export interface PantryStatsResult {
   openedItemsCount: number;
   sealedPacksCount: number;
   openPacksCount: number;
-  byLocation: Array<{ location: StorageLocation | 'Ohne Ort'; count: number; valueEur: number }>;
-  byCategory: Array<{ category: InventoryCategory; count: number; valueEur: number; criticalCount: number }>;
+  byLocation: Array<{ location: StorageLocation | 'Ohne Ort'; count: number; valueEur: number; sharePct: number }>;
+  byCategory: Array<{ category: InventoryCategory; count: number; valueEur: number; criticalCount: number; sharePct: number }>;
   totalMealsCooked: number;
   avgPrepMinutes: number;
   topCuisines: Array<{ cuisine: string; count: number }>;
@@ -613,15 +767,20 @@ export interface PantryStatsResult {
   discountedOffersCount: number;
   avgOfferDiscountPct: number;
   wasteRescueScore: number;
+  rescuedEventsCount: number;
 }
 
 export function computePantryAndKitchenStats(
   state: Pick<AppState, 'inventory' | 'cookedRecipes' | 'offers' | 'savingsLog'>,
   todayIso: string
 ): PantryStatsResult {
+  let activeItemsCount = 0;
+  let emptyItemsCount = 0;
   let totalUnits = 0;
   let knownValueEur = 0;
+  let pricedItemsCount = 0;
   let missingPriceCount = 0;
+  let estimatedPlaceholderValueEur = 0;
   let atRiskValueEur = 0;
   let criticalCount = 0;
   let soonCount = 0;
@@ -634,23 +793,62 @@ export function computePantryAndKitchenStats(
 
   for (const item of state.inventory) {
     const metrics = computeStockMetrics(item);
-    totalUnits += Math.max(1, metrics.sealedCount + metrics.openCount);
+    const totalPacks = metrics.sealedCount + metrics.openCount;
+    if (item.quantity <= 0 && totalPacks === 0) {
+      emptyItemsCount += 1;
+      continue;
+    }
+    activeItemsCount += 1;
+    const effectiveUnits = Math.max(totalPacks, item.quantity > 0 ? 1 : 0);
+    totalUnits += effectiveUnits;
     sealedPacksCount += metrics.sealedCount;
     openPacksCount += metrics.openCount;
     if (metrics.hasOpened) openedItemsCount += 1;
 
+    // Exact pack-fraction multiplier using recorded openUnits fillPercent when available (no Math.max(1, ...) inflation)
+    const openUnitsArr = item.stock?.openUnits ?? [];
+    const openWeighted =
+      openUnitsArr.length > 0
+        ? openUnitsArr.reduce(
+            (sum, u) =>
+              sum + (Number.isFinite(u.fillPercent) ? Math.max(0.05, Math.min(1, u.fillPercent / 100)) : 0.65),
+            0
+          )
+        : metrics.openCount * 0.65;
+    // Household & subunit countable items (e.g. 40 × 1 Tab @ 4,45 €, 4 × 1 Rolle @ 2,45 €) store the pack price in priceEur
+    const isSubunitPackPriced =
+      openUnitsArr.length === 0 &&
+      (totalPacks > 1 || item.quantity > 1) &&
+      (item.category === 'Haushalt & Drogerie' ||
+        item.category === 'Küche & Non-Food' ||
+        item.stock?.packUnit === 'tab' ||
+        item.stock?.packUnit === 'rolle' ||
+        item.stock?.packUnit === 'zehe' ||
+        item.stock?.packUnit === 'wl' ||
+        /^1\s*(?:tab|rolle|zehe|kapsel|pad|teebeutel|kaffeefilter|müllbeutel|beutel|blatt|tuch)\b/i.test(
+          (item.amount || '').trim()
+        ));
+    const weightedPackCount = isSubunitPackPriced
+      ? 1
+      : totalPacks > 0
+        ? metrics.sealedCount + openWeighted
+        : Math.max(0, item.quantity);
+
     const unitPrice = typeof item.priceEur === 'number' && item.priceEur > 0 ? item.priceEur : null;
-    const itemValue =
+    const itemValue = unitPrice !== null ? round2(unitPrice * weightedPackCount) : 0;
+    const effectiveValue =
       unitPrice !== null
-        ? round2(unitPrice * Math.max(1, metrics.sealedCount + (metrics.openCount > 0 ? 0.65 * metrics.openCount : 0)))
-        : 0;
+        ? itemValue
+        : round2(1.5 * weightedPackCount);
+
     if (unitPrice !== null) {
       knownValueEur = round2(knownValueEur + itemValue);
+      pricedItemsCount += 1;
     } else {
       missingPriceCount += 1;
+      estimatedPlaceholderValueEur = round2(estimatedPlaceholderValueEur + effectiveValue);
     }
 
-    const effectiveValue = unitPrice !== null ? itemValue : 1.5;
     const shelfStable = isShelfStableNonCriticalItem(item);
     const isCritical = !shelfStable && item.status === 'Kritisch (1-2 Tage)';
     const isSoon = !shelfStable && item.status === 'Bald (diese Woche)';
@@ -674,14 +872,24 @@ export function computePantryAndKitchenStats(
     });
   }
 
-  const estimatedTotalValueEur = round2(knownValueEur + missingPriceCount * 1.5);
+  const estimatedTotalValueEur = round2(knownValueEur + estimatedPlaceholderValueEur);
+  const pricedValueSharePct =
+    estimatedTotalValueEur > 0 ? Math.round((knownValueEur / estimatedTotalValueEur) * 100) : 0;
 
   const byLocation = Array.from(locMap.entries())
-    .map(([location, info]) => ({ location, ...info }))
-    .sort((a, b) => b.count - a.count);
+    .map(([location, info]) => ({
+      location,
+      ...info,
+      sharePct: estimatedTotalValueEur > 0 ? Math.round((info.valueEur / estimatedTotalValueEur) * 100) : 0,
+    }))
+    .sort((a, b) => b.valueEur - a.valueEur || b.count - a.count);
 
   const byCategory = Array.from(catMap.entries())
-    .map(([category, info]) => ({ category, ...info }))
+    .map(([category, info]) => ({
+      category,
+      ...info,
+      sharePct: estimatedTotalValueEur > 0 ? Math.round((info.valueEur / estimatedTotalValueEur) * 100) : 0,
+    }))
     .sort((a, b) => b.valueEur - a.valueEur);
 
   const totalMealsCooked = state.cookedRecipes.length;
@@ -710,15 +918,29 @@ export function computePantryAndKitchenStats(
   const avgOfferDiscountPct =
     discounts.length > 0 ? Math.round(discounts.reduce((s, d) => s + d, 0) / discounts.length) : 0;
 
-  const rescuedCount = (state.savingsLog ?? []).filter((s) => s.kind === 'rescued_food').length;
-  const criticalRatio = state.inventory.length > 0 ? criticalCount / state.inventory.length : 0;
-  const rawScore = 72 + rescuedCount * 4 + totalMealsCooked * 2 - criticalRatio * 35;
-  const wasteRescueScore = Math.max(25, Math.min(99, Math.round(rawScore)));
+  const rescuedEventsCount = (state.savingsLog ?? []).filter((s) => s.kind === 'rescued_food').length;
+  const criticalRatio = activeItemsCount > 0 ? criticalCount / activeItemsCount : 0;
+  const wasteRescueScore =
+    activeItemsCount === 0 && totalMealsCooked === 0 && rescuedEventsCount === 0
+      ? 0
+      : Math.max(
+          25,
+          Math.min(
+            99,
+            Math.round(72 + rescuedEventsCount * 4 + totalMealsCooked * 2 - criticalRatio * 35)
+          )
+        );
 
   return {
     totalItems: state.inventory.length,
+    activeItemsCount,
+    emptyItemsCount,
     totalUnits,
+    pricedItemsCount,
+    missingPriceCount,
+    pricedValueSharePct,
     knownValueEur,
+    estimatedPlaceholderValueEur,
     estimatedTotalValueEur,
     atRiskValueEur,
     criticalCount,
@@ -735,6 +957,7 @@ export function computePantryAndKitchenStats(
     discountedOffersCount: discounts.length,
     avgOfferDiscountPct,
     wasteRescueScore,
+    rescuedEventsCount,
   };
 }
 
