@@ -8300,6 +8300,15 @@ export default function App() {
         });
       }}
       onPlanRecipe={handlePlanRecipe}
+      onMarkSlotCooked={handleMarkPlannedSlotCooked}
+      onAddMissingIngredient={(name, amount, storeHint) => {
+        handleQuickAddShopping({
+          item: amount ? `${name} (${amount})` : name,
+          store: storeHint || stateRef.current.preferences.selectedStores[0] || 'Supermarkt',
+          note: 'Heute fehlt',
+          priority: 'hoch',
+        });
+      }}
       onTogglePrivacyMask={() => {
         const cur = stateRef.current.preferences.privacy ?? DEFAULT_PRIVACY_PREFERENCES;
         const nextPrivacy = { ...cur, maskAmountsOnHome: !cur.maskAmountsOnHome };

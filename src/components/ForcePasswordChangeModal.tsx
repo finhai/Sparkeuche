@@ -240,7 +240,7 @@ export const ForcePasswordChangeModal: React.FC<ForcePasswordChangeModalProps> =
                   )}
                 </div>
                 <span className="block text-[11px] text-[#A896A3]">
-                  2–32 Zeichen: Kleinbuchstaben, Zahlen, Punkt, _ oder -
+                  2–32 Zeichen (Kleinbuchstaben, Zahlen, Punkt, _ oder -). <strong className="text-[#CFC1CB] font-medium">Dauerhaft festgelegt</strong> — später nicht änderbar.
                 </span>
               </label>
             </div>

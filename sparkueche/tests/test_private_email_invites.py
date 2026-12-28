@@ -206,13 +206,16 @@ def test_first_login_skip_start_password_and_profile_avatar_color(tmp_path: Path
     with pytest.raises(ValueError, match="Aktuelles Passwort"):
         auth_repo.change_own_password(uid, "", "NochEinPasswort99!", db_path=db_path)
 
-    # Own profile update changes username + avatar_color; invalid color normalizes safely
+    # After onboarding, username is permanently locked
+    with pytest.raises(ValueError, match="dauerhaft festgelegt"):
+        auth_repo.update_own_profile(uid, username="kuechenmax", db_path=db_path)
+
+    # Updating avatar_color remains allowed; invalid color normalizes safely to rose
     updated = auth_repo.update_own_profile(
         uid,
-        username="kuechenmax",
         avatar_color="not-a-color",
         db_path=db_path,
     )
-    assert updated["username"] == "kuechenmax"
+    assert updated["username"] == "kochmax"
     assert updated["avatar_color"] == "rose"
 

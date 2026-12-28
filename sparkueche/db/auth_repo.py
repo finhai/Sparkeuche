@@ -458,7 +458,15 @@ def update_own_profile(
         if not row or not row["is_active"]:
             raise ValueError("Benutzerkonto wurde nicht gefunden.")
         keys = set(row.keys())
-        next_username = normalize_username(username) if username is not None and username.strip() else str(row["username"])
+        profile_completed = bool(row["profile_completed"]) if "profile_completed" in keys else True
+        current_username = str(row["username"])
+        if username is not None and username.strip():
+            requested_username = normalize_username(username)
+            if profile_completed and requested_username != current_username.lower():
+                raise ValueError("Dein Benutzername wurde dauerhaft festgelegt und kann nicht geändert werden.")
+            next_username = requested_username
+        else:
+            next_username = current_username
         next_name = (
             (display_name or "").strip()[:60]
             if display_name is not None
