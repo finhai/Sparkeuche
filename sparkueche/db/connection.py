@@ -516,6 +516,8 @@ def _migrate_legacy_offers_table(conn: sqlite3.Connection) -> None:
         ("offer_category", "'Kochen'"),
         ("image_url", "''"),
         ("week_key", "''"),
+        ("requires_app", "0"),
+        ("app_program", "''"),
         ("created_at", "datetime('now', 'localtime')"),
     )
     needs_rebuild = "created_at" not in info
@@ -529,24 +531,34 @@ def _migrate_legacy_offers_table(conn: sqlite3.Connection) -> None:
         return
 
     existing_cols = set(info.keys())
-    select_exprs: list[str] = [
-        "id" if "id" in existing_cols else "NULL AS id",
-        "COALESCE(store, 'Unbekannt')" if "store" in existing_cols else "'Unbekannt'",
-        "COALESCE(product, '')" if "product" in existing_cols else "''",
+    col_mapping: list[tuple[str, str]] = [
+        ("id", "id" if "id" in existing_cols else "NULL AS id"),
+        ("store", "COALESCE(store, 'Unbekannt')" if "store" in existing_cols else "'Unbekannt'"),
+        ("product", "COALESCE(product, '')" if "product" in existing_cols else "''"),
+        ("price", "COALESCE(price, 0.0)" if "price" in existing_cols else "0.0"),
+        ("original_price", "original_price" if "original_price" in existing_cols else "NULL"),
+        ("unit", "COALESCE(unit, '')" if "unit" in existing_cols else "''"),
+        ("base_price", "COALESCE(base_price, '')" if "base_price" in existing_cols else "''"),
+        ("valid_from", "COALESCE(valid_from, '')" if "valid_from" in existing_cols else "''"),
+        ("valid_until", "COALESCE(valid_until, '')" if "valid_until" in existing_cols else "''"),
+        ("sale_label", "COALESCE(sale_label, '')" if "sale_label" in existing_cols else "''"),
+        ("note", "COALESCE(note, '')" if "note" in existing_cols else "''"),
+        ("tags_json", "COALESCE(tags_json, '[]')" if "tags_json" in existing_cols else "'[]'"),
+        ("offer_category", "COALESCE(offer_category, 'Kochen')" if "offer_category" in existing_cols else "'Kochen'"),
+        ("image_url", "COALESCE(image_url, '')" if "image_url" in existing_cols else "''"),
+        ("week_key", "COALESCE(week_key, '')" if "week_key" in existing_cols else "''"),
+        ("requires_app", "COALESCE(requires_app, 0)" if "requires_app" in existing_cols else "0"),
+        ("app_program", "COALESCE(app_program, '')" if "app_program" in existing_cols else "''"),
+        ("non_app_price", "non_app_price" if "non_app_price" in existing_cols else "NULL"),
+        (
+            "created_at",
+            "COALESCE(NULLIF(created_at, ''), datetime('now', 'localtime'))"
+            if "created_at" in existing_cols
+            else "datetime('now', 'localtime')",
+        ),
     ]
-    for col, default_expr in expected_defaults:
-        if col == "created_at":
-            if col in existing_cols:
-                select_exprs.append("COALESCE(NULLIF(created_at, ''), datetime('now', 'localtime'))")
-            else:
-                select_exprs.append("datetime('now', 'localtime')")
-        elif col == "price":
-            select_exprs.append("COALESCE(price, 0.0)" if col in existing_cols else "0.0")
-        else:
-            select_exprs.append(f"COALESCE({col}, {default_expr})" if col in existing_cols else default_expr)
-    # Insert original_price right after price to match offers_v2 column order
-    orig_expr = "original_price" if "original_price" in existing_cols else "NULL"
-    select_exprs.insert(4, orig_expr)
+    target_cols = ", ".join(name for name, _expr in col_mapping)
+    select_exprs = ", ".join(expr for _name, expr in col_mapping)
 
     conn.execute("DROP TABLE IF EXISTS offers_v2")
     conn.execute(
@@ -567,18 +579,17 @@ def _migrate_legacy_offers_table(conn: sqlite3.Connection) -> None:
             offer_category TEXT NOT NULL DEFAULT 'Kochen',
             image_url TEXT NOT NULL DEFAULT '',
             week_key TEXT NOT NULL DEFAULT '',
+            requires_app INTEGER NOT NULL DEFAULT 0,
+            app_program TEXT NOT NULL DEFAULT '',
+            non_app_price REAL,
             created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
         )
         """
     )
     conn.execute(
         f"""
-        INSERT INTO offers_v2 (
-            id, store, product, price, original_price, unit, base_price,
-            valid_from, valid_until, sale_label, note, tags_json,
-            offer_category, image_url, week_key, created_at
-        )
-        SELECT {", ".join(select_exprs)}
+        INSERT INTO offers_v2 ({target_cols})
+        SELECT {select_exprs}
         FROM offers
         """
     )
