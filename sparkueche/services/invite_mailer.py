@@ -9,6 +9,7 @@ import smtplib
 import ssl
 from datetime import datetime
 from email.message import EmailMessage
+from email.utils import formataddr, formatdate, make_msgid, parseaddr
 from typing import Any
 from urllib.parse import quote, urlencode, urlparse, urlunparse
 
@@ -120,7 +121,7 @@ def build_invite_email(
             "- Vorrat & Scannen: Haltbarkeit & offene Packungen im Blick, plus Rückgängig/Wiederholen. Live-Kamera-Scan für lange Kassenbons (mehrere Teilfotos) & Barcodes läuft ausschließlich am Smartphone; am PC stehen Datei-Upload & manuelle Eingabe bereit.",
             "- Plan & Einkauf: Abwechslungsreiche Wochenpläne passend zu Vorrat & Budget, gruppierte Angebote mit App-Preis-Kennzeichnung (z. B. Lidl Plus, Kaufland Card) & „Ohne App“-Filter, sowie eine nach Abteilungen sortierte Einkaufsliste.",
             "- Kochen: Geführter Kochmodus mit Multi-Timer, Handy-PiP-Ansicht, Wake-Lock und Einheiten-Umschalter (Metrisch/Imperial).",
-            "- Budget & Kalender: Monatliche/quartalsweise Ausgaben & Ersparnis im Blick. Optional kannst du Termine direkt mit Google Kalender synchronisieren – ohne störende Push-Nachrichten aus der App.",
+            "- Budget & Kalender: Monatliche/quartalsweise Ausgaben & Ersparnis im Blick. Termine lassen sich direkt in deiner nativen Kalender-App abonnieren (Apple Kalender, Outlook, Thunderbird oder Android/ICSx⁵ per webcal:// / .ics inkl. nativer Erinnerungen – ganz ohne Google-Konto; Google Kalender ist optional) – ohne störende Push-Nachrichten aus der App.",
             "",
             "AUF DEM HANDY ALS APP & AM DESKTOP NUTZEN",
             "Hinweis: Öffne den Link dafür direkt in Safari bzw. Chrome – nicht im Vorschau-Browser deines E-Mail-Programms.",
@@ -212,7 +213,7 @@ def build_invite_email(
           <tr><td style="height:6px;"></td></tr>
           <tr><td style="padding:7px 10px;background:#18121B;border:1px solid rgba(245,239,243,0.08);border-radius:8px;font-size:13px;color:#CFC1CB;"><strong style="color:#B8C4F0;">Kochen:</strong> Geführter Kochmodus mit Multi-Timer, Handy-PiP-Ansicht, Wake-Lock und Einheiten-Umschalter (Metrisch/Imperial).</td></tr>
           <tr><td style="height:6px;"></td></tr>
-          <tr><td style="padding:7px 10px;background:#18121B;border:1px solid rgba(245,239,243,0.08);border-radius:8px;font-size:13px;color:#CFC1CB;"><strong style="color:#F5EFF3;">Budget &amp; Kalender:</strong> Ausgaben &amp; Ersparnis im Blick. Optionaler Google-Kalender-Sync direkt in deinen Kalender – ohne störende Push-Nachrichten.</td></tr>
+          <tr><td style="padding:7px 10px;background:#18121B;border:1px solid rgba(245,239,243,0.08);border-radius:8px;font-size:13px;color:#CFC1CB;"><strong style="color:#F5EFF3;">Budget &amp; Kalender:</strong> Ausgaben &amp; Ersparnis im Blick. Termine direkt in deiner nativen Kalender-App (Apple Kalender, Outlook, Thunderbird oder Android/ICSx⁵ per <em>webcal://</em> / <em>.ics</em> inkl. Erinnerungen – Google Kalender ist optional), ohne störende Push-Nachrichten.</td></tr>
         </table>
 
         <h2 style="margin:20px 0 8px;font-size:15px;color:#F5EFF3;">Auf Handy (App) &amp; Desktop nutzen</h2>
@@ -302,9 +303,18 @@ def send_invite_email_smtp(
     smtp_pass = os.getenv("SMTP_PASS") or ""
 
     clean_to = _clean_header(to_email.lower(), 160)
+    sender_name, sender_addr = parseaddr(sender)
+    from_header = formataddr((_clean_header(sender_name, 80), sender_addr)) if sender_addr else sender
+    reply_to_raw = _clean_header(os.getenv("SMTP_REPLY_TO") or sender_addr or sender, 160)
+    msg_domain = sender_addr.split("@", 1)[1].strip() if "@" in sender_addr else None
+
     msg = EmailMessage()
-    msg["From"] = sender
+    msg["From"] = from_header
     msg["To"] = clean_to
+    if reply_to_raw:
+        msg["Reply-To"] = reply_to_raw
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid(domain=msg_domain)
     msg["Subject"] = _clean_header(subject, 160)
     msg.set_content(text_body)
     msg.add_alternative(html_body, subtype="html")

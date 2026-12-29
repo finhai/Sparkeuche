@@ -2598,14 +2598,6 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
               </div>
             </div>
 
-            {/* Direct writable Google Calendar sync (creates real entries with native reminders) */}
-            <GoogleCalendarDirectSync
-              events={upcomingEvents}
-              todayIso={todayIso}
-              includeAlarms={includeAlarms}
-              includeCookAlarms={includeCookAlarms}
-            />
-
             {/* Step 3: Action + QR */}
             <div className="grid gap-4 sm:grid-cols-[1fr_auto] items-start rounded-xl border border-[#F5EFF3]/10 bg-[#1D1620] p-4">
               <div className="space-y-3 min-w-0">
@@ -2699,55 +2691,70 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
               )}
             </div>
 
-            {/* Google Calendar 1-Click Event List */}
-            <div className="space-y-2 rounded-xl border border-[#F5EFF3]/10 bg-[#1D1620] p-4">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold text-[#F5EFF3]">
-                  Einzelne Termine per 1-Klick in Google Kalender öffnen
-                </h3>
-                <span className="text-[11px] text-[#A896A3] tabular-nums">
-                  Nächste {upcomingEvents.length}
-                </span>
-              </div>
-              {upcomingEvents.length === 0 ? (
-                <p className="text-xs text-[#A896A3]">
-                  Keine anstehenden Termine für diese Auswahl gefunden.
-                </p>
-              ) : (
-                <div className="max-h-44 overflow-y-auto divide-y divide-[#F5EFF3]/8 pr-1">
-                  {upcomingEvents.map((ev) => (
-                    <div key={ev.id} className="py-2 flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-2 min-w-0 flex-1">
-                        {ev.slotIconKey && (
-                          <MealSlotIconBadge iconKey={ev.slotIconKey} size="xs" title={ev.slotLabel} />
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <p className="text-xs font-medium text-[#F5EFF3] truncate">{ev.title}</p>
-                          <p className="text-[11px] text-[#A896A3] tabular-nums">
-                            {formatShortGermanDate(ev.dateIso)}
-                            {ev.allDay ? ' · Ganztägig' : ` · ${ev.startTime} Uhr`}
-                          </p>
+            {/* Optional Google Calendar tools (only when Google is selected) */}
+            {deviceTarget === 'google' && (
+              <>
+                <GoogleCalendarDirectSync
+                  events={upcomingEvents}
+                  todayIso={todayIso}
+                  includeAlarms={includeAlarms}
+                  includeCookAlarms={includeCookAlarms}
+                />
+
+                <div className="space-y-2 rounded-xl border border-[#F5EFF3]/10 bg-[#1D1620] p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-[#F5EFF3]">
+                      Einzelne Termine per 1-Klick in Google Kalender öffnen
+                    </h3>
+                    <span className="text-[11px] text-[#A896A3] tabular-nums">
+                      Nächste {upcomingEvents.length}
+                    </span>
+                  </div>
+                  {upcomingEvents.length === 0 ? (
+                    <p className="text-xs text-[#A896A3]">
+                      Keine anstehenden Termine für diese Auswahl gefunden.
+                    </p>
+                  ) : (
+                    <div className="max-h-44 overflow-y-auto divide-y divide-[#F5EFF3]/8 pr-1">
+                      {upcomingEvents.map((ev) => (
+                        <div key={ev.id} className="py-2 flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            {ev.slotIconKey && (
+                              <MealSlotIconBadge iconKey={ev.slotIconKey} size="xs" title={ev.slotLabel} />
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-medium text-[#F5EFF3] truncate">{ev.title}</p>
+                              <p className="text-[11px] text-[#A896A3] tabular-nums">
+                                {formatShortGermanDate(ev.dateIso)}
+                                {ev.allDay ? ' · Ganztägig' : ` · ${ev.startTime} Uhr`}
+                              </p>
+                            </div>
+                          </div>
+                          <a
+                            href={buildGoogleCalendarEventUrl(ev)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-[#F5EFF3]/12 bg-[#161119] px-2.5 py-1.5 text-[11px] font-medium text-[#DE6B9C] hover:border-[#C94B82]"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                            Google
+                          </a>
                         </div>
-                      </div>
-                      <a
-                        href={buildGoogleCalendarEventUrl(ev)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-[#F5EFF3]/12 bg-[#161119] px-2.5 py-1.5 text-[11px] font-medium text-[#DE6B9C] hover:border-[#C94B82]"
-                      >
-                        <ExternalLink className="h-3 w-3" />
-                        Google
-                      </a>
+                      ))}
                     </div>
-                  ))}
+                  )}
                 </div>
-              )}
-            </div>
+              </>
+            )}
 
             {/* Live Server Feed Section */}
             <div className="space-y-2.5 rounded-xl border border-[#F5EFF3]/10 bg-[#1D1620] p-3.5">
               <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-semibold">Dauerhafter Heimserver-Abo-Link (automatische Updates)</p>
+                <p className="text-xs font-semibold">
+                  {isLanServer
+                    ? 'Dauerhafter Heimserver-Abo-Link (automatische Updates)'
+                    : 'Dauerhafter Kalender-Abo-Link (automatische Updates)'}
+                </p>
                 {serverMode && onRotateFeedToken && (
                   <button
                     type="button"
