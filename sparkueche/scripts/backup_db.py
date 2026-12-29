@@ -7,12 +7,18 @@ import gzip
 import os
 import shutil
 import sqlite3
+import sys
 import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-import config
+# Stelle sicher, dass `sparkueche/` im Suchpfad liegt, egal von wo das Skript aufgerufen wird.
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+import config  # noqa: E402
 
 _CORE_TABLES: tuple[str, ...] = (
     "inventory",
@@ -27,6 +33,28 @@ _AUTH_TABLES: tuple[str, ...] = (
     "invitations",
 )
 _REQUIRED_TABLES: tuple[str, ...] = _CORE_TABLES
+
+
+def _resolve_backup_dir(backup_dir: Path | None = None) -> Path:
+    return (
+        backup_dir
+        or Path(os.getenv("SPARKUECHE_BACKUP_DIR") or "/home/faule/Sparkueche_backups")
+    ).expanduser().resolve()
+
+
+def find_latest_backup(backup_dir: Path | None = None) -> Path:
+    """Sucht das neueste .db.gz-Backup im Backup-Verzeichnis."""
+    dest_root = _resolve_backup_dir(backup_dir)
+    if not dest_root.is_dir():
+        raise FileNotFoundError(f"Backup-Verzeichnis nicht gefunden: {dest_root}")
+    candidates = sorted(
+        dest_root.glob("spar_kueche_*.db.gz"),
+        key=lambda p: (p.stat().st_mtime_ns, p.name),
+        reverse=True,
+    )
+    if not candidates:
+        raise FileNotFoundError(f"Kein Backup-Archiv in {dest_root} gefunden")
+    return candidates[0]
 
 
 def verify_backup_restore(
@@ -93,10 +121,7 @@ def run_backup(
     if not src.exists():
         raise FileNotFoundError(f"Datenbank nicht gefunden: {src}")
 
-    dest_root = (
-        backup_dir
-        or Path(os.getenv("SPARKUECHE_BACKUP_DIR") or "/home/faule/Sparkueche_backups")
-    ).expanduser().resolve()
+    dest_root = _resolve_backup_dir(backup_dir)
     dest_root.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(dest_root, 0o700)
@@ -143,7 +168,14 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description="SparKüche SQLite-WAL-Backup & Restore-Verifikation")
     parser.add_argument("--db-path", type=Path, default=None, help="Pfad zur zu sichernden SQLite-Datenbank")
-    parser.add_argument("--verify", type=Path, default=None, help="Vorhandenes .db.gz-Backup entpacken und prüfen")
+    parser.add_argument(
+        "--verify",
+        nargs="?",
+        const="__LATEST__",
+        type=str,
+        default=None,
+        help="Vorhandenes .db.gz-Backup entpacken und prüfen (ohne Pfad: neuestes Backup)",
+    )
     parser.add_argument("--restore-to", type=Path, default=None, help="Zielpfad für Test-Wiederherstellung")
     args = parser.parse_args()
 
@@ -153,9 +185,10 @@ if __name__ == "__main__":
             load_dotenv_file(target_env)
     load_dotenv_file()
     if args.verify is not None:
-        res = verify_backup_restore(args.verify, restore_target=args.restore_to)
+        verify_path = find_latest_backup() if args.verify == "__LATEST__" else Path(args.verify)
+        res = verify_backup_restore(verify_path, restore_target=args.restore_to)
         print(
-            f"Restore-Verifikation OK: {res['tableCount']} Tabellen, "
+            f"Restore-Verifikation OK ({verify_path}): {res['tableCount']} Tabellen, "
             f"{res['users']} Konten, {res['inventory']} Vorratsartikel ({res['sizeBytes']} Bytes)"
         )
     else:
