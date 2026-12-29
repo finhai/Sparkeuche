@@ -14,9 +14,9 @@ from typing import Any
 from urllib.parse import urljoin
 
 from services.net_safety import BROWSER_USER_AGENT, safe_get
+from services.offers.app_requirement import detect_offer_app_requirement
 from services.offers.base import store_matches
 from services.offers.sources.custom_web import _parse_price
-from services.offers.app_requirement import detect_offer_app_requirement
 from services.offers.sources.kaufda import _geocode_zip_to_coords
 
 logger = logging.getLogger(__name__)
