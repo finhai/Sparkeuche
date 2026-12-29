@@ -107,25 +107,31 @@ def build_invite_email(
             f"Gültig bis:   {expiry_label}",
             "",
             "ERSTER START IN 3 SCHRITTEN",
-            "1. Öffne den Anmelde-Link und melde dich mit E-Mail und Einmal-Startpasswort an.",
-            "2. Wähle deinen eigenen Benutzernamen und ersetze das Startpasswort direkt durch dein eigenes Passwort. Diese Angaben bleiben privat – auch die Verwaltung sieht sie nicht.",
-            "3. Durchlaufe die 1-Minuten-Einrichtung (PLZ, Märkte, Geschmack, Budget, Design) und aktiviere optional die 2-Faktor-Anmeldung (2FA) unter Einstellungen → Sicherheit.",
+            "1. Öffne den Anmelde-Link direkt im Browser (Safari / Chrome / Firefox) und melde dich mit E-Mail und Einmal-Startpasswort an.",
+            "2. Wähle deinen eigenen Benutzernamen (Achtung: nach der Einrichtung dauerhaft festgelegt und nicht mehr änderbar) und ersetze das Startpasswort durch dein eigenes Passwort (mind. 10 Zeichen, Groß-/Kleinbuchstaben & Zahl empfohlen). Diese Angaben bleiben privat – auch die Verwaltung sieht sie nicht. Danach kannst du dich jederzeit per Benutzername oder E-Mail anmelden.",
+            "3. Durchlaufe die 1-Minuten-Einrichtung (PLZ, Märkte, Geschmack, Budget, Design) und aktiviere optional die 2-Faktor-Anmeldung (2FA) unter Einstellungen → Profil & Konto (Bereich „Sicherheit & Anmeldung“). Bitte speichere die 2FA-Wiederherstellungscodes sicher ab.",
             "",
             "HAUSHALT EINRICHTEN (PAARE, WGs & FREUNDE)",
-            "- Gemeinsamer Haushalt (Partner / WG): Nutzt ein gemeinsames Einladungskonto für eure Küche. Weitere Handys oder PCs koppelt ihr bequem per QR-Code unter Einstellungen → Geräte & Sync (starkes Passwort und optional 2FA empfohlen). Pro Artikel oder Ausgabe könnt ihr zwischen „Haushalt“ und „Privat“ umschalten.",
+            "- Gemeinsamer Haushalt (Partner / WG): Nutzt ein gemeinsames Einladungskonto für eure Küche. Weitere Handys oder PCs koppelt ihr bequem per QR-Code über „Verknüpfte Geräte“ (Geräte & Sync im Einstellungsmenü; starkes Passwort und optional 2FA empfohlen). Pro Artikel oder Ausgabe könnt ihr zwischen „Haushalt“ und „Privat“ umschalten.",
             "- Eigener Haushalt (getrennte Freunde): Jede Person bzw. jeder Haushalt bekommt eine eigene Einladung per E-Mail. Alle Vorräte, Pläne und Budgets bleiben strikt voneinander getrennt.",
             "",
             "KURZANLEITUNG: DEINE 5 BEREICHE",
             "- Heute: Dein täglicher Start – heutige Gerichte direkt starten, fehlende Zutaten mit „+ Liste“ ergänzen und dringende Vorräte retten.",
-            "- Vorrat & Scannen: Haltbarkeit & offene Packungen im Blick, Handy-Kamera für lange Kassenbons (mehrere Teilfotos) & Barcodes, plus Rückgängig/Wiederholen.",
+            "- Vorrat & Scannen: Haltbarkeit & offene Packungen im Blick, plus Rückgängig/Wiederholen. Live-Kamera-Scan für lange Kassenbons (mehrere Teilfotos) & Barcodes läuft ausschließlich am Smartphone; am PC stehen Datei-Upload & manuelle Eingabe bereit.",
             "- Plan & Einkauf: Abwechslungsreiche Wochenpläne passend zu Vorrat & Budget, gruppierte Angebote mit App-Preis-Kennzeichnung (z. B. Lidl Plus, Kaufland Card) & „Ohne App“-Filter, sowie eine nach Abteilungen sortierte Einkaufsliste.",
             "- Kochen: Geführter Kochmodus mit Multi-Timer, Handy-PiP-Ansicht, Wake-Lock und Einheiten-Umschalter (Metrisch/Imperial).",
             "- Budget & Kalender: Monatliche/quartalsweise Ausgaben & Ersparnis im Blick. Optional kannst du Termine direkt mit Google Kalender synchronisieren – ohne störende Push-Nachrichten aus der App.",
             "",
             "AUF DEM HANDY ALS APP & AM DESKTOP NUTZEN",
+            "Hinweis: Öffne den Link dafür direkt in Safari bzw. Chrome – nicht im Vorschau-Browser deines E-Mail-Programms.",
             "- iPhone / iPad (Safari): Link öffnen → Teilen-Symbol → „Zum Home-Bildschirm“ → „Hinzufügen“.",
             "- Android (Chrome): Link öffnen → Drei-Punkte-Menü → „App installieren“.",
             f"- Desktop (PC / Mac): {safe_origin} im Browser (Chrome, Edge, Firefox, Safari) öffnen und anmelden.",
+            "",
+            "GUT ZU WISSEN FÜR DEN ALLTAG",
+            "- Passwort vergessen / Konto gesperrt / 2FA verloren: Da es auf diesem privaten Server keinen automatischen Self-Service-Reset gibt, antworte einfach kurz auf diese E-Mail – die Verwaltung stellt dir ein neues Einmal-Passwort aus oder entsperrt dein Konto.",
+            "- Datenschutz & Backups: Deine Daten bleiben privat (keine Werbung, kein Tracking, keine Weitergabe). Tägliche Backups laufen automatisch; zusätzlich kannst du jederzeit unter Einstellungen → Budget & Datenschutz einen eigenen Export herunterladen.",
+            "- Fragen oder Fehler entdeckt? Falls ein Kassenbon, eine Einheit oder ein Angebotspreis komisch aussieht, antworte einfach direkt auf diese Nachricht.",
             "",
             "Viele Grüße",
             f"Dein SparKüche-Team ({clean_inviter})",
@@ -178,20 +184,21 @@ def build_invite_email(
           <div style="margin:4px 0;"><strong>Einmal-Startpasswort:</strong> <code style="display:inline-block;padding:2px 7px;border-radius:6px;background:#241B28;color:#F5EFF3;font-size:14px;letter-spacing:0.04em;">{esc_pw}</code></div>
           <div style="margin:4px 0;"><strong>Rolle:</strong> {esc_role}</div>
           <div style="margin:4px 0;"><strong>Gültig bis:</strong> {esc_expiry}</div>
-          <p style="margin:10px 0 14px;font-size:12px;color:#E4B45C;">Wichtig: Bei der ersten Anmeldung wählst du deinen eigenen Benutzernamen und dein persönliches Passwort. Diese Angaben bleiben privat – auch die Verwaltung sieht sie nicht.</p>
+          <p style="margin:10px 0 14px;font-size:12px;color:#E4B45C;">Wichtig: Bei der ersten Anmeldung wählst du deinen eigenen Benutzernamen (<strong>dauerhaft festgelegt</strong>, später nicht änderbar) und dein persönliches Passwort (mind. 10 Zeichen). Diese Angaben bleiben privat – auch die Verwaltung sieht sie nicht.</p>
           <a href="{esc_login}" style="display:inline-block;padding:11px 18px;border-radius:8px;background:#C94B82;color:#F5EFF3;text-decoration:none;font-weight:600;font-size:14px;">Jetzt anmelden &amp; starten</a>
+          <div style="margin-top:10px;font-size:11px;color:#A896A3;word-break:break-all;">Direktlink (falls der Button nicht klappt): <a href="{esc_login}" style="color:#E488B2;">{esc_login}</a></div>
         </div>
 
         <h2 style="margin:20px 0 8px;font-size:15px;color:#F5EFF3;">Erster Start in 3 Schritten</h2>
         <ol style="margin:0 0 18px;padding-left:20px;color:#CFC1CB;">
-          <li style="margin-bottom:4px;">Anmelde-Link öffnen und mit E-Mail &amp; Einmal-Startpasswort einloggen.</li>
-          <li style="margin-bottom:4px;">Eigenen Benutzernamen &amp; privates Passwort festlegen.</li>
-          <li>1-Minuten-Einrichtung (PLZ, Märkte, Budget, Design) abschließen und optional <strong>2FA</strong> unter <em>Einstellungen → Sicherheit</em> aktivieren.</li>
+          <li style="margin-bottom:4px;">Anmelde-Link direkt im Browser (Safari / Chrome / Firefox) öffnen und mit E-Mail &amp; Einmal-Startpasswort einloggen.</li>
+          <li style="margin-bottom:4px;">Eigenen Benutzernamen (dauerhaft) &amp; privates Passwort (mind. 10 Zeichen, Groß-/Kleinbuchstaben &amp; Zahl empfohlen) festlegen. Danach funktioniert der Login per Benutzername <em>oder</em> E-Mail.</li>
+          <li>1-Minuten-Einrichtung (PLZ, Märkte, Budget, Design) abschließen und optional <strong>2FA</strong> unter <em>Einstellungen → Profil &amp; Konto</em> (<em>Sicherheit &amp; Anmeldung</em>) aktivieren. Wiederherstellungscodes gut aufheben!</li>
         </ol>
 
         <div style="margin:0 0 20px;padding:14px 16px;background:#161119;border:1px solid rgba(184,196,240,0.28);border-radius:12px;">
           <div style="font-size:13px;font-weight:600;color:#B8C4F0;margin-bottom:6px;">Haushalt einrichten (Paare, WGs &amp; Freunde)</div>
-          <p style="margin:0 0 8px;font-size:13px;color:#CFC1CB;"><strong style="color:#F5EFF3;">Gemeinsamer Haushalt (Partner / WG):</strong> Nutzt ein gemeinsames Einladungskonto. Weitere Handys oder PCs koppelt ihr per QR-Code unter <em>Einstellungen → Geräte &amp; Sync</em>. Ein starkes Passwort und 2FA werden empfohlen; pro Artikel &amp; Ausgabe könnt ihr zwischen <em>Haushalt</em> und <em>Privat</em> umschalten.</p>
+          <p style="margin:0 0 8px;font-size:13px;color:#CFC1CB;"><strong style="color:#F5EFF3;">Gemeinsamer Haushalt (Partner / WG):</strong> Nutzt ein gemeinsames Einladungskonto. Weitere Handys oder PCs koppelt ihr per QR-Code über <em>Verknüpfte Geräte</em> (Geräte &amp; Sync im Einstellungsmenü). Ein starkes Passwort und 2FA werden empfohlen; pro Artikel &amp; Ausgabe könnt ihr zwischen <em>Haushalt</em> und <em>Privat</em> umschalten.</p>
           <p style="margin:0;font-size:13px;color:#CFC1CB;"><strong style="color:#F5EFF3;">Eigener Haushalt (getrennte Freunde):</strong> Jede Person bzw. jeder Haushalt erhält eine eigene Einladung per E-Mail – alle Vorräte, Pläne und Budgets bleiben strikt voneinander getrennt.</p>
         </div>
 
@@ -199,7 +206,7 @@ def build_invite_email(
         <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:0 0 18px;">
           <tr><td style="padding:7px 10px;background:#18121B;border:1px solid rgba(245,239,243,0.08);border-radius:8px;font-size:13px;color:#CFC1CB;"><strong style="color:#6EC494;">Heute:</strong> Tages-Start – Gerichte direkt kochen, fehlende Zutaten per <em>+ Liste</em> ergänzen &amp; dringende Vorräte retten.</td></tr>
           <tr><td style="height:6px;"></td></tr>
-          <tr><td style="padding:7px 10px;background:#18121B;border:1px solid rgba(245,239,243,0.08);border-radius:8px;font-size:13px;color:#CFC1CB;"><strong style="color:#E488B2;">Vorrat &amp; Scannen:</strong> Haltbarkeit &amp; geöffnete Packungen, Handy-Kamera für lange Kassenbons (mehrere Teilfotos) &amp; Barcodes, plus Rückgängig/Wiederholen.</td></tr>
+          <tr><td style="padding:7px 10px;background:#18121B;border:1px solid rgba(245,239,243,0.08);border-radius:8px;font-size:13px;color:#CFC1CB;"><strong style="color:#E488B2;">Vorrat &amp; Scannen:</strong> Haltbarkeit &amp; geöffnete Packungen, plus Rückgängig/Wiederholen. Live-Kamera für lange Kassenbons (mehrere Teilfotos) &amp; Barcodes gibt es ausschließlich am Smartphone (PC: Datei-Upload &amp; manuelle Eingabe).</td></tr>
           <tr><td style="height:6px;"></td></tr>
           <tr><td style="padding:7px 10px;background:#18121B;border:1px solid rgba(245,239,243,0.08);border-radius:8px;font-size:13px;color:#CFC1CB;"><strong style="color:#E4B45C;">Plan &amp; Einkauf:</strong> Abwechslungsreiche Wochenpläne, gruppierte Angebote inkl. App-Preis-Tags (z.&nbsp;B. Lidl Plus, Kaufland Card) &amp; <em>Ohne App</em>-Filter sowie nach Abteilungen sortierte Einkaufsliste.</td></tr>
           <tr><td style="height:6px;"></td></tr>
@@ -209,9 +216,18 @@ def build_invite_email(
         </table>
 
         <h2 style="margin:20px 0 8px;font-size:15px;color:#F5EFF3;">Auf Handy (App) &amp; Desktop nutzen</h2>
+        <p style="margin:0 0 8px;font-size:12px;color:#E4B45C;">Tipp: Öffne den Link dafür direkt in Safari bzw. Chrome – nicht im Vorschau-Browser deiner Mail-App.</p>
         <p style="margin:0 0 6px;font-size:13px;"><strong>iPhone / iPad (Safari):</strong> Link öffnen → Teilen-Symbol → „Zum Home-Bildschirm“ → „Hinzufügen“.</p>
         <p style="margin:0 0 6px;font-size:13px;"><strong>Android (Chrome):</strong> Link öffnen → Drei-Punkte-Menü → „App installieren“.</p>
-        <p style="margin:0 0 12px;font-size:13px;"><strong>Desktop (PC / Mac):</strong> <a href="{esc_origin}" style="color:#E488B2;word-break:break-all;">{esc_origin}</a> im Browser öffnen und anmelden.</p>
+        <p style="margin:0 0 18px;font-size:13px;"><strong>Desktop (PC / Mac):</strong> <a href="{esc_origin}" style="color:#E488B2;word-break:break-all;">{esc_origin}</a> im Browser öffnen und anmelden.</p>
+
+        <div style="margin:0 0 16px;padding:13px 15px;background:#161119;border:1px solid rgba(245,239,243,0.12);border-radius:12px;font-size:13px;color:#CFC1CB;">
+          <div style="font-weight:600;color:#F5EFF3;margin-bottom:6px;">Gut zu wissen für den Alltag</div>
+          <p style="margin:0 0 6px;"><strong style="color:#F5EFF3;">Passwort vergessen / 2FA verloren:</strong> Auf diesem privaten Server gibt es keinen automatischen Self-Service-Reset. Antworte einfach kurz auf diese Mail – dann bekommst du ein neues Einmal-Passwort oder wirst entsperrt.</p>
+          <p style="margin:0 0 6px;"><strong style="color:#F5EFF3;">Datenschutz &amp; Backups:</strong> Keine Werbung, kein Tracking, keine Weitergabe. Tägliche Backups laufen automatisch; einen eigenen Export findest du unter <em>Einstellungen → Budget &amp; Datenschutz</em>.</p>
+          <p style="margin:0;"><strong style="color:#F5EFF3;">Feedback &amp; Fehler:</strong> Wenn ein Kassenbon, eine Einheit oder ein Angebotspreis komisch aussieht, antworte einfach direkt auf diese Nachricht.</p>
+        </div>
+
         <p style="margin:16px 0 0;font-size:12px;color:#A896A3;">Viele Grüße · Dein SparKüche-Team ({esc_inviter})</p>
       </td>
     </tr>
@@ -234,9 +250,10 @@ def build_invite_email(
             f"Einmal-Startpasswort: {clean_pw}",
             f"Gültig bis: {expiry_label}",
             "",
-            "Erster Start: Eigenen Benutzernamen & Passwort wählen, 1-Min.-Einrichtung durchlaufen, optional 2FA aktivieren.",
-            "Haushalt: Paar/WG = 1 gemeinsames Konto (weitere Geräte per QR unter Einstellungen → Geräte & Sync). Getrennte Freunde = je 1 eigene Einladung.",
-            "Handy-App: Safari „Zum Home-Bildschirm“ / Chrome „App installieren“.",
+            "Erster Start: Im Browser öffnen, festen Benutzernamen & eigenes Passwort (mind. 10 Zeichen) wählen, 1-Min.-Einrichtung abschließen, optional 2FA (Profil & Konto) aktivieren.",
+            "Haushalt: Paar/WG = 1 gemeinsames Konto (weitere Geräte per QR unter Verknüpfte Geräte). Getrennte Freunde = je 1 eigene Einladung.",
+            "Handy-App: Direkt in Safari („Zum Home-Bildschirm“) / Chrome („App installieren“) öffnen. Kamera-Scan nur am Handy.",
+            "Hilfe: Bei Passwortverlust oder Fragen einfach auf diese Mail antworten.",
             "",
             f"Viele Grüße ({clean_inviter})",
         ]
