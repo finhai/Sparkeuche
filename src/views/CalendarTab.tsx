@@ -1,5 +1,7 @@
 import React, { memo, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
+  Bell,
   Box,
   BookOpen,
   CalendarDays,
@@ -30,6 +32,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { GoogleCalendarDirectSync } from '../components/GoogleCalendarDirectSync';
 import { MealSlotIconBadge } from '../components/MealSlotIcon';
 import { QrCodeBox } from '../components/QrCodeBox';
 import { RecipeDetailModal } from '../components/RecipeDetailModal';
@@ -40,10 +43,13 @@ import {
   type CalendarPrepAction,
 } from '../lib/calendarPrepHelpers';
 import {
+  buildCalendarFeedUrl,
   buildCalendarHandoffUrl,
   buildGoogleCalendarEventUrl,
   buildScopedIcsContent,
   buildUpcomingCalendarEvents,
+  detectCalendarDeviceTarget,
+  isLocalLanOrigin,
   type CalendarDeviceTarget,
   type CalendarSyncScope,
 } from '../lib/calendarSync';
@@ -268,14 +274,14 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
 
   const [showBudgetHint, setShowBudgetHint] = useState(false);
   const [syncOpen, setSyncOpen] = useState(initialOpenSync);
-  const [deviceTarget, setDeviceTarget] = useState<CalendarDeviceTarget>(() => {
-    if (typeof navigator === 'undefined') return 'ios';
-    const ua = navigator.userAgent.toLowerCase();
-    if (/iphone|ipad|ipod/.test(ua)) return 'ios';
-    if (/android/.test(ua)) return 'android';
-    return 'google';
-  });
+  const detectedDevice = useMemo(() => detectCalendarDeviceTarget(), []);
+  const [deviceTarget, setDeviceTarget] = useState<CalendarDeviceTarget>(
+    () => detectCalendarDeviceTarget().target
+  );
   const [syncScope, setSyncScope] = useState<CalendarSyncScope>(initialSyncScope);
+  const [includeAlarms, setIncludeAlarms] = useState(true);
+  const [includeExpiryInFeed, setIncludeExpiryInFeed] = useState(true);
+  const [includeCookAlarms, setIncludeCookAlarms] = useState(false);
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
   const [feedPath, setFeedPath] = useState<string | null>(null);
   const [feedBusy, setFeedBusy] = useState(false);
@@ -518,12 +524,33 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
   };
 
   const upcomingEvents = useMemo(
-    () => buildUpcomingCalendarEvents(calendarDays, activeComponents, mealPlan, todayIso, syncScope, 12),
-    [calendarDays, activeComponents, mealPlan, todayIso, syncScope]
+    () =>
+      buildUpcomingCalendarEvents(
+        calendarDays,
+        activeComponents,
+        mealPlan,
+        todayIso,
+        syncScope,
+        12,
+        inventory,
+        includeExpiryInFeed
+      ),
+    [calendarDays, activeComponents, mealPlan, todayIso, syncScope, inventory, includeExpiryInFeed]
+  );
+
+  const icsOptions = useMemo(
+    () => ({
+      includeAlarms,
+      includeExpiry: includeExpiryInFeed,
+      includeCookAlarms,
+      inventoryItems: inventory,
+      todayIso,
+    }),
+    [includeAlarms, includeExpiryInFeed, includeCookAlarms, inventory, todayIso]
   );
 
   const handleDownloadIcs = () => {
-    const content = buildScopedIcsContent(calendarDays, activeComponents, mealPlan, syncScope);
+    const content = buildScopedIcsContent(calendarDays, activeComponents, mealPlan, syncScope, icsOptions);
     const blob = new Blob([content], { type: 'text/calendar;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -538,7 +565,7 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
 
   const handleShareOrOpenIcs = async () => {
     setShareFeedback(null);
-    const content = buildScopedIcsContent(calendarDays, activeComponents, mealPlan, syncScope);
+    const content = buildScopedIcsContent(calendarDays, activeComponents, mealPlan, syncScope, icsOptions);
     const file = new File([content], `sparkueche-${syncScope}.ics`, { type: 'text/calendar' });
     const nav = navigator as Navigator & {
       canShare?: (data: ShareData) => boolean;
@@ -590,17 +617,23 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
     }
   };
 
-  const safeFeedPath = feedPath && feedPath.startsWith('/') ? feedPath : '';
-  const fullFeedUrl =
-    safeFeedPath && typeof window !== 'undefined' ? `${window.location.origin}${safeFeedPath}` : '';
+  const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const isLanServer = isLocalLanOrigin(currentOrigin);
+  const fullFeedUrl = currentOrigin
+    ? buildCalendarFeedUrl(currentOrigin, feedPath ?? '', syncScope, {
+        includeAlarms,
+        includeExpiry: includeExpiryInFeed,
+        includeCookAlarms,
+      })
+    : '';
   const webcalUrl = fullFeedUrl ? fullFeedUrl.replace(/^https?:\/\//i, 'webcal://') : '';
   const qrTargetUrl =
     serverMode && (webcalUrl || fullFeedUrl)
       ? deviceTarget === 'ios' && webcalUrl
         ? webcalUrl
         : fullFeedUrl
-      : typeof window !== 'undefined'
-        ? buildCalendarHandoffUrl(window.location.origin, syncScope)
+      : currentOrigin
+        ? buildCalendarHandoffUrl(currentOrigin, syncScope)
         : '';
 
   const copyText = async (key: string, text: string) => {
@@ -2400,36 +2433,44 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
       )}
 
       {/* Device-First Calendar Setup Modal */}
-      {syncOpen && (
+      {syncOpen && typeof document !== 'undefined' && createPortal(
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 sk-modal-backdrop"
           role="dialog"
           aria-modal="true"
           aria-label="Kalender auf Gerät einrichten"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSyncOpen(false);
+          }}
         >
-          <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl border border-[#F5EFF3]/12 bg-[#161119] p-5 text-[#F5EFF3] space-y-5">
+          <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl border border-[#F5EFF3]/12 bg-[#161119] p-5 text-[#F5EFF3] space-y-5 shadow-2xl sk-modal-panel">
             <div className="flex items-start justify-between gap-3 border-b border-[#F5EFF3]/10 pb-3">
               <div>
-                <h2 className="text-base font-semibold">Kalender auf Handy &amp; PC übernehmen</h2>
+                <h2 className="text-base font-semibold">Automatisch mit deinem Hauptkalender abgleichen</h2>
                 <p className="mt-0.5 text-xs text-[#A896A3]">
-                  Wähle dein Zielgerät und übertrage Kochen, Einkaufen &amp; Auftauen (19:00 Uhr) mit einem Tipp.
+                  Keine App-Push-Nachrichten — wichtige Termine landen direkt in deinem Geräte-Kalender, der dich gewohnt ruhig erinnert.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setSyncOpen(false)}
                 aria-label="Schließen"
-                className="rounded-lg border border-[#F5EFF3]/10 p-1.5 text-[#CFC1CB] hover:bg-[#1D1620]"
+                className="rounded-lg border border-[#F5EFF3]/10 p-1.5 text-[#CFC1CB] hover:bg-[#1D1620] sk-press"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            {/* Step 1: Device Target */}
+            {/* Step 1: Device Target with auto-detection */}
             <div className="space-y-2">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#A896A3]">
-                1. Gerät / Kalender-App wählen
-              </span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#A896A3]">
+                  1. Gerät / Kalender-App
+                </span>
+                <span className="text-[11px] text-[#6EC494]">
+                  Automatisch erkannt: {detectedDevice.label}
+                </span>
+              </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {(
                   [
@@ -2440,117 +2481,195 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
                   ] as Array<[CalendarDeviceTarget, string, React.ComponentType<{ className?: string }>]>
                 ).map(([key, label, Icon]) => {
                   const active = deviceTarget === key;
+                  const isDetected = detectedDevice.target === key;
                   return (
                     <button
                       key={key}
                       type="button"
                       onClick={() => setDeviceTarget(key)}
-                      className={`rounded-xl border px-3 py-2.5 text-left text-xs font-medium flex items-center gap-2 transition-colors ${
+                      className={`rounded-xl border px-3 py-2.5 text-left text-xs font-medium flex flex-col gap-1 transition-colors sk-press ${
                         active
                           ? 'border-[#C94B82] bg-[#6D214F]/45 text-[#FAF5F8]'
                           : 'border-[#F5EFF3]/10 bg-[#1D1620] text-[#CFC1CB] hover:border-[#F5EFF3]/25'
                       }`}
                     >
-                      <Icon className="h-3.5 w-3.5 shrink-0 text-[#DE6B9C]" />
-                      <span className="truncate">{label}</span>
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <Icon className="h-3.5 w-3.5 shrink-0 text-[#DE6B9C]" />
+                        <span className="truncate">{label}</span>
+                      </span>
+                      {isDetected && (
+                        <span className="text-[10px] font-normal text-[#A3E3BE]">Erkanntes Gerät</span>
+                      )}
                     </button>
                   );
                 })}
               </div>
             </div>
 
-            {/* Step 2: Scope Filter */}
-            <div className="space-y-2">
+            {/* Step 2: Scope Filter + Native Calendar Alarms */}
+            <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-[#A896A3]">
-                  2. Welche Termine?
+                  2. Was soll in den Hauptkalender?
                 </span>
                 <span className="text-[11px] text-[#CFC1CB] tabular-nums">
-                  {upcomingEvents.length} anstehende Termine
+                  {upcomingEvents.length === 1
+                    ? '1 anstehender Termin'
+                    : `${upcomingEvents.length} anstehende Termine`}
                 </span>
               </div>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 {(
                   [
-                    ['all', 'Alle Termine'],
-                    ['cooking_only', 'Nur Kochen & Batch'],
-                    ['shopping_thaw', 'Nur Einkauf & Auftauen'],
-                  ] as Array<[CalendarSyncScope, string]>
-                ).map(([scopeKey, label]) => (
+                    ['shopping_thaw', 'Wichtiges & Fristen', 'Empfohlen · ruhig'],
+                    ['all', 'Alle Termine', 'Inkl. Mahlzeiten'],
+                    ['cooking_only', 'Nur Kochen & Batch', 'Ohne Einkauf/MHD'],
+                  ] as Array<[CalendarSyncScope, string, string]>
+                ).map(([scopeKey, label, hint]) => (
                   <button
                     key={scopeKey}
                     type="button"
                     onClick={() => setSyncScope(scopeKey)}
-                    className={`rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors ${
+                    className={`rounded-lg border px-3 py-2 text-left transition-colors sk-press ${
                       syncScope === scopeKey
                         ? 'border-[#C94B82] bg-[#6D214F]/45 text-[#FAF5F8]'
                         : 'border-[#F5EFF3]/10 bg-[#1D1620] text-[#A896A3] hover:text-[#F5EFF3]'
                     }`}
                   >
-                    {label}
+                    <div className="text-xs font-medium">{label}</div>
+                    <div className="text-[10px] opacity-80 mt-0.5">{hint}</div>
                   </button>
                 ))}
               </div>
+
+              <div className="rounded-xl border border-[#F5EFF3]/10 bg-[#1D1620] p-3 space-y-2.5">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#F5EFF3]">
+                  <Bell className="h-3.5 w-3.5 text-[#DE6B9C]" />
+                  Kalender-Erinnerungen (direkt durch deine Kalender-App)
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <label className="flex items-start gap-2 text-xs text-[#CFC1CB] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeAlarms}
+                      onChange={(e) => setIncludeAlarms(e.target.checked)}
+                      className="mt-0.5 accent-[#C94B82]"
+                    />
+                    <span>
+                      <strong className="text-[#F5EFF3]">Geräte-Hinweise aktiv</strong>
+                      <span className="block text-[11px] text-[#A896A3]">
+                        Einkauf 1 Std. vorher · Auftauen 19:00 · MHD 09:00
+                      </span>
+                    </span>
+                  </label>
+                  {syncScope !== 'cooking_only' && (
+                    <label className="flex items-start gap-2 text-xs text-[#CFC1CB] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={includeExpiryInFeed}
+                        onChange={(e) => setIncludeExpiryInFeed(e.target.checked)}
+                        className="mt-0.5 accent-[#C94B82]"
+                      />
+                      <span>
+                        <strong className="text-[#F5EFF3]">Dringende MHD bündeln</strong>
+                        <span className="block text-[11px] text-[#A896A3]">
+                          Max. 1 ruhiger Sammeltermin um 09:00 pro Tag
+                        </span>
+                      </span>
+                    </label>
+                  )}
+                  {syncScope !== 'shopping_thaw' && includeAlarms && (
+                    <label className="flex items-start gap-2 text-xs text-[#CFC1CB] cursor-pointer sm:col-span-2">
+                      <input
+                        type="checkbox"
+                        checked={includeCookAlarms}
+                        onChange={(e) => setIncludeCookAlarms(e.target.checked)}
+                        className="mt-0.5 accent-[#C94B82]"
+                      />
+                      <span>
+                        <strong className="text-[#F5EFF3]">Auch 15 Min. vor Kochzeiten erinnern</strong>
+                        <span className="block text-[11px] text-[#A896A3]">
+                          Standardmäßig aus, damit der Alltag ruhig bleibt
+                        </span>
+                      </span>
+                    </label>
+                  )}
+                </div>
+              </div>
             </div>
+
+            {/* Direct writable Google Calendar sync (creates real entries with native reminders) */}
+            <GoogleCalendarDirectSync
+              events={upcomingEvents}
+              todayIso={todayIso}
+              includeAlarms={includeAlarms}
+              includeCookAlarms={includeCookAlarms}
+            />
 
             {/* Step 3: Action + QR */}
             <div className="grid gap-4 sm:grid-cols-[1fr_auto] items-start rounded-xl border border-[#F5EFF3]/10 bg-[#1D1620] p-4">
               <div className="space-y-3 min-w-0">
                 <h3 className="text-sm font-semibold text-[#F5EFF3]">
-                  {deviceTarget === 'ios' && 'In Apple Kalender (iPhone / iPad) übernehmen'}
-                  {deviceTarget === 'android' && 'Auf Android in Google Kalender / ICSx5 übernehmen'}
-                  {deviceTarget === 'google' && 'Direkt in Google Kalender eintragen'}
-                  {deviceTarget === 'desktop' && 'In Mac Kalender, Outlook oder Thunderbird öffnen'}
+                  {deviceTarget === 'ios' && 'Live-Abo in Apple Kalender (iPhone / iPad)'}
+                  {deviceTarget === 'android' && 'Automatischer Abgleich auf Android'}
+                  {deviceTarget === 'google' && 'Google Kalender einrichten'}
+                  {deviceTarget === 'desktop' && 'Live-Abo in Mac Kalender, Outlook oder Thunderbird'}
                 </h3>
 
                 <div className="flex flex-wrap gap-2">
+                  {serverMode && webcalUrl && (
+                    <a
+                      href={webcalUrl}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#6EC494]/18 border border-[#6EC494]/45 px-4 py-2.5 text-xs font-semibold text-[#B8F0CF] hover:bg-[#6EC494]/25 sk-press"
+                    >
+                      <CalendarDays className="h-4 w-4" />
+                      1-Klick Live-Abo (automatisch)
+                    </a>
+                  )}
                   <button
                     type="button"
                     onClick={() => void handleShareOrOpenIcs()}
-                    className="inline-flex items-center gap-2 rounded-xl bg-[#C94B82] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#B63E73]"
+                    className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold sk-press ${
+                      serverMode && webcalUrl
+                        ? 'border border-[#F5EFF3]/15 bg-[#161119] text-[#F5EFF3] hover:border-[#C94B82]/50'
+                        : 'bg-[#C94B82] text-white hover:bg-[#B63E73]'
+                    }`}
                   >
                     <Share2 className="h-4 w-4" />
-                    Direkt an Kalender-App senden
+                    Einmalig senden (.ics)
                   </button>
                   <button
                     type="button"
                     onClick={handleDownloadIcs}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#F5EFF3]/12 bg-[#161119] px-3.5 py-2.5 text-xs font-medium text-[#F5EFF3] hover:border-[#C94B82]/50"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#F5EFF3]/12 bg-[#161119] px-3.5 py-2.5 text-xs font-medium text-[#F5EFF3] hover:border-[#C94B82]/50 sk-press"
                   >
                     <Download className="h-3.5 w-3.5 text-[#DE6B9C]" />
                     .ics laden
                   </button>
-                  {serverMode && webcalUrl && (
-                    <a
-                      href={webcalUrl}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-[#6EC494]/40 bg-[#6EC494]/10 px-3.5 py-2.5 text-xs font-semibold text-[#A3E3BE] hover:bg-[#6EC494]/20"
-                    >
-                      <CalendarDays className="h-3.5 w-3.5" />
-                      1-Klick Live-Abo
-                    </a>
-                  )}
                 </div>
 
                 {shareFeedback && <p className="text-xs text-[#6EC494]">{shareFeedback}</p>}
 
                 {deviceTarget === 'ios' && (
                   <p className="text-[11px] text-[#CFC1CB] leading-relaxed">
-                    Tipp: Öffne auf dem iPhone den QR-Code rechts oder tippe auf „Direkt an Kalender-App senden“ und wähle <strong className="text-[#F5EFF3]">Kalender</strong> — alle ausgewählten Termine werden sofort vorgeschlagen.
+                    Apple Kalender abonniert den <strong className="text-[#F5EFF3]">webcal://</strong>-Link direkt im System — aktualisiert automatisch alle ~2 Std. und zeigt native iOS-Erinnerungen (Einkauf, Auftauen, MHD).
                   </p>
                 )}
                 {deviceTarget === 'android' && (
                   <p className="text-[11px] text-[#CFC1CB] leading-relaxed">
-                    Öffne die .ics-Datei auf deinem Android-Gerät (mit Google Kalender) oder nutze unten die 1-Klick-Termine für Google Kalender ohne Datei-Import.
+                    Für automatischen Abgleich deines Heimservers empfehlen wir <strong className="text-[#F5EFF3]">ICSx⁵</strong> (Open Source) — es legt das Abo direkt in deinem Android-Hauptkalender inkl. nativer System-Erinnerungen ab. Alternativ unten Einzeltermine öffnen.
                   </p>
                 )}
                 {deviceTarget === 'google' && (
                   <p className="text-[11px] text-[#CFC1CB] leading-relaxed">
-                    Einzelne Termine kannst du unten mit einem Klick direkt öffnen — oder lade die .ics-Datei in Google Kalender unter <strong className="text-[#F5EFF3]">Einstellungen → Importieren &amp; Exportieren</strong> hoch.
+                    {isLanServer
+                      ? 'Hinweis: Google-Server können lokale Heimserver-Adressen (z. B. sparkueche.local) nicht direkt abrufen. Nutze Apple/Outlook/Thunderbird oder ICSx⁵ für automatischen Abgleich im Heimnetz — oder die 1-Klick-Termine unten für einzelne Einträge.'
+                      : 'Füge den HTTPS-Abo-Link unten in Google Kalender unter „Weitere Kalender → Per URL“ ein oder übernimm einzelne Termine per 1-Klick.'}
                   </p>
                 )}
                 {deviceTarget === 'desktop' && (
                   <p className="text-[11px] text-[#CFC1CB] leading-relaxed">
-                    Doppelklicke auf die heruntergeladene .ics-Datei — Apple Kalender, Outlook und Thunderbird importieren die Termine automatisch.
+                    Mit <strong className="text-[#F5EFF3]">1-Klick Live-Abo</strong> abonnieren Mac Kalender, Outlook oder Thunderbird die Termine dauerhaft — Änderungen im Wochenplan erscheinen automatisch inkl. Erinnerungen.
                   </p>
                 )}
 
@@ -2681,7 +2800,8 @@ export const CalendarTab: React.FC<CalendarTabProps> = memo(({
               )}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Full Recipe Detail Modal from Calendar Inspector */}

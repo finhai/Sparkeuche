@@ -152,8 +152,10 @@ export function getOrCreateLocalDevice(): LocalDeviceMeta {
   try {
     deviceId = window.localStorage.getItem(DEVICE_ID_STORAGE_KEY) || '';
     if (!/^[a-zA-Z0-9_-]{8,64}$/.test(deviceId)) {
-      const rand = Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
-      deviceId = `dev_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40);
+      const randBytes = new Uint8Array(8);
+      crypto.getRandomValues(randBytes);
+      const rand = Array.from(randBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      deviceId = `dev_${rand}`.slice(0, 40);
       window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, deviceId);
     }
     name = (window.localStorage.getItem(DEVICE_NAME_STORAGE_KEY) || '').trim();
@@ -613,9 +615,11 @@ export async function generatePairingCode(
   if (!uid) {
     throw new Error('Bitte melde dich zuerst mit Google an.');
   }
+  const codeBytes = new Uint8Array(8);
+  crypto.getRandomValues(codeBytes);
   let code = '';
-  for (let i = 0; i < 6; i++) {
-    code += PAIRING_CHARS[Math.floor(Math.random() * PAIRING_CHARS.length)];
+  for (let i = 0; i < codeBytes.length; i++) {
+    code += PAIRING_CHARS[codeBytes[i] % PAIRING_CHARS.length];
   }
   const expiresAtMs = Date.now() + 15 * 60 * 1000;
   const path = `pairingCodes/${code}`;

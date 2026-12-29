@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildCalendarFeedUrl,
   buildCalendarHandoffUrl,
   buildGoogleCalendarEventUrl,
   buildScopedIcsContent,
   buildUpcomingCalendarEvents,
+  detectCalendarDeviceTarget,
+  isLocalLanOrigin,
 } from './calendarSync';
-import type { CalendarDayEntry, CookedComponent, MealPlan } from './types';
+import type { CalendarDayEntry, CookedComponent, InventoryItem, MealPlan } from './types';
 
 const SAMPLE_DAYS: CalendarDayEntry[] = [
   {
@@ -92,9 +95,68 @@ test('buildGoogleCalendarEventUrl and buildScopedIcsContent produce valid calend
   assert.match(ics, /BEGIN:VCALENDAR/);
   assert.match(ics, /Chili sin Carne/);
   assert.equal(ics.includes('Einkaufen: Rewe'), false);
+  // Cooking alarms stay off by default so daily life stays quiet
+  assert.equal(ics.includes('BEGIN:VALARM'), false);
 
   assert.equal(
     buildCalendarHandoffUrl('https://sparkueche.example/', 'shopping_thaw'),
     'https://sparkueche.example/?tab=kalender&quickcal=shopping_thaw&view=mobile'
   );
 });
+
+test('buildScopedIcsContent emits native VALARM reminders and groups urgent MHD expiry events', () => {
+  const inventory = [
+    { id: 'i1', name: 'Babyspinat', category: 'Obst & Gemüse', expiresAt: '2026-12-13' },
+    { id: 'i2', name: 'Frischkäse', category: 'Kühlung & Milchprodukte', expiresAt: '2026-12-13' },
+    { id: 'i3', name: 'Salz', category: 'Gewürze & Öl', expiresAt: '2026-12-13' },
+    { id: 'i4', name: 'Nudeln', category: 'Konserven & Trockenvorrat', expiresAt: '2026-12-13' },
+  ] as unknown as InventoryItem[];
+
+  const ics = buildScopedIcsContent(SAMPLE_DAYS, SAMPLE_COMPONENTS, SAMPLE_PLAN, 'shopping_thaw', {
+    includeAlarms: true,
+    includeExpiry: true,
+    inventoryItems: inventory,
+    todayIso: '2026-12-11',
+  });
+
+  // Shopping alarm 1h before, thaw + expiry alarms at event start
+  assert.match(ics, /TRIGGER:-PT1H/);
+  assert.match(ics, /TRIGGER:PT0M/);
+  assert.match(ics, /Bald verbrauchen \(2\): Babyspinat\\, Frischkäse/);
+  assert.equal(ics.includes('Salz'), false);
+  assert.equal(ics.includes('Nudeln'), false);
+  // Meals stay excluded in shopping_thaw scope
+  assert.equal(ics.includes('Chili sin Carne'), false);
+
+  const preview = buildUpcomingCalendarEvents(
+    SAMPLE_DAYS,
+    SAMPLE_COMPONENTS,
+    SAMPLE_PLAN,
+    '2026-12-11',
+    'shopping_thaw',
+    12,
+    inventory,
+    true
+  );
+  assert.equal(preview.some((e) => e.kind === 'expiry' && e.dateIso === '2026-12-13'), true);
+});
+
+test('detectCalendarDeviceTarget, buildCalendarFeedUrl, and isLocalLanOrigin handle real clients', () => {
+  assert.equal(detectCalendarDeviceTarget('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)').target, 'ios');
+  assert.equal(detectCalendarDeviceTarget('Mozilla/5.0 (Linux; Android 15; Pixel 9)').target, 'android');
+  assert.equal(detectCalendarDeviceTarget('Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)').target, 'desktop');
+
+  const url = buildCalendarFeedUrl('https://sparkueche.local/', '/api/calendar/feed/abc.ics', 'shopping_thaw', {
+    includeAlarms: true,
+    includeExpiry: true,
+    includeCookAlarms: true,
+  });
+  assert.equal(
+    url,
+    'https://sparkueche.local/api/calendar/feed/abc.ics?scope=shopping_thaw&alerts=1&expiry=1'
+  );
+  assert.equal(isLocalLanOrigin('https://sparkueche.local'), true);
+  assert.equal(isLocalLanOrigin('http://192.168.2.38:3000'), true);
+  assert.equal(isLocalLanOrigin('https://kitchen.example.com'), false);
+});
+

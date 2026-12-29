@@ -16,6 +16,7 @@ from urllib.parse import urljoin
 from services.net_safety import BROWSER_USER_AGENT, safe_get
 from services.offers.base import store_matches
 from services.offers.sources.custom_web import _parse_price
+from services.offers.app_requirement import detect_offer_app_requirement
 from services.offers.sources.kaufda import _geocode_zip_to_coords
 
 logger = logging.getLogger(__name__)
@@ -261,6 +262,25 @@ def parse_hit_angebote_html(
             if badge and badge.upper() not in ("AKTION!", "AKTION"):
                 sale_label = badge[:60]
 
+        extra_cond = " · ".join(
+            str(v).strip()
+            for v in (
+                price_tag.get("badgeText"),
+                price_tag.get("badgeBelowText"),
+                payload.get("badgeText"),
+                payload.get("stringBeforePrice"),
+                payload.get("stringBelowPrice"),
+                text_note,
+            )
+            if v and str(v).strip()
+        )
+        app_req = detect_offer_app_requirement(
+            store=store,
+            product=product,
+            sale_label=sale_label,
+            note=text_note,
+            conditions=extra_cond,
+        )
         entry: dict[str, Any] = {
             "store": store,
             "product": product,
@@ -274,6 +294,11 @@ def parse_hit_angebote_html(
             "offer_category": raw_cat,
             "image_url": img_url,
         }
+        if app_req:
+            entry["requires_app"] = True
+            entry["app_program"] = app_req["app_program"]
+            if app_req.get("non_app_price") and float(app_req["non_app_price"]) > price:
+                entry["non_app_price"] = float(app_req["non_app_price"])
         if orig_price is not None:
             entry["original_price"] = orig_price
         out.append(entry)

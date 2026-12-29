@@ -9,6 +9,7 @@ from typing import Any
 from config import DEFAULT_REWE_MARKET_ID
 from services.location import sanitize_rewe_market_id
 from services.net_safety import BROWSER_USER_AGENT, safe_get, safe_http_get_json_status
+from services.offers.app_requirement import detect_offer_app_requirement
 from services.offers.sources.custom_web import extract_jsonld_offers
 from services.offers.sources.penny import extract_embedded_json_offers
 
@@ -49,6 +50,26 @@ def _parse_stationary_api_payload(data: dict[str, Any], *, raw_cap: int) -> list
                 if isinstance(images, list) and images and isinstance(images[0], str)
                 else ""
             )
+            sale_label = str(price_data.get("discount") or "").strip()[:60]
+            raw_tags = [str(t).strip() for t in (raw.get("tags") or []) if isinstance(t, str) and t.strip()]
+            extra_cond = " · ".join(
+                str(v).strip()
+                for v in (
+                    sale_label,
+                    price_data.get("label"),
+                    price_data.get("loyaltyText"),
+                    raw.get("note"),
+                    raw.get("loyaltyBonus"),
+                    *raw_tags,
+                )
+                if v and str(v).strip()
+            )
+            app_req = detect_offer_app_requirement(
+                store="Rewe",
+                product=title,
+                sale_label=sale_label,
+                conditions=extra_cond,
+            )
             entry: dict[str, Any] = {
                 "store": "Rewe",
                 "product": title,
@@ -57,10 +78,15 @@ def _parse_stationary_api_payload(data: dict[str, Any], *, raw_cap: int) -> list
                 "base_price": base_price,
                 "valid_from": valid_from,
                 "valid_until": valid_until,
-                "sale_label": str(price_data.get("discount") or "").strip()[:60],
+                "sale_label": sale_label,
                 "offer_category": cat_title,
                 "image_url": img_url,
             }
+            if app_req:
+                entry["requires_app"] = True
+                entry["app_program"] = app_req["app_program"]
+                if app_req.get("non_app_price") and float(app_req["non_app_price"]) > price:
+                    entry["non_app_price"] = float(app_req["non_app_price"])
             if orig_price is not None:
                 entry["original_price"] = orig_price
             results.append(entry)

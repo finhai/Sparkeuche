@@ -1623,20 +1623,92 @@ function foldIcsLine(line: string): string {
   return parts.join('\r\n');
 }
 
+export interface CalendarIcsOptions {
+  /** Emit RFC-5545 VALARM blocks so the user's OS calendar app notifies natively. */
+  includeAlarms?: boolean;
+  /** Include shopping trips and previous-evening freezer thaw reminders (default true). */
+  includeShoppingThaw?: boolean;
+  /** Group urgent expiring pantry items into max 1 calm 09:00 reminder per day. */
+  includeExpiry?: boolean;
+  /** Optional -15m reminder before cooking slots (default false to stay non-intrusive). */
+  includeCookAlarms?: boolean;
+  /** Pantry items used when includeExpiry is true. */
+  inventoryItems?: InventoryItem[];
+  /** Reference YYYY-MM-DD date for expiry window filtering. */
+  todayIso?: string;
+  /** Optional custom calendar display name (X-WR-CALNAME). */
+  calendarName?: string;
+}
+
+const ICS_EXPIRY_SKIP_CATEGORIES = new Set([
+  'Gewürze & Öl',
+  'Konserven & Trockenvorrat',
+  'Backzutaten',
+  'Haushalt',
+  'Pflege & Drogerie',
+  'Non-Food',
+]);
+
+function buildIcsValarm(trigger: string, description: string): string[] {
+  return [
+    'BEGIN:VALARM',
+    'ACTION:DISPLAY',
+    foldIcsLine(`DESCRIPTION:${escapeIcsText(description)}`),
+    `TRIGGER:${trigger}`,
+    'END:VALARM',
+  ];
+}
+
+function groupUrgentExpiryItemsForIcs(
+  inventory: InventoryItem[] | undefined,
+  todayIso: string,
+  horizonDays = 7
+): Map<string, string[]> {
+  const map = new Map<string, string[]>();
+  if (!inventory?.length || !/^\d{4}-\d{2}-\d{2}$/.test(todayIso)) return map;
+  const cutoffIso = addDaysIso(todayIso, Math.max(1, horizonDays));
+  for (const item of inventory) {
+    const exp = (item.expiresAt || '').trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(exp)) continue;
+    if (ICS_EXPIRY_SKIP_CATEGORIES.has((item.category || '').trim())) continue;
+    if (exp < todayIso || exp > cutoffIso) continue;
+    const name = (item.name || '').trim();
+    if (!name) continue;
+    const list = map.get(exp) ?? [];
+    if (!list.includes(name)) {
+      list.push(name);
+      map.set(exp, list);
+    }
+  }
+  return map;
+}
+
 /**
  * Generates an RFC 5545 iCalendar (.ics) file covering shopping trips, planned cooking /
- * batch-prep / reheat events, no-cook days, and previous-evening freezer thaw reminders.
+ * batch-prep / reheat events, no-cook days, previous-evening freezer thaw reminders,
+ * optional grouped MHD expiry alerts, and native VALARM reminders.
  */
 export function buildIcsCalendar(
   calendarDays: CalendarDayEntry[],
   components: CookedComponent[],
-  mealPlan: MealPlan | null
+  mealPlan: MealPlan | null,
+  options: CalendarIcsOptions = {}
 ): string {
+  const includeAlarms = options.includeAlarms ?? true;
+  const includeShoppingThaw = options.includeShoppingThaw ?? true;
+  const includeExpiry = options.includeExpiry ?? false;
+  const includeCookAlarms = options.includeCookAlarms ?? false;
+  const refTodayIso = options.todayIso ?? new Date().toISOString().slice(0, 10);
+  const expiryByDate = includeExpiry && includeShoppingThaw
+    ? groupUrgentExpiryItemsForIcs(options.inventoryItems, refTodayIso)
+    : new Map<string, string[]>();
+
   const compById = new Map(components.map((c) => [c.id, c]));
   const planByDate = new Map((mealPlan?.days ?? []).map((d) => [d.dateIso, d]));
   const allDates = new Set<string>([
     ...calendarDays.map((d) => d.dateIso),
     ...(mealPlan?.days ?? []).map((d) => d.dateIso),
+    ...Array.from(expiryByDate.keys()),
   ]);
   const dayByDate = new Map(calendarDays.map((d) => [d.dateIso, d]));
   const dtStamp = `${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}Z`;
@@ -1644,10 +1716,12 @@ export function buildIcsCalendar(
   const lines: string[] = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//SparKueche//Kuechenkalender 2.6//DE',
+    'PRODID:-//SparKueche//Kuechenkalender 2.7//DE',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
-    'X-WR-CALNAME:SparKüche',
+    foldIcsLine(`X-WR-CALNAME:${escapeIcsText(options.calendarName || 'SparKüche')}`),
+    'REFRESH-INTERVAL;VALUE=DURATION:PT2H',
+    'X-PUBLISHED-TTL:PT2H',
   ];
 
   for (const dateIso of Array.from(allDates).sort()) {
@@ -1656,19 +1730,45 @@ export function buildIcsCalendar(
     const planDay = planByDate.get(dateIso);
     const compact = formatIcsDateCompact(dateIso);
 
-    if (entry?.hasShopping || entry?.dayMode === 'shopping') {
+    if (includeShoppingThaw && (entry?.hasShopping || entry?.dayMode === 'shopping')) {
       const store = entry.shoppingStore || planDay?.storeHint || 'Supermarkt';
       const [h, m] = parseClockTime(entry.shoppingTime, 17);
+      const summary = `Einkaufen: ${store}`;
       lines.push(
         'BEGIN:VEVENT',
         `UID:sparkueche-shop-${compact}@local`,
         `DTSTAMP:${dtStamp}`,
         `DTSTART:${formatLocalDateTime(dateIso, h, m)}`,
         `DTEND:${formatLocalDateTime(dateIso, h, m, 45)}`,
-        foldIcsLine(`SUMMARY:${escapeIcsText(`Einkaufen: ${store}`)}`),
-        foldIcsLine(`DESCRIPTION:${escapeIcsText(entry.note || 'Einkaufsliste in SparKüche öffnen.')}`),
-        'END:VEVENT'
+        foldIcsLine(`SUMMARY:${escapeIcsText(summary)}`),
+        foldIcsLine(`DESCRIPTION:${escapeIcsText(entry.note || 'Einkaufsliste in SparKüche öffnen.')}`)
       );
+      if (includeAlarms) {
+        lines.push(...buildIcsValarm('-PT1H', `In 1 Stunde: ${summary}`));
+      }
+      lines.push('END:VEVENT');
+    }
+
+    const expNames = expiryByDate.get(dateIso);
+    if (expNames && expNames.length > 0) {
+      const preview =
+        expNames.slice(0, 4).join(', ') +
+        (expNames.length > 4 ? ` (+${expNames.length - 4})` : '');
+      const summary = `Bald verbrauchen (${expNames.length}): ${preview}`;
+      const desc = `Bitte zeitnah einplanen oder einfrieren: ${expNames.join(', ')}`;
+      lines.push(
+        'BEGIN:VEVENT',
+        `UID:sparkueche-expiry-${compact}@local`,
+        `DTSTAMP:${dtStamp}`,
+        `DTSTART:${formatLocalDateTime(dateIso, 9, 0)}`,
+        `DTEND:${formatLocalDateTime(dateIso, 9, 15)}`,
+        foldIcsLine(`SUMMARY:${escapeIcsText(summary)}`),
+        foldIcsLine(`DESCRIPTION:${escapeIcsText(desc)}`)
+      );
+      if (includeAlarms) {
+        lines.push(...buildIcsValarm('PT0M', summary));
+      }
+      lines.push('END:VEVENT');
     }
 
     if (entry?.skipStorageConsumption || entry?.dayMode === 'away' || entry?.dayMode === 'eating_out') {
@@ -1709,16 +1809,20 @@ export function buildIcsCalendar(
         if (slot.buyItems?.length) slotDesc.push(`Einkauf: ${slot.buyItems.join(', ')}`);
         if (slot.sourceUrl) slotDesc.push(`Rezept: ${slot.sourceUrl}`);
         if (entry?.note) slotDesc.push(entry.note);
+        const summary = `${slot.label}: ${slot.title}`;
         lines.push(
           'BEGIN:VEVENT',
           `UID:sparkueche-meal-${compact}-${slotKey}@local`,
           `DTSTAMP:${dtStamp}`,
           `DTSTART:${formatLocalDateTime(dateIso, sh, sm)}`,
           `DTEND:${formatLocalDateTime(dateIso, sh, sm, slotDur)}`,
-          foldIcsLine(`SUMMARY:${escapeIcsText(`${slot.label}: ${slot.title}`)}`),
-          foldIcsLine(`DESCRIPTION:${escapeIcsText(slotDesc.join(' · ') || 'Geplant mit SparKüche.')}`),
-          'END:VEVENT'
+          foldIcsLine(`SUMMARY:${escapeIcsText(summary)}`),
+          foldIcsLine(`DESCRIPTION:${escapeIcsText(slotDesc.join(' · ') || 'Geplant mit SparKüche.')}`)
         );
+        if (includeAlarms && includeCookAlarms) {
+          lines.push(...buildIcsValarm('-PT15M', `In 15 Min.: ${summary}`));
+        }
+        lines.push('END:VEVENT');
       }
     } else {
       const title =
@@ -1745,33 +1849,41 @@ export function buildIcsCalendar(
         }
         if (entry?.freshBase) descParts.push(`Frisch dazu: ${entry.freshBase}`);
         if (entry?.note) descParts.push(entry.note);
+        const summary = `${prefix}${title}`;
         lines.push(
           'BEGIN:VEVENT',
           `UID:sparkueche-meal-${compact}@local`,
           `DTSTAMP:${dtStamp}`,
           `DTSTART:${formatLocalDateTime(dateIso, h, m)}`,
           `DTEND:${formatLocalDateTime(dateIso, h, m, duration)}`,
-          foldIcsLine(`SUMMARY:${escapeIcsText(`${prefix}${title}`)}`),
-          foldIcsLine(`DESCRIPTION:${escapeIcsText(descParts.join(' · '))}`),
-          'END:VEVENT'
+          foldIcsLine(`SUMMARY:${escapeIcsText(summary)}`),
+          foldIcsLine(`DESCRIPTION:${escapeIcsText(descParts.join(' · '))}`)
         );
+        if (includeAlarms && includeCookAlarms) {
+          lines.push(...buildIcsValarm('-PT15M', `In 15 Min.: ${summary}`));
+        }
+        lines.push('END:VEVENT');
       }
     }
 
-    if (comp && comp.storage === 'freezer' && (entry?.needsThawReminder ?? true)) {
+    if (includeShoppingThaw && comp && comp.storage === 'freezer' && (entry?.needsThawReminder ?? true)) {
       const thawIso = addDaysIso(dateIso, -1);
+      const thawSummary = `Auftauen für morgen: ${comp.name}`;
       lines.push(
         'BEGIN:VEVENT',
         `UID:sparkueche-thaw-${compact}@local`,
         `DTSTAMP:${dtStamp}`,
         `DTSTART:${formatLocalDateTime(thawIso, 19, 0)}`,
         `DTEND:${formatLocalDateTime(thawIso, 19, 15)}`,
-        foldIcsLine(`SUMMARY:${escapeIcsText(`Auftauen für morgen: ${comp.name}`)}`),
+        foldIcsLine(`SUMMARY:${escapeIcsText(thawSummary)}`),
         foldIcsLine(
           `DESCRIPTION:${escapeIcsText(`${entry?.servings ?? 1} Portion(en) (${comp.containerVolumeMl} ml Dose) über Nacht in den Kühlschrank stellen.`)}`
-        ),
-        'END:VEVENT'
+        )
       );
+      if (includeAlarms) {
+        lines.push(...buildIcsValarm('PT0M', thawSummary));
+      }
+      lines.push('END:VEVENT');
     }
   }
 

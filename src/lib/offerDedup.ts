@@ -1,4 +1,5 @@
 import { repairOfferCategory } from './categories';
+import { resolveOfferAppRequirement } from './offerAppRequirement';
 import type { OfferCategory, OfferSourceStatus, WeeklyOffer } from './types';
 
 export interface OfferComparableRange {
@@ -279,6 +280,15 @@ function pickPreferredOfferCandidate<T extends Omit<WeeklyOffer, 'id'> & { id?: 
       : { winner: current, loser: candidate, winnerRange: currentRange };
   }
 
+  // 3.5 Prefer non-app offer when price and unit price are tied
+  const curReqApp = Boolean(resolveOfferAppRequirement(current)?.requiresApp);
+  const candReqApp = Boolean(resolveOfferAppRequirement(candidate)?.requiresApp);
+  if (curReqApp !== candReqApp) {
+    return !candReqApp
+      ? { winner: candidate, loser: current, winnerRange: candidateRange }
+      : { winner: current, loser: candidate, winnerRange: currentRange };
+  }
+
   // 4. Preferred / favorite store tie-breaker
   const curFav = getStoreFavoriteRank(current.store, favoriteSet);
   const candFav = getStoreFavoriteRank(candidate.store, favoriteSet);
@@ -338,6 +348,12 @@ function mergeCompatibleOfferMetadata<T extends Omit<WeeklyOffer, 'id'> & { id?:
     }
     if (!next.saleLabel && loser.saleLabel) {
       next.saleLabel = loser.saleLabel;
+    }
+    if (next.requiresApp) {
+      if (!next.appProgram && loser.appProgram) next.appProgram = loser.appProgram;
+      if (!next.nonAppPrice && loser.nonAppPrice && loser.nonAppPrice > next.price) {
+        next.nonAppPrice = loser.nonAppPrice;
+      }
     }
   }
 

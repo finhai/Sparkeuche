@@ -5,6 +5,7 @@ import {
   deriveOfferCategory,
   resolveIngredientIconKey,
 } from '../../lib/domain';
+import { detectOfferAppRequirement } from '../../lib/offerAppRequirement';
 import type { OfferSourceStatus, WeeklyOffer } from '../../lib/types';
 import {
   decodeHtmlEntities,
@@ -73,6 +74,12 @@ function buildOfferRecord(params: {
     '';
   const discPct = computeDiscountPercent(params.price, originalPrice);
   const saleLabel = (params.saleLabel || '').trim().slice(0, 40) || (discPct >= 5 ? `-${discPct}%` : undefined);
+  const appReq = detectOfferAppRequirement({
+    store: params.store,
+    product,
+    saleLabel,
+    description: unit,
+  });
   return {
     store: params.store,
     product: product.slice(0, 140),
@@ -83,6 +90,15 @@ function buildOfferRecord(params: {
     validFrom: params.validFrom ? params.validFrom.slice(0, 10) : undefined,
     validUntil: (params.validUntil || '').slice(0, 10),
     saleLabel,
+    ...(appReq
+      ? {
+          requiresApp: true,
+          appProgram: appReq.appProgram,
+          ...(appReq.nonAppPrice !== undefined && appReq.nonAppPrice > params.price
+            ? { nonAppPrice: appReq.nonAppPrice }
+            : {}),
+        }
+      : {}),
     offerCategory: deriveOfferCategory(product, params.rawCategory || '', unit),
     weekKey: params.weekKey,
     iconKey: resolveIngredientIconKey(product),

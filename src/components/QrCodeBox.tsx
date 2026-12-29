@@ -8,28 +8,27 @@ interface QrCodeBoxProps {
 }
 
 export const QrCodeBox: React.FC<QrCodeBoxProps> = ({ value, size = 156, label }) => {
-  const [svgMarkup, setSvgMarkup] = useState<string>('');
+  const [dataUrl, setDataUrl] = useState<string>('');
 
   useEffect(() => {
     let cancelled = false;
     if (!value) {
-      setSvgMarkup('');
+      setDataUrl('');
       return;
     }
-    QRCode.toString(value, {
-      type: 'svg',
-      width: size,
+    QRCode.toDataURL(value, {
+      width: size * 2,
       margin: 1,
       color: {
         dark: '#FAF5F8',
         light: '#161119',
       },
     })
-      .then((svg) => {
-        if (!cancelled) setSvgMarkup(svg);
+      .then((url) => {
+        if (!cancelled) setDataUrl(url);
       })
       .catch(() => {
-        if (!cancelled) setSvgMarkup('');
+        if (!cancelled) setDataUrl('');
       });
     return () => {
       cancelled = true;
@@ -40,12 +39,13 @@ export const QrCodeBox: React.FC<QrCodeBoxProps> = ({ value, size = 156, label }
 
   return (
     <div className="inline-flex flex-col items-center gap-1.5 rounded-xl border border-[#F5EFF3]/12 bg-[#161119] p-2.5">
-      {svgMarkup ? (
-        <div
-          style={{ width: size, height: size }}
-          className="overflow-hidden rounded-lg [&>svg]:h-full [&>svg]:w-full"
-          aria-label={label || 'QR-Code'}
-          dangerouslySetInnerHTML={{ __html: svgMarkup }}
+      {dataUrl ? (
+        <img
+          src={dataUrl}
+          width={size}
+          height={size}
+          alt={label || 'QR-Code'}
+          className="overflow-hidden rounded-lg block"
         />
       ) : (
         <div

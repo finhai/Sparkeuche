@@ -6,6 +6,7 @@ import {
   resolveIngredientIconKey,
   storeMatches,
 } from '../../../lib/domain';
+import { detectOfferAppRequirement } from '../../../lib/offerAppRequirement';
 import type { WeeklyOffer } from '../../../lib/types';
 import { BROWSER_USER_AGENT, decodeHtmlEntities, parsePriceNumber, safeFetchResponse } from '../http';
 import type { AdapterFetchResult, OfferAdapterContext, OfferSourceAdapter } from '../types';
@@ -466,6 +467,28 @@ export function parseKaufdaOfferNode(
 
     const discPct = computeDiscountPercent(price, originalPrice) || sharedDiscountPct;
     const saleLabel = discPct >= 5 ? `-${discPct}%` : undefined;
+    const extraCond = [
+      matchedSales?.description,
+      matchedSales?.conditions,
+      matchedSales?.note,
+      matchedSales?.label,
+      content.conditions,
+      content.note,
+      content.footnote,
+      prod.note,
+      typeof content.discountLabel === 'string' ? content.discountLabel : '',
+    ]
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      .map((v) => decodeHtmlEntities(v).replace(/\s+/g, ' ').trim())
+      .join(' · ');
+    const appReq = detectOfferAppRequirement({
+      store,
+      product,
+      saleLabel,
+      description: unit,
+      conditions: extraCond,
+    });
+    const note = appReq && extraCond ? extraCond.slice(0, 160) : undefined;
 
     out.push({
       store,
@@ -477,6 +500,16 @@ export function parseKaufdaOfferNode(
       validFrom,
       validUntil,
       saleLabel,
+      ...(note ? { note } : {}),
+      ...(appReq
+        ? {
+            requiresApp: true,
+            appProgram: appReq.appProgram,
+            ...(appReq.nonAppPrice !== undefined && appReq.nonAppPrice > price
+              ? { nonAppPrice: appReq.nonAppPrice }
+              : {}),
+          }
+        : {}),
       offerCategory: deriveOfferCategory(product, rawCat, unit),
       weekKey,
       iconKey: resolveIngredientIconKey(product),

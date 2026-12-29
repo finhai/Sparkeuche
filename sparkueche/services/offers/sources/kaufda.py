@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import quote
 
 from services.net_safety import BROWSER_USER_AGENT, safe_get, safe_http_get_json_status
+from services.offers.app_requirement import detect_offer_app_requirement
 from services.offers.base import store_matches
 from services.offers.sources.custom_web import _parse_price
 
@@ -513,6 +514,28 @@ def _parse_kaufda_offer_node(
         if not sale_label and isinstance(content.get("discountLabel"), str):
             sale_label = str(content.get("discountLabel") or "").strip()[:60]
 
+        extra_cond = " · ".join(
+            re.sub(r"\s+", " ", html.unescape(str(v))).strip()
+            for v in (
+                matched_sales.get("description"),
+                matched_sales.get("conditions"),
+                matched_sales.get("note"),
+                matched_sales.get("label"),
+                content.get("conditions"),
+                content.get("note"),
+                content.get("footnote"),
+                prod.get("note"),
+                content.get("discountLabel") if isinstance(content.get("discountLabel"), str) else "",
+            )
+            if isinstance(v, str) and v.strip()
+        )
+        app_req = detect_offer_app_requirement(
+            store=store,
+            product=product_title,
+            sale_label=sale_label,
+            description=unit,
+            conditions=extra_cond,
+        )
         entry: dict[str, Any] = {
             "store": store,
             "product": product_title,
@@ -525,6 +548,13 @@ def _parse_kaufda_offer_node(
             "offer_category": raw_cat[:240],
             "image_url": img_url,
         }
+        if app_req:
+            entry["requires_app"] = True
+            entry["app_program"] = app_req["app_program"]
+            if extra_cond:
+                entry["note"] = extra_cond[:160]
+            if app_req.get("non_app_price") and float(app_req["non_app_price"]) > price:
+                entry["non_app_price"] = float(app_req["non_app_price"])
         if orig_price is not None:
             entry["original_price"] = orig_price
         out.append(entry)

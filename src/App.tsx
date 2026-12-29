@@ -161,6 +161,7 @@ import {
   hasActiveConfirmedPlan,
   resolveDayPlanStatus,
 } from './lib/planLifecycle';
+import { slotToRecipeCard } from './lib/cookingHelpers';
 import {
   loadStoredReservedRecipes,
   removeReservedRecipe,
@@ -1041,6 +1042,7 @@ export default function App() {
   const [mobileJumpTarget, setMobileJumpTarget] = useState<{
     tab: MobileTab;
     section: MobileParitySection | null;
+    cookSubTab?: 'guide' | 'recipes';
     nonce: number;
   } | null>(null);
   const [quickActionOpen, setQuickActionOpen] = useState(false);
@@ -7560,6 +7562,8 @@ export default function App() {
         }))
       }
       onMarkCooked={handleMarkCooked}
+      todayPlanSlots={state.mealPlan.days.find((d) => d.dateIso === todayIso)?.slots ?? []}
+      onMarkSlotCooked={handleMarkPlannedSlotCooked}
       lastCookUndoLabel={lastCookUndo?.recipeTitle ?? null}
       onUndoLastCook={lastCookUndo ? handleUndoLastCook : undefined}
       onDismissCookUndo={() => setLastCookUndo(null)}
@@ -7972,7 +7976,7 @@ export default function App() {
       onLoadFeedToken={serverMode ? () => api.getCalendarToken() : undefined}
       onRotateFeedToken={serverMode ? () => api.rotateCalendarToken() : undefined}
       initialOpenSync={Boolean(initialQuery.quickCal)}
-      initialSyncScope={initialQuery.quickCal ?? 'all'}
+      initialSyncScope={initialQuery.quickCal ?? 'shopping_thaw'}
       onOpenLinkedDevices={() => setDevicesModalOpen(true)}
     />
   );
@@ -8218,7 +8222,7 @@ export default function App() {
     );
   };
 
-  const navigateFromMobileHome = (targetTab: TabKey) => {
+  const navigateFromMobileHome = (targetTab: TabKey, cookSubTab?: 'guide' | 'recipes') => {
     const nonce = Date.now() + Math.floor(Math.random() * 1000);
     switch (targetTab) {
       case 'home':
@@ -8231,7 +8235,7 @@ export default function App() {
         setMobileJumpTarget({ tab: 'more', section: 'inbox', nonce });
         break;
       case 'kochen':
-        setMobileJumpTarget({ tab: 'cook', section: null, nonce });
+        setMobileJumpTarget({ tab: 'cook', section: null, cookSubTab, nonce });
         break;
       case 'angebote':
         setMobileJumpTarget({ tab: 'more', section: 'offers', nonce });
@@ -8301,6 +8305,40 @@ export default function App() {
       }}
       onPlanRecipe={handlePlanRecipe}
       onMarkSlotCooked={handleMarkPlannedSlotCooked}
+      onRemovePlanned={(id) => {
+        setState((prev) => ({
+          ...prev,
+          plannedRecipes: prev.plannedRecipes.filter((p) => p.id !== id),
+          activeCookRecipeId: prev.activeCookRecipeId === id ? null : prev.activeCookRecipeId,
+        }));
+        if (serverMode) {
+          void runServerMutation(() => api.deletePlannedRecipe(id)).catch(() => {});
+        }
+      }}
+      onStartCookingSlot={
+        onNavigateOverride
+          ? (slot) => {
+              handlePlanRecipe(slotToRecipeCard(slot));
+              if (onNavigateOverride === navigateFromMobileHome) {
+                navigateFromMobileHome('kochen', 'guide');
+              } else {
+                onNavigateOverride('kochen');
+              }
+            }
+          : undefined
+      }
+      onStartCookingPlanned={
+        onNavigateOverride
+          ? (pr) => {
+              setState((prev) => ({ ...prev, activeCookRecipeId: pr.id }));
+              if (onNavigateOverride === navigateFromMobileHome) {
+                navigateFromMobileHome('kochen', 'guide');
+              } else {
+                onNavigateOverride('kochen');
+              }
+            }
+          : undefined
+      }
       onAddMissingIngredient={(name, amount, storeHint) => {
         handleQuickAddShopping({
           item: amount ? `${name} (${amount})` : name,

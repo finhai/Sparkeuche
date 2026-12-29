@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import urlencode, urljoin
 
 from services.net_safety import BROWSER_USER_AGENT, safe_get, safe_http_get_json_status
+from services.offers.app_requirement import detect_offer_app_requirement
 
 logger = logging.getLogger(__name__)
 
@@ -432,6 +433,29 @@ def _normalize_marktguru_item(
     first_date = valid_dates[0] if (valid_dates and isinstance(valid_dates[0], dict)) else {}
     valid_from = str(first_date.get("from") or "")[:10]
     valid_until = str(first_date.get("to") or "")[:10]
+    sale_label = _extract_sale_label(raw)
+    extra_cond = " · ".join(
+        re.sub(r"\s+", " ", str(v)).strip()
+        for v in (
+            desc,
+            raw.get("badge"),
+            raw.get("promotionLabel"),
+            raw.get("conditions"),
+            raw.get("disclaimer"),
+            raw.get("footnote"),
+            raw.get("priceInfo"),
+            raw.get("note"),
+            raw.get("loyaltyProgram"),
+        )
+        if isinstance(v, str) and v.strip()
+    )
+    app_req = detect_offer_app_requirement(
+        store=store,
+        product=product.strip(),
+        sale_label=sale_label,
+        description=desc,
+        conditions=extra_cond,
+    )
     entry: dict[str, Any] = {
         "store": store,
         "product": product.strip(),
@@ -440,10 +464,17 @@ def _normalize_marktguru_item(
         "base_price": _extract_base_price(raw),
         "valid_from": valid_from,
         "valid_until": valid_until,
-        "sale_label": _extract_sale_label(raw),
+        "sale_label": sale_label,
         "offer_category": raw_cat,
         "image_url": _extract_image_url(raw),
     }
+    if app_req:
+        entry["requires_app"] = True
+        entry["app_program"] = app_req["app_program"]
+        if extra_cond:
+            entry["note"] = extra_cond[:160]
+        if app_req.get("non_app_price") and float(app_req["non_app_price"]) > round(price, 2):
+            entry["non_app_price"] = float(app_req["non_app_price"])
     orig_price = _extract_original_price(raw, round(price, 2))
     if orig_price is not None:
         entry["original_price"] = orig_price

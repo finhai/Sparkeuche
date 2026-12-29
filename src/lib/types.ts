@@ -320,6 +320,9 @@ export interface WeeklyOffer {
   saleLabel?: string;
   note?: string;
   tags?: string[];
+  requiresApp?: boolean;
+  appProgram?: string;
+  nonAppPrice?: number;
   offerCategory: OfferCategory;
   weekKey: string;
   iconKey?: string;

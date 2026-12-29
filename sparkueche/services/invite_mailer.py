@@ -86,7 +86,7 @@ def build_invite_email(
     login_url = build_invite_login_url(safe_origin, clean_email) if clean_email else safe_origin
 
     greeting = f"Hallo {clean_name}," if clean_name else "Hallo,"
-    subject = _clean_header("Deine Einladung zu SparKüche – Zugangsdaten & Kurzanleitung", 160)
+    subject = _clean_header("Deine Einladung zu SparKüche – Zugangsdaten, Haushalt & Kurzanleitung", 160)
 
     text_lines = [
         greeting,
@@ -99,13 +99,6 @@ def build_invite_email(
         text_lines.extend([f'Nachricht: „{clean_note}“', ""])
     text_lines.extend(
         [
-            "WAS IST SPARKÜCHE?",
-            "SparKüche ist dein persönlicher Küchen-, Vorrats- und Einkaufsplaner:",
-            "- Vorräte & Haltbarkeit im Blick behalten, damit weniger im Müll landet.",
-            "- Kassenbons (auch lange in mehreren Teilfotos) & Barcodes einfach scannen.",
-            "- Abwechslungsreiche Wochenpläne passend zu Vorrat, Budget & Angeboten.",
-            "- Einkaufsliste unterwegs am Handy abhaken und zu Hause in Ruhe planen.",
-            "",
             "DEINE ZUGANGSDATEN (ERSTANMELDUNG)",
             f"Anmelde-Link: {login_url}",
             f"E-Mail:       {clean_email or '(deine eingeladene E-Mail-Adresse)'}",
@@ -113,24 +106,26 @@ def build_invite_email(
             f"Rolle:        {role_label}",
             f"Gültig bis:   {expiry_label}",
             "",
-            "WICHTIG & DATENSCHUTZ:",
-            "Bei der ersten Anmeldung wählst du selbst deinen eigenen Benutzernamen und ersetzt das Startpasswort direkt durch dein eigenes Passwort.",
-            "Diese Angaben bleiben privat – auch die Verwaltung sieht sie nicht.",
-            "Danach führt dich eine kurze Ersteinrichtung in etwa einer Minute durch die App.",
+            "ERSTER START IN 3 SCHRITTEN",
+            "1. Öffne den Anmelde-Link und melde dich mit E-Mail und Einmal-Startpasswort an.",
+            "2. Wähle deinen eigenen Benutzernamen und ersetze das Startpasswort direkt durch dein eigenes Passwort. Diese Angaben bleiben privat – auch die Verwaltung sieht sie nicht.",
+            "3. Durchlaufe die 1-Minuten-Einrichtung (PLZ, Märkte, Geschmack, Budget, Design) und aktiviere optional die 2-Faktor-Anmeldung (2FA) unter Einstellungen → Sicherheit.",
             "",
-            "AUF DEM HANDY INSTALLIEREN (ALS APP)",
-            "iPhone / iPad (Safari):",
-            "1. Öffne den Anmelde-Link in Safari.",
-            "2. Tippe unten auf das Teilen-Symbol (Quadrat mit Pfeil nach oben).",
-            "3. Wähle „Zum Home-Bildschirm“ und bestätige mit „Hinzufügen“.",
+            "HAUSHALT EINRICHTEN (PAARE, WGs & FREUNDE)",
+            "- Gemeinsamer Haushalt (Partner / WG): Nutzt ein gemeinsames Einladungskonto für eure Küche. Weitere Handys oder PCs koppelt ihr bequem per QR-Code unter Einstellungen → Geräte & Sync (starkes Passwort und optional 2FA empfohlen). Pro Artikel oder Ausgabe könnt ihr zwischen „Haushalt“ und „Privat“ umschalten.",
+            "- Eigener Haushalt (getrennte Freunde): Jede Person bzw. jeder Haushalt bekommt eine eigene Einladung per E-Mail. Alle Vorräte, Pläne und Budgets bleiben strikt voneinander getrennt.",
             "",
-            "Android (Chrome):",
-            "1. Öffne den Anmelde-Link in Chrome.",
-            "2. Tippe oben rechts auf das Drei-Punkte-Menü.",
-            "3. Wähle „App installieren“ bzw. „Zum Startbildschirm hinzufügen“.",
+            "KURZANLEITUNG: DEINE 5 BEREICHE",
+            "- Heute: Dein täglicher Start – heutige Gerichte direkt starten, fehlende Zutaten mit „+ Liste“ ergänzen und dringende Vorräte retten.",
+            "- Vorrat & Scannen: Haltbarkeit & offene Packungen im Blick, Handy-Kamera für lange Kassenbons (mehrere Teilfotos) & Barcodes, plus Rückgängig/Wiederholen.",
+            "- Plan & Einkauf: Abwechslungsreiche Wochenpläne passend zu Vorrat & Budget, gruppierte Angebote mit App-Preis-Kennzeichnung (z. B. Lidl Plus, Kaufland Card) & „Ohne App“-Filter, sowie eine nach Abteilungen sortierte Einkaufsliste.",
+            "- Kochen: Geführter Kochmodus mit Multi-Timer, Handy-PiP-Ansicht, Wake-Lock und Einheiten-Umschalter (Metrisch/Imperial).",
+            "- Budget & Kalender: Monatliche/quartalsweise Ausgaben & Ersparnis im Blick. Optional kannst du Termine direkt mit Google Kalender synchronisieren – ohne störende Push-Nachrichten aus der App.",
             "",
-            "AM DESKTOP (PC / MAC)",
-            f"Öffne einfach {safe_origin} im Browser (Chrome, Edge, Firefox oder Safari) und melde dich mit deiner E-Mail und dem Startpasswort an.",
+            "AUF DEM HANDY ALS APP & AM DESKTOP NUTZEN",
+            "- iPhone / iPad (Safari): Link öffnen → Teilen-Symbol → „Zum Home-Bildschirm“ → „Hinzufügen“.",
+            "- Android (Chrome): Link öffnen → Drei-Punkte-Menü → „App installieren“.",
+            f"- Desktop (PC / Mac): {safe_origin} im Browser (Chrome, Edge, Firefox, Safari) öffnen und anmelden.",
             "",
             "Viele Grüße",
             f"Dein SparKüche-Team ({clean_inviter})",
@@ -150,7 +145,7 @@ def build_invite_email(
 
     note_block = (
         f'<div style="margin:0 0 18px;padding:12px 14px;border-left:3px solid #C94B82;'
-        f'background:#241B28;border-radius:6px;color:#F5EFF3;font-size:14px;line-height:1.5;">'
+        f'background:#241B28;border-radius:8px;color:#F5EFF3;font-size:14px;line-height:1.5;">'
         f"{esc_note}</div>"
         if esc_note
         else ""
@@ -160,49 +155,98 @@ def build_invite_email(
 <html lang="de">
 <head>
   <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{html.escape(subject, quote=True)}</title>
 </head>
-<body style="margin:0;padding:24px;background:#120F14;color:#F5EFF3;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
-  <div style="max-width:600px;margin:0 auto;background:#1D1620;border:1px solid rgba(245,239,243,0.12);border-radius:16px;overflow:hidden;">
-    <div style="padding:24px 28px;background:#6D214F;border-bottom:1px solid rgba(245,239,243,0.12);">
-      <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.12em;color:#F5EFF3;opacity:0.85;">Persönliche Einladung</div>
-      <h1 style="margin:6px 0 0;font-size:26px;font-weight:600;color:#F5EFF3;">Willkommen bei SparKüche</h1>
-    </div>
-    <div style="padding:24px 28px;font-size:14px;line-height:1.6;color:#E7DCE3;">
-      <p style="margin:0 0 14px;color:#F5EFF3;font-size:15px;">{esc_greeting}</p>
-      <p style="margin:0 0 16px;">du wurdest von <strong>{esc_inviter}</strong> zu <strong>SparKüche</strong> eingeladen. Der Zugang ist ausschließlich per persönlicher E-Mail-Einladung möglich.</p>
-      {note_block}
-      <div style="margin:0 0 18px;padding:16px 18px;background:#18121B;border:1px solid rgba(201,75,130,0.45);border-radius:12px;">
-        <div style="font-size:12px;font-weight:600;color:#E488B2;margin-bottom:8px;">DEINE ZUGANGSDATEN FÜR DIE ERSTANMELDUNG</div>
-        <div style="margin:4px 0;"><strong>E-Mail:</strong> {esc_email or '(deine eingeladene E-Mail-Adresse)'}</div>
-        <div style="margin:4px 0;"><strong>Einmal-Startpasswort:</strong> <code style="padding:2px 6px;border-radius:6px;background:#241B28;color:#F5EFF3;font-size:14px;letter-spacing:0.04em;">{esc_pw}</code></div>
-        <div style="margin:4px 0;"><strong>Rolle:</strong> {esc_role}</div>
-        <div style="margin:4px 0;"><strong>Gültig bis:</strong> {esc_expiry}</div>
-        <p style="margin:10px 0 14px;font-size:12px;color:#E4B45C;">Wichtig: Bei der ersten Anmeldung wählst du deinen eigenen Benutzernamen und dein persönliches Passwort. Diese Angaben bleiben privat.</p>
-        <a href="{esc_login}" style="display:inline-block;padding:11px 18px;border-radius:8px;background:#C94B82;color:#F5EFF3;text-decoration:none;font-weight:600;font-size:14px;">Jetzt anmelden &amp; starten</a>
-      </div>
-      <h2 style="margin:20px 0 8px;font-size:15px;color:#F5EFF3;">Kurz erklärt: Was ist SparKüche?</h2>
-      <ul style="margin:0 0 16px;padding-left:18px;color:#CFC1CB;">
-        <li>Vorräte &amp; Haltbarkeit einfach im Blick behalten.</li>
-        <li>Kassenbons (auch lange Bons in mehreren Teilfotos) &amp; Barcodes scannen.</li>
-        <li>Abwechslungsreiche Wochenpläne passend zu Vorrat, Budget &amp; Angeboten.</li>
-        <li>Einkaufsliste unterwegs am Handy abhaken &amp; zu Hause bequem planen.</li>
-      </ul>
-      <h2 style="margin:20px 0 8px;font-size:15px;color:#F5EFF3;">Auf dem Handy als App installieren</h2>
-      <p style="margin:0 0 6px;"><strong>iPhone / iPad (Safari):</strong> Link öffnen → Teilen-Symbol → „Zum Home-Bildschirm“ → „Hinzufügen“.</p>
-      <p style="margin:0 0 14px;"><strong>Android (Chrome):</strong> Link öffnen → Drei-Punkte-Menü → „App installieren“ bzw. „Zum Startbildschirm hinzufügen“.</p>
-      <h2 style="margin:20px 0 8px;font-size:15px;color:#F5EFF3;">Auf dem Desktop nutzen</h2>
-      <p style="margin:0 0 10px;">Öffne <a href="{esc_origin}" style="color:#E488B2;">{esc_origin}</a> in Chrome, Edge, Firefox oder Safari und melde dich mit deiner E-Mail-Adresse und dem Startpasswort an.</p>
-      <p style="margin:18px 0 0;font-size:12px;color:#A896A3;">Nach dem ersten Passwortwechsel führt dich eine kurze 1-Minuten-Einrichtung durch die wichtigsten Funktionen.</p>
-    </div>
-  </div>
+<body style="margin:0;padding:16px;background:#120F14;color:#F5EFF3;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;-webkit-text-size-adjust:100%;">
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="max-width:600px;margin:0 auto;background:#1D1620;border:1px solid rgba(245,239,243,0.12);border-radius:16px;overflow:hidden;">
+    <tr>
+      <td style="padding:24px 24px 22px;background:#6D214F;border-bottom:1px solid rgba(245,239,243,0.12);">
+        <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.12em;color:#F5EFF3;opacity:0.85;">Persönliche Einladung</div>
+        <h1 style="margin:6px 0 0;font-size:25px;font-weight:600;color:#F5EFF3;line-height:1.25;">Willkommen bei SparKüche</h1>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:22px 24px 26px;font-size:14px;line-height:1.6;color:#E7DCE3;">
+        <p style="margin:0 0 12px;color:#F5EFF3;font-size:15px;">{esc_greeting}</p>
+        <p style="margin:0 0 16px;">du wurdest von <strong>{esc_inviter}</strong> zu <strong>SparKüche</strong> eingeladen. Der Zugang ist ausschließlich per persönlicher E-Mail-Einladung möglich.</p>
+        {note_block}
+
+        <div style="margin:0 0 20px;padding:16px 18px;background:#18121B;border:1px solid rgba(201,75,130,0.45);border-radius:12px;">
+          <div style="font-size:11px;font-weight:600;letter-spacing:0.06em;color:#E488B2;margin-bottom:8px;">DEINE ZUGANGSDATEN FÜR DIE ERSTANMELDUNG</div>
+          <div style="margin:4px 0;word-break:break-all;"><strong>E-Mail:</strong> {esc_email or '(deine eingeladene E-Mail-Adresse)'}</div>
+          <div style="margin:4px 0;"><strong>Einmal-Startpasswort:</strong> <code style="display:inline-block;padding:2px 7px;border-radius:6px;background:#241B28;color:#F5EFF3;font-size:14px;letter-spacing:0.04em;">{esc_pw}</code></div>
+          <div style="margin:4px 0;"><strong>Rolle:</strong> {esc_role}</div>
+          <div style="margin:4px 0;"><strong>Gültig bis:</strong> {esc_expiry}</div>
+          <p style="margin:10px 0 14px;font-size:12px;color:#E4B45C;">Wichtig: Bei der ersten Anmeldung wählst du deinen eigenen Benutzernamen und dein persönliches Passwort. Diese Angaben bleiben privat – auch die Verwaltung sieht sie nicht.</p>
+          <a href="{esc_login}" style="display:inline-block;padding:11px 18px;border-radius:8px;background:#C94B82;color:#F5EFF3;text-decoration:none;font-weight:600;font-size:14px;">Jetzt anmelden &amp; starten</a>
+        </div>
+
+        <h2 style="margin:20px 0 8px;font-size:15px;color:#F5EFF3;">Erster Start in 3 Schritten</h2>
+        <ol style="margin:0 0 18px;padding-left:20px;color:#CFC1CB;">
+          <li style="margin-bottom:4px;">Anmelde-Link öffnen und mit E-Mail &amp; Einmal-Startpasswort einloggen.</li>
+          <li style="margin-bottom:4px;">Eigenen Benutzernamen &amp; privates Passwort festlegen.</li>
+          <li>1-Minuten-Einrichtung (PLZ, Märkte, Budget, Design) abschließen und optional <strong>2FA</strong> unter <em>Einstellungen → Sicherheit</em> aktivieren.</li>
+        </ol>
+
+        <div style="margin:0 0 20px;padding:14px 16px;background:#161119;border:1px solid rgba(184,196,240,0.28);border-radius:12px;">
+          <div style="font-size:13px;font-weight:600;color:#B8C4F0;margin-bottom:6px;">Haushalt einrichten (Paare, WGs &amp; Freunde)</div>
+          <p style="margin:0 0 8px;font-size:13px;color:#CFC1CB;"><strong style="color:#F5EFF3;">Gemeinsamer Haushalt (Partner / WG):</strong> Nutzt ein gemeinsames Einladungskonto. Weitere Handys oder PCs koppelt ihr per QR-Code unter <em>Einstellungen → Geräte &amp; Sync</em>. Ein starkes Passwort und 2FA werden empfohlen; pro Artikel &amp; Ausgabe könnt ihr zwischen <em>Haushalt</em> und <em>Privat</em> umschalten.</p>
+          <p style="margin:0;font-size:13px;color:#CFC1CB;"><strong style="color:#F5EFF3;">Eigener Haushalt (getrennte Freunde):</strong> Jede Person bzw. jeder Haushalt erhält eine eigene Einladung per E-Mail – alle Vorräte, Pläne und Budgets bleiben strikt voneinander getrennt.</p>
+        </div>
+
+        <h2 style="margin:20px 0 10px;font-size:15px;color:#F5EFF3;">Kurzanleitung: Deine 5 Bereiche</h2>
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:0 0 18px;">
+          <tr><td style="padding:7px 10px;background:#18121B;border:1px solid rgba(245,239,243,0.08);border-radius:8px;font-size:13px;color:#CFC1CB;"><strong style="color:#6EC494;">Heute:</strong> Tages-Start – Gerichte direkt kochen, fehlende Zutaten per <em>+ Liste</em> ergänzen &amp; dringende Vorräte retten.</td></tr>
+          <tr><td style="height:6px;"></td></tr>
+          <tr><td style="padding:7px 10px;background:#18121B;border:1px solid rgba(245,239,243,0.08);border-radius:8px;font-size:13px;color:#CFC1CB;"><strong style="color:#E488B2;">Vorrat &amp; Scannen:</strong> Haltbarkeit &amp; geöffnete Packungen, Handy-Kamera für lange Kassenbons (mehrere Teilfotos) &amp; Barcodes, plus Rückgängig/Wiederholen.</td></tr>
+          <tr><td style="height:6px;"></td></tr>
+          <tr><td style="padding:7px 10px;background:#18121B;border:1px solid rgba(245,239,243,0.08);border-radius:8px;font-size:13px;color:#CFC1CB;"><strong style="color:#E4B45C;">Plan &amp; Einkauf:</strong> Abwechslungsreiche Wochenpläne, gruppierte Angebote inkl. App-Preis-Tags (z.&nbsp;B. Lidl Plus, Kaufland Card) &amp; <em>Ohne App</em>-Filter sowie nach Abteilungen sortierte Einkaufsliste.</td></tr>
+          <tr><td style="height:6px;"></td></tr>
+          <tr><td style="padding:7px 10px;background:#18121B;border:1px solid rgba(245,239,243,0.08);border-radius:8px;font-size:13px;color:#CFC1CB;"><strong style="color:#B8C4F0;">Kochen:</strong> Geführter Kochmodus mit Multi-Timer, Handy-PiP-Ansicht, Wake-Lock und Einheiten-Umschalter (Metrisch/Imperial).</td></tr>
+          <tr><td style="height:6px;"></td></tr>
+          <tr><td style="padding:7px 10px;background:#18121B;border:1px solid rgba(245,239,243,0.08);border-radius:8px;font-size:13px;color:#CFC1CB;"><strong style="color:#F5EFF3;">Budget &amp; Kalender:</strong> Ausgaben &amp; Ersparnis im Blick. Optionaler Google-Kalender-Sync direkt in deinen Kalender – ohne störende Push-Nachrichten.</td></tr>
+        </table>
+
+        <h2 style="margin:20px 0 8px;font-size:15px;color:#F5EFF3;">Auf Handy (App) &amp; Desktop nutzen</h2>
+        <p style="margin:0 0 6px;font-size:13px;"><strong>iPhone / iPad (Safari):</strong> Link öffnen → Teilen-Symbol → „Zum Home-Bildschirm“ → „Hinzufügen“.</p>
+        <p style="margin:0 0 6px;font-size:13px;"><strong>Android (Chrome):</strong> Link öffnen → Drei-Punkte-Menü → „App installieren“.</p>
+        <p style="margin:0 0 12px;font-size:13px;"><strong>Desktop (PC / Mac):</strong> <a href="{esc_origin}" style="color:#E488B2;word-break:break-all;">{esc_origin}</a> im Browser öffnen und anmelden.</p>
+        <p style="margin:16px 0 0;font-size:12px;color:#A896A3;">Viele Grüße · Dein SparKüche-Team ({esc_inviter})</p>
+      </td>
+    </tr>
+  </table>
 </body>
 </html>"""
+
+    mailto_body_lines = [
+        greeting,
+        "",
+        f"du wurdest von {clean_inviter} zu SparKüche eingeladen!",
+    ]
+    if clean_note:
+        mailto_body_lines.extend(["", f'Nachricht: „{clean_note}“'])
+    mailto_body_lines.extend(
+        [
+            "",
+            f"Anmelde-Link: {login_url}",
+            f"E-Mail: {clean_email or '(deine eingeladene E-Mail-Adresse)'}",
+            f"Einmal-Startpasswort: {clean_pw}",
+            f"Gültig bis: {expiry_label}",
+            "",
+            "Erster Start: Eigenen Benutzernamen & Passwort wählen, 1-Min.-Einrichtung durchlaufen, optional 2FA aktivieren.",
+            "Haushalt: Paar/WG = 1 gemeinsames Konto (weitere Geräte per QR unter Einstellungen → Geräte & Sync). Getrennte Freunde = je 1 eigene Einladung.",
+            "Handy-App: Safari „Zum Home-Bildschirm“ / Chrome „App installieren“.",
+            "",
+            f"Viele Grüße ({clean_inviter})",
+        ]
+    )
+    mailto_body = "\n".join(mailto_body_lines)
 
     mailto_url = (
         f"mailto:{quote(clean_email, safe='@.')}"
         f"?subject={quote(subject, safe='')}"
-        f"&body={quote(text_body, safe='')}"
+        f"&body={quote(mailto_body, safe='')}"
     ) if clean_email else ""
 
     return {

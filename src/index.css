@@ -413,6 +413,94 @@ details[open] > summary:not(.sk-custom-summary)::before {
   content: "▾";
 }
 
+/* SparKüche Motion System (GPU-only transform/opacity, zero input blocking) */
+:root {
+  --sk-dur-fast: 140ms;
+  --sk-dur-base: 220ms;
+  --sk-dur-slow: 300ms;
+  --sk-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --sk-ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@keyframes sk-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes sk-modal-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes sk-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes sk-check-pop {
+  0% {
+    transform: scale(0.86);
+  }
+  55% {
+    transform: scale(1.06);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.sk-press {
+  transition: transform var(--sk-dur-fast) var(--sk-ease-out),
+    background-color var(--sk-dur-fast) ease,
+    border-color var(--sk-dur-fast) ease,
+    color var(--sk-dur-fast) ease;
+}
+.sk-press:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.sk-card-lift {
+  transition: transform var(--sk-dur-base) var(--sk-ease-out),
+    border-color var(--sk-dur-base) ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .sk-card-lift:hover {
+    transform: translateY(-1px);
+  }
+}
+
+.sk-enter {
+  animation: sk-fade-up var(--sk-dur-base) var(--sk-ease-out) backwards;
+}
+
+.sk-modal-backdrop {
+  animation: sk-backdrop-in var(--sk-dur-fast) var(--sk-ease-out) backwards;
+}
+
+.sk-modal-panel {
+  animation: sk-modal-in var(--sk-dur-slow) var(--sk-ease-out) backwards;
+}
+
+.sk-pop {
+  animation: sk-check-pop 240ms var(--sk-ease-spring) backwards;
+}
+
 @media print {
   * {
     -webkit-print-color-adjust: exact !important;
@@ -427,5 +515,10 @@ details[open] > summary:not(.sk-custom-summary)::before {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .sk-press:active:not(:disabled),
+  .sk-card-lift:hover {
+    transform: none !important;
   }
 }

@@ -7,6 +7,7 @@ import os
 from collections.abc import Callable
 from typing import Any
 
+from services.offers.app_requirement import detect_offer_app_requirement
 from services.offers.base import classify_offer_category, is_non_food_category
 
 _ALLOWED_CAT_LIST = (
@@ -125,6 +126,31 @@ def refine_offers(
             entry["tags"] = [str(t).strip()[:40] for t in raw["tags"][:20] if str(t).strip()]
         elif isinstance(raw.get("tags_json"), str) and raw["tags_json"].strip():
             entry["tags_json"] = raw["tags_json"].strip()
+        if raw.get("requires_app"):
+            entry["requires_app"] = True
+            if raw.get("app_program"):
+                entry["app_program"] = str(raw["app_program"]).strip()[:48]
+            if raw.get("non_app_price") not in (None, ""):
+                try:
+                    na = round(float(raw["non_app_price"]), 2)
+                    if na > price:
+                        entry["non_app_price"] = na
+                except (TypeError, ValueError):
+                    pass
+        else:
+            app_req = detect_offer_app_requirement(
+                store=store,
+                product=product,
+                note=entry["note"],
+                sale_label=entry["sale_label"],
+                tags=entry.get("tags") if isinstance(entry.get("tags"), list) else None,
+            )
+            if app_req:
+                entry["requires_app"] = True
+                entry["app_program"] = str(app_req["app_program"])[:48]
+                na = app_req.get("non_app_price")
+                if isinstance(na, (int, float)) and float(na) > price:
+                    entry["non_app_price"] = round(float(na), 2)
         deduped.append(entry)
 
     # Übertrage höherwertige Produktfotos über leicht abweichende Einheiten hinweg (z. B. '' vs '500 g')

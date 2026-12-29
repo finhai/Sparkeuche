@@ -739,6 +739,39 @@ def serialize_offer_row(
     tags = sanitize_string_list(_safe_json_loads(row.get("tags_json"), []), max_items=20, max_len=40)
     if tags:
         payload["tags"] = tags
+    req_app = bool(row.get("requires_app"))
+    app_program = str(row.get("app_program") or "").strip()
+    non_app_price: float | None = None
+    if row.get("non_app_price") not in (None, ""):
+        try:
+            cand_na = round(float(row["non_app_price"]), 2)
+            if cand_na > price:
+                non_app_price = cand_na
+        except (TypeError, ValueError):
+            non_app_price = None
+    if not req_app:
+        from services.offers.app_requirement import detect_offer_app_requirement
+
+        detected = detect_offer_app_requirement(
+            store=payload["store"],
+            product=product,
+            note=note,
+            sale_label=sale_label,
+            tags=tags,
+        )
+        if detected:
+            req_app = True
+            app_program = app_program or str(detected.get("app_program") or "")
+            if non_app_price is None and detected.get("non_app_price"):
+                cand_na = round(float(detected["non_app_price"]), 2)
+                if cand_na > price:
+                    non_app_price = cand_na
+    if req_app:
+        payload["requiresApp"] = True
+        if app_program:
+            payload["appProgram"] = app_program
+        if non_app_price is not None:
+            payload["nonAppPrice"] = non_app_price
     return payload
 
 

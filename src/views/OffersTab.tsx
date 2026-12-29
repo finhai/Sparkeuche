@@ -15,6 +15,7 @@ import {
   Plus,
   Search,
   ShoppingBasket,
+  Smartphone,
   Sparkles,
   Star,
   Store,
@@ -54,6 +55,10 @@ import {
   resolveIngredientIconKey,
   storeMatches,
 } from '../lib/domain';
+import {
+  formatOfferAppTagLabel,
+  resolveOfferAppRequirement,
+} from '../lib/offerAppRequirement';
 import { getOfferSourceStatusBadge } from '../lib/offerDedup';
 import { formatGroupedStoreSummary, groupOffersAcrossMarkets } from '../lib/offerGrouping';
 import { isOfferStale } from '../lib/plannerLogic';
@@ -248,6 +253,7 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
   const [sortBy, setSortBy] = useState<OfferSortKey>('price');
   const [sortDir, setSortDir] = useState<SortDirection>('asc');
   const [groupByProduct, setGroupByProduct] = useState(true);
+  const [hideAppOffers, setHideAppOffers] = useState(false);
   const [expandedGroupKeys, setExpandedGroupKeys] = useState<Record<string, boolean>>({});
 
   const activeExclusions = offerExclusions ?? localExclusions;
@@ -431,16 +437,22 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
       }
     >();
     for (const o of offers) {
+      const appReq = resolveOfferAppRequirement(o);
       map.set(o.id, {
         discountPct: computeDiscountPercent(o.price, o.originalPrice),
         unitPrice: computeNormalizedUnitPrice(o.price, o.unit, o.product, o.basePrice),
         comparableSize: parseUnitComparableSize(o.unit, o.product),
         comparableKey: parseComparableOfferKey(o.product),
-        searchHay: `${o.product} ${o.store} ${o.offerCategory} ${o.saleLabel || ''} ${o.note || ''}`.toLowerCase(),
+        searchHay: `${o.product} ${o.store} ${o.offerCategory} ${o.saleLabel || ''} ${o.note || ''} ${appReq?.appProgram || ''}`.toLowerCase(),
       });
     }
     return map;
   }, [offers]);
+
+  const appOfferCount = useMemo(
+    () => offers.filter((o) => Boolean(resolveOfferAppRequirement(o)?.requiresApp)).length,
+    [offers]
+  );
 
   const visibleStoreCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -527,6 +539,7 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
         return false;
       }
       if (onlyActive && o.validUntil && o.validUntil < todayIso) return false;
+      if (hideAppOffers && resolveOfferAppRequirement(o)?.requiresApp) return false;
       if (onlyRelevantToKitchen && kitchenNeedTokens.length > 0) {
         const prodLow = o.product.toLowerCase();
         if (!kitchenNeedTokens.some((tok) => prodLow.includes(tok))) return false;
@@ -599,6 +612,7 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
     onlyDiscount,
     onlyWithBasePrice,
     onlyActive,
+    hideAppOffers,
     maxPriceEur,
     minDiscountPct,
     onlyRelevantToKitchen,
@@ -652,6 +666,14 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
     const cleanOrig = parsedOrig > rounded ? Math.round(parsedOrig * 100) / 100 : undefined;
     const cleanUnit = unit.trim();
     const computedBase = computeNormalizedUnitPrice(rounded, cleanUnit, clean)?.label ?? '';
+    const cleanSaleLabel = saleLabel.trim() || undefined;
+    const cleanNote = note.trim() || undefined;
+    const appReq = resolveOfferAppRequirement({
+      store: effectiveManualStore,
+      product: clean,
+      saleLabel: cleanSaleLabel,
+      note: cleanNote,
+    });
     onAddManualOffer({
       store: effectiveManualStore,
       product: clean,
@@ -660,8 +682,17 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
       unit: cleanUnit,
       basePrice: computedBase,
       validUntil: validUntil.trim() || todayIso,
-      saleLabel: saleLabel.trim() || undefined,
-      note: note.trim() || undefined,
+      saleLabel: cleanSaleLabel,
+      note: cleanNote,
+      ...(appReq
+        ? {
+            requiresApp: true,
+            appProgram: appReq.appProgram,
+            ...(appReq.nonAppPrice !== undefined && appReq.nonAppPrice > rounded
+              ? { nonAppPrice: appReq.nonAppPrice }
+              : {}),
+          }
+        : {}),
       offerCategory: manualCategory === 'auto' ? deriveOfferCategory(clean, '', cleanUnit) : manualCategory,
       weekKey: offers[0]?.weekKey || getIsoWeekKeyForDate(todayIso),
       iconKey: resolveIngredientIconKey(clean),
@@ -1960,27 +1991,48 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
       ) : (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="inline-flex rounded-lg bg-[#1D1620] p-0.5 border border-[#F5EFF3]/10">
-              <button
-                type="button"
-                aria-pressed={groupByProduct}
-                onClick={() => setGroupByProduct(true)}
-                className={`h-7 px-2.5 rounded-md font-medium transition-colors cursor-pointer ${
-                  groupByProduct ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
-                }`}
-              >
-                Nach Produkt ({groupedOffers.length})
-              </button>
-              <button
-                type="button"
-                aria-pressed={!groupByProduct}
-                onClick={() => setGroupByProduct(false)}
-                className={`h-7 px-2.5 rounded-md font-medium transition-colors cursor-pointer ${
-                  !groupByProduct ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
-                }`}
-              >
-                Alle einzeln ({filtered.length})
-              </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-lg bg-[#1D1620] p-0.5 border border-[#F5EFF3]/10">
+                <button
+                  type="button"
+                  aria-pressed={groupByProduct}
+                  onClick={() => setGroupByProduct(true)}
+                  className={`h-7 px-2.5 rounded-md font-medium transition-colors cursor-pointer ${
+                    groupByProduct ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
+                  }`}
+                >
+                  Nach Produkt ({groupedOffers.length})
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={!groupByProduct}
+                  onClick={() => setGroupByProduct(false)}
+                  className={`h-7 px-2.5 rounded-md font-medium transition-colors cursor-pointer ${
+                    !groupByProduct ? 'bg-[#6D214F] text-[#F5EFF3]' : 'text-[#CFC1CB] hover:text-[#F5EFF3]'
+                  }`}
+                >
+                  Alle einzeln ({filtered.length})
+                </button>
+              </div>
+              {appOfferCount > 0 && (
+                <button
+                  type="button"
+                  aria-pressed={hideAppOffers}
+                  onClick={() => setHideAppOffers((v) => !v)}
+                  title="Angebote ausblenden, die eine Markt-App oder Kundenkarte voraussetzen"
+                  className={`h-[34px] px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    hideAppOffers
+                      ? 'bg-[#7C8CE0]/20 border-[#7C8CE0]/45 text-[#DCE3FA]'
+                      : 'bg-[#1D1620] border-[#F5EFF3]/10 text-[#CFC1CB] hover:border-[#7C8CE0]/40 hover:text-[#F5EFF3]'
+                  }`}
+                >
+                  <Smartphone className="w-3.5 h-3.5 shrink-0 text-[#B8C4F0]" />
+                  <span>Ohne App</span>
+                  <span className="text-[10px] opacity-80 tabular-nums">
+                    ({hideAppOffers ? 'aktiv' : appOfferCount})
+                  </span>
+                </button>
+              )}
             </div>
             {groupByProduct && groupedOffers.length < filtered.length && (
               <span className="text-[11px] text-[#6EC494] tabular-nums">
@@ -2021,6 +2073,7 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
               : '';
             const isGroupExpanded = Boolean(group && expandedGroupKeys[group.groupKey]);
             const storeDisplayLabel = group ? formatGroupedStoreSummary(group) : offer.store;
+            const appReq = resolveOfferAppRequirement(offer);
             return (
               <li key={group ? group.groupKey : offer.id} className="px-4 py-3 space-y-2 min-w-0">
                 <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 sm:gap-3 min-w-0">
@@ -2077,6 +2130,19 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
                           {offer.saleLabel}
                         </span>
                       )}
+                      {appReq && (
+                        <span
+                          title={
+                            appReq.nonAppPrice !== undefined && appReq.nonAppPrice > offer.price
+                              ? `Preis nur mit ${formatOfferAppTagLabel(appReq)} · ohne App ${formatEur(appReq.nonAppPrice)}`
+                              : `Preis nur mit ${formatOfferAppTagLabel(appReq)}`
+                          }
+                          className="inline-flex items-center gap-1 text-[10px] font-medium text-[#B8C4F0] bg-[#7C8CE0]/12 border border-[#7C8CE0]/30 rounded px-1.5 py-0.5 shrink-0"
+                        >
+                          <Smartphone className="w-2.5 h-2.5 shrink-0" />
+                          {formatOfferAppTagLabel(appReq)}
+                        </span>
+                      )}
                       {offerStale && (
                         <span className="text-[10px] font-medium text-[#E4B45C] bg-[#E4B45C]/12 border border-[#E4B45C]/30 rounded px-1.5 py-0.5 shrink-0">
                           Älteres Angebot
@@ -2103,7 +2169,17 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
                         </>
                       )}
                       {vis.showValidity && offer.validUntil ? ` · bis ${offer.validUntil}` : ''}
-                      {offer.note ? ` · ${offer.note}` : ''}
+                      {offer.note &&
+                      !(
+                        appReq &&
+                        offer.note
+                          .trim()
+                          .toLowerCase()
+                          .replace(/^(?:nur\s+mit|mit|nur\s+in\s+der|exklusiv\s+mit)\s+/i, '')
+                          .trim() === appReq.appProgram.toLowerCase()
+                      )
+                        ? ` · ${offer.note}`
+                        : ''}
                     </p>
                   </div>
                 </div>
@@ -2120,6 +2196,11 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
                       )}
                       <span className="text-sm font-semibold text-[#F5EFF3]">{formatEur(offer.price)}</span>
                     </div>
+                    {appReq?.nonAppPrice !== undefined && appReq.nonAppPrice > offer.price && (
+                      <span className="block text-[10px] text-[#B8C4F0]/90">
+                        ohne App {formatEur(appReq.nonAppPrice)}
+                      </span>
+                    )}
                     {vis.showUnitPrice && unitPriceLabel && (
                       <span className={`block text-[11px] ${isBestUnitDeal ? 'text-[#6EC494] font-medium' : 'text-[#A896A3]'}`}>
                         {unitPriceLabel}
@@ -2220,13 +2301,25 @@ export const OffersTab: React.FC<OffersTabProps> = memo(({
                         alt.offer.product,
                         alt.offer.basePrice
                       );
+                      const altAppReq = resolveOfferAppRequirement(alt.offer);
                       return (
                         <div
                           key={alt.offer.id}
                           className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
                         >
                           <div className="min-w-0">
-                            <span className="font-medium text-[#F5EFF3]">{alt.offer.store}</span>
+                            <span className="inline-flex flex-wrap items-center gap-1.5">
+                              <span className="font-medium text-[#F5EFF3]">{alt.offer.store}</span>
+                              {altAppReq && (
+                                <span
+                                  title={`Preis nur mit ${formatOfferAppTagLabel(altAppReq)}`}
+                                  className="inline-flex items-center gap-0.5 text-[10px] font-medium text-[#B8C4F0] bg-[#7C8CE0]/12 border border-[#7C8CE0]/30 rounded px-1 py-0.5"
+                                >
+                                  <Smartphone className="w-2.5 h-2.5 shrink-0" />
+                                  {formatOfferAppTagLabel(altAppReq)}
+                                </span>
+                              )}
+                            </span>
                             <span className="text-[#A896A3] tabular-nums">
                               {alt.offer.unit ? ` · ${alt.offer.unit}` : ''}
                               {altUnit?.label ? ` · ${altUnit.label}` : ''}

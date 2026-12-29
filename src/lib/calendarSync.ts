@@ -1,13 +1,24 @@
 import { cleanOfferDisplayName, formatEur } from './domain';
-import { addDaysIso, buildIcsCalendar } from './plannerLogic';
-import type { CalendarDayEntry, CookedComponent, MealPlan, MealSlotIconKey } from './types';
+import { addDaysIso, buildIcsCalendar, type CalendarIcsOptions } from './plannerLogic';
+import type { CalendarDayEntry, CookedComponent, InventoryItem, MealPlan, MealSlotIconKey } from './types';
 
 export type CalendarSyncScope = 'all' | 'shopping_thaw' | 'cooking_only';
 export type CalendarDeviceTarget = 'ios' | 'android' | 'google' | 'desktop';
 
+export interface DetectedCalendarDevice {
+  target: CalendarDeviceTarget;
+  label: string;
+}
+
+export interface CalendarFeedQueryOptions {
+  includeAlarms: boolean;
+  includeExpiry: boolean;
+  includeCookAlarms: boolean;
+}
+
 export interface UpcomingCalendarEvent {
   id: string;
-  kind: 'cook' | 'shop' | 'thaw' | 'off';
+  kind: 'cook' | 'shop' | 'thaw' | 'expiry' | 'off';
   dateIso: string;
   startTime: string;
   durationMinutes: number;
@@ -16,6 +27,80 @@ export interface UpcomingCalendarEvent {
   description: string;
   slotIconKey?: MealSlotIconKey;
   slotLabel?: string;
+}
+
+const PREVIEW_EXPIRY_SKIP_CATEGORIES = new Set([
+  'Gewürze & Öl',
+  'Konserven & Trockenvorrat',
+  'Backzutaten',
+  'Haushalt',
+  'Pflege & Drogerie',
+  'Non-Food',
+]);
+
+export function detectCalendarDeviceTarget(userAgent?: string): DetectedCalendarDevice {
+  const ua = (
+    userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '')
+  ).toLowerCase();
+  if (/iphone|ipad|ipod/.test(ua)) {
+    return {
+      target: 'ios',
+      label: /ipad/.test(ua) ? 'iPad (Apple Kalender)' : 'iPhone (Apple Kalender)',
+    };
+  }
+  if (/android/.test(ua)) {
+    return { target: 'android', label: 'Android-Gerät' };
+  }
+  if (/macintosh|mac os x/.test(ua)) {
+    return { target: 'desktop', label: 'Mac (Apple Kalender / Outlook)' };
+  }
+  if (/windows/.test(ua)) {
+    return { target: 'desktop', label: 'Windows-PC (Outlook / Thunderbird)' };
+  }
+  if (/linux/.test(ua)) {
+    return { target: 'desktop', label: 'Linux-Desktop (Thunderbird / Kalender)' };
+  }
+  return { target: 'desktop', label: 'Desktop-Gerät' };
+}
+
+export function buildCalendarFeedUrl(
+  origin: string,
+  feedPath: string,
+  scope: CalendarSyncScope,
+  opts: CalendarFeedQueryOptions
+): string {
+  const safePath = feedPath && feedPath.startsWith('/') ? feedPath : '';
+  if (!safePath) return '';
+  const base = `${origin.replace(/\/+$/, '')}${safePath}`;
+  const params = new URLSearchParams();
+  if (scope !== 'all') params.set('scope', scope);
+  params.set('alerts', opts.includeAlarms ? '1' : '0');
+  params.set('expiry', opts.includeExpiry && scope !== 'cooking_only' ? '1' : '0');
+  if (opts.includeCookAlarms && scope !== 'shopping_thaw') {
+    params.set('cook_alerts', '1');
+  }
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : base;
+}
+
+export function isLocalLanOrigin(origin: string): boolean {
+  if (!origin) return false;
+  try {
+    const { hostname } = new URL(origin);
+    const low = hostname.toLowerCase();
+    return (
+      low === 'localhost' ||
+      low === '127.0.0.1' ||
+      low.endsWith('.local') ||
+      low.endsWith('.lan') ||
+      low.endsWith('.home.arpa') ||
+      /^10\./.test(low) ||
+      /^192\.168\./.test(low) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(low)
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function filterCalendarPayloadByScope(
@@ -50,10 +135,23 @@ export function buildScopedIcsContent(
   calendarDays: CalendarDayEntry[],
   cookedComponents: CookedComponent[],
   mealPlan: MealPlan | null,
-  scope: CalendarSyncScope
+  scope: CalendarSyncScope,
+  options: CalendarIcsOptions = {}
 ): string {
   const filtered = filterCalendarPayloadByScope(calendarDays, mealPlan, scope);
-  return buildIcsCalendar(filtered.days, cookedComponents, filtered.mealPlan);
+  const calendarName =
+    options.calendarName ??
+    (scope === 'shopping_thaw'
+      ? 'SparKüche · Wichtiges'
+      : scope === 'cooking_only'
+        ? 'SparKüche · Kochen'
+        : 'SparKüche');
+  return buildIcsCalendar(filtered.days, cookedComponents, filtered.mealPlan, {
+    ...options,
+    calendarName,
+    includeShoppingThaw: scope !== 'cooking_only',
+    includeExpiry: Boolean(options.includeExpiry) && scope !== 'cooking_only',
+  });
 }
 
 function normalizeTime(raw: string | undefined, fallback: string): string {
@@ -70,15 +168,34 @@ export function buildUpcomingCalendarEvents(
   mealPlan: MealPlan | null,
   todayIso: string,
   scope: CalendarSyncScope = 'all',
-  maxEvents = 12
+  maxEvents = 12,
+  inventoryItems?: InventoryItem[],
+  includeExpiry = false
 ): UpcomingCalendarEvent[] {
   const filtered = filterCalendarPayloadByScope(calendarDays, mealPlan, scope);
   const compById = new Map(cookedComponents.map((c) => [c.id, c]));
   const dayByDate = new Map(filtered.days.map((d) => [d.dateIso, d]));
   const planByDate = new Map((filtered.mealPlan?.days ?? []).map((d) => [d.dateIso, d]));
   const tripByDate = new Map((mealPlan?.shoppingTrips ?? []).map((t) => [t.dateIso, t]));
+  const expiryByDate = new Map<string, string[]>();
+  if (includeExpiry && scope !== 'cooking_only' && inventoryItems?.length && /^\d{4}-\d{2}-\d{2}$/.test(todayIso)) {
+    const cutoffIso = addDaysIso(todayIso, 7);
+    for (const item of inventoryItems) {
+      const exp = (item.expiresAt || '').trim().slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(exp)) continue;
+      if (PREVIEW_EXPIRY_SKIP_CATEGORIES.has((item.category || '').trim())) continue;
+      if (exp < todayIso || exp > cutoffIso) continue;
+      const name = (item.name || '').trim();
+      if (!name) continue;
+      const list = expiryByDate.get(exp) ?? [];
+      if (!list.includes(name)) {
+        list.push(name);
+        expiryByDate.set(exp, list);
+      }
+    }
+  }
   const allDates = Array.from(
-    new Set([...dayByDate.keys(), ...planByDate.keys()])
+    new Set([...dayByDate.keys(), ...planByDate.keys(), ...expiryByDate.keys()])
   )
     .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= todayIso)
     .sort();
@@ -129,6 +246,22 @@ export function buildUpcomingCalendarEvents(
           ? `Einkauf: ${store} (${trip.itemKeys.length} Art.${trip.estimatedEur > 0 ? ` · ca. ${formatEur(trip.estimatedEur)}` : ''})`
           : `Einkaufen: ${store}`,
         description: descParts.length > 0 ? descParts.join(' · ') : entry.note || 'Einkaufsliste in SparKüche öffnen.',
+      });
+    }
+
+    const expNames = expiryByDate.get(dateIso);
+    if (expNames && expNames.length > 0) {
+      const preview =
+        expNames.slice(0, 4).join(', ') +
+        (expNames.length > 4 ? ` (+${expNames.length - 4})` : '');
+      events.push({
+        id: `expiry-${dateIso}`,
+        kind: 'expiry',
+        dateIso,
+        startTime: '09:00',
+        durationMinutes: 15,
+        title: `Bald verbrauchen (${expNames.length}): ${preview}`,
+        description: `Bitte zeitnah einplanen oder einfrieren: ${expNames.join(', ')}`,
       });
     }
 

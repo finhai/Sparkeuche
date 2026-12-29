@@ -61,6 +61,7 @@ import {
   ShoppingBasket,
   ShoppingCart,
   SkipForward,
+  Smartphone,
   Snowflake,
   Sparkles,
   Store,
@@ -170,6 +171,7 @@ import {
 } from '../lib/domain';
 import { clearLazyPhotoCache } from '../lib/productPhotoFinder';
 import { getOfferSourceStatusBadge } from '../lib/offerDedup';
+import { formatOfferAppTagLabel, resolveOfferAppRequirement } from '../lib/offerAppRequirement';
 import { formatGroupedStoreSummary, groupOffersAcrossMarkets } from '../lib/offerGrouping';
 import {
   convertRecipeStepUnits,
@@ -657,7 +659,12 @@ interface MobileViewProps {
   onUpdatePreferences?: (patch: Partial<UserPreferences>) => void;
   excludedRules?: ExcludedRule[];
   fullState?: AppState;
-  jumpTarget?: { tab: MobileTab; section: MobileParitySection | null; nonce: number } | null;
+  jumpTarget?: {
+    tab: MobileTab;
+    section: MobileParitySection | null;
+    cookSubTab?: 'guide' | 'recipes';
+    nonce: number;
+  } | null;
   renderParitySection?: (section: MobileParitySection) => React.ReactNode;
   onOpenCookingFocus?: (opts: { tab: 'custom' | 'shop_plan'; openCustomModal?: boolean; focusUrl?: boolean }) => void;
   onOpenIntroSetup?: () => void;
@@ -1052,6 +1059,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
   const [mobileShopStoreFilter, setMobileShopStoreFilter] = useState<string>('all');
   const [mobileShopTripFilter, setMobileShopTripFilter] = useState<string>('all');
   const [mobileOffersGroupByProduct, setMobileOffersGroupByProduct] = useState<boolean>(true);
+  const [hideMobileAppOffers, setHideMobileAppOffers] = useState<boolean>(false);
   const [expandedOfferGroupKeys, setExpandedOfferGroupKeys] = useState<Record<string, boolean>>({});
   const [localUnitSystem, setLocalUnitSystem] = useState<UnitSystem>('metric');
   const activeUnitSystem: UnitSystem = preferences?.unitSystem ?? localUnitSystem;
@@ -1398,6 +1406,9 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     if (!jumpTarget) return;
     setTab(jumpTarget.tab);
     setActiveMoreSection(jumpTarget.section);
+    if (jumpTarget.tab === 'cook' && jumpTarget.cookSubTab) {
+      setCookSubTab(jumpTarget.cookSubTab);
+    }
     if (jumpTarget.tab === 'more' && jumpTarget.section) {
       setMobileMorePage('hub');
     }
@@ -2031,11 +2042,13 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
           const pLow = o.product.toLowerCase();
           if (!matchNeedTokens.some((tok) => pLow.includes(tok))) return false;
         }
+        if (hideMobileAppOffers && resolveOfferAppRequirement(o)?.requiresApp) return false;
         if (
           q &&
           !o.product.toLowerCase().includes(q) &&
           !o.store.toLowerCase().includes(q) &&
-          !(o.saleLabel || '').toLowerCase().includes(q)
+          !(o.saleLabel || '').toLowerCase().includes(q) &&
+          !(resolveOfferAppRequirement(o)?.appProgram || '').toLowerCase().includes(q)
         ) {
           return false;
         }
@@ -2067,6 +2080,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
     deferredOfferSearch,
     offerSortBy,
     offerMatchOnly,
+    hideMobileAppOffers,
     offerMaxPriceInput,
     offerMinDiscountInput,
     matchNeedTokens,
@@ -9727,9 +9741,12 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                   const totalDisplayCount = mobileOffersGroupByProduct
                     ? groupedMobileOffers.length
                     : filteredMobileOffers.length;
+                  const mobileAppOfferCount = offers.filter((o) =>
+                    Boolean(resolveOfferAppRequirement(o)?.requiresApp)
+                  ).length;
                   return (
                   <>
-                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                     <div className="inline-flex rounded-lg bg-[#161119] p-0.5 border border-[#F5EFF3]/10">
                       <button
                         type="button"
@@ -9752,6 +9769,21 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                         Einzeln ({filteredMobileOffers.length})
                       </button>
                     </div>
+                    {mobileAppOfferCount > 0 && (
+                      <button
+                        type="button"
+                        aria-pressed={hideMobileAppOffers}
+                        onClick={() => setHideMobileAppOffers((v) => !v)}
+                        className={`min-h-[36px] px-2.5 rounded-lg border font-medium inline-flex items-center gap-1 ${
+                          hideMobileAppOffers
+                            ? 'bg-[#7C8CE0]/20 border-[#7C8CE0]/45 text-[#DCE3FA]'
+                            : 'bg-[#161119] border-[#F5EFF3]/10 text-[#CFC1CB]'
+                        }`}
+                      >
+                        <Smartphone className="w-3 h-3 shrink-0 text-[#B8C4F0]" />
+                        Ohne App
+                      </button>
+                    )}
                   </div>
                   <ul className="rounded-xl bg-[#1D1620] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.07] overflow-hidden">
                     {displayOfferRows.map(({ offer, group }) => {
@@ -9768,6 +9800,7 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                       const maxDiff = hasAlternatives
                         ? group!.otherMarkets[group!.otherMarkets.length - 1]!.priceDiffEur
                         : 0;
+                      const appReq = resolveOfferAppRequirement(offer);
                       return (
                         <li key={group ? group.groupKey : offer.id} className="px-3.5 py-3 space-y-2">
                           <div className="flex items-start gap-2.5">
@@ -9793,6 +9826,15 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                 {offer.unit ? ` · ${offer.unit}` : ''}
                                 {unitPrice ? ` · ${unitPrice.label}` : ''}
                               </p>
+                              {appReq && (
+                                <span className="mt-1 inline-flex items-center gap-1 text-[10px] font-medium text-[#B8C4F0] bg-[#7C8CE0]/12 border border-[#7C8CE0]/30 rounded px-1.5 py-0.5">
+                                  <Smartphone className="w-2.5 h-2.5 shrink-0" />
+                                  {formatOfferAppTagLabel(appReq)}
+                                  {appReq.nonAppPrice !== undefined && appReq.nonAppPrice > offer.price
+                                    ? ` · ohne App ${formatEur(appReq.nonAppPrice)}`
+                                    : ''}
+                                </span>
+                              )}
                             </div>
                             <div className="text-right shrink-0 tabular-nums">
                               {discPct > 0 && (
@@ -9993,13 +10035,23 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                               </button>
                               {isGroupExpanded && (
                                 <div className="mt-1.5 rounded-lg bg-[#161119] border border-[#F5EFF3]/10 divide-y divide-[#F5EFF3]/[0.06] overflow-hidden">
-                                  {group.otherMarkets.map((alt) => (
+                                  {group.otherMarkets.map((alt) => {
+                                    const altAppReq = resolveOfferAppRequirement(alt.offer);
+                                    return (
                                     <div
                                       key={alt.offer.id}
                                       className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
                                     >
                                       <div className="min-w-0 flex-1">
-                                        <p className="font-medium text-[#F5EFF3] truncate">{alt.offer.store}</p>
+                                        <p className="font-medium text-[#F5EFF3] flex items-center gap-1.5 min-w-0">
+                                          <span className="truncate">{alt.offer.store}</span>
+                                          {altAppReq && (
+                                            <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-[#B8C4F0] bg-[#7C8CE0]/12 border border-[#7C8CE0]/30 rounded px-1 py-0.5 shrink-0">
+                                              <Smartphone className="w-2.5 h-2.5 shrink-0" />
+                                              {formatOfferAppTagLabel(altAppReq)}
+                                            </span>
+                                          )}
+                                        </p>
                                         <p className="text-[11px] text-[#A896A3] truncate tabular-nums">
                                           {alt.offer.unit || alt.offer.product}
                                           {alt.priceDiffEur > 0.005
@@ -10034,7 +10086,8 @@ export const MobileView: React.FC<MobileViewProps> = memo(({
                                         </button>
                                       )}
                                     </div>
-                                  ))}
+                                    );
+                                  })}
                                 </div>
                               )}
                             </div>

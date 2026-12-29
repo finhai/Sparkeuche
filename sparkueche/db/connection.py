@@ -176,6 +176,9 @@ CREATE TABLE IF NOT EXISTS offers (
     offer_category TEXT NOT NULL DEFAULT 'Kochen',
     image_url TEXT NOT NULL DEFAULT '',
     week_key TEXT NOT NULL DEFAULT '',
+    requires_app INTEGER NOT NULL DEFAULT 0,
+    app_program TEXT NOT NULL DEFAULT '',
+    non_app_price REAL,
     created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
 
@@ -659,6 +662,9 @@ def _migrate_legacy_tables(conn: sqlite3.Connection) -> None:
         ("offers", "offer_category", "TEXT NOT NULL DEFAULT 'Kochen'"),
         ("offers", "image_url", "TEXT NOT NULL DEFAULT ''"),
         ("offers", "week_key", "TEXT NOT NULL DEFAULT ''"),
+        ("offers", "requires_app", "INTEGER NOT NULL DEFAULT 0"),
+        ("offers", "app_program", "TEXT NOT NULL DEFAULT ''"),
+        ("offers", "non_app_price", "REAL"),
         ("shopping_list", "priority", "TEXT NOT NULL DEFAULT ''"),
         ("shopping_list", "note", "TEXT NOT NULL DEFAULT ''"),
         ("shopping_list", "planned_buy_date", "TEXT NOT NULL DEFAULT ''"),

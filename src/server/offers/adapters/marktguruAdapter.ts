@@ -5,6 +5,7 @@ import {
   deriveOfferCategory,
   resolveIngredientIconKey,
 } from '../../../lib/domain';
+import { detectOfferAppRequirement } from '../../../lib/offerAppRequirement';
 import type { WeeklyOffer } from '../../../lib/types';
 import { BROWSER_USER_AGENT, parsePriceNumber, safeFetchResponse } from '../http';
 import type { AdapterFetchResult, OfferAdapterContext, OfferSourceAdapter } from '../types';
@@ -382,6 +383,29 @@ export function normalizeMarktguruOffer(
     imageUrl = `https://mg2de.b-cdn.net/api/v1/offers/${String(raw.id).trim()}/images/default/0/large.webp`;
   }
 
+  const extraCond = [
+    desc,
+    raw.badge,
+    raw.promotionLabel,
+    raw.conditions,
+    raw.disclaimer,
+    raw.footnote,
+    raw.priceInfo,
+    raw.note,
+    raw.loyaltyProgram,
+  ]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .map((v) => v.replace(/\s+/g, ' ').trim())
+    .join(' · ');
+  const appReq = detectOfferAppRequirement({
+    store,
+    product,
+    saleLabel: saleLabel || undefined,
+    description: desc,
+    conditions: extraCond,
+  });
+  const note = appReq && extraCond ? extraCond.slice(0, 160) : undefined;
+
   return {
     store,
     product: product.slice(0, 140),
@@ -392,6 +416,16 @@ export function normalizeMarktguruOffer(
     validFrom,
     validUntil,
     saleLabel: saleLabel || undefined,
+    ...(note ? { note } : {}),
+    ...(appReq
+      ? {
+          requiresApp: true,
+          appProgram: appReq.appProgram,
+          ...(appReq.nonAppPrice !== undefined && appReq.nonAppPrice > price
+            ? { nonAppPrice: appReq.nonAppPrice }
+            : {}),
+        }
+      : {}),
     offerCategory: deriveOfferCategory(product, rawCat, unit),
     weekKey,
     iconKey: resolveIngredientIconKey(product),

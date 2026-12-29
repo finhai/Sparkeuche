@@ -154,6 +154,14 @@ def test_invite_email_escapes_html_and_mentions_private_username() -> None:
     assert "&lt;script&gt;" in built["html"]
     assert "eigenen Benutzernamen" in built["text"]
     assert "bleiben privat" in built["text"]
+    assert "HAUSHALT EINRICHTEN" in built["text"]
+    assert "Geräte & Sync" in built["text"]
+    assert "2FA" in built["text"]
+    assert "App-Preis" in built["text"]
+    assert "Google Kalender" in built["text"]
+    assert "Haushalt einrichten" in built["html"]
+    assert built["mailtoUrl"].startswith("mailto:test@example.de?")
+    assert len(built["mailtoUrl"]) < 2000
     assert "\r" not in built["subject"]
     assert "\n" not in built["subject"]
 

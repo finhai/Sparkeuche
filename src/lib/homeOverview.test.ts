@@ -158,3 +158,75 @@ test('computeTomorrowPreview returns next UTC day meals and thaw/shopping notes'
   assert.match(preview.thawNote ?? '', /Kichererbsen-Eintopf/);
   assert.match(preview.shoppingTripNote ?? '', /3 Art\. \(Rewe\)/);
 });
+
+test('computeTodayMealsTimeline treats alreadyInWeekShopping as missing and evaluates standalone planned readiness', () => {
+  const plan = {
+    reviewStatus: 'confirmed',
+    days: [
+      {
+        dateIso: '2026-12-28',
+        slots: [
+          makeSlot({
+            id: 'd-shop',
+            label: 'Abendessen',
+            time: '18:30',
+            title: 'Gemüsepfanne',
+            ingredientDetails: [
+              { name: 'Zwiebel', amount: '1 Stk.', status: 'vorrat', necessary: true },
+              {
+                name: 'Paprika',
+                amount: '2 Stk.',
+                status: 'vorrat',
+                necessary: true,
+                alreadyInWeekShopping: true,
+              },
+            ],
+          }),
+        ],
+      },
+    ],
+  } as unknown as MealPlan;
+
+  const spontaneous = {
+    id: 'p-spont',
+    cookDate: '2026-12-28',
+    priority: 'normal',
+    recipe: {
+      id: 'r-spont',
+      title: 'Cremige Tomatenmark-Spaghetti',
+      prepTime: '18 Min.',
+      servings: 2,
+      ingredients: [
+        { name: 'Spaghetti', amount: '200 g', status: 'vorrat' },
+        { name: 'Frischkäse', amount: '100 g', status: 'fehlt' },
+      ],
+    },
+  } as unknown as PlannedRecipe;
+
+  const timeline = computeTodayMealsTimeline({
+    todayIso: '2026-12-28',
+    mealPlan: plan,
+    plannedRecipes: [spontaneous],
+    activePlanned: spontaneous,
+    todayCalendar: null,
+    todayComponent: null,
+  });
+
+  assert.equal(timeline.length, 2);
+  const slotEntry = timeline.find((e) => e.kind === 'slot');
+  assert.ok(slotEntry);
+  assert.equal(slotEntry.ingredientStatus, 'missing');
+  assert.equal(slotEntry.readyCount, 1);
+  assert.equal(slotEntry.necessaryCount, 2);
+  assert.equal(slotEntry.missingItems[0].name, 'Paprika');
+
+  const plannedEntry = timeline.find((e) => e.kind === 'planned');
+  assert.ok(plannedEntry);
+  assert.equal(plannedEntry.label, 'Spontan vorgemerkt');
+  assert.equal(plannedEntry.servings, 2);
+  assert.equal(plannedEntry.ingredientStatus, 'missing');
+  assert.equal(plannedEntry.readyCount, 1);
+  assert.equal(plannedEntry.necessaryCount, 2);
+  assert.equal(plannedEntry.missingItems[0].name, 'Frischkäse');
+});
+

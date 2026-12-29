@@ -1,4 +1,5 @@
 import { deriveOfferCategory, resolveIngredientIconKey, storeMatches } from '../../../lib/domain';
+import { detectOfferAppRequirement } from '../../../lib/offerAppRequirement';
 import type { WeeklyOffer } from '../../../lib/types';
 import {
   BROWSER_USER_AGENT,
@@ -247,6 +248,24 @@ export function parseHitAngeboteHtml(
       if (badge && !/^aktion!?$/i.test(badge)) saleLabel = badge.slice(0, 60);
     }
 
+    const extraCond = [
+      String(priceTag.badgeText ?? ''),
+      String(priceTag.badgeBelowText ?? ''),
+      String(payload.badgeText ?? ''),
+      String(payload.stringBeforePrice ?? ''),
+      String(payload.stringBelowPrice ?? ''),
+      note,
+    ]
+      .filter((v) => v.trim().length > 0)
+      .join(' · ');
+    const appReq = detectOfferAppRequirement({
+      store,
+      product,
+      saleLabel: saleLabel || undefined,
+      note: note || undefined,
+      conditions: extraCond,
+    });
+
     out.push({
       store,
       product,
@@ -258,6 +277,15 @@ export function parseHitAngeboteHtml(
       validUntil: String(payload.validTo ?? '').slice(0, 10),
       saleLabel: saleLabel || undefined,
       note: note || undefined,
+      ...(appReq
+        ? {
+            requiresApp: true,
+            appProgram: appReq.appProgram,
+            ...(appReq.nonAppPrice !== undefined && appReq.nonAppPrice > price
+              ? { nonAppPrice: appReq.nonAppPrice }
+              : {}),
+          }
+        : {}),
       offerCategory: deriveOfferCategory(product, rawCat, unit),
       weekKey,
       imageUrl: imageUrl || undefined,

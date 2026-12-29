@@ -38,6 +38,7 @@ import {
   getRecipeLinkAction,
   isRecipeSavedInCustom,
   matchIngredientsForStep,
+  slotToRecipeCard,
 } from '../lib/cookingHelpers';
 import {
   convertRecipeStepUnits,
@@ -188,36 +189,6 @@ export const MobileCookingSection: React.FC<MobileCookingSectionProps> = ({
     });
   };
 
-  const slotToRecipeCard = (slot: PlannedMealSlot): RecipeCard => ({
-    id: `today-slot-${slot.id}`,
-    title: slot.title,
-    prepTime: slot.prepTime || '25 Min.',
-    prepMinutes: slot.prepMinutes || 25,
-    servings: Math.max(1, slot.servings || 2),
-    dietTags: [],
-    cuisine: 'Wochenplan',
-    requiredEquipment: [],
-    estimatedExtraCostEur: slot.estimatedCostEur || 0,
-    summary: slot.whyGoodForSlot || '',
-    ingredients: (slot.ingredientDetails ?? []).map((d) => ({
-      name: d.name,
-      amount: d.amount,
-      amountNoScale: d.amount,
-      status:
-        d.status === 'fehlt' || d.alreadyInWeekShopping
-          ? ('fehlt' as const)
-          : d.status === 'ersetzt'
-            ? ('ersetzt' as const)
-            : ('vorrat' as const),
-    })),
-    steps: slot.steps ?? [],
-    usedIngredients: slot.usedFromPantry ?? [],
-    missingIngredients: slot.buyItems ?? [],
-    equipmentNotes: '',
-    sourceTitle: slot.sourceTitle || 'Aus Wochenplan',
-    sourceUrl: slot.sourceUrl || '',
-  });
-
   const [stepIdx, setStepIdx] = useState<number>(() => {
     try {
       const saved = Number.parseInt(window.localStorage.getItem(MOBILE_STEP_INDEX_KEY) || '0', 10);
@@ -275,6 +246,12 @@ export const MobileCookingSection: React.FC<MobileCookingSectionProps> = ({
     setStepIdx((prev) => (prev > maxIdx ? 0 : prev));
     setJustFinishedStepIdx(null);
   }, [activeId, activePlanned]);
+
+  useEffect(() => {
+    if (initialTab === 'guide' && activePlanned) {
+      setSubTab('cook');
+    }
+  }, [initialTab, activeId]);
 
   // Wake Lock support check & safe auto-release on unmount (never forces fullscreen!)
   useEffect(() => {

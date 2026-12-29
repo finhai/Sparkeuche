@@ -1460,3 +1460,65 @@ def test_scanner_vision_json_and_gamma_hardening() -> None:
     assert seen_payloads[0].get("think") is False
     assert "think" not in seen_payloads[1]
     assert json.loads(out) == {"ok": True}
+
+
+def test_render_ics_feed_valarm_and_scoped_expiry() -> None:
+    from services.ical_export import render_ics_feed
+
+    days = [
+        {
+            "dateIso": "2026-12-12",
+            "dayMode": "batch",
+            "servings": 2,
+            "plannedTitle": "Chili sin Carne",
+            "componentId": "comp-1",
+            "hasShopping": True,
+            "shoppingStore": "Aldi Süd",
+            "shoppingTime": "17:00",
+            "needsThawReminder": True,
+        }
+    ]
+    comps = [
+        {
+            "id": "comp-1",
+            "name": "Curry-Basis",
+            "storage": "freezer",
+            "containerVolumeMl": 500,
+        }
+    ]
+    inv = [
+        {"name": "Babyspinat", "category": "Obst & Gemüse", "expires_at": "2026-12-13"},
+        {"name": "Frischkäse", "category": "Kühlung & Milchprodukte", "expires_at": "2026-12-13"},
+        {"name": "Salz", "category": "Gewürze & Öl", "expires_at": "2026-12-13"},
+    ]
+
+    ics = render_ics_feed(
+        days,
+        comps,
+        scope="shopping_thaw",
+        inventory_items=inv,
+        include_alarms=True,
+        include_expiry=True,
+        today_iso="2026-12-11",
+    )
+    assert "X-WR-CALNAME:SparKüche · Wichtiges" in ics
+    assert "TRIGGER:-PT1H" in ics
+    assert "TRIGGER:PT0M" in ics
+    assert "Bald verbrauchen (2): Babyspinat\\, Frischkäse" in ics
+    assert "Salz" not in ics
+    assert "Chili sin Carne" not in ics
+
+    cook_only = render_ics_feed(
+        days,
+        comps,
+        scope="cooking_only",
+        inventory_items=inv,
+        include_alarms=True,
+        include_expiry=True,
+        include_cook_alarms=False,
+        today_iso="2026-12-11",
+    )
+    assert "Chili sin Carne" in cook_only
+    assert "Einkaufen:" not in cook_only
+    assert "BEGIN:VALARM" not in cook_only
+

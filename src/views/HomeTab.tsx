@@ -14,6 +14,7 @@ import {
   PiggyBank,
   Plus,
   ShoppingCart,
+  Smartphone,
   Snowflake,
   Sparkles,
   Tag,
@@ -21,6 +22,9 @@ import {
 } from 'lucide-react';
 import { MealSlotIconBadge } from '../components/MealSlotIcon';
 import { ProductGlyph } from '../components/ProductGlyph';
+import { RecipeDetailModal } from '../components/RecipeDetailModal';
+import { slotToRecipeCard } from '../lib/cookingHelpers';
+import { formatOfferAppTagLabel, resolveOfferAppRequirement } from '../lib/offerAppRequirement';
 import { computeMonthlyAnalytics, computeQuarterlyAnalytics, getQuarterFromMonth } from '../lib/analytics';
 import {
   formatEur,
@@ -96,6 +100,9 @@ interface HomeTabProps {
   onAddOfferToShopping?: (offer: WeeklyOffer) => void;
   onAddMissingIngredient?: (name: string, amount: string, storeHint?: string) => void;
   onMarkSlotCooked?: (slot: PlannedMealSlot, targetServings: number) => void;
+  onStartCookingSlot?: (slot: PlannedMealSlot) => void;
+  onStartCookingPlanned?: (planned: PlannedRecipe) => void;
+  onRemovePlanned?: (id: string) => void;
   onPlanRecipe: (recipe: RecipeCard) => void;
   onTogglePrivacyMask?: () => void;
   preferenceSuggestions?: PreferenceSuggestion[];
@@ -167,10 +174,18 @@ export const HomeTab: React.FC<HomeTabProps> = memo(({
   onAddOfferToShopping,
   onAddMissingIngredient,
   onMarkSlotCooked,
+  onStartCookingSlot,
+  onStartCookingPlanned,
+  onRemovePlanned,
   onPlanRecipe,
   onTogglePrivacyMask,
 }) => {
   const [addedKeys, setAddedKeys] = useState<Record<string, boolean>>({});
+  const [openMealModal, setOpenMealModal] = useState<{
+    slot?: PlannedMealSlot | null;
+    recipe?: RecipeCard | null;
+    servings?: number;
+  } | null>(null);
   const [showQuickGuide, setShowQuickGuide] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     try {
@@ -380,24 +395,32 @@ export const HomeTab: React.FC<HomeTabProps> = memo(({
       return activeStores.some((s) => storeMatches(offer.store, s));
     });
 
-    return [...pool]
-      .sort((a, b) => {
-        const aMatchesList = shoppingSummary.openNames.some(
-          (n) => n.length > 2 && a.product.toLowerCase().includes(n)
-        )
-          ? 1
-          : 0;
-        const bMatchesList = shoppingSummary.openNames.some(
-          (n) => n.length > 2 && b.product.toLowerCase().includes(n)
-        )
-          ? 1
-          : 0;
-        if (aMatchesList !== bMatchesList) return bMatchesList - aMatchesList;
-        const discDiff = discountPercent(b) - discountPercent(a);
-        if (discDiff !== 0) return discDiff;
-        return a.price - b.price;
-      })
-      .slice(0, 3);
+    const sorted = [...pool].sort((a, b) => {
+      const aMatchesList = shoppingSummary.openNames.some(
+        (n) => n.length > 2 && a.product.toLowerCase().includes(n)
+      )
+        ? 1
+        : 0;
+      const bMatchesList = shoppingSummary.openNames.some(
+        (n) => n.length > 2 && b.product.toLowerCase().includes(n)
+      )
+        ? 1
+        : 0;
+      if (aMatchesList !== bMatchesList) return bMatchesList - aMatchesList;
+      const discDiff = discountPercent(b) - discountPercent(a);
+      if (discDiff !== 0) return discDiff;
+      return a.price - b.price;
+    });
+    const seenOfferKeys = new Set<string>();
+    const deduped: WeeklyOffer[] = [];
+    for (const offer of sorted) {
+      const key = `${offer.product.trim().toLowerCase()}|${offer.store.trim().toLowerCase()}|${offer.price.toFixed(2)}`;
+      if (seenOfferKeys.has(key)) continue;
+      seenOfferKeys.add(key);
+      deduped.push(offer);
+      if (deduped.length >= 3) break;
+    }
+    return deduped;
   }, [
     offers,
     preferences.selectedStores,
@@ -414,7 +437,7 @@ export const HomeTab: React.FC<HomeTabProps> = memo(({
   const hasUrgentStockToRescue = inventorySummary.critical > 0 || inventorySummary.opened > 0;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 sk-enter">
       {/* 1. Compact Header & Day Context */}
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
@@ -616,14 +639,16 @@ export const HomeTab: React.FC<HomeTabProps> = memo(({
               {topRescue && (
                 <button
                   type="button"
-                  onClick={() => {
-                    onPlanRecipe(topRescue.recipe);
-                    onNavigate('kochen');
-                  }}
-                  className="h-9 px-3.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
+                  onClick={() =>
+                    setOpenMealModal({
+                      recipe: topRescue.recipe,
+                      servings: topRescue.recipe.servings || 2,
+                    })
+                  }
+                  className="h-9 px-3.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer sk-press"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
-                  Reste-Rezept planen
+                  Reste-Rezept ansehen
                 </button>
               )}
               <button
@@ -767,36 +792,80 @@ export const HomeTab: React.FC<HomeTabProps> = memo(({
 
                     <div className="flex items-center gap-2 shrink-0 pl-11 sm:pl-2">
                       {meal.isEaten ? (
-                        <span className="h-8 px-3 rounded-lg bg-[#6EC494]/12 border border-[#6EC494]/35 text-xs font-medium text-[#8CE0B0] inline-flex items-center gap-1.5">
+                        <span className="h-8 px-3 rounded-lg bg-[#6EC494]/12 border border-[#6EC494]/35 text-xs font-medium text-[#8CE0B0] inline-flex items-center gap-1.5 sk-pop">
                           <Check className="w-3.5 h-3.5" />
                           Gekocht
                         </span>
-                      ) : meal.slot && onMarkSlotCooked && !meal.isSkipped ? (
+                      ) : meal.slot && !meal.isSkipped ? (
                         <>
                           <button
                             type="button"
-                            onClick={() => onNavigate('wochenplan')}
-                            className="h-8 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#C94B82]/50 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer"
+                            onClick={() => {
+                              if (onStartCookingSlot) {
+                                onStartCookingSlot(meal.slot!);
+                              } else {
+                                setOpenMealModal({
+                                  slot: meal.slot!,
+                                  recipe: slotToRecipeCard(meal.slot!),
+                                  servings: meal.servings || meal.slot!.servings || 1,
+                                });
+                              }
+                            }}
+                            className="h-8 px-3 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap sk-press"
                           >
-                            Zubereitung
+                            <ChefHat className="w-3.5 h-3.5" />
+                            Kochen starten
                           </button>
+                          {onMarkSlotCooked && (
+                            <button
+                              type="button"
+                              onClick={() => onMarkSlotCooked(meal.slot!, meal.servings || 1)}
+                              className="h-8 px-3 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#6EC494]/55 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap sk-press"
+                            >
+                              <Check className="w-3.5 h-3.5 text-[#6EC494]" />
+                              Gekocht{meal.servings ? ` (${meal.servings} P.)` : ''}
+                            </button>
+                          )}
+                        </>
+                      ) : meal.kind === 'planned' && meal.plannedRecipe ? (
+                        <>
                           <button
                             type="button"
-                            onClick={() => onMarkSlotCooked(meal.slot!, meal.servings || 1)}
-                            className="h-8 px-3 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                            onClick={() => {
+                              if (onStartCookingPlanned) {
+                                onStartCookingPlanned(meal.plannedRecipe!);
+                              } else {
+                                setOpenMealModal({
+                                  recipe: meal.plannedRecipe!.recipe,
+                                  servings: meal.plannedRecipe!.recipe.servings || 1,
+                                });
+                              }
+                            }}
+                            className="h-8 px-3 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap sk-press"
                           >
-                            <Check className="w-3.5 h-3.5" />
-                            Gekocht{meal.servings ? ` (${meal.servings} P.)` : ''}
+                            <ChefHat className="w-3.5 h-3.5" />
+                            Kochen starten
                           </button>
+                          {onRemovePlanned && (
+                            <button
+                              type="button"
+                              onClick={() => onRemovePlanned(meal.plannedRecipe!.id)}
+                              aria-label={`${meal.title} aus Vormerkung entfernen`}
+                              title="Aus Vormerkung entfernen"
+                              className="w-8 h-8 rounded-lg bg-[#241B28] border border-[#F5EFF3]/10 hover:border-[#E66A6A]/55 text-[#A896A3] hover:text-[#E66A6A] inline-flex items-center justify-center cursor-pointer sk-press"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </>
                       ) : (
                         <button
                           type="button"
                           onClick={() => onNavigate(targetTab)}
-                          className="h-8 px-3 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          className="h-8 px-3 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap sk-press"
                         >
                           <ChefHat className="w-3.5 h-3.5" />
-                          {meal.kind === 'planned' ? 'Kochen starten' : 'Öffnen'}
+                          Öffnen
                         </button>
                       )}
                     </div>
@@ -942,13 +1011,15 @@ export const HomeTab: React.FC<HomeTabProps> = memo(({
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  onPlanRecipe(topRescue.recipe);
-                  onNavigate('kochen');
-                }}
-                className="h-8 px-3 rounded-lg bg-[#241B28] border border-[#6EC494]/40 hover:bg-[#6EC494]/15 text-xs font-medium text-[#8CE0B0] inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                onClick={() =>
+                  setOpenMealModal({
+                    recipe: topRescue.recipe,
+                    servings: topRescue.recipe.servings || 2,
+                  })
+                }
+                className="h-8 px-3 rounded-lg bg-[#241B28] border border-[#6EC494]/40 hover:bg-[#6EC494]/15 text-xs font-medium text-[#8CE0B0] inline-flex items-center gap-1.5 shrink-0 cursor-pointer sk-press"
               >
-                Planen
+                Ansehen
                 <ArrowRight className="w-3 h-3" />
               </button>
             </div>
@@ -1153,6 +1224,7 @@ export const HomeTab: React.FC<HomeTabProps> = memo(({
               <ul className="divide-y divide-[#F5EFF3]/[0.06]">
                 {topOffers.map((offer) => {
                   const pct = discountPercent(offer);
+                  const appReq = resolveOfferAppRequirement(offer);
                   return (
                     <li key={offer.id} className="py-1.5 flex items-center justify-between gap-2.5 text-xs">
                       <span className="text-[#F5EFF3] truncate min-w-0 flex-1" title={offer.product}>
@@ -1161,6 +1233,15 @@ export const HomeTab: React.FC<HomeTabProps> = memo(({
                           {' '}· {offer.store}
                           {pct > 0 ? ` (−${pct}%)` : ''}
                         </span>
+                        {appReq && (
+                          <span
+                            title={`Preis nur mit ${formatOfferAppTagLabel(appReq)}`}
+                            className="ml-1.5 inline-flex items-center gap-0.5 text-[10px] text-[#B8C4F0] align-middle"
+                          >
+                            <Smartphone className="w-2.5 h-2.5 shrink-0" />
+                            {formatOfferAppTagLabel(appReq)}
+                          </span>
+                        )}
                       </span>
                       <div className="flex items-center gap-2 shrink-0 tabular-nums">
                         <span className="font-semibold text-[#F5EFF3]">
@@ -1193,6 +1274,29 @@ export const HomeTab: React.FC<HomeTabProps> = memo(({
           </div>
         </div>
       </section>
+
+      <RecipeDetailModal
+        open={Boolean(openMealModal)}
+        onClose={() => setOpenMealModal(null)}
+        slot={openMealModal?.slot ?? null}
+        recipe={openMealModal?.recipe ?? null}
+        inventory={inventory}
+        initialServings={openMealModal?.servings}
+        unitSystem={preferences.unitSystem ?? 'metric'}
+        todayIso={todayIso}
+        onAddIngredientsToShopping={
+          onAddMissingIngredient
+            ? (names) => {
+                names.forEach((n) => onAddMissingIngredient(n, ''));
+              }
+            : undefined
+        }
+        onMarkCooked={
+          openMealModal?.slot && onMarkSlotCooked
+            ? (srv) => onMarkSlotCooked(openMealModal.slot!, srv)
+            : undefined
+        }
+      />
     </div>
   );
 });

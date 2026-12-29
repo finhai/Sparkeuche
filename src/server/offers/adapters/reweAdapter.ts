@@ -5,6 +5,7 @@ import {
   resolveIngredientIconKey,
   storeMatches,
 } from '../../../lib/domain';
+import { detectOfferAppRequirement } from '../../../lib/offerAppRequirement';
 import type { WeeklyOffer } from '../../../lib/types';
 import {
   extractEmbeddedJsonOffersFromHtml,
@@ -87,6 +88,25 @@ export function parseReweStationaryPayload(
         .trim()
         .slice(0, 40);
       const saleLabel = rawDiscount || (discPct >= 5 ? `-${discPct}%` : undefined);
+      const rawTags = Array.isArray(raw.tags)
+        ? raw.tags.map((t) => (typeof t === 'string' ? t : '')).filter(Boolean)
+        : [];
+      const extraCond = [
+        rawDiscount,
+        typeof priceData.label === 'string' ? priceData.label : '',
+        typeof priceData.loyaltyText === 'string' ? priceData.loyaltyText : '',
+        typeof raw.note === 'string' ? raw.note : '',
+        typeof raw.loyaltyBonus === 'string' ? raw.loyaltyBonus : '',
+        ...rawTags,
+      ]
+        .filter((v) => v.trim().length > 0)
+        .join(' · ');
+      const appReq = detectOfferAppRequirement({
+        store: 'Rewe',
+        product: title,
+        saleLabel,
+        conditions: extraCond,
+      });
 
       results.push({
         store: 'Rewe',
@@ -98,6 +118,15 @@ export function parseReweStationaryPayload(
         validFrom: validFrom || undefined,
         validUntil,
         saleLabel,
+        ...(appReq
+          ? {
+              requiresApp: true,
+              appProgram: appReq.appProgram,
+              ...(appReq.nonAppPrice !== undefined && appReq.nonAppPrice > price
+                ? { nonAppPrice: appReq.nonAppPrice }
+                : {}),
+            }
+          : {}),
         offerCategory: deriveOfferCategory(title, catTitle, unit),
         weekKey,
         iconKey: resolveIngredientIconKey(title),

@@ -7,6 +7,7 @@ import {
   scoreOfferImageUrl,
   type OfferComparableRange,
 } from './offerDedup';
+import { resolveOfferAppRequirement } from './offerAppRequirement';
 import type { WeeklyOffer } from './types';
 
 export interface GroupedOfferAlternative {
@@ -104,6 +105,10 @@ function compareOfferRank(
   if (ua && ub && ua.kind === ub.kind && Math.abs(ua.value - ub.value) >= 0.01) {
     return ua.value - ub.value;
   }
+  // 2.5 Prefer non-app offer when price and unit price are equal
+  const ra = Boolean(resolveOfferAppRequirement(a.offer)?.requiresApp);
+  const rb = Boolean(resolveOfferAppRequirement(b.offer)?.requiresApp);
+  if (ra !== rb) return ra ? 1 : -1;
   // 3. Favorite store tie-breaker
   const fa = getStoreFavoriteRank(a.offer.store, favoriteSet);
   const fb = getStoreFavoriteRank(b.offer.store, favoriteSet);

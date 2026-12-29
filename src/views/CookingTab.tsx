@@ -4,6 +4,7 @@ import {
   Bookmark,
   BookOpen,
   Check,
+  ChefHat,
   ExternalLink,
   Eye,
   Filter,
@@ -54,6 +55,7 @@ import {
   findIngredientSubstitute,
   getRecipeLinkAction,
   isRecipeSavedInCustom,
+  slotToRecipeCard,
 } from '../lib/cookingHelpers';
 import {
   formatIngredientForUnitSystem,
@@ -78,6 +80,7 @@ import type {
   DisplayPreferences,
   ExcludedRule,
   InventoryItem,
+  PlannedMealSlot,
   PlannedRecipe,
   PreferenceSuggestion,
   RecipeCard,
@@ -232,6 +235,8 @@ interface CookingTabProps {
   onUndoPref?: () => void;
   onRedoPref?: () => void;
   prefHistoryLabels?: string[];
+  todayPlanSlots?: PlannedMealSlot[];
+  onMarkSlotCooked?: (slot: PlannedMealSlot, targetServings: number) => void;
 }
 
 export const CookingTab: React.FC<CookingTabProps> = memo(
@@ -279,6 +284,8 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
     onUndoPref,
     onRedoPref,
     prefHistoryLabels = [],
+    todayPlanSlots = [],
+    onMarkSlotCooked,
   }) => {
     const vis = display.cooking;
     const multiTimer = useMultiKitchenTimers(false);
@@ -300,6 +307,7 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
     );
     const [editingCustomRecipe, setEditingCustomRecipe] = useState<RecipeCard | null>(null);
     const [detailRecipe, setDetailRecipe] = useState<RecipeCard | null>(null);
+    const [detailSlot, setDetailSlot] = useState<PlannedMealSlot | null>(null);
     const [detailServings, setDetailServings] = useState<number>(2);
     const lastAppliedFocusNonceRef = useRef<number | null>(initialSubTab?.nonce ?? null);
 
@@ -1037,7 +1045,7 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
     };
 
     return (
-      <div className="space-y-5">
+      <div className="space-y-5 sk-enter">
         {/* Clean single header */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -1234,6 +1242,114 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
           onRemove={multiTimer.remove}
           onClearFinished={multiTimer.clearFinished}
         />
+
+        {/* Today's planned meals — definitive Desktop Kochen entrypoint */}
+        {todayPlanSlots.length > 0 && (
+          <section
+            aria-label="Heute geplant zum Kochen"
+            className="rounded-xl bg-[#211622] border border-[#DE6B9C]/35 p-4 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <ChefHat className="w-4 h-4 text-[#DE6B9C] shrink-0" />
+                <h2 className="text-sm font-semibold text-[#F5EFF3]">
+                  Heute geplant ({todayPlanSlots.length})
+                </h2>
+              </div>
+              {onOpenPlannerTab && (
+                <button
+                  type="button"
+                  onClick={onOpenPlannerTab}
+                  className="text-xs font-medium text-[#DE6B9C] hover:text-[#f08ab5] cursor-pointer"
+                >
+                  Tagesplan →
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {todayPlanSlots.map((slot) => {
+                const isEaten = slot.consumptionStatus === 'eaten';
+                const isSkipped = slot.consumptionStatus === 'skipped';
+                const necessary = (slot.ingredientDetails ?? []).filter((d) => d.necessary);
+                const missingCount = necessary.filter(
+                  (d) => d.status === 'fehlt' || d.alreadyInWeekShopping
+                ).length;
+                const readyCount = Math.max(0, necessary.length - missingCount);
+                return (
+                  <article
+                    key={slot.id}
+                    className={`rounded-xl bg-[#16101A] border p-3 flex flex-col justify-between gap-2.5 sk-card-lift ${
+                      isEaten
+                        ? 'border-[#6EC494]/35 opacity-80'
+                        : 'border-[#F5EFF3]/10 hover:border-[#DE6B9C]/50'
+                    }`}
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <p className="text-[11px] text-[#DE6B9C] font-medium tabular-nums truncate">
+                        {slot.time ? `${slot.time} · ${slot.label}` : slot.label}
+                        {slot.prepTime ? ` · ${slot.prepTime}` : ''}
+                        {slot.servings ? ` · ${slot.servings} P.` : ''}
+                      </p>
+                      <h3
+                        className={`text-sm font-semibold leading-snug line-clamp-2 ${
+                          isEaten || isSkipped ? 'text-[#A896A3] line-through' : 'text-[#F5EFF3]'
+                        }`}
+                      >
+                        {slot.title}
+                      </h3>
+                      {!isEaten && !isSkipped && necessary.length > 0 && (
+                        <p
+                          className={`text-[11px] ${
+                            missingCount === 0 ? 'text-[#6EC494]' : 'text-[#E4B45C]'
+                          }`}
+                        >
+                          {missingCount === 0
+                            ? `Alle Zutaten da (${readyCount}/${necessary.length})`
+                            : `${readyCount}/${necessary.length} da · ${missingCount} fehlt`}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {isEaten ? (
+                        <span className="h-8 px-2.5 rounded-lg bg-[#6EC494]/12 border border-[#6EC494]/35 text-xs font-medium text-[#8CE0B0] inline-flex items-center gap-1 sk-pop">
+                          <Check className="w-3.5 h-3.5" />
+                          Gekocht
+                        </span>
+                      ) : isSkipped ? (
+                        <span className="text-[11px] text-[#A896A3]">Übersprungen</span>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDetailSlot(slot);
+                              setDetailRecipe(slotToRecipeCard(slot));
+                              setDetailServings(Math.max(1, slot.servings || 1));
+                            }}
+                            className="h-8 px-3 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer sk-press"
+                          >
+                            <ChefHat className="w-3.5 h-3.5" />
+                            Kochen starten
+                          </button>
+                          {onMarkSlotCooked && (
+                            <button
+                              type="button"
+                              onClick={() => onMarkSlotCooked(slot, Math.max(1, slot.servings || 1))}
+                              className="h-8 px-2.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 hover:border-[#6EC494]/55 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1 cursor-pointer sk-press"
+                            >
+                              <Check className="w-3.5 h-3.5 text-[#6EC494]" />
+                              Gekocht
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         {/* Quiet bridge hint when user has reserved recipes for Wochenplan */}
         {reservedRecipes.length > 0 && (
@@ -2475,8 +2591,12 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
 
         {/* Recipe Detail Modal (clean desktop reference view — no fullscreen takeover) */}
         <RecipeDetailModal
-          open={Boolean(detailRecipe)}
-          onClose={() => setDetailRecipe(null)}
+          open={Boolean(detailRecipe || detailSlot)}
+          onClose={() => {
+            setDetailRecipe(null);
+            setDetailSlot(null);
+          }}
+          slot={detailSlot}
           recipe={detailRecipe}
           inventory={inventory}
           initialServings={detailServings}
@@ -2505,6 +2625,11 @@ export const CookingTab: React.FC<CookingTabProps> = memo(
               : undefined
           }
           onStartStepTimer={(sec, label, opts) => multiTimer.startTimer(sec, label, opts)}
+          onMarkCooked={
+            detailSlot && onMarkSlotCooked
+              ? (srv) => onMarkSlotCooked(detailSlot, srv)
+              : undefined
+          }
           preferredFoods={preferredFoods}
           dislikes={dislikes}
           onToggleIngredientPreference={onToggleIngredientPreference}

@@ -721,7 +721,7 @@ export const ServerAdminDashboard: React.FC<ServerAdminDashboardProps> = ({
                   Per E-Mail einladen (nur E-Mail-Adresse nötig)
                 </h2>
                 <p className="mt-1 text-xs text-[#A896A3]">
-                  Die eingeladene Person erhält ein einmaliges Startpasswort, vergibt beim ersten Login ihren eigenen Benutzernamen und wählt ihr persönliches Passwort.
+                  Die eingeladene Person erhält ein einmaliges Startpasswort, vergibt beim ersten Login ihren eigenen Benutzernamen und bekommt automatisch die Haushalt- &amp; Kurzanleitung mitgeschickt.
                 </p>
               </div>
               <span className={`text-[11px] font-medium ${smtpConfigured ? 'text-[#6EC494]' : 'text-[#E4B45C]'}`}>

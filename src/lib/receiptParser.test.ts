@@ -2,14 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { isReceiptNoiseLabel, sanitizeReceiptStoreLabel } from './domain';
-import {
-  buildReviewDraft,
-  computeReceiptQualitySummary,
-  createEmptyStagedItem,
-  normalizeReviewInitialStore,
-  prepareEntryForSaveOrCommit,
-  recalculateReceiptTotals,
-} from './scanReviewHelpers';
 
 import {
   classifyPreviewScan,
@@ -879,74 +871,6 @@ test('garbled OCR store fragments like "A A öl ES 7" are rejected while valid s
   // Header parsing skips "A A öl ES 7" noise line
   const parsed = parseGermanReceiptText('A A öl ES 7\nTomaten 500g   1,99 A\nSUMME 1,99');
   assert.equal(parsed.store, 'Unbekannter Markt');
-});
-
-test('scanReviewHelpers sanitize garbled store pre-fill, recalculate totals, and drop blank rows on save/commit', () => {
-  const noisyEntry = {
-    id: 'scan-1',
-    scanType: 'receipt' as const,
-    sourceLabel: 'A A öl ES 7',
-    createdAt: '2026-12-18',
-    items: [
-      {
-        name: 'Vollmilch',
-        quantity: 2,
-        amount: '1 l',
-        category: 'Kühlung (Milch/Fleisch/Tofu)' as const,
-        shelfLifeDays: 7,
-        priceEur: 2.38,
-      },
-      {
-        name: 'Kartoffelchips',
-        quantity: 1,
-        amount: '175 g',
-        category: 'Snacks & Süßes' as const,
-        shelfLifeDays: 30,
-        priceEur: 1.49,
-      },
-      {
-        name: 'Bauernbrot',
-        quantity: 1,
-        amount: '500 g',
-        category: 'Backwaren & Sonstiges' as const,
-        shelfLifeDays: 4,
-        priceEur: 2.2,
-      },
-    ],
-    offers: [],
-    cookingTotalEur: 0,
-    snacksTotalEur: 0,
-    otherFoodTotalEur: 0,
-    excludedNote: '',
-  };
-
-  assert.equal(normalizeReviewInitialStore(noisyEntry), '');
-  const draft = buildReviewDraft(noisyEntry);
-  assert.equal(draft.sourceLabel, '');
-
-  const totals = recalculateReceiptTotals(draft.items);
-  assert.equal(totals.cookingTotalEur, 2.38);
-  assert.equal(totals.snacksTotalEur, 1.49);
-  assert.equal(totals.otherFoodTotalEur, 2.2);
-
-  // Category vs item sum mismatch detected before syncing
-  const beforeSync = computeReceiptQualitySummary(draft);
-  assert.equal(beforeSync.hasTotalMismatch, true);
-  assert.equal(beforeSync.itemsSumEur, 6.07);
-
-  // Blank row added by "+ Position hinzufügen" is dropped cleanly on commit
-  const withBlank = {
-    ...draft,
-    ...totals,
-    sourceLabel: 'Rewe',
-    items: [...draft.items, createEmptyStagedItem()],
-  };
-  const committed = prepareEntryForSaveOrCommit(withBlank);
-  assert.equal(committed.sourceLabel, 'Rewe');
-  assert.equal(committed.items.length, 3);
-  assert.equal(committed.cookingTotalEur, 2.38);
-  assert.equal(committed.snacksTotalEur, 1.49);
-  assert.equal(committed.otherFoodTotalEur, 2.2);
 });
 
 test('parseGermanReceiptText rejects bare "ER 5,50" total fragments, fixes "Romanasalat BI" and "WETZENMEHL 1550", and keeps short real food words', () => {

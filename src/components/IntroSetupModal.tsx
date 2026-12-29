@@ -1,20 +1,23 @@
-import React, { memo, useEffect, useState } from 'react';
+import React, { memo, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
   Box,
-  Camera,
   CalendarDays,
   Check,
   ChefHat,
   Eye,
+  Flame,
+  Home,
   MapPin,
   Palette,
   PiggyBank,
   Search,
+  ShoppingCart,
   Smartphone,
   Sparkles,
   Store,
+  Users,
   Utensils,
   X,
 } from 'lucide-react';
@@ -123,6 +126,7 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
   onSkip,
 }) => {
   const [step, setStep] = useState(initialStep);
+  const stepperNavRef = useRef<HTMLElement | null>(null);
 
   // Step 1: Design & Display
   const [theme, setTheme] = useState<ThemeId>(preferences.theme ?? 'bordeaux');
@@ -215,6 +219,21 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
       setMobileStartTab(preferences.mobileStartTab ?? 'shopping');
     }
   }, [open, initialStep, preferences.theme, preferences.display?.density, preferences.photoMode, preferences.mobileStartTab]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onSkip();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onSkip]);
+
+  useEffect(() => {
+    if (!open) return;
+    const activeBtn = stepperNavRef.current?.querySelector<HTMLElement>('[aria-current="step"]');
+    activeBtn?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+  }, [open, step]);
 
   if (!open) return null;
 
@@ -341,45 +360,64 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
   const activeStepMeta = STEP_META[step] ?? STEP_META[0];
   const isLastStep = step === STEP_META.length - 1;
 
+  const progressPct = Math.round(((step + 1) / STEP_META.length) * 100);
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="intro-setup-title"
-      className="fixed inset-0 z-50 bg-[#120F14]/92 flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-[#120F14]/92 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-5 overflow-hidden"
     >
-      <div className="w-full max-w-3xl rounded-2xl bg-[#1D1620] border border-[#C94B82]/40 shadow-2xl overflow-hidden my-auto max-h-[92vh] flex flex-col">
+      <div className="w-full max-w-3xl rounded-t-2xl sm:rounded-2xl bg-[#1D1620] border border-[#C94B82]/40 border-b-0 sm:border-b shadow-2xl overflow-hidden h-[94dvh] sm:h-auto sm:max-h-[90vh] flex flex-col">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-[#F5EFF3]/10 bg-[#161119] flex items-start justify-between gap-4 shrink-0">
-          <div>
+        <div className="px-4 py-3.5 sm:px-5 sm:py-4 border-b border-[#F5EFF3]/10 bg-[#161119] flex items-start justify-between gap-3 shrink-0">
+          <div className="min-w-0">
             <p className="text-[11px] font-medium text-[#DE6B9C] inline-flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5" />
-              {step === 0
-                ? 'Willkommen · Kurze Einführung'
-                : `Ersteinrichtung · Schritt ${step} von ${STEP_META.length - 1}`}
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {step === 0
+                  ? 'Willkommen · Kurze Einführung'
+                  : `Ersteinrichtung · Schritt ${step} von ${STEP_META.length - 1}`}
+              </span>
             </p>
-            <h2 id="intro-setup-title" className="font-serif text-xl sm:text-2xl font-medium text-[#F5EFF3] mt-0.5">
-              {step === 0 ? 'Schön, dass du bei SparKüche bist!' : 'Mach SparKüche zu deiner eigenen Küche'}
+            <h2
+              id="intro-setup-title"
+              className="font-serif text-lg sm:text-2xl font-medium text-[#F5EFF3] mt-0.5 leading-snug"
+            >
+              {step === 0 ? 'Schön, dass du bei SparKüche bist!' : 'Mach SparKüche zu deiner Küche'}
             </h2>
-            <p className="text-xs text-[#A896A3] mt-0.5">
+            <p className="text-xs text-[#A896A3] mt-0.5 leading-relaxed">
               {step === 0
-                ? 'Hier ein ganz kurzer Überblick — danach richtest du in etwa einer Minute das Wichtigste ein.'
-                : 'Lege Design, Standort, Geschmack & Budget einmal fest — danach lernt die App ruhig im Alltag mit.'}
+                ? 'Alle Bereiche kurz erklärt — danach richtest du in etwa einer Minute das Wichtigste ein.'
+                : 'Design, Standort, Geschmack & Budget einmal festlegen — später jederzeit änderbar.'}
             </p>
           </div>
           <button
             type="button"
             onClick={onSkip}
             aria-label="Einrichtung überspringen"
-            className="h-8 px-2.5 rounded-lg border border-[#F5EFF3]/12 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1 shrink-0"
+            className="min-h-[40px] min-w-[40px] sm:min-h-[34px] sm:min-w-0 sm:px-2.5 rounded-lg border border-[#F5EFF3]/12 text-[11px] text-[#CFC1CB] hover:text-[#F5EFF3] hover:border-[#C94B82]/40 inline-flex items-center justify-center gap-1 shrink-0 transition-colors cursor-pointer"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
             <span className="hidden sm:inline">Später</span>
           </button>
         </div>
 
+        {/* Slim Progress Fill */}
+        <div className="h-1 w-full bg-[#120F14] shrink-0" aria-hidden="true">
+          <div
+            className="h-full bg-[#C94B82] transition-all duration-300 ease-out"
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+
         {/* Stepper Bar */}
-        <div className="px-5 py-2.5 border-b border-[#F5EFF3]/[0.08] bg-[#18121B] flex items-center gap-1.5 overflow-x-auto shrink-0">
+        <nav
+          ref={stepperNavRef}
+          aria-label="Schritte der Ersteinrichtung"
+          className="px-4 sm:px-5 py-2 border-b border-[#F5EFF3]/[0.08] bg-[#18121B] flex items-center gap-1.5 overflow-x-auto snap-x snap-mandatory scroll-smooth shrink-0"
+        >
           {STEP_META.map((meta, idx) => {
             const Icon = meta.icon;
             const current = idx === step;
@@ -388,8 +426,9 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
               <button
                 key={meta.id}
                 type="button"
+                aria-current={current ? 'step' : undefined}
                 onClick={() => setStep(idx)}
-                className={`h-8 px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                className={`min-h-[36px] sm:min-h-[32px] px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 snap-start transition-colors cursor-pointer ${
                   current
                     ? 'bg-[#6D214F] text-[#F5EFF3]'
                     : done
@@ -397,73 +436,105 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
                       : 'text-[#A896A3] hover:text-[#F5EFF3] bg-[#241B28]/60'
                 }`}
               >
-                {done ? <Check className="w-3.5 h-3.5" /> : <Icon className="w-3.5 h-3.5" />}
+                {done ? <Check className="w-3.5 h-3.5 shrink-0" /> : <Icon className="w-3.5 h-3.5 shrink-0" />}
                 <span>{idx === 0 ? meta.short : `${idx}. ${meta.short}`}</span>
               </button>
             );
           })}
-        </div>
+        </nav>
 
         {/* Step Body */}
-        <div className="p-5 overflow-y-auto space-y-5 flex-1">
+        <div className="p-4 sm:p-5 overflow-y-auto overscroll-contain space-y-4 sm:space-y-5 flex-1 min-w-0">
           <div className="flex items-center gap-2 text-sm font-semibold text-[#F5EFF3]">
-            <activeStepMeta.icon className="w-4 h-4 text-[#DE6B9C]" />
-            <span>{activeStepMeta.title}</span>
+            <activeStepMeta.icon className="w-4 h-4 text-[#DE6B9C] shrink-0" />
+            <span className="truncate">{activeStepMeta.title}</span>
           </div>
 
-          {/* STEP 0: Short German Introduction */}
+          {/* STEP 0: Updated Overview of Finished Areas 1–6 + Household & PWA */}
           {step === 0 && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 p-4 space-y-1.5">
+            <div className="space-y-3.5 sm:space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-3">
+                <div className="rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 p-3.5 space-y-1.5">
                   <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#6EC494]">
-                    <Box className="w-4 h-4" />
-                    1. Vorrat &amp; Haltbarkeit
+                    <Home className="w-4 h-4 shrink-0" />
+                    <span>1. Heute als Start</span>
                   </div>
                   <p className="text-xs text-[#CFC1CB] leading-relaxed">
-                    Sieh auf einen Blick, was zu Hause ist und bald verbraucht werden sollte — inklusive einfachem Rückgängig-Verlauf.
+                    Heutige Gerichte direkt starten, fehlende Zutaten per „+ Liste“ ergänzen und dringende Vorräte rechtzeitig retten.
                   </p>
                 </div>
 
-                <div className="rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 p-4 space-y-1.5">
+                <div className="rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 p-3.5 space-y-1.5">
                   <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#DE6B9C]">
-                    <Camera className="w-4 h-4" />
-                    2. Kassenbons &amp; Barcodes
+                    <Box className="w-4 h-4 shrink-0" />
+                    <span>2. Vorrat &amp; Scannen</span>
                   </div>
                   <p className="text-xs text-[#CFC1CB] leading-relaxed">
-                    Fotografiere Einkaufsbons (lange Zettel bequem in mehreren Teilfotos) oder scanne Barcodes direkt in deinen Vorrat.
+                    Haltbarkeit &amp; geöffnete Packungen im Blick. Lange Kassenbons (mehrere Teilfotos) &amp; Barcodes per Handy scannen — mit Rückgängig/Wiederholen.
                   </p>
                 </div>
 
-                <div className="rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 p-4 space-y-1.5">
+                <div className="rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 p-3.5 space-y-1.5">
                   <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#E4B45C]">
-                    <CalendarDays className="w-4 h-4" />
-                    3. Wochenplan &amp; Angebote
+                    <ShoppingCart className="w-4 h-4 shrink-0" />
+                    <span>3. Plan &amp; Einkauf</span>
                   </div>
                   <p className="text-xs text-[#CFC1CB] leading-relaxed">
-                    Plane abwechslungsreiche Gerichte passend zu deinem Vorrat, Budget und den aktuellen Supermarkt-Angeboten.
+                    Abwechslungsreiche Wochenpläne, gruppierte Angebote mit App-Preis-Tags (z.&nbsp;B. Lidl Plus) &amp; „Ohne App“-Filter sowie Abteilungs-Checkliste.
                   </p>
                 </div>
 
-                <div className="rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 p-4 space-y-1.5">
-                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#90C2F0]">
-                    <Smartphone className="w-4 h-4" />
-                    4. Handy &amp; Desktop
+                <div className="rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 p-3.5 space-y-1.5">
+                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#B8C4F0]">
+                    <Flame className="w-4 h-4 shrink-0" />
+                    <span>4. Kochen &amp; Timer</span>
                   </div>
                   <p className="text-xs text-[#CFC1CB] leading-relaxed">
-                    Nutze SparKüche unterwegs im Markt als Handy-App und zu Hause entspannt im Browser am Computer.
+                    Schritt-für-Schritt-Kochmodus mit Multi-Timer, Handy-PiP-Ansicht, Wake-Lock und Umschalter zwischen Metrisch &amp; Imperial.
+                  </p>
+                </div>
+
+                <div className="rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 p-3.5 space-y-1.5">
+                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#F5EFF3]">
+                    <CalendarDays className="w-4 h-4 text-[#DE6B9C] shrink-0" />
+                    <span>5. Budget &amp; Kalender</span>
+                  </div>
+                  <p className="text-xs text-[#CFC1CB] leading-relaxed">
+                    Monats- &amp; Quartals-Ausgaben plus Ersparnis im Blick. Optionaler Google-Kalender-Sync direkt in deinen Kalender — ohne App-Push-Flut.
+                  </p>
+                </div>
+
+                <div className="rounded-xl bg-[#18121B] border border-[#F5EFF3]/10 p-3.5 space-y-1.5">
+                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#90C2F0]">
+                    <Users className="w-4 h-4 shrink-0" />
+                    <span>6. Haushalt &amp; Geräte</span>
+                  </div>
+                  <p className="text-xs text-[#CFC1CB] leading-relaxed">
+                    Paare/WGs nutzen ein gemeinsames Konto &amp; koppeln Handys per QR-Code (<strong className="text-[#F5EFF3]">Haushalt / Privat</strong> umschaltbar). Getrennte Freunde nutzen je eine eigene Einladung.
                   </p>
                 </div>
               </div>
 
-              <div className="rounded-xl bg-[#6D214F]/20 border border-[#C94B82]/35 p-3.5 text-xs text-[#CFC1CB] flex items-start gap-3">
-                <Smartphone className="w-4 h-4 text-[#DE6B9C] shrink-0 mt-0.5" />
-                <div className="space-y-0.5">
-                  <p className="font-semibold text-[#F5EFF3]">Tipp: Als App aufs Handy speichern</p>
-                  <p className="text-[11px] text-[#CFC1CB]">
-                    <strong className="text-[#F5EFF3]">iPhone (Safari):</strong> Teilen → „Zum Home-Bildschirm“.{' '}
-                    <strong className="text-[#F5EFF3]">Android (Chrome):</strong> Menü (⋮) → „App installieren“.
-                  </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
+                <div className="rounded-xl bg-[#6D214F]/20 border border-[#C94B82]/35 p-3 text-xs text-[#CFC1CB] flex items-start gap-2.5">
+                  <Smartphone className="w-4 h-4 text-[#DE6B9C] shrink-0 mt-0.5" />
+                  <div className="space-y-0.5 min-w-0">
+                    <p className="font-semibold text-[#F5EFF3]">Als App aufs Handy speichern</p>
+                    <p className="text-[11px] leading-relaxed">
+                      <strong className="text-[#F5EFF3]">iPhone (Safari):</strong> Teilen → „Zum Home-Bildschirm“.{' '}
+                      <strong className="text-[#F5EFF3]">Android (Chrome):</strong> Menü (⋮) → „App installieren“.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-[#161119] border border-[#B8C4F0]/25 p-3 text-xs text-[#CFC1CB] flex items-start gap-2.5">
+                  <ChefHat className="w-4 h-4 text-[#B8C4F0] shrink-0 mt-0.5" />
+                  <div className="space-y-0.5 min-w-0">
+                    <p className="font-semibold text-[#F5EFF3]">Privat &amp; sicher eingerichtet</p>
+                    <p className="text-[11px] leading-relaxed">
+                      Dein Benutzername &amp; Passwort bleiben privat. Unter <strong className="text-[#F5EFF3]">Einstellungen → Sicherheit</strong> kannst du jederzeit 2FA aktivieren.
+                    </p>
+                  </div>
                 </div>
               </div>
             </div>
@@ -602,8 +673,8 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
           {/* STEP 2: Location & Stores */}
           {step === 2 && (
             <div className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-                <label className="sm:col-span-2 space-y-1 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5 sm:gap-3 items-end">
+                <label className="col-span-1 sm:col-span-2 space-y-1 text-xs">
                   <span className="text-[#CFC1CB]">PLZ</span>
                   <input
                     type="text"
@@ -615,18 +686,18 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
                     className="w-full h-10 rounded-lg bg-[#241B28] border border-[#F5EFF3]/14 px-3 text-sm text-[#F5EFF3] tabular-nums"
                   />
                 </label>
-                <div className="sm:col-span-2">
+                <div className="col-span-1 sm:col-span-2">
                   <button
                     type="button"
                     disabled={plzBusy}
                     onClick={() => void handleLookupPlz()}
-                    className="w-full h-10 px-2.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] disabled:opacity-60 text-xs font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-1"
+                    className="w-full h-10 px-2.5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] disabled:opacity-60 text-xs font-semibold text-[#F5EFF3] inline-flex items-center justify-center gap-1 cursor-pointer"
                   >
-                    <Search className="w-3.5 h-3.5" />
-                    {plzBusy ? 'Prüfe …' : 'PLZ prüfen'}
+                    <Search className="w-3.5 h-3.5 shrink-0" />
+                    <span className="whitespace-nowrap">{plzBusy ? 'Prüfe …' : 'PLZ prüfen'}</span>
                   </button>
                 </div>
-                <label className="sm:col-span-4 space-y-1 text-xs">
+                <label className="col-span-2 sm:col-span-4 space-y-1 text-xs">
                   <span className="text-[#CFC1CB]">Ort / Stadtteil</span>
                   <input
                     type="text"
@@ -636,7 +707,7 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
                     className="w-full h-10 rounded-lg bg-[#241B28] border border-[#F5EFF3]/14 px-3 text-sm text-[#F5EFF3]"
                   />
                 </label>
-                <label className="sm:col-span-2 space-y-1 text-xs">
+                <label className="col-span-1 sm:col-span-2 space-y-1 text-xs">
                   <span className="text-[#CFC1CB]">Umkreis (km)</span>
                   <input
                     type="number"
@@ -647,8 +718,8 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
                     className="w-full h-10 rounded-lg bg-[#241B28] border border-[#F5EFF3]/14 px-2.5 text-sm text-[#F5EFF3] tabular-nums"
                   />
                 </label>
-                <div className="sm:col-span-2 flex items-end">
-                  <div className="w-full h-10 rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 px-2.5 flex items-center justify-center text-xs font-medium text-[#6EC494]">
+                <div className="col-span-1 sm:col-span-2 flex items-end">
+                  <div className="w-full h-10 rounded-lg bg-[#18121B] border border-[#F5EFF3]/10 px-2.5 flex items-center justify-center text-xs font-medium text-[#6EC494] whitespace-nowrap">
                     {detectedAldi}
                   </div>
                 </div>
@@ -828,8 +899,8 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
                 </label>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
-                <label className="space-y-1 sm:col-span-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 text-xs">
+                <label className="space-y-1 col-span-2">
                   <span className="text-[#CFC1CB]">Kochrhythmus</span>
                   <select
                     value={cookingRhythm}
@@ -1193,40 +1264,40 @@ export const IntroSetupModal: React.FC<IntroSetupModalProps> = memo(({
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3.5 border-t border-[#F5EFF3]/10 bg-[#161119] flex items-center justify-between gap-3 shrink-0">
+        <div className="px-4 sm:px-5 pt-3 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:py-3.5 border-t border-[#F5EFF3]/10 bg-[#161119] flex items-center justify-between gap-2.5 shrink-0">
           <button
             type="button"
             onClick={() => (step > 0 ? setStep((s) => s - 1) : onSkip())}
-            className="h-10 px-3.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5"
+            className="h-10 px-3.5 rounded-lg bg-[#241B28] border border-[#F5EFF3]/12 text-xs font-medium text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             {step > 0 ? (
               <>
-                <ArrowLeft className="w-3.5 h-3.5" />
-                Zurück
+                <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+                <span>Zurück</span>
               </>
             ) : (
-              'Direkt starten'
+              <span>Direkt starten</span>
             )}
           </button>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             {!isLastStep ? (
               <button
                 type="button"
                 onClick={() => setStep((s) => Math.min(STEP_META.length - 1, s + 1))}
-                className="h-10 px-4 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5"
+                className="h-10 px-3.5 sm:px-4 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
-                {step === 0 ? 'Kurz einrichten (ca. 1 Min.)' : 'Weiter'}
-                <ArrowRight className="w-3.5 h-3.5" />
+                <span>{step === 0 ? 'Kurz einrichten' : 'Weiter'}</span>
+                <ArrowRight className="w-3.5 h-3.5 shrink-0" />
               </button>
             ) : (
               <button
                 type="button"
                 onClick={handleFinish}
-                className="h-10 px-5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5"
+                className="h-10 px-4 sm:px-5 rounded-lg bg-[#6D214F] hover:bg-[#82285f] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
-                <Check className="w-4 h-4" />
-                Einrichtung abschließen
+                <Check className="w-4 h-4 shrink-0" />
+                <span>Abschließen</span>
               </button>
             )}
           </div>

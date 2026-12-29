@@ -130,14 +130,26 @@ def save_offers(
                 tags_json = raw_tags.strip()
             else:
                 tags_json = "[]"
+            req_app = 1 if raw.get("requires_app") else 0
+            app_prog = str(raw.get("app_program") or "").strip()[:48]
+            non_app_price: float | None = None
+            raw_non_app = raw.get("non_app_price")
+            if raw_non_app not in (None, ""):
+                try:
+                    parsed_na = round(float(raw_non_app), 2)
+                    if parsed_na > price:
+                        non_app_price = parsed_na
+                except (TypeError, ValueError):
+                    non_app_price = None
             conn.execute(
                 """
                 INSERT INTO offers (
                     store, product, price, original_price, unit, base_price,
                     valid_from, valid_until, sale_label, note, tags_json,
-                    offer_category, image_url, week_key, created_at
+                    offer_category, image_url, week_key,
+                    requires_app, app_program, non_app_price, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
                 """,
                 (
                     store,
@@ -154,6 +166,9 @@ def save_offers(
                     str(raw.get("offer_category") or "Kochen").strip(),
                     str(raw.get("image_url") or "").strip(),
                     wk,
+                    req_app,
+                    app_prog,
+                    non_app_price,
                 ),
             )
             inserted += 1

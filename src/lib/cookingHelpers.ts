@@ -472,3 +472,41 @@ export function isRecipeSavedInCustom(
     (c) => c.id === recipe.id || c.title.trim().toLowerCase() === normTitle
   );
 }
+
+/**
+ * Converts a meal-plan slot into a RecipeCard so Heute, Desktop Kochen,
+ * and Mobile Kochen can open the exact same cooking view with zero drift.
+ */
+export function slotToRecipeCard(slot: import('./types').PlannedMealSlot): RecipeCard {
+  const safeServings = Math.max(1, slot.servings || 1);
+  return {
+    id: `today-slot-${slot.id}`,
+    title: slot.title,
+    prepTime: slot.prepTime || '25 Min.',
+    prepMinutes: slot.prepMinutes || 25,
+    servings: safeServings,
+    dietTags: [],
+    cuisine: 'Wochenplan',
+    requiredEquipment: [],
+    estimatedExtraCostEur: slot.estimatedCostEur || 0,
+    summary: slot.whyGoodForSlot || '',
+    ingredients: (slot.ingredientDetails ?? []).map((d) => ({
+      name: d.name,
+      amount: d.amount,
+      amountNoScale: d.amount,
+      status:
+        d.status === 'fehlt' || d.alreadyInWeekShopping
+          ? ('fehlt' as const)
+          : d.status === 'ersetzt'
+            ? ('ersetzt' as const)
+            : ('vorrat' as const),
+    })),
+    steps: slot.steps ?? [],
+    usedIngredients: slot.usedFromPantry ?? [],
+    missingIngredients: slot.buyItems ?? [],
+    equipmentNotes: '',
+    sourceTitle: slot.sourceTitle || 'Aus Wochenplan',
+    sourceUrl: slot.sourceUrl || '',
+    isDirectSource: Boolean(slot.sourceUrl && isDirectRecipeUrl(slot.sourceUrl)),
+  };
+}

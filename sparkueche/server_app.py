@@ -174,12 +174,13 @@ _WRITE_LIMITER = SlidingWindowRateLimiter(max_requests=240, window_seconds=60.0)
 _LLM_USER_LIMITER = SlidingWindowRateLimiter(max_requests=30, window_seconds=300.0)
 _CSP_HEADER = (
     "default-src 'self'; "
-    "script-src 'self' 'wasm-unsafe-eval'; "
+    "script-src 'self' 'wasm-unsafe-eval' https://apis.google.com; "
     "style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data: blob:; "
     "media-src 'self' blob:; "
     "worker-src 'self' blob:; "
     "font-src 'self' data:; "
+    "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com; "
     "connect-src 'self' https://world.openfoodfacts.org https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com; "
     "object-src 'none'; "
     "frame-ancestors 'self'; "
@@ -4984,7 +4985,14 @@ def api_calendar_token_rotate(user: dict[str, Any] = Depends(require_user)) -> d
 
 
 @app.get("/api/calendar/feed/{token}.ics")
-def api_calendar_feed_ics(token: str, request: Request) -> Response:
+def api_calendar_feed_ics(
+    token: str,
+    request: Request,
+    scope: str = "all",
+    alerts: int = 1,
+    expiry: int = 1,
+    cook_alerts: int = 0,
+) -> Response:
     client_ip = _client_ip(request)
     allowed, retry_after = _ICAL_LIMITER.allow(client_ip)
     if not allowed:
@@ -4996,12 +5004,20 @@ def api_calendar_feed_ics(token: str, request: Request) -> Response:
     uid = calendar_repo.resolve_user_id_by_feed_token(token)
     if uid is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Kalender-Link ungültig.")
+    safe_scope = scope if scope in ("all", "shopping_thaw", "cooking_only") else "all"
+    include_expiry = bool(expiry) and safe_scope != "cooking_only"
     wk = offers_repo.current_week_key(date.today())
     plan_row = serialize_meal_plan_row(offers_repo.get_latest_meal_plan(user_id=uid), week_key=wk)
     ics_body = render_ics_feed(
         calendar_days=calendar_repo.list_calendar_days(user_id=uid),
         components=calendar_repo.list_cooked_components(user_id=uid),
         meal_plan_days=plan_row.get("days") if isinstance(plan_row, dict) else [],
+        scope=safe_scope,
+        inventory_items=inventory_repo.list_inventory(user_id=uid) if include_expiry else None,
+        include_alarms=bool(alerts),
+        include_expiry=include_expiry,
+        include_cook_alarms=bool(cook_alerts),
+        today_iso=date.today().isoformat(),
     )
     return Response(
         content=ics_body,

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Ban,
   BookmarkPlus,
@@ -76,6 +77,8 @@ interface RecipeDetailModalProps {
   onAddIngredientsToShopping?: (ingredientNames: string[], recipeTitle: string) => void;
   onSaveToCustomRecipes?: (recipe: RecipeCard) => void;
   onStartStepTimer?: (seconds: number, label: string, opts?: { sourceStepNumber?: number }) => void;
+  onMarkCooked?: (servings: number) => void;
+  markCookedLabel?: string;
   preferredFoods?: string[];
   dislikes?: string;
   onToggleIngredientPreference?: (ingredientName: string, target: 'favorite' | 'dislike') => void;
@@ -97,6 +100,8 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
   onAddIngredientsToShopping,
   onSaveToCustomRecipes,
   onStartStepTimer,
+  onMarkCooked,
+  markCookedLabel,
   preferredFoods = [],
   dislikes = '',
   onToggleIngredientPreference,
@@ -289,11 +294,11 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
     setSavedNotice(true);
   };
 
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 sk-modal-backdrop"
       role="dialog"
       aria-modal="true"
       aria-labelledby="recipe-detail-modal-title"
@@ -301,7 +306,7 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-2xl bg-[#1A131E] border border-[#F5EFF3]/15 shadow-2xl overflow-hidden">
+      <div className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-2xl bg-[#1A131E] border border-[#F5EFF3]/15 shadow-2xl overflow-hidden sk-modal-panel">
         {/* Header */}
         <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-[#F5EFF3]/10 bg-[#211826]">
           <div className="min-w-0 space-y-1.5">
@@ -704,15 +709,35 @@ export const RecipeDetailModal: React.FC<RecipeDetailModalProps> = ({
               </button>
             )}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-8 px-4 rounded-lg bg-[#6D214F] hover:bg-[#82285F] text-xs font-semibold text-[#F5EFF3] cursor-pointer ml-auto"
-          >
-            Schließen
-          </button>
+          <div className="flex items-center gap-2 ml-auto">
+            {onMarkCooked && (
+              <button
+                type="button"
+                onClick={() => {
+                  onMarkCooked(servings);
+                  onClose();
+                }}
+                className="h-8 px-3.5 rounded-lg bg-[#C94B82] hover:bg-[#d65a90] text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer sk-press"
+              >
+                <Check className="w-3.5 h-3.5" />
+                {markCookedLabel || `Gekocht (${servings} P.)`}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className={`h-8 px-4 rounded-lg text-xs font-semibold cursor-pointer sk-press ${
+                onMarkCooked
+                  ? 'bg-[#241B28] border border-[#F5EFF3]/15 text-[#F5EFF3] hover:border-[#C94B82]/50'
+                  : 'bg-[#6D214F] hover:bg-[#82285F] text-[#F5EFF3]'
+              }`}
+            >
+              Schließen
+            </button>
+          </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

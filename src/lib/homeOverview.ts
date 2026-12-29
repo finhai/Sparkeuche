@@ -103,9 +103,9 @@ export function computeTodayMealsTimeline(params: {
       let readyCount = 0;
       const missingItems: Array<{ name: string; amount: string; storeHint?: string }> = [];
       for (const d of details) {
-        if (d.status === 'vorrat' || d.status === 'ersetzt') {
+        if (!d.alreadyInWeekShopping && (d.status === 'vorrat' || d.status === 'ersetzt')) {
           readyCount += 1;
-        } else if (d.status === 'fehlt') {
+        } else if (d.status === 'fehlt' || d.alreadyInWeekShopping) {
           missingItems.push({
             name: d.name,
             amount: d.amount,
@@ -166,18 +166,36 @@ export function computeTodayMealsTimeline(params: {
     }
   }
   for (const pr of candidatePlanned) {
+    const ings = (pr.recipe.ingredients ?? []).filter((i) => i.status !== 'optional_weggelassen');
+    let readyCount = 0;
+    const missingItems: Array<{ name: string; amount: string; storeHint?: string }> = [];
+    for (const ing of ings) {
+      if (ing.status === 'fehlt') {
+        missingItems.push({ name: ing.name, amount: ing.amount || '' });
+      } else {
+        readyCount += 1;
+      }
+    }
+    const ingredientStatus: TodayMealEntry['ingredientStatus'] =
+      ings.length === 0
+        ? 'unknown'
+        : missingItems.length === 0
+          ? 'all_ready'
+          : 'missing';
+
     pushUnique({
       key: `planned-${pr.id}`,
       kind: 'planned',
       title: pr.recipe.title,
-      label: pr.priority === 'hoch' ? 'Dringend kochen' : 'Zum Kochen vorgemerkt',
+      label: pr.priority === 'hoch' ? 'Dringend kochen' : 'Spontan vorgemerkt',
       time: '',
       prepTime: pr.recipe.prepTime || undefined,
+      servings: pr.recipe.servings || undefined,
       urgent: pr.priority === 'hoch',
-      ingredientStatus: 'unknown',
-      readyCount: 0,
-      necessaryCount: 0,
-      missingItems: [],
+      ingredientStatus,
+      readyCount,
+      necessaryCount: ings.length,
+      missingItems,
       plannedRecipe: pr,
     });
   }
