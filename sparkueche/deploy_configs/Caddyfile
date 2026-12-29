@@ -1,9 +1,3 @@
-{
-    servers {
-        trusted_proxies static 192.168.2.34
-    }
-}
-
 http://sparkueche.local, http://192.168.2.38 {
     handle /caddy-root.crt {
         root * /var/lib/caddy/.local/share/caddy/pki/authorities/local
@@ -116,6 +110,7 @@ http://sparkueche.duckdns.org:8088 {
     handle {
         reverse_proxy 127.0.0.1:8502 {
             header_up X-Forwarded-Proto https
+            header_up X-Forwarded-For {http.request.header.X-Forwarded-For}
         }
     }
 }
