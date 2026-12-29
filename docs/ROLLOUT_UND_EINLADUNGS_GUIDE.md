@@ -22,27 +22,35 @@ Praktischer Fahrplan, um SparKüche sicher aus dem Heimnetz (`https://sparkueche
 
 ---
 
-## Phase B — Website von überall erreichbar machen (kostenlos & sicher)
+## Phase B — Website von überall erreichbar machen (100 % kostenlos, ohne 30-Tage-Bestätigung)
 
-Vergleich der drei sinnvollsten Optionen — wähle **eine** aus:
+Vergleich der wirklich kostenlosen Optionen — wähle **eine** aus:
 
-| Option | Kosten | Router-Ports öffnen? | Empfehlung |
-| :--- | :--- | :--- | :--- |
-| **1. Cloudflare Tunnel + Cloudflare Access** *(Empfohlen)* | Kostenlos (Free Tier; Domain ca. 10 €/Jahr) | **Nein** | Beste Mischung aus HTTPS, DDoS-Schutz und zusätzlicher E-Mail-Zutrittskontrolle **vor** dem App-Login. |
-| **2. Tailscale** | Kostenlos (bis 3 Nutzer / private Netze) | **Nein** | Ideal für sehr kleine Testgruppen (2–3 Personen), ohne die Seite öffentlich ins Internet zu stellen. |
-| **3. Eigene Domain + Caddy (Let's Encrypt)** | Domain-Gebühr | **Ja** (80/443) | Vorlage liegt bereits auskommentiert in [`sparkueche/deploy_configs/Caddyfile`](../sparkueche/deploy_configs/Caddyfile). |
+| Option | Kosten | Router-Ports (80/443)? | Bestätigungs-E-Mails? | Hinweis |
+| :--- | :--- | :--- | :--- | :--- |
+| **1. Tailscale Funnel (`https://sparkueche.<tailnet>.ts.net`)** *(Empfohlen)* | **0 € dauerhaft** (Personal Plan, nicht-kommerziell) | **Nein** | **Keine** | Ideal, wenn schon ein anderer Server (z. B. No-IP) im Heimnetz Ports 80/443 belegt oder dein Anschluss DS-Lite/CGNAT nutzt. Freunde brauchen **kein** Tailscale – normaler HTTPS-Link mit Let's Encrypt. |
+| **2. DuckDNS (`*.duckdns.org`) oder Dynu (`*.dynu.net`) + Caddy** | **0 € dauerhaft** | **Ja** (80/443) | **Keine** | Eigener Domain-Stil ohne No-IP-Klickpflicht. Achtung: Läuft dein anderer No-IP-Server im **selben** Heimnetz, können Ports 80/443 nur an **einen** Reverse-Proxy weitergeleitet werden. |
+| **3. Cloudflare Tunnel + Access** *(optional)* | Free Tier + ca. 10 €/Jahr Domain | **Nein** | **Keine** | Nur nötig, falls du später eine eigene Wunsch-Domain (`.de`/`.com`) kaufst. |
 
-### Empfohlener Ablauf mit Cloudflare Tunnel + Access
-1. Eigene Domain bei Cloudflare hinterlegen (Free Plan).
-2. `cloudflared` auf dem Server installieren, Tunnel anlegen und auf `http://127.0.0.1:8502` zeigen lassen.
-3. Im Cloudflare-Dashboard unter **Zero Trust → Access** eine Application für deine Domain erstellen:
-   - Regel **Allow**: nur die E-Mail-Adressen deiner eingeladenen Freunde.
-   - So kann niemand ohne freigegebene E-Mail überhaupt den SparKüche-Login sehen.
-4. *(Wichtig für Google-Kalender-Sync)*: In der CSP (`sparkueche/deploy_configs/Caddyfile`) sind `apis.google.com`, `accounts.google.com` und `firebaseapp.com` bereits eingetragen. Hinterlege deine finale `https://`-Domain zusätzlich in den autorisierten JavaScript-Origins deines Google-OAuth-Clients.
+*(Hinweis: Neue `dedyn.io`-Subdomains bei deSEC sind laut Anbieter pausiert und daher hier nicht als Sofort-Lösung eingeplant.)*
+
+### Empfohlener Ablauf mit Tailscale Funnel (0 €, kein Port-Konflikt)
+1. Kostenloses Tailscale-Konto anlegen (Personal Plan). *(Hinweis: Den Tailnet-Namen kann man im Free-Plan nur per „Rename tailnet…“ **neu auswürfeln**, nicht frei eintippen — z. B. `sparkueche.<wort-wort>.ts.net`. Nach dem Ausstellen von Zertifikaten besser nicht mehr ändern.)*
+2. `tailscale` auf dem SparKüche-Server installieren und anmelden (`sudo tailscale up --hostname=sparkueche`).
+3. Im Tailscale-Admin prüfen, dass unter **DNS** sowohl **MagicDNS** als auch **HTTPS Certificates** aktiv sind (sind bei neuen Konten meist schon an).
+4. Unter **Access controls → JSON editor** Funnel über `nodeAttrs` freischalten (`"target": ["autogroup:member"], "attr": ["funnel"]`) — alternativ öffnet `tailscale funnel` einen Direktlink zur Freigabe.
+5. SparKüche über Caddy auf einem lokalen HTTP-Port bereitstellen (damit CSP-Sicherheitsheader & PWA-Dateien aktiv bleiben) und per `sudo tailscale funnel --bg --https=443 http://127.0.0.1:<lokaler-port>` öffentlich per HTTPS freigeben.
+6. Deine neue URL (`https://sparkueche.<tailnet>.ts.net`) in `/home/faule/Sparkueche/.env` als `APP_PUBLIC_URL=` eintragen und in deinem Google-OAuth-Client als JavaScript-Origin ergänzen (für den optionalen Google-Kalender-Sync).
+
+### Alternative: DuckDNS / Dynu + Caddy (0 €, klassisches DDNS)
+1. Bei **DuckDNS** (bis 5 kostenlose Subdomains, z. B. `sparkueche-kueche.duckdns.org`) oder **Dynu** (`*.dynu.net`) registrieren.
+2. Kleinen automatischen IP-Updater (systemd-Timer / Cronjob alle 5–10 Min.) einrichten.
+3. In [`sparkueche/deploy_configs/Caddyfile`](../sparkueche/deploy_configs/Caddyfile) den vorbereiteten Template-Block am Ende mit deinem Hostnamen aktivieren (Let's Encrypt läuft automatisch).
+4. Falls dein anderer No-IP-Server im selben Heimnetz hängt, dort im bestehenden Reverse-Proxy einfach den neuen Hostnamen auf SparKüche (`http://192.168.2.38:<port>`) weiterleiten.
 
 ### Umgebungsvariablen auf dem Server (`/home/faule/Sparkueche/.env`)
 Nutze die Liste aus [`.env.example`](../.env.example) als Referenz (niemals Geheimnisse ins Git einchecken):
-- **`APP_PUBLIC_URL=`** auf deine erreichbare URL setzen (z. B. `https://kueche.deine-domain.de`), damit Anmelde-Links in jeder Einladungs-E-Mail direkt stimmen.
+- **`APP_PUBLIC_URL=`** auf deine erreichbare URL setzen (z. B. `https://sparkueche.<tailnet>.ts.net` oder `https://dein-name.duckdns.org`), damit Anmelde-Links in jeder Einladungs-E-Mail direkt stimmen.
 - **Optionaler E-Mail-Versand (SMTP):**
   - *Ohne SMTP* funktioniert alles sofort im **Vorschau-Modus**: Einladungen lassen sich kopieren oder per `mailto:` im eigenen E-Mail-Programm absenden.
   - *Mit SMTP* (`SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, `SMTP_USER`, `SMTP_PASS`, `SMTP_SECURE`) versendet `Admin → Einladen` die HTML-/Text-Mail direkt.
