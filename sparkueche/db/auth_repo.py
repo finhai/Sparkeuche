@@ -257,6 +257,10 @@ def _admin_user_summary(
     must_change = bool(row["must_change_password"]) if "must_change_password" in keys else False
     # Masked email hint is only shown while the initial invite has not yet been completed.
     safe_hint = str(row["email_hint"] or "") if ("email_hint" in keys and must_change and not profile_completed) else ""
+    locked_until_raw = str(row["locked_until"] or "") if "locked_until" in keys else ""
+    locked_dt = _parse_iso_utc(locked_until_raw) if locked_until_raw else None
+    is_locked = bool(locked_dt and locked_dt > _utc_now())
+    failed_attempts = int(row["failed_attempts"] or 0) if "failed_attempts" in keys else 0
     result: dict[str, Any] = {
         "id": uid,
         "username": "",
@@ -272,6 +276,9 @@ def _admin_user_summary(
         "invite_expires_at": str(row["invite_expires_at"] or "") if "invite_expires_at" in keys else "",
         "invited_by": str(row["invited_by"] or "") if "invited_by" in keys else "",
         "last_login_at": str(row["last_login_at"] or "") if "last_login_at" in keys else "",
+        "is_locked": is_locked,
+        "locked_until": locked_until_raw if is_locked else "",
+        "failed_attempts": failed_attempts,
         "created_at": str(row["created_at"] or ""),
     }
     if active_session_count is not None:
@@ -409,6 +416,25 @@ def set_user_active(
             raise ValueError("Zielkonto wurde nicht gefunden.")
         if not is_active:
             conn.execute("DELETE FROM sessions WHERE user_id = ?", (int(target_user_id),))
+
+
+def admin_unlock_user(
+    actor_user_id: int,
+    target_user_id: int,
+    *,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Hebt eine vorübergehende Login-Sperre (failed_attempts / locked_until) für ein Konto auf."""
+    uid = int(target_user_id)
+    with get_connection(db_path) as conn:
+        _require_active_admin(conn, actor_user_id)
+        cur = conn.execute(
+            "UPDATE users SET failed_attempts = 0, locked_until = '' WHERE id = ?",
+            (uid,),
+        )
+        if cur.rowcount == 0:
+            raise ValueError("Zielkonto wurde nicht gefunden.")
+    return {"unlockedUserId": uid, "label": f"Konto #{uid}"}
 
 
 def update_user_role(
@@ -1628,6 +1654,43 @@ def export_user_account_data(user_id: int, *, db_path: str | Path | None = None)
     return data
 
 
+_USER_ACCOUNT_TABLES: tuple[str, ...] = (
+    "inventory",
+    "meal_plans",
+    "planned_recipes",
+    "cooked_recipes",
+    "custom_recipes",
+    "receipts",
+    "expenses",
+    "budget_limits",
+    "shopping_list",
+    "excluded_items",
+    "scan_inbox",
+    "calendar_days",
+    "cooked_components",
+    "appliances",
+    "equipment",
+    "user_preferences",
+    "preference_signals",
+    "preference_suggestions",
+    "calendar_feed_tokens",
+    "usage_quotas",
+    "password_reset_tokens",
+    "mfa_challenges",
+    "user_totp",
+    "sessions",
+)
+
+
+def _purge_user_rows(conn: sqlite3.Connection, uid: int) -> None:
+    """Löscht alle benutzergebundenen Zeilen inklusive Einladungen & Reset-Tokens atomar."""
+    for table in _USER_ACCOUNT_TABLES:
+        conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (uid,))
+    conn.execute("DELETE FROM password_reset_tokens WHERE created_by = ?", (uid,))
+    conn.execute("DELETE FROM invitations WHERE created_by = ? OR used_by_user_id = ?", (uid, uid))
+    conn.execute("DELETE FROM users WHERE id = ?", (uid,))
+
+
 def delete_user_account(
     user_id: int,
     password: str,
@@ -1635,32 +1698,6 @@ def delete_user_account(
     db_path: str | Path | None = None,
 ) -> dict[str, Any]:
     uid = int(user_id)
-    user_tables = (
-        "inventory",
-        "meal_plans",
-        "planned_recipes",
-        "cooked_recipes",
-        "custom_recipes",
-        "receipts",
-        "expenses",
-        "budget_limits",
-        "shopping_list",
-        "excluded_items",
-        "scan_inbox",
-        "calendar_days",
-        "cooked_components",
-        "appliances",
-        "equipment",
-        "user_preferences",
-        "preference_signals",
-        "preference_suggestions",
-        "calendar_feed_tokens",
-        "usage_quotas",
-        "password_reset_tokens",
-        "mfa_challenges",
-        "user_totp",
-        "sessions",
-    )
     with get_connection(db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
         user_row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
@@ -1679,9 +1716,34 @@ def delete_user_account(
                     "Bitte zuerst ein weiteres Admin-Konto benennen."
                 )
         username = str(user_row["username"])
-        for table in user_tables:
-            conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (uid,))
-        conn.execute("DELETE FROM invitations WHERE created_by = ? OR used_by_user_id = ?", (uid, uid))
-        conn.execute("DELETE FROM users WHERE id = ?", (uid,))
+        _purge_user_rows(conn, uid)
     return {"deletedUserId": uid, "username": username}
 
+
+def admin_delete_user_account(
+    actor_user_id: int,
+    target_user_id: int,
+    *,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Löscht ein fremdes Benutzerkonto inklusive aller Daten unwiderruflich (pseudonyme Rückgabe)."""
+    actor_id = int(actor_user_id)
+    target_id = int(target_user_id)
+    if actor_id == target_id:
+        raise ValueError(
+            "Dein eigenes Admin-Konto kannst du hier nicht löschen. "
+            "Nutze dafür deinen eigenen Kontobereich in den Einstellungen."
+        )
+    with get_connection(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _require_active_admin(conn, actor_id)
+        target_row = conn.execute(
+            "SELECT id, role, is_active FROM users WHERE id = ?",
+            (target_id,),
+        ).fetchone()
+        if not target_row:
+            raise ValueError("Zielkonto wurde nicht gefunden.")
+        _ensure_not_last_active_admin(conn, target_id)
+        role = str(target_row["role"])
+        _purge_user_rows(conn, target_id)
+    return {"deletedUserId": target_id, "label": f"Konto #{target_id}", "role": role}

@@ -227,3 +227,53 @@ def test_first_login_skip_start_password_and_profile_avatar_color(tmp_path: Path
     assert updated["username"] == "kochmax"
     assert updated["avatar_color"] == "rose"
 
+
+def test_admin_delete_and_unlock_user_controls(tmp_path: Path) -> None:
+    db_path = _setup_temp_db(tmp_path)
+    admin = auth_repo.create_initial_admin("chef", "AdminPasswort123!", db_path=db_path)
+    admin_id = int(admin["id"])
+
+    invite = auth_repo.create_email_invite_user(
+        admin_id,
+        email="weg@example.de",
+        role="member",
+        db_path=db_path,
+    )
+    uid = int(invite["user"]["id"])
+    temp_pw = str(invite["temporaryPassword"])
+    auth_repo.change_own_password(uid, temp_pw, "PrivatesPasswort99!", new_username="geheimername", db_path=db_path)
+    tok = auth_repo.create_session(uid, db_path=db_path)
+
+    # Simulate lockout & verify admin sees locked status and can unlock it
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute(
+            "UPDATE users SET failed_attempts = 5, locked_until = '2099-01-01T00:00:00+00:00' WHERE id = ?",
+            (uid,),
+        )
+    listed = auth_repo.list_users(admin_id, db_path=db_path)
+    target = next(u for u in listed if u["id"] == uid)
+    assert target["is_locked"] is True
+    assert target["failed_attempts"] == 5
+
+    auth_repo.admin_unlock_user(admin_id, uid, db_path=db_path)
+    listed_after = auth_repo.list_users(admin_id, db_path=db_path)
+    target_after = next(u for u in listed_after if u["id"] == uid)
+    assert target_after["is_locked"] is False
+    assert target_after["failed_attempts"] == 0
+
+    # Admin cannot delete self; member cannot delete admin
+    with pytest.raises(ValueError, match="eigenes Admin-Konto"):
+        auth_repo.admin_delete_user_account(admin_id, admin_id, db_path=db_path)
+    with pytest.raises(PermissionError):
+        auth_repo.admin_delete_user_account(uid, admin_id, db_path=db_path)
+
+    # Seed user-scoped data and verify complete deletion + pseudonymous response
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute("INSERT INTO inventory (user_id, name, amount) VALUES (?, 'Milch', '1 l')", (uid,))
+    deleted = auth_repo.admin_delete_user_account(admin_id, uid, db_path=db_path)
+    assert deleted == {"deletedUserId": uid, "label": f"Konto #{uid}", "role": "member"}
+    assert "geheimername" not in str(deleted)
+    assert auth_repo.get_user_by_session_token(tok, db_path=db_path) is None
+    with sqlite3.connect(str(db_path)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM users WHERE id = ?", (uid,)).fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM inventory WHERE user_id = ?", (uid,)).fetchone()[0] == 0

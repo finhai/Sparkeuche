@@ -444,6 +444,10 @@ def _public_user_dto(user: dict[str, Any]) -> dict[str, Any]:
     }
     if "active_session_count" in user:
         dto["activeSessionCount"] = int(user["active_session_count"])
+    if "is_locked" in user:
+        dto["isLocked"] = bool(user["is_locked"])
+        dto["lockedUntil"] = str(user.get("locked_until") or "")
+        dto["failedAttempts"] = int(user.get("failed_attempts") or 0)
     return dto
 
 
@@ -2040,6 +2044,53 @@ def api_admin_revoke_sessions(
         detail=f"target=Konto #{uid},revoked={revoked}",
     )
     return {"ok": True, "revokedSessions": revoked}
+
+
+@app.post("/api/admin/users/{target_id}/unlock")
+def api_admin_unlock_user(
+    target_id: str,
+    request: Request,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    uid = _parse_id_or_400(target_id)
+    try:
+        res = auth_repo.admin_unlock_user(int(admin["id"]), uid)
+    except (ValueError, PermissionError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    governance_repo.record_audit_event(
+        "user_unlocked",
+        actor_user_id=int(admin["id"]),
+        target_user_id=uid,
+        actor_label=f"Admin #{admin['id']}",
+        client_ip=_client_ip(request),
+        detail=f"target=Konto #{uid}",
+    )
+    return {"ok": True, "unlockedUserId": res["unlockedUserId"]}
+
+
+@app.delete("/api/admin/users/{target_id}")
+def api_admin_delete_user(
+    target_id: str,
+    request: Request,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    uid = _parse_id_or_400(target_id)
+    try:
+        res = auth_repo.admin_delete_user_account(int(admin["id"]), uid)
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    governance_repo.purge_user_media_dir(uid)
+    governance_repo.record_audit_event(
+        "admin_user_deleted",
+        actor_user_id=int(admin["id"]),
+        target_user_id=uid,
+        actor_label=f"Admin #{admin['id']}",
+        client_ip=_client_ip(request),
+        detail=f"target=Konto #{uid},role={res['role']}",
+    )
+    return {"ok": True, "deletedUserId": res["deletedUserId"], "label": res["label"]}
 
 
 @app.post("/api/admin/users/{target_id}/reset-temp-password")

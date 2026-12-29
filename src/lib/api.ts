@@ -47,6 +47,9 @@ export interface AuthUser {
   invitedBy?: string;
   lastLoginAt?: string;
   activeSessionCount?: number;
+  isLocked?: boolean;
+  lockedUntil?: string;
+  failedAttempts?: number;
   createdAt: string;
   totpEnabled?: boolean;
 }
@@ -486,6 +489,16 @@ export const api = {
     requestJson<{ ok: boolean; revokedSessions: number }>(
       `/api/admin/users/${userId}/revoke-sessions`,
       { method: 'POST' }
+    ),
+  unlockUser: (userId: number) =>
+    requestJson<{ ok: boolean; unlockedUserId: number }>(
+      `/api/admin/users/${userId}/unlock`,
+      { method: 'POST' }
+    ),
+  deleteUser: (userId: number) =>
+    requestJson<{ ok: boolean; deletedUserId: number; label: string }>(
+      `/api/admin/users/${userId}`,
+      { method: 'DELETE' }
     ),
   resetUserPassword: (userId: number, newPassword: string) =>
     requestJson<{ ok: boolean }>(`/api/admin/users/${userId}/reset-password`, {

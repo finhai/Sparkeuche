@@ -20,9 +20,11 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Trash2,
+  Unlock,
   UserCheck,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import { SubTabBar, type SubTabItem } from './SubTabBar';
 import {
@@ -96,6 +98,8 @@ const AUDIT_LABELS: Record<string, string> = {
   user_created: 'Konto angelegt',
   user_status_changed: 'Kontostatus geändert',
   user_role_changed: 'Rolle geändert',
+  user_unlocked: 'Login-Sperre aufgehoben',
+  admin_user_deleted: 'Konto durch Admin gelöscht',
   sessions_revoked: 'Sitzungen getrennt',
   totp_enabled: '2FA aktiviert',
   totp_disabled: '2FA deaktiviert',
@@ -155,6 +159,9 @@ export const ServerAdminDashboard: React.FC<ServerAdminDashboardProps> = ({
   const [statusFilter, setStatusFilter] = useState<UserFilter>('all');
   const [busyUserId, setBusyUserId] = useState<number | null>(null);
   const [resetLinkResult, setResetLinkResult] = useState<PasswordResetLinkResponse | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<AuthUser | null>(null);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   // Email-only invite composer
   const [inviteEmail, setInviteEmail] = useState('');
@@ -220,6 +227,18 @@ export const ServerAdminDashboard: React.FC<ServerAdminDashboardProps> = ({
   useEffect(() => {
     void loadAll(true);
   }, [loadAll]);
+
+  useEffect(() => {
+    if (!deleteTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !deleteBusy) {
+        setDeleteTarget(null);
+        setDeleteConfirmText('');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [deleteTarget, deleteBusy]);
 
   const kpis = useMemo(() => {
     let active = 0;
@@ -378,6 +397,50 @@ export const ServerAdminDashboard: React.FC<ServerAdminDashboardProps> = ({
       });
     } finally {
       setBusyUserId(null);
+    }
+  }
+
+  async function handleUnlockUser(user: AuthUser) {
+    setFeedback(null);
+    setBusyUserId(user.id);
+    try {
+      await api.unlockUser(user.id);
+      setFeedback({
+        ok: true,
+        text: `Login-Sperre für Konto #${user.id} aufgehoben.`,
+      });
+      await loadAll(false);
+    } catch (err) {
+      setFeedback({
+        ok: false,
+        text: err instanceof ApiError ? err.message : 'Sperre konnte nicht aufgehoben werden.',
+      });
+    } finally {
+      setBusyUserId(null);
+    }
+  }
+
+  async function handleConfirmDeleteUser() {
+    if (!deleteTarget) return;
+    if (deleteConfirmText.trim().toUpperCase() !== 'LÖSCHEN') return;
+    setFeedback(null);
+    setDeleteBusy(true);
+    try {
+      const res = await api.deleteUser(deleteTarget.id);
+      setFeedback({
+        ok: true,
+        text: `${res.label} und alle zugehörigen Daten & Medien wurden endgültig gelöscht.`,
+      });
+      setDeleteTarget(null);
+      setDeleteConfirmText('');
+      await loadAll(false);
+    } catch (err) {
+      setFeedback({
+        ok: false,
+        text: err instanceof ApiError ? err.message : 'Konto konnte nicht gelöscht werden.',
+      });
+    } finally {
+      setDeleteBusy(false);
     }
   }
 
@@ -633,6 +696,11 @@ export const ServerAdminDashboard: React.FC<ServerAdminDashboardProps> = ({
                           {!isSelf && u.emailHint && (
                             <span className="font-mono">Hinweis: {u.emailHint}</span>
                           )}
+                          {!isSelf && u.isLocked && (
+                            <span className="text-[#E4B45C] font-medium">
+                              Login gesperrt{u.lockedUntil ? ` bis ${formatGermanDateTime(u.lockedUntil)}` : ''}
+                            </span>
+                          )}
                           <span>Sitzungen: {u.activeSessionCount ?? 0}</span>
                           <span>Letzter Login: {formatGermanDateTime(u.lastLoginAt)}</span>
                           {st === 'pending' && u.inviteExpiresAt && (
@@ -685,6 +753,18 @@ export const ServerAdminDashboard: React.FC<ServerAdminDashboardProps> = ({
                           Trennen
                         </button>
 
+                        {!isSelf && u.isLocked && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleUnlockUser(u)}
+                            className="h-8 px-2.5 rounded-lg border border-[#E4B45C]/45 bg-[#E4B45C]/12 hover:bg-[#E4B45C]/20 text-xs text-[#F2D392] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <Unlock className="w-3.5 h-3.5" />
+                            Entsperren
+                          </button>
+                        )}
+
                         {!isSelf && (
                           <button
                             type="button"
@@ -692,12 +772,28 @@ export const ServerAdminDashboard: React.FC<ServerAdminDashboardProps> = ({
                             onClick={() => void handleToggleActive(u)}
                             className={`h-8 px-2.5 rounded-lg border text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
                               u.isActive
-                                ? 'border-[#E66A6A]/40 bg-[#E66A6A]/10 text-[#F5B5B5] hover:bg-[#E66A6A]/20'
+                                ? 'border-[#E4B45C]/40 bg-[#E4B45C]/10 text-[#F2D392] hover:bg-[#E4B45C]/20'
                                 : 'border-[#6EC494]/40 bg-[#6EC494]/10 text-[#9DE4BC] hover:bg-[#6EC494]/20'
                             }`}
                           >
                             {u.isActive ? <PauseCircle className="w-3.5 h-3.5" /> : <UserCheck className="w-3.5 h-3.5" />}
                             {u.isActive ? 'Sperren' : 'Aktivieren'}
+                          </button>
+                        )}
+
+                        {!isSelf && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              setDeleteTarget(u);
+                              setDeleteConfirmText('');
+                            }}
+                            aria-label={`Konto #${u.id} löschen`}
+                            className="h-8 px-2.5 rounded-lg border border-[#E66A6A]/45 bg-[#E66A6A]/10 hover:bg-[#E66A6A]/20 text-xs text-[#F5B5B5] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Löschen
                           </button>
                         )}
                       </div>
@@ -1292,6 +1388,105 @@ export const ServerAdminDashboard: React.FC<ServerAdminDashboardProps> = ({
             </>
           )}
         </section>
+      )}
+
+      {/* Permanent Account Delete Confirmation Modal */}
+      {deleteTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="admin-delete-user-title"
+          className="fixed inset-0 z-50 bg-[#120F14]/88 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div className="w-full max-w-md rounded-t-2xl sm:rounded-2xl bg-[#1D1620] border border-[#E66A6A]/45 shadow-2xl overflow-hidden pb-[env(safe-area-inset-bottom)]">
+            <div className="px-5 py-4 border-b border-[#F5EFF3]/10 bg-[#161119] flex items-start justify-between gap-3">
+              <div>
+                <h2 id="admin-delete-user-title" className="text-sm font-semibold text-[#F5EFF3] inline-flex items-center gap-2">
+                  <Trash2 className="w-4 h-4 text-[#E66A6A]" />
+                  {deleteTarget.displayLabel || `Konto #${deleteTarget.id}`} endgültig löschen?
+                </h2>
+                <p className="text-xs text-[#A896A3] mt-0.5">
+                  Status: {STATUS_META[deriveUserStatus(deleteTarget)].label}
+                  {deleteTarget.emailHint ? ` · Hinweis: ${deleteTarget.emailHint}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={deleteBusy}
+                aria-label="Dialog schließen"
+                onClick={() => {
+                  setDeleteTarget(null);
+                  setDeleteConfirmText('');
+                }}
+                className="min-w-[36px] min-h-[36px] rounded-lg border border-[#F5EFF3]/12 text-[#CFC1CB] hover:text-[#F5EFF3] inline-flex items-center justify-center cursor-pointer disabled:opacity-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs text-[#CFC1CB]">
+              <p className="leading-relaxed">
+                Diese Aktion kann <strong className="text-[#F5EFF3]">nicht rückgängig</strong> gemacht werden.
+                Alle zugehörigen Daten werden dauerhaft entfernt: Konto, aktive Sitzungen, Vorrat,
+                Wochenpläne, Einkaufsliste, Kassenbons, Budget-Einträge sowie hochgeladene Fotos.
+              </p>
+
+              <label className="block space-y-1.5">
+                <span className="text-[#F5EFF3] font-medium">
+                  Zur Bestätigung bitte <code className="px-1.5 py-0.5 rounded bg-[#241B28] text-[#F5B5B5]">LÖSCHEN</code> eintippen:
+                </span>
+                <input
+                  type="text"
+                  autoFocus
+                  value={deleteConfirmText}
+                  onChange={(e) => setDeleteConfirmText(e.target.value)}
+                  placeholder="LÖSCHEN"
+                  className="w-full h-10 rounded-lg bg-[#241B28] border border-[#F5EFF3]/14 px-3 text-sm text-[#F5EFF3] focus:outline-none focus:border-[#E66A6A]"
+                />
+              </label>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                {deleteTarget.isActive ? (
+                  <button
+                    type="button"
+                    disabled={deleteBusy}
+                    onClick={() => {
+                      const target = deleteTarget;
+                      setDeleteTarget(null);
+                      setDeleteConfirmText('');
+                      void handleToggleActive(target);
+                    }}
+                    className="h-9 px-3 rounded-lg border border-[#E4B45C]/40 bg-[#E4B45C]/10 hover:bg-[#E4B45C]/20 text-xs font-medium text-[#F2D392] cursor-pointer disabled:opacity-50"
+                  >
+                    Sperren statt löschen
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={deleteBusy}
+                    onClick={() => {
+                      setDeleteTarget(null);
+                      setDeleteConfirmText('');
+                    }}
+                    className="h-9 px-3 rounded-lg border border-[#F5EFF3]/14 bg-[#241B28] text-xs text-[#CFC1CB] hover:text-[#F5EFF3] cursor-pointer disabled:opacity-50"
+                  >
+                    Abbrechen
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={deleteBusy || deleteConfirmText.trim().toUpperCase() !== 'LÖSCHEN'}
+                  onClick={() => void handleConfirmDeleteUser()}
+                  className="h-9 px-4 rounded-lg bg-[#B83B4A] hover:bg-[#cc4555] disabled:opacity-45 text-xs font-semibold text-[#F5EFF3] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  {deleteBusy ? 'Lösche …' : 'Endgültig löschen'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
